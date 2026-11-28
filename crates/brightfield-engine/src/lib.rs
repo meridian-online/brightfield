@@ -4239,8 +4239,12 @@ impl<'a> Profiler<'a> {
         // source asked for. Both drive the read back below, which walks the
         // one result row by position.
         let mut gated: Vec<bool> = Vec::with_capacity(columns.len());
-        // Per column: whether it contributed the seven moment cells below.
+        // Per column: whether it contributed the eleven moment cells below.
         let mut momented: Vec<bool> = Vec::with_capacity(columns.len());
+        // Per column: whether it contributed the temporal quantile cell, and
+        // whether it contributed the most-frequent-value cell.
+        let mut dated: Vec<bool> = Vec::with_capacity(columns.len());
+        let mut topped: Vec<bool> = Vec::with_capacity(columns.len());
         // `Ok(())` — this column contributed a typing cell to the SELECT.
         // `Err(reason)` — the type source declined it, or there is none.
         let mut typed: Vec<Result<(), SemanticType>> = Vec::with_capacity(columns.len());
@@ -4268,8 +4272,36 @@ impl<'a> Profiler<'a> {
                 selects.push(format!("CAST(count(DISTINCT \"{q}\") AS BIGINT)"));
                 selects.push(format!("CAST(min(\"{q}\") AS DOUBLE)"));
                 selects.push(format!("CAST(max(\"{q}\") AS DOUBLE)"));
+                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.05) AS DOUBLE)"));
+                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.25) AS DOUBLE)"));
+                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.95) AS DOUBLE)"));
+                selects.push(format!("CAST(skewness(\"{q}\") AS DOUBLE)"));
             }
             momented.push(m);
+            // A date has bounds but no mean, so its receipt is the values the
+            // quantiles land on, one VARCHAR cell holding all five, joined by `|`.
+            let d = g && !m;
+            if d {
+                selects.push(format!(
+                    "array_to_string(CAST(quantile_disc(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS VARCHAR[]), '|')"
+                ));
+            }
+            dated.push(d);
+            // The most frequent value and its count, which DuckDB's `mode`
+            // cannot give together and a second pass must not be bought for:
+            // count each value in one map, take the largest count, and hand
+            // both back as one `count:value` cell. A struct ordered by count
+            // first makes the sort the choice.
+            let t = profile::is_top_type(ty);
+            if t {
+                selects.push(format!(
+                    "list_transform([list_reverse_sort(list_transform(\
+                     map_entries(histogram(\"{q}\")), \
+                     lambda e: {{'n': e.value, 'k': e.key}}))[1]], \
+                     lambda b: CAST(b.n AS VARCHAR) || ':' || CAST(b.k AS VARCHAR))[1]"
+                ));
+            }
+            topped.push(t);
             // The semantic pass rides HERE, in the aggregate that is already
             // being issued, rather than in a second scan beside it: FineType's
             // `ft_profile` is a true DuckDB aggregate, so one extra term per
@@ -4312,10 +4344,12 @@ impl<'a> Profiler<'a> {
         let row_count = profile::read_count(&batch, 0);
         let mut out = Vec::with_capacity(columns.len());
         let mut idx = 1usize;
-        for ((((col, ty), &g), &m), asked) in columns
+        for ((((((col, ty), &g), &m), &d), &t), asked) in columns
             .iter()
             .zip(gated.iter())
             .zip(momented.iter())
+            .zip(dated.iter())
+            .zip(topped.iter())
             .zip(typed)
         {
             let non_null = profile::read_count(&batch, idx);
@@ -4339,7 +4373,11 @@ impl<'a> Profiler<'a> {
                 let distinct = profile::read_count(&batch, idx + 4);
                 let lo = profile::read_double(&batch, idx + 5);
                 let hi = profile::read_double(&batch, idx + 6);
-                idx += 7;
+                let p5 = profile::read_double(&batch, idx + 7);
+                let lower_quartile = profile::read_double(&batch, idx + 8);
+                let p95 = profile::read_double(&batch, idx + 9);
+                let skew = profile::read_double(&batch, idx + 10);
+                idx += 11;
                 // An all-null column answers NULL to every one of them, and a
                 // band that printed `mean 0` over it would be inventing a
                 // number. The absence is the honest answer.
@@ -4348,6 +4386,10 @@ impl<'a> Profiler<'a> {
                         mean,
                         median,
                         upper_quartile,
+                        p5,
+                        lower_quartile,
+                        p95,
+                        skew,
                         sd,
                         distinct,
                         min,
@@ -4359,6 +4401,33 @@ impl<'a> Profiler<'a> {
                     }),
                     _ => None,
                 }
+            } else {
+                None
+            };
+            let temporal = if d {
+                let cell = profile::read_text(&batch, idx);
+                idx += 1;
+                let parts: Vec<&str> = cell.as_deref().unwrap_or("").split('|').collect();
+                match parts[..] {
+                    [p5, p25, median, p75, p95] => Some(profile::TemporalQuantiles {
+                        p5: p5.to_string(),
+                        p25: p25.to_string(),
+                        median: median.to_string(),
+                        p75: p75.to_string(),
+                        p95: p95.to_string(),
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let top = if t {
+                let cell = profile::read_text(&batch, idx);
+                idx += 1;
+                cell.and_then(|c| {
+                    let (n, value) = c.split_once(':')?;
+                    Some((value.to_string(), n.parse().ok()?))
+                })
             } else {
                 None
             };
@@ -4381,6 +4450,8 @@ impl<'a> Profiler<'a> {
                 max,
                 semantic,
                 moments,
+                temporal,
+                top,
             });
         }
         let extras = (idx..idx + extra.len())
@@ -5879,6 +5950,116 @@ plot:
             .expect("a numeric column has moments");
         assert_eq!(m.upper_quartile, Some(75.25));
         assert!((m.median - 50.5).abs() < 1e-12, "median of 1 to 100");
+    }
+
+    /// The tails and the lower quartile ride the aggregate pass and interpolate as the median does, and a symmetric column has no skew.
+    #[test]
+    fn the_profile_carries_p5_p25_p95_and_skew() {
+        let yaml = r#"
+data:
+  t: "SELECT range + 1 AS v FROM range(100)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        let m = cols[0]
+            .moments
+            .as_ref()
+            .expect("a numeric column has moments");
+        assert_eq!(m.p5, Some(5.95));
+        assert_eq!(m.lower_quartile, Some(25.75));
+        assert_eq!(m.p95, Some(95.05));
+        assert!(m.skew.expect("skew is defined").abs() < 1e-9);
+    }
+
+    /// A long right tail reads as positive skew.
+    #[test]
+    fn a_skewed_column_reports_positive_skew() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES (1), (1), (1), (1), (100)) AS x(v)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        let m = cols[0]
+            .moments
+            .as_ref()
+            .expect("a numeric column has moments");
+        assert!(m.skew.expect("skew is defined") > 1.0);
+    }
+
+    /// A date column has no moments, but its quartiles are dates DuckDB renders, picked from the values themselves.
+    #[test]
+    fn a_date_column_carries_its_quartiles_as_dates() {
+        let yaml = r#"
+data:
+  t: "SELECT DATE '2024-01-01' + CAST(range AS INTEGER) AS v FROM range(366)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert!(cols[0].moments.is_none());
+        let t = cols[0]
+            .temporal
+            .as_ref()
+            .expect("a date column has quartiles");
+        assert_eq!(t.median, "2024-07-01");
+        assert_eq!(t.p5, "2024-01-19");
+        assert_eq!(t.p25, "2024-04-01");
+        assert_eq!(t.p75, "2024-10-01");
+        assert_eq!(t.p95, "2024-12-13");
+        assert!(cols[0].top.is_none());
+    }
+
+    /// A text column states its most frequent value and how often it occurs.
+    #[test]
+    fn a_text_column_carries_its_most_frequent_value() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES ('a'), ('b'), ('b')) AS x(v)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols[0].top, Some(("b".to_string(), 2)));
+        assert!(cols[0].temporal.is_none());
     }
 
     /// Mixed types, nulls, gating, __bf_ filter: a source with an
