@@ -288,7 +288,7 @@ Each is recorded on the issue at the end of planning. Each can be undone, and no
   - `pub fn rebind_source(spec: &str, table: &str) -> Result<String, String>`. It parses the spec, rewrites every `data.from` equal to `data_file::SOURCE` to `table`, drops a top-level `data:` entry named `SOURCE`, and serialises.
   - `pub enum Cell { Chart { kind: ChartKindId, title: String, spec: String }, Dashboard { spec: String }, Reason { line: String } }`
   - `pub fn suggestions(columns: &[ColumnProfile], table: &str, path: &Path) -> [Cell; 4]`:
-    - Cells 0 to 2 are the first three of `registry().applicable(&fields_of(columns))`, in order, each bound and built with the kind's default options, then rebound.
+    - Cells 0 to 2 are the first three of `registry().applicable(&fields_of(columns))`, in order, each bound and built with the kind's default options, then rebound. The point map counts as applicable only where the dashboard's `coordinate_pair(columns)` finds a longitude and latitude pair, and it binds to that pair; otherwise it is passed over, as `Dashboard::of` does, so two plain measures never make a map.
     - The cells left unfilled take ruling 5.
     - Cell 3 is `Dashboard::of(path, columns).to_spec()`, rebound.
   - `title` is the kind's `description`.
@@ -299,6 +299,7 @@ Each is recorded on the issue at the end of planning. Each can be undone, and no
   - `the_fourth_cell_is_the_generated_dashboard_over_the_node_by_name`.
   - `no_suggested_spec_reads_opened`: every cell's spec, parsed, has no `from: opened`.
   - `a_column_named_with_a_quote_and_a_space_binds_and_parses`: Review Focus 3, `price ($)`.
+  - `a_table_with_a_coordinate_pair_offers_the_point_map_bound_to_it`, and the two-measures case above offers no map.
 - [ ] **Step 2: Run** `cargo test -p brightfield-shell four_square` and `cargo test -p brightfield-shell rebind_source`. Expect FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run both again.** Expect PASS.
@@ -427,11 +428,12 @@ Each is recorded on the issue at the end of planning. Each can be undone, and no
 - Test: unit tests in `chart_rename.rs`; `crates/brightfield-shell/tests/rename_chart.rs`
 
 **Interfaces:**
-- Produces: `pub fn rename_chart(dir: &Path, kind: DraftKind, from: &str, to: &str) -> Result<PathBuf, String>`. It refuses a name already in the folder, or one with nothing left after slugging. It renames the file, and for a chart rewrites each `chart: <from>` in `dashboards/*.yaml`. A draft's rename sets `ChartDraft.name` and writes nothing.
+- Produces: `pub fn rename_chart(dir: &Path, kind: DraftKind, from: &str, to: &str) -> Result<PathBuf, String>`. It refuses a name already in the folder, one with nothing left after slugging, and, for a dashboard, a name matching a table or view's label (ignoring case), since that file is read as the table's own saved dashboard and a later Save of it would overwrite the renamed one. `draft_name` passes over those names for a dashboard too. It renames the file, and for a chart rewrites each `chart: <from>` in `dashboards/*.yaml`. A draft's rename sets `ChartDraft.name` and writes nothing.
 
 - [ ] **Step 1: Write the failing tests**:
   - `renaming_a_chart_rewrites_the_dashboards_naming_it_and_nothing_else`
   - `a_name_taken_in_the_folder_is_refused_with_a_sentence`
+  - `a_dashboard_renamed_to_its_tables_name_is_refused_before_that_table_is_saved`
   - `renaming_a_draft_writes_nothing_and_the_save_uses_the_new_name`
   - `the_renamed_charts_spine_row_reads_the_new_name`
 - [ ] **Step 2: Run** `cargo test -p brightfield-shell chart_rename` and `--test rename_chart`. Expect FAIL.
