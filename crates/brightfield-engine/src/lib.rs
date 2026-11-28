@@ -4239,7 +4239,7 @@ impl<'a> Profiler<'a> {
         // source asked for. Both drive the read back below, which walks the
         // one result row by position.
         let mut gated: Vec<bool> = Vec::with_capacity(columns.len());
-        // Per column: whether it contributed the eleven moment cells below.
+        // Per column: whether it contributed the moment cells below.
         let mut momented: Vec<bool> = Vec::with_capacity(columns.len());
         // Per column: whether it contributed the temporal quantile cell, and
         // whether it contributed the most-frequent-value cell.
@@ -4259,23 +4259,28 @@ impl<'a> Profiler<'a> {
             }
             gated.push(g);
             // The moments ride the same pass for the reason the semantic term
-            // does: seven more accumulators over rows already being scanned. The
-            // exact `count(DISTINCT ...)` is deliberately a second count beside
-            // the estimate above — the tile choice reads the estimate, and the
-            // band draws a number a reader can check against the file.
+            // does: a handful more accumulators over rows already being
+            // scanned. The five quantiles are one term, so the column's values
+            // are buffered once for all of them, and arrive as one text cell
+            // joined by `|`. The exact `count(DISTINCT ...)` is deliberately a
+            // second count beside the estimate above — the tile choice reads
+            // the estimate, and the band draws a number a reader can check
+            // against the file. Skewness is only asked of the values it can
+            // take: DuckDB raises an error, failing the whole profile, for a
+            // NaN, an infinity, or a magnitude past about 1e102.
             let m = profile::is_moment_type(ty);
             if m {
                 selects.push(format!("CAST(avg(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(median(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.75) AS DOUBLE)"));
+                selects.push(format!(
+                    "array_to_string(CAST(quantile_cont(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS DOUBLE[]), '|')"
+                ));
                 selects.push(format!("CAST(stddev_samp(\"{q}\") AS DOUBLE)"));
                 selects.push(format!("CAST(count(DISTINCT \"{q}\") AS BIGINT)"));
                 selects.push(format!("CAST(min(\"{q}\") AS DOUBLE)"));
                 selects.push(format!("CAST(max(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.05) AS DOUBLE)"));
-                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.25) AS DOUBLE)"));
-                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.95) AS DOUBLE)"));
-                selects.push(format!("CAST(skewness(\"{q}\") AS DOUBLE)"));
+                selects.push(format!(
+                    "CAST(skewness(CAST(\"{q}\" AS DOUBLE)) FILTER (WHERE isfinite(CAST(\"{q}\" AS DOUBLE)) AND abs(CAST(\"{q}\" AS DOUBLE)) < 1e100) AS DOUBLE)"
+                ));
             }
             momented.push(m);
             // A date has bounds but no mean, so its receipt is the values the
@@ -4289,15 +4294,15 @@ impl<'a> Profiler<'a> {
             dated.push(d);
             // The most frequent value and its count, which DuckDB's `mode`
             // cannot give together and a second pass must not be bought for:
-            // count each value in one map, take the largest count, and hand
-            // both back as one `count:value` cell. A struct ordered by count
-            // first makes the sort the choice.
+            // count each value in one map, take the largest count in one
+            // pass over the map, and hand both back as one `count:value` cell.
+            // A struct ordered by count first makes `max` the choice.
             let t = profile::is_top_type(ty);
             if t {
                 selects.push(format!(
-                    "list_transform([list_reverse_sort(list_transform(\
+                    "list_transform([list_aggregate(list_transform(\
                      map_entries(histogram(\"{q}\")), \
-                     lambda e: {{'n': e.value, 'k': e.key}}))[1]], \
+                     lambda e: {{'n': e.value, 'k': e.key}}), 'max')], \
                      lambda b: CAST(b.n AS VARCHAR) || ':' || CAST(b.k AS VARCHAR))[1]"
                 ));
             }
@@ -4367,17 +4372,20 @@ impl<'a> Profiler<'a> {
             };
             let moments = if m {
                 let mean = profile::read_double(&batch, idx);
-                let median = profile::read_double(&batch, idx + 1);
-                let upper_quartile = profile::read_double(&batch, idx + 2);
-                let sd = profile::read_double(&batch, idx + 3);
-                let distinct = profile::read_count(&batch, idx + 4);
-                let lo = profile::read_double(&batch, idx + 5);
-                let hi = profile::read_double(&batch, idx + 6);
-                let p5 = profile::read_double(&batch, idx + 7);
-                let lower_quartile = profile::read_double(&batch, idx + 8);
-                let p95 = profile::read_double(&batch, idx + 9);
-                let skew = profile::read_double(&batch, idx + 10);
-                idx += 11;
+                let quantiles: Vec<Option<f64>> = profile::read_text(&batch, idx + 1)
+                    .map(|cell| cell.split('|').map(|v| v.parse::<f64>().ok()).collect())
+                    .unwrap_or_default();
+                let at = |i: usize| quantiles.get(i).copied().flatten();
+                let (p5, lower_quartile, median, upper_quartile, p95) =
+                    (at(0), at(1), at(2), at(3), at(4));
+                let sd = profile::read_double(&batch, idx + 2);
+                let distinct = profile::read_count(&batch, idx + 3);
+                let lo = profile::read_double(&batch, idx + 4);
+                let hi = profile::read_double(&batch, idx + 5);
+                // Skewness over only the finite values, and never a
+                // non-finite answer a band would have to print.
+                let skew = profile::read_double(&batch, idx + 6).filter(|v| v.is_finite());
+                idx += 7;
                 // An all-null column answers NULL to every one of them, and a
                 // band that printed `mean 0` over it would be inventing a
                 // number. The absence is the honest answer.
@@ -6060,6 +6068,42 @@ plot:
         let cols = profiled_columns(&profiles[0].outcome);
         assert_eq!(cols[0].top, Some(("b".to_string(), 2)));
         assert!(cols[0].temporal.is_none());
+    }
+
+    /// Skewness is undefined for a NaN, an infinity or a magnitude past what
+    /// DuckDB's accumulator holds, and asking it of one raises an error that
+    /// would fail the whole source. The profile survives them, the ordinary
+    /// column beside them keeps its moments, and a constant column has no skew.
+    #[test]
+    fn a_non_finite_column_does_not_fail_the_profile() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES (1.0, 'NaN'::DOUBLE, 'inf'::DOUBLE, 1e120, 7.0), (2.0, 1.0, 1.0, 1.0, 7.0), (3.0, 2.0, 2.0, 2.0, 7.0), (9.0, 3.0, 4.0, 5.0, 7.0)) AS x(v, nan, inf, big, flat)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols.len(), 5);
+        let v = cols[0].moments.as_ref().expect("v has moments");
+        assert!((v.mean - 3.75).abs() < 1e-12);
+        assert!((v.median - 2.5).abs() < 1e-12);
+        assert!(v.skew.expect("v has skew") > 0.0);
+        let flat = cols[4].moments.as_ref().expect("flat has moments");
+        assert_eq!(flat.skew, None);
+        for c in &cols[1..4] {
+            if let Some(m) = &c.moments {
+                assert!(m.skew.is_none_or(f64::is_finite), "{}", c.name);
+            }
+        }
     }
 
     /// Mixed types, nulls, gating, __bf_ filter: a source with an
