@@ -47,7 +47,7 @@ Each is recorded on the issue at the end of planning. Each can be undone, and no
 5. **Fewer than three applicable kinds.** An unfilled chart cell takes the next kind in registry order that does not apply. It shows one line, *<description>: <bind error>*, where the error is the one `ChartKind::bind` returns. It is never blank.
 6. **New chart.** The verb is `new-chart`, labelled *New chart*, bound to `cmd-alt-n` globally and scored 3/4/3 (frequency/mnemonic/convention).
 7. **Cell drawing.** Each cell draws on the live canvas through `EguiCanvasHost::present_keyed`. It is composed with `pipeline::compose_spec_str_in` at the cell's body size, recomposed once its size has settled (as `PanelTiles::compose_for` does), and cached per node and size.
-8. **The draft name.** A chart draft is `<node label>_<kind id>` and a dashboard draft is `<node label>_dashboard`, both slugged. `_2`, `_3` and so on are added until no file of that name is in the folder.
+8. **The draft name.** A chart draft is `<node label>_<kind id>` and a dashboard draft is `<node label>_dashboard`, both slugged. `_2`, `_3` and so on are added until no file of that name is in the folder and, for a dashboard, the name matches no table or view label (ignoring case).
 9. **An untouched draft is not unsaved.** A draft with no cell picked and no column put leaves without asking. Once a cell is picked or a column lands, the pane reads Edited until Cmd+S.
 10. **Rename.** The spec says a draft is "renamed through the existing rename path", but that path renames only the Protocol folder. Task 13 adds `rename-chart`, which renames a draft or a saved chart's file and rewrites each `chart: <old>` entry in `dashboards/`.
 
@@ -321,7 +321,7 @@ Each is recorded on the issue at the end of planning. Each can be undone, and no
 - Produces:
   - `pub enum DraftKind { Chart, Dashboard }`
   - `pub struct ChartDraft { pub kind: DraftKind, pub name: String, pub table: AssetId, pub picked: bool }`
-  - `pub fn draft_name(dir: &Path, label: &str, suffix: &str, kind: DraftKind) -> String` (ruling 8)
+  - `pub fn draft_name(dir: &Path, tables: &[&str], label: &str, suffix: &str, kind: DraftKind) -> String` (ruling 8), where `tables` is the labels of the Protocol's tabular nodes
   - `pub const EMPTY_DRAFT: &str`, a spec with `params: sel: {select: crossfilter}`, one plot and one `dot` mark reading `{table}` with no channel. The shelf reads three *add a column* cells.
   - `CanvasHolds::Draft { table: AssetId }`, with the draft itself held as `ChartView.draft: Option<ChartDraft>`
   - `MeridianApp::open_draft(&mut self, ctx, table: &AssetId) -> bool`
@@ -335,6 +335,7 @@ Each is recorded on the issue at the end of planning. Each can be undone, and no
   - `picking_a_chart_cell_puts_its_plot_on_the_shelf_and_marks_the_draft_edited`: the shelf channels equal the kind's binding, the title carries the unsaved mark, and `four_square_cells()` is `None`.
   - `picking_the_dashboard_cell_makes_a_draft_dashboard_drawn_as_the_page`.
   - `an_untouched_draft_is_not_unsaved` (ruling 9).
+  - `a_dashboard_draft_never_takes_a_tables_name`: a table labelled `widgets_dashboard` makes the draft `widgets_dashboard_2`.
   - `enter_picks_the_cell_the_arrows_moved_to`.
   - Snapshot `four_square` in light and dark at 1280×800.
 - [ ] **Step 2: Run** `cargo test -p brightfield-shell --test four_square`. Expect FAIL.
@@ -428,7 +429,7 @@ Each is recorded on the issue at the end of planning. Each can be undone, and no
 - Test: unit tests in `chart_rename.rs`; `crates/brightfield-shell/tests/rename_chart.rs`
 
 **Interfaces:**
-- Produces: `pub fn rename_chart(dir: &Path, kind: DraftKind, from: &str, to: &str) -> Result<PathBuf, String>`. It refuses a name already in the folder, one with nothing left after slugging, and, for a dashboard, a name matching a table or view's label (ignoring case), since that file is read as the table's own saved dashboard and a later Save of it would overwrite the renamed one. `draft_name` passes over those names for a dashboard too. It renames the file, and for a chart rewrites each `chart: <from>` in `dashboards/*.yaml`. A draft's rename sets `ChartDraft.name` and writes nothing.
+- Produces: `pub fn rename_chart(dir: &Path, tables: &[&str], kind: DraftKind, from: &str, to: &str) -> Result<PathBuf, String>`, where `tables` is the labels of the Protocol's tabular nodes. It refuses a name already in the folder, one with nothing left after slugging, and, for a dashboard, a name matching a table or view's label (ignoring case), since that file is read as the table's own saved dashboard and a later Save of it would overwrite the renamed one. `draft_name` passes over those names for a dashboard too. It renames the file, and for a chart rewrites each `chart: <from>` in `dashboards/*.yaml`. A draft's rename sets `ChartDraft.name` and writes nothing.
 
 - [ ] **Step 1: Write the failing tests**:
   - `renaming_a_chart_rewrites_the_dashboards_naming_it_and_nothing_else`
