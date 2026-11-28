@@ -676,6 +676,52 @@ fn the_layout_file_survives_a_restart_and_every_way_it_can_be_broken() {
         None,
         "an empty override is not an override"
     );
+
+    // -----------------------------------------------------------------
+    // The ribbon's collapse. After the ids are published, since it goes
+    // through a whole layout file.
+    // -----------------------------------------------------------------
+    the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open(&scratch);
+}
+
+/// **A collapsed ribbon is written to the file and read back collapsed, and a
+/// file written before the field existed opens the ribbon open.**
+///
+/// Would catch: the field without `#[serde(default)]`, which makes every file
+/// already on disk fail to parse, and the window coming up on the default
+/// arrangement with the analyst's own discarded.
+fn the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open(scratch: &Scratch) {
+    let path = scratch.0.join("ribbon.json");
+    let mut collapsed = defaults();
+    arrange(&mut collapsed, 0.37);
+    collapsed.ribbon_collapsed = true;
+    collapsed.save(&path).expect("the layout is written");
+    let (back, outcome) = persist::load(&path, defaults);
+    assert_eq!(outcome, LoadOutcome::Restored);
+    assert!(back.ribbon_collapsed, "the collapse was not read back");
+
+    let mut older: serde_json::Value =
+        serde_json::from_str(&collapsed.to_json().expect("a layout serialises"))
+            .expect("the layout is JSON");
+    older
+        .as_object_mut()
+        .expect("the layout is an object")
+        .remove("ribbon_collapsed")
+        .expect("the layout writes the ribbon's collapse");
+    let (back, outcome) = persist::from_json(Some(&older.to_string()), defaults);
+    assert_eq!(
+        outcome,
+        LoadOutcome::Restored,
+        "a file from before the field existed was discarded"
+    );
+    assert!(
+        !back.ribbon_collapsed,
+        "an older file opened the ribbon collapsed"
+    );
+    assert!(
+        (share_of(&back) - 0.37).abs() < 1e-6,
+        "the older file's arrangement was not the one restored"
+    );
 }
 
 /// **A saved grid layout is spelled the way the switch says it.**

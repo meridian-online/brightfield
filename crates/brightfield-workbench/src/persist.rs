@@ -293,6 +293,16 @@ pub struct SavedLayout {
     /// and leaving a bare `#[serde(default)]` is what it watches redden.
     #[serde(default = "even_canvas_split")]
     pub canvas_split: f32,
+    /// **Whether the ribbon was collapsed to its tabs**, so it comes back the
+    /// way the analyst left it. Like the canvas split, it is the window's and
+    /// not the document's.
+    ///
+    /// A file written before this field existed opens the ribbon open, which
+    /// is how every such file last drew it. `#[serde(default)]` is what lets
+    /// that file parse at all, since this is a `bool` and not an `Option`, so
+    /// adding it is no [`LAYOUT_VERSION`] bump.
+    #[serde(default)]
+    pub ribbon_collapsed: bool,
 }
 
 /// **Which way a grid pane draws the file it is over** — the file's own rows,
@@ -472,6 +482,7 @@ impl SavedLayout {
             reopen_protocol: None,
             recents: Vec::new(),
             canvas_split: EVEN_CANVAS_SPLIT,
+            ribbon_collapsed: false,
         }
     }
 
