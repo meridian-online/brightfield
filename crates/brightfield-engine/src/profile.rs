@@ -78,10 +78,15 @@ pub struct ColumnProfile {
     /// other column, and for a temporal one with no non-null row.
     pub temporal: Option<TemporalQuantiles>,
     /// The most frequent value of a column that is neither numeric nor
-    /// temporal, with how many rows carry it. `None` for numeric and temporal
-    /// columns, for nested types, and for a column with no non-null row. Where
-    /// two values tie, either may be named.
-    pub top: Option<(String, u64)>,
+    /// temporal, as text. `None` for numeric and temporal columns, for nested
+    /// types, and for a column with no non-null row.
+    ///
+    /// Approximate: it is DuckDB's `approx_top_k` with one slot, whose state
+    /// stays small however many distinct values the column has. A heavy
+    /// hitter is named reliably; where two values tie it names either, and in
+    /// a column whose values are all different it names an arbitrary one of
+    /// them, so a reader should weigh it against [`ColumnProfile::distinct`].
+    pub top: Option<String>,
 }
 
 /// Where a date or timestamp column's values fall, picked from the values

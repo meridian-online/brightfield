@@ -4292,19 +4292,13 @@ impl<'a> Profiler<'a> {
                 ));
             }
             dated.push(d);
-            // The most frequent value and its count, which DuckDB's `mode`
-            // cannot give together and a second pass must not be bought for:
-            // count each value in one map, take the largest count in one
-            // pass over the map, and hand both back as one `count:value` cell.
-            // A struct ordered by count first makes `max` the choice.
+            // The most frequent value, by `approx_top_k` with one slot rather
+            // than `mode` or a count per value: both of those hold every
+            // distinct value of the column in memory, and this holds a bounded
+            // few.
             let t = profile::is_top_type(ty);
             if t {
-                selects.push(format!(
-                    "list_transform([list_aggregate(list_transform(\
-                     map_entries(histogram(\"{q}\")), \
-                     lambda e: {{'n': e.value, 'k': e.key}}), 'max')], \
-                     lambda b: CAST(b.n AS VARCHAR) || ':' || CAST(b.k AS VARCHAR))[1]"
-                ));
+                selects.push(format!("CAST(approx_top_k(\"{q}\", 1)[1] AS VARCHAR)"));
             }
             topped.push(t);
             // The semantic pass rides HERE, in the aggregate that is already
@@ -4432,10 +4426,7 @@ impl<'a> Profiler<'a> {
             let top = if t {
                 let cell = profile::read_text(&batch, idx);
                 idx += 1;
-                cell.and_then(|c| {
-                    let (n, value) = c.split_once(':')?;
-                    Some((value.to_string(), n.parse().ok()?))
-                })
+                cell
             } else {
                 None
             };
@@ -6047,12 +6038,13 @@ plot:
         assert!(cols[0].top.is_none());
     }
 
-    /// A text column states its most frequent value and how often it occurs.
+    /// A text column states its most frequent value, whole when it contains a
+    /// colon, and an all-null one states none.
     #[test]
     fn a_text_column_carries_its_most_frequent_value() {
         let yaml = r#"
 data:
-  t: "SELECT * FROM (VALUES ('a'), ('b'), ('b')) AS x(v)"
+  t: "SELECT * FROM (VALUES ('a', 'x:y', NULL::VARCHAR), ('b', 'x:y', NULL), ('b', 'z', NULL)) AS x(v, w, n)"
 plot:
   - mark: dot
     data: { from: t }
@@ -6066,7 +6058,9 @@ plot:
             .session;
         let profiles = session.profile_sources();
         let cols = profiled_columns(&profiles[0].outcome);
-        assert_eq!(cols[0].top, Some(("b".to_string(), 2)));
+        assert_eq!(cols[0].top, Some("b".to_string()));
+        assert_eq!(cols[1].top, Some("x:y".to_string()));
+        assert_eq!(cols[2].top, None);
         assert!(cols[0].temporal.is_none());
     }
 
