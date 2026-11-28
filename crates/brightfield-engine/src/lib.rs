@@ -4293,9 +4293,8 @@ impl<'a> Profiler<'a> {
             }
             dated.push(d);
             // The most frequent value, by `approx_top_k` with one slot rather
-            // than `mode` or a count per value: both of those hold every
-            // distinct value of the column in memory, and this holds a bounded
-            // few.
+            // than `mode` or a count per value: both of those hold the column's
+            // distinct values in memory, and this holds a bounded few.
             let t = profile::is_top_type(ty);
             if t {
                 selects.push(format!("CAST(approx_top_k(\"{q}\", 1)[1] AS VARCHAR)"));
