@@ -77,6 +77,10 @@ pub enum AssetKind {
     /// own — a node, not a way of looking at the relation it reads, because
     /// the spec is a thing the Protocol has in its own right.
     Dashboard,
+    /// One plot with a mosaic spec of its own, read from the table or tables
+    /// its marks draw — a node because the spec is a thing the Protocol has
+    /// in its own right, and a dashboard can be made of it.
+    Chart,
 }
 
 impl AssetKind {

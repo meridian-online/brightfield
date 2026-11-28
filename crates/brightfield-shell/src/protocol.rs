@@ -6695,6 +6695,7 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
         AssetKind::Family => "family · a collapsed group of parameterised steps",
         AssetKind::Opaque => "opaque · a degraded or unreadable step",
         AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
+        AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
     }
 }
 

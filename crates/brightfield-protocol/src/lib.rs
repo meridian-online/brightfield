@@ -29,6 +29,7 @@
 //! panel and the headless shot).
 
 pub mod chain;
+pub mod chart_file;
 pub mod chart_history;
 pub mod chart_text;
 pub mod collapse;

@@ -144,6 +144,7 @@ pub fn kind_label(kind: AssetKind) -> &'static str {
         AssetKind::Family => "family",
         AssetKind::Opaque => "opaque",
         AssetKind::Dashboard => "dashboard",
+        AssetKind::Chart => "chart",
     }
 }
 
