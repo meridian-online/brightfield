@@ -298,9 +298,11 @@ pub struct SavedLayout {
     /// not the document's.
     ///
     /// A file written before this field existed opens the ribbon open, which
-    /// is how every such file last drew it. `#[serde(default)]` is what lets
-    /// that file parse at all, since this is a `bool` and not an `Option`, so
-    /// adding it is no [`LAYOUT_VERSION`] bump.
+    /// is how every such file last drew it. Since this is a `bool` and not an
+    /// `Option`, `#[serde(default)]` is what lets that file parse, so adding
+    /// the field is no [`LAYOUT_VERSION`] bump;
+    /// `the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open`
+    /// in `tests/layout_file.rs` holds it.
     #[serde(default)]
     pub ribbon_collapsed: bool,
 }
