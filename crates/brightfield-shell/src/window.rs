@@ -6715,21 +6715,24 @@ impl MeridianApp {
                 self.ask_protocols_folder_again(ctx, &dir, then, Some(panel));
             }
             Some(ProtocolsPanel::First(panel)) => {
-                self.first_protocols_folder(ctx, then, Some(panel))
+                self.first_protocols_folder(ctx, then, Some(panel));
             }
             None => {
                 if let Some(dir) = crate::protocols_dir::out_of_reach() {
                     self.ask_protocols_folder_again(ctx, &dir, then, None);
-                    return;
-                }
-                // The folder may have come within reach since the ask was queued, a drive plugged
-                // back in.
-                if crate::protocols_dir::granted_root().is_some() {
+                } else if crate::protocols_dir::granted_root().is_some() {
+                    // The folder may have come within reach since the ask was queued, a drive
+                    // plugged back in.
                     self.go_ahead_with_protocols_folder(ctx, then);
-                    return;
+                } else {
+                    self.first_protocols_folder(ctx, then, None);
                 }
-                self.first_protocols_folder(ctx, then, None);
             }
+        }
+        // Answered: what was said to wait on it may be tried again now.
+        if self.protocols_folder_ask.is_none() && self.grant_ask.is_none() {
+            self.notifications
+                .dismiss(NotificationId::new(GRANT_WAITING_BANNER));
         }
     }
 
@@ -6906,27 +6909,41 @@ impl MeridianApp {
             return false;
         }
         // One ask at a time: an open made while the panel is up waits behind it, with the opens
-        // held for the close question, and is taken again once it is answered.
+        // held for the close question, and is taken again once it is answered. What cannot be
+        // held as it was asked for is said not done, as a move waiting on a grant ask is.
         if self.protocols_folder_ask.is_some() {
             let request = match then {
-                ProtocolsFolderThen::Door | ProtocolsFolderThen::NewProtocol => None,
                 ProtocolsFolderThen::Paths(paths) => {
                     crate::open_queue::OpenRequest::of_paths(paths)
                 }
                 ProtocolsFolderThen::Open(request) => Some(request),
-                ProtocolsFolderThen::Archive(archive, _) => {
-                    Some(crate::open_queue::OpenRequest::Path(archive))
-                }
                 ProtocolsFolderThen::Link(link) => Some(crate::open_queue::OpenRequest::Link(link)),
+                ProtocolsFolderThen::Door
+                | ProtocolsFolderThen::NewProtocol
+                | ProtocolsFolderThen::Archive(..) => None,
             };
-            if let Some(request) = request {
-                self.held_for_question.push(request);
+            match request {
+                Some(request) => self.held_for_question.push(request),
+                None => self.raise_protocols_folder_waiting(),
             }
             return true;
         }
         self.protocols_folder_ask = Some(then);
         ctx.request_repaint();
         true
+    }
+
+    /// Say that what was just asked for waits on the Protocols-folder panel that is up, and was
+    /// not done.
+    fn raise_protocols_folder_waiting(&mut self) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(GRANT_WAITING_BANNER),
+                Severity::Warning,
+                "Not done yet",
+            )
+            .body("Brightfield is asking for the Protocols folder first. Try again once it is answered."),
+        );
     }
 
     /// Say that the Protocols folder chosen before, `dir`, is out of reach, and why, naming the
@@ -16867,9 +16884,14 @@ impl MeridianApp {
     /// after the frame, and the sheet opens once it is granted.
     pub fn ask_new_protocol(&mut self) {
         let Some(root) = crate::protocols_dir::granted_root() else {
-            // An ask that stands already asks for the folder.
-            if self.can_ask_protocols_folder() && self.protocols_folder_ask.is_none() {
-                self.protocols_folder_ask = Some(ProtocolsFolderThen::NewProtocol);
+            if self.can_ask_protocols_folder() {
+                // An ask that stands already asks for the folder, and New Protocol is tried again
+                // once it is answered.
+                if self.protocols_folder_ask.is_some() {
+                    self.raise_protocols_folder_waiting();
+                } else {
+                    self.protocols_folder_ask = Some(ProtocolsFolderThen::NewProtocol);
+                }
             }
             return;
         };
