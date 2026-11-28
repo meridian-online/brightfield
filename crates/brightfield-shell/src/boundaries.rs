@@ -30,44 +30,81 @@ pub enum Added {
     Recorded,
 }
 
+/// The statement a step records to read `file`. The countries' outlines are
+/// cast to text, since the file stores them with a JSON type that nothing
+/// downstream reads as such.
+fn statement(name: &str, file: &str) -> String {
+    let columns = if name == COUNTRIES {
+        "* REPLACE (geom::VARCHAR AS geom)"
+    } else {
+        "*"
+    };
+    format!("SELECT {columns} FROM read_parquet('data/boundaries/{file}')")
+}
+
 /// Copy the bundled countries into `dir/data/boundaries/` and record the steps
 /// [`COUNTRIES`] and [`COUNTRY_NAMES`] that read them, unless both are there.
 ///
+/// A step of either name counts as the bundled one only when its model is the
+/// statement this function records. One of the analyst's own with that name is
+/// left alone and refused, with nothing written.
+///
 /// # Errors
 ///
-/// Why a file could not be written, or arc's refusal of a step.
+/// The manifest cannot be read, a step of either name is the analyst's own, a
+/// file cannot be written, or arc refuses a step.
 pub fn add_countries(runner: &Runner, dir: &Path) -> Result<Added, String> {
-    let have = existing_steps(dir);
-    let missing = |name: &str| !have.iter().any(|h| h == name);
-    if !missing(COUNTRIES) && !missing(COUNTRY_NAMES) {
+    let steps = existing_steps(dir)?;
+    let parts = [
+        (COUNTRIES, COUNTRIES_FILE, COUNTRIES_BYTES),
+        (COUNTRY_NAMES, COUNTRY_NAMES_FILE, COUNTRY_NAMES_BYTES),
+    ];
+    let mut missing = Vec::new();
+    for (name, file, _) in parts {
+        match steps.iter().find(|(step, _)| step == name) {
+            None => missing.push(name),
+            Some((_, model)) => {
+                let wanted = format!(
+                    "CREATE OR REPLACE TABLE \"{name}\" AS\n{}\n",
+                    statement(name, file)
+                );
+                let have = model
+                    .as_ref()
+                    .and_then(|m| std::fs::read_to_string(dir.join(m)).ok());
+                if have.as_deref() != Some(wanted.as_str()) {
+                    return Err(format!(
+                        "this Protocol already has a step named {name} that does not read the bundled countries; rename it, or add the countries to another Protocol"
+                    ));
+                }
+            }
+        }
+    }
+    if missing.is_empty() {
         return Ok(Added::AlreadyThere);
     }
     let folder = dir.join("data").join("boundaries");
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    for (file, bytes) in [
-        (COUNTRIES_FILE, COUNTRIES_BYTES),
-        (COUNTRY_NAMES_FILE, COUNTRY_NAMES_BYTES),
-    ] {
+    for (_, file, bytes) in parts {
         let path = folder.join(file);
         std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    for (name, file) in [
-        (COUNTRIES, COUNTRIES_FILE),
-        (COUNTRY_NAMES, COUNTRY_NAMES_FILE),
-    ] {
-        if missing(name) {
-            let sql = format!("SELECT * FROM read_parquet('data/boundaries/{file}')");
-            record_sql(runner, dir, &sql, name)?;
+    for (name, file, _) in parts {
+        if missing.contains(&name) {
+            record_sql(runner, dir, &statement(name, file), name)?;
         }
     }
     Ok(Added::Recorded)
 }
 
-/// The names of the steps in `dir`'s manifest; none when it does not read.
-fn existing_steps(dir: &Path) -> Vec<String> {
-    std::fs::read_to_string(dir.join("arcform.yaml"))
-        .ok()
-        .and_then(|text| brightfield_protocol::parse_manifest_str(&text).ok())
-        .map(|m| m.steps.into_iter().map(|s| s.name).collect())
-        .unwrap_or_default()
+/// Each step in `dir`'s manifest with the model file it names, if any.
+fn existing_steps(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
+    let path = dir.join("arcform.yaml");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let manifest = brightfield_protocol::parse_manifest_str(&text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(manifest
+        .steps
+        .into_iter()
+        .map(|s| (s.name, s.sql))
+        .collect())
 }

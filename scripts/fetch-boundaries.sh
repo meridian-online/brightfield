@@ -46,6 +46,8 @@ names="$WORK/country_names.parquet"
 
 rows=$(count "SELECT count(*) FROM read_parquet('$countries')")
 nulls=$(count "SELECT count(*) FROM read_parquet('$countries') WHERE iso_a3 IS NULL")
+dupes=$(count "SELECT coalesce(string_agg(iso_a3, ', '), '') FROM (SELECT iso_a3 FROM read_parquet('$countries') GROUP BY iso_a3 HAVING count(*) > 1)")
+unset_codes=$(count "SELECT coalesce(string_agg(name, ', '), '') FROM read_parquet('$countries') WHERE iso_a3 = '-99'")
 name_rows=$(count "SELECT count(*) FROM read_parquet('$names')")
 name_keys=$(count "SELECT count(DISTINCT name_key) FROM read_parquet('$names')")
 bytes=$(( $(wc -c <"$countries") + $(wc -c <"$names") ))
@@ -57,6 +59,14 @@ if [ "$rows" != "$EXPECTED_COUNTRIES" ]; then
 fi
 if [ "$nulls" != 0 ]; then
   echo "$nulls countries have no iso_a3" >&2
+  exit 1
+fi
+if [ -n "$dupes" ]; then
+  echo "iso_a3 repeats across countries: $dupes" >&2
+  exit 1
+fi
+if [ -n "$unset_codes" ]; then
+  echo "countries with iso_a3 -99: $unset_codes" >&2
   exit 1
 fi
 if [ "$name_rows" != "$name_keys" ]; then

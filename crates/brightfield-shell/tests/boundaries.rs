@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_shell::boundaries::{add_countries, Added, COUNTRIES, COUNTRY_NAMES};
+use brightfield_shell::operation::record_sql;
 use brightfield_shell::run::{arc_with_args, Runner};
 
 fn runner() -> Runner {
@@ -70,29 +71,57 @@ fn add_countries_records_two_steps_that_read_offline() {
     let run = arc_with_args(&runner(), &dir, &["run"]);
     assert!(run.succeeded, "the run: {}{}", run.stdout, run.stderr);
 
-    let conn = duckdb::Connection::open_in_memory().expect("an in-memory DuckDB");
-    let file = dir.join("data/boundaries/countries_110m.parquet");
-    let file = file.display();
-    let rows: i64 = conn
-        .query_row(
-            &format!("SELECT count(*) FROM read_parquet('{file}')"),
-            [],
-            |r| r.get(0),
-        )
-        .expect("the rows count");
-    assert_eq!(rows, 177);
-    let unparsed: i64 = conn
-        .query_row(
-            &format!(
-                "SELECT count(*) FROM read_parquet('{file}') \
-                 WHERE NOT json_valid(geom) \
-                    OR json_extract_string(geom, '$.type') NOT IN ('Polygon', 'MultiPolygon')"
-            ),
-            [],
-            |r| r.get(0),
-        )
-        .expect("the geometries check");
-    assert_eq!(unparsed, 0);
+    // geom reaches the table as text, every outline parses, and none is empty.
+    assert_eq!(
+        query(
+            &dir,
+            "SELECT typeof(geom), count(*), \
+                    count(*) FILTER (WHERE json_valid(geom) \
+                       AND json_extract_string(geom, '$.type') IN ('Polygon', 'MultiPolygon')) \
+             FROM countries GROUP BY 1"
+        ),
+        [serde_json::json!(["VARCHAR", 177, 177])]
+    );
+    // The names are folded as the brief says, so "Côte d'Ivoire" is found by its
+    // folded spelling, and the aliases map to their countries.
+    assert_eq!(
+        query(
+            &dir,
+            "SELECT name_key, iso_a3 FROM country_names \
+             WHERE name_key IN ('gbr', 'uk', 'eire', 'deutschland', \
+                                strip_accents(lower(trim('Côte d''Ivoire')))) \
+             ORDER BY name_key"
+        ),
+        [
+            serde_json::json!(["cote d'ivoire", "CIV"]),
+            serde_json::json!(["deutschland", "DEU"]),
+            serde_json::json!(["eire", "IRL"]),
+            serde_json::json!(["gbr", "GBR"]),
+            serde_json::json!(["uk", "GBR"]),
+        ]
+    );
+}
+
+/// The rows of one SELECT against the Protocol's tables, as `arc sql query` prints them.
+fn query(dir: &Path, sql: &str) -> Vec<serde_json::Value> {
+    let out = arc_with_args(&runner(), dir, &["sql", "query", sql]);
+    assert!(out.succeeded, "{sql}: {}", out.stderr);
+    let answer: serde_json::Value = serde_json::from_str(&out.stdout).expect("arc prints JSON");
+    answer["results"][0]["rows"]
+        .as_array()
+        .expect("the statement returned rows")
+        .clone()
+}
+
+#[test]
+fn a_step_of_the_analysts_own_named_countries_is_refused() {
+    let (_keep, dir) = empty_protocol("clash");
+    record_sql(&runner(), &dir, "SELECT 1 AS x", COUNTRIES).expect("an own step");
+    let before = step_names(&dir);
+    let e = add_countries(&runner(), &dir).unwrap_err();
+    assert!(e.contains(COUNTRIES), "{e}");
+    assert_eq!(step_names(&dir), before);
+    assert!(!dir.join("data/boundaries").exists(), "nothing was written");
 }
 
 #[test]
