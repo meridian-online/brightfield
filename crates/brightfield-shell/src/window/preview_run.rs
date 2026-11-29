@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use crate::node_preview::{preview_plan, sample_run, PreviewPlan};
+use crate::node_preview::{preview_plan, sample_run, PreviewPlan, Upstream};
 use crate::run::{Run, Runner};
 
 use super::{AssetId, MeridianApp};
@@ -90,8 +90,17 @@ pub(super) struct NodePreview {
     ran_for: Option<AssetId>,
     /// The analyst's Run, asked for while a preview ran in the Protocol's
     /// folder: started when the preview lands, so two runs do not write one
-    /// database.
-    run_after: bool,
+    /// database, and only while the window still holds that folder.
+    run_after: Option<(PathBuf, DeferredRun)>,
+}
+
+/// Which Run waits for a preview to land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeferredRun {
+    /// The Run control's: [`MeridianApp::run_protocol`].
+    Run,
+    /// *Run in full*'s: [`MeridianApp::run_as_it_stands`].
+    AsItStands,
 }
 
 impl NodePreview {
@@ -150,9 +159,17 @@ impl NodePreview {
             .is_some_and(|job| job.sample.is_none() && job.dir == dir)
     }
 
-    /// Hold the analyst's Run until the preview in the folder lands.
-    pub(super) fn run_after_it(&mut self) {
-        self.run_after = true;
+    /// Hold the analyst's Run of the folder `dir` until the preview in it
+    /// lands.
+    pub(super) fn run_after_it(&mut self, dir: &Path, run: DeferredRun) {
+        self.run_after = Some((dir.to_path_buf(), run));
+    }
+
+    /// A document arrived: a Run asked for over the one before it is not this
+    /// one's to start.
+    pub(super) fn document_changed(&mut self) {
+        self.left_for(None);
+        self.run_after = None;
     }
 }
 
@@ -162,18 +179,18 @@ fn spawn(
     ctx: &egui::Context,
     runner: Runner,
     dir: PathBuf,
-    sample: bool,
+    sample: Option<Upstream>,
 ) -> Receiver<Result<Landed, String>> {
     let (tx, outcome) = mpsc::channel();
     let wake = ctx.clone();
     std::thread::spawn(move || {
-        let landed = if sample {
+        let landed = if let Some(needs) = sample {
             tempfile::Builder::new()
                 .prefix("brightfield-sample-")
                 .tempdir()
                 .map_err(|e| format!("could not make a folder to sample in: {e}"))
                 .and_then(|scratch| {
-                    let folder = sample_run(&dir, &runner, scratch.path())?;
+                    let folder = sample_run(&dir, &runner, scratch.path(), &needs)?;
                     Ok(Landed {
                         folder,
                         scratch: Some(scratch),
@@ -248,7 +265,8 @@ impl MeridianApp {
         let Ok(manifest) = arc::spec::Manifest::load(dir) else {
             return;
         };
-        let sample = match preview_plan(dir, &manifest) {
+        let needs = self.protocol.doc.model.upstream_of(node);
+        let sample = match preview_plan(dir, &manifest, &needs) {
             PreviewPlan::CannotSample { source } => {
                 self.node_preview.shown = Some((node.clone(), PreviewPane::CannotSample(source)));
                 return;
@@ -256,7 +274,12 @@ impl MeridianApp {
             PreviewPlan::Run => None,
             PreviewPlan::Sample { fetches } => Some(fetches),
         };
-        let outcome = spawn(ctx, runner, dir.to_path_buf(), sample.is_some());
+        let outcome = spawn(
+            ctx,
+            runner,
+            dir.to_path_buf(),
+            sample.is_some().then_some(needs),
+        );
         self.node_preview.job = Some(PreviewJob {
             node: node.clone(),
             dir: dir.to_path_buf(),
@@ -317,8 +340,22 @@ impl MeridianApp {
             // waited for this run is asked for again.
             _ => self.unreached = None,
         }
-        if std::mem::take(&mut self.node_preview.run_after) {
-            self.run_protocol(ctx);
+        if let Some((dir, run)) = self.node_preview.run_after.take() {
+            let holds = self
+                .protocol
+                .doc
+                .model
+                .source()
+                .is_some_and(|source| source.dir == dir);
+            match run {
+                DeferredRun::Run if holds => {
+                    self.run_protocol(ctx);
+                }
+                DeferredRun::AsItStands if holds => {
+                    self.run_as_it_stands(ctx);
+                }
+                _ => {}
+            }
         }
         ctx.request_repaint();
     }

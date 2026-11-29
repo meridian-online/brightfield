@@ -2144,6 +2144,40 @@ impl ProtocolModel {
         }
     }
 
+    /// **What `node` stands on** in the Protocol's graph: the step that makes it and each step
+    /// upstream of it, by the edges into it and its ancestors, and the files among those
+    /// ancestors, by their labels. A node the graph lacks stands on nothing it knows of.
+    #[must_use]
+    pub fn upstream_of(&self, node: &AssetId) -> crate::node_preview::Upstream {
+        let graph = &self.graph_full;
+        let mut seen: BTreeSet<AssetId> = BTreeSet::new();
+        let mut steps = BTreeSet::new();
+        let mut frontier = vec![node.clone()];
+        if !graph.nodes.contains_key(node) {
+            return crate::node_preview::Upstream::default();
+        }
+        seen.insert(node.clone());
+        while let Some(at) = frontier.pop() {
+            if let Some(step) = graph.nodes.get(&at).and_then(|n| n.step.clone()) {
+                steps.insert(step);
+            }
+            for edge in graph.edges.iter().filter(|edge| edge.to == at) {
+                if let Some(via) = &edge.via {
+                    steps.insert(via.clone());
+                }
+                if seen.insert(edge.from.clone()) {
+                    frontier.push(edge.from.clone());
+                }
+            }
+        }
+        let files = seen
+            .iter()
+            .filter_map(|id| graph.nodes.get(id))
+            .filter(|n| n.kind == AssetKind::File)
+            .map(|n| n.label.clone());
+        crate::node_preview::Upstream::new(steps, files)
+    }
+
     /// Take on the newest record in the Protocol folder `dir` of a run of these steps, as
     /// [`ProtocolInputs::adopt_newest_run`] does for a declaration, keeping the graph as it is:
     /// how a preview the window ran to show a node lands, with no lay-out afresh. Answers whether

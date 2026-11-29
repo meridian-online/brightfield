@@ -5108,9 +5108,15 @@ impl MeridianApp {
             return;
         };
         let model = &self.protocol.doc.model;
+        let previewing = &self.node_preview;
         let still_there = |holds: &CanvasHolds| match holds {
             CanvasHolds::View { node, .. } => model.is_viewable(node),
-            CanvasHolds::Dashboard { node, .. } => model.held_chart() == Some(node),
+            // A chart over a table the window is previewing stays on the
+            // canvas, its pane saying so, until the move completes.
+            CanvasHolds::Dashboard { node, table } => {
+                model.held_chart() == Some(node)
+                    || (model.is_chart_node(node) && previewing.pane_of(table).is_some())
+            }
             CanvasHolds::Graph | CanvasHolds::Chart => false,
         };
         let held = match &self.canvas_holds {
@@ -5188,7 +5194,7 @@ impl MeridianApp {
         self.moved = None;
         self.unreached = None;
         self.move_refused = None;
-        self.node_preview.left_for(None);
+        self.node_preview.document_changed();
         self.reconcile_canvas_holds();
         // Each document opens on its own page, which a data file's is the
         // split, whatever the last one was left as.
@@ -7923,6 +7929,9 @@ impl MeridianApp {
         let canvas = plan.expect_region(arrangement::CANVAS);
 
         let mut requests: Vec<Request> = Vec::new();
+        // *Run in full*, taken over a sampled node or one a sample could not
+        // show: the window's own run of the folder as it stands.
+        let mut run_in_full = false;
         // What the model inspector's buttons chose, dispatched once the canvas has drawn.
         let mut model_actions = Vec::new();
         // The table whose row on the navigator rail was clicked beside the model pane.
@@ -8373,10 +8382,30 @@ impl MeridianApp {
                 ),
                 _ => None,
             };
-            // What that grid says while the window previews its node.
-            let unheld_says = match self.canvas_holds() {
-                CanvasHolds::View { node, .. } if grid_unheld.is_some() => {
-                    match self.node_preview.pane_of(node) {
+            // **A node the window is previewing**, whichever activity the
+            // canvas shows it in: its grid, or a chart over it the window
+            // keeps on the canvas while the preview runs. Its pane says what
+            // the preview is doing, in place of rows or a picture of another
+            // table's.
+            let model = &self.protocol.doc.model;
+            let unheld: Option<(String, crate::node_activity::NodeActivity, UnheldGrid)> =
+                match self.canvas_holds() {
+                    CanvasHolds::View {
+                        node,
+                        view: NodeView::Grid,
+                    } if grid_unheld.is_some() => {
+                        Some((node.clone(), crate::node_activity::NodeActivity::Grid))
+                    }
+                    CanvasHolds::Dashboard { table, .. }
+                        if model.table() != Some(table)
+                            && self.node_preview.pane_of(table).is_some() =>
+                    {
+                        Some((table.clone(), crate::node_activity::NodeActivity::Chart))
+                    }
+                    _ => None,
+                }
+                .map(|(node, activity)| {
+                    let says = match self.node_preview.pane_of(&node) {
                         Some(preview_run::PreviewPane::Running) => UnheldGrid::Running,
                         Some(preview_run::PreviewPane::Failed(reason)) => {
                             UnheldGrid::Failed(reason.clone())
@@ -8385,15 +8414,23 @@ impl MeridianApp {
                             UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
                         }
                         None => UnheldGrid::NoRows,
-                    }
+                    };
+                    let label = model.label_of(&node).unwrap_or(&node).to_string();
+                    (label, activity, says)
+                });
+            // The band over the grid or chart of a node whose rows are a
+            // sample.
+            let sample_note = match &canvas_holds {
+                CanvasHolds::View {
+                    node,
+                    view: NodeView::Grid,
                 }
-                _ => UnheldGrid::NoRows,
-            };
-            // The band over the grid of a node whose rows are a sample.
-            let sample_note = if canvas_holds.view() == Some(NodeView::Grid) {
-                self.sample_note()
-            } else {
-                None
+                | CanvasHolds::Dashboard { table: node, .. }
+                    if model.table() == Some(node) =>
+                {
+                    self.sample_note()
+                }
+                _ => None,
             };
 
             let mut regions = std::mem::take(&mut self.regions);
@@ -8439,6 +8476,7 @@ impl MeridianApp {
             // draws. One answer read by both spots is what keeps it to one
             // grid per frame.
             let canvas_draws_grid = !graph_on_canvas
+                && unheld.is_none()
                 && ((canvas_holds.view() == Some(NodeView::Grid) && grid_unheld.is_none())
                     || (self.split_open
                         && self.grid_spot == crate::app::GridSpot::Canvas
@@ -8818,18 +8856,21 @@ impl MeridianApp {
                             &mut requests,
                             affordances,
                         );
-                    } else if let Some(label) = &grid_unheld {
+                    } else if let Some((label, activity, says)) = &unheld {
                         charts.doc.grid_density = None;
                         canvas_scroll = 0.0;
-                        canvas_panes = draw_unheld_grid_pane(
+                        let (panes, asked) = draw_unheld_pane(
                             ui,
                             ui.max_rect(),
                             label,
-                            &unheld_says,
+                            *activity,
+                            says,
                             &mut head,
                             &mut requests,
                             mode,
                         );
+                        canvas_panes = panes;
+                        run_in_full |= asked;
                     } else if canvas_holds.view() == Some(NodeView::Grid) {
                         // **The table's grid, as the canvas.** One pane filling
                         // the canvas body, drawn through the same `pane_frame`
@@ -8849,9 +8890,7 @@ impl MeridianApp {
                                 body.min,
                                 egui::vec2(body.width(), crate::panel_tiles::back_band_height()),
                             );
-                            if draw_sample_band(ui, band, note, mode) {
-                                requests.push(Request::Verb(Verb::new(RUN_PROTOCOL)));
-                            }
+                            run_in_full |= draw_sample_band(ui, band, note, mode);
                             body.min.y = band.max.y;
                         }
                         charts.doc.set_min_page_height(0.0);
@@ -8891,6 +8930,13 @@ impl MeridianApp {
                                 Some(&crate::panel_tiles::panel_about(file)),
                                 mode,
                             );
+                            body.min.y = band.max.y;
+                        } else if let Some(note) = &sample_note {
+                            let band = egui::Rect::from_min_size(
+                                body.min,
+                                egui::vec2(body.width(), crate::panel_tiles::back_band_height()),
+                            );
+                            run_in_full |= draw_sample_band(ui, band, note, mode);
                             body.min.y = band.max.y;
                         } else if let Some(showing) = &model_in_grid {
                             let band = egui::Rect::from_min_size(
@@ -9288,6 +9334,9 @@ impl MeridianApp {
             requests.push(Request::Verb(Verb::new(longname)));
         }
         self.apply(&ctx, graph_on_canvas, requests);
+        if run_in_full {
+            self.run_as_it_stands(&ctx);
+        }
         // An Encoding row clicked: the shelf's cell for its channel opens, as
         // the cell's own key opens it. After the frame's requests, because the
         // click also asked to focus the inspector, and the cell needs the
@@ -19313,73 +19362,7 @@ impl MeridianApp {
     /// started one, and when one was already running for this document — a
     /// second press while it runs is the same press.
     pub fn run_protocol(&mut self, ctx: &egui::Context) -> bool {
-        if self.refuse_if_the_folder_is_gone(ctx) {
-            return false;
-        }
-        // A Protocol with a step this edition cannot run runs nothing in it, trusted or not: one
-        // held restricted for it, and one a Save just gave such a step.
-        let beyond = self
-            .held_protocol_dir()
-            .and_then(|dir| crate::beyond_edition::of_folder(&dir, crate::edition::current()));
-        if let Some(beyond) = beyond {
-            let body = format!(
-                "{} The full edition runs it: {}",
-                crate::beyond_edition::sentence(&beyond),
-                crate::edition::full_edition_url()
-            );
-            eprintln!("could not run the Protocol: {body}");
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(RESTRICTED_BANNER),
-                    Severity::Warning,
-                    BEYOND_EDITION_TITLE,
-                )
-                .body(body),
-            );
-            self.note_run_not_started();
-            ctx.request_repaint();
-            return false;
-        }
-        // A Protocol whose trust was taken away while it was open runs nothing either, though a
-        // draft kept it on the canvas rather than opening it again restricted.
-        if let Some(dir) = self.held_untrusted() {
-            let body = format!(
-                "You stopped trusting {}, and its steps run once it is trusted again. Open it \
-                 again and trust it from the band over its canvas.",
-                display_name(&dir)
-            );
-            eprintln!("could not run the Protocol: {body}");
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(RESTRICTED_BANNER),
-                    Severity::Warning,
-                    "This Protocol is not trusted, so it was not run",
-                )
-                .body(body),
-            );
-            self.note_run_not_started();
-            ctx.request_repaint();
-            return false;
-        }
-        // A restricted Protocol runs nothing until it is trusted.
-        if let Some(restricted) = &self.restricted {
-            let body = format!(
-                "{} came from {}, and its steps run once it is trusted. Trust it from the band \
-                 over its canvas.",
-                display_name(&restricted.dir),
-                restricted.origin
-            );
-            eprintln!("could not run the Protocol: {body}");
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(RESTRICTED_BANNER),
-                    Severity::Warning,
-                    "This Protocol is restricted, so it was not run",
-                )
-                .body(body),
-            );
-            self.note_run_not_started();
-            ctx.request_repaint();
+        if self.run_is_refused(ctx) {
             return false;
         }
         let Some(source) = self.protocol.doc.model.source().cloned() else {
@@ -19394,7 +19377,8 @@ impl MeridianApp {
         // A preview running in the folder writes the database this run would:
         // the run starts when the preview lands.
         if self.node_preview.runs_in(&source.dir) {
-            self.node_preview.run_after_it();
+            self.node_preview
+                .run_after_it(&source.dir, preview_run::DeferredRun::Run);
             return true;
         }
         let banner = NotificationId::new("run-protocol");
@@ -19421,11 +19405,135 @@ impl MeridianApp {
         if let Err(e) = recorded {
             return refused(self, e);
         }
-        let Some(runner) = self.runner.as_ref() else {
-            return refused(
-                self,
-                "this window was started without a runner to hand the run to".to_string(),
+        self.start_run(ctx, source)
+    }
+
+    /// **Run the Protocol as its folder holds it**: what *Run in full* takes
+    /// over a node whose rows are a sample, or that a sample could not show.
+    ///
+    /// [`Self::run_protocol`] writes the data file's declaration first, which a
+    /// hand-written manifest refuses, and a Protocol that fetches its sources
+    /// is one. This writes nothing: with nothing pending to record, the
+    /// folder's manifest is already what a run should run, so the run starts
+    /// on it as `run_protocol`'s does. Work no file holds yet would be left out
+    /// of that run, so it is refused, as a move is, until it is saved or
+    /// discarded. Answers whether a run of this document is under way.
+    pub fn run_as_it_stands(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            return self.run_protocol(ctx);
+        };
+        if self.run_in_progress() || self.runs_folder(&source.dir) {
+            return true;
+        }
+        if self.node_preview.runs_in(&source.dir) {
+            self.node_preview
+                .run_after_it(&source.dir, preview_run::DeferredRun::AsItStands);
+            return true;
+        }
+        if !self.charts.doc.pending_in_order().is_empty() {
+            self.toasts
+                .push(Toast::new(Severity::Warning, RUN_IN_FULL_REFUSED));
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return false;
+        }
+        self.start_run(ctx, source)
+    }
+
+    /// Whether a run of the Protocol this window holds is refused before it
+    /// starts, whatever asked for it: its folder is gone, it has a step this
+    /// edition cannot run, or it is not trusted. Each says why in a banner.
+    fn run_is_refused(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return true;
+        }
+        // A Protocol with a step this edition cannot run runs nothing in it, trusted or not: one
+        // held restricted for it, and one a Save just gave such a step.
+        let beyond = self
+            .held_protocol_dir()
+            .and_then(|dir| crate::beyond_edition::of_folder(&dir, crate::edition::current()));
+        if let Some(beyond) = beyond {
+            let body = format!(
+                "{} The full edition runs it: {}",
+                crate::beyond_edition::sentence(&beyond),
+                crate::edition::full_edition_url()
             );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    BEYOND_EDITION_TITLE,
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        // A Protocol whose trust was taken away while it was open runs nothing either, though a
+        // draft kept it on the canvas rather than opening it again restricted.
+        if let Some(dir) = self.held_untrusted() {
+            let body = format!(
+                "You stopped trusting {}, and its steps run once it is trusted again. Open it \
+                 again and trust it from the band over its canvas.",
+                display_name(&dir)
+            );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    "This Protocol is not trusted, so it was not run",
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        // A restricted Protocol runs nothing until it is trusted.
+        if let Some(restricted) = &self.restricted {
+            let body = format!(
+                "{} came from {}, and its steps run once it is trusted. Trust it from the band \
+                 over its canvas.",
+                display_name(&restricted.dir),
+                restricted.origin
+            );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    "This Protocol is restricted, so it was not run",
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
+
+    /// Start `runner` on `source`'s folder as it is on disk, on a worker the
+    /// private `poll_run` lands: the end of [`Self::run_protocol`] and of
+    /// [`Self::run_as_it_stands`]. Answers whether it started.
+    fn start_run(&mut self, ctx: &egui::Context, source: crate::one_step::OneStepProtocol) -> bool {
+        let banner = NotificationId::new("run-protocol");
+        let Some(runner) = self.runner.as_ref() else {
+            let body = "this window was started without a runner to hand the run to";
+            eprintln!("could not run the Protocol: {body}");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                    .body(body),
+            );
+            ctx.request_repaint();
+            return false;
         };
         self.notifications.dismiss(banner);
         let wake = ctx.clone();
@@ -23580,25 +23688,34 @@ fn draw_canvas_grid_pane(
     }
 }
 
-/// **The grid of a node the engine does not hold**, as the canvas: the grid
-/// pane's frame, titled for that node, around an empty state that names it.
+/// **The grid or chart of a node the engine does not hold**, as the canvas:
+/// the pane's frame, titled for that node and `activity`, around an empty
+/// state that says what `says` does: that no run has made the node, that a
+/// preview of it runs, or why a preview could not show it, with *Run in full*.
+/// Answers the panes drawn, and whether *Run in full* was taken.
 ///
 /// Drawn through the same `pane_frame` the one grid is, so what a reader lands
 /// on from the node's `grid` row is the grid pane — the node's — with no rows
 /// to list yet, rather than the session table's rows under another name. The
 /// session reads the one table the file opened as; materialising any other
 /// node is a run's, and this says so rather than doing it.
-fn draw_unheld_grid_pane(
+#[allow(clippy::too_many_arguments)]
+fn draw_unheld_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     label: &str,
+    activity: crate::node_activity::NodeActivity,
     says: &UnheldGrid,
     head: &mut CanvasHeader<'_>,
     requests: &mut Vec<Request>,
     mode: Mode,
-) -> CanvasPanes {
+) -> (CanvasPanes, bool) {
+    let (noun, name) = match activity {
+        crate::node_activity::NodeActivity::Chart => ("Chart", "chart"),
+        _ => ("Grid", "grid"),
+    };
     let subject = head.apply(Subject::new(
-        format!("Grid \u{b7} {label}"),
+        format!("{noun} \u{b7} {label}"),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     ));
@@ -23628,26 +23745,36 @@ fn draw_unheld_grid_pane(
             unheld_grid_headline(label),
             why.clone(),
         )
-        .with_next(brightfield_workbench::subject::Affordance::new(
+        // An `Open` action, which draws no keystroke beside its label: *Run in
+        // full* is the window's own run of the folder as it stands, which no
+        // key is bound to. It is answered here and never sent on.
+        .with_next(brightfield_workbench::subject::Affordance::open(
             crate::node_preview::RUN_IN_FULL,
-            Verb::new(RUN_PROTOCOL),
+            RUN_IN_FULL_ACTION,
         )),
     };
     let drawn = chrome::empty_state(&mut inside, &empty, mode);
-    if let Some(brightfield_workbench::subject::Action::Verb(verb)) = drawn.activated {
-        requests.push(Request::Verb(verb));
-    }
-    CanvasPanes {
+    let asked = matches!(
+        drawn.activated,
+        Some(brightfield_workbench::subject::Action::Open(
+            RUN_IN_FULL_ACTION
+        ))
+    );
+    let panes = CanvasPanes {
         panes: vec![CanvasPane {
-            name: "grid",
-            activity: crate::node_activity::NodeActivity::Grid,
+            name,
+            activity,
             rect,
             header: pane_header_of(rect, body),
             body,
         }],
         ..CanvasPanes::default()
-    }
+    };
+    (panes, asked)
 }
+
+/// The action *Run in full* answers to in a pane's empty state.
+const RUN_IN_FULL_ACTION: &str = "run-in-full";
 
 /// What the grid of a node the engine does not hold says.
 enum UnheldGrid {
@@ -23692,7 +23819,12 @@ fn draw_sample_band(ui: &mut egui::Ui, band: egui::Rect, note: &str, mode: Mode)
         .clicked()
 }
 
-/// The headline `draw_unheld_grid_pane` draws for `label`'s grid — named
+/// What *Run in full* says when work no file holds yet would be left out of
+/// the run.
+pub const RUN_IN_FULL_REFUSED: &str =
+    "Save or discard your changes before running the whole Protocol.";
+
+/// The headline `draw_unheld_pane` draws for `label`'s grid — named
 /// once, so a test reading the frame for it and the pane that draws it cannot
 /// spell it two ways.
 #[must_use]

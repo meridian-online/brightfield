@@ -115,6 +115,10 @@ fn open(dir: &Path, manifest: &str, models: &[(&str, &str)]) -> scenes::Window {
     let table = boot.protocol.table.clone().expect("the file holds a table");
     assert_eq!(table, OPENED);
     inputs.hold_table(table);
+    inputs.add_chart_files(&brightfield_shell::chart_files::chart_files_in(
+        dir,
+        Some("prices"),
+    ));
     inputs.columns = std::mem::take(&mut boot.protocol.columns);
     inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
     inputs.source = boot.protocol.source.take();
@@ -135,6 +139,38 @@ fn open_fetching(stem: &str, url: &str, file: &str) -> (PathBuf, scenes::Window)
     let dir = folder(stem, &manifest, &models);
     let win = open(&dir, &manifest, &models);
     (dir, win)
+}
+
+/// A dashboard of `sales`, saved in `dir`'s folder of dashboards, so the
+/// graph has a chart over it.
+fn chart_sales(dir: &Path) {
+    std::fs::create_dir_all(dir.join("dashboards")).expect("a folder");
+    std::fs::write(
+        dir.join("dashboards/sales.yaml"),
+        "plot:\n  - mark: rectY\n    data: { from: sales }\n    x: amount\n",
+    )
+    .expect("the dashboard");
+}
+
+/// Click the spine's row for the dashboard file named `name`: the row the
+/// model lists as a dashboard of that label, found among the drawn rows of
+/// that label by its place among them.
+fn click_chart_of(win: &mut scenes::Window, name: &str) {
+    let spine = win.app.protocol_model().spine();
+    let named: Vec<_> = spine.iter().filter(|row| row.label == name).collect();
+    let nth = named
+        .iter()
+        .position(|row| row.kind == "dashboard")
+        .unwrap_or_else(|| panic!("the spine lists no dashboard labelled {name:?}"));
+    let rect = win
+        .app
+        .spine_rows()
+        .iter()
+        .filter(|row| row.label == name)
+        .nth(nth)
+        .map(|row| row.rect)
+        .unwrap_or_else(|| panic!("the rail drew no row for the dashboard {name:?}"));
+    win.click(rect.center());
 }
 
 /// Click the `grid` row under the asset row labelled `node`.
@@ -312,20 +348,19 @@ fn run_in_full_starts_the_analysts_run() {
         .find(|(_, t)| t.contains(RUN_IN_FULL))
         .map(|(rect, _)| rect.center())
         .expect("the sample band draws Run in full");
-    win.applied.clear();
     win.click(button);
-    // The analyst's Run, as its control takes it. On this hand-written
-    // manifest that Run refuses to write the folder's spec, and says so in
-    // its own banner, which is the Run's answer, not the sample's.
     assert!(
-        win.applied
-            .contains(&brightfield_shell::window::RUN_PROTOCOL),
-        "Run in full did not take the Protocol's Run: {:?}",
-        win.applied
+        win.app.run_outstanding(),
+        "Run in full did not start the Protocol's run: {}",
+        win.said()
     );
+    until(&mut win, "the full run's landing", |win| {
+        !win.app.run_outstanding()
+    });
+    win.settle();
     assert!(
-        win.app.run_outstanding() || win.said().contains("Could not run this Protocol"),
-        "the Run neither started nor said why: {}",
+        !draws(&win, &note),
+        "the sample band stayed after the full run landed: {}",
         win.said()
     );
 }
@@ -396,4 +431,97 @@ fn a_protocol_naming_no_database_is_previewed_the_same_way() {
     click_grid_under(&mut win, "price_bands");
     until(&mut win, "the preview's rows", |win| draws(win, "7001"));
     assert_eq!(win.app.protocol_model().last_run_label(), "last preview");
+}
+
+#[test]
+fn a_node_with_no_fetch_upstream_runs_in_full_beside_an_unrelated_fetch() {
+    let stub = Stub::declaring_length(b"not a zip archive".repeat(200));
+    let (manifest, models) = bands_manifest();
+    let manifest = format!(
+        "{manifest}  - name: fetch_other\n    op: http_fetch@1\n    with:\n      \
+         url: {}\n      out: raw/other.zip\n",
+        stub.url_of("other.zip")
+    );
+    let dir = folder("unrelated", &manifest, &models);
+    let mut win = open(&dir, &manifest, &models);
+    click_grid_under(&mut win, "price_bands");
+    assert!(
+        !draws(&win, &NOT_SAMPLEABLE.replace("{source}", "other.zip")),
+        "an unrelated fetch made the node unsampleable"
+    );
+    until(&mut win, "the preview's rows", |win| draws(win, "7001"));
+    assert!(
+        !draws(&win, SAMPLE_NOTE.split('{').next().unwrap()),
+        "whole rows are called a sample"
+    );
+    assert!(!draws(&win, RUN_IN_FULL), "whole rows offer a full run");
+    assert_eq!(win.app.protocol_model().last_run_label(), "last preview");
+}
+
+#[test]
+fn a_chart_over_a_node_says_its_preview_runs() {
+    let stub = Stub::held(five_thousand_rows());
+    let (manifest, models) = fetching_manifest(&stub.url_of("sales.csv"), "sales.csv");
+    let models: Vec<(&str, &str)> = models.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let dir = folder("chartwait", &manifest, &models);
+    chart_sales(&dir);
+    let mut win = open(&dir, &manifest, &models);
+    click_chart_of(&mut win, "sales");
+    win.settle();
+    assert!(
+        draws(&win, &running("sales")),
+        "the chart does not say a preview runs: {:?}",
+        drawn(&win)
+    );
+    assert!(
+        draws(&win, "Chart \u{b7} sales"),
+        "the pane is not the chart's"
+    );
+    stub.release();
+    until(&mut win, "the sample's landing", |win| {
+        !draws(win, &running("sales"))
+    });
+}
+
+#[test]
+fn a_chart_over_a_sampled_node_says_it_is_a_sample() {
+    let stub = Stub::declaring_length(five_thousand_rows());
+    let (manifest, models) = fetching_manifest(&stub.url_of("sales.csv"), "sales.csv");
+    let models: Vec<(&str, &str)> = models.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let dir = folder("chartsample", &manifest, &models);
+    chart_sales(&dir);
+    let mut win = open(&dir, &manifest, &models);
+    click_chart_of(&mut win, "sales");
+    let note = SAMPLE_NOTE.replace("{source}", "sales.csv");
+    until(&mut win, "the sample note", |win| draws(win, &note));
+    assert!(draws(&win, RUN_IN_FULL), "the sample offers no full run");
+}
+
+#[test]
+fn a_database_outside_the_folder_is_not_written_by_a_sample() {
+    let stub = Stub::declaring_length(five_thousand_rows());
+    let (manifest, models) = fetching_manifest(&stub.url_of("sales.csv"), "sales.csv");
+    let models: Vec<(&str, &str)> = models.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let outside = format!("outside-{}.duckdb", std::process::id());
+    let manifest = manifest.replace("db: local.duckdb", &format!("db: ../{outside}"));
+    let dir = folder("escape", &manifest, &models);
+    let db = dir.parent().unwrap().join(&outside);
+    std::fs::write(&db, b"the analyst's database").expect("the outside file");
+    let mut win = open(&dir, &manifest, &models);
+    click_grid_under(&mut win, "sales");
+    until(&mut win, "the refusal", |win| {
+        !draws(win, &running("sales"))
+    });
+    assert!(
+        draws(&win, "is outside its folder"),
+        "the pane does not say why: {:?}",
+        drawn(&win)
+    );
+    assert!(draws(&win, RUN_IN_FULL), "the refusal offers no full run");
+    assert_eq!(
+        std::fs::read(&db).expect("the outside file reads"),
+        b"the analyst's database",
+        "the sample wrote the database outside the folder"
+    );
+    assert_eq!(stub.hits(), 0, "the source was fetched");
 }
