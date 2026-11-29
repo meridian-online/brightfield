@@ -37,6 +37,10 @@ pub enum NodeRows {
 /// [`NodeRows::NotReached`]. With `confined`, DuckDB may touch the database
 /// and `into` alone.
 ///
+/// A manifest that does not load reads as a Protocol with no database, so the
+/// answer is [`NodeRows::NotReached`]: the caller runs the Protocol next, and
+/// the run reports the manifest's real error.
+///
 /// # Errors
 ///
 /// The database exists but could not be opened or read.
@@ -183,5 +187,49 @@ mod tests {
         let writer = duckdb::Connection::open(dir.path().join("local.duckdb"))
             .expect("a writer opens the database after the snapshot");
         writer.execute_batch("INSERT INTO a VALUES (2)").unwrap();
+    }
+
+    #[test]
+    fn a_table_that_cannot_be_copied_is_not_reached_with_its_reason() {
+        let dir = protocol(Some(
+            "CREATE TABLE base AS SELECT 1 AS x; \
+             CREATE VIEW Broken AS SELECT * FROM base; \
+             DROP TABLE base; \
+             CREATE TABLE ok AS SELECT 1 AS x",
+        ));
+        let out = tempfile::tempdir().unwrap();
+        let rows = rows_from_run(dir.path(), &names(&["Broken", "ok"]), out.path(), false).unwrap();
+        let NodeRows::NotReached { tables, reasons } = rows else {
+            panic!("expected NotReached, got {rows:?}");
+        };
+        assert_eq!(tables, names(&["Broken"]));
+        assert_eq!(reasons.keys().collect::<Vec<_>>(), vec!["Broken"]);
+        assert!(reasons["Broken"].contains("copying it"), "{reasons:?}");
+    }
+
+    #[test]
+    fn a_confined_snapshot_reads_the_same_rows() {
+        let dir = protocol(Some("CREATE TABLE Sales AS SELECT 1 AS x"));
+        let out = tempfile::tempdir().unwrap();
+        let rows = rows_from_run(dir.path(), &names(&["Sales"]), out.path(), true).unwrap();
+        let NodeRows::Ready { tables, .. } = rows else {
+            panic!("expected Ready, got {rows:?}");
+        };
+        assert!(tables[0].1.is_file());
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_load_is_not_reached() {
+        let dir = protocol(Some("CREATE TABLE a AS SELECT 1 AS x"));
+        std::fs::write(dir.path().join("arcform.yaml"), "name: [unclosed\n").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let rows = rows_from_run(dir.path(), &names(&["a"]), out.path(), false).unwrap();
+        assert_eq!(
+            rows,
+            NodeRows::NotReached {
+                tables: names(&["a"]),
+                reasons: BTreeMap::new(),
+            }
+        );
     }
 }
