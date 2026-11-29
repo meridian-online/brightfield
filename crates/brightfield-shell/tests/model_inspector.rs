@@ -1028,11 +1028,11 @@ fn the_retype_picker_closes_when_another_column_is_selected() {
     );
 }
 
-/// **Retype chosen from a menu shows its picker, or says what it needs.** With the inspector rail
-/// shut and the Column section closed, it opens both, so the picker is drawn; with no column
-/// selected it opens nothing.
+/// **Retype chosen from a menu shows its picker, or opens nothing.** With the inspector rail shut
+/// and the Column section closed, it opens both, so the picker is drawn; with no column selected
+/// it opens no picker.
 #[test]
-fn retype_from_a_menu_opens_the_rail_or_says_it_needs_a_column() {
+fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
     use brightfield_shell::inspector::Section;
     use brightfield_workbench::arrangement::INSPECTOR_RAIL;
     let _held = folder_lock();
@@ -1051,14 +1051,16 @@ fn retype_from_a_menu_opens_the_rail_or_says_it_needs_a_column() {
     win.open_inspector();
     win.app.chart_doc_mut().select_column("name");
     win.frame(Vec::new());
-    if win
-        .app
-        .inspector_sections()
-        .iter()
-        .any(|(section, open)| *section == Section::Column && *open)
-    {
-        win.app.toggle_inspector_section(Section::Column);
-    }
+    let column_open = |win: &Window| {
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(section, open)| *section == Section::Column && *open)
+    };
+    assert!(column_open(&win), "the Column section is drawn open");
+    win.app.toggle_inspector_section(Section::Column);
+    win.frame(Vec::new());
+    assert!(!column_open(&win), "the Column section closed");
     win.toggle_inspector();
     assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL), "the rail shut");
 
@@ -1069,10 +1071,7 @@ fn retype_from_a_menu_opens_the_rail_or_says_it_needs_a_column() {
         "the rail opened"
     );
     assert!(
-        win.app
-            .inspector_sections()
-            .iter()
-            .any(|(section, open)| *section == Section::Column && *open),
+        column_open(&win),
         "the Column section opened: {:?}",
         win.app.inspector_sections()
     );
