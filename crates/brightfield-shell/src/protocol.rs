@@ -287,6 +287,22 @@ impl ProtocolInputs {
         self.table = Some(table);
     }
 
+    /// Hang the chart and dashboard files a Protocol folder holds on all four
+    /// graphs, as [`Self::hold_table`] does the generated dashboard. Called
+    /// after `hold_table`, so a saved dashboard that is the generated one's
+    /// node is not added a second time.
+    pub fn add_chart_files(&mut self, files: &[brightfield_protocol::chart_file::ChartFile]) {
+        let protocol = self.protocol.clone();
+        for graph in [
+            &mut self.graph_collapsed,
+            &mut self.graph_full,
+            &mut self.graph_exploded,
+            &mut self.graph_contracted,
+        ] {
+            brightfield_protocol::chart_file::add_chart_files(graph, &protocol, files);
+        }
+    }
+
     /// Adopt the newest record in the Protocol folder `dir` of a run of `protocol` that matches
     /// these steps ([`Self::adopt_run`]), noting whether it was a preview
     /// ([`crate::run::preview_ids`]).
@@ -479,6 +495,7 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     let mut inputs = inputs_from(&manifest, &sources);
     inputs.model_joins = ModelJoins::read(dir);
+    inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
     Ok(inputs)
 }
 
@@ -2711,22 +2728,35 @@ impl ProtocolModel {
         })
     }
 
-    /// The charts that read `table`: the dashboard nodes an edge out of it
-    /// reaches in the collapsed graph, in the order the graph lists its edges.
+    /// The charts that read `table`: the chart and dashboard nodes an edge out
+    /// of it reaches in the collapsed graph, then the dashboards reached from
+    /// those charts, each in the order the graph lists its edges and none twice.
     ///
-    /// [`Self::dashboard`] answers the first of these for the held table, which
-    /// is the page the canvas opens on. This answers all of them for any node,
-    /// which is what the Chart activity asks: none, one, or several.
+    /// [`Self::dashboard`] answers the first dashboard of these for the held
+    /// table, which is the page the canvas opens on. This answers all of them
+    /// for any node, which is what the Chart activity asks: none, one, or
+    /// several.
     #[must_use]
     pub fn charts_reading(&self, table: &AssetId) -> Vec<AssetId> {
         let graph = &self.graph_collapsed;
+        let kind_of = |id: &AssetId| graph.nodes.get(id).map(|n| n.kind);
         let mut charts: Vec<AssetId> = Vec::new();
         for edge in &graph.edges {
             if edge.from == *table
-                && graph
-                    .nodes
-                    .get(&edge.to)
-                    .is_some_and(|n| n.kind == AssetKind::Dashboard)
+                && matches!(
+                    kind_of(&edge.to),
+                    Some(AssetKind::Chart | AssetKind::Dashboard)
+                )
+                && !charts.contains(&edge.to)
+            {
+                charts.push(edge.to.clone());
+            }
+        }
+        let direct = charts.clone();
+        for edge in &graph.edges {
+            if direct.contains(&edge.from)
+                && kind_of(&edge.from) == Some(AssetKind::Chart)
+                && kind_of(&edge.to) == Some(AssetKind::Dashboard)
                 && !charts.contains(&edge.to)
             {
                 charts.push(edge.to.clone());
@@ -2735,24 +2765,70 @@ impl ProtocolModel {
         charts
     }
 
-    /// The table the chart `chart` reads: the tabular node an edge into it
-    /// comes from in the collapsed graph. `None` for a node that is not a chart,
-    /// or a chart no table feeds.
+    /// The tables the chart or dashboard `chart` reads: the tabular nodes an
+    /// edge into it comes from, then those that feed the charts it arranges, in
+    /// the collapsed graph and without repeats. Empty for a node that is
+    /// neither, or one no table feeds.
+    #[must_use]
+    pub fn tables_read_by(&self, chart: &AssetId) -> Vec<&AssetId> {
+        let graph = &self.graph_collapsed;
+        let is_chart = |id: &AssetId| {
+            graph
+                .nodes
+                .get(id)
+                .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+        };
+        if !is_chart(chart) {
+            return Vec::new();
+        }
+        fn tables_into<'g>(graph: &'g AssetGraph, target: &AssetId) -> Vec<&'g AssetId> {
+            graph
+                .edges
+                .iter()
+                .filter(|edge| {
+                    edge.to == *target
+                        && graph
+                            .nodes
+                            .get(&edge.from)
+                            .is_some_and(|n| n.kind.is_tabular())
+                })
+                .map(|edge| &edge.from)
+                .collect()
+        }
+        let mut tables = tables_into(graph, chart);
+        let arranged: Vec<&AssetId> = graph
+            .edges
+            .iter()
+            .filter(|e| {
+                e.to == *chart
+                    && graph
+                        .nodes
+                        .get(&e.from)
+                        .is_some_and(|n| n.kind == AssetKind::Chart)
+            })
+            .map(|e| &e.from)
+            .collect();
+        for feeder in arranged {
+            for table in tables_into(graph, feeder) {
+                if !tables.contains(&table) {
+                    tables.push(table);
+                }
+            }
+        }
+        let mut seen = Vec::new();
+        tables.retain(|t| {
+            let fresh = !seen.contains(t);
+            seen.push(*t);
+            fresh
+        });
+        tables
+    }
+
+    /// The first of [`Self::tables_read_by`]: the table the chart `chart`
+    /// reads. `None` for a node that is not a chart, or a chart no table feeds.
     #[must_use]
     pub fn table_read_by(&self, chart: &AssetId) -> Option<&AssetId> {
-        let graph = &self.graph_collapsed;
-        graph
-            .nodes
-            .get(chart)
-            .filter(|n| n.kind == AssetKind::Dashboard)?;
-        graph.edges.iter().find_map(|edge| {
-            (edge.to == *chart
-                && graph
-                    .nodes
-                    .get(&edge.from)
-                    .is_some_and(|n| n.kind.is_tabular()))
-            .then_some(&edge.from)
-        })
+        self.tables_read_by(chart).into_iter().next()
     }
 
     /// Whether `node` is a node of the collapsed graph a grid can list — the

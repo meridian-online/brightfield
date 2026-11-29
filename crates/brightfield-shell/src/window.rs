@@ -10254,8 +10254,8 @@ impl MeridianApp {
             FocusedNode::Table(table) => self
                 .chart_reading(table)
                 .map(|chart| (chart, table.clone())),
-            FocusedNode::Chart { node, table } => (model.dashboard() == Some(node)
-                && model.table() == Some(table))
+            FocusedNode::Chart { node, table } => (model.table() == Some(table)
+                && model.charts_reading(table).contains(node))
             .then(|| (node.clone(), table.clone())),
             FocusedNode::Model => None,
         }

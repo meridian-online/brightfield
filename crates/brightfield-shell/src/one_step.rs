@@ -427,6 +427,10 @@ impl OneStepProtocol {
         // Spelled against the manifest's name, as the graph spells the table: this file's own
         // name, unless it is the grid copy in an own-files Protocol named otherwise.
         inputs.hold_table(format!("asset.{}.{}", manifest.name, self.name));
+        inputs.add_chart_files(&crate::chart_files::chart_files_in(
+            &self.dir,
+            Some(&self.name),
+        ));
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());

@@ -36,6 +36,12 @@ use brightfield_spec::serialise_spec;
 
 use crate::spec_save::save_spec_atomic;
 
+/// The folder of a Protocol that holds its saved charts, one file each.
+pub const CHARTS_DIR: &str = "charts";
+
+/// The folder of a Protocol that holds its saved dashboards, one file each.
+pub const DASHBOARDS_DIR: &str = "dashboards";
+
 /// The subdirectory captured panels land in, beside `models/`.
 pub const PANELS_DIR: &str = "panels";
 
