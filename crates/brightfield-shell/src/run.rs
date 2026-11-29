@@ -148,15 +148,31 @@ pub const MODEL_ENV: &str = semantic::MODEL_DIR_ENV;
 /// Measured with the pinned DuckDB CLI on a fresh `HOME`: the community
 /// extension at the pin's version, pointed at the bundle's model, classified a
 /// fixture as it did with the model it downloads, which is the same model at
-/// the same registry revision, and wrote nothing under `~/.cache`.
+/// the same registry revision, and wrote nothing under `~/.cache`. A newer
+/// community extension than the pin would read this older model.
 ///
-/// `None` when no bundle is found or its model has no weights file — a `cargo
+/// Only a model whose files are the ones packaged is named
+/// ([`semantic::verified_model_dir`]), so a damaged one is never handed on in
+/// place of the one the extension would fetch. That check hashes the model,
+/// so its answer is kept for each bundle for the life of the process.
+///
+/// `None` when no bundle is found or its model fails that check — a `cargo
 /// run` or a test harness — and then the variable is left as the parent had it
 /// (`without_a_bundled_model_the_child_keeps_what_it_inherits`).
 #[must_use]
 pub fn bundled_model_beside(program: &Path) -> Option<PathBuf> {
-    let model = semantic::bundle_beside(program)?.join(semantic::MODEL_DIR);
-    model.join("model.safetensors").is_file().then_some(model)
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
+    let bundle = semantic::bundle_beside(program)?;
+    let mut verified = VERIFIED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    verified
+        .entry(bundle)
+        .or_insert_with_key(|bundle| semantic::verified_model_dir(bundle).ok())
+        .clone()
 }
 
 /// The query both DuckDBs answer for `--check-engine`: the release and the

@@ -107,10 +107,14 @@ fn bundle(dir: &Path, weights: bool) {
     ] {
         std::fs::write(dir.join(file), b"").unwrap();
     }
+    std::fs::write(model.join("label_map.json"), b"[]").unwrap();
     if weights {
         std::fs::write(model.join("model.safetensors"), b"").unwrap();
     }
 }
+
+/// The sha256 of an empty file.
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 fn same_dir(named: &str, expected: &Path) {
     assert_eq!(
@@ -162,6 +166,51 @@ fn arc_is_pointed_at_the_model_beside_a_tarball_binary() {
 
     assert!(out.succeeded, "{out:?}");
     same_dir(&out.stdout, &root.path().join("brightfield/finetype/model"));
+}
+
+/// A packaged bundle's manifest records each model file's hash, and a model
+/// whose weights it contradicts is not handed on.
+#[test]
+fn a_model_the_manifest_contradicts_is_not_handed_on() {
+    let root = tempfile::tempdir().unwrap();
+    let contents = root.path().join("Brightfield.app/Contents");
+    let program = contents.join("MacOS/brightfield");
+    prints_model_dir(&program);
+    let dir = contents.join("Resources/finetype");
+    bundle(&dir, true);
+    // Truncated weights: not the empty file the manifest recorded.
+    std::fs::write(dir.join("model/model.safetensors"), b"partial").unwrap();
+    std::fs::write(
+        dir.join("bundle-manifest.sha256"),
+        format!("{EMPTY_SHA256}  model/model.safetensors\n"),
+    )
+    .unwrap();
+
+    let out = arc_with_args(&Runner::at(&program), root.path(), &["--version"]);
+
+    assert!(out.succeeded, "{out:?}");
+    let inherited = std::env::var(MODEL_ENV).unwrap_or_else(|_| "unset".to_string());
+    assert_eq!(out.stdout, inherited, "a damaged model was handed on");
+}
+
+/// The same bundle with a manifest its files agree with is handed on.
+#[test]
+fn a_model_the_manifest_agrees_with_is_handed_on() {
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("brightfield/brightfield");
+    prints_model_dir(&program);
+    let dir = root.path().join("brightfield/finetype");
+    bundle(&dir, true);
+    std::fs::write(
+        dir.join("bundle-manifest.sha256"),
+        format!("{EMPTY_SHA256}  model/model.safetensors\n{EMPTY_SHA256}  finetype.dylib\n"),
+    )
+    .unwrap();
+
+    let out = arc_with_args(&Runner::at(&program), root.path(), &["--version"]);
+
+    assert!(out.succeeded, "{out:?}");
+    same_dir(&out.stdout, &dir.join("model"));
 }
 
 /// Watched redden with the weights check removed: a model directory with no
