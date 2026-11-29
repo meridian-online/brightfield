@@ -206,6 +206,9 @@ pub struct InspectorPane {
     /// Which section the window is drawing this pane's body for, and what the
     /// chart's sections drew. See [`SectionHandle`].
     sections: SectionHandle,
+    /// The retype picker the Column section draws under its commands, while
+    /// the window has opened one. See [`RetypeHandle`].
+    retype: RetypeHandle,
     /// The rows the chart's presenting mark draws, with the session and the
     /// generation they were counted at, so the Reads section counts once per
     /// change rather than once per frame.
@@ -408,6 +411,7 @@ impl InspectorPane {
             inspected: InspectedHandle::default(),
             commands: CommandsHandle::default(),
             sections: SectionHandle::default(),
+            retype: RetypeHandle::default(),
             rows_drawn: None,
         }
     }
@@ -424,6 +428,14 @@ impl InspectorPane {
     #[must_use]
     pub fn with_sections(mut self, sections: SectionHandle) -> Self {
         self.sections = sections;
+        self
+    }
+
+    /// This inspector, drawing the retype picker the window opens through
+    /// `retype`.
+    #[must_use]
+    pub fn with_retype(mut self, retype: RetypeHandle) -> Self {
+        self.retype = retype;
         self
     }
 
@@ -459,11 +471,133 @@ pub struct ColumnCommand {
 /// selected on the dashboard puts the Outline's cursor on its row, which is
 /// where these verbs read it.
 ///
-/// `retype-column` is not here: it retypes a column of the table the model
-/// pane has selected, and this section is not drawn while the model pane is
-/// open, so its row could only ever be greyed with a sentence no reader here
-/// can act on.
+/// [`RETYPE_COLUMN`] is not here: the window lists it on its own while the
+/// grid shows rows the model pane opened, since it retypes the column in the
+/// model, and a window with no model behind its grid lists no retype row
+/// (`what_can_be_done_lists_the_columns_commands_with_their_keys`).
 pub const COLUMN_VERBS: [&str; 3] = ["put-column-on-x", "put-column-on-y", "put-column-on-colour"];
+
+/// The verb that gives a column of a model's table another type. Listed in
+/// the Column section while the grid shows rows the model pane opened, where
+/// it opens a [`RetypeHandle`] picker on the selected column.
+pub const RETYPE_COLUMN: &str = "retype-column";
+
+/// The window's handle on the retype picker the Column section draws: opened
+/// by the window on the selected column of the model's table in the grid,
+/// drawn under the section's commands, and closed when it is answered or
+/// cancelled. The edit it makes waits here for the window to take after the
+/// dock draws, since the model it changes is the window's and not the chart
+/// document's.
+#[derive(Clone, Default)]
+pub struct RetypeHandle(Rc<RefCell<RetypeState>>);
+
+/// How many frames the retype picker has to scroll itself into view.
+const REVEAL_FRAMES: u8 = 8;
+
+#[derive(Default)]
+struct RetypeState {
+    picker: Option<crate::model_inspector::ModelPicker>,
+    /// The column selected in the grid when the picker opened, which the
+    /// window closes it for selecting another of.
+    column: Option<String>,
+    chosen: Vec<crate::model_inspector::ModelAction>,
+    drawn: crate::model_inspector::InspectorDrawn,
+    /// How many more frames the picker may scroll itself into view: it draws
+    /// under the section's commands, which can leave it below the rail's
+    /// bottom edge, out of sight of the row that opened it. The section's
+    /// scroll area measures its content a frame late, so the first frame's
+    /// scroll can fall short; it keeps scrolling until the picker is in view
+    /// or these run out.
+    reveal: u8,
+}
+
+impl RetypeHandle {
+    /// Open `picker` on `column`, the column selected in the grid, in place of
+    /// any open one.
+    pub fn open(&self, picker: crate::model_inspector::ModelPicker, column: &str) {
+        let mut state = self.0.borrow_mut();
+        state.picker = Some(picker);
+        state.column = Some(column.to_string());
+        state.drawn = crate::model_inspector::InspectorDrawn::default();
+        state.reveal = REVEAL_FRAMES;
+    }
+
+    /// Close the open picker, choosing nothing.
+    pub fn close(&self) {
+        let mut state = self.0.borrow_mut();
+        state.picker = None;
+        state.column = None;
+        state.drawn = crate::model_inspector::InspectorDrawn::default();
+    }
+
+    /// The column selected in the grid when the open picker opened.
+    #[must_use]
+    pub fn opened_on(&self) -> Option<String> {
+        let state = self.0.borrow();
+        state.picker.as_ref().and(state.column.clone())
+    }
+
+    /// The open picker, if one is.
+    #[must_use]
+    pub fn picker(&self) -> Option<crate::model_inspector::ModelPicker> {
+        self.0.borrow().picker.clone()
+    }
+
+    /// Change what the open picker has chosen, as its drop-downs do.
+    pub fn with_picker(&self, change: impl FnOnce(&mut crate::model_inspector::ModelPicker)) {
+        if let Some(picker) = self.0.borrow_mut().picker.as_mut() {
+            change(picker);
+        }
+    }
+
+    /// What the picker drew the last time it drew: its prompt and its
+    /// buttons with where they were laid out.
+    #[must_use]
+    pub fn drawn(&self) -> crate::model_inspector::InspectorDrawn {
+        self.0.borrow().drawn.clone()
+    }
+
+    /// The edits chosen since the last take.
+    pub fn take_chosen(&self) -> Vec<crate::model_inspector::ModelAction> {
+        std::mem::take(&mut self.0.borrow_mut().chosen)
+    }
+
+    /// Draw the open picker into `ui`, if one is open.
+    fn ui(&self, ui: &mut egui::Ui) {
+        let mut state = self.0.borrow_mut();
+        let RetypeState {
+            picker,
+            chosen,
+            drawn,
+            reveal,
+            ..
+        } = &mut *state;
+        let Some(open) = picker.as_mut() else {
+            return;
+        };
+        *drawn = crate::model_inspector::InspectorDrawn::default();
+        ui.add_space(spacing::SPACE_2);
+        let shown = ui.scope(|ui| crate::model_inspector::picker_ui(ui, open, chosen, drawn));
+        if *reveal > 0 {
+            if ui.clip_rect().contains_rect(shown.response.rect) {
+                *reveal = 0;
+            } else {
+                *reveal -= 1;
+                // At once rather than animated: the picker is what was asked
+                // for, and an animation's frames would be spent reaching it.
+                ui.scroll_to_rect_animation(
+                    shown.response.rect,
+                    Some(egui::Align::Center),
+                    egui::style::ScrollAnimation::none(),
+                );
+                ui.ctx().request_repaint();
+            }
+        }
+        if !shown.inner {
+            *picker = None;
+        }
+    }
+}
 
 /// A registry keystroke string (`shift-h`) as a keycap draws it on this host.
 #[must_use]
@@ -988,6 +1122,7 @@ impl InspectorPane {
             let commands = column_commands(doc, &column.column, self.commands.get());
             let drawn = column_body(ui, &column, self.table.get().as_ref(), &commands, cx.mode);
             doc.column_bar = drawn.bar;
+            self.retype.ui(ui);
             match drawn.chosen {
                 Some(command) if command.operation => {
                     doc.choose_column_operation(&column.column, command.verb);

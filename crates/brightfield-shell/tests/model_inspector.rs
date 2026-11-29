@@ -793,3 +793,290 @@ fn a_fold_joins_preview_casts_the_folded_side() {
         );
     }
 }
+
+impl Window {
+    /// Open the inspector rail with ⌘⌥B, where it is shut.
+    fn open_inspector(&mut self) {
+        use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+        if !self.app.rail_is_collapsed(INSPECTOR_RAIL) {
+            return;
+        }
+        self.toggle_inspector();
+        assert!(
+            !self.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "the rail opened"
+        );
+    }
+
+    /// Shut or open the inspector rail with ⌘⌥B.
+    fn toggle_inspector(&mut self) {
+        let modifiers = egui::Modifiers {
+            alt: true,
+            command: true,
+            mac_cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Default::default()
+        };
+        self.frame(vec![egui::Event::Key {
+            key: egui::Key::B,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]);
+        self.frame(Vec::new());
+    }
+
+    /// The two frames of a click at `at`, then one to settle.
+    fn click(&mut self, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(vec![egui::Event::PointerMoved(at), button(true)]);
+        self.frame(vec![button(false)]);
+        self.frame(Vec::new());
+    }
+
+    /// The Column section's retype row, when it lists one.
+    fn retype_row(&self) -> Option<brightfield_shell::inspector::ColumnCommand> {
+        self.app
+            .inspector_column_commands()
+            .into_iter()
+            .find(|c| c.verb == brightfield_shell::inspector::RETYPE_COLUMN)
+    }
+}
+
+/// The type a column of names cannot be cast to, so its retype is seen in the model and in the
+/// failures it makes.
+const INTEGER: &str = "representation.numeric.integer_number";
+
+/// **The inspector retypes the grid's column in the model behind it.** Over the rows of a table
+/// the model pane opened, the Column section lists Retype column for the selected column, with no
+/// key, since ⇧T is the pane's. It opens the picker on that column and the type the model gives
+/// it, in view in the rail, and Retype writes the type into the model and opens the table's rows again with the column
+/// still selected.
+#[test]
+fn the_inspector_retypes_the_grids_column_in_the_model() {
+    use brightfield_shell::model_inspector::ModelPicker;
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+    win.frame(Vec::new());
+    win.open_inspector();
+    win.app.chart_doc_mut().select_column("name");
+    win.frame(Vec::new());
+    assert!(
+        win.app.chart_doc().selected_column().is_some(),
+        "the dashboard selected name"
+    );
+
+    let row = win
+        .retype_row()
+        .expect("retype is listed over the model's rows");
+    assert_eq!(row.unavailable, None, "name is one of customers' columns");
+    assert_eq!(row.key, None, "the pane's key is not shown on the grid");
+
+    assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+    win.frame(Vec::new());
+    let retype = win.app.inspector_retype();
+    let Some(ModelPicker::Retype { dataset, field, .. }) = retype.picker() else {
+        panic!("a retype picker: {:?}", retype.picker());
+    };
+    assert_eq!((dataset.as_str(), field.as_str()), ("customers", "name"));
+
+    retype.with_picker(|picker| {
+        if let ModelPicker::Retype { finetype, .. } = picker {
+            *finetype = INTEGER.to_string();
+        }
+    });
+    // The picker scrolls itself into view over the frames after it opens.
+    for _ in 0..8 {
+        win.frame(Vec::new());
+    }
+    let drawn = win.app.inspector_retype().drawn();
+    let at = drawn
+        .picker
+        .iter()
+        .position(|label| label == "Retype")
+        .unwrap_or_else(|| panic!("no Retype button: {drawn:?}"));
+    let button = drawn.picker_rects[at];
+    let rail = win
+        .app
+        .region_rect(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+        .expect("the rail drew");
+    assert!(
+        rail.contains(button.center()),
+        "the Retype button {button:?} is outside the rail {rail:?}"
+    );
+    win.click(button.center());
+
+    let pane = win
+        .app
+        .model_pane()
+        .expect("the pane is kept behind the grid");
+    let typed = pane
+        .model
+        .datasets
+        .iter()
+        .find(|d| d.name == "customers")
+        .and_then(|d| d.fields.iter().find(|f| f.name == "name"))
+        .and_then(|f| f.meta.finetype.clone());
+    assert_eq!(
+        typed.as_deref(),
+        Some(INTEGER),
+        "the model holds the new type; {} toasts, the pane says {:?}, picker {:?}",
+        win.app.toasts().len(),
+        pane.status(),
+        win.app.inspector_retype().picker()
+    );
+    assert!(
+        win.app.inspector_retype().picker().is_none(),
+        "the picker closed"
+    );
+    assert!(win.app.is_model_behind_grid(), "the grid is up again");
+    assert_eq!(
+        win.app.chart_doc().selected_column_name(),
+        Some("name"),
+        "the column is still selected"
+    );
+}
+
+/// **Over a join's rows the retype row is greyed** with the sentence saying it needs one table's,
+/// and the picker does not open. With no model behind the grid the row is not listed at all
+/// (`what_can_be_done_lists_the_columns_commands_with_their_keys`).
+#[test]
+fn the_retype_row_needs_one_tables_rows() {
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    let pane = win.app.model_pane().unwrap();
+    let join = pane
+        .model
+        .relationships
+        .iter()
+        .find(|r| {
+            model_inspector::materialised(&pane.model, &r.from)
+                && model_inspector::materialised(&pane.model, &r.to)
+        })
+        .expect("a join between two tables")
+        .name
+        .clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Relationship(join)));
+    win.frame(Vec::new());
+    win.open_inspector();
+    let column = win
+        .app
+        .chart_doc()
+        .tile_columns()
+        .first()
+        .expect("the join's rows have a tile")
+        .column
+        .clone();
+    win.app.chart_doc_mut().select_column(&column);
+    win.frame(Vec::new());
+    let row = win
+        .retype_row()
+        .expect("retype is listed over the model's rows");
+    assert_eq!(
+        row.unavailable.as_deref(),
+        Some(brightfield_shell::window::RETYPE_NEEDS_A_TABLE)
+    );
+    assert!(!win.app.retype_selected_column(&ctx), "nothing opened");
+    assert!(win.app.inspector_retype().picker().is_none());
+}
+
+/// **The retype picker closes when another column is selected**, rather than retyping the column
+/// it opened on from under another column's description.
+#[test]
+fn the_retype_picker_closes_when_another_column_is_selected() {
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+    win.frame(Vec::new());
+    win.app.chart_doc_mut().select_column("name");
+    win.frame(Vec::new());
+    assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+    win.frame(Vec::new());
+    assert_eq!(
+        win.app.inspector_retype().opened_on().as_deref(),
+        Some("name")
+    );
+    let other = win
+        .app
+        .chart_doc()
+        .tile_columns()
+        .iter()
+        .map(|c| c.column.clone())
+        .find(|c| c != "name")
+        .expect("customers has another tiled column");
+    win.app.chart_doc_mut().select_column(&other);
+    win.frame(Vec::new());
+    assert!(
+        win.app.inspector_retype().picker().is_none(),
+        "the picker stayed open on name with {other} selected"
+    );
+}
+
+/// **Retype chosen from a menu shows its picker, or opens nothing.** With the inspector rail shut
+/// and the Column section closed, it opens both, so the picker is drawn; with no column selected
+/// it opens no picker.
+#[test]
+fn retype_from_a_menu_opens_the_rail_and_section_or_nothing() {
+    use brightfield_shell::inspector::Section;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+    win.frame(Vec::new());
+    assert!(
+        !win.app.retype_selected_column(&ctx),
+        "the picker opened with no column selected"
+    );
+    assert!(win.app.inspector_retype().picker().is_none());
+
+    win.open_inspector();
+    win.app.chart_doc_mut().select_column("name");
+    win.frame(Vec::new());
+    let column_open = |win: &Window| {
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(section, open)| *section == Section::Column && *open)
+    };
+    assert!(column_open(&win), "the Column section is drawn open");
+    win.app.toggle_inspector_section(Section::Column);
+    win.frame(Vec::new());
+    assert!(!column_open(&win), "the Column section closed");
+    win.toggle_inspector();
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL), "the rail shut");
+
+    assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+    win.frame(Vec::new());
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail opened"
+    );
+    assert!(
+        column_open(&win),
+        "the Column section opened: {:?}",
+        win.app.inspector_sections()
+    );
+    assert!(
+        !win.app.inspector_retype().drawn().picker.is_empty(),
+        "the picker drew"
+    );
+}
