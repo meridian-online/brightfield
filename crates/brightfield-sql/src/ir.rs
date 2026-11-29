@@ -603,6 +603,30 @@ pub enum QueryPlan {
         /// The power-of-two modulus; one row in `modulus` survives.
         modulus: u32,
     },
+
+    /// Each row of a table of shapes, with the grouped rows that match it
+    /// attached: `SELECT s.<shape_columns>, a.<values> FROM <shapes> AS s LEFT
+    /// JOIN (<input>) AS a ON s.<shapes_key> = a.<key>`.
+    ///
+    /// The shapes come first, so a shape no row matches is still in the result
+    /// with null values, and a group whose key matches no shape is not. `input`
+    /// is the aggregation that groups the rows by `key`; a selection narrows
+    /// the rows inside it, so it moves the values and never the shapes.
+    AttachShapes {
+        /// The grouped rows, one per `key`.
+        input: Box<QueryPlan>,
+        /// The table of shapes.
+        shapes: String,
+        /// The column of `shapes` that `key` matches.
+        shapes_key: String,
+        /// The column of `input` that names its shape.
+        key: String,
+        /// Columns of `shapes` carried into the result, by name.
+        shape_columns: Vec<String>,
+        /// Columns of `input` carried into the result, as the SQL that names
+        /// them there (an aggregate's alias, such as `__bf_count` or `"sales"`).
+        values: Vec<String>,
+    },
 }
 
 /// A sample rate that can only be a power of two.

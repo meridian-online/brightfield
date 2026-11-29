@@ -107,6 +107,10 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
         // A scalar aggregate has no grouping keys at all — every output column
         // is an aggregate, so there is nothing a navigation extent can name.
         QueryPlan::AggregateScalar { .. } => Pushdown::Decline,
+        // Shapes with grouped rows attached: the result's columns are the
+        // shapes' and the aggregates', never a row-level column an extent
+        // could name.
+        QueryPlan::AttachShapes { .. } => Pushdown::Decline,
         _ => Pushdown::Top,
     }
 }
@@ -504,6 +508,27 @@ mod tests {
         let rendered = format!("{predicate}");
         assert!(rendered.contains("\"latency\" >= 2"), "got: {rendered}");
         assert!(rendered.contains("\"latency\" <= 4"), "got: {rendered}");
+    }
+
+    /// Shapes with grouped rows attached carry no row-level column, so an
+    /// extent declines there rather than filtering the shapes above the join.
+    #[test]
+    fn attached_shapes_decline_a_navigation_extent() {
+        let plan = QueryPlan::AttachShapes {
+            input: Box::new(QueryPlan::Aggregation {
+                input: Box::new(source_plan()),
+                group_by: vec!["\"iso_a3\"".to_string()],
+                aggregates: vec!["COUNT(*) AS __bf_count".into()],
+            }),
+            shapes: "countries".to_string(),
+            shapes_key: "iso_a3".to_string(),
+            key: "iso_a3".to_string(),
+            shape_columns: vec!["geom".to_string()],
+            values: vec!["__bf_count".to_string()],
+        };
+        assert_eq!(axis_pushdown(&plan, "iso_a3"), Pushdown::Decline);
+        let pass = NavigationFilterPass::from_extents(Some(("lon", 0.0, 1.0)), None);
+        assert_eq!(pass.apply(plan.clone()), plan);
     }
 
     /// The bail. An axis naming an aggregate OUTPUT emits nothing at all —

@@ -897,6 +897,7 @@ dependencies = [
  "brightfield-sql",
  "calamine",
  "duckdb",
+ "indexmap",
  "libduckdb-sys",
  "serde_json",
  "sha2 0.10.9",

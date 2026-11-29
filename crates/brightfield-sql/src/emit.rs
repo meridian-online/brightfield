@@ -771,12 +771,14 @@ pub fn lower_mark_plan(spec: &Spec, mark_index: usize) -> Result<(QueryPlan, Str
             })?;
 
     let lowerers = default_lowerers();
+    let geometry_keys = IndexMap::new();
     let ctx = LowerCtx {
         data_sources: &spec.data,
         params: &spec.params,
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
+        geometry_keys: &geometry_keys,
     };
 
     let lowerer = find_lowerer(mark.kind, &lowerers);
@@ -831,6 +833,24 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
         QueryPlan::AggregateScalar { input, aggregates } => QueryPlan::AggregateScalar {
             input: Box::new(QueryPlan::Filter { input, predicate }),
             aggregates,
+        },
+        // The rows are grouped inside the join, and that is where a selection
+        // narrows them: every shape stays in the result and only its value
+        // moves. Above the join the rows' own columns are not in scope.
+        QueryPlan::AttachShapes {
+            input,
+            shapes,
+            shapes_key,
+            key,
+            shape_columns,
+            values,
+        } => QueryPlan::AttachShapes {
+            input: Box::new(apply_selection_filter(*input, predicate)),
+            shapes,
+            shapes_key,
+            key,
+            shape_columns,
+            values,
         },
         other => QueryPlan::Filter {
             input: Box::new(other),
@@ -1522,7 +1542,9 @@ pub fn as_bound_selection_default() -> SelectionNode {
 /// source column, so the projection is always safe there.
 fn plan_aggregates(plan: &QueryPlan) -> bool {
     match plan {
-        QueryPlan::Aggregation { .. } | QueryPlan::AggregateScalar { .. } => true,
+        QueryPlan::Aggregation { .. }
+        | QueryPlan::AggregateScalar { .. }
+        | QueryPlan::AttachShapes { .. } => true,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Bin { input, .. }
@@ -1549,7 +1571,8 @@ pub fn plan_returns_rows(plan: &QueryPlan) -> bool {
         QueryPlan::Aggregation { .. }
         | QueryPlan::AggregateScalar { .. }
         | QueryPlan::Bin { .. }
-        | QueryPlan::Singleton { .. } => false,
+        | QueryPlan::Singleton { .. }
+        | QueryPlan::AttachShapes { .. } => false,
         QueryPlan::Filter { input, .. }
         | QueryPlan::Projection { input, .. }
         | QueryPlan::Order { input, .. }
@@ -1589,6 +1612,48 @@ pub fn emit_all_queries(
 mod query_tests {
     use super::*;
     use brightfield_spec::{parse_spec, Format};
+
+    /// A geo layer whose table takes its shapes through a key: a selection
+    /// narrows the rows inside the grouping, under the join, so every shape is
+    /// still drawn and only the values move. The plan aggregates, so it is
+    /// neither sampled nor counted as rows.
+    #[test]
+    fn geo_with_a_key_takes_a_selection_inside_the_grouping() {
+        use crate::lower::{GeoLowerer, GeometryKey, MarkLower};
+        let src = "data:\n  t: [{ iso_a3: FRA, geom: x }]\nplot:\n  - mark: geo\n    data: { from: t }\n    fill: { count: }\n";
+        let spec = parse_spec(src, Format::Yaml).unwrap().spec;
+        let marks = collect_marks_with_paths(&spec);
+        let mut keys = IndexMap::new();
+        keys.insert(
+            "t".to_string(),
+            GeometryKey {
+                key: "iso_a3".to_string(),
+                shapes: "countries".to_string(),
+                shapes_key: "iso_a3".to_string(),
+            },
+        );
+        let ctx = LowerCtx {
+            data_sources: &spec.data,
+            params: &spec.params,
+            plot_px: None,
+            scales: brightfield_spec::layout::PlotScales::default(),
+            stack_offset: brightfield_spec::layout::StackOffset::default(),
+            geometry_keys: &keys,
+        };
+        let plan = GeoLowerer.lower(marks[0].0, &ctx).expect("lowers");
+        assert!(plan_aggregates(&plan));
+        assert!(!plan_returns_rows(&plan));
+        let filtered = apply_selection_filter(plan, Predicate::Expr("\"region\" = 'EU'".into()));
+        let sql = crate::render::render_query(&filtered, &mut Vec::new());
+        assert_eq!(
+            sql,
+            "SELECT * FROM (SELECT s.\"geom\", s.\"iso_a3\", s.\"name\", a.__bf_count \
+             FROM \"countries\" AS s LEFT JOIN \
+             (SELECT \"iso_a3\", CAST(COUNT(*) AS DOUBLE) AS __bf_count \
+             FROM (SELECT * FROM (SELECT * FROM \"t\") AS _f WHERE \"region\" = 'EU') AS _a GROUP BY 1) AS a \
+             ON s.\"iso_a3\" = a.\"iso_a3\") AS _o ORDER BY \"iso_a3\" ASC"
+        );
+    }
 
     // -----------------------------------------------------------------------
     // Param-effect routing — interpolation + plan_hash fold

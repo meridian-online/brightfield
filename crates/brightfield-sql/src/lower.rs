@@ -49,6 +49,26 @@ pub struct LowerCtx<'a> {
     /// tops off the raster. [`StackOffset::None`] for a plot that named no
     /// offset, which is the reading a spec written before this key had.
     pub stack_offset: StackOffset,
+    /// The tables whose geometry comes from another table through a key,
+    /// keyed by the table a mark reads. A `geo` layer over one of these that
+    /// aggregates groups its rows by the key and then attaches each shape,
+    /// rather than grouping every row by its copy of the geometry text, which
+    /// is the slow part of a choropleth. Empty when nothing declares a key;
+    /// the layer then groups by the geometry, which any Mosaic reader does.
+    pub geometry_keys: &'a IndexMap<String, GeometryKey>,
+}
+
+/// How a table takes its geometry from another table: `key`, a column of the
+/// table a mark reads, matches `shapes_key` in `shapes`, which holds one row
+/// per shape with its `geom` (GeoJSON text) and `name`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GeometryKey {
+    /// The column of the mark's table that names its shape.
+    pub key: String,
+    /// The table of shapes, one row per shape.
+    pub shapes: String,
+    /// The column of `shapes` that `key` matches.
+    pub shapes_key: String,
 }
 
 /// Trait for per-mark AST → IR lowering.
@@ -130,13 +150,29 @@ impl MarkLower for GeoLowerer {
                 })
             }
         };
+        let src = brightfield_spec::layout::resolve_geometry_column(mark);
+        let canon = brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN;
+
+        if let Some(agg) =
+            opt_aggregate(&mark.options, "fill").or_else(|| opt_aggregate(&mark.options, "r"))
+        {
+            let filter = data_filter_sql(extras);
+            return Ok(match ctx.geometry_keys.get(&source) {
+                Some(key) => keyed_geo_plan(&source, filter.as_deref(), key, &agg),
+                None => portable_geo_plan(
+                    &source,
+                    filter.as_deref(),
+                    &src,
+                    source_is_spatial(ctx, &source),
+                    &agg,
+                ),
+            });
+        }
+
         let base = QueryPlan::Source {
             table: source.clone(),
         };
         let filtered = apply_data_filter(extras, base);
-
-        let src = brightfield_spec::layout::resolve_geometry_column(mark);
-        let canon = brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN;
 
         if source_is_spatial(ctx, &source) {
             // GEOMETRY → GeoJSON VARCHAR, canonicalised to `geom`. The default
@@ -164,6 +200,105 @@ impl MarkLower for GeoLowerer {
                 columns: vec![format!("* EXCLUDE (\"{src}\"), \"{src}\" AS \"{canon}\"")],
             })
         }
+    }
+}
+
+/// The column of a shapes table that names each shape. A keyed geo layer
+/// carries it into its result for the tip to show, beside the geometry it
+/// draws and the key a click selects by.
+const SHAPE_NAME_COLUMN: &str = "name";
+
+/// A geo layer that aggregates over a table with no key to its shapes: the
+/// rows grouped by their own geometry, the form any Mosaic reader draws.
+///
+/// Rows with no geometry are left out rather than gathered into a group of
+/// their own, which would have no shape to fill. The groups are ordered by
+/// their geometry, since `GROUP BY` output order is unspecified and the
+/// renderer draws in row order.
+fn portable_geo_plan(
+    source: &str,
+    filter: Option<&str>,
+    src: &str,
+    spatial: bool,
+    agg: &(AggregateFunc, Option<String>),
+) -> QueryPlan {
+    let canon = quoted_name(brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN);
+    let column = quoted_name(src);
+    let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
+    let rows = QueryPlan::Filter {
+        input: Box::new(QueryPlan::Source {
+            table: source.to_string(),
+        }),
+        predicate: Predicate::Expr(format!("{column} IS NOT NULL{row_filter}")),
+    };
+    let geometry = if spatial {
+        format!("ST_AsGeoJSON({column}) AS {canon}")
+    } else if column == canon {
+        canon.clone()
+    } else {
+        format!("{column} AS {canon}")
+    };
+    QueryPlan::Order {
+        input: Box::new(QueryPlan::Aggregation {
+            input: Box::new(rows),
+            group_by: vec![geometry],
+            aggregates: vec![hex_aggregate_expr(agg)],
+        }),
+        keys: vec![(canon, SortDir::Asc)],
+    }
+}
+
+/// A geo layer that aggregates over a table whose geometry comes from a table
+/// of shapes through a key: the rows grouped by the key, then each shape
+/// attached.
+///
+/// Grouping the rows by a short key and attaching each shape once is far
+/// cheaper than grouping every row by its own copy of the shape's text; the
+/// engine's `geo_key_timing` test holds it within three times a plain
+/// `GROUP BY` of the key. A filter or a selection narrows the rows inside the
+/// grouping, under the join, so it moves the values and never the shapes. The
+/// shapes come
+/// first, so every shape is drawn and one with no rows has a null value. The
+/// result is ordered by the shapes' key, so the shapes draw in the same order
+/// every time.
+fn keyed_geo_plan(
+    source: &str,
+    filter: Option<&str>,
+    key: &GeometryKey,
+    agg: &(AggregateFunc, Option<String>),
+) -> QueryPlan {
+    let base = QueryPlan::Source {
+        table: source.to_string(),
+    };
+    let rows = match filter {
+        Some(f) => QueryPlan::Filter {
+            input: Box::new(base),
+            predicate: Predicate::Expr(f.to_string()),
+        },
+        None => base,
+    };
+    let aggregate = hex_aggregate_expr(agg);
+    let value = aggregate_output_column(&aggregate);
+    let mut shape_columns = vec![brightfield_spec::layout::DEFAULT_GEOMETRY_COLUMN.to_string()];
+    for column in [key.shapes_key.as_str(), SHAPE_NAME_COLUMN] {
+        if !shape_columns.iter().any(|c| c == column) {
+            shape_columns.push(column.to_string());
+        }
+    }
+    QueryPlan::Order {
+        input: Box::new(QueryPlan::AttachShapes {
+            input: Box::new(QueryPlan::Aggregation {
+                input: Box::new(rows),
+                group_by: vec![quoted_name(&key.key)],
+                aggregates: vec![aggregate],
+            }),
+            shapes: key.shapes.clone(),
+            shapes_key: key.shapes_key.clone(),
+            key: key.key.clone(),
+            shape_columns,
+            values: vec![value],
+        }),
+        keys: vec![(quoted_name(&key.shapes_key), SortDir::Asc)],
     }
 }
 
@@ -1586,10 +1721,10 @@ fn hex_aggregate_expr(agg: &(AggregateFunc, Option<String>)) -> AggregateExpr {
             };
             AggregateExpr::Call(AggregateCall {
                 func,
-                args: vec![format!("\"{col}\"")],
+                args: vec![quoted_name(col)],
                 filter: None,
                 cast: Some("DOUBLE".to_string()),
-                alias: Some(format!("\"{col}\"")),
+                alias: Some(quoted_name(col)),
             })
         }
     }
@@ -1783,6 +1918,7 @@ mod tests {
             plot_px: None,
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
+            geometry_keys: Box::leak(Box::new(IndexMap::new())),
         }
     }
 
@@ -1828,6 +1964,7 @@ mod tests {
             plot_px: None,
             scales: PlotScales::default(),
             stack_offset: StackOffset::default(),
+            geometry_keys: Box::leak(Box::new(IndexMap::new())),
         }
     }
 
@@ -1947,6 +2084,228 @@ mod tests {
             QueryPlan::Source {
                 table: "areas".to_string()
             }
+        );
+    }
+
+    // --- tests: a geo layer that aggregates ---
+
+    /// A LowerCtx with one source and the given geometry keys (leaked, like
+    /// `make_ctx`).
+    fn make_geo_ctx(
+        name: &str,
+        ds: brightfield_spec::ast::DataSource,
+        keys: Vec<(&str, GeometryKey)>,
+    ) -> LowerCtx<'static> {
+        let mut ctx = make_ctx_with_source(name, ds);
+        let map: IndexMap<String, GeometryKey> =
+            keys.into_iter().map(|(t, k)| (t.to_string(), k)).collect();
+        ctx.geometry_keys = Box::leak(Box::new(map));
+        ctx
+    }
+
+    fn inline_source() -> brightfield_spec::ast::DataSource {
+        brightfield_spec::ast::DataSource {
+            kind: brightfield_spec::ast::DataSourceKind::InlineRows(vec![]),
+            extras: IndexMap::new(),
+        }
+    }
+
+    fn spatial_source() -> brightfield_spec::ast::DataSource {
+        let mut extras = IndexMap::new();
+        extras.insert("type".to_string(), SpecValue::String("spatial".to_string()));
+        brightfield_spec::ast::DataSource {
+            kind: brightfield_spec::ast::DataSourceKind::File("world.json".to_string()),
+            extras,
+        }
+    }
+
+    fn countries_key() -> GeometryKey {
+        GeometryKey {
+            key: "iso_a3".to_string(),
+            shapes: "countries".to_string(),
+            shapes_key: "iso_a3".to_string(),
+        }
+    }
+
+    fn count() -> SpecValue {
+        SpecValue::Aggregate {
+            func: AggregateFunc::Count,
+            column: None,
+        }
+    }
+
+    fn sum_of(col: &str) -> SpecValue {
+        SpecValue::Aggregate {
+            func: AggregateFunc::Sum,
+            column: Some(col.to_string()),
+        }
+    }
+
+    fn with_filter(mut mark: Mark, filter: &str) -> Mark {
+        if let Some(MarkData::From { extras, .. }) = &mut mark.data {
+            extras.insert("filter".to_string(), SpecValue::String(filter.to_string()));
+        }
+        mark
+    }
+
+    fn geo_sql(mark: &Mark, ctx: &LowerCtx<'_>) -> String {
+        let plan = GeoLowerer.lower(mark, ctx).expect("lowers");
+        crate::render::render_query(&plan, &mut Vec::new())
+    }
+
+    #[test]
+    fn geo_without_aggregate_is_unchanged() {
+        // The SQL a geo layer with no aggregate lowered to before a layer could
+        // aggregate, written out, and the same SQL whether or not its table
+        // declares a key to the shapes: a key changes only what an aggregate
+        // groups by.
+        let cases: Vec<(brightfield_spec::ast::DataSource, Mark, &str)> = vec![
+            (
+                inline_source(),
+                geo_mark_from("t", vec![]),
+                "SELECT * FROM \"t\"",
+            ),
+            (
+                inline_source(),
+                geo_mark_from("t", vec![("fill", SpecValue::String("pop".into()))]),
+                "SELECT * FROM \"t\"",
+            ),
+            (
+                inline_source(),
+                with_filter(geo_mark_from("t", vec![]), "x > 1"),
+                "SELECT * FROM (SELECT * FROM \"t\") AS _f WHERE x > 1",
+            ),
+            (
+                inline_source(),
+                geo_mark_from("t", vec![("geometry", SpecValue::String("shape".into()))]),
+                "SELECT * EXCLUDE (\"shape\"), \"shape\" AS \"geom\" FROM (SELECT * FROM \"t\") AS _p",
+            ),
+            (
+                spatial_source(),
+                geo_mark_from("t", vec![]),
+                "SELECT * REPLACE (ST_AsGeoJSON(\"geom\") AS \"geom\") FROM (SELECT * FROM \"t\") AS _p",
+            ),
+        ];
+        for (ds, mark, expected) in cases {
+            let plain = make_ctx_with_source("t", ds.clone());
+            assert_eq!(geo_sql(&mark, &plain), expected);
+            let keyed = make_geo_ctx("t", ds, vec![("t", countries_key())]);
+            assert_eq!(geo_sql(&mark, &keyed), expected);
+        }
+    }
+
+    #[test]
+    fn geo_count_without_a_key_groups_by_geometry() {
+        // The portable shape: group the rows by their geometry, leaving out the
+        // rows that have none so they never form a group of their own.
+        let ctx = make_geo_ctx("t", inline_source(), vec![]);
+        let mark = geo_mark_from("t", vec![("fill", count())]);
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT \"geom\", CAST(COUNT(*) AS DOUBLE) AS __bf_count \
+             FROM (SELECT * FROM (SELECT * FROM \"t\") AS _f WHERE \"geom\" IS NOT NULL) AS _a \
+             GROUP BY 1) AS _o ORDER BY \"geom\" ASC"
+        );
+
+        // A data filter joins the null test; a measure keeps its column's name.
+        let mark = with_filter(geo_mark_from("t", vec![("fill", sum_of("sales"))]), "x > 1");
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT \"geom\", CAST(sum(\"sales\") AS DOUBLE) AS \"sales\" \
+             FROM (SELECT * FROM (SELECT * FROM \"t\") AS _f WHERE \"geom\" IS NOT NULL AND (x > 1)) AS _a \
+             GROUP BY 1) AS _o ORDER BY \"geom\" ASC"
+        );
+
+        // An aggregate on `r` groups the same way.
+        let mark = geo_mark_from("t", vec![("r", count())]);
+        assert!(geo_sql(&mark, &ctx).contains("GROUP BY 1"));
+
+        // A table with a key to some OTHER table still takes the portable shape.
+        let ctx = make_geo_ctx("t", inline_source(), vec![("other", countries_key())]);
+        let mark = geo_mark_from("t", vec![("fill", count())]);
+        assert!(geo_sql(&mark, &ctx).starts_with("SELECT * FROM (SELECT \"geom\", "));
+    }
+
+    #[test]
+    fn geo_count_without_a_key_names_its_geometry_column() {
+        // A custom `geometry:` column is grouped under the canonical `geom`, and
+        // a spatial column is grouped as its GeoJSON text.
+        let ctx = make_geo_ctx("t", inline_source(), vec![]);
+        let mark = geo_mark_from(
+            "t",
+            vec![
+                ("geometry", SpecValue::String("shape".into())),
+                ("fill", count()),
+            ],
+        );
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT \"shape\" AS \"geom\", CAST(COUNT(*) AS DOUBLE) AS __bf_count \
+             FROM (SELECT * FROM (SELECT * FROM \"t\") AS _f WHERE \"shape\" IS NOT NULL) AS _a \
+             GROUP BY 1) AS _o ORDER BY \"geom\" ASC"
+        );
+        let ctx = make_geo_ctx("t", spatial_source(), vec![]);
+        let mark = geo_mark_from("t", vec![("fill", count())]);
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT ST_AsGeoJSON(\"geom\") AS \"geom\", CAST(COUNT(*) AS DOUBLE) AS __bf_count \
+             FROM (SELECT * FROM (SELECT * FROM \"t\") AS _f WHERE \"geom\" IS NOT NULL) AS _a \
+             GROUP BY 1) AS _o ORDER BY \"geom\" ASC"
+        );
+    }
+
+    #[test]
+    fn geo_count_with_a_key_aggregates_first_then_attaches_shapes() {
+        // Group the rows by the key, then attach each shape: the shapes come
+        // first, so a shape with no rows is still drawn, with a null fill. The
+        // shapes' key and name are carried through for the click and the tip.
+        let ctx = make_geo_ctx(
+            "orders_countries",
+            inline_source(),
+            vec![("orders_countries", countries_key())],
+        );
+        let mark = geo_mark_from("orders_countries", vec![("fill", count())]);
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT s.\"geom\", s.\"iso_a3\", s.\"name\", a.__bf_count \
+             FROM \"countries\" AS s LEFT JOIN \
+             (SELECT \"iso_a3\", CAST(COUNT(*) AS DOUBLE) AS __bf_count FROM (SELECT * FROM \"orders_countries\") AS _a GROUP BY 1) AS a \
+             ON s.\"iso_a3\" = a.\"iso_a3\") AS _o ORDER BY \"iso_a3\" ASC"
+        );
+
+        // A data filter goes on the rows, inside the grouping.
+        let mark = with_filter(
+            geo_mark_from("orders_countries", vec![("fill", sum_of("revenue"))]),
+            "x > 1",
+        );
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT s.\"geom\", s.\"iso_a3\", s.\"name\", a.\"revenue\" \
+             FROM \"countries\" AS s LEFT JOIN \
+             (SELECT \"iso_a3\", CAST(sum(\"revenue\") AS DOUBLE) AS \"revenue\" \
+             FROM (SELECT * FROM (SELECT * FROM \"orders_countries\") AS _f WHERE x > 1) AS _a GROUP BY 1) AS a \
+             ON s.\"iso_a3\" = a.\"iso_a3\") AS _o ORDER BY \"iso_a3\" ASC"
+        );
+    }
+
+    #[test]
+    fn geo_with_a_key_quotes_every_name() {
+        // Quotes inside a table or column name are doubled, never left to end
+        // the identifier early.
+        let key = GeometryKey {
+            key: "pays d'origine".to_string(),
+            shapes: "wo\"rld".to_string(),
+            shapes_key: "co\"de".to_string(),
+        };
+        let ctx = make_geo_ctx("o\"rders", inline_source(), vec![("o\"rders", key)]);
+        let mark = geo_mark_from("o\"rders", vec![("fill", sum_of("mon\"tant"))]);
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT s.\"geom\", s.\"co\"\"de\", s.\"name\", a.\"mon\"\"tant\" \
+             FROM \"wo\"\"rld\" AS s LEFT JOIN \
+             (SELECT \"pays d'origine\", CAST(sum(\"mon\"\"tant\") AS DOUBLE) AS \"mon\"\"tant\" \
+             FROM (SELECT * FROM \"o\"\"rders\") AS _a GROUP BY 1) AS a \
+             ON s.\"co\"\"de\" = a.\"pays d'origine\") AS _o ORDER BY \"co\"\"de\" ASC"
         );
     }
 

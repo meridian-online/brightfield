@@ -46,6 +46,8 @@ managed-duckdb = ["dep:libduckdb-sys", "libduckdb-sys/managed-linked"]
 
 [dev-dependencies]
 tempfile = "3"
+# The geo lowering's context takes its maps as `IndexMap`s.
+indexmap = { workspace = true }
 
 # The workspace's lints, restated: a member's `[lints]` table either inherits the
 # workspace's whole table or carries its own, never both. The one difference is
