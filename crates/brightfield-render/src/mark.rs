@@ -5523,8 +5523,8 @@ pub struct GeoRenderer {
     pub scheme: SequentialScheme,
 }
 
-/// The projected bounding box `(u_min, u_max, v_min, v_max)` over every vertex
-/// of every feature in a geo batch's [`DEFAULT_GEOMETRY_COLUMN`], or `None` when
+/// The projected bounding box `(u_min, u_max, v_min, v_max)` of the features
+/// in a geo batch's [`DEFAULT_GEOMETRY_COLUMN`], or `None` when
 /// that column is absent / empty / unparseable (the caller then widens no
 /// scale). Under [`Projection::Equirectangular`] it is the box in degrees of
 /// longitude and latitude, which is what `crate::scale::infer_scales_multi`
@@ -5653,8 +5653,9 @@ impl MarkRenderer for GeoRenderer {
     /// ramp for a choropleth. There is no inferable positional column (the geom
     /// column is a string), so `merge_linear_scale` CREATES the x/y scales here.
     ///
-    /// **A `geo` layer drawn in its plot's scales fits nothing**
-    /// ([`ChannelMap::draws_in_plot_scales`]). There the plot's x and y are
+    /// **A `geo` layer drawn in its plot's scales fits no domain of its own**
+    /// ([`ChannelMap::draws_in_plot_scales`]), held by
+    /// `a_geo_backdrop_leaves_fixed_axes_and_a_zoom_to_the_scatter`. There the plot's x and y are
     /// cartesian axes another layer's longitude and latitude columns gave
     /// domains, and the geometry's degrees are in the same units, so the shapes
     /// draw through those scales as they stand: a grey countries layer behind
@@ -5732,8 +5733,9 @@ impl MarkRenderer for GeoRenderer {
     /// Geo draws no cartesian frame — it projects its own coordinate space and
     /// reads as a map — except when it is drawn in its plot's cartesian scales
     /// ([`ChannelMap::draws_in_plot_scales`]): a backdrop behind a scatter of
-    /// longitudes and latitudes leaves the scatter its axes, its labels and
-    /// every axis key the plot writes.
+    /// longitudes and latitudes leaves the scatter its axes and its labels, and
+    /// the plot's axis keys still apply
+    /// (`a_geo_backdrop_beside_a_scatter_keeps_the_plot_cartesian`).
     fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
         !channel_map.draws_in_plot_scales()
     }

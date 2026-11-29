@@ -2401,7 +2401,7 @@ pub fn infer_scales_multi_in(
 /// navigated frame is not widened back to the whole backdrop, and before a
 /// `Domain: Fixed` pin is captured. An axis the plot writes `Fixed` for is
 /// left to the other layers, since a backdrop of the whole world would
-/// otherwise become the pin and move every point.
+/// otherwise become the pin and move the scatter's points.
 fn widen_by_backdrop_geometry(
     set: &mut ScaleSet,
     entries: &[(&RecordBatch, &ChannelMap)],
