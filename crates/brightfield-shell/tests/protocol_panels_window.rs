@@ -1067,6 +1067,36 @@ fn escape_goes_back_to_the_tiles() {
     assert_eq!(win.selected(), None);
 }
 
+/// Esc puts a row dropped from a collapsed ribbon away before it goes back
+/// to the tiles: the row stands over the panel, so the key is the row's.
+#[test]
+fn escape_puts_a_dropped_ribbon_row_away_before_it_goes_back_to_the_tiles() {
+    let ran = ran_fixture(CO2);
+    let mut win = Window::over(open(&ran.dir));
+    let at = win.open_bar_tile();
+    win.app.open_queue().ask_verb("toggle-ribbon");
+    win.settle();
+    assert!(win.app.ribbon().collapsed);
+    let tab = win
+        .app
+        .ribbon_tab_rects()
+        .iter()
+        .find(|(pick, _)| {
+            *pick == brightfield_shell::ribbon::RibbonPick::Stage(
+                brightfield_keys::ribbon::Stage::Publish,
+            )
+        })
+        .map(|(_, rect)| *rect)
+        .expect("the title band drew the Publish tab");
+    win.click(tab.center());
+    assert!(win.app.ribbon().dropdown, "the tab dropped no row");
+    win.key(egui::Key::Escape);
+    assert!(!win.app.ribbon().dropdown, "Esc left the row down");
+    assert_eq!(win.selected(), Some(at), "Esc went back under the row");
+    win.key(egui::Key::Escape);
+    assert_eq!(win.selected(), None, "the next Esc did not go back");
+}
+
 /// Each way back stands down while the open panel holds an edit no file does.
 #[test]
 fn every_way_back_is_refused_over_an_unsaved_edit() {

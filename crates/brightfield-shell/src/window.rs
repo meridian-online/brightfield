@@ -7595,6 +7595,17 @@ impl MeridianApp {
                 i.events = rest;
             });
         }
+        // A row dropped from a collapsed ribbon stands over the window as a menu does, so Esc
+        // is its way out before it is any handler's beneath it: going back from a panel,
+        // dropping an operation or letting go of a selection.
+        if self.ribbon.dropdown
+            && self.overlay.is_none()
+            && !menus_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.ribbon.close_dropdown();
+            ctx.request_repaint();
+        }
         // The spine's pick, ahead of every other handler: while the spine picks a table for
         // an operation, its five keys are the pick's.
         self.spine_pick_keys(&ctx);
