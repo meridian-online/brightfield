@@ -16,11 +16,11 @@ steps:
     with:
       out: data/yellow_tripdata_2026-01.parquet
       url: https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2026-01.parquet
-    description: Fetch January 2026's yellow taxi trips from the NYC Taxi and Limousine Commission
+    description: 'Fetch January 2026''s yellow taxi trips from the NYC Taxi and Limousine Commission''s own file, so the analysis starts from the published record'
   - name: raw_trips
     sql: models/01_raw_trips.sql
-    description: Load January 2026's yellow taxi trips as the TLC publishes them
+    description: 'Load the trips exactly as the TLC publishes them, so each later step can be checked against the source'
   - name: trips
     sql: models/02_trips.sql
-    description: 'The trips the dashboard reads: those picked up in January 2026, with the hour and day of the week, the distance capped at 30 miles, whether the pickup was at one of the three airports, and whether the record is complete'
+    description: 'Keep only trips picked up in January 2026, since a monthly file can carry trips dated outside it; take each pickup''s hour and weekday, which the dashboard draws the city''s rhythms from; cap distance at 30 miles so a few bad meter readings do not stretch the scale; and mark airport pickups and incomplete records, so each can be told apart in the pictures'
 assets: {}

@@ -193,13 +193,12 @@ fn a_key_off_a_cell_says_why_instead_of_nothing() {
 }
 
 #[test]
+#[ignore = "a chart opened with no Protocol behind it has no grid to read since the ledger's \
+            Rows spot was retired: the split pairs a generated dashboard with its table, and the \
+            chart is neither; whether such a chart gets a grid again is an open product question"]
 fn a_window_with_no_protocol_still_opens_the_where_field() {
     let mut win = OpWindow::on_live_chart("scatter.yaml");
     assert!(!win.app.has_protocol_to_save());
-    // The grid in its other spot, where this layout draws it.
-    if win.app.chart_doc().grid_drawn().is_none() {
-        win.palette("move-grid");
-    }
     win.focus_grid();
     win.app.chart_doc_mut().grid_cursor =
         Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });

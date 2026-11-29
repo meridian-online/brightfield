@@ -29,7 +29,7 @@ use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_workbench::{GridLayout, GridSpot, RunState, SavedLayout};
+use brightfield_workbench::{GridLayout, RunState, SavedLayout};
 
 /// Held for the whole of any test that changes the working directory.
 static CWD: Mutex<()> = Mutex::new(());
@@ -296,29 +296,6 @@ impl Window {
         );
     }
 
-    /// Press `spot` on the grid's own spot switch, wherever the grid drew it,
-    /// and read the state back — `tests/grid_spot.rs`'s `click_spot_switch`.
-    fn send_the_grid_to(&mut self, spot: GridSpot) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_spot_switch
-            .as_ref()
-            .expect("the grid's header band drew its spot switch")
-            .states
-            .iter()
-            .find(|(s, _)| *s == spot)
-            .expect("the switch offers that spot")
-            .1
-            .center();
-        self.click(at);
-        assert_eq!(
-            self.app.grid_spot(),
-            spot,
-            "the click at {at:?} did not throw the grid's spot switch"
-        );
-    }
-
     /// **Save, through the gesture a person has**: the chart palette on
     /// `space`, the verb typed, confirmed with enter —
     /// `one_step_protocol.rs`'s `save_through_the_palette`, which says why a
@@ -496,8 +473,8 @@ fn a_protocol_saved_over_a_relative_path_reopens_from_a_third_directory() {
 /// ```
 ///
 /// The grid's state is what a later launch has to find under the row, so it
-/// is set to the two values a fresh open does not start in: rows in the
-/// canvas is what an open that found nothing would draw, and this is neither.
+/// is set to the value a fresh open does not start in: rows is what an open
+/// that found nothing would draw, and this is columns.
 fn save_the_housing_screen_from(cwd: &Cwd, launch: &Path, data: &Path) -> SavedLayout {
     std::fs::copy(housing(), data.join(HOUSING_FILE)).expect("the housing fixture copies");
     cwd.enter(launch);
@@ -506,7 +483,6 @@ fn save_the_housing_screen_from(cwd: &Cwd, launch: &Path, data: &Path) -> SavedL
         .unwrap_or_else(|e| panic!("open {chosen}: {e}"));
     let mut first = Window::with_layout(boot, default_layout());
     first.transpose_the_grid();
-    first.send_the_grid_to(GridSpot::Ledger);
     first.save_through_the_palette();
     assert!(
         data.join("arcform.yaml").is_file(),
@@ -586,9 +562,9 @@ fn a_protocol_saved_from_a_directory_that_is_removed_still_reopens_with_its_layo
         "the reopened window read another file"
     );
     assert_eq!(
-        (next.app.grid_layout(), next.app.grid_spot()),
-        (GridLayout::Columns, GridSpot::Ledger),
-        "the reopened Protocol lost the grid layout and spot it was saved with"
+        next.app.grid_layout(),
+        GridLayout::Columns,
+        "the reopened Protocol lost the grid layout it was saved with"
     );
 }
 
@@ -602,7 +578,7 @@ fn a_protocol_saved_from_a_directory_that_is_removed_still_reopens_with_its_layo
 /// ```
 ///
 /// The second launch is the command line: it opens the manifest, and the
-/// window it builds has to find the grid layout and spot the first launch
+/// window it builds has to find the grid layout the first launch
 /// saved under the same document. It saves again, so the second spelling
 /// reaches the layout's rows, and the door of a third launch is read for what
 /// it holds.
@@ -623,7 +599,7 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
     let boot = Boot::open_sampled(spec, Flow::Vertical, None, None)
         .unwrap_or_else(|e| panic!("open {spec} from {}: {e}", other.display()));
     let mut second = Window::with_layout(boot, layout);
-    let found = (second.app.grid_layout(), second.app.grid_spot());
+    let found = second.app.grid_layout();
     second.save_through_the_palette();
     let layout = second.app.layout().clone();
     drop(second);
@@ -642,8 +618,8 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
     // still saves a row, and the count is what says whether it saved a second.
     assert_eq!(
         found,
-        (GridLayout::Columns, GridSpot::Ledger),
-        "opened by {spec} from {}, the window did not find the grid layout and spot the \
+        GridLayout::Columns,
+        "opened by {spec} from {}, the window did not find the grid layout the \
          Protocol was saved with — the layout keys its row by the path Save wrote",
         other.display()
     );
@@ -656,14 +632,14 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
         .clone();
     door.click(row.rect.center());
     assert_eq!(
-        (door.app.grid_layout(), door.app.grid_spot()),
-        (GridLayout::Columns, GridSpot::Ledger),
-        "the reopen from the door lost the grid layout and spot"
+        door.app.grid_layout(),
+        GridLayout::Columns,
+        "the reopen from the door lost the grid layout"
     );
 }
 
 /// **A document named on the command line by a relative path finds the grid
-/// layout and spot remembered under its absolute path, on three of the four
+/// layout remembered under its absolute path, on three of the four
 /// routes the command line has to a document: a data file, a one-step
 /// Protocol and a chart spec.**
 ///
@@ -707,7 +683,6 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
             "remembered",
             RunState::NeverRun,
             GridLayout::Columns,
-            GridSpot::Ledger,
             1_000,
         );
         cwd.enter(&launch);
@@ -716,8 +691,8 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
             .unwrap_or_else(|e| panic!("open {spec}: {e}"));
         let app = MeridianApp::headless_with_layout(boot, layout, Mode::Light);
         assert_eq!(
-            (app.grid_layout(), app.grid_spot()),
-            (GridLayout::Columns, GridSpot::Ledger),
+            app.grid_layout(),
+            GridLayout::Columns,
             "{route}, opened by {spec} from {}, did not find the layout remembered under {}",
             launch.display(),
             base.join("data").join(file).display()

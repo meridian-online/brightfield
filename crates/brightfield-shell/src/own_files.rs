@@ -1481,14 +1481,15 @@ pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
 ///
 /// # Errors
 ///
-/// The reason when the folder holds no record of its tables, the run fails, or the raw table
-/// cannot be profiled.
+/// The reason when the folder holds no record of its tables, its source file is missing, the run
+/// fails, or the raw table cannot be profiled.
 pub fn reopen_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
         sources: read_sources(dir)?,
         profiles: Vec::new(),
     };
+    sources_present(&p.dir, &p.sources)?;
     run_loads(&p, runner)?;
     profile(&mut p)?;
     Ok(p)
@@ -1506,14 +1507,15 @@ pub fn reopen_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
 ///
 /// # Errors
 ///
-/// The reason when the folder holds no record of its tables, its manifest cannot be read, the
-/// temporary manifest cannot be written, the load fails, or the raw table cannot be profiled.
+/// The reason when the folder holds no record of its tables, a source file it names is missing,
+/// its manifest cannot be read, the temporary manifest cannot be written, the load fails, or the raw table cannot be profiled.
 pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
         sources: read_sources(dir)?,
         profiles: Vec::new(),
     };
+    sources_present(&p.dir, &p.sources)?;
     let manifest_path = dir.join("arcform.yaml");
     let text = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
@@ -1630,9 +1632,10 @@ pub fn listed() -> Vec<PathBuf> {
 /// # Errors
 ///
 /// The reason when the folder holds no record of its tables or no model Brightfield reads, a
-/// step cannot be written, the run fails, or the raw tables cannot be profiled.
+/// source file it names is missing, a step cannot be written, the run fails, or the raw tables cannot be profiled.
 pub fn reopen(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let sources = read_sources(dir)?;
+    sources_present(dir, &sources)?;
     let model_path = dir.join(MODEL_FILE);
     let text = std::fs::read_to_string(&model_path)
         .map_err(|e| format!("{}: {e}", model_path.display()))?;
@@ -1760,6 +1763,42 @@ pub fn source_files(dir: &Path) -> Option<Vec<PathBuf>> {
         }
     }
     Some(files)
+}
+
+/// Whether `path` is known not to be there, itself or a folder above it. A path whose lookup fails
+/// for another reason is not known to be missing. Under App Sandbox a lookup is allowed where a
+/// read is not, so a path no grant covers still answers whether it exists.
+#[must_use]
+pub fn is_missing(path: &Path) -> bool {
+    matches!(path.try_exists(), Ok(false))
+}
+
+/// **Every source file the record of `dir` names is still there**, a relative one read from `dir`,
+/// or the reason naming those that are not. Checked before a reopen runs anything, so the analyst
+/// reads which file is gone rather than what DuckDB says when the load finds nothing at its path.
+fn sources_present(dir: &Path, set: &SourceSet) -> Result<(), String> {
+    let mut gone: Vec<String> = Vec::new();
+    for table in &set.tables {
+        let file = dir.join(&table.file);
+        let named = file.display().to_string();
+        if is_missing(&file) && !gone.contains(&named) {
+            gone.push(named);
+        }
+    }
+    match gone.as_slice() {
+        [] => Ok(()),
+        [one] => Err(format!(
+            "The source file {one} is missing: it was moved or deleted since the Protocol was \
+             made, or the drive it is on is not connected. Put it back there, then open the \
+             Protocol again."
+        )),
+        _ => Err(format!(
+            "The source files {} are missing: they were moved or deleted since the Protocol was \
+             made, or the drive they are on is not connected. Put them back there, then open the \
+             Protocol again.",
+            gone.join(" and ")
+        )),
+    }
 }
 
 /// The tables and skipped files [`write_sources`] recorded in `dir`.

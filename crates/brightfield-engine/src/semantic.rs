@@ -530,7 +530,8 @@ pub const MODEL_DIR: &str = "model";
 pub const SCHEMA_CATALOGUE: &str = "taxonomy-schemas.json";
 
 /// The environment variable the FineType extension reads to find its model.
-const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
+/// Unset, the extension downloads one into the Hugging Face cache.
+pub const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
 
 /// A FineType extension + model + schema catalogue, loaded into one DuckDB
 /// connection and proved to work before it is handed out.
@@ -945,6 +946,51 @@ fn verify_against_manifest_except(
         }
     }
     Ok(())
+}
+
+/// The model directory of the bundle in `dir`, once the model's own files are
+/// the ones that were packaged: its weights and label map are there, and the
+/// files under [`MODEL_DIR`] the manifest names have the bytes it recorded
+/// (`a_model_the_manifest_contradicts_is_not_handed_on` in the shell's
+/// `tests/finetype_helper.rs`).
+///
+/// For a process that hands the model on rather than loading it, as a run
+/// hands it to arc's DuckDB CLI in `FINETYPE_MODEL_DIR`. It makes the checks of
+/// [`FinetypeBundle::open`]'s that are about the model and not the extension,
+/// so a truncated or swapped model is not handed on in place of the one the
+/// extension would otherwise fetch. The canary and the catalogue's coverage
+/// are the window's, made when it loads the extension.
+///
+/// A bundle with no manifest passes, as in [`verify_against_manifest`].
+///
+/// # Errors
+///
+/// No weights or label map, a manifest that names no file under the model
+/// directory, or a model file whose bytes the manifest contradicts.
+pub fn verified_model_dir(dir: &Path) -> Result<PathBuf, String> {
+    let model = dir.join(MODEL_DIR);
+    for file in ["model.safetensors", LABEL_MAP_FILE] {
+        if !model.join(file).is_file() {
+            return Err(format!("{MODEL_DIR}/{file} is missing"));
+        }
+    }
+    let Some(entries) = manifest_entries(dir)? else {
+        return Ok(model);
+    };
+    let prefix = format!("{MODEL_DIR}/");
+    let others: Vec<&str> = entries
+        .iter()
+        .map(|(_, rel)| rel.as_str())
+        .filter(|rel| !rel.starts_with(&prefix))
+        .collect();
+    if others.len() == entries.len() {
+        return Err(format!(
+            "the manifest names no file under {MODEL_DIR}/, so the model is unchecked"
+        ));
+    }
+    let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    verify_against_manifest_except(dir, &conn, &others)?;
+    Ok(model)
 }
 
 /// The bundle manifest's entries as `(lowercase sha256, path)`, or `None` when
