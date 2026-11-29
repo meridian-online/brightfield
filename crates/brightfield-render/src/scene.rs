@@ -3961,8 +3961,8 @@ mod tests {
     /// A grey countries layer behind a scatter of earthquakes, on a plot that
     /// names no projection, leaves the plot cartesian: it keeps its frame and
     /// axes, records no projection on its scales, the axis keys still apply
-    /// (`xReverse` turns x), and the backdrop's extent widens the unfixed axes
-    /// as a layer's rows do.
+    /// (`xReverse` turns x), and the axes are the scatter's, whatever the
+    /// backdrop's extent.
     #[test]
     fn a_geo_backdrop_beside_a_scatter_keeps_the_plot_cartesian() {
         let world = rectangle((-170.0, 170.0), (-55.0, 80.0));
@@ -3985,8 +3985,18 @@ mod tests {
             axis_keys_apply(&scales),
             "the axis keys still have axes to act on"
         );
-        assert_eq!(linear_domain(&scales, Channel::X), (-170.0, 170.0));
-        assert_eq!(linear_domain(&scales, Channel::Y), (-55.0, 80.0));
+        let alone = compose(
+            &[&layer(&points, &scatter, &dot, None)],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        for channel in [Channel::X, Channel::Y] {
+            assert_eq!(
+                linear_domain(&scales, channel),
+                linear_domain(&alone, channel),
+                "{channel:?} is the scatter's domain: the backdrop sets no extent"
+            );
+        }
         let axes = plot_axis_targets(
             &entries,
             &ResolvedTitles::default(),
@@ -4003,8 +4013,57 @@ mod tests {
         );
         let x = reversed.get(Channel::X).unwrap();
         assert!(
-            x.map_f64(-170.0) > x.map_f64(170.0),
+            x.map_f64(-10.0) > x.map_f64(20.0),
             "xReverse draws the lowest longitude at the right"
+        );
+    }
+
+    /// On a plot that names a projection, a countries layer behind the points
+    /// draws through it but sets no extent: the map is framed on the points,
+    /// as it is with no backdrop at all.
+    #[test]
+    fn a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points() {
+        use brightfield_spec::layout::ResolvedProjection;
+        let world = rectangle((-170.0, 170.0), (-55.0, 80.0));
+        let shapes = geo_shapes(&[world.as_str()]);
+        let mut backdrop = ChannelMap::new();
+        backdrop.set_projection(crate::channel::MarkProjection::of_resolved(
+            MarkKind::Geo,
+            Some(ResolvedProjection::Equirectangular),
+        ));
+        backdrop.set_beside_cartesian_layers(true);
+        let points = quakes(&[(-122.45, 37.74), (-122.38, 37.81)]);
+        let mut scatter = quake_channels();
+        scatter.set_projection(crate::channel::MarkProjection::of_resolved(
+            MarkKind::Dot,
+            Some(ResolvedProjection::Equirectangular),
+        ));
+        let (geo, dot) = (GeoRenderer::default(), DotRenderer::default());
+
+        let alone = compose(
+            &[&layer(&points, &scatter, &dot, None)],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        let behind = compose(
+            &[
+                &layer(&shapes, &backdrop, &geo, None),
+                &layer(&points, &scatter, &dot, None),
+            ],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        for channel in [Channel::X, Channel::Y] {
+            assert_eq!(
+                linear_domain(&behind, channel),
+                linear_domain(&alone, channel),
+                "{channel:?} is framed on the points, backdrop or not"
+            );
+        }
+        let (x0, x1) = linear_domain(&behind, Channel::X);
+        assert!(
+            x0 > -123.0 && x1 < -121.8,
+            "the frame is the points' few hundredths of a degree, padded: {x0}..{x1}"
         );
     }
 

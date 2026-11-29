@@ -487,11 +487,6 @@ vocab_enum! {
 ///   mark that asks for it on a plot that names a `projectionType` is refused
 ///   rather than composed — see
 ///   [`ParseWarning::AspectRatioWithProjection`](crate::parse::ParseWarning::AspectRatioWithProjection).
-/// - `strokeWidth` — read by `brightfield_render::channel::ChannelMap::from_mark`
-///   into `ChannelMap::stroke_width`, and drawn by
-///   `brightfield_render::mark::GeoRenderer`, which outlines each shape at that
-///   width when the mark names a `stroke:` colour. The other marks draw their
-///   own widths and do not read it yet.
 ///
 /// **`projectionType` is deliberately absent.** Mosaic has no mark-level
 /// projection key: a projection is a plot attribute, and it replaces the plot's
@@ -522,8 +517,19 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
     "sort",
     "label",
     "aspectRatio",
-    "strokeWidth",
 ];
+
+/// The mark option keys one kind of mark reads and the others do not, by the
+/// mark's name as a spec writes it: the keys [`CONSUMED_MARK_OPTION_KEYS`] would
+/// list if every kind read them.
+///
+/// - `geo`: `strokeWidth` — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` into
+///   `ChannelMap::stroke_width`, and drawn by
+///   `brightfield_render::mark::GeoRenderer`, which outlines each shape at that
+///   width when the mark names a `stroke:` colour. The other marks draw their
+///   own widths, so on them the key is still reported.
+pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[("geo", &["strokeWidth"])];
 
 /// Whether a mark option key reaches a lowerer or a renderer.
 ///
@@ -532,6 +538,17 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 #[must_use]
 pub fn mark_option_is_consumed(key: &str) -> bool {
     CONSUMED_MARK_OPTION_KEYS.contains(&key)
+}
+
+/// Whether a mark option key reaches a lowerer or a renderer on the mark named
+/// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], or a key that kind
+/// reads of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]).
+#[must_use]
+pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
+    mark_option_is_consumed(key)
+        || CONSUMED_MARK_OPTION_KEYS_BY_KIND
+            .iter()
+            .any(|(kind, keys)| *kind == mark && keys.contains(&key))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus
@@ -943,6 +960,16 @@ mod tests {
                 "{ignored} has no reader; listing it as consumed would hide a real diagnostic"
             );
         }
+    }
+
+    /// `strokeWidth` is read for a `geo` mark and for no other, so a `dot` that
+    /// writes it is still told it has no effect.
+    #[test]
+    fn stroke_width_is_read_on_geo_alone() {
+        assert!(mark_option_is_consumed_by("geo", "strokeWidth"));
+        assert!(!mark_option_is_consumed_by("dot", "strokeWidth"));
+        assert!(!mark_option_is_consumed("strokeWidth"));
+        assert!(mark_option_is_consumed_by("dot", "fill"));
     }
 
     /// verification: every variant of every Kind enum exposes an

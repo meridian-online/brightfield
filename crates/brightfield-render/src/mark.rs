@@ -268,6 +268,15 @@ pub fn parse_colour_literal(s: &str) -> Option<Color> {
     ]))
 }
 
+/// Whether `s` is `var(--plot-background)`, Observable Plot's name for the page
+/// behind a plot, which a colour channel paints in the surface of the theme
+/// drawn ([`ChannelMap::colour_in`]). Spaces are not significant.
+#[must_use]
+pub fn names_plot_background(s: &str) -> bool {
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "var(--plot-background)"
+}
+
 /// Trait for per-mark-family rendering.
 ///
 /// Each implementation produces Vello scene fragments from Arrow data
@@ -776,7 +785,7 @@ fn resolve_colour(
     row: usize,
 ) -> Color {
     let ink = scales.ink();
-    if let Some(constant) = channel_map.colour(Channel::Fill) {
+    if let Some(constant) = channel_map.colour_in(Channel::Fill, ink) {
         return constant;
     }
     if let Some(fill_col) = channel_map.get(Channel::Fill) {
@@ -812,8 +821,8 @@ fn resolve_colour(
 /// answering it from row 0 would be a guess wearing the clothes of a scale.
 fn constant_ink(channel_map: &ChannelMap, ink: ChartInk) -> Color {
     channel_map
-        .colour(Channel::Stroke)
-        .or_else(|| channel_map.colour(Channel::Fill))
+        .colour_in(Channel::Stroke, ink)
+        .or_else(|| channel_map.colour_in(Channel::Fill, ink))
         .unwrap_or(ink.mark_default)
 }
 
@@ -4519,7 +4528,7 @@ fn resolve_stroke_colour(
     batch: &RecordBatch,
     row: usize,
 ) -> Color {
-    if let Some(constant) = channel_map.colour(Channel::Stroke) {
+    if let Some(constant) = channel_map.colour_in(Channel::Stroke, scales.ink()) {
         return constant;
     }
     if let Some(stroke_col) = channel_map.get(Channel::Stroke) {
@@ -5621,12 +5630,15 @@ impl MarkRenderer for GeoRenderer {
         // A `fill:` channel or colour fills each feature (numeric → the ramp
         // built by augment_scales; else the colour path, which takes a
         // constant first). No fill → a stroke-only basemap outline.
-        let has_fill =
-            channel_map.get(Channel::Fill).is_some() || channel_map.colour(Channel::Fill).is_some();
+        // A constant that paints nothing (`none`, `transparent`) is no fill.
+        let has_fill = channel_map.get(Channel::Fill).is_some()
+            || channel_map
+                .colour(Channel::Fill)
+                .is_some_and(|c| c.components[3] > 0.0);
         // A `stroke:` colour outlines each feature, over its fill when it has
         // one, at the mark's `strokeWidth:`: a countries backdrop stroked in
         // the page's own colour reads its borders as gaps.
-        let outline = channel_map.colour(Channel::Stroke);
+        let outline = channel_map.colour_in(Channel::Stroke, scales.ink());
         let fill_vals = channel_map
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
@@ -5718,11 +5730,12 @@ impl MarkRenderer for GeoRenderer {
     /// cartesian axes another layer's longitude and latitude columns gave
     /// domains, and the geometry's degrees are in the same units, so the shapes
     /// draw through those scales as they stand: a grey countries layer behind
-    /// a scatter of earthquakes puts each tremor on its coast. Its extent
-    /// widens the axes at inference instead (`crate::scale::infer_scales_multi`),
-    /// where a layer's rows do, so a pan or zoom installed after inference is
-    /// not widened back, and an axis the plot writes `Domain: Fixed` for keeps
-    /// the domain the other layers give it.
+    /// a scatter of earthquakes puts each tremor on its coast.
+    ///
+    /// **A `geo` layer behind other layers sets no extent** on a projected plot
+    /// either ([`ChannelMap::beside_cartesian_layers`]), held by
+    /// `a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`: the
+    /// points frame the map, and the land around them draws clipped to it.
     ///
     /// **Several `geo` layers on a plot that names no projection share one
     /// fit.** Each fits the box that holds its own geometry and, axis by axis,
@@ -5734,8 +5747,8 @@ impl MarkRenderer for GeoRenderer {
     /// navigated frame alone, widening its narrower axis as
     /// [`DotRenderer::augment_scales`] does, so a zoom inside the shapes stays
     /// inside them (`a_lone_geo_layer_zoomed_inside_its_shapes_stays_there`).
-    /// On a plot that names a projection the fit merges into the domain the
-    /// other layers projected, as before.
+    /// On a plot that names a projection and holds no other layer the fit
+    /// merges into whatever domain is already there.
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -5756,7 +5769,11 @@ impl MarkRenderer for GeoRenderer {
                 _ => None,
             };
             let (x_have, y_have) = (linear(Channel::X), linear(Channel::Y));
-            let fitted = if unprojected && scales.navigated() {
+            let behind_the_data =
+                channel_map.beside_cartesian_layers() && x_have.is_some() && y_have.is_some();
+            let fitted = if behind_the_data {
+                None
+            } else if unprojected && scales.navigated() {
                 match (x_have, y_have) {
                     (Some((x0, x1)), Some((y0, y1))) => Some((x0, x1, y0, y1)),
                     _ => None,
@@ -8630,15 +8647,14 @@ mod tests {
     /// A `geo` layer on a plot that names no projection draws in the plot's
     /// own x and y scales, longitude on x and latitude on y, so a point at
     /// London lands inside a rectangle drawn around London. Under
-    /// `xDomain: Fixed` the backdrop leaves x to the point layer, and on the
-    /// unfixed y it widens the domain by its own extent rather than fitting
-    /// one of its own.
+    /// `xDomain: Fixed` the backdrop leaves x to the point layer, and the
+    /// unfixed y is the point layer's too: a backdrop sets no extent.
     #[test]
     fn geo_under_a_cartesian_plot_shares_its_scales() {
         use crate::channel::MarkProjection;
         use brightfield_spec::layout::FixedDomains;
 
-        let dots = lon_lat_batch(&[(-0.1, 51.5)]);
+        let dots = lon_lat_batch(&[(-0.1, 51.5), (0.5, 52.0)]);
         let mut dot_cm = ChannelMap::new();
         dot_cm.insert(Channel::X, "longitude".to_string());
         dot_cm.insert(Channel::Y, "latitude".to_string());
@@ -8679,10 +8695,18 @@ mod tests {
         else {
             panic!("a linear y scale");
         };
+        let dot_y = match dot_alone.get(Channel::Y) {
+            Some(Scale::Linear {
+                domain_min,
+                domain_max,
+                ..
+            }) => (*domain_min, *domain_max),
+            other => panic!("a linear y scale: {other:?}"),
+        };
         assert_eq!(
             (*domain_min, *domain_max),
-            (50.0, 53.0),
-            "an unfixed y widens to the backdrop's latitudes, unfitted"
+            dot_y,
+            "an unfixed y is the point layer's too: the backdrop sets no extent"
         );
 
         let px = scales.get(Channel::X).unwrap().map_f64(-0.1);
@@ -8744,6 +8768,78 @@ mod tests {
                 .any(|style| (style.line_width - 0.5).abs() < 1e-6),
             "the outline is drawn at the width the mark wrote"
         );
+    }
+
+    /// `stroke: var(--plot-background)`, Observable Plot's own name for the page
+    /// behind the plot, strokes in the chart surface of the theme drawn: the
+    /// light surface in light and the dark surface in dark.
+    #[test]
+    fn a_stroke_of_the_plot_background_takes_the_themes_surface() {
+        use crate::channel::MarkProjection;
+        use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
+        use brightfield_spec::vocab::ImplStatus;
+        let word = |c: Color| {
+            let rgba = c.premultiply().to_rgba8();
+            u32::from_le_bytes([rgba.r, rgba.g, rgba.b, rgba.a])
+        };
+        let mut mark = Mark {
+            kind: MarkKind::Geo,
+            status: ImplStatus::Implemented,
+            data: None,
+            options: Default::default(),
+        };
+        for (key, value) in [("fill", "#7f7a7530"), ("stroke", "var(--plot-background)")] {
+            mark.options.insert(
+                key.to_string(),
+                ValueOrParamRef::Value(SpecValue::String(value.to_string())),
+            );
+        }
+        let mut cm = ChannelMap::from_mark(&mark);
+        cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        let batch = geo_batch(vec![SQUARE], None);
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        for ink in [crate::ink::ChartInk::LIGHT, crate::ink::ChartInk::DARK] {
+            let mut scales = ScaleSet::in_ink(ink);
+            GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+            let mut scene = Scene::new();
+            GeoRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+            let words = scene.encoding().draw_data.clone();
+            assert_eq!(
+                words.last().copied(),
+                Some(word(ink.background)),
+                "the outline is this theme's surface: {words:?}"
+            );
+        }
+    }
+
+    /// A constant fill that paints nothing (`none`, `transparent`) is no fill:
+    /// the shapes draw as a basemap outline, as they do with no fill at all.
+    #[test]
+    fn a_geo_fill_of_none_draws_the_basemap_outline() {
+        use crate::channel::MarkProjection;
+        let word = |c: Color| {
+            let rgba = c.premultiply().to_rgba8();
+            u32::from_le_bytes([rgba.r, rgba.g, rgba.b, rgba.a])
+        };
+        let batch = geo_batch(vec![SQUARE], None);
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        for none in ["none", "transparent"] {
+            let mut cm = ChannelMap::new();
+            cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+            cm.insert_colour(
+                Channel::Fill,
+                parse_colour_literal(none).expect("a keyword"),
+            );
+            let mut scales = ScaleSet::new();
+            GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+            let mut scene = Scene::new();
+            GeoRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+            assert_eq!(
+                scene.encoding().draw_data,
+                [word(scales.ink().geo_stroke)],
+                "`fill: {none}` outlines the shape in the basemap ink"
+            );
+        }
     }
 
     /// A mark that binds one axis only (a rule at a longitude) on a geo-only

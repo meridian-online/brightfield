@@ -132,3 +132,43 @@ fn add_countries_twice_records_once() {
     assert_eq!(add_countries(&runner(), &dir).unwrap(), Added::AlreadyThere);
     assert_eq!(step_names(&dir), before);
 }
+
+/// **The copy a map draws its countries from is made from the bundled step
+/// alone, and made again only when it would differ.** A second open of an
+/// unchanged Protocol leaves the file as it was; a step of the analyst's own
+/// named `countries` gives no copy, whatever its columns.
+#[test]
+fn the_backdrop_copy_reads_the_bundled_step_and_is_not_rewritten_unchanged() {
+    use brightfield_shell::boundaries::backdrop_copy;
+    let (_keep, dir) = empty_protocol("copy");
+    add_countries(&runner(), &dir).expect("the countries are added");
+    let run = arc_with_args(&runner(), &dir, &["run"]);
+    assert!(run.succeeded, "the run: {}{}", run.stdout, run.stderr);
+
+    let copy = backdrop_copy(&dir).expect("the bundled step gives a copy");
+    let written = std::fs::metadata(&copy).and_then(|m| m.modified()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(backdrop_copy(&dir).as_deref(), Some(copy.as_path()));
+    assert_eq!(
+        std::fs::metadata(&copy).and_then(|m| m.modified()).unwrap(),
+        written,
+        "an unchanged copy was written again"
+    );
+
+    // An own step of that name, with the same columns, is not the backdrop.
+    let (_keep, own) = empty_protocol("own-countries");
+    record_sql(
+        &runner(),
+        &own,
+        "SELECT 'GBR' AS iso_a3, 'United Kingdom' AS name, '{}' AS geom",
+        COUNTRIES,
+    )
+    .expect("an own step");
+    let run = arc_with_args(&runner(), &own, &["run"]);
+    assert!(run.succeeded, "the run: {}{}", run.stdout, run.stderr);
+    assert_eq!(
+        backdrop_copy(&own),
+        None,
+        "the analyst's own countries are not drawn"
+    );
+}

@@ -650,6 +650,13 @@ fn the_point_map_draws_countries_first() {
             Some(&ValueOrParamRef::Value(SpecValue::Float(0.5))),
             "the borders are a hairline\n{source}"
         );
+        assert_eq!(
+            layers[0].options.get("stroke"),
+            Some(&ValueOrParamRef::Value(SpecValue::String(
+                "var(--plot-background)".to_string()
+            ))),
+            "the borders are the page behind the plot, in either theme\n{source}"
+        );
         match layers[0].data.as_ref() {
             Some(MarkData::From {
                 source,

@@ -64,14 +64,7 @@ pub fn add_countries(runner: &Runner, dir: &Path) -> Result<Added, String> {
         match steps.iter().find(|(step, _)| step == name) {
             None => missing.push(name),
             Some((_, model)) => {
-                let wanted = format!(
-                    "CREATE OR REPLACE TABLE \"{name}\" AS\n{}\n",
-                    statement(name, file)
-                );
-                let have = model
-                    .as_ref()
-                    .and_then(|m| std::fs::read_to_string(dir.join(m)).ok());
-                if have.as_deref() != Some(wanted.as_str()) {
+                if !reads_bundled(dir, name, file, model.as_deref()) {
                     return Err(format!(
                         "this Protocol already has a step named {name} that does not read the bundled countries; rename it, or add the countries to another Protocol"
                     ));
@@ -100,32 +93,66 @@ pub fn add_countries(runner: &Runner, dir: &Path) -> Result<Added, String> {
 /// Protocol's tables. Not a table's name, so it cannot be taken for the copy of one.
 const BACKDROP_COPY: &str = "countries.backdrop";
 
+/// The name the copy is first written under, beside [`BACKDROP_COPY`], so a copy a dashboard may
+/// still be reading is replaced only by a whole new one, and only when it differs.
+const BACKDROP_FRESH: &str = "countries.backdrop.fresh";
+
 /// A Parquet copy of the countries table of the Protocol in `dir`, for a map to draw behind its
-/// points, or `None` when its manifest holds no [`COUNTRIES`] step.
+/// points, or `None` when its manifest holds no [`COUNTRIES`] step that reads the bundled
+/// countries. A step of the analyst's own by that name is theirs, and is not drawn.
 ///
-/// The copy holds the columns the map reads, so a table of that name that lacks them, or one
-/// the Protocol has not made yet, gives no copy. Each failure is said on stderr, and the map then
-/// draws with nothing behind it.
+/// The copy is made afresh and put in place only when its bytes differ from the copy already
+/// there, so an open of an unchanged Protocol leaves the file as it was. A table the Protocol has
+/// not made yet gives no copy; that failure is said on stderr, and the map then draws with nothing
+/// behind it.
 #[must_use]
 pub fn backdrop_copy(dir: &Path) -> Option<std::path::PathBuf> {
     let steps = existing_steps(dir)
         .map_err(|e| eprintln!("warning: {e}"))
         .ok()?;
-    if !steps.iter().any(|(name, _)| name == COUNTRIES) {
+    let (_, model) = steps.iter().find(|(name, _)| name == COUNTRIES)?;
+    if !reads_bundled(dir, COUNTRIES, COUNTRIES_FILE, model.as_deref()) {
         return None;
     }
-    crate::model_inspector::snapshot(
-        dir,
-        BACKDROP_COPY,
-        &format!("SELECT iso_a3, name, geom FROM \"{COUNTRIES}\""),
-    )
-    .map_err(|e| {
+    let warn = |e: String| {
         eprintln!(
             "warning: {}: the map draws no countries behind its points: {e}",
             dir.display()
         );
-    })
-    .ok()
+    };
+    let fresh = crate::model_inspector::snapshot(
+        dir,
+        BACKDROP_FRESH,
+        &format!("SELECT iso_a3, name, geom FROM \"{COUNTRIES}\""),
+    )
+    .map_err(warn)
+    .ok()?;
+    let copy = fresh.with_file_name(format!("{BACKDROP_COPY}.parquet"));
+    let same = match (std::fs::read(&fresh), std::fs::read(&copy)) {
+        (Ok(new), Ok(old)) => new == old,
+        _ => false,
+    };
+    let placed = if same {
+        std::fs::remove_file(&fresh)
+    } else {
+        std::fs::rename(&fresh, &copy)
+    };
+    placed
+        .map_err(|e| warn(format!("{}: {e}", copy.display())))
+        .ok()?;
+    Some(copy)
+}
+
+/// Whether the step `name`, whose model file is `model`, is the one
+/// [`add_countries`] records to read the bundled `file`.
+fn reads_bundled(dir: &Path, name: &str, file: &str, model: Option<&str>) -> bool {
+    let wanted = format!(
+        "CREATE OR REPLACE TABLE \"{name}\" AS\n{}\n",
+        statement(name, file)
+    );
+    model
+        .and_then(|m| std::fs::read_to_string(dir.join(m)).ok())
+        .is_some_and(|have| have == wanted)
 }
 
 /// Each step in `dir`'s manifest with the model file it names, if any.

@@ -546,18 +546,16 @@ const BACKDROP_FILL: meridian_design::colour::Rgba =
     meridian_design::scales::GRAY_LIGHT[9].with_alpha_u8(0x30);
 
 /// The countries' borders: the page's own colour, so a border reads as a gap
-/// between two shapes rather than as a line. It is the light surface in both
-/// themes, since a spec carries one literal for both, so in dark the borders
-/// draw as light lines rather than as gaps.
-const BACKDROP_STROKE: meridian_design::colour::Rgba = meridian_design::chrome::INK_LIGHT.surface;
+/// between two shapes rather than as a line. Observable Plot's name for the page
+/// behind a plot, which the renderer paints in the surface of the theme drawn.
+const BACKDROP_STROKE: &str = "var(--plot-background)";
 
 /// The world's countries as one `geo` layer of a plot, indented by `indent`
 /// spaces at its `- mark:` line: [`crate::boundaries::COUNTRIES`] in a quiet
 /// fill with hairline borders, for a map's points to be drawn over.
 ///
-/// Antarctica is left out unless `below_60s`, because a map whose points lie
-/// north of it would otherwise give a fifth of its height to an empty
-/// continent.
+/// Unless `below_60s`, the layer filters out Antarctica (`iso_a3 <> 'ATA'`),
+/// so a map whose points lie north of 60°S draws no shape for it.
 ///
 /// It reads the whole table and no selection: the land does not narrow when a
 /// brush does.
@@ -575,7 +573,7 @@ pub(crate) fn backdrop_layer(indent: usize, below_60s: bool) -> String {
         );
     }
     let _ = writeln!(out, "{pad}  fill: \"{}\"", BACKDROP_FILL.hex());
-    let _ = writeln!(out, "{pad}  stroke: \"{}\"", BACKDROP_STROKE.hex());
+    let _ = writeln!(out, "{pad}  stroke: \"{BACKDROP_STROKE}\"");
     let _ = writeln!(out, "{pad}  strokeWidth: 0.5");
     out
 }

@@ -188,6 +188,9 @@ pub struct ChannelMap {
     map: HashMap<Channel, String>,
     literals: HashMap<Channel, f64>,
     colours: HashMap<Channel, Color>,
+    /// The colour channels that wrote `var(--plot-background)`: painted in the
+    /// surface of whichever theme draws them ([`ChannelMap::colour_in`]).
+    plot_background: Vec<Channel>,
     label: Option<LabelForm>,
     equal_aspect: bool,
     stroke_width: Option<f64>,
@@ -370,7 +373,32 @@ impl ChannelMap {
 
     /// Insert a channel -> constant COLOUR (e.g. `fill: steelblue`).
     pub fn insert_colour(&mut self, channel: Channel, colour: Color) {
+        self.plot_background.retain(|c| *c != channel);
         self.colours.insert(channel, colour);
+    }
+
+    /// Bind a channel to the page behind the plot, `var(--plot-background)` —
+    /// Observable Plot's own name for it. It reads as a constant colour to
+    /// [`ChannelMap::colour`] (the light surface), and as the surface of the
+    /// theme drawn to [`ChannelMap::colour_in`], which is what a renderer
+    /// paints with.
+    pub fn insert_plot_background(&mut self, channel: Channel) {
+        self.colours
+            .insert(channel, crate::ink::ChartInk::LIGHT.background);
+        if !self.plot_background.contains(&channel) {
+            self.plot_background.push(channel);
+        }
+    }
+
+    /// The constant colour bound to a channel as `ink` paints it: the colour
+    /// written, or for `var(--plot-background)` the chart surface of `ink`'s
+    /// theme.
+    #[must_use]
+    pub fn colour_in(&self, channel: Channel, ink: crate::ink::ChartInk) -> Option<Color> {
+        if self.plot_background.contains(&channel) {
+            return Some(ink.background);
+        }
+        self.colour(channel)
     }
 
     /// The constant colour bound to a channel, if the spec wrote a colour
@@ -517,17 +545,25 @@ impl ChannelMap {
         self.beside_cartesian_layers = beside;
     }
 
+    /// Whether this mark's plot holds another layer, not a `geo` one, that
+    /// binds both `x` and `y`: the data a `geo` layer is drawn behind. Such a
+    /// backdrop sets no extent of the plot's, projected or not: the other
+    /// layers frame the plot, as they would with no backdrop
+    /// (`crate::mark::GeoRenderer`). A `geo` layer with no such sibling is a
+    /// map in its own right and fits its own shapes.
+    #[must_use]
+    pub fn beside_cartesian_layers(&self) -> bool {
+        self.beside_cartesian_layers
+    }
+
     /// Whether this mark is a `geo` layer drawn in its plot's cartesian x and y
     /// scales: a plot that names no projection, beside a layer that binds `x`
     /// and `y` (a scatter of longitudes and latitudes, a hexbin).
     ///
     /// Such a plot stays cartesian. Its x and y are that layer's columns, in
     /// degrees, and the shapes' degrees draw through them as they stand: the
-    /// geometry widens each axis it is not fixed on, as a layer's rows do
-    /// (`infer_scales_multi`), fits no domain of its own, records no projection
-    /// on the scale set, and leaves the plot its frame and axes
-    /// (`crate::mark::GeoRenderer`). A `geo` layer on a plot with no such
-    /// sibling is a map in its own right and fits its own domain as before.
+    /// geometry fits no domain of its own, records no projection on the scale
+    /// set, and leaves the plot its frame and axes (`crate::mark::GeoRenderer`).
     #[must_use]
     pub fn draws_in_plot_scales(&self) -> bool {
         self.beside_cartesian_layers && matches!(self.projection, MarkProjection::PlateCarree)
@@ -598,7 +634,9 @@ impl ChannelMap {
                         // Unresolvable-but-recognised forms (`currentColor`,
                         // `rgb(…)`) bind NOTHING and keep the default. That is a
                         // gap; see `mark::parse_colour_literal`.
-                        if let Some(colour) = crate::mark::parse_colour_literal(col) {
+                        if crate::mark::names_plot_background(col) {
+                            cm.insert_plot_background(*ch);
+                        } else if let Some(colour) = crate::mark::parse_colour_literal(col) {
                             cm.insert_colour(*ch, colour);
                         }
                     }

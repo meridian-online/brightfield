@@ -2463,7 +2463,10 @@ impl Walker {
             let Some(key) = k.as_str() else { continue };
             // `mark` is the discriminator and `data` is lifted into MarkData;
             // neither is an option.
-            if key == "mark" || key == "data" || crate::vocab::mark_option_is_consumed(key) {
+            if key == "mark"
+                || key == "data"
+                || crate::vocab::mark_option_is_consumed_by(mark_name, key)
+            {
                 continue;
             }
             self.warnings.push(ParseWarning::UnconsumedMarkOption {

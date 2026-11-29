@@ -66,6 +66,7 @@ use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::{
     literal_attribute, resolve_colour_scale_diverging, DomainReading, PlotAxis,
 };
+use brightfield_spec::vocab::MarkKind;
 
 use crate::chart_kinds::{type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
@@ -236,6 +237,12 @@ pub fn put_column_over(
             _ => None,
         };
         if let Some(e) = projection {
+            edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
+            edits.push(e);
+        }
+        // The countries drawn behind a map go with the map and come back with
+        // it, in the same edit list, so one `u` takes both back.
+        for e in backdrop_edits(&edited, plot, was_map, is_map, table, lat) {
             edit::apply_for_fresh_load(&mut edited, &e).map_err(ShelfRefusal::Edit)?;
             edits.push(e);
         }
@@ -978,6 +985,85 @@ pub(crate) fn reads_selection(mark: &Mark) -> bool {
 pub(crate) fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
     match mark.options.get(channel) {
         Some(ValueOrParamRef::Value(SpecValue::String(name))) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// Whether `mark` is the countries a map draws behind its points
+/// ([`crate::chart_kinds::backdrop_layer`]): a `geo` layer over
+/// [`crate::boundaries::COUNTRIES`].
+fn is_backdrop(mark: &Mark) -> bool {
+    mark.kind == MarkKind::Geo
+        && matches!(&mark.data, Some(MarkData::From { source, .. }) if source == crate::boundaries::COUNTRIES)
+}
+
+/// The edits that take the countries out from behind a plot that stops being a
+/// map, or put them back, first, on one that becomes a map again, in the
+/// `spec` the edits before them have made.
+///
+/// They come back only where the spec still declares the countries as a
+/// source, which a dashboard does when its Protocol holds them; and with
+/// Antarctica as the generator chose it, from the latitude column's minimum.
+fn backdrop_edits(
+    spec: &Spec,
+    plot: &ComponentPath,
+    was_map: bool,
+    is_map: bool,
+    table: &[ColumnProfile],
+    lat: &str,
+) -> Vec<ChartEdit> {
+    let Some(target) = plot_at_path(spec, &plot.0) else {
+        return Vec::new();
+    };
+    let backdrops: Vec<usize> = marks_of(target)
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| is_backdrop(m))
+        .map(|(i, _)| i)
+        .collect();
+    match (was_map, is_map) {
+        // Last first, so each ordinal still names its mark when its turn comes.
+        (true, false) => backdrops
+            .into_iter()
+            .rev()
+            .map(|mark_ordinal| ChartEdit::RemoveMark {
+                plot: plot.clone(),
+                mark_ordinal,
+            })
+            .collect(),
+        (false, true)
+            if backdrops.is_empty() && spec.data.contains_key(crate::boundaries::COUNTRIES) =>
+        {
+            let below_60s = table
+                .iter()
+                .find(|c| c.name == lat)
+                .is_some_and(crate::dashboard::reaches_below_60s);
+            backdrop_mark(below_60s)
+                .map(|mark| ChartEdit::InsertMark {
+                    plot: plot.clone(),
+                    mark_ordinal: 0,
+                    mark: Box::new(mark),
+                })
+                .into_iter()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The countries layer [`crate::chart_kinds::backdrop_layer`] writes, as the
+/// parser reads it.
+fn backdrop_mark(below_60s: bool) -> Option<Mark> {
+    let text = format!(
+        "plot:\n{}",
+        crate::chart_kinds::backdrop_layer(2, below_60s)
+    );
+    let parsed = brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml).ok()?;
+    match parsed.spec.root? {
+        Component::Plot(p) => p.items.into_iter().find_map(|c| match c {
+            Component::Mark(m) => Some(m),
+            _ => None,
+        }),
         _ => None,
     }
 }

@@ -1322,7 +1322,7 @@ fn point_map_tile_for(
 /// [`chart_kinds::ANTARCTIC_LATITUDE`], read off the minimum its profile
 /// measured. A profile with no minimum, or one that does not read as a number,
 /// answers no, and the countries behind the map leave Antarctica out.
-fn reaches_below_60s(lat: &ColumnProfile) -> bool {
+pub(crate) fn reaches_below_60s(lat: &ColumnProfile) -> bool {
     lat.min
         .as_deref()
         .and_then(|min| min.trim().parse::<f64>().ok())
