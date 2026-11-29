@@ -68,7 +68,6 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `next-place` | `cmd-shift-]` | 3 / 4 / 5 | ⇧⌘], a browser's next tab: makes the open place below the current one current |
 | `prev-place` | `cmd-shift-[` | 3 / 4 / 5 | ⇧⌘[, a browser's previous tab: makes the open place above the current one current |
 | `close-place` | `cmd-w` | 3 / 4 / 5 | ⌘W, a browser's close tab: closes the current place, and never the last one, so the window stays |
-| `move-grid` | `cmd-j` | 3 / 2 / 4 | cmd-j = the bottom dock (Zed `workspace::ToggleBottomDock`, VS Code `togglePanel`); moves the table's one grid into the bottom rail and back, one verb for both directions |
 
 ### Navigating the frame — pan, zoom, axis lock, reset
 

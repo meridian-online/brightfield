@@ -244,7 +244,7 @@ impl Window {
     fn click_into_the_editor(&mut self) {
         let tab = self
             .app
-            .rail_name_rect(LEDGER_RAIL, 3)
+            .rail_name_rect(LEDGER_RAIL, 2)
             .expect("the ledger rail drew its editor tab")
             .center();
         self.click(tab);
