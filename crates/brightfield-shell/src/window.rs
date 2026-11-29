@@ -3810,6 +3810,9 @@ pub struct MeridianApp {
     /// The node a move found no run had reached, so the window does not try
     /// it again on every frame the canvas stays on it.
     unreached: Option<AssetId>,
+    /// The node a move to was refused, so the window does not ask for it again
+    /// on every frame until the canvas leaves it.
+    move_refused: Option<AssetId>,
     /// Where focus was before the navigator rail's toggle took it, so pressing
     /// that toggle again puts it back. `None` when the rail does not hold
     /// focus — see [`MeridianApp::toggle_navigator_focus`].
@@ -4625,6 +4628,7 @@ impl MeridianApp {
             moved: None,
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
+            move_refused: None,
             focus_return: None,
             home_button: None,
             controls: Vec::new(),
@@ -5178,6 +5182,7 @@ impl MeridianApp {
         // A document arriving holds the table it opened as.
         self.moved = None;
         self.unreached = None;
+        self.move_refused = None;
         self.reconcile_canvas_holds();
         // Each document opens on its own page, which a data file's is the
         // split, whatever the last one was left as.
@@ -12780,7 +12785,7 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
-                self.hold_moved_node();
+                self.hold_moved_node(false);
                 if was_one_step && !self.ledger_opens_collapsed() {
                     self.apply_rail_defaults();
                 }
@@ -12990,8 +12995,13 @@ impl MeridianApp {
                 | Leaving::Move(_)
                 | Leaving::Make(_)
                 | Leaving::MoveAll { .. }
-                | Leaving::Reload
-                | Leaving::Focus { .. } => {
+                | Leaving::Reload => {
+                    self.say_waiting_for_runs(ctx);
+                }
+                // The canvas goes back to what the window holds, so the move is
+                // not asked for again on every frame while the window waits.
+                Leaving::Focus { node, .. } => {
+                    self.put_the_canvas_back(&node);
                     self.say_waiting_for_runs(ctx);
                 }
                 Leaving::Open(request) => {
@@ -18744,7 +18754,7 @@ impl MeridianApp {
                     })
                     .map(|step| step.name.clone());
                 self.protocol.doc.open(inputs);
-                self.hold_moved_node();
+                self.hold_moved_node(false);
                 if let Some(newest) = newest {
                     self.protocol.doc.model.select_step_table(&newest);
                 }
@@ -18769,6 +18779,11 @@ impl MeridianApp {
     /// failure's words rather than stacking beside them, and a Save that
     /// writes the chart takes it down.
     fn save_chart_beside_protocol(&mut self, source: &crate::one_step::OneStepProtocol) {
+        // The chart document holds a node the window moved to, whose chart
+        // would be written as the chart of the table the Protocol opened as.
+        if self.holds_a_moved_node() {
+            return;
+        }
         let saved = self
             .charts
             .doc
@@ -19708,7 +19723,7 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
-                self.hold_moved_node();
+                self.hold_moved_node(true);
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);
                 wire_columns(

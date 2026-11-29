@@ -378,8 +378,89 @@ fn a_move_with_unsaved_work_is_refused_and_keeps_the_work() {
         &before,
         "the canvas was not put back"
     );
+    assert_eq!(
+        win.app.toasts().len(),
+        toasts + 1,
+        "the refusal was not said exactly once"
+    );
+    // Frames after it ask for the move no more.
+    win.settle();
+    win.settle();
+    assert_eq!(win.app.toasts().len(), toasts + 1, "the refusal repeats");
+}
+
+#[test]
+fn the_opened_tables_dashboard_row_moves_back_after_a_move() {
+    let mut win = open("dashrow", &[]);
+    click_grid_under(&mut win, "price_bands");
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "dashboard")
+        .expect("the opened table's dashboard row")
+        .rect;
+    win.click(row.center());
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(OPENED),
+        "the dashboard row did not move the window back: {}",
+        win.said()
+    );
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated_dashboard(),
+            table: OPENED.to_string(),
+        }
+    );
+    assert!(win.app.chart_doc().stacked_tiles().is_some());
+}
+
+#[test]
+fn save_while_moved_writes_no_chart_for_the_opened_table() {
+    let dir = ran_folder("savemoved", &[]);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    assert!(!win.app.has_unsaved_work());
+    win.choose("save-spec");
     assert!(
-        win.app.toasts().len() > toasts,
-        "nothing said why the move was refused"
+        !dir.join("dashboards/prices.yaml").exists(),
+        "Save wrote the moved node's chart as the opened table's"
+    );
+}
+
+#[test]
+fn rows_read_again_after_a_run_show_what_it_made() {
+    let dir = ran_folder("reread", &[]);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    assert!(drawn(&win).iter().any(|t| t == BANDS_CELL));
+    let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+    conn.execute_batch("UPDATE price_bands SET total = 8001 WHERE band = 'low';")
+        .expect("the run's new rows");
+    drop(conn);
+    win.app.read_moved_rows_again();
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    let texts = drawn(&win);
+    assert!(
+        texts.iter().any(|t| t == "8001"),
+        "the grid did not draw the run's new value: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t == BANDS_CELL),
+        "the old rows stayed"
     );
 }

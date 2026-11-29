@@ -2759,6 +2759,35 @@ impl ProtocolModel {
         self.held_chart = chart;
     }
 
+    /// **The dashboards whose spine row puts a page on the canvas**, each with
+    /// the table it reads: the chart the document holds, over the held table,
+    /// then each table's generated dashboard. A generated dashboard's page is
+    /// the one its table opens on, so after the window has moved, the opened
+    /// table's dashboard row still leads back to it. A saved chart the
+    /// document does not hold is selected by its row instead.
+    #[must_use]
+    pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
+        let mut pages: Vec<(AssetId, AssetId)> = self
+            .held_chart
+            .clone()
+            .zip(self.table.clone())
+            .into_iter()
+            .collect();
+        if self.table.is_none() {
+            return pages;
+        }
+        for edge in &self.graph_collapsed.edges {
+            let generated = brightfield_protocol::graph::generated_dashboard_id(&edge.from);
+            if edge.to == generated
+                && self.is_chart_node(&edge.to)
+                && !pages.iter().any(|(page, _)| *page == edge.to)
+            {
+                pages.push((edge.to.clone(), edge.from.clone()));
+            }
+        }
+        pages
+    }
+
     /// Whether `node` is a chart or dashboard node of the collapsed graph.
     #[must_use]
     pub fn is_chart_node(&self, node: &AssetId) -> bool {
@@ -4819,13 +4848,10 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut clicked: Option<AssetId> = None;
         let mut column: Option<String> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
-        // The dashboard the chart document holds, and the table it reads — what
-        // a click on the dashboard's own row puts on the canvas.
-        let dashboard = doc
-            .model
-            .held_chart()
-            .cloned()
-            .zip(doc.model.table().cloned());
+        // The pages a click on a dashboard's own row puts on the canvas, each
+        // with the table it reads: the chart the document holds, and each
+        // table's generated dashboard, which moves the window back to it.
+        let pages = doc.model.row_pages();
         let mut graph_picked = false;
         let mut fold_family: Option<AssetId> = None;
         // The list a shelf cell opens takes the columns' place while it is open.
@@ -4981,11 +5007,12 @@ impl Item<ProtocolDoc> for OutlinePane {
                         // The dashboard's row is an asset row, and what it
                         // moves is the canvas, as the view row it replaced
                         // did: the page is what a reader clicks it to see.
-                        (SpineRole::Asset, Some(id), _)
-                            if dashboard.as_ref().is_some_and(|(d, _)| d == id) =>
-                        {
-                            if let Some((node, table)) = dashboard.clone() {
-                                pick = Some(crate::window::CanvasHolds::Dashboard { node, table });
+                        (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
+                            if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
+                                pick = Some(crate::window::CanvasHolds::Dashboard {
+                                    node: node.clone(),
+                                    table: table.clone(),
+                                });
                             }
                         }
                         (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),

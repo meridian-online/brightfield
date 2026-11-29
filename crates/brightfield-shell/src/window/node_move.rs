@@ -119,15 +119,24 @@ impl MeridianApp {
     pub(super) fn follow_the_canvas(&mut self, ctx: &egui::Context) {
         match self.node_the_canvas_wants() {
             Some((node, then)) => {
-                // A node no run reached stays drawn as having no rows, and is
-                // not tried again until the canvas leaves it or a run lands.
-                if self.unreached.as_ref() != Some(&node) {
+                // A node no run reached stays drawn as having no rows, and a
+                // refused node is not asked for again, until the canvas leaves
+                // it or the Protocol is laid out afresh.
+                if self.unreached.as_ref() != Some(&node)
+                    && self.move_refused.as_ref() != Some(&node)
+                {
                     self.move_to_node(ctx, &node, then);
                 }
             }
             None => {
                 self.unreached = None;
-                self.settled_canvas = self.canvas_holds.clone();
+                self.move_refused = None;
+                // Only a canvas the window holds is somewhere to come back to:
+                // a node excluded from moving for now (by its preview, say)
+                // would be asked for again once it is not.
+                if self.canvas_is_held(&self.canvas_holds) {
+                    self.settled_canvas = self.canvas_holds.clone();
+                }
             }
         }
     }
@@ -181,8 +190,37 @@ impl MeridianApp {
             .to_string();
         self.toasts
             .push(Toast::new(Severity::Warning, refused_sentence(&label)));
-        self.canvas_holds = self.settled_canvas.clone();
+        self.put_the_canvas_back(node);
         ctx.request_repaint();
+    }
+
+    /// After a move that did not go ahead, put the canvas back on what the
+    /// window holds, and do not ask for `node` again until the canvas leaves
+    /// it.
+    pub(super) fn put_the_canvas_back(&mut self, node: &AssetId) {
+        self.move_refused = Some(node.clone());
+        self.canvas_holds = if self.canvas_is_held(&self.settled_canvas) {
+            self.settled_canvas.clone()
+        } else {
+            let model = &self.protocol.doc.model;
+            match model.table().cloned() {
+                Some(table) => super::opening_canvas(model.held_chart().cloned(), table),
+                None => CanvasHolds::Graph,
+            }
+        };
+    }
+
+    /// Whether the window holds what `holds` names, so no move is asked for:
+    /// the held table's grid, the chart it holds, or what names no node.
+    fn canvas_is_held(&self, holds: &CanvasHolds) -> bool {
+        let model = &self.protocol.doc.model;
+        match holds {
+            CanvasHolds::View { node, .. } => model.table() == Some(node),
+            CanvasHolds::Dashboard { node, table } => {
+                model.held_chart() == Some(node) && model.table() == Some(table)
+            }
+            CanvasHolds::Graph | CanvasHolds::Chart => true,
+        }
     }
 
     /// Carry out a move nothing stands in the way of.
@@ -272,8 +310,16 @@ impl MeridianApp {
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
         let rows =
             crate::node_rows::rows_from_run(&dir, std::slice::from_ref(&label), &into, confined)?;
-        let crate::node_rows::NodeRows::Ready { tables, .. } = rows else {
-            return Ok(false);
+        let tables = match rows {
+            crate::node_rows::NodeRows::Ready { tables, .. } => tables,
+            // A table the database holds but that could not be copied says why;
+            // one it simply lacks is a node no run reached.
+            crate::node_rows::NodeRows::NotReached { reasons, .. } => {
+                return match reasons.into_values().next() {
+                    Some(reason) => Err(reason),
+                    None => Ok(false),
+                };
+            }
         };
         let Some((_, file)) = tables.first() else {
             return Ok(false);
@@ -393,16 +439,41 @@ impl MeridianApp {
 
     /// **Hold the moved-to node again** after the Protocol was laid out afresh
     /// from its folder, which builds it holding the table the file opened as.
-    /// A node the new layout no longer has sends the window back to that table.
-    pub(super) fn hold_moved_node(&mut self) {
+    /// With `reread`, after a run landed, its rows are copied again from that
+    /// run, so the grid shows what the run made. A node the new layout no
+    /// longer has, or whose rows can no longer be read, sends the window back
+    /// to that table.
+    pub(super) fn hold_moved_node(&mut self, reread: bool) {
         self.unreached = None;
+        self.move_refused = None;
         let Some(moved) = self.moved.as_mut() else {
             return;
         };
         let model = &mut self.protocol.doc.model;
-        // The fresh layout holds the opened table, read afresh.
-        moved.opened_columns = model.columns().to_vec();
-        moved.opened_tiles = model.tiles().to_vec();
+        // A fresh layout holds the opened table, read afresh.
+        if model.table() == Some(&moved.opened_as) {
+            moved.opened_columns = model.columns().to_vec();
+            moved.opened_tiles = model.tiles().to_vec();
+        }
+        let node = moved.node.clone();
+        // Rows read again would replace a chart document holding edits.
+        let reread = reread && !self.charts.doc.has_unsaved_work();
+        let model = &self.protocol.doc.model;
+        if reread && model.is_viewable(&node) {
+            match self.move_away(&node) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => eprintln!("the rows of {node} could not be read again: {e}"),
+            }
+            if let Err(e) = self.move_back() {
+                eprintln!("the window could not hold the table it opened as again: {e}");
+            }
+            return;
+        }
+        let Some(moved) = self.moved.as_ref() else {
+            return;
+        };
+        let model = &mut self.protocol.doc.model;
         if model.is_viewable(&moved.node) {
             model.hold_node(
                 moved.node.clone(),
@@ -415,6 +486,19 @@ impl MeridianApp {
         if let Err(e) = self.move_back() {
             eprintln!("the window could not hold the table it opened as again: {e}");
         }
+    }
+
+    /// **Read the moved-to node's rows again from the Protocol's last run**, as
+    /// a landed run does. A test hook as well, for a run whose landing a test
+    /// cannot drive.
+    pub fn read_moved_rows_again(&mut self) {
+        self.hold_moved_node(true);
+    }
+
+    /// Whether the window holds a node it moved to. Save writes no chart for
+    /// one: its chart has no file of its own yet.
+    pub(super) const fn holds_a_moved_node(&self) -> bool {
+        self.moved.is_some()
     }
 
     /// The sentence that refuses to save or keep the chart document's edits
