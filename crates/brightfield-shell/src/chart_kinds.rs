@@ -53,7 +53,7 @@ use brightfield_workbench::registry::{
 };
 use brightfield_workbench::Icon;
 
-use crate::data_file::SOURCE;
+use crate::data_file::{ROWS, SOURCE};
 
 /// A numeric column's distribution: `rectY` over its bin edges, counted.
 pub const BINNED_HISTOGRAM: ChartKindId = ChartKindId::new("binned-histogram");
@@ -249,6 +249,11 @@ pub fn find(id: ChartKindId) -> Option<&'static ChartKind<String>> {
 /// the table is declared where the node is. A `data:` block left empty goes
 /// with it.
 ///
+/// Where [`SOURCE`] is a query over the file read under [`ROWS`], because a
+/// column is derived beside the file's own, the query is kept and reads `table`
+/// in place of that file, the [`ROWS`] entry is dropped, and the marks go on
+/// reading [`SOURCE`], which is then the node's table with its derived columns.
+///
 /// # Errors
 ///
 /// When `spec` is not YAML, or serialising the rewrite fails.
@@ -272,19 +277,30 @@ pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
     }
 
     let mut doc: Value = serde_yaml::from_str(spec).map_err(|e| format!("not YAML: {e}"))?;
+    let mut derived = false;
     if let Some(map) = doc.as_mapping_mut() {
         let emptied = map
             .get_mut("data")
             .and_then(Value::as_mapping_mut)
             .is_some_and(|data| {
-                data.remove(SOURCE);
+                if let Some(Value::String(sql)) = data.get_mut(SOURCE) {
+                    let rows = format!("\"{ROWS}\"");
+                    let node = format!("\"{}\"", table.replace('"', "\"\""));
+                    *sql = sql.replace(&rows, &node);
+                    data.remove(ROWS);
+                    derived = true;
+                } else {
+                    data.remove(SOURCE);
+                }
                 data.is_empty()
             });
         if emptied {
             map.remove("data");
         }
     }
-    rewrite(&mut doc, table);
+    if !derived {
+        rewrite(&mut doc, table);
+    }
     serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
 }
 

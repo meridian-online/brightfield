@@ -280,6 +280,36 @@ mod tests {
         assert!(spec.contains("Sites"), "{spec}");
     }
 
+    /// A timestamp column is drawn through a derived bucket, so the dashboard
+    /// declares a query over the node's table rather than a file, and every
+    /// column a tile draws is the table's or derived in the spec.
+    #[test]
+    fn a_timestamp_node_gives_a_dashboard_that_derives_over_the_table() {
+        let columns = vec![
+            column("price", "DOUBLE", 90),
+            column("seen", "TIMESTAMP", 90),
+        ];
+        let cells = suggestions(&columns, "Events", path());
+        let Cell::Dashboard { spec } = &cells[3] else {
+            panic!("cell 3 is the dashboard");
+        };
+        assert!(!spec.contains("file:"), "{spec}");
+        let doc: serde_yaml::Value = serde_yaml::from_str(spec).unwrap();
+        let sql = doc["data"][crate::data_file::SOURCE]
+            .as_str()
+            .expect("the derived view is a query");
+        assert!(sql.contains("FROM \"Events\""), "{sql}");
+        assert!(doc["data"].get(crate::data_file::ROWS).is_none(), "{spec}");
+        // The bucket column a tile draws is the one the query derives.
+        let bucket = crate::resample::derived_name(
+            "seen",
+            crate::resample::step_for(&columns[1]),
+            &["price".to_string(), "seen".to_string()],
+        );
+        assert!(spec.contains(&bucket), "{spec}");
+        assert!(sql.contains(&bucket), "{sql}");
+    }
+
     #[test]
     fn two_plain_measures_offer_no_map() {
         let columns = vec![
