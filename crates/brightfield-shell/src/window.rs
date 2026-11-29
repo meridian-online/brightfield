@@ -23090,13 +23090,6 @@ fn draw_row_summaries(
     drawn
 }
 
-/// **One pane's frame, and the content rect it leaves** — the pane group's two
-/// panes, in either arrangement, are drawn through this one call, so a pane
-/// cannot acquire a frame the others do not have.
-fn pane_body(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mode) -> egui::Rect {
-    pane_body_drawn(ui, rect, subject, mode).0
-}
-
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is
 /// split, and its content rect, with the right end of what the header drew at
 /// its leading end: its title or crumbs, and its switcher.
@@ -23119,7 +23112,9 @@ fn grid_pane_body(
     (body, right)
 }
 
-/// [`pane_body`], and what the pane's header did.
+/// **One pane's frame, the content rect it leaves, and what its header did** —
+/// the pane group's two panes, in either arrangement, are drawn through this
+/// one call, so a pane cannot acquire a frame the others do not have.
 fn pane_body_drawn(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -23141,7 +23136,7 @@ fn pane_body_drawn(
 /// The band is [`BAND_HEIGHT`] high and the pane's width, directly under the
 /// pane's header, and the hero's plot gives up that height: the rect handed back
 /// is `body` with its top moved down by it, and the page is composed in that.
-/// The header is derived from the body `pane_body` returned, not from this one,
+/// The header is derived from the body `pane_body_drawn` returned, not from this one,
 /// so the band does not read as a taller header.
 ///
 /// **The channels come from the hero's own plot**, the first the composition
@@ -23753,7 +23748,8 @@ fn draw_ledger_grid_pane(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    let body = pane_body(ui, rect, &subject, mode);
+    let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
+    let leading_end = drawn.leading_end();
     let header = pane_header_of(rect, body);
     record_spot_switch(ui, charts, header, crate::app::GridSpot::Ledger, mode);
     if grid_layout == crate::app::GridLayout::Columns {
@@ -23799,8 +23795,16 @@ fn draw_ledger_grid_pane(
         .filter(|drawn| drawn.some_column_is_off_screen())
     {
         let text = format!("{} of {} columns", drawn.on_screen(), drawn.columns);
-        let band = band_less_switch(header, charts.doc.grid_spot_switch.as_ref().map(|s| s.rect));
-        band_note(ui, band, &text, mode);
+        let mut band =
+            band_less_switch(header, charts.doc.grid_spot_switch.as_ref().map(|s| s.rect));
+        if let Some(right) = leading_end {
+            band.min.x = (right + spacing::SPACE_4).min(band.max.x);
+        }
+        // Left out, as the canvas's grid panes leave theirs, rather than
+        // drawn over the header's title.
+        if band_note_fits(ui, band, &text) {
+            band_note(ui, band, &text, mode);
+        }
     }
     body
 }

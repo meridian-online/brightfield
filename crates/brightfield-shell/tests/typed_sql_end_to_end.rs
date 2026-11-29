@@ -40,6 +40,29 @@ const BY_AGE_LINES: [&str; 3] = [
 const BY_AGE: &str = "select house_age, count(*) as n\nfrom california_housing\ngroup by house_age";
 const STEP: &str = "california_housing_sql_by_house_age";
 
+/// A statement over the housing table with more columns than a narrow pane
+/// beside the chart shows.
+const WIDE: [&str; 5] = [
+    "select house_age, count(*) as n, min(avg_rooms) as fewest_rooms,",
+    "max(avg_rooms) as most_rooms, min(population) as fewest_people,",
+    "max(population) as most_people, avg(avg_bedrooms) as mean_bedrooms",
+    "from california_housing",
+    "group by house_age",
+];
+
+/// A statement with more columns than the ledger, which runs the window's
+/// width, shows at a narrow window.
+const WIDER: [&str; 8] = [
+    "select house_age, count(*) as n,",
+    "min(avg_rooms) as a1, max(avg_rooms) as a2, avg(avg_rooms) as a3,",
+    "min(avg_bedrooms) as b1, max(avg_bedrooms) as b2, avg(avg_bedrooms) as b3,",
+    "min(population) as p1, max(population) as p2, avg(population) as p3,",
+    "min(median_income) as i1, max(median_income) as i2, avg(median_income) as i3,",
+    "min(latitude) as y1, max(latitude) as y2, min(longitude) as x1, max(longitude) as x2",
+    "from california_housing",
+    "group by house_age",
+];
+
 /// How long a run may take before the test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
 
@@ -269,6 +292,19 @@ impl Window {
         });
     }
 
+    /// Type `lines` on the statement form, with Enter between them, and
+    /// finish the statement's read.
+    fn type_statement(&mut self, lines: &[&str]) {
+        self.key(egui::Key::Space);
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                self.key(egui::Key::Enter);
+            }
+            self.type_text(line);
+        }
+        self.finish_read();
+    }
+
     fn click(&mut self, at: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -482,21 +518,7 @@ fn materialised(folder: &Path, name: &str) -> bool {
 fn the_columns_note_never_lands_on_a_typed_statements_title() {
     let root = TempDir::new("columns-note");
     let (mut win, _) = Window::housing(&root);
-    win.key(egui::Key::Space);
-    let lines = [
-        "select house_age, count(*) as n, min(avg_rooms) as fewest_rooms,",
-        "max(avg_rooms) as most_rooms, min(population) as fewest_people,",
-        "max(population) as most_people, avg(avg_bedrooms) as mean_bedrooms",
-        "from california_housing",
-        "group by house_age",
-    ];
-    for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
-            win.key(egui::Key::Enter);
-        }
-        win.type_text(line);
-    }
-    win.finish_read();
+    win.type_statement(&WIDE);
     let mut noted = 0;
     for width in [1440.0, 1200.0, 1000.0, 900.0, 800.0, 700.0, 620.0] {
         win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
@@ -519,6 +541,53 @@ fn the_columns_note_never_lands_on_a_typed_statements_title() {
         assert!(
             !note.intersects(title.1),
             "at {width}: {text:?} at {note:?} lands on the title {:?} at {:?}",
+            title.0,
+            title.1
+        );
+    }
+    assert!(
+        noted > 0,
+        "no width drew the columns note, so this held nothing"
+    );
+}
+
+/// The same, with the grid moved to the ledger, whose pane draws the same
+/// title and the same note.
+#[test]
+fn the_ledger_grids_columns_note_never_lands_on_a_typed_statements_title() {
+    let root = TempDir::new("ledger-columns-note");
+    let (mut win, _) = Window::housing(&root);
+    win.run(vec![press(egui::Key::J, egui::Modifiers::COMMAND)]);
+    win.settle();
+    assert!(
+        win.app.canvas_panes().pane("grid").is_none(),
+        "cmd-j did not move the grid to the ledger"
+    );
+    win.type_statement(&WIDER);
+    let mut noted = 0;
+    for width in [1440.0, 1000.0, 800.0, 620.0, 520.0, 460.0] {
+        win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
+        win.settle();
+        let title = win
+            .texts
+            .iter()
+            .find(|(t, _)| t.starts_with("Grid \u{b7} "))
+            .unwrap_or_else(|| panic!("at {width}: the ledger's grid painted no title"))
+            .clone();
+        let Some(note) = win
+            .texts
+            .iter()
+            .find(|(t, _)| t.contains(" of ") && t.ends_with(" columns"))
+            .cloned()
+        else {
+            continue;
+        };
+        noted += 1;
+        assert!(
+            !note.1.intersects(title.1),
+            "at {width}: {:?} at {:?} lands on the title {:?} at {:?}",
+            note.0,
+            note.1,
             title.0,
             title.1
         );
