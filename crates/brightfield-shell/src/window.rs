@@ -5756,7 +5756,7 @@ impl MeridianApp {
     /// sources, and the state of the run this Protocol came off.
     ///
     /// **The run's state, not a step's**, and the two are different facts on
-    /// one screen. The rail is the run record — Log, Quality, Rows — so its
+    /// one screen. The rail is the run record — Log and Quality — so its
     /// strip reports what a reader would open the rail to read, whatever the
     /// step count; the navigator spine's step row carries the step's own
     /// status beside it, from the per-step status map that model carries. One

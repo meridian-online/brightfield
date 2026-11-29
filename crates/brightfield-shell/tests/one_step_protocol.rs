@@ -1087,8 +1087,8 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
 
     /// Focus the editor pane over `win` and read the inspector rail's text.
     fn rail_text(win: &mut Window) -> Vec<String> {
-        // The Editor is the ledger rail's fourth name, after Log, Quality and
-        // Rows; the pane has to DRAW before it opens a buffer, and it draws
+        // The Editor is the ledger rail's third name, after Log and Quality;
+        // the pane has to DRAW before it opens a buffer, and it draws
         // when its tab is picked and not before.
         win.pick_rail_tab(LEDGER_RAIL, 2);
         assert!(
