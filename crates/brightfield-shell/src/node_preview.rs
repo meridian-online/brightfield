@@ -539,8 +539,8 @@ mod tests {
             "name: p\nsteps:\n  - name: get\n    op: html_link_discover@1\n    with:\n      \
              url: https://h/list.csv\n      pattern: x\n      out: raw/links.csv\n",
         );
-        // Its URL ends in rows, and still it is not sampled: only `http_fetch`
-        // writes what it reads.
+        // Its URL ends in rows, and still it is not sampled: a sample stands in
+        // for an `http_fetch`, which writes the file it reads.
         assert_eq!(
             preview_plan(dir.path(), &m, &Upstream::default()),
             PreviewPlan::CannotSample {

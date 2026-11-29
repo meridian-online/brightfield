@@ -19413,9 +19413,9 @@ impl MeridianApp {
     ///
     /// [`Self::run_protocol`] writes the data file's declaration first, which a
     /// hand-written manifest refuses, and a Protocol that fetches its sources
-    /// is one. This writes nothing: with nothing pending to record, the
-    /// folder's manifest is already what a run should run, so the run starts
-    /// on it as `run_protocol`'s does. Work no file holds yet would be left out
+    /// is one. This leaves the folder's files as they are: with no work
+    /// pending to record, its manifest is already what a run should run, so
+    /// the run starts on it as `run_protocol`'s does. Work no file holds yet would be left out
     /// of that run, so it is refused, as a move is, until it is saved or
     /// discarded. Answers whether a run of this document is under way.
     pub fn run_as_it_stands(&mut self, ctx: &egui::Context) -> bool {
