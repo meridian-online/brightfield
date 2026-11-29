@@ -649,6 +649,10 @@ pub const UNTRUST_PROTOCOL: &str = "untrust-protocol";
 /// The verb that reads the open Protocol's data file again.
 pub const RELOAD_DATA: &str = "reload-data";
 
+/// What retype says when it is chosen over rows the model pane opened with no
+/// column selected.
+pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype it";
+
 /// What the inspector's retype row says over a join's rows in the grid, which
 /// are no one table of the model's.
 pub const RETYPE_NEEDS_A_TABLE: &str =
@@ -11786,6 +11790,9 @@ impl MeridianApp {
     pub fn retype_selected_column(&mut self, ctx: &egui::Context) -> bool {
         ctx.request_repaint();
         let Some(row) = self.retype_command() else {
+            // Chosen from the menu or the palette with no column selected.
+            self.toasts
+                .push(Toast::new(Severity::Error, RETYPE_NEEDS_A_COLUMN));
             return false;
         };
         if let Some(why) = row.unavailable {
@@ -11801,7 +11808,11 @@ impl MeridianApp {
         };
         match crate::model_inspector::retype_picker_on(&model.doc.model, dataset, &column.column) {
             Ok(picker) => {
-                self.charts.inspector_retype.open(picker);
+                let column = column.column.clone();
+                self.charts.inspector_retype.open(picker, &column);
+                // Chosen from the menu or the palette with the rail shut, the
+                // picker would open where nothing draws it.
+                self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
                 true
             }
             Err(why) => {
@@ -11819,7 +11830,7 @@ impl MeridianApp {
 
     /// Close the inspector's retype picker once what it was opened on has
     /// gone: the model from behind the grid, the table from the grid, or the
-    /// column from the selection.
+    /// column from the selection, as when another column is selected.
     fn close_stale_retype(&self) {
         let Some(crate::model_inspector::ModelPicker::Retype { dataset, .. }) =
             self.charts.inspector_retype.picker()
@@ -11832,7 +11843,8 @@ impl MeridianApp {
             .filter(|m| m.in_grid.is_some())
             .and_then(|m| m.grid_table.as_deref())
             == Some(dataset.as_str())
-            && self.charts.doc.selected_column().is_some();
+            && self.charts.doc.selected_column().map(|c| c.column.clone())
+                == self.charts.inspector_retype.opened_on();
         if !holds {
             self.charts.inspector_retype.close();
         }

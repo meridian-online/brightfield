@@ -987,3 +987,38 @@ fn the_retype_row_needs_one_tables_rows() {
     assert!(!win.app.retype_selected_column(&ctx), "nothing opened");
     assert!(win.app.inspector_retype().picker().is_none());
 }
+
+/// **The retype picker closes when another column is selected**, rather than retyping the column
+/// it opened on from under another column's description.
+#[test]
+fn the_retype_picker_closes_when_another_column_is_selected() {
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+    win.frame(Vec::new());
+    win.app.chart_doc_mut().select_column("name");
+    win.frame(Vec::new());
+    assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+    win.frame(Vec::new());
+    assert_eq!(
+        win.app.inspector_retype().opened_on().as_deref(),
+        Some("name")
+    );
+    let other = win
+        .app
+        .chart_doc()
+        .tile_columns()
+        .iter()
+        .map(|c| c.column.clone())
+        .find(|c| c != "name")
+        .expect("customers has another tiled column");
+    win.app.chart_doc_mut().select_column(&other);
+    win.frame(Vec::new());
+    assert!(
+        win.app.inspector_retype().picker().is_none(),
+        "the picker stayed open on name with {other} selected"
+    );
+}

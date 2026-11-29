@@ -497,6 +497,9 @@ const REVEAL_FRAMES: u8 = 8;
 #[derive(Default)]
 struct RetypeState {
     picker: Option<crate::model_inspector::ModelPicker>,
+    /// The column selected in the grid when the picker opened, which the
+    /// window closes it for selecting another of.
+    column: Option<String>,
     chosen: Vec<crate::model_inspector::ModelAction>,
     drawn: crate::model_inspector::InspectorDrawn,
     /// How many more frames the picker may scroll itself into view: it draws
@@ -509,10 +512,12 @@ struct RetypeState {
 }
 
 impl RetypeHandle {
-    /// Open `picker`, in place of any open one.
-    pub fn open(&self, picker: crate::model_inspector::ModelPicker) {
+    /// Open `picker` on `column`, the column selected in the grid, in place of
+    /// any open one.
+    pub fn open(&self, picker: crate::model_inspector::ModelPicker, column: &str) {
         let mut state = self.0.borrow_mut();
         state.picker = Some(picker);
+        state.column = Some(column.to_string());
         state.drawn = crate::model_inspector::InspectorDrawn::default();
         state.reveal = REVEAL_FRAMES;
     }
@@ -521,7 +526,15 @@ impl RetypeHandle {
     pub fn close(&self) {
         let mut state = self.0.borrow_mut();
         state.picker = None;
+        state.column = None;
         state.drawn = crate::model_inspector::InspectorDrawn::default();
+    }
+
+    /// The column selected in the grid when the open picker opened.
+    #[must_use]
+    pub fn opened_on(&self) -> Option<String> {
+        let state = self.0.borrow();
+        state.picker.as_ref().and(state.column.clone())
     }
 
     /// The open picker, if one is.
@@ -557,6 +570,7 @@ impl RetypeHandle {
             chosen,
             drawn,
             reveal,
+            ..
         } = &mut *state;
         let Some(open) = picker.as_mut() else {
             return;
