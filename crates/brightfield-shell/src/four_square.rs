@@ -234,12 +234,16 @@ mod tests {
 
     #[test]
     fn no_suggested_spec_reads_opened() {
-        let cells = suggestions(&mixed(), "Sales", path());
-        for cell in &cells {
-            let Some(spec) = spec_of(cell) else { continue };
-            let doc: serde_yaml::Value = serde_yaml::from_str(spec).expect("parses");
-            let text = serde_yaml::to_string(&doc).unwrap();
-            assert!(!text.contains("from: opened"), "{text}");
+        let mut stamped = mixed();
+        stamped.push(column("seen", "TIMESTAMP", 90));
+        for columns in [mixed(), stamped] {
+            let cells = suggestions(&columns, "Sales", path());
+            for cell in &cells {
+                let Some(spec) = spec_of(cell) else { continue };
+                let doc: serde_yaml::Value = serde_yaml::from_str(spec).expect("parses");
+                let text = serde_yaml::to_string(&doc).unwrap();
+                assert!(!text.contains("from: opened"), "{text}");
+            }
         }
     }
 
@@ -295,11 +299,13 @@ mod tests {
         };
         assert!(!spec.contains("file:"), "{spec}");
         let doc: serde_yaml::Value = serde_yaml::from_str(spec).unwrap();
-        let sql = doc["data"][crate::data_file::SOURCE]
+        let sql = doc["data"]["Events_derived"]
             .as_str()
             .expect("the derived view is a query");
         assert!(sql.contains("FROM \"Events\""), "{sql}");
         assert!(doc["data"].get(crate::data_file::ROWS).is_none(), "{spec}");
+        assert!(spec.contains("from: Events_derived"), "{spec}");
+        assert!(!spec.contains("from: opened"), "{spec}");
         // The bucket column a tile draws is the one the query derives.
         let bucket = crate::resample::derived_name(
             "seen",

@@ -251,8 +251,9 @@ pub fn find(id: ChartKindId) -> Option<&'static ChartKind<String>> {
 ///
 /// Where [`SOURCE`] is a query over the file read under [`ROWS`], because a
 /// column is derived beside the file's own, the query is kept and reads `table`
-/// in place of that file, the [`ROWS`] entry is dropped, and the marks go on
-/// reading [`SOURCE`], which is then the node's table with its derived columns.
+/// in place of that file, the [`ROWS`] entry is dropped, and the query is
+/// declared as `<table>_derived`, which the marks read: the node's table with
+/// its derived columns, under a name that cannot be the table's own.
 ///
 /// # Errors
 ///
@@ -277,7 +278,7 @@ pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
     }
 
     let mut doc: Value = serde_yaml::from_str(spec).map_err(|e| format!("not YAML: {e}"))?;
-    let mut derived = false;
+    let mut read = table.to_string();
     if let Some(map) = doc.as_mapping_mut() {
         let emptied = map
             .get_mut("data")
@@ -286,9 +287,11 @@ pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
                 if let Some(Value::String(sql)) = data.get_mut(SOURCE) {
                     let rows = format!("\"{ROWS}\"");
                     let node = format!("\"{}\"", table.replace('"', "\"\""));
-                    *sql = sql.replace(&rows, &node);
+                    let query = sql.replace(&rows, &node);
                     data.remove(ROWS);
-                    derived = true;
+                    data.remove(SOURCE);
+                    read = format!("{table}_derived");
+                    data.insert(Value::String(read.clone()), Value::String(query));
                 } else {
                     data.remove(SOURCE);
                 }
@@ -298,9 +301,7 @@ pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
             map.remove("data");
         }
     }
-    if !derived {
-        rewrite(&mut doc, table);
-    }
+    rewrite(&mut doc, &read);
     serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
 }
 
