@@ -81,9 +81,10 @@ pub struct ColumnProfile {
     /// temporal, as text. `None` for numeric and temporal columns, for nested
     /// types, and for a column with no non-null row.
     ///
-    /// Approximate: it is DuckDB's `approx_top_k` with one slot, whose state
-    /// stays small however many distinct values the column has. A heavy
-    /// hitter is named reliably; where two values tie it names either, and in
+    /// Approximate: it is the first of DuckDB's `approx_top_k` over ten, whose
+    /// state stays small however many distinct values the column has. A value
+    /// over about a thirtieth of the rows is named reliably; below that, or
+    /// where two values tie, it may name another, and in
     /// a column whose values are each different it names an arbitrary one of
     /// them, so a reader should weigh it against [`ColumnProfile::distinct`].
     pub top: Option<String>,

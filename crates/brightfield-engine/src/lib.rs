@@ -4292,12 +4292,15 @@ impl<'a> Profiler<'a> {
                 ));
             }
             dated.push(d);
-            // The most frequent value, by `approx_top_k` with one slot rather
-            // than `mode` or a count per value: both of those hold the column's
-            // distinct values in memory, and this holds a bounded few.
+            // The most frequent value, by `approx_top_k` rather than `mode` or a
+            // count per value: both of those hold the column's distinct values
+            // in memory, and this holds a bounded few. Asking for ten and
+            // keeping the first makes DuckDB track thirty candidates, so a
+            // value over about a thirtieth of the rows is kept; asking for one
+            // tracks three, which only holds a value over a third of them.
             let t = profile::is_top_type(ty);
             if t {
-                selects.push(format!("CAST(approx_top_k(\"{q}\", 1)[1] AS VARCHAR)"));
+                selects.push(format!("CAST(approx_top_k(\"{q}\", 10)[1] AS VARCHAR)"));
             }
             topped.push(t);
             // The semantic pass rides HERE, in the aggregate that is already
