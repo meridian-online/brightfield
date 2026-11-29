@@ -171,7 +171,7 @@ fn offered_for_an_iso3_column_by_name() {
     );
 }
 
-/// **A `country_code` column whose values are three letters is joined as three-letter codes**,
+/// read from the table's values once it is made, since a profile carries no least or greatest value for text.
 /// read from the table's values once it is made, since a profile holds none for text.
 #[test]
 fn a_country_code_of_three_letters_joins_as_three_letter_codes() {
