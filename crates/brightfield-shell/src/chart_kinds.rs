@@ -243,7 +243,7 @@ pub fn find(id: ChartKindId) -> Option<&'static ChartKind<String>> {
 /// A spec written over [`SOURCE`], pointed at the table named `table` instead.
 ///
 /// The kinds and the dashboard write the fixed source name, which is a file
-/// opened on its own; a node in a graph is read by its table name. Every
+/// opened on its own; a node in a graph is read by its table name. A mark's
 /// `from:` naming [`SOURCE`] is rewritten to `table`, written exactly as given,
 /// and the top-level `data:` entry that declared [`SOURCE`] is dropped, since
 /// the table is declared where the node is. A `data:` block left empty goes
