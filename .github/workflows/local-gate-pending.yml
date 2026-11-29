@@ -1,0 +1,48 @@
+name: local-gate-pending
+
+# Marks each pushed pull-request head's `local-gate` status as pending, so the
+# gate shows in Forge and on GitHub from the moment the commit is pushed rather
+# than from the moment the Mac Studio starts `cargo xtask gate <pr>` on it. A
+# gate waits for the machine's gate lock, sometimes for hours, and a head whose
+# gate has not started would otherwise carry no `local-gate` status, so its
+# checks would read green with the gate missing. The gate replaces this status
+# with its own `pending` when it starts, and with `success` or `failure` when it
+# ends.
+#
+# It posts nothing when the head already carries a `local-gate` status, so
+# re-running this job leaves a verdict in place. It checks out and builds
+# nothing, and runs on Linux in seconds. A fork's head is skipped: the gate
+# refuses one, and a fork's token cannot post a status.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  statuses: write
+
+jobs:
+  pending:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Mark local-gate pending unless the head already has it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          existing=$(gh api "repos/$REPO/commits/$SHA/status" \
+            --jq '[.statuses[] | select(.context == "local-gate")] | length')
+          if [ "$existing" != "0" ]; then
+            echo "$SHA already carries a local-gate status; leaving it as it is"
+            exit 0
+          fi
+          gh api --method POST "repos/$REPO/statuses/$SHA" \
+            -f state=pending \
+            -f context=local-gate \
+            -f description="Waiting for the Mac Studio gate to run on this commit" \
+            --silent
+          echo "local-gate pending on $SHA"
