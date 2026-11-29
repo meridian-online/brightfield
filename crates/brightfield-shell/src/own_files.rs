@@ -1789,11 +1789,13 @@ fn sources_present(dir: &Path, set: &SourceSet) -> Result<(), String> {
         [] => Ok(()),
         [one] => Err(format!(
             "The source file {one} is missing: it was moved or deleted since the Protocol was \
-             made. Put it back there, then open the Protocol again."
+             made, or the drive it is on is not connected. Put it back there, then open the \
+             Protocol again."
         )),
         _ => Err(format!(
             "The source files {} are missing: they were moved or deleted since the Protocol was \
-             made. Put them back there, then open the Protocol again.",
+             made, or the drive they are on is not connected. Put them back there, then open the \
+             Protocol again.",
             gone.join(" and ")
         )),
     }
