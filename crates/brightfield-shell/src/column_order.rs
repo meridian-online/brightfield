@@ -3,7 +3,7 @@
 //! The grid's column list and its heading strip read the same order, so a
 //! click on a heading and the list it reorders cannot disagree. This module is
 //! pure: it takes the profiles and a [`GridSort`] and answers indices into the
-//! profiles, and it draws nothing.
+//! profiles, with no window state in it.
 //!
 //! Median and Range compare columns of one kind with each other: numeric
 //! columns first, then temporal, then text. A column of none of those kinds
