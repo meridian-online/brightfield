@@ -1780,7 +1780,11 @@ impl Boot {
             // spec path then equals what a later Save compares it to, and the
             // watch stays on the file rather than being re-pointed at it.
             let chart = std::path::absolute(&chart).unwrap_or(chart);
-            let (live, composed) = load_saved_chart(&chart, &opened.protocol.data)?;
+            let charts = opened
+                .protocol
+                .dir
+                .join(brightfield_model::panel_capture::CHARTS_DIR);
+            let (live, composed) = load_saved_chart(&chart, &opened.protocol.data, &charts)?;
             opened.live = live;
             opened.composed = composed;
             opened.spec_file = Some(chart);
@@ -21925,9 +21929,17 @@ fn remembered_id(path: &str) -> String {
 fn load_saved_chart(
     chart: &std::path::Path,
     data: &std::path::Path,
+    charts: &std::path::Path,
 ) -> Result<(crate::pipeline::LiveDashboard, Composed), String> {
-    let parsed =
-        brightfield_spec::parse_spec_path(chart).map_err(|e| format!("parse error: {e}"))?;
+    // The file is read as `parse_spec_path` reads it, but a layout entry that
+    // names a chart is replaced by that chart first, so the parser sees one
+    // dashboard. The file on disk is not touched.
+    let text = std::fs::read_to_string(chart).map_err(|e| format!("parse error: {e}"))?;
+    let resolved =
+        crate::dashboard_file::resolve(&text, charts).map_err(|e| format!("parse error: {e}"))?;
+    let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
+        .map_err(|e| format!("parse error: {e}"))?;
+    parsed.base_dir = chart.parent().map(std::path::Path::to_path_buf);
     let base = saved_chart_base(&parsed.spec, data);
     let name = chart.file_name().map_or_else(
         || chart.to_string_lossy().into_owned(),
