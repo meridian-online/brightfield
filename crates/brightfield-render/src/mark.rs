@@ -5732,10 +5732,12 @@ impl MarkRenderer for GeoRenderer {
     /// draw through those scales as they stand: a grey countries layer behind
     /// a scatter of earthquakes puts each tremor on its coast.
     ///
-    /// **A `geo` layer behind other layers sets no extent** on a projected plot
-    /// either ([`ChannelMap::beside_cartesian_layers`]), held by
+    /// **A `geo` backdrop behind other layers sets no extent** on a projected
+    /// plot either ([`ChannelMap::beside_cartesian_layers`]), held by
     /// `a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`: the
-    /// points frame the map, and the land around them draws clipped to it.
+    /// points frame the map, and the land around them draws clipped to it. A
+    /// layer whose fill reads a column or an aggregate is the map's subject and
+    /// still frames it (`a_data_filled_geo_layer_frames_the_plot_beside_points`).
     ///
     /// **Several `geo` layers on a plot that names no projection share one
     /// fit.** Each fits the box that holds its own geometry and, axis by axis,
@@ -5769,8 +5771,13 @@ impl MarkRenderer for GeoRenderer {
                 _ => None,
             };
             let (x_have, y_have) = (linear(Channel::X), linear(Channel::Y));
-            let behind_the_data =
-                channel_map.beside_cartesian_layers() && x_have.is_some() && y_have.is_some();
+            // A layer whose fill reads a column or an aggregate is the map's
+            // subject and frames it; one with a constant fill or none is the
+            // land behind the data, and leaves the frame to the data.
+            let behind_the_data = channel_map.beside_cartesian_layers()
+                && channel_map.get(Channel::Fill).is_none()
+                && x_have.is_some()
+                && y_have.is_some();
             let fitted = if behind_the_data {
                 None
             } else if unprojected && scales.navigated() {

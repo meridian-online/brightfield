@@ -320,7 +320,22 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 })?;
             let mut path = route;
             path.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
-            vec![vec![SpecEdit::Delete { path }]]
+            // The comment above a mark is about the mark, so it goes with it:
+            // the delete is arcform's own, which takes the comment flush above
+            // the element, and not `apply_keeping_headers`.
+            let written = apply_yaml_edits(text, &[SpecEdit::Delete { path }]).map_err(|e| {
+                ChartTextRefusal::Splice {
+                    detail: e.to_string(),
+                }
+            })?;
+            let reads_back = parse_spec(&written, Format::Yaml).ok().map(|out| out.spec);
+            return if reads_back.as_ref() == Some(&edited) {
+                Ok(written)
+            } else {
+                Err(ChartTextRefusal::ReadsBackDifferently {
+                    key: key.to_string(),
+                })
+            };
         }
         ChartEdit::InsertMark { .. } => {
             vec![vec![rewrite_plot_list(

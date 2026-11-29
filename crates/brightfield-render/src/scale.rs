@@ -2819,8 +2819,44 @@ pub fn infer_scales_multi_in(
     for (_, cm) in entries {
         extend_scales_with_literals(&mut set, cm.literals_iter(), x_range, y_range);
     }
+    widen_by_mapped_geometry(&mut set, entries, x_range, y_range);
     project_positional_domains(&mut set, entries, x_range, y_range);
     set
+}
+
+/// Widen a cartesian plot's x and y by the extent, in degrees, of each `geo`
+/// layer drawn in its scales ([`ChannelMap::draws_in_plot_scales`]) whose fill
+/// reads a column or an aggregate, as the column pass above widens them by each
+/// layer's rows. Such a layer is the map's subject; one with a constant fill or
+/// none is the land behind the data and widens nothing.
+///
+/// Here rather than in the layer's `augment_scales` because this is where a
+/// layer's rows reach the domain: before a pan or zoom is installed, and before
+/// a `Domain: Fixed` pin is captured. An axis the plot writes `Fixed` for is
+/// left to the other layers.
+fn widen_by_mapped_geometry(
+    set: &mut ScaleSet,
+    entries: &[(&RecordBatch, &ChannelMap)],
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+) {
+    for (batch, cm) in entries {
+        if !cm.draws_in_plot_scales() || cm.get(Channel::Fill).is_none() {
+            continue;
+        }
+        let Some((lon0, lon1, lat0, lat1)) =
+            crate::mark::geo_projected_bbox(batch, crate::mark::Projection::Equirectangular)
+        else {
+            continue;
+        };
+        let fixed = cm.fixed_domains();
+        if !fixed.x {
+            merge_linear_scale(set, Channel::X, lon0, lon1, x_range);
+        }
+        if !fixed.y {
+            merge_linear_scale(set, Channel::Y, lat0, lat1, y_range);
+        }
+    }
 }
 
 /// Replace the X/Y linear domains with the PROJECTED extent of the coordinates,

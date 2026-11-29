@@ -547,10 +547,11 @@ impl ChannelMap {
 
     /// Whether this mark's plot holds another layer, not a `geo` one, that
     /// binds both `x` and `y`: the data a `geo` layer is drawn behind. Such a
-    /// backdrop sets no extent of the plot's, projected or not: the other
-    /// layers frame the plot, as they would with no backdrop
-    /// (`crate::mark::GeoRenderer`). A `geo` layer with no such sibling is a
-    /// map in its own right and fits its own shapes.
+    /// layer with a constant fill or none is a backdrop and sets no extent of
+    /// the plot's, projected or not: the other layers frame the plot, as they
+    /// would with no backdrop (`crate::mark::GeoRenderer`). One whose fill reads
+    /// a column or an aggregate still frames it. A `geo` layer with no such
+    /// sibling is a map in its own right and fits its own shapes.
     #[must_use]
     pub fn beside_cartesian_layers(&self) -> bool {
         self.beside_cartesian_layers

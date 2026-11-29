@@ -4123,6 +4123,104 @@ mod tests {
         assert_eq!(linear_domain(&zoomed, Channel::Y), (45.0, 55.0));
     }
 
+    /// A `geo` layer whose fill is bound to a column is the map's subject, not a
+    /// backdrop: beside two dots close together on a projected plot it still
+    /// frames the plot on its whole geometry. A plot of a grey backdrop and a
+    /// data-filled layer with no dots is framed on its shapes.
+    #[test]
+    fn a_data_filled_geo_layer_frames_the_plot_beside_points() {
+        use arrow::array::{Float64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        use brightfield_spec::layout::ResolvedProjection;
+        use std::sync::Arc;
+        let projected = |kind| {
+            crate::channel::MarkProjection::of_resolved(
+                kind,
+                Some(ResolvedProjection::Equirectangular),
+            )
+        };
+        let wide = rectangle((-60.0, 60.0), (-30.0, 50.0));
+        let shapes = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("geom", DataType::Utf8, true),
+                Field::new("rate", DataType::Float64, true),
+            ])),
+            vec![
+                Arc::new(StringArray::from(vec![wide.as_str()])),
+                Arc::new(Float64Array::from(vec![3.0])),
+            ],
+        )
+        .unwrap();
+        let mut choropleth = ChannelMap::new();
+        choropleth.insert(Channel::Fill, "rate".to_string());
+        choropleth.set_projection(projected(MarkKind::Geo));
+        choropleth.set_beside_cartesian_layers(true);
+        let points = quakes(&[(1.0, 1.0), (1.01, 1.01)]);
+        let mut scatter = quake_channels();
+        scatter.set_projection(projected(MarkKind::Dot));
+        let (geo, dot) = (GeoRenderer::default(), DotRenderer::default());
+
+        let scales = compose(
+            &[
+                &layer(&shapes, &choropleth, &geo, None),
+                &layer(&points, &scatter, &dot, None),
+            ],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        let (x0, x1) = linear_domain(&scales, Channel::X);
+        let (y0, y1) = linear_domain(&scales, Channel::Y);
+        assert!(
+            x0 <= -60.0 && x1 >= 60.0 && y0 <= -30.0 && y1 >= 50.0,
+            "the filled shapes are in the frame: x {x0}..{x1}, y {y0}..{y1}"
+        );
+
+        // A grey backdrop and a data-filled layer, no points: framed on the shapes.
+        let world = rectangle((-170.0, 170.0), (-55.0, 80.0));
+        let land = geo_shapes(&[world.as_str()]);
+        let mut backdrop = ChannelMap::new();
+        backdrop.insert_colour(
+            Channel::Fill,
+            crate::mark::parse_colour_literal("#7f7a7530").unwrap(),
+        );
+        backdrop.set_projection(projected(MarkKind::Geo));
+        let mut alone = choropleth.clone();
+        alone.set_beside_cartesian_layers(false);
+        let scales = compose(
+            &[
+                &layer(&land, &backdrop, &geo, None),
+                &layer(&shapes, &alone, &geo, None),
+            ],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        let (x0, x1) = linear_domain(&scales, Channel::X);
+        assert!(
+            x0 <= -60.0 && x1 >= 60.0,
+            "the choropleth is framed on its shapes: x {x0}..{x1}"
+        );
+
+        // On a plot that names no projection the filled layer widens the axes
+        // beside the points too.
+        let mut cartesian = ChannelMap::new();
+        cartesian.insert(Channel::Fill, "rate".to_string());
+        cartesian.set_projection(crate::channel::MarkProjection::of_resolved(
+            MarkKind::Geo,
+            None,
+        ));
+        cartesian.set_beside_cartesian_layers(true);
+        let scales = compose(
+            &[
+                &layer(&shapes, &cartesian, &geo, None),
+                &layer(&points, &quake_channels(), &dot, None),
+            ],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        assert_eq!(linear_domain(&scales, Channel::X), (-60.0, 60.0));
+        assert_eq!(linear_domain(&scales, Channel::Y), (-30.0, 50.0));
+    }
+
     /// Two `geo` layers with no scatter beside them are a map: they share one
     /// fit, at one px-per-degree on both axes, and each layer's shapes lie
     /// inside it.
