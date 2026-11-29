@@ -857,6 +857,7 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             shapes_key,
             key,
             shape_columns,
+            shapes_filter,
             values,
         } => QueryPlan::AttachShapes {
             input: Box::new(apply_selection_filter(*input, predicate)),
@@ -864,6 +865,7 @@ fn apply_selection_filter(plan: QueryPlan, predicate: Predicate) -> QueryPlan {
             shapes_key,
             key,
             shape_columns,
+            shapes_filter,
             values,
         },
         other => QueryPlan::Filter {

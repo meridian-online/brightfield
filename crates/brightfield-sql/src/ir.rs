@@ -623,6 +623,9 @@ pub enum QueryPlan {
         key: String,
         /// Columns of `shapes` carried into the result, by name.
         shape_columns: Vec<String>,
+        /// A condition on `shapes` that leaves some shapes out, as SQL over
+        /// the shapes' own columns; `None` keeps every shape.
+        shapes_filter: Option<String>,
         /// Columns of `input` carried into the result, as the SQL that names
         /// them there (an aggregate's alias, such as `__bf_count` or `"sales"`).
         values: Vec<String>,

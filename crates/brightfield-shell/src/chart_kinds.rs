@@ -699,8 +699,10 @@ fn choropleth() -> ChartKind<String> {
 /// A choropleth over the join `join` as a self-contained block: one plot of
 /// the countries behind ([`backdrop_layer`], Antarctica left out), then a
 /// `geo` layer over the joined table filled by its rows through the page's
-/// selection, a count, or the sum of `measure` when one is given, with a tip,
-/// and a `select: toggle` into [`SELECTION`].
+/// selection, Antarctica left out of it too by the same filter on the join's
+/// key, which Brightfield's lowering applies to the shapes as well. The layer
+/// is filled by a count, or by the sum of `measure` when one is given, with a
+/// tip, and a `select: toggle` into [`SELECTION`].
 ///
 /// Plain Mosaic: the layer names the joined table and its outline column, as
 /// any Mosaic reader draws it by grouping the rows on the outline. That the
@@ -718,8 +720,9 @@ pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&
     let _ = writeln!(out, "    - mark: geo");
     let _ = writeln!(
         out,
-        "      data: {{ from: {}, filterBy: ${SELECTION} }}",
-        yaml_quoted(&join.step)
+        "      data: {{ from: {}, filter: \"{} <> 'ATA'\", filterBy: ${SELECTION} }}",
+        yaml_quoted(&join.step),
+        join.key
     );
     if join.geometry != "geom" {
         let _ = writeln!(out, "      geometry: {}", yaml_quoted(&join.geometry));
@@ -861,8 +864,17 @@ pub fn choose_choropleth(
             format!("{table} could not be made, so it cannot be joined to the countries: {log}")
         })?;
     }
+    // A profile carries no values of a text column, so a column read as two-letter codes is
+    // read again from its values, now that the table is made.
+    let form = if offer.form == boundaries::CountryForm::Alpha2
+        && boundaries::values_are_three_long(runner, dir, table, &offer.column)
+    {
+        boundaries::CountryForm::Alpha3
+    } else {
+        offer.form
+    };
     let before = boundaries::before(dir)?;
-    let joined = boundaries::add_country_join(runner, dir, table, &offer.column, offer.form);
+    let joined = boundaries::add_country_join(runner, dir, table, &offer.column, form);
     let written = boundaries::written_since(dir, &before)?;
     let taken_back = |why: String| match boundaries::undo(runner, dir, &written) {
         Ok(()) => why,

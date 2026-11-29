@@ -358,6 +358,26 @@ pub fn table_is_made(runner: &Runner, dir: &Path, table: &str) -> bool {
     columns_of(runner, dir, table).is_ok()
 }
 
+/// Whether every value of `column` in the table `table` of the Protocol in `dir` is three
+/// characters long once trimmed, over at least one value that is not null or blank: a column of
+/// three-letter codes. `false` when the table cannot be read.
+#[must_use]
+pub fn values_are_three_long(runner: &Runner, dir: &Path, table: &str, column: &str) -> bool {
+    let value = format!("trim({})", quoted(column));
+    let sql = format!(
+        "SELECT count(*) > 0 AND bool_and(length({value}) = 3) FROM {} WHERE {value} <> ''",
+        quoted(table)
+    );
+    let out = crate::run::arc_with_args(runner, dir, &["sql", "query", &sql]);
+    if !out.succeeded {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&out.stdout)
+        .ok()
+        .and_then(|answer| answer["results"][0]["rows"][0][0].as_bool())
+        .unwrap_or(false)
+}
+
 /// The columns of the table `table` of the Protocol in `dir`, as its database holds them.
 fn columns_of(runner: &Runner, dir: &Path, table: &str) -> Result<Vec<String>, String> {
     let sql = format!(

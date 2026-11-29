@@ -268,6 +268,7 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
             shapes_key,
             key,
             shape_columns,
+            shapes_filter,
             values,
         } => {
             let inner = render_query(input, bindings);
@@ -277,9 +278,14 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
                 .chain(values.iter().map(|v| format!("a.{v}")))
                 .collect::<Vec<String>>()
                 .join(", ");
+            // The shapes are narrowed before the join, where their columns
+            // are the only ones in scope.
+            let from = match shapes_filter {
+                Some(f) => format!("(SELECT * FROM {} WHERE {f})", quoted_name(shapes)),
+                None => quoted_name(shapes),
+            };
             format!(
-                "SELECT {select} FROM {} AS s LEFT JOIN ({inner}) AS a ON s.{} = a.{}",
-                quoted_name(shapes),
+                "SELECT {select} FROM {from} AS s LEFT JOIN ({inner}) AS a ON s.{} = a.{}",
                 quoted_name(shapes_key),
                 quoted_name(key)
             )

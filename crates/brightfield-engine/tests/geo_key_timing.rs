@@ -208,3 +208,36 @@ fn the_portable_form_leaves_out_rows_with_no_shape() {
         .expect("rows");
     assert_eq!(rows, vec![("a".into(), 2.0), ("b".into(), 1.0)]);
 }
+
+#[test]
+fn a_filter_on_the_key_leaves_antarctica_out_of_the_shapes() {
+    // The choropleth's data layer carries the backdrop's `iso_a3 <> 'ATA'`, so
+    // its batch holds the shapes the backdrop draws and no Antarctica, even
+    // though Antarctica has no rows and would otherwise come back with a null
+    // fill.
+    let conn = Connection::open_in_memory().expect("open");
+    conn.execute_batch(
+        "CREATE TABLE countries AS SELECT * FROM (VALUES
+             ('ATA', 'Antarctica', 'a'), ('FRA', 'France', 'f'), ('ESP', 'Spain', 'e')
+         ) v(iso_a3, name, geom);
+         CREATE TABLE orders_countries AS SELECT * FROM (VALUES
+             ('France', 'FRA'), ('France', 'FRA'), ('Unspecified', NULL)
+         ) v(country, iso_a3);",
+    )
+    .expect("seed");
+    let sql = lowered(
+        &counted_geo("orders_countries", Some("iso_a3 <> 'ATA'")),
+        &one_key("orders_countries", "iso_a3", "countries", "iso_a3"),
+    );
+    let mut stmt = conn.prepare(&sql).expect("prepare");
+    let rows: Vec<(String, Option<f64>)> = stmt
+        .query_map([], |r| Ok((r.get(1)?, r.get(3)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(
+        rows,
+        vec![("ESP".into(), None), ("FRA".into(), Some(2.0))],
+        "{sql}"
+    );
+}

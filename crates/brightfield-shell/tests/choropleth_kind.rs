@@ -162,17 +162,63 @@ fn offered_for_an_iso3_column_by_name() {
         offer.description
     );
 
-    // `country_code` is two letters, unless its values are three.
-    let mut code = column("country_code", "VARCHAR");
+    // `country_code` reads as two letters from a profile, which holds no values of a text
+    // column; `a_country_code_of_three_letters_joins_as_three_letter_codes` reads its values.
+    let code = column("country_code", "VARCHAR");
     assert_eq!(
         choropleth_offer(std::slice::from_ref(&code), Some(&dir)).map(|o| o.form),
         Some(CountryForm::Alpha2)
     );
-    code.min = Some("ARG".to_string());
-    code.max = Some("ZWE".to_string());
+}
+
+/// **A `country_code` column whose values are three letters is joined as three-letter codes**,
+/// read from the table's values once it is made, since a profile holds none for text.
+#[test]
+fn a_country_code_of_three_letters_joins_as_three_letter_codes() {
+    let keep = TempDir::new("alpha3");
+    let out = arc_with_args(&runner(), &keep.0, &["init", "visits"]);
+    assert!(out.succeeded, "arc init: {}", out.stderr);
+    let dir = keep.0.join("visits");
+    record_sql(
+        &runner(),
+        &dir,
+        "SELECT * FROM (VALUES (1, 'FRA'), (2, ' gbr '), (3, 'ESP'), (4, NULL), (5, '')) \
+         AS v(id, country_code)",
+        "visits",
+    )
+    .expect("the visits step");
+    let columns = vec![column("id", "INTEGER"), column("country_code", "VARCHAR")];
+    let choice = choose_choropleth(&runner(), Some(&dir), "visits", &columns, None)
+        .expect("the choropleth is chosen");
+    assert_eq!(choice.join.step, "visits_countries");
     assert_eq!(
-        choropleth_offer(std::slice::from_ref(&code), Some(&dir)).map(|o| o.form),
-        Some(CountryForm::Alpha3)
+        query(&dir, "SELECT iso_a3 FROM visits_countries ORDER BY id"),
+        [
+            serde_json::json!(["FRA"]),
+            serde_json::json!(["GBR"]),
+            serde_json::json!(["ESP"]),
+            serde_json::json!([null]),
+            serde_json::json!([null]),
+        ],
+        "every three-letter code matches its country"
+    );
+
+    // A column of two-letter codes under the same name still joins as two-letter codes.
+    let keep = TempDir::new("alpha2");
+    let out = arc_with_args(&runner(), &keep.0, &["init", "visits"]);
+    assert!(out.succeeded, "arc init: {}", out.stderr);
+    let dir = keep.0.join("visits");
+    record_sql(
+        &runner(),
+        &dir,
+        "SELECT * FROM (VALUES (1, 'FR'), (2, 'GB')) AS v(id, country_code)",
+        "visits",
+    )
+    .expect("the visits step");
+    choose_choropleth(&runner(), Some(&dir), "visits", &columns, None).expect("chosen");
+    assert_eq!(
+        query(&dir, "SELECT iso_a3 FROM visits_countries ORDER BY id"),
+        [serde_json::json!(["FRA"]), serde_json::json!(["GBR"])]
     );
 }
 
@@ -311,6 +357,10 @@ fn choosing_it_writes_the_sources_the_join_and_a_plain_mosaic_plot() {
     assert_eq!(layers[1]["mark"], "geo");
     assert_eq!(layers[1]["data"]["from"], "orders_countries");
     assert_eq!(layers[1]["data"]["filterBy"], "$sel");
+    assert_eq!(
+        layers[1]["data"]["filter"], "iso_a3 <> 'ATA'",
+        "the backdrop's filter, which the keyed lowering applies to the shapes too"
+    );
     assert!(
         layers[1]["fill"]
             .as_mapping()

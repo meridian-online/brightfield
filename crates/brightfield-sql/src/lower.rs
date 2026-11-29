@@ -268,8 +268,10 @@ fn portable_geo_plan(
 /// grouping, under the join, so it moves the values and never the shapes.
 ///
 /// The shapes come first, so every shape is drawn and one with no rows has a
-/// null value. The result is ordered by the shapes' key, so the shapes draw in
-/// the same order every time.
+/// null value, unless the filter names no column but the key: then it says
+/// which shapes the layer is of, and leaves the others out too
+/// ([`shapes_filter`]). The result is ordered by the shapes' key, so the
+/// shapes draw in the same order every time.
 fn keyed_geo_plan(
     source: &str,
     filter: Option<&str>,
@@ -294,6 +296,7 @@ fn keyed_geo_plan(
             shape_columns.push(column.to_string());
         }
     }
+    let shapes_filter = filter.and_then(|f| shapes_filter(f, key));
     QueryPlan::Order {
         input: Box::new(QueryPlan::AttachShapes {
             input: Box::new(QueryPlan::Aggregation {
@@ -305,10 +308,76 @@ fn keyed_geo_plan(
             shapes_key: key.shapes_key.clone(),
             key: key.key.clone(),
             shape_columns,
+            shapes_filter,
             values: vec![value],
         }),
         keys: vec![(quoted_name(&key.shapes_key), SortDir::Asc)],
     }
+}
+
+/// The filter `filter`, written over a keyed layer's rows, as a filter on its
+/// shapes, when the one column it names is the rows' key, renamed to the
+/// shapes' key: `iso_a3 <> 'ATA'` over a table joined to the countries leaves
+/// Antarctica out of the shapes as well as the rows. The key is the one column
+/// whose values the rows and the shapes share, so the condition means the
+/// same over both. `None` for a filter naming any other column, holding a
+/// `$param`, or holding a double-quoted name: it stays on the rows alone.
+///
+/// The names are read as SQL reads them, outside single-quoted strings: a run
+/// of letters, digits and `_` not led by a digit. SQL's own words in a
+/// condition (`AND`, `NOT`, `IS`, `NULL`, `IN`, `LIKE` and the like) are not
+/// names.
+fn shapes_filter(filter: &str, key: &GeometryKey) -> Option<String> {
+    const WORDS: &[&str] = &[
+        "and", "or", "not", "is", "null", "in", "like", "ilike", "between", "true", "false",
+    ];
+    if filter.contains('$') || filter.contains('"') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = filter.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        if c == '\'' {
+            out.push(c);
+            for (_, c) in chars.by_ref() {
+                out.push(c);
+                if c == '\'' {
+                    break;
+                }
+            }
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let mut end = start + c.len_utf8();
+            while let Some(&(i, n)) = chars.peek() {
+                if n.is_ascii_alphanumeric() || n == '_' {
+                    end = i + n.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let word = &filter[start..end];
+            if WORDS.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+                out.push_str(word);
+            } else if word == key.key {
+                out.push_str(&quoted_name(&key.shapes_key));
+            } else {
+                return None;
+            }
+        } else if c.is_ascii_digit() {
+            out.push(c);
+            while let Some(&(_, n)) = chars.peek() {
+                if n.is_ascii_alphanumeric() || n == '_' || n == '.' {
+                    out.push(n);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
 }
 
 /// Whether the named source is a `type: spatial` source (`ST_Read`, a DuckDB
@@ -2295,6 +2364,71 @@ mod tests {
              FROM (SELECT * FROM (SELECT * FROM \"orders_countries\") AS _f WHERE x > 1) AS _a GROUP BY 1) AS a \
              ON s.\"iso_a3\" = a.\"iso_a3\") AS _o ORDER BY \"iso_a3\" ASC"
         );
+    }
+
+    #[test]
+    fn a_filter_on_the_key_alone_leaves_the_shapes_out_too() {
+        // The choropleth's own filter: Antarctica is left out of the shapes as
+        // well as the rows, so the layer draws only the shapes the backdrop does.
+        let ctx = make_geo_ctx(
+            "orders_countries",
+            inline_source(),
+            vec![("orders_countries", countries_key())],
+        );
+        let mark = with_filter(
+            geo_mark_from("orders_countries", vec![("fill", count())]),
+            "iso_a3 <> 'ATA'",
+        );
+        assert_eq!(
+            geo_sql(&mark, &ctx),
+            "SELECT * FROM (SELECT s.\"geom\", s.\"iso_a3\", s.\"name\", a.__bf_count \
+             FROM (SELECT * FROM \"countries\" WHERE \"iso_a3\" <> 'ATA') AS s LEFT JOIN \
+             (SELECT \"iso_a3\", CAST(COUNT(*) AS DOUBLE) AS __bf_count \
+             FROM (SELECT * FROM (SELECT * FROM \"orders_countries\") AS _f WHERE iso_a3 <> 'ATA') AS _a GROUP BY 1) AS a \
+             ON s.\"iso_a3\" = a.\"iso_a3\") AS _o ORDER BY \"iso_a3\" ASC"
+        );
+
+        // A key of another name is renamed to the shapes' key.
+        let renamed = GeometryKey {
+            key: "iso_a3_matched".to_string(),
+            ..countries_key()
+        };
+        let ctx = make_geo_ctx("t", inline_source(), vec![("t", renamed)]);
+        let mark = with_filter(
+            geo_mark_from("t", vec![("fill", count())]),
+            "iso_a3_matched NOT IN ('ATA', 'GRL')",
+        );
+        assert!(
+            geo_sql(&mark, &ctx).contains(
+                "FROM (SELECT * FROM \"countries\" WHERE \"iso_a3\" NOT IN ('ATA', 'GRL')) AS s"
+            ),
+            "{}",
+            geo_sql(&mark, &ctx)
+        );
+
+        // A filter naming any other column, a quoted name or a param stays on
+        // the rows: every shape is drawn.
+        let ctx = make_geo_ctx(
+            "orders_countries",
+            inline_source(),
+            vec![("orders_countries", countries_key())],
+        );
+        for filter in [
+            "x > 1",
+            "iso_a3 <> 'ATA' AND x > 1",
+            "\"iso_a3\" <> 'ATA'",
+            "iso_a3 = $pick",
+        ] {
+            let mark = with_filter(
+                geo_mark_from("orders_countries", vec![("fill", count())]),
+                filter,
+            );
+            assert!(
+                geo_sql(&mark, &ctx).contains("FROM \"countries\" AS s"),
+                "{filter}: {}",
+                geo_sql(&mark, &ctx)
+            );
+        }
     }
 
     #[test]

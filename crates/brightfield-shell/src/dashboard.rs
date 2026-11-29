@@ -1272,15 +1272,17 @@ pub(crate) fn coordinate_pair(columns: &[ColumnProfile]) -> Option<(usize, usize
 ///
 /// Two tests, in strength order, and the first that answers wins, as [`coordinate_pair`]'s do:
 ///
-/// - **a finetype label**: `geography.location.country_code` is a code, two letters unless its
-///   values are three; `geography.location.country` is a name;
+/// - **a finetype label**: `geography.location.country_code` is a two-letter code;
+///   `geography.location.country` is a name;
 /// - **a column name**, case-insensitively: `iso2`, `iso_a2` and `country_code` are two-letter
-///   codes, `country_code` three-letter ones when its values are three letters; `iso3`, `iso_a3`
-///   and `country_iso3` are three-letter codes; `country`, `country_name` and `nation` are names.
+///   codes; `iso3`, `iso_a3` and `country_iso3` are three-letter codes; `country`,
+///   `country_name` and `nation` are names.
 ///
 /// A candidate holds text and at least one value, and its name can be written into SQL and YAML
-/// unchanged. Whether a code column's values are three letters is read from the profile's least
-/// and greatest values; a profile that does not carry them reads as two letters.
+/// unchanged. A profile carries no values of a text column, so a two-letter answer here is read
+/// again from the table's values when the choropleth is chosen
+/// ([`crate::chart_kinds::choose_choropleth`]): a column of three-letter values is joined as
+/// three-letter codes.
 pub(crate) fn country_column(
     columns: &[ColumnProfile],
 ) -> Option<(usize, crate::boundaries::CountryForm, &'static str)> {
@@ -1295,20 +1297,6 @@ pub(crate) fn country_column(
             .first()
             .is_some_and(|f| f.ty == FieldType::Categorical)
     };
-    // A code column is three letters when both its ends are.
-    let code_form = |c: &ColumnProfile| {
-        let three = |v: &Option<String>| {
-            v.as_deref().is_some_and(|v| {
-                let v = v.trim();
-                v.len() == 3 && v.chars().all(|ch| ch.is_ascii_alphabetic())
-            })
-        };
-        if three(&c.min) && three(&c.max) {
-            CountryForm::Alpha3
-        } else {
-            CountryForm::Alpha2
-        }
-    };
 
     // Tier 1: the finetype label.
     let labelled = columns.iter().enumerate().find_map(|(i, c)| {
@@ -1316,7 +1304,7 @@ pub(crate) fn country_column(
             return None;
         }
         match trusted_label(&c.semantic)? {
-            "geography.location.country_code" => Some((i, code_form(c), "label")),
+            "geography.location.country_code" => Some((i, CountryForm::Alpha2, "label")),
             "geography.location.country" => Some((i, CountryForm::Name, "label")),
             _ => None,
         }
@@ -1332,8 +1320,7 @@ pub(crate) fn country_column(
         }
         let name = c.name.to_ascii_lowercase();
         let form = match name.as_str() {
-            "country_code" => code_form(c),
-            "iso2" | "iso_a2" => CountryForm::Alpha2,
+            "iso2" | "iso_a2" | "country_code" => CountryForm::Alpha2,
             "iso3" | "iso_a3" | "country_iso3" => CountryForm::Alpha3,
             "country" | "country_name" | "nation" => CountryForm::Name,
             _ => return None,

@@ -524,6 +524,7 @@ mod tests {
             shapes_key: "iso_a3".to_string(),
             key: "iso_a3".to_string(),
             shape_columns: vec!["geom".to_string()],
+            shapes_filter: None,
             values: vec!["__bf_count".to_string()],
         };
         assert_eq!(axis_pushdown(&plan, "iso_a3"), Pushdown::Decline);
