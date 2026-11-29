@@ -530,7 +530,8 @@ pub const MODEL_DIR: &str = "model";
 pub const SCHEMA_CATALOGUE: &str = "taxonomy-schemas.json";
 
 /// The environment variable the FineType extension reads to find its model.
-const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
+/// Unset, the extension downloads one into the Hugging Face cache.
+pub const MODEL_DIR_ENV: &str = "FINETYPE_MODEL_DIR";
 
 /// A FineType extension + model + schema catalogue, loaded into one DuckDB
 /// connection and proved to work before it is handed out.
