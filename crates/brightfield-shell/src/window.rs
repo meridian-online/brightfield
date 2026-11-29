@@ -21947,7 +21947,7 @@ fn load_saved_chart(
     );
     let mut live =
         crate::pipeline::LiveDashboard::load_parsed(parsed, Some(name), base.as_deref())?;
-    live.set_hero_named(resolved.hero_named);
+    live.set_names_charts(resolved.names_charts);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.
@@ -23223,9 +23223,8 @@ pub(crate) const HERO_PLOT: usize = 0;
 pub(crate) fn hero_shelf_channels(doc: &ChartDoc) -> Option<ShelfChannels> {
     let path = &doc.composed.plots.get(HERO_PLOT)?.path;
     let live = doc.live_dashboard()?;
-    // A plot that is only a `chart:` entry in the file has no text of its own
-    // for an edit to be placed into.
-    if live.hero_named() {
+    // A dashboard that names charts takes no edits, so it offers no shelf.
+    if live.names_charts() {
         return None;
     }
     let spec = live.spec();

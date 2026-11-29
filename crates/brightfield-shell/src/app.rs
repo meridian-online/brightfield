@@ -98,6 +98,10 @@ use brightfield_spec::layout::Rect as SpecRect;
 /// The headline over a fault the engine itself reported — a mark it would not
 /// run, or a re-composite that produced nothing and left the previous picture
 /// standing.
+/// What a refused edit says on a dashboard that arranges saved charts.
+pub const NAMED_CHARTS_REFUSAL: &str =
+    "This dashboard arranges saved charts, so it takes no edits here; open a chart to change it.";
+
 const ENGINE_REFUSED: &str = "The chart is missing data the engine refused to query";
 
 /// The headline over a column the shelf could not put on a channel, the chart
@@ -3010,6 +3014,20 @@ impl ChartDoc {
         }
     }
 
+    /// Whether the dashboard names saved charts, in which case the edit is
+    /// refused: the file holds an entry for each such chart where the edit would
+    /// need the plot's own text. Raises [`NAMED_CHARTS_REFUSAL`] as the fault.
+    fn refuse_edit_on_named_charts(&mut self) -> bool {
+        if !self.live.as_ref().is_some_and(LiveDashboard::names_charts) {
+            return false;
+        }
+        self.interaction_fault = Some(ChartFault {
+            title: NAMED_CHARTS_REFUSAL.to_string(),
+            detail: String::new(),
+        });
+        true
+    }
+
     /// Apply `edit`, made for one plot's node, to the LIVE spec and rebuild the
     /// page from it: what [`Self::set_plot_attribute`] and
     /// [`Self::set_plot_regions`] share.
@@ -3024,6 +3042,9 @@ impl ChartDoc {
         // switch's edit is not made on a spec whose other edit is never saved.
         // A version the Versions panel's cursor draws is put back for the same
         // reason.
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
@@ -3262,6 +3283,9 @@ impl ChartDoc {
         column: &str,
         table: &[ColumnProfile],
     ) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
         self.preview_shelf_column(plot, channel, column, table);
         let Some(preview) = self.shelf_preview.take() else {
             return false;

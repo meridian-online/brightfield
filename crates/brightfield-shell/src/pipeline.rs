@@ -1230,8 +1230,8 @@ pub struct LiveDashboard {
     /// dashboard no data file was opened into; a region run then profiles the
     /// rows it reads.
     region_columns: Vec<KnownColumn>,
-    /// Whether the first plot came from a saved chart a dashboard names.
-    hero_named: bool,
+    /// Whether the dashboard names saved charts, whose plots it does not edit.
+    names_charts: bool,
 }
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -1283,7 +1283,7 @@ impl LiveDashboard {
             mode: Mode::Light,
             regions: RegionsWorker::default(),
             region_columns: Vec::new(),
-            hero_named: false,
+            names_charts: false,
         })))
     }
 
@@ -1346,7 +1346,7 @@ impl LiveDashboard {
             mode: Mode::Light,
             regions: RegionsWorker::default(),
             region_columns: Vec::new(),
-            hero_named: false,
+            names_charts: false,
         })))
     }
 
@@ -1852,16 +1852,16 @@ impl LiveDashboard {
         self.region_columns = columns;
     }
 
-    /// Record whether the first plot came from a saved chart that the
-    /// dashboard names, whose channels the shelf does not edit.
-    pub fn set_hero_named(&mut self, named: bool) {
-        self.hero_named = named;
+    /// Record whether the dashboard names saved charts. Such a dashboard takes
+    /// no edits: its file holds an entry for a chart, not the plot's own text.
+    pub fn set_names_charts(&mut self, named: bool) {
+        self.names_charts = named;
     }
 
-    /// Whether the first plot came from a saved chart that the dashboard names.
+    /// Whether the dashboard names saved charts.
     #[must_use]
-    pub fn hero_named(&self) -> bool {
-        self.hero_named
+    pub fn names_charts(&self) -> bool {
+        self.names_charts
     }
 
     /// What [`Self::set_region_columns`] was last given.

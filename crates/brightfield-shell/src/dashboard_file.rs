@@ -22,10 +22,9 @@ pub struct Resolved {
     pub text: String,
     /// The names that had no file, in layout order, each once.
     pub missing: Vec<String>,
-    /// Whether the first component the layout places is a `chart:` entry, so
-    /// the plot the window treats as the hero belongs to a saved chart and not
-    /// to the dashboard's own text.
-    pub hero_named: bool,
+    /// Whether the dashboard names any chart, so some of its plots have no
+    /// text of their own in the file for an edit to be placed into.
+    pub names_charts: bool,
 }
 
 /// Replace each `chart: <name>` entry of the dashboard `text` with the root
@@ -47,10 +46,9 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
         return Ok(Resolved {
             text: text.to_string(),
             missing: Vec::new(),
-            hero_named: false,
+            names_charts: false,
         });
     }
-    let hero_named = first_is_chart(&doc);
     let Some(root) = doc.as_mapping_mut() else {
         return Err("a dashboard is a YAML mapping".to_string());
     };
@@ -98,28 +96,8 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     Ok(Resolved {
         text,
         missing: joined.missing,
-        hero_named,
+        names_charts: true,
     })
-}
-
-/// Whether the first plot the layout draws is a `chart:` entry: the first
-/// entry, in order and through nested layouts, that yields a plot, skipping
-/// spacers, legends and the like.
-fn first_is_chart(node: &Value) -> bool {
-    fn first_plot(node: &Value) -> Option<bool> {
-        if node.get("chart").is_some_and(Value::is_string) {
-            return Some(true);
-        }
-        if node.get("plot").is_some() {
-            return Some(false);
-        }
-        LAYOUT_KEYS.iter().find_map(|key| {
-            node.get(key)
-                .and_then(Value::as_sequence)
-                .and_then(|list| list.iter().find_map(first_plot))
-        })
-    }
-    first_plot(node) == Some(true)
 }
 
 /// The keys whose lists hold a layout's components.
@@ -376,19 +354,15 @@ mod tests {
     }
 
     #[test]
-    fn the_hero_is_named_only_when_the_first_component_is_a_chart_entry() {
+    fn a_dashboard_that_names_a_chart_says_so() {
         let dir = charts(&[("a", CHART_A)]);
-        let named = resolve("hconcat:\n  - chart: a\n  - chart: a\n", dir.path()).expect("ok");
-        assert!(named.hero_named);
-        let inline = "hconcat:\n  - plot: [{mark: dot, data: [{a: 1}], x: a, y: a}]\n    width: 100\n    height: 100\n  - chart: a\n";
-        assert!(!resolve(inline, dir.path()).expect("ok").hero_named);
-    }
-
-    #[test]
-    fn a_spacer_before_the_first_plot_does_not_hide_that_it_is_a_chart() {
-        let dir = charts(&[("a", CHART_A)]);
-        let text = "hconcat:\n  - hspace: 10\n  - chart: a\n";
-        assert!(resolve(text, dir.path()).expect("ok").hero_named);
+        assert!(
+            resolve("hconcat:\n  - hspace: 10\n  - chart: a\n", dir.path())
+                .expect("ok")
+                .names_charts
+        );
+        let inline = "hconcat:\n  - plot: [{mark: dot, data: [{a: 1}], x: a, y: a}]\n    width: 100\n    height: 100\n";
+        assert!(!resolve(inline, dir.path()).expect("ok").names_charts);
     }
 
     #[test]

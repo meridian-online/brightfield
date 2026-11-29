@@ -230,10 +230,9 @@ fn window_over(dashboard: &str) -> (MeridianApp, egui::Context, TempDir) {
 }
 
 #[test]
-fn a_first_plot_that_is_a_named_chart_is_offered_no_shelf_and_an_inline_one_is() {
-    // Both dashboards draw the same two plots; only where the first one's text
-    // lives differs.
-    let inline = "\
+fn a_dashboard_that_names_a_chart_offers_no_shelf_and_refuses_an_edit() {
+    // The first plot is the dashboard's own text; the second is a named chart.
+    let inline_first = "\
 hconcat:
   - plot:
       - mark: dot
@@ -244,18 +243,32 @@ hconcat:
     height: 240
   - chart: view
 ";
-    let (named, ctx_named, _keep_named) = window_over(DASHBOARD);
+    let (mut app, ctx, root) = window_over(inline_first);
+    let file = root.0.join("data/panels/california_housing_sample.yaml");
+    let before = std::fs::read(&file).expect("the dashboard file reads");
     assert!(
-        named.shelf_drawn().is_none(),
-        "the first plot is a `chart:` entry, so no shelf band is offered"
+        app.shelf_drawn().is_none(),
+        "a dashboard that names a chart offers no shelf, whichever plot is first"
     );
-    drop(ctx_named);
-
-    let (with_own, _ctx, _keep) = window_over(inline);
     assert!(
-        with_own.shelf_drawn().is_some(),
-        "an inline first plot keeps its shelf even when the dashboard names charts"
+        !app.chart_doc_mut().set_plot_scale(
+            0,
+            brightfield_spec::layout::PlotAxis::X,
+            brightfield_spec::layout::ScaleType::Log,
+        ),
+        "the edit is refused"
     );
+    assert_eq!(
+        app.chart_doc().chart_fault().map(|f| f.title),
+        Some(brightfield_shell::app::NAMED_CHARTS_REFUSAL.to_string())
+    );
+    settle(&mut app, &ctx);
+    assert_eq!(
+        std::fs::read(&file).expect("the dashboard file reads"),
+        before,
+        "nothing was written"
+    );
+    assert!(!app.chart_doc().has_unsaved_work(), "no edit was recorded");
 }
 
 #[test]
