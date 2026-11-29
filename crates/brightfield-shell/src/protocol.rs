@@ -2144,6 +2144,41 @@ impl ProtocolModel {
         }
     }
 
+    /// Take on the newest record in the Protocol folder `dir` of a run of these steps, as
+    /// [`ProtocolInputs::adopt_newest_run`] does for a declaration, keeping the graph as it is:
+    /// how a preview the window ran to show a node lands, with no lay-out afresh. Answers whether
+    /// a record was taken on.
+    pub fn adopt_newest_run(&mut self, dir: &Path) -> bool {
+        let declared: BTreeSet<&StepId> = self
+            .graph_full
+            .seams
+            .keys()
+            .filter(|step| !self.typed.contains_key(*step))
+            .collect();
+        let Some(view) = crate::run::records_newest_first(dir, &self.protocol).find(|view| {
+            view.steps.keys().collect::<BTreeSet<_>>() == declared
+                && view.run.protocol == self.protocol
+        }) else {
+            return false;
+        };
+        self.statuses = view.seam_statuses();
+        self.assets.clone_from(&view.assets);
+        self.steps.clone_from(&view.steps);
+        self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
+        self.run = Some(view.run.clone());
+        let waiting: Vec<StepRow> = self
+            .sheet
+            .rows()
+            .iter()
+            .filter(|row| self.typed.contains_key(&row.name))
+            .cloned()
+            .collect();
+        let mut rows = StepsSheet::from_view(&view).rows().to_vec();
+        rows.extend(waiting);
+        self.sheet = StepsSheet::from_rows(rows);
+        true
+    }
+
     /// What the last run started from this window printed, when this window
     /// started one.
     ///

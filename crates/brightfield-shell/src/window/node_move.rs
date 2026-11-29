@@ -39,6 +39,9 @@ pub(super) struct Moved {
     node: AssetId,
     columns: Vec<ColumnFacts>,
     tiles: Vec<ColumnFacts>,
+    /// The URLs whose first rows a sample read, when the node's rows came
+    /// from a sampled run rather than the whole one.
+    sample: Option<Vec<String>>,
 }
 
 /// The banner that says a move could not read a node's rows.
@@ -86,7 +89,7 @@ impl MeridianApp {
     /// A generated step's grid whose operation preview is drawn is not one,
     /// and keeps its preview, nor is a grid while an operation is made or the
     /// statement form stands: each draws rows of its own there.
-    fn node_the_canvas_wants(&self) -> Option<(AssetId, NodeActivity)> {
+    pub(super) fn node_the_canvas_wants(&self) -> Option<(AssetId, NodeActivity)> {
         if !self.can_move() {
             return None;
         }
@@ -119,9 +122,10 @@ impl MeridianApp {
     pub(super) fn follow_the_canvas(&mut self, ctx: &egui::Context) {
         match self.node_the_canvas_wants() {
             Some((node, then)) => {
-                // A node no run reached stays drawn as having no rows, and a
-                // refused node is not asked for again, until the canvas leaves
-                // it or the Protocol is laid out afresh.
+                self.node_preview.left_for(Some(&node));
+                // A node no run reached is previewed once, and a refused node
+                // is not asked for again, until the canvas leaves it or the
+                // Protocol is laid out afresh.
                 if self.unreached.as_ref() != Some(&node)
                     && self.move_refused.as_ref() != Some(&node)
                 {
@@ -131,6 +135,7 @@ impl MeridianApp {
             None => {
                 self.unreached = None;
                 self.move_refused = None;
+                self.node_preview.left_for(None);
                 // Only a canvas the window holds is somewhere to come back to:
                 // a node excluded from moving for now (by its preview, say)
                 // would be asked for again once it is not.
@@ -154,7 +159,8 @@ impl MeridianApp {
     /// It goes as a way out of what the window shows ([`Leaving::Focus`]),
     /// which is refused while the window holds work no file does: a toast says
     /// so, the canvas goes back to what it held, and the work stays. A node no
-    /// run reached is not moved to, and its grid says it has no rows.
+    /// run reached is previewed ([`MeridianApp::preview_unreached`]), and the
+    /// move completes when the preview lands.
     pub fn move_to_node(
         &mut self,
         ctx: &egui::Context,
@@ -235,12 +241,21 @@ impl MeridianApp {
             Ok(true) => {
                 self.notifications.dismiss(banner);
                 self.unreached = None;
+                self.node_preview.settled(node);
                 self.show_after_move(node, then);
             }
-            // No run reached the node: its grid says it has no rows.
-            Ok(false) => self.unreached = Some(node.clone()),
+            // No run reached the node: it is run as a preview, and its grid
+            // says so until the run lands.
+            Ok(false) => {
+                self.unreached = Some(node.clone());
+                if let Some(dir) = self.protocol.doc.model.source().map(|s| s.dir.clone()) {
+                    self.preview_unreached(ctx, &dir, node);
+                }
+            }
             Err(e) => {
                 self.unreached = Some(node.clone());
+                // The banner says why, so the pane no longer says a preview runs.
+                self.node_preview.settled(node);
                 let label = self
                     .protocol
                     .doc
@@ -289,7 +304,8 @@ impl MeridianApp {
     }
 
     /// Hold `node`'s rows from the last run, answering `Ok(false)` when no run
-    /// reached it.
+    /// reached it. A sample that landed for it is that run: its rows are read
+    /// from the sample's copy, and called a sample.
     fn move_away(&mut self, node: &AssetId) -> Result<bool, String> {
         let model = &self.protocol.doc.model;
         let Some(dir) = model.source().map(|source| source.dir.clone()) else {
@@ -308,8 +324,20 @@ impl MeridianApp {
             into.join(crate::protocol_panels::parquet_name(&label.to_lowercase())),
         );
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
-        let rows =
-            crate::node_rows::rows_from_run(&dir, std::slice::from_ref(&label), &into, confined)?;
+        let landed = self.node_preview.take_landed(node);
+        let ran = landed
+            .as_ref()
+            .map_or(dir.as_path(), |(landed, _)| landed.folder());
+        let mut rows =
+            crate::node_rows::rows_from_run(ran, std::slice::from_ref(&label), &into, confined)?;
+        // The copy goes once its rows are read.
+        let sample = landed.map(|(_, urls)| urls);
+        if let crate::node_rows::NodeRows::Ready {
+            sample: sampled, ..
+        } = &mut rows
+        {
+            *sampled = sample.is_some();
+        }
         let tables = match rows {
             crate::node_rows::NodeRows::Ready { tables, .. } => tables,
             // A table the database holds but that could not be copied says why;
@@ -349,6 +377,7 @@ impl MeridianApp {
             node: node.clone(),
             columns,
             tiles,
+            sample,
         });
         wire_columns(
             &mut self.charts.doc,
@@ -493,6 +522,13 @@ impl MeridianApp {
     /// cannot drive.
     pub fn read_moved_rows_again(&mut self) {
         self.hold_moved_node(true);
+    }
+
+    /// [`crate::node_preview::SAMPLE_NOTE`] for the node the window moved to,
+    /// when its rows are a sample: what the band over its grid says.
+    pub(super) fn sample_note(&self) -> Option<String> {
+        let urls = self.moved.as_ref()?.sample.as_ref()?;
+        Some(crate::node_preview::sample_note(urls))
     }
 
     /// Whether the window holds a node it moved to. Save writes no chart for

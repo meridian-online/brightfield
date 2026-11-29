@@ -56,7 +56,7 @@ pub fn rows_from_run(
     };
     let Some(db) = arc::spec::Manifest::load(dir)
         .ok()
-        .and_then(|manifest| shipped_database(dir, &manifest))
+        .and_then(|manifest| run_database(dir, &manifest))
     else {
         return Ok(not_reached(BTreeMap::new()));
     };
@@ -90,6 +90,16 @@ pub fn rows_from_run(
             reasons,
         })
     }
+}
+
+/// The database a run of the Protocol in `dir` left, when it is there: the one
+/// its manifest's `db:` names inside the folder, or, for a manifest that names
+/// none, the working database arc keeps for the folder.
+fn run_database(dir: &Path, manifest: &arc::spec::Manifest) -> Option<PathBuf> {
+    if manifest.db.is_some() {
+        return shipped_database(dir, manifest);
+    }
+    manifest.db_path(dir).ok().filter(|db| db.is_file())
 }
 
 /// `spec` with a `data:` entry for each snapshot in `rows`, so it loads them.

@@ -3813,6 +3813,9 @@ pub struct MeridianApp {
     /// The node a move to was refused, so the window does not ask for it again
     /// on every frame until the canvas leaves it.
     move_refused: Option<AssetId>,
+    /// The preview run of a node no run reached, and what its pane says: see
+    /// [`MeridianApp::preview_unreached`].
+    node_preview: preview_run::NodePreview,
     /// Where focus was before the navigator rail's toggle took it, so pressing
     /// that toggle again puts it back. `None` when the rail does not hold
     /// focus — see [`MeridianApp::toggle_navigator_focus`].
@@ -4629,6 +4632,7 @@ impl MeridianApp {
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
             move_refused: None,
+            node_preview: preview_run::NodePreview::default(),
             focus_return: None,
             home_button: None,
             controls: Vec::new(),
@@ -5179,10 +5183,12 @@ impl MeridianApp {
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).
         self.places.clear();
-        // A document arriving holds the table it opened as.
+        // A document arriving holds the table it opened as. A preview under
+        // way runs on, and lands on nothing.
         self.moved = None;
         self.unreached = None;
         self.move_refused = None;
+        self.node_preview.left_for(None);
         self.reconcile_canvas_holds();
         // Each document opens on its own page, which a data file's is the
         // split, whatever the last one was left as.
@@ -7488,6 +7494,8 @@ impl MeridianApp {
         // reloads the Protocol document, and a frame should draw the state the
         // run left rather than one frame of the state before it.
         self.poll_run(&ctx);
+        // A preview of a node no run reached, for the same reason.
+        self.poll_node_preview(&ctx);
         // A close that waited for those runs, now they have landed.
         self.close_when_runs_land(&ctx);
         // A Protocol's panel tiles, when its newest run is not the one they
@@ -8365,6 +8373,28 @@ impl MeridianApp {
                 ),
                 _ => None,
             };
+            // What that grid says while the window previews its node.
+            let unheld_says = match self.canvas_holds() {
+                CanvasHolds::View { node, .. } if grid_unheld.is_some() => {
+                    match self.node_preview.pane_of(node) {
+                        Some(preview_run::PreviewPane::Running) => UnheldGrid::Running,
+                        Some(preview_run::PreviewPane::Failed(reason)) => {
+                            UnheldGrid::Failed(reason.clone())
+                        }
+                        Some(preview_run::PreviewPane::CannotSample(source)) => {
+                            UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
+                        }
+                        None => UnheldGrid::NoRows,
+                    }
+                }
+                _ => UnheldGrid::NoRows,
+            };
+            // The band over the grid of a node whose rows are a sample.
+            let sample_note = if canvas_holds.view() == Some(NodeView::Grid) {
+                self.sample_note()
+            } else {
+                None
+            };
 
             let mut regions = std::mem::take(&mut self.regions);
             let mut strips = std::mem::take(&mut self.strips);
@@ -8795,6 +8825,7 @@ impl MeridianApp {
                             ui,
                             ui.max_rect(),
                             label,
+                            &unheld_says,
                             &mut head,
                             &mut requests,
                             mode,
@@ -8810,7 +8841,19 @@ impl MeridianApp {
                         // is unset here, because there is no page: no views to
                         // clip it across, no height floor to grow it to, and no
                         // wheel of the column's to take.
-                        let body = ui.max_rect();
+                        let mut body = ui.max_rect();
+                        // Rows of a sampled run say so over the grid, with
+                        // the run that reads the whole of them.
+                        if let Some(note) = &sample_note {
+                            let band = egui::Rect::from_min_size(
+                                body.min,
+                                egui::vec2(body.width(), crate::panel_tiles::back_band_height()),
+                            );
+                            if draw_sample_band(ui, band, note, mode) {
+                                requests.push(Request::Verb(Verb::new(RUN_PROTOCOL)));
+                            }
+                            body.min.y = band.max.y;
+                        }
                         charts.doc.set_min_page_height(0.0);
                         charts.doc.pane_views = None;
                         charts.doc.wheel_taken = false;
@@ -19348,6 +19391,12 @@ impl MeridianApp {
         if self.run_in_progress() || self.runs_folder(&source.dir) {
             return true;
         }
+        // A preview running in the folder writes the database this run would:
+        // the run starts when the preview lands.
+        if self.node_preview.runs_in(&source.dir) {
+            self.node_preview.run_after_it();
+            return true;
+        }
         let banner = NotificationId::new("run-protocol");
         let refused = |this: &mut Self, body: String| {
             eprintln!("could not run the Protocol: {body}");
@@ -19723,6 +19772,9 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
+                // What the folder holds has changed, so a node whose preview
+                // failed or made no rows is asked for again.
+                self.node_preview.run_landed();
                 self.hold_moved_node(true);
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);
@@ -21943,7 +21995,7 @@ fn door_group_row(
 
 /// The line of a run's `log` that says what went wrong: the first that mentions an error, else
 /// the first with anything on it, else words saying the run printed nothing.
-fn first_error_line(log: &str) -> &str {
+pub(crate) fn first_error_line(log: &str) -> &str {
     let mut lines = log.lines().map(str::trim).filter(|l| !l.is_empty());
     log.lines()
         .map(str::trim)
@@ -23540,6 +23592,7 @@ fn draw_unheld_grid_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     label: &str,
+    says: &UnheldGrid,
     head: &mut CanvasHeader<'_>,
     requests: &mut Vec<Request>,
     mode: Mode,
@@ -23556,16 +23609,34 @@ fn draw_unheld_grid_pane(
             .max_rect(body)
             .layout(egui::Layout::top_down(egui::Align::Center)),
     );
-    chrome::empty_state(
-        &mut inside,
-        &brightfield_workbench::subject::EmptyState::new(
-            brightfield_workbench::subject::Icon("table"),
+    let icon = brightfield_workbench::subject::Icon("table");
+    let empty = match says {
+        UnheldGrid::NoRows => brightfield_workbench::subject::EmptyState::new(
+            icon,
             unheld_grid_headline(label),
             "The grid lists the rows the engine holds, and it holds the table \
              this file opened as. Nothing has materialised this node yet.",
         ),
-        mode,
-    );
+        UnheldGrid::Running => brightfield_workbench::subject::EmptyState::new(
+            icon,
+            crate::node_preview::running_preview(label),
+            "No run has made this node yet, so Brightfield runs the Protocol as a \
+             preview. Its rows show here when the run lands.",
+        ),
+        UnheldGrid::Failed(why) => brightfield_workbench::subject::EmptyState::new(
+            icon,
+            unheld_grid_headline(label),
+            why.clone(),
+        )
+        .with_next(brightfield_workbench::subject::Affordance::new(
+            crate::node_preview::RUN_IN_FULL,
+            Verb::new(RUN_PROTOCOL),
+        )),
+    };
+    let drawn = chrome::empty_state(&mut inside, &empty, mode);
+    if let Some(brightfield_workbench::subject::Action::Verb(verb)) = drawn.activated {
+        requests.push(Request::Verb(verb));
+    }
     CanvasPanes {
         panes: vec![CanvasPane {
             name: "grid",
@@ -23576,6 +23647,49 @@ fn draw_unheld_grid_pane(
         }],
         ..CanvasPanes::default()
     }
+}
+
+/// What the grid of a node the engine does not hold says.
+enum UnheldGrid {
+    /// No run has made the node, and none is under way for it.
+    NoRows,
+    /// A preview of the node runs, or the move waits for a run.
+    Running,
+    /// A preview could not show the node, for this reason; a full run can.
+    Failed(String),
+}
+
+/// **The band over the grid of a sampled node**: `note`, which says the rows
+/// are a sample, and the control that runs the whole Protocol. Answers whether
+/// that control was taken. Drawn as [`crate::panel_tiles::back_band`] is.
+fn draw_sample_band(ui: &mut egui::Ui, band: egui::Rect, note: &str, mode: Mode) -> bool {
+    let sem = semantic(mode.is_dark());
+    ui.painter()
+        .rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    ui.painter().line_segment(
+        [band.left_bottom(), band.right_bottom()],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(band.shrink2(egui::vec2(spacing::SPACE_3, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.shrink_clip_rect(band);
+    child.label(
+        egui::RichText::new(note)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.primary)),
+    );
+    child.add_space(spacing::SPACE_4);
+    child
+        .button(
+            egui::RichText::new(crate::node_preview::RUN_IN_FULL)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.primary)),
+        )
+        .on_hover_text("Run the whole Protocol, fetching each source in full")
+        .clicked()
 }
 
 /// The headline `draw_unheld_grid_pane` draws for `label`'s grid — named
@@ -24885,6 +24999,7 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 
 mod node_move;
 mod operation_host;
+mod preview_run;
 pub use operation_host::{NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN};
 
 #[cfg(test)]
