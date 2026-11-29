@@ -519,7 +519,7 @@ pub fn point_map_tile(lon: &str, lat: &str, indent: usize) -> String {
 pub const COUNTRIES_BACKDROP: &str = "countries-backdrop";
 
 /// The option that says some of the map's points lie south of 60°S, so the
-/// countries behind them keep Antarctica. Read only beside
+/// countries behind them keep Antarctica. Read beside
 /// [`COUNTRIES_BACKDROP`].
 pub const POINTS_BELOW_60S: &str = "points-below-60s";
 
@@ -527,7 +527,7 @@ pub const POINTS_BELOW_60S: &str = "points-below-60s";
 /// and the countries behind a map keep Antarctica for it.
 pub const ANTARCTIC_LATITUDE: f64 = -60.0;
 
-/// What `options` ask of the backdrop: `None` for none, or whether the points
+/// What `options` ask of the backdrop: `None` for no backdrop, or whether the points
 /// reach below [`ANTARCTIC_LATITUDE`].
 fn backdrop_of(options: &brightfield_workbench::registry::ModuleOptions) -> Option<bool> {
     options
@@ -555,8 +555,8 @@ const BACKDROP_STROKE: meridian_design::colour::Rgba = meridian_design::chrome::
 /// spaces at its `- mark:` line: [`crate::boundaries::COUNTRIES`] in a quiet
 /// fill with hairline borders, for a map's points to be drawn over.
 ///
-/// Antarctica is left out unless `below_60s`, because a map whose points are
-/// all north of it would otherwise give a fifth of its height to an empty
+/// Antarctica is left out unless `below_60s`, because a map whose points lie
+/// north of it would otherwise give a fifth of its height to an empty
 /// continent.
 ///
 /// It reads the whole table and no selection: the land does not narrow when a

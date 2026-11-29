@@ -452,7 +452,7 @@ pub struct Tile {
     paired: Option<(String, Field)>,
     /// Whether a point map draws the countries behind its points, and if so
     /// whether those points reach below 60°S — see
-    /// [`chart_kinds::backdrop_layer`]. `None` for every other tile, and for a
+    /// [`chart_kinds::backdrop_layer`]. `None` for the other kinds' tiles, and for a
     /// map whose Protocol holds no countries table.
     backdrop: Option<bool>,
 }

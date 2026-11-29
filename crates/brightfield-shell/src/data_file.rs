@@ -706,7 +706,7 @@ pub struct OpenOptions {
     pub already_cast: bool,
     /// A Parquet copy of the countries table of the Protocol the file belongs to, when that
     /// Protocol holds one ([`crate::boundaries::backdrop_copy`]): the dashboard's point map draws
-    /// the countries in it behind its points. `None` draws the map with nothing behind it.
+    /// the countries in it behind its points. `None` draws the map without countries.
     pub countries: Option<PathBuf>,
 }
 
@@ -933,7 +933,7 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
 }
 
 /// `dashboard` with the countries [`OpenOptions::countries`] names drawn behind its point map, or
-/// as it is when there are none.
+/// as it is without them.
 fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
     match &options.countries {
         Some(file) => dashboard.with_countries(file.clone()),
