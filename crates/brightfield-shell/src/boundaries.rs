@@ -195,8 +195,8 @@ fn quoted(name: &str) -> String {
 }
 
 /// The statement of the step that joins `column` of `table` to the bundled countries: every
-/// column and every row of `table`, with each row's `iso_a3` and `geom`, both null for a row
-/// whose value matched no country.
+/// column and every row of `table` (`every_row_survives_the_join`), with each row's `iso_a3` and
+/// `geom`, both null for a row whose value matched no country.
 ///
 /// Codes match the value upper-cased and trimmed; names match it lower-cased, trimmed and with its
 /// accents folded, as [`COUNTRY_NAMES`] folds its spellings. A blank value matches nothing. The
@@ -430,8 +430,9 @@ pub fn geometry_keys(model: &brightfield_ossie::Model) -> IndexMap<String, Geome
         .collect()
 }
 
-/// [`geometry_keys`] of the model file in `dir`, or none when it holds no model file. One that
-/// does not read gives none too, said on stderr, and its maps then group by the outline.
+/// [`geometry_keys`] of the model file in `dir`, or an empty map when it holds no model file. One
+/// that does not read gives an empty map too, said on stderr, and its maps then group by the
+/// outline.
 #[must_use]
 pub fn geometry_keys_in(dir: &Path) -> IndexMap<String, GeometryKey> {
     let path = dir.join(crate::discovery::MODEL_FILE);
