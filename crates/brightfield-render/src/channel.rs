@@ -553,8 +553,9 @@ impl ChannelMap {
     /// layer with a constant fill, or with no fill, is a backdrop and leaves the
     /// plot's extent to the other layers, projected or not, as they would set
     /// it with no backdrop
-    /// (`a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`). One whose fill reads
-    /// a column or an aggregate still frames it. A `geo` layer with no such
+    /// (`a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`).
+    /// One whose fill reads a column, an aggregate or a `$param`
+    /// ([`Self::fill_reads_data`]) still frames it. A `geo` layer with no such
     /// sibling is a map in its own right and fits its own shapes.
     #[must_use]
     pub fn beside_cartesian_layers(&self) -> bool {

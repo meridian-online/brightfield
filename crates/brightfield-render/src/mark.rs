@@ -5736,8 +5736,10 @@ impl MarkRenderer for GeoRenderer {
     /// plot either ([`ChannelMap::beside_cartesian_layers`]), held by
     /// `a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`: the
     /// points frame the map, and the land around them draws clipped to it. A
-    /// layer whose fill reads a column or an aggregate is the map's subject and
-    /// still frames it (`a_data_filled_geo_layer_frames_the_plot_beside_points`).
+    /// layer whose fill reads a column, an aggregate or a `$param`
+    /// ([`ChannelMap::fill_reads_data`]) is the map's subject and still frames
+    /// it (`a_data_filled_geo_layer_frames_the_plot_beside_points`,
+    /// `a_param_filled_geo_layer_frames_the_plot_beside_points`).
     ///
     /// **Several `geo` layers on a plot that names no projection share one
     /// fit.** Each fits the box that holds its own geometry and, axis by axis,
