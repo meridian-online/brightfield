@@ -801,6 +801,15 @@ impl Window {
         if !self.app.rail_is_collapsed(INSPECTOR_RAIL) {
             return;
         }
+        self.toggle_inspector();
+        assert!(
+            !self.app.rail_is_collapsed(INSPECTOR_RAIL),
+            "the rail opened"
+        );
+    }
+
+    /// Shut or open the inspector rail with ⌘⌥B.
+    fn toggle_inspector(&mut self) {
         let modifiers = egui::Modifiers {
             alt: true,
             command: true,
@@ -816,10 +825,6 @@ impl Window {
             modifiers,
         }]);
         self.frame(Vec::new());
-        assert!(
-            !self.app.rail_is_collapsed(INSPECTOR_RAIL),
-            "the rail opened"
-        );
     }
 
     /// The two frames of a click at `at`, then one to settle.
@@ -1020,5 +1025,59 @@ fn the_retype_picker_closes_when_another_column_is_selected() {
     assert!(
         win.app.inspector_retype().picker().is_none(),
         "the picker stayed open on name with {other} selected"
+    );
+}
+
+/// **Retype chosen from a menu shows its picker, or says what it needs.** With the inspector rail
+/// shut and the Column section closed, it opens both, so the picker is drawn; with no column
+/// selected it opens nothing.
+#[test]
+fn retype_from_a_menu_opens_the_rail_or_says_it_needs_a_column() {
+    use brightfield_shell::inspector::Section;
+    use brightfield_workbench::arrangement::INSPECTOR_RAIL;
+    let _held = folder_lock();
+    let mut win = Window::over_retail();
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset("customers".into())));
+    win.frame(Vec::new());
+    assert!(
+        !win.app.retype_selected_column(&ctx),
+        "the picker opened with no column selected"
+    );
+    assert!(win.app.inspector_retype().picker().is_none());
+
+    win.open_inspector();
+    win.app.chart_doc_mut().select_column("name");
+    win.frame(Vec::new());
+    if win
+        .app
+        .inspector_sections()
+        .iter()
+        .any(|(section, open)| *section == Section::Column && *open)
+    {
+        win.app.toggle_inspector_section(Section::Column);
+    }
+    win.toggle_inspector();
+    assert!(win.app.rail_is_collapsed(INSPECTOR_RAIL), "the rail shut");
+
+    assert!(win.app.retype_selected_column(&ctx), "the picker opened");
+    win.frame(Vec::new());
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the rail opened"
+    );
+    assert!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(section, open)| *section == Section::Column && *open),
+        "the Column section opened: {:?}",
+        win.app.inspector_sections()
+    );
+    assert!(
+        !win.app.inspector_retype().drawn().picker.is_empty(),
+        "the picker drew"
     );
 }
