@@ -129,6 +129,7 @@ pub mod editor;
 pub mod export;
 pub mod file_protocols;
 pub(crate) mod flat_cast;
+pub mod four_square;
 pub mod gallery;
 pub mod generated;
 pub mod grants;

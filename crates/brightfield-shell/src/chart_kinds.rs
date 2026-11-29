@@ -240,6 +240,54 @@ pub fn find(id: ChartKindId) -> Option<&'static ChartKind<String>> {
     registry().find(id)
 }
 
+/// A spec written over [`SOURCE`], pointed at the table named `table` instead.
+///
+/// The kinds and the dashboard write the fixed source name, which is a file
+/// opened on its own; a node in a graph is read by its table name. Every
+/// `from:` naming [`SOURCE`] is rewritten to `table`, written exactly as given,
+/// and the top-level `data:` entry that declared [`SOURCE`] is dropped, since
+/// the table is declared where the node is. A `data:` block left empty goes
+/// with it.
+///
+/// # Errors
+///
+/// When `spec` is not YAML, or serialising the rewrite fails.
+pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
+    use serde_yaml::Value;
+
+    fn rewrite(value: &mut Value, table: &str) {
+        match value {
+            Value::Mapping(map) => {
+                for (key, child) in map.iter_mut() {
+                    if key.as_str() == Some("from") && child.as_str() == Some(SOURCE) {
+                        *child = Value::String(table.to_string());
+                    } else {
+                        rewrite(child, table);
+                    }
+                }
+            }
+            Value::Sequence(items) => items.iter_mut().for_each(|v| rewrite(v, table)),
+            _ => {}
+        }
+    }
+
+    let mut doc: Value = serde_yaml::from_str(spec).map_err(|e| format!("not YAML: {e}"))?;
+    if let Some(map) = doc.as_mapping_mut() {
+        let emptied = map
+            .get_mut("data")
+            .and_then(Value::as_mapping_mut)
+            .is_some_and(|data| {
+                data.remove(SOURCE);
+                data.is_empty()
+            });
+        if emptied {
+            map.remove("data");
+        }
+    }
+    rewrite(&mut doc, table);
+    serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
+}
+
 /// A numeric column's distribution, **ghosted**: the unfiltered total behind
 /// the filtered subset.
 ///
@@ -916,6 +964,24 @@ mod tests {
             semantic: brightfield_engine::SemanticType::NotAsked,
             moments: None,
         }
+    }
+
+    #[test]
+    fn rebind_source_points_every_read_at_the_table_and_drops_the_opened_entry() {
+        let spec = "data:\n  opened:\n    file: x.parquet\nhconcat:\n- plot:\n  - mark: dot\n    data: { from: opened, filterBy: $s }\n";
+        let out = rebind_source(spec, "Sales Q1").unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert!(doc.get("data").is_none(), "{out}");
+        assert!(out.contains("from: Sales Q1"), "{out}");
+        assert!(!out.contains("opened"), "{out}");
+    }
+
+    #[test]
+    fn rebind_source_keeps_other_data_entries_and_rejects_non_yaml() {
+        let spec = "data:\n  opened:\n    file: x\n  rows:\n    file: y\n";
+        let out = rebind_source(spec, "t").unwrap();
+        assert!(out.contains("rows") && !out.contains("opened"), "{out}");
+        assert!(rebind_source("a: [", "t").is_err());
     }
 
     /// The registry the running binary reads passes the workbench's own
