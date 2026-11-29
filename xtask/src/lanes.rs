@@ -145,7 +145,8 @@ pub fn backstop_lock(gate_dir: &Path, what: &str, say: impl Fn(&str)) -> Result<
 /// the gate's folder. It waits for the old single `gate.lock`, so a gate still
 /// running from an older checkout finishes first, then removes the worktrees
 /// killed gates left in the old `trees/`. With a `deadline` it waits no later,
-/// and lane 1 starts cold, leaving the old folder for a later run to move.
+/// and lane 1 starts cold; once lane 1 has a target of its own no run moves the
+/// old folder, so it says the folder is left for deleting by hand.
 /// Says what it did.
 pub fn adopt_old_target(
     gate_dir: &Path,
@@ -172,7 +173,7 @@ pub fn adopt_old_target(
         }
         if deadline.is_some_and(|deadline| SystemTime::now() >= deadline) {
             say(&format!(
-                "lane 1 starts cold, since {} still held {}; a later run moves {}",
+                "lane 1 starts cold, since {} still held {}; no run will move {}, which can be deleted by hand once that gate ends",
                 Lock::holder(&path),
                 path.display(),
                 old.display()
