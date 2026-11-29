@@ -345,8 +345,8 @@ fn the_retired_rows_pane_id_still_parses() {
 }
 
 /// **A ledger pane opens at the rail's one height.** With no grid in the
-/// ledger, nothing there asks for a taller rail: the strip's four names open
-/// the rail from its collapsed strip at [`LEDGER_OPENED_AT`].
+/// ledger, `every_ledger_pane_opens_at_the_rails_height` holds that each of
+/// the strip's four names opens the rail at [`LEDGER_OPENED_AT`] and no other.
 #[test]
 fn every_ledger_pane_opens_at_the_rails_height() {
     for (index, name) in LEDGER_NAMES.iter().enumerate() {
