@@ -22869,7 +22869,7 @@ fn draw_canvas_pane_group(
             (band, text)
         })
         // Left out, as the lone grid's is, rather than drawn over its own
-        // header's switcher or crumbs.
+        // header's title, crumbs or switcher.
         .filter(|(band, text)| grid_right.is_none() || band_note_fits(ui, *band, text))
         .map(|(band, text)| (band_note(ui, band, &text, mode), text));
     let panes = CanvasPanes {
@@ -23099,7 +23099,7 @@ fn pane_body(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mode)
 
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is
 /// split, and its content rect, with the right end of what the header drew at
-/// its leading end (its crumbs and switcher) when it drew a node header.
+/// its leading end: its title or crumbs, and its switcher.
 fn grid_pane_body(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -23109,16 +23109,12 @@ fn grid_pane_body(
     mode: Mode,
 ) -> (egui::Rect, Option<f32>) {
     let Some(head) = head else {
-        return (pane_body(ui, rect, &subject, mode), None);
+        let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
+        return (body, drawn.leading_end());
     };
     let subject = head.apply(subject);
     let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-    let right = drawn
-        .switcher
-        .into_iter()
-        .chain(drawn.crumbs.iter().map(|(_, rect)| *rect))
-        .map(|rect| rect.right())
-        .reduce(f32::max);
+    let right = drawn.leading_end();
     head.keep(drawn, requests);
     (body, right)
 }
@@ -23353,12 +23349,7 @@ fn draw_canvas_grid_pane(
     }
     let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
     let size_note = drawn.size_note;
-    let header_drawn_right = drawn
-        .switcher
-        .into_iter()
-        .chain(drawn.crumbs.iter().map(|(_, rect)| *rect))
-        .map(|rect| rect.right())
-        .reduce(f32::max);
+    let header_drawn_right = drawn.leading_end();
     if let Some(head) = head {
         head.keep(drawn, requests);
     }
@@ -23389,7 +23380,7 @@ fn draw_canvas_grid_pane(
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
         // Left out, as the header leaves out its size note, rather than
-        // drawn over the switcher or the crumbs.
+        // drawn over the title, the crumbs or the switcher.
         .filter(|text| band_note_fits(ui, room, text))
         .map(|text| (band_note(ui, room, &text, mode), text));
     CanvasPanes {
