@@ -4777,8 +4777,7 @@ impl MeridianApp {
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
             // In place before the reconcile and the rail defaults below, so
-            // the one pass of each sees them and the grid's spot, put through
-            // its move after the defaults, has the last word on the ledger.
+            // the one pass of each sees them.
             tiles,
             rails_shut_for_tiles: false,
             crumb_link_rect: None,
@@ -9074,8 +9073,8 @@ impl MeridianApp {
                             // a frame nobody dragged hands back the number it
                             // was given.
                             //
-                            // With the grid in the ledger there is no edge to
-                            // drag, and the split keeps its value for the
+                            // With the grid off the canvas there is no edge
+                            // to drag, and the split keeps its value for the
                             // grid's return.
                             if grid_here {
                                 canvas_split = drag_canvas_split(ui, body, split);
@@ -19503,7 +19502,7 @@ impl MeridianApp {
     /// so the strip, the spine's step row and the Log and Quality panes read
     /// the record exactly as they will on the next launch. Only the protocol
     /// document is replaced — the chart half, the rails' collapsed state and
-    /// the grid's spot are the reader's and stay where they were — and the
+    /// whether the split is open are the reader's and stay where they were — and the
     /// run's log is kept on the new model for the session.
     fn poll_run(&mut self, ctx: &egui::Context) {
         for pending in &mut self.running {
@@ -23418,9 +23417,8 @@ fn draw_layout_switch(
 /// by the scale switch's own dot, the active one in primary ink — returning the
 /// control's rect, each state's rect, and the state a click picked this frame.
 ///
-/// The grid's layout switch and its spot switch are both this control, so two
-/// switches a reader meets on one band read as one kind of control. `None`
-/// where the band is too short or too narrow to hold it.
+/// The grid's layout switch is this control. `None` where the band is too
+/// short or too narrow to hold it.
 /// What [`draw_word_switch`] drew: the control's rect, each state's rect, and
 /// the state a click picked this frame.
 type WordSwitch<T> = (egui::Rect, Vec<(T, egui::Rect)>, Option<T>);
