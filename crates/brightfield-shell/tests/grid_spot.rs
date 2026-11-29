@@ -344,8 +344,8 @@ fn the_retired_rows_pane_id_still_parses() {
     assert!(key.is_ok(), "the retired pane id no longer parses: {key:?}");
 }
 
-/// **Every ledger pane opens at the rail's one height.** With no grid in the
-/// ledger, nothing there asks for a taller rail: each of the strip's names opens
+/// **A ledger pane opens at the rail's one height.** With no grid in the
+/// ledger, nothing there asks for a taller rail: the strip's four names open
 /// the rail from its collapsed strip at [`LEDGER_OPENED_AT`].
 #[test]
 fn every_ledger_pane_opens_at_the_rails_height() {
