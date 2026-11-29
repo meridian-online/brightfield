@@ -169,8 +169,8 @@ pub enum Scale {
     ///
     /// `domain_min` is positive: the smallest positive value in the data, whether
     /// or not the data's own minimum is. A value at or below zero has no
-    /// logarithm and takes the ramp's low end ([`Scale::map_continuous`]), never
-    /// a NaN. Built by [`Scale::log_sequential`].
+    /// logarithm and takes the ramp's low end ([`Scale::map_continuous`]), and
+    /// not a NaN (`log_colour_takes_the_low_end_for_zero_and_negatives`). Built by [`Scale::log_sequential`].
     LogSequential {
         domain_min: f64,
         domain_max: f64,
@@ -422,9 +422,9 @@ impl Scale {
 
     /// A logarithmic ramp over `values`: its low end the smallest positive value
     /// and its high end the largest, `stops` as the ramp. A value at or below
-    /// zero is not on the logarithm, so it never sets the low end; with no
+    /// zero is not on the logarithm, so it does not set the low end; with no
     /// positive value the domain is the single point one, and every value takes
-    /// the ramp's low end. `None` when `values` holds nothing finite.
+    /// the ramp's low end. Gives no scale when `values` holds no finite value.
     #[must_use]
     pub fn log_sequential(values: &[f64], stops: Vec<[f32; 4]>) -> Option<Self> {
         let finite = values.iter().copied().filter(|v| v.is_finite());
@@ -451,8 +451,8 @@ impl Scale {
     /// even spacing as [`Scale::quantized`] does. The cut that begins step `k`
     /// is the value `k / steps` of the way through the sorted values, so each
     /// step holds the same number of them when none are tied; values that tie
-    /// across a cut all fall on one side of it, and a step may be uneven.
-    /// `None` when `values` holds nothing finite.
+    /// across a cut all fall on one side of it, and a step may be uneven. Gives
+    /// no scale when `values` holds no finite value.
     #[must_use]
     pub fn quantile(values: &[f64], ramp: &[[f32; 4]], steps: usize) -> Option<Self> {
         let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
@@ -2177,7 +2177,7 @@ pub enum ColourScale {
     /// The ramp is cut into `steps` steps, each holding about the same number of
     /// the rows drawn.
     Quantile {
-        /// How many steps: the plot's `colorN`, or nine when it gives none.
+        /// How many steps: the plot's `colorN`, or nine when the plot omits it.
         steps: usize,
     },
 }
