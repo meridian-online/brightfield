@@ -237,6 +237,50 @@ fn a_protocol_with_an_ungranted_source_folder_asks_for_it() {
 }
 
 #[test]
+fn a_source_whose_folder_is_gone_is_reported_missing_not_asked_for() {
+    let root = folder("gone-source");
+    let gone = root.join("deleted-worktree").join("drive-samples");
+    std::fs::create_dir_all(&gone).expect("the source's folder");
+    let csv = housing_in(&gone, "california_housing.csv");
+    let dir = brightfield_shell::own_files::create_in(&root, &csv)
+        .expect("a Protocol of the one source")
+        .dir;
+    // The source's folder is then deleted with the worktree it lived in: no grant can reach it.
+    std::fs::remove_dir_all(root.join("deleted-worktree")).expect("the folder is deleted");
+
+    let store = Grants::in_memory();
+    store.grant(&dir).expect("the Protocol's folder is granted");
+    assert_eq!(
+        admit(std::slice::from_ref(&dir), &store),
+        OpenOutcome::Opened,
+        "a folder that does not exist is not asked for: the open goes ahead and says what is missing"
+    );
+
+    grants::store()
+        .grant(&dir)
+        .expect("the Protocol's folder is granted");
+    let panel = Panel::default();
+    let mut app = app(&panel);
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx);
+    app.open_protocol_path(&ctx, &dir.join("arcform.yaml").to_string_lossy());
+    frame(&mut app, &ctx);
+    frame(&mut app, &ctx);
+
+    assert!(panel.asked().is_empty(), "nothing is asked: {}", said(&app));
+    assert!(!needs_grant_raised(&app), "no grant banner: {}", said(&app));
+    let said = said(&app);
+    assert!(
+        said.contains(&csv.display().to_string()) && said.contains("missing"),
+        "the window names the missing source file: {said}"
+    );
+    assert!(
+        !said.contains("No files found"),
+        "DuckDB's own words are not what the analyst reads: {said}"
+    );
+}
+
+#[test]
 fn a_lone_data_file_opens_with_its_own_grant() {
     let dir = folder("lone-file");
     let csv = housing_in(&dir, "granted_housing.csv");
