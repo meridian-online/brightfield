@@ -265,12 +265,13 @@ fn portable_geo_plan(
 /// cheaper than grouping every row by its own copy of the shape's text; the
 /// engine's `geo_key_timing` test holds it within three times a plain
 /// `GROUP BY` of the key. A filter or a selection narrows the rows inside the
-/// grouping, under the join, so it moves the values and never the shapes.
+/// grouping, under the join, so it moves the values.
 ///
-/// The shapes come first, so every shape is drawn and one with no rows has a
-/// null value, unless the filter names no column but the key: then it says
-/// which shapes the layer is of, and leaves the others out too
-/// ([`shapes_filter`]). The result is ordered by the shapes' key, so the
+/// The shapes come first, so a shape with no rows is drawn with a null value
+/// (`a_keyed_geo_layer_draws_every_shape_and_quotes_its_names`). A filter that
+/// names no column but the key also says which shapes the layer is of, and
+/// leaves the others out of the shapes ([`shapes_filter`],
+/// `a_filter_on_the_key_alone_leaves_the_shapes_out_too`). The result is ordered by the shapes' key, so the
 /// shapes draw in the same order every time.
 fn keyed_geo_plan(
     source: &str,
