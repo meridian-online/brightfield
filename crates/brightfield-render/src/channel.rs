@@ -547,9 +547,10 @@ impl ChannelMap {
 
     /// Whether this mark's plot holds another layer, not a `geo` one, that
     /// binds both `x` and `y`: the data a `geo` layer is drawn behind. Such a
-    /// layer with a constant fill or none is a backdrop and sets no extent of
-    /// the plot's, projected or not: the other layers frame the plot, as they
-    /// would with no backdrop (`crate::mark::GeoRenderer`). One whose fill reads
+    /// layer with a constant fill, or with no fill, is a backdrop and leaves the
+    /// plot's extent to the other layers, projected or not, as they would set
+    /// it with no backdrop
+    /// (`a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`). One whose fill reads
     /// a column or an aggregate still frames it. A `geo` layer with no such
     /// sibling is a map in its own right and fits its own shapes.
     #[must_use]
