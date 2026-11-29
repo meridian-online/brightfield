@@ -475,7 +475,7 @@ impl Scale {
 
     /// [`Scale::quantile`] over `values` together with the values `earlier` was
     /// cut from, when `earlier` is a quantile scale: how a second layer on the
-    /// same fill is cut over every layer's rows.
+    /// same fill is cut over both layers' rows (`two_dot_layers_under_quantile_are_cut_over_both`).
     #[must_use]
     pub fn quantile_over(
         values: &[f64],
@@ -1619,7 +1619,7 @@ pub struct ColourPin {
     /// A diverging scale's pivot. `None` for a ramp or steps.
     pub pivot: Option<f64>,
     /// A quantile scale's step edges, held so the cuts keep their values. `None`
-    /// for every other scale.
+    /// for the other scales.
     pub cuts: Option<Vec<f64>>,
 }
 
@@ -3126,7 +3126,7 @@ fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Sc
         // are united ([`apply_colour_override`]), so the list does not hold one;
         // were one there, the first stands. A log or quantile ramp is built by
         // the marks themselves ([`Scale::log_widened_over`],
-        // [`Scale::quantile_over`]) and never reaches this list either.
+        // [`Scale::quantile_over`]), so the list does not hold one either.
         Scale::Quantized { .. } | Scale::Quantile { .. } | Scale::LogSequential { .. } => {
             Some(scales[0].clone())
         }
