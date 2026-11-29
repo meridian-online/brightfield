@@ -117,9 +117,18 @@ impl MarkLower for SimpleLowerer {
 /// Lowerer for the geo mark — projected GeoJSON basemap / choropleth
 /// (last mark).
 ///
-/// Geo is NOT an aggregation mark: this is a near-clone of [`SimpleLowerer`]
-/// (`SELECT *`, the private `apply_data_filter` / `project_param_channels`)
-/// with ONE projection. When the mark's source is a SPATIAL source
+/// Two paths, chosen by whether `fill` (or else `r`) is an aggregate.
+///
+/// **An aggregate** groups in SQL. With no key declared for the mark's table
+/// in [`LowerCtx::geometry_keys`], [`portable_geo_plan`] groups the rows by
+/// their geometry and leaves out rows that have none. With one,
+/// [`keyed_geo_plan`] groups the rows by the key and attaches each shape from
+/// the shapes table.
+///
+/// **No aggregate** keeps the row-level form, a near-clone of
+/// [`SimpleLowerer`] (`SELECT *`, the private `apply_data_filter` /
+/// `project_param_channels`) with ONE projection, described in the rest of
+/// this comment. When the mark's source is a SPATIAL source
 /// (`type: spatial` → `ST_Read`, a DuckDB `GEOMETRY` column), the geometry
 /// column is wrapped in `ST_AsGeoJSON(...)` so the `GEOMETRY` crosses
 /// `query_arrow` as GeoJSON `VARCHAR` (the renderer parses it with serde_json).
@@ -256,11 +265,11 @@ fn portable_geo_plan(
 /// cheaper than grouping every row by its own copy of the shape's text; the
 /// engine's `geo_key_timing` test holds it within three times a plain
 /// `GROUP BY` of the key. A filter or a selection narrows the rows inside the
-/// grouping, under the join, so it moves the values and never the shapes. The
-/// shapes come
-/// first, so every shape is drawn and one with no rows has a null value. The
-/// result is ordered by the shapes' key, so the shapes draw in the same order
-/// every time.
+/// grouping, under the join, so it moves the values and never the shapes.
+///
+/// The shapes come first, so every shape is drawn and one with no rows has a
+/// null value. The result is ordered by the shapes' key, so the shapes draw in
+/// the same order every time.
 fn keyed_geo_plan(
     source: &str,
     filter: Option<&str>,
