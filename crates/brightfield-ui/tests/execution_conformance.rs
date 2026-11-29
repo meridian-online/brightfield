@@ -18,7 +18,7 @@ use brightfield_render::layout::ChartLayout;
 use brightfield_render::mark::{
     count_scene_glyphs, count_scene_paths, default_renderers, find_renderer,
 };
-use brightfield_render::scale::infer_scales_multi;
+use brightfield_render::scale::{infer_scales_multi, Scale, ScaleSet};
 use brightfield_spec::analysis::analyse_spec;
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, Format};
@@ -31,6 +31,12 @@ use vello::Scene;
 /// white background + grid that would satisfy `paths > 0` even when the mark
 /// itself draws nothing (the axes-only baseline the follow-up memo warned about).
 fn render_spec(yaml: &str) -> (usize, usize) {
+    let (paths, glyphs, _) = render_spec_with_scales(yaml);
+    (paths, glyphs)
+}
+
+/// [`render_spec`], keeping the scales the marks drew against.
+fn render_spec_with_scales(yaml: &str) -> (usize, usize, ScaleSet) {
     let parsed = parse_spec(yaml, Format::Yaml).expect("spec parses");
     let analysis = analyse_spec(&parsed.spec).expect("spec analyses");
     let engine = Engine::new();
@@ -83,7 +89,11 @@ fn render_spec(yaml: &str) -> (usize, usize) {
             renderer.render(&mut scene, batch, cm, &scales, None);
         }
     }
-    (count_scene_paths(&scene), count_scene_glyphs(&scene))
+    (
+        count_scene_paths(&scene),
+        count_scene_glyphs(&scene),
+        scales,
+    )
 }
 
 /// Assert a spec renders some geometry (a path or a glyph).
@@ -475,4 +485,49 @@ plot:
     fill: rate
 "#,
     );
+}
+
+/// A `geo` layer behind a `dot` layer on a plot that names no projection draws
+/// in the dots' own scales: under `xDomain: Fixed` and `yDomain: Fixed` the
+/// plot's domains are the dots' alone, as if the backdrop were not there, so
+/// the backdrop moves no point.
+#[test]
+fn geo_behind_dots_on_an_unprojected_plot_keeps_their_fixed_domains() {
+    let data = r#"
+data:
+  quakes:
+    - { longitude: -10, latitude: 40 }
+    - { longitude: 20, latitude: 60 }
+  shapes:
+    - { id: 1, geom: '{"type":"Polygon","coordinates":[[[-60,-30],[60,-30],[60,80],[-60,80],[-60,-30]]]}' }
+"#;
+    let dots = r#"
+  - mark: dot
+    data: { from: quakes }
+    x: longitude
+    y: latitude
+xDomain: Fixed
+yDomain: Fixed
+"#;
+    let backdrop = "\nplot:\n  - mark: geo\n    data: { from: shapes }";
+    let (_, _, alone) = render_spec_with_scales(&format!("{data}plot:{dots}"));
+    let (paths, _, with_backdrop) = render_spec_with_scales(&format!("{data}{backdrop}{dots}"));
+
+    let domain = |scales: &ScaleSet, channel| match scales.get(channel) {
+        Some(Scale::Linear {
+            domain_min,
+            domain_max,
+            ..
+        }) => (*domain_min, *domain_max),
+        other => panic!("a linear scale, got {other:?}"),
+    };
+    use brightfield_render::channel::Channel;
+    for channel in [Channel::X, Channel::Y] {
+        assert_eq!(
+            domain(&with_backdrop, channel),
+            domain(&alone, channel),
+            "{channel:?} is the dots' domain, backdrop or not"
+        );
+    }
+    assert!(paths > 2, "the backdrop and both dots draw ({paths} paths)");
 }

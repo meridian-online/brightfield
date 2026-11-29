@@ -5504,14 +5504,14 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 /// the categorical colour path; a mark with NO fill strokes a basemap outline.
 ///
 /// v1 draws Polygon / MultiPolygon only (LineString / Point deferred). Geo is a
-/// STATIC, sole-in-plot mark (the `highlight` arg is ignored — no cross-filter
-/// dimming).
+/// STATIC mark (the `highlight` arg is ignored — no cross-filter dimming).
 ///
 /// **The projection is not a field here.** It reaches this renderer the way it
 /// reaches a projected `dot` — on the [`ChannelMap`], put there by
 /// `ChannelMap::from_mark_in` from the owning plot's `projectionType`. A geo
 /// mark on an unprojected plot draws the plate carrée, which
-/// `MarkProjection::of` supplies. That a geo mark and a dot mark on one plot
+/// `MarkProjection::of` supplies, and beside other layers it draws in their x
+/// and y scales rather than fitting its own ([`Self::augment_scales`]). That a geo mark and a dot mark on one plot
 /// draw in the same coordinate system is held by
 /// `the_land_is_drawn_where_the_orthographic_puts_it` and
 /// `an_earthquake_lands_where_the_orthographic_puts_it` (brightfield-ui's
@@ -5651,6 +5651,22 @@ impl MarkRenderer for GeoRenderer {
     /// (shared px-per-unit `k`, centred), and build the numeric-fill → colour
     /// ramp for a choropleth. There is no inferable positional column (the geom
     /// column is a string), so `merge_linear_scale` CREATES the x/y scales here.
+    ///
+    /// **On a plot that names no projection, beside other layers, it fits
+    /// nothing.** There the plot's x and y are cartesian axes that another
+    /// layer's longitude and latitude columns have already given domains, and
+    /// the geometry's degrees are in the same units, so the shapes draw through
+    /// those scales as they stand: a grey countries layer behind a scatter of
+    /// earthquakes puts each tremor on its coast. Fitting its own bbox there
+    /// would move the other layers' points. The geometry still widens an axis
+    /// by its own extent, as any layer's rows do, except an axis the plot
+    /// writes `Domain: Fixed` for, which keeps the domain the other layers
+    /// give it: a fixed axis is pinned to what its first composition drew, and
+    /// a backdrop of the whole world would otherwise become the pin.
+    ///
+    /// A `geo` layer alone on such a plot has no scales to share and fits its
+    /// own as before, as does every `geo` layer on a plot that names a
+    /// projection, whose axes are in that projection's planar units.
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -5661,9 +5677,22 @@ impl MarkRenderer for GeoRenderer {
     ) {
         if let Some(bbox) = self.projected_bbox(batch, channel_map.projection().unwrap_or_default())
         {
-            let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
-            merge_linear_scale(scales, Channel::X, x0, x1, x_range);
-            merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
+            let unprojected = channel_map.mark_projection().on_the_plot().is_none();
+            let shared = scales.get(Channel::X).is_some() && scales.get(Channel::Y).is_some();
+            if unprojected && shared {
+                let (lon0, lon1, lat0, lat1) = bbox;
+                let fixed = channel_map.fixed_domains();
+                if !fixed.x {
+                    merge_linear_scale(scales, Channel::X, lon0, lon1, x_range);
+                }
+                if !fixed.y {
+                    merge_linear_scale(scales, Channel::Y, lat0, lat1, y_range);
+                }
+            } else {
+                let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
+                merge_linear_scale(scales, Channel::X, x0, x1, x_range);
+                merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
+            }
         }
         build_geo_fill_ramp(scales, batch, channel_map, self.scheme);
     }
@@ -8429,6 +8458,119 @@ mod tests {
         // A Feature is unwrapped to its geometry.
         let feature = r#"{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]},"properties":{}}"#;
         assert_eq!(parse_geojson_rings(feature).len(), 1);
+    }
+
+    /// A one-row-per-point batch of `longitude` / `latitude`.
+    fn lon_lat_batch(points: &[(f64, f64)]) -> RecordBatch {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("longitude", DataType::Float64, false),
+            Field::new("latitude", DataType::Float64, false),
+        ]));
+        RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(
+                    points.iter().map(|p| p.0).collect::<Vec<_>>(),
+                )),
+                Arc::new(Float64Array::from(
+                    points.iter().map(|p| p.1).collect::<Vec<_>>(),
+                )),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// The `(x_min, x_max, y_min, y_max)` pixel bounds of every point a
+    /// scene's paths pass through.
+    fn scene_pixel_bounds(scene: &Scene) -> (f64, f64, f64, f64) {
+        scene
+            .encoding()
+            .path_data
+            .chunks_exact(2)
+            .map(|pair| {
+                (
+                    f64::from(f32::from_bits(pair[0])),
+                    f64::from(f32::from_bits(pair[1])),
+                )
+            })
+            .fold(
+                (
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |(x0, x1, y0, y1), (x, y)| (x0.min(x), x1.max(x), y0.min(y), y1.max(y)),
+            )
+    }
+
+    /// A `geo` layer on a plot that names no projection draws in the plot's
+    /// own x and y scales, longitude on x and latitude on y, so a point at
+    /// London lands inside a rectangle drawn around London. Under
+    /// `xDomain: Fixed` the backdrop leaves x to the point layer, and on the
+    /// unfixed y it widens the domain by its own extent rather than fitting
+    /// one of its own.
+    #[test]
+    fn geo_under_a_cartesian_plot_shares_its_scales() {
+        use crate::channel::MarkProjection;
+        use brightfield_spec::layout::FixedDomains;
+
+        let dots = lon_lat_batch(&[(-0.1, 51.5)]);
+        let mut dot_cm = ChannelMap::new();
+        dot_cm.insert(Channel::X, "longitude".to_string());
+        dot_cm.insert(Channel::Y, "latitude".to_string());
+        let rectangle =
+            r#"{"type":"Polygon","coordinates":[[[-2,50],[2,50],[2,53],[-2,53],[-2,50]]]}"#;
+        let geo = geo_batch(vec![rectangle], None);
+        let mut geo_cm = ChannelMap::new();
+        geo_cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        geo_cm.set_fixed_domains(FixedDomains {
+            x: true,
+            y: false,
+            colour: false,
+        });
+
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        let dot_alone = infer_scales(&dots, &dot_cm, x_range, y_range);
+
+        // The backdrop is the first layer, as the scene builders order it.
+        let mut scales = crate::scale::infer_scales_multi(
+            &[(&geo, &geo_cm), (&dots, &dot_cm)],
+            x_range,
+            y_range,
+        );
+        GeoRenderer::default().augment_scales(&mut scales, &geo, &geo_cm, x_range, y_range);
+        DotRenderer::default().augment_scales(&mut scales, &dots, &dot_cm, x_range, y_range);
+
+        assert_eq!(
+            format!("{:?}", scales.get(Channel::X)),
+            format!("{:?}", dot_alone.get(Channel::X)),
+            "a fixed x is the point layer's alone"
+        );
+        let Some(Scale::Linear {
+            domain_min,
+            domain_max,
+            ..
+        }) = scales.get(Channel::Y)
+        else {
+            panic!("a linear y scale");
+        };
+        assert_eq!(
+            (*domain_min, *domain_max),
+            (50.0, 53.0),
+            "an unfixed y widens to the backdrop's latitudes, unfitted"
+        );
+
+        let px = scales.get(Channel::X).unwrap().map_f64(-0.1);
+        let py = scales.get(Channel::Y).unwrap().map_f64(51.5);
+        let mut scene = Scene::new();
+        GeoRenderer::default().render(&mut scene, &geo, &geo_cm, &scales, None);
+        let (x0, x1, y0, y1) = scene_pixel_bounds(&scene);
+        assert!(
+            (x0..=x1).contains(&px) && (y0..=y1).contains(&py),
+            "the point ({px}, {py}) lies inside the rectangle's pixels \
+             x {x0}..{x1}, y {y0}..{y1}"
+        );
     }
 
     // -----------------------------------------------------------------------

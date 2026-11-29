@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use brightfield_spec::ast::{AggregateFunc, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_plot_scales_in, PlotAxis, PlotScales, ScaleType,
+    plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, FixedDomains, PlotAxis,
+    PlotScales, ScaleType,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -188,6 +189,7 @@ pub struct ChannelMap {
     label: Option<LabelForm>,
     equal_aspect: bool,
     projection: MarkProjection,
+    fixed_domains: FixedDomains,
     scale_types: PlotScales,
     bands: Vec<Channel>,
 }
@@ -235,7 +237,7 @@ fn written_continuous(
 /// A projection is a plot attribute in Mosaic, as it is in Observable Plot, and
 /// it replaces the plot's x and y scales. So the question is never "which
 /// projection did this mark ask for" — it is "what does the plot's projection do
-/// to this mark", and there are exactly three answers.
+/// to this mark", and there are exactly four answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MarkProjection {
     /// The plot names no projection. The mark draws at its raw column numbers
@@ -244,6 +246,15 @@ pub enum MarkProjection {
     None,
     /// The plot names a projection and this mark draws through it.
     Through(crate::mark::Projection),
+    /// A `geo` mark on a plot that names no projection. Its longitudes and
+    /// latitudes are taken as they stand, in degrees, which is the plate
+    /// carrée ([`crate::mark::Projection::Equirectangular`] is the identity),
+    /// so it draws as that projection does. What sets it apart from
+    /// `Through(Equirectangular)` is that the plot's x and y are still
+    /// cartesian axes in degrees: a `geo` layer behind a scatter of
+    /// longitudes and latitudes draws in that scatter's scales rather than
+    /// fitting its own (`crate::mark::GeoRenderer`).
+    PlateCarree,
     /// The plot names a projection and this mark's kind cannot draw through it
     /// ([`MarkKind::draws_through_a_projection`](brightfield_spec::vocab::MarkKind::draws_through_a_projection)).
     ///
@@ -285,9 +296,8 @@ impl MarkProjection {
         named: Option<brightfield_spec::layout::ResolvedProjection>,
     ) -> Self {
         match (kind, named) {
-            (MarkKind::Geo, named) => {
-                Self::Through(named.map(crate::mark::Projection::from).unwrap_or_default())
-            }
+            (MarkKind::Geo, None) => Self::PlateCarree,
+            (MarkKind::Geo, Some(named)) => Self::Through(crate::mark::Projection::from(named)),
             (_, None) => Self::None,
             (kind, Some(named)) if kind.draws_through_a_projection() => {
                 Self::Through(crate::mark::Projection::from(named))
@@ -302,6 +312,7 @@ impl MarkProjection {
     pub fn drawn(self) -> Option<crate::mark::Projection> {
         match self {
             Self::Through(p) => Some(p),
+            Self::PlateCarree => Some(crate::mark::Projection::Equirectangular),
             Self::None | Self::Undrawable(_) => None,
         }
     }
@@ -318,7 +329,7 @@ impl MarkProjection {
     pub fn on_the_plot(self) -> Option<crate::mark::Projection> {
         match self {
             Self::Through(p) | Self::Undrawable(p) => Some(p),
-            Self::None => None,
+            Self::None | Self::PlateCarree => None,
         }
     }
 }
@@ -447,6 +458,24 @@ impl ChannelMap {
     #[must_use]
     pub fn mark_projection(&self) -> MarkProjection {
         self.projection
+    }
+
+    /// Which of the owning plot's positional axes write `Domain: Fixed`.
+    ///
+    /// A plot pins such an axis to the domain its first composition drew, so a
+    /// mark that would widen the domain there widens the pin too. A `geo`
+    /// backdrop on an unprojected plot reads this to leave a fixed axis to the
+    /// plot's other layers (`crate::mark::GeoRenderer`).
+    #[must_use]
+    pub fn fixed_domains(&self) -> FixedDomains {
+        self.fixed_domains
+    }
+
+    /// Set which of the owning plot's axes write `Domain: Fixed`. Called by
+    /// [`ChannelMap::from_mark_in`] and by tests that build a map without a
+    /// spec behind it.
+    pub fn set_fixed_domains(&mut self, fixed: FixedDomains) {
+        self.fixed_domains = fixed;
     }
 
     /// Whether this mark wrote `aspectRatio: 1`, asking the positional axes it
@@ -754,6 +783,7 @@ impl ChannelMap {
     ) -> Self {
         let mut cm = Self::from_mark(mark);
         cm.set_projection(MarkProjection::of(mark.kind, plot));
+        cm.set_fixed_domains(plot.map(resolve_fixed_domains).unwrap_or_default());
         cm.set_scale_types(
             plot.map(|plot| resolve_plot_scales_in(plot, params))
                 .unwrap_or_default(),
