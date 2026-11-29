@@ -253,6 +253,21 @@ fn escape_and_a_click_outside_close_the_dropdown() {
 }
 
 #[test]
+fn going_home_puts_a_dropped_row_away() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().dropdown);
+    win.choose("open-home");
+    assert!(win.app.front_door_is_live(), "Home left the Protocol open");
+    assert!(
+        !win.app.ribbon().dropdown,
+        "the row stays down, to fall over the next Protocol opened"
+    );
+    assert!(win.app.ribbon().collapsed, "Home opened the ribbon");
+}
+
+#[test]
 fn choosing_a_command_from_the_dropdown_closes_it_and_runs_the_command() {
     let mut win = scenes::data_file();
     win.press("alt-r");

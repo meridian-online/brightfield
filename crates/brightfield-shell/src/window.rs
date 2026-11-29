@@ -7824,6 +7824,11 @@ impl MeridianApp {
         self.ribbon_command_rects.clear();
         let mut ribbon_clicked: Option<&'static str> = None;
         let mut pointed_reason: Option<(egui::Rect, String, Option<String>)> = None;
+        if door {
+            // The front door draws no ribbon, so a row dropped before the window came here does
+            // not wait to fall over the next Protocol.
+            self.ribbon.close_dropdown();
+        }
         if !door && !self.ribbon.collapsed {
             let ribbon_band = plan.expect_region(arrangement::RIBBON_BAND);
             let views = crate::ribbon::ribbon_views(
