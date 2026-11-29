@@ -64,7 +64,7 @@ fn order_columns() -> Vec<ColumnProfile> {
 }
 
 /// A Protocol holding the step `orders`, recorded and not yet run: an id, a country by name, and
-/// an amount on each row, one row's country matching nothing.
+/// an amount on each row, one row's country (`Unspecified`) matching no country.
 fn orders(name: &str) -> (TempDir, PathBuf) {
     let keep = TempDir::new(name);
     let out = arc_with_args(&runner(), &keep.0, &["init", "shop"]);

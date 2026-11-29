@@ -567,7 +567,7 @@ pub fn before(dir: &Path) -> Result<Before, String> {
     })
 }
 
-/// The model file in `dir`, or `None` when it has none.
+/// The model file in `dir`, or `None` when the folder holds no model file.
 fn read_model(dir: &Path) -> Result<Option<brightfield_ossie::Model>, String> {
     let path = dir.join(crate::discovery::MODEL_FILE);
     match std::fs::read_to_string(&path) {

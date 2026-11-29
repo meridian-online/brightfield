@@ -658,9 +658,9 @@ pub fn point_map_tile_sized(
 
 /// The column a choropleth fills countries from, and the measure it sums.
 ///
-/// The country is a [`FieldType::Place`], a type no column's storage type
-/// gives, so the registry never offers a choropleth for a column of text by
-/// its type: [`choropleth_offer`] reads the column as one of countries first,
+/// The country is a [`FieldType::Place`], a type [`fields_of`] does not give
+/// a column, so the registry does not offer a choropleth for a column of text
+/// by its type (`not_offered_without_a_country_column`): [`choropleth_offer`] reads the column as one of countries first,
 /// by its label or its name. The measure is optional, and with none the map
 /// counts each country's rows.
 const CHOROPLETH_SLOTS: &[FieldSlot] = &[
@@ -674,7 +674,7 @@ const CHOROPLETH_SCHEME: &str = "blues";
 /// A column of countries as a filled world map.
 ///
 /// The registry's form of the kind reads the join of [`SOURCE`] to the
-/// countries, as every kind here reads [`SOURCE`]. A choropleth of a
+/// countries, as the registry's kinds read [`SOURCE`]. A choropleth of a
 /// Protocol's own table is made by [`choose_choropleth`], which records the
 /// countries and the join in the Protocol first and builds the same block over
 /// the join it recorded.
