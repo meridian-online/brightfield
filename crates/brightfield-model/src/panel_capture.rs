@@ -191,7 +191,7 @@ pub fn write_panel_text(dir: &Path, name: &str, text: &str) -> std::io::Result<P
     Ok(path)
 }
 
-/// The name, made safe for a filename: anything outside `[A-Za-z0-9_-]`
+/// The name, made safe for a filename: each character outside `[A-Za-z0-9_-]`
 /// becomes `_`, and a name with nothing usable degrades to `panel`.
 pub fn filename_slug(name: &str) -> String {
     let slug: String = name
