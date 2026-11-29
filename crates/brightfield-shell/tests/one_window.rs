@@ -237,8 +237,12 @@ fn a_spec_chooses_what_the_canvas_takes_and_both_documents_are_loaded() {
     );
 }
 
-/// The layout vocabulary a window publishes is **both** registries' ids and
-/// nothing else.
+/// The layout vocabulary a window publishes is **both** registries' ids, the
+/// one inspector's, and nothing else.
+///
+/// The one inspector is the right rail's only pane and no document's item: it
+/// draws sections from both documents' panes, so neither registry declares
+/// it, and the window publishes its id beside theirs.
 ///
 /// A one-window property, and it lives here for that reason. It was written in
 /// `chart_contract.rs` over the chart registry alone, which had been true when
@@ -268,19 +272,31 @@ fn a_window_publishes_both_registries_and_nothing_else() {
 
     let charts = chart_registry_with(true).ids();
     let protocol = protocol_registry().ids();
+    // The one inspector is the right rail's pane and no document's item, so
+    // the window publishes its id beside the two registries'.
+    let inspector = brightfield_workbench::arrangement::INSPECTOR;
     let known = ItemId::known();
     for id in charts.iter().chain(protocol.iter()) {
         assert!(known.contains(id), "{id} is declared but never published");
     }
+    assert!(
+        known.contains(&inspector),
+        "the one inspector is never published"
+    );
     for id in known {
         assert!(
-            charts.contains(id) || protocol.contains(id),
-            "{id} was published by something other than the two registries"
+            charts.contains(id) || protocol.contains(id) || *id == inspector,
+            "{id} was published by something other than the two registries \
+             and the one inspector"
         );
     }
+    assert!(
+        !charts.contains(&inspector) && !protocol.contains(&inspector),
+        "the one inspector is a registry's item, but it is no document's"
+    );
     assert_eq!(
         known.len(),
-        charts.len() + protocol.len(),
+        charts.len() + protocol.len() + 1,
         "the two registries share an id, so one document's pane would \
          validate as the other's — and a window has one tree, so the two would \
          be the same tile"
