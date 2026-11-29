@@ -1309,6 +1309,26 @@ fn a_saved_chart_that_will_not_read_opens_the_rows_on_their_dashboard_and_warns(
 }
 
 #[test]
+fn an_older_chart_that_will_not_read_is_the_file_the_warning_names() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = orders_and_stores("cmd_s_unread_older_chart", "orders");
+    let older = brightfield_model::panel_capture::table_panel_file(&win.dir(), "orders");
+    std::fs::create_dir_all(older.parent().expect("a parent")).expect("panels/tables/");
+    std::fs::write(&older, "data: [unclosed\n").expect("the broken chart writes");
+
+    open_in_grid(&mut win, Selection::Dataset("orders".into()));
+
+    let older_name = older.display().to_string();
+    assert!(
+        win.app.notifications().iter().any(|n| n.title
+            == "The saved chart for these rows could not be read"
+            && n.body.as_deref().is_some_and(|b| b.contains(&older_name))),
+        "the warning names the older file that was tried: {}",
+        win.said()
+    );
+}
+
+#[test]
 fn a_table_named_as_its_protocol_keeps_its_chart_apart_from_the_protocols_panel() {
     use brightfield_render::model_scene::Selection;
     let name = "cmd_s_named_orders";

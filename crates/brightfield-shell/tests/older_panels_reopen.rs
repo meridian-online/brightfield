@@ -93,7 +93,11 @@ impl Older {
     }
 }
 
-fn frame(app: &mut MeridianApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+/// Runs one frame. The clock only moves forward, as egui requires of a window's frames.
+fn frame(app: &mut MeridianApp, ctx: &egui::Context, _time: f64, events: Vec<egui::Event>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static TICK: AtomicU32 = AtomicU32::new(0);
+    let time = f64::from(TICK.fetch_add(1, Ordering::Relaxed));
     let modifiers = events
         .iter()
         .find_map(|e| match e {
@@ -104,7 +108,7 @@ fn frame(app: &mut MeridianApp, ctx: &egui::Context, time: f64, events: Vec<egui
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1280.0, 820.0),
+            egui::vec2(1440.0, 900.0),
         )),
         time: Some(time),
         modifiers,
@@ -221,5 +225,96 @@ fn saving_a_protocol_that_has_an_older_panel_writes_dashboards_and_leaves_the_pa
         reopened.chart_doc().spec_path.as_deref(),
         Some(absolute(&older.dashboard()).as_path()),
         "the reopen prefers dashboards/ over panels/"
+    );
+}
+
+/// Open the Protocol with a version store at `root`, and the Versions panel shown.
+fn open_showing_versions(older: &Older, root: &Path) -> MeridianApp {
+    use brightfield_workbench::arrangement::LEDGER_RAIL;
+    let data = older.folder.join(format!("{NAME}.csv"));
+    let boot = Boot::data_file(data.to_str().expect("utf-8"))
+        .unwrap_or_else(|e| panic!("open {}: {e}", data.display()));
+    let mut app = MeridianApp::headless(boot, Mode::Light).keeping_history(Some(
+        brightfield_protocol::HistoryStore::At(root.join("history")),
+    ));
+    app.set_versions_env(
+        brightfield_shell::versions::Clock::System,
+        Some(root.to_path_buf()),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    let click = |app: &mut MeridianApp, at: egui::Pos2| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(app, &ctx, 0.0, vec![egui::Event::PointerMoved(at)]);
+        frame(app, &ctx, 0.0, vec![button(true), button(false)]);
+        settle(app, &ctx);
+    };
+    // A saved Protocol opens with the ledger rail shut.
+    if app.rail_is_collapsed(LEDGER_RAIL) {
+        let at = app
+            .rail_collapse_rect(LEDGER_RAIL)
+            .expect("the shut rail drew its control")
+            .center();
+        click(&mut app, at);
+    }
+    // The ledger's names are not at fixed places for a saved Protocol, so each is tried.
+    for index in 0..8 {
+        if app.rail_pane_title(LEDGER_RAIL).as_deref() == Some("Versions") {
+            break;
+        }
+        if let Some(rect) = app.rail_name_rect(LEDGER_RAIL, index) {
+            click(&mut app, rect.center());
+        }
+    }
+    assert_eq!(
+        app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some("Versions"),
+        "the click opened the Versions panel"
+    );
+    app
+}
+
+#[test]
+fn the_versions_an_earlier_build_kept_for_the_panels_file_are_listed_after_a_reopen() {
+    let older = Older::new("older_versions");
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(
+        older.folder.parent().unwrap().join("history"),
+    );
+    history
+        .record_checkpoint_for_file(&older.panel, "# an earlier text\n")
+        .expect("a version records");
+    history
+        .record_save_for_file(&older.panel, "# the text saved last\n")
+        .expect("a version records");
+
+    let app = open_showing_versions(&older, older.folder.parent().unwrap());
+
+    match app.chart_doc().versions().listing() {
+        brightfield_shell::versions::Listing::Listed { rows, .. } => {
+            assert_eq!(
+                rows.len(),
+                2,
+                "both versions of the panels/ file are listed"
+            );
+        }
+        other => panic!("the panel lists the older file's versions, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_protocol_with_no_older_file_lists_nothing_for_a_chart_never_saved() {
+    let older = Older::new("no_older_versions");
+    std::fs::remove_dir_all(older.folder.join("panels")).expect("no older file");
+
+    let app = open_showing_versions(&older, older.folder.parent().unwrap());
+
+    assert_eq!(
+        app.chart_doc().versions().listing(),
+        &brightfield_shell::versions::Listing::Empty
     );
 }

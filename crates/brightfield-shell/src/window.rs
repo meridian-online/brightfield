@@ -1774,6 +1774,14 @@ impl Boot {
     ///
     /// A chart file that will not parse or load.
     fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<(), String> {
+        Self::read_saved_chart_tried(opened).map_err(|(_, refusal)| refusal)
+    }
+
+    /// [`Self::read_saved_chart`], an error carrying the path of the file that was tried, which
+    /// is the older `panels/` file when no `dashboards/` file is there.
+    fn read_saved_chart_tried(
+        opened: &mut crate::data_file::OpenedFile,
+    ) -> Result<(), (std::path::PathBuf, String)> {
         // Where Save writes, then where a Protocol saved before it did kept the chart.
         let chart = [
             opened.protocol.chart_file(),
@@ -1790,7 +1798,8 @@ impl Boot {
                 .protocol
                 .dir
                 .join(brightfield_model::panel_capture::CHARTS_DIR);
-            let (live, composed) = load_saved_chart(&chart, &opened.protocol.data, &charts)?;
+            let (live, composed) = load_saved_chart(&chart, &opened.protocol.data, &charts)
+                .map_err(|refusal| (chart.clone(), refusal))?;
             opened.live = live;
             opened.composed = composed;
             opened.spec_file = Some(chart);
@@ -7192,7 +7201,7 @@ impl MeridianApp {
             let protocol = self.protocol.doc.model.source()?;
             Some(crate::versions::Source {
                 store: store.clone(),
-                file: protocol.chart_file(),
+                file: protocol.history_file(),
                 dir: protocol.dir.clone(),
             })
         });
@@ -18012,11 +18021,13 @@ impl MeridianApp {
                 // not adopted, so a Save replaces it with what is shown, keeping its text as a
                 // version, and nothing is placed into it.
                 let chart = opened.protocol.chart_file();
-                let unread = Boot::read_saved_chart(&mut opened).err();
+                let unread = Boot::read_saved_chart_tried(&mut opened).err();
                 self.adopt_boot(Boot::of_opened_file(opened));
                 let unread_banner = NotificationId::new("model-grid-chart-unread");
                 match unread {
-                    Some(e) => {
+                    Some((tried, e)) => {
+                        // A Save writes `chart`; the file that would not read may be the older
+                        // `panels/` one, and the banner names that.
                         self.charts.doc.set_unread_chart(chart.clone());
                         self.notifications.raise(
                             Notification::new(
@@ -18028,7 +18039,7 @@ impl MeridianApp {
                                 "{} could not be read, so these rows show their generated \
                                  dashboard. Saving replaces it; the old chart is kept in \
                                  Versions. {e}",
-                                chart.display()
+                                tried.display()
                             )),
                         );
                     }
