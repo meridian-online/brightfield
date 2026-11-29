@@ -295,6 +295,34 @@ pub struct SavedLayout {
     pub canvas_split: f32,
 }
 
+/// The field a table's column list is ordered by.
+///
+/// Spelled in lowercase in a layout file, as the heading says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortField {
+    /// The file's own column order.
+    #[default]
+    Index,
+    /// The column's name, ignoring case.
+    Name,
+    /// The share of rows that carry a value.
+    Valid,
+    /// The column's median, grouped by kind of column.
+    Median,
+    /// The column's lowest value, grouped by kind of column.
+    Range,
+}
+
+/// How a table's column list is ordered: by which field, and which way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GridSort {
+    /// The field the list is ordered by.
+    pub field: SortField,
+    /// Whether the order is reversed.
+    pub descending: bool,
+}
+
 /// **Which way a grid pane draws the file it is over** — the file's own rows,
 /// or its tiled columns as rows.
 ///
