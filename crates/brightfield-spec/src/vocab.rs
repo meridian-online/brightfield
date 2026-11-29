@@ -520,8 +520,8 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 ];
 
 /// The mark option keys one kind of mark reads and the others do not, by the
-/// mark's name as a spec writes it: the keys [`CONSUMED_MARK_OPTION_KEYS`] would
-/// list if every kind read them.
+/// mark's name as a spec writes it: keys [`CONSUMED_MARK_OPTION_KEYS`] leaves
+/// out because the other kinds do not read them.
 ///
 /// - `geo`: `strokeWidth` — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` into

@@ -94,7 +94,8 @@ pub fn add_countries(runner: &Runner, dir: &Path) -> Result<Added, String> {
 const BACKDROP_COPY: &str = "countries.backdrop";
 
 /// The name the copy is first written under, beside [`BACKDROP_COPY`], so a copy a dashboard may
-/// still be reading is replaced only by a whole new one, and only when it differs.
+/// still be reading is replaced by a whole new one, when it differs
+/// (`the_backdrop_copy_reads_the_bundled_step_and_is_not_rewritten_unchanged`).
 const BACKDROP_FRESH: &str = "countries.backdrop.fresh";
 
 /// A Parquet copy of the countries table of the Protocol in `dir`, for a map to draw behind its
