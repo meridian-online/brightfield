@@ -1128,6 +1128,8 @@ pub struct HeaderDrawn {
     /// Each crumb the header drew, by its label and where it landed, most
     /// general first. Empty when the header drew the title instead.
     pub crumbs: Vec<(String, egui::Rect)>,
+    /// Where the title was drawn, when the header drew it in place of crumbs.
+    pub title: Option<egui::Rect>,
     /// The linked crumb, where it was drawn and whether it was clicked.
     pub crumb_link: Option<(egui::Rect, bool)>,
     /// Where the activity switcher was drawn, when it was.
@@ -1139,6 +1141,21 @@ pub struct HeaderDrawn {
     pub activity: Option<Verb>,
     /// Where the size note was drawn, when it was.
     pub size_note: Option<egui::Rect>,
+}
+
+impl HeaderDrawn {
+    /// Where the header's leading end stops: the right edge of the furthest of
+    /// its title or crumbs and its switcher. A note drawn into the rest of the
+    /// band starts right of this, so it lands on none of them.
+    #[must_use]
+    pub fn leading_end(&self) -> Option<f32> {
+        self.title
+            .into_iter()
+            .chain(self.switcher)
+            .chain(self.crumbs.iter().map(|(_, rect)| *rect))
+            .map(|rect| rect.right())
+            .reduce(f32::max)
+    }
 }
 
 /// The pane header: icon, then the breadcrumb (or the title when there is no
@@ -1214,13 +1231,11 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         let galley =
             ui.painter()
                 .layout_no_wrap(subject.title.clone(), ui_font(), colour(sem.text.primary));
-        let width = galley.size().x;
-        ui.painter().galley(
-            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
-            galley,
-            colour(sem.text.primary),
-        );
-        x += width;
+        let size = galley.size();
+        let at = egui::pos2(x, rect.center().y - size.y / 2.0);
+        ui.painter().galley(at, galley, colour(sem.text.primary));
+        drawn.title = Some(egui::Rect::from_min_size(at, size));
+        x += size.x;
     } else {
         // The crumbs take what the switcher leaves: it is measured first, in
         // a pass that paints and senses nothing, and the crumb that would
