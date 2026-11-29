@@ -95,8 +95,8 @@ use crate::data_grid::{DATA, ROWS};
 use crate::design::Mode;
 use crate::editor::EDITOR;
 use crate::inspector::{
-    CommandsHandle, InspectedHandle, InspectedTable, InspectorPane, SectionHandle, Selection,
-    TableHandle,
+    CommandsHandle, InspectedHandle, InspectedTable, InspectorPane, RetypeHandle, SectionHandle,
+    Selection, TableHandle,
 };
 use crate::overlays::{
     close_question_body, close_question_keys, CloseAnswer, CloseQuestion, CommandPalette,
@@ -648,6 +648,11 @@ pub const RENAME_PROTOCOL: &str = "rename-protocol";
 pub const UNTRUST_PROTOCOL: &str = "untrust-protocol";
 /// The verb that reads the open Protocol's data file again.
 pub const RELOAD_DATA: &str = "reload-data";
+
+/// What the inspector's retype row says over a join's rows in the grid, which
+/// are no one table of the model's.
+pub const RETYPE_NEEDS_A_TABLE: &str =
+    "Retype needs one table's rows in the grid: these are a join's. Open a table from the model";
 /// The verb that lets go of the chart's selection.
 pub const CLEAR_SELECTION: &str = "clear-selection";
 
@@ -3356,6 +3361,10 @@ struct ChartView {
     /// window holds said of each: written by [`MeridianApp::draw`] beside
     /// [`Self::inspector_selection`] while a column is selected.
     inspector_commands: CommandsHandle,
+    /// The retype picker the inspector's Column section draws, opened on the
+    /// selected column of the model's table in the grid
+    /// ([`MeridianApp::retype_selected_column`]).
+    inspector_retype: RetypeHandle,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,
@@ -4521,6 +4530,7 @@ impl MeridianApp {
         let inspector_table = TableHandle::default();
         let inspector_inspected = InspectedHandle::default();
         let inspector_commands = CommandsHandle::default();
+        let inspector_retype = RetypeHandle::default();
         let inspector_sections = SectionHandle::default();
         let mut chart_items = charts.instantiate();
         chart_items.insert(
@@ -4529,6 +4539,7 @@ impl MeridianApp {
                 InspectorPane::new(inspector_selection.clone(), inspector_table.clone())
                     .with_inspected(inspector_inspected.clone())
                     .with_commands(inspector_commands.clone())
+                    .with_retype(inspector_retype.clone())
                     .with_sections(inspector_sections.clone()),
             ),
         );
@@ -4548,6 +4559,7 @@ impl MeridianApp {
                 inspector_table,
                 inspector_inspected,
                 inspector_commands,
+                inspector_retype,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
                 shelf: ShelfHold::new(),
@@ -8153,6 +8165,7 @@ impl MeridianApp {
             self.charts.inspector_inspected.set(inspected);
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
+            self.close_stale_retype();
             let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
@@ -9197,6 +9210,9 @@ impl MeridianApp {
         if let Some(channel) = self.charts.inspector_sections.take_go_to() {
             self.shelf_go_to(channel);
         }
+        // A type chosen in the Column section's retype picker: the model behind the grid
+        // takes it, after the panes have drawn, as the pane's own picker's choice is taken.
+        self.take_inspector_retype(&ctx);
         // Cmd+S, after the panes have drawn: the YAML editor takes the chord while its text holds
         // the keyboard, saves its buffer and raises the window's Save, applied just above, so
         // what reaches here is a press from anywhere else.
@@ -11720,12 +11736,164 @@ impl MeridianApp {
         }
         let situation = self.situation();
         let registry = brightfield_keys::registry();
-        crate::inspector::verb_commands(|longname| {
+        let mut rows = crate::inspector::verb_commands(|longname| {
             registry
                 .iter()
                 .find(|v| v.longname == longname)
                 .map(|verb| brightfield_keys::availability(verb, &situation))
+        });
+        rows.extend(self.retype_command());
+        rows
+    }
+
+    /// The Column section's retype row, while the grid shows rows the model
+    /// pane opened: greyed with what it needs when they are a join's, or the
+    /// selected column is not one the model types. `None` with no model behind
+    /// the grid, where there is no model to retype the column in.
+    ///
+    /// It shows no key: `⇧T` is the model pane's, and acts on the table the
+    /// pane has selected.
+    fn retype_command(&self) -> Option<crate::inspector::ColumnCommand> {
+        let model = self.model.as_ref().filter(|m| m.in_grid.is_some())?;
+        let column = self.charts.doc.selected_column()?.column.clone();
+        let label = brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == crate::inspector::RETYPE_COLUMN)?
+            .label
+            .to_string();
+        let unavailable = match &model.grid_table {
+            None => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(dataset)
+                if !crate::model_inspector::is_field(&model.doc.model, dataset, &column) =>
+            {
+                Some(crate::model_inspector::not_a_field(dataset, &column))
+            }
+            Some(_) => None,
+        };
+        Some(crate::inspector::ColumnCommand {
+            verb: crate::inspector::RETYPE_COLUMN,
+            label,
+            key: None,
+            unavailable,
+            operation: false,
         })
+    }
+
+    /// **Open the inspector's retype picker on the selected column** of the
+    /// model's table in the grid, on the type the model gives it. Answers
+    /// whether it opened; when it cannot, a toast says why, in the sentence
+    /// its row is greyed with.
+    pub fn retype_selected_column(&mut self, ctx: &egui::Context) -> bool {
+        ctx.request_repaint();
+        let Some(row) = self.retype_command() else {
+            return false;
+        };
+        if let Some(why) = row.unavailable {
+            self.toasts.push(Toast::new(Severity::Error, why));
+            return false;
+        }
+        let (Some(model), Some(column)) = (self.model.as_ref(), self.charts.doc.selected_column())
+        else {
+            return false;
+        };
+        let Some(dataset) = model.grid_table.as_deref() else {
+            return false;
+        };
+        match crate::model_inspector::retype_picker_on(&model.doc.model, dataset, &column.column) {
+            Ok(picker) => {
+                self.charts.inspector_retype.open(picker);
+                true
+            }
+            Err(why) => {
+                self.toasts.push(Toast::new(Severity::Error, why));
+                false
+            }
+        }
+    }
+
+    /// The inspector's retype picker, while it is open. A test hook.
+    #[must_use]
+    pub fn inspector_retype(&self) -> &RetypeHandle {
+        &self.charts.inspector_retype
+    }
+
+    /// Close the inspector's retype picker once what it was opened on has
+    /// gone: the model from behind the grid, the table from the grid, or the
+    /// column from the selection.
+    fn close_stale_retype(&self) {
+        let Some(crate::model_inspector::ModelPicker::Retype { dataset, .. }) =
+            self.charts.inspector_retype.picker()
+        else {
+            return;
+        };
+        let holds = self
+            .model
+            .as_ref()
+            .filter(|m| m.in_grid.is_some())
+            .and_then(|m| m.grid_table.as_deref())
+            == Some(dataset.as_str())
+            && self.charts.doc.selected_column().is_some();
+        if !holds {
+            self.charts.inspector_retype.close();
+        }
+    }
+
+    /// **Make the edits the inspector's retype picker chose**, through the
+    /// model pane behind the grid, as the pane's own picker makes them: the
+    /// model is written and its silver steps run again. The grid then opens
+    /// the table's rows again, cast to the new type, with the column still
+    /// selected; while the dashboard holds edits no file holds, the grid
+    /// stays as it is and a banner says how to see the new values.
+    fn take_inspector_retype(&mut self, ctx: &egui::Context) {
+        for action in self.charts.inspector_retype.take_chosen() {
+            let crate::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Retype {
+                dataset,
+                field,
+                ..
+            }) = &action
+            else {
+                continue;
+            };
+            let (dataset, field) = (dataset.clone(), field.clone());
+            if self.refuse_if_the_folder_is_gone(ctx) {
+                return;
+            }
+            let Some(model) = self.model.as_mut() else {
+                return;
+            };
+            match model.doc.dispatch(action) {
+                crate::model_pane::Dispatched::Done(said) => {
+                    self.toasts.push(Toast::new(Severity::Success, said));
+                    self.show_retyped(ctx, &dataset, &field);
+                }
+                other => self.report_model_dispatch(ctx, other),
+            }
+        }
+    }
+
+    /// Open `dataset`'s rows in the grid again after `field` was retyped, and
+    /// select `field` there, unless the dashboard holds unsaved edits.
+    fn show_retyped(&mut self, ctx: &egui::Context, dataset: &str, field: &str) {
+        let banner = NotificationId::new("model-grid-retyped-unsaved");
+        if self.charts.doc.has_unsaved_work() {
+            self.notifications.raise(
+                Notification::new(
+                    banner,
+                    Severity::Warning,
+                    "The grid shows the values from before the retype",
+                )
+                .body(format!(
+                    "{dataset}.{field} is retyped in the model. Save the dashboard, or undo its \
+                     edits, then open {dataset} in the grid again to see its new values."
+                )),
+            );
+            return;
+        }
+        self.notifications.dismiss(banner);
+        let target = brightfield_render::model_scene::Selection::Dataset(dataset.to_string());
+        if self.open_model_in_grid(ctx, &target) {
+            self.charts.doc.select_column(field);
+        }
     }
 
     /// What the inspector's Column section lists for the selected column: the
@@ -14399,6 +14567,14 @@ impl MeridianApp {
                 // window holds, whichever document is on the canvas.
                 Request::Verb(verb) if crate::operation_ui::by_verb(verb.as_str()).is_some() => {
                     taken = self.start_operation_verb(ctx, verb.as_str());
+                }
+                // Retype, from the inspector's Column section over the rows the model pane
+                // opened: the pane is behind the grid, so the inspector asks for the type.
+                Request::Verb(verb)
+                    if verb.as_str() == crate::inspector::RETYPE_COLUMN
+                        && self.model_behind_grid() =>
+                {
+                    taken = self.retype_selected_column(ctx);
                 }
                 // The model pane's verbs are its own, chosen from the palette it opens.
                 Request::Verb(verb) if crate::model_pane::is_model_verb(verb.as_str()) => {
