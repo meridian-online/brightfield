@@ -189,10 +189,11 @@ pub enum Scale {
     Quantile {
         thresholds: Vec<f64>,
         colours: Vec<[f32; 4]>,
-        /// The values the cuts were taken from, sorted, thinned to at most
-        /// [`QUANTILE_KEPT`] evenly spaced order statistics, so a second layer
-        /// on the same fill is cut over both layers' values.
-        values: Vec<f64>,
+        /// The values the cuts were taken from, sorted, each with the number of
+        /// rows it stands for, thinned to at most [`QUANTILE_KEPT`] entries so a
+        /// second layer on the same fill is cut over both layers' rows. A layer
+        /// of that many rows or fewer keeps each at weight one.
+        values: Vec<(f64, f64)>,
     },
 }
 
@@ -433,8 +434,8 @@ impl Scale {
     /// A logarithmic ramp over `values`: its low end the smallest positive value
     /// and its high end the largest, `stops` as the ramp. A value at or below
     /// zero is not on the logarithm, so it does not set the low end; with no
-    /// positive value the domain is the single point one, and every value takes
-    /// the ramp's low end. Gives no scale when `values` holds no finite value.
+    /// positive value the domain is the absent one, `(0, 0)`, which no real
+    /// domain is, and every value takes the ramp's low end. Gives no scale when `values` holds no finite value.
     #[must_use]
     pub fn log_sequential(values: &[f64], stops: Vec<[f32; 4]>) -> Option<Self> {
         let finite = values.iter().copied().filter(|v| v.is_finite());
@@ -449,7 +450,7 @@ impl Scale {
         if !any {
             return None;
         }
-        let (domain_min, domain_max) = if lo.is_finite() { (lo, hi) } else { (1.0, 1.0) };
+        let (domain_min, domain_max) = if lo.is_finite() { (lo, hi) } else { (0.0, 0.0) };
         Some(Self::LogSequential {
             domain_min,
             domain_max,
@@ -465,17 +466,14 @@ impl Scale {
     /// no scale when `values` holds no finite value.
     #[must_use]
     pub fn quantile(values: &[f64], ramp: &[[f32; 4]], steps: usize) -> Option<Self> {
-        let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
-        if sorted.is_empty() {
-            return None;
-        }
-        sorted.sort_by(f64::total_cmp);
-        Self::quantile_of_sorted(sorted, ramp, steps)
+        Self::quantile_over(values, None, ramp, steps)
     }
 
-    /// [`Scale::quantile`] over `values` together with the values `earlier` was
-    /// cut from, when `earlier` is a quantile scale: how a second layer on the
-    /// same fill is cut over both layers' rows (`two_dot_layers_under_quantile_are_cut_over_both`).
+    /// [`Scale::quantile`] over `values` together with the rows `earlier` was cut
+    /// from, when `earlier` is a quantile scale: how a second layer on the same
+    /// fill is cut over both layers' rows (`two_dot_layers_under_quantile_are_cut_over_both`).
+    /// A thinned layer counts for the rows it stood for, not the entries it kept
+    /// (`a_thinned_quantile_layer_keeps_its_weight_when_another_layer_joins`).
     #[must_use]
     pub fn quantile_over(
         values: &[f64],
@@ -483,44 +481,79 @@ impl Scale {
         ramp: &[[f32; 4]],
         steps: usize,
     ) -> Option<Self> {
-        let mut all: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
-        if let Some(Self::Quantile { values: kept, .. }) = earlier {
+        let mut all: Vec<(f64, f64)> = values
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .map(|v| (v, 1.0))
+            .collect();
+        let mut ends: Option<(f64, f64)> = None;
+        if let Some(Self::Quantile {
+            values: kept,
+            thresholds,
+            ..
+        }) = earlier
+        {
             all.extend_from_slice(kept);
+            ends = thresholds
+                .first()
+                .zip(thresholds.last())
+                .map(|(a, b)| (*a, *b));
         }
         if all.is_empty() {
             return None;
         }
-        all.sort_by(f64::total_cmp);
-        Self::quantile_of_sorted(all, ramp, steps)
-    }
-
-    fn quantile_of_sorted(mut sorted: Vec<f64>, ramp: &[[f32; 4]], steps: usize) -> Option<Self> {
-        let steps = steps.max(1);
-        let mut thresholds = Vec::with_capacity(steps + 1);
-        thresholds.push(sorted[0]);
-        for k in 1..steps {
-            thresholds.push(sorted[k * sorted.len() / steps]);
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut lo, mut hi) = (all[0].0, all[all.len() - 1].0);
+        if let Some((a, b)) = ends {
+            lo = lo.min(a);
+            hi = hi.max(b);
         }
-        thresholds.push(sorted[sorted.len() - 1]);
+        let steps = steps.max(1);
+        let total: f64 = all.iter().map(|(_, w)| w).sum();
+        // The cut that begins step `k` is the first value whose running weight
+        // passes `k / steps` of the total; with every weight one that is the
+        // value `k / steps` of the way through the sorted values.
+        let mut thresholds = vec![lo];
+        let mut at = 0;
+        let mut running = 0.0;
+        for k in 1..steps {
+            while at + 1 < all.len() && (running + all[at].1) * steps as f64 <= k as f64 * total {
+                running += all[at].1;
+                at += 1;
+            }
+            thresholds.push(all[at].0);
+        }
+        thresholds.push(hi);
         let Self::Quantized { colours, .. } = Self::quantized(0.0, 1.0, ramp, steps) else {
             return None;
         };
-        if sorted.len() > QUANTILE_KEPT {
-            let n = sorted.len();
-            sorted = (0..QUANTILE_KEPT)
-                .map(|i| sorted[i * (n - 1) / (QUANTILE_KEPT - 1)])
-                .collect();
+        if all.len() > QUANTILE_KEPT {
+            // Thin to evenly spaced weights: each kept value stands for the same
+            // share of the total, the value the running weight reaches its middle at.
+            let share = total / QUANTILE_KEPT as f64;
+            let mut thinned = Vec::with_capacity(QUANTILE_KEPT);
+            let (mut at, mut running) = (0, 0.0);
+            for j in 0..QUANTILE_KEPT {
+                let target = (j as f64 + 0.5) * share;
+                while at + 1 < all.len() && running + all[at].1 <= target {
+                    running += all[at].1;
+                    at += 1;
+                }
+                thinned.push((all[at].0, share));
+            }
+            all = thinned;
         }
         Some(Self::Quantile {
             thresholds,
             colours,
-            values: sorted,
+            values: all,
         })
     }
 
     /// This log ramp widened over the one an earlier layer drew: the lowest
     /// positive low end and the highest high end. A ramp with no positive value
-    /// (the single point one) has no domain to give, so it leaves the other's
+    /// (the absent `(0, 0)` domain) has no domain to give, so it leaves the other's
     /// alone. Any other `earlier` is ignored.
     #[must_use]
     pub fn log_widened_over(self, earlier: Option<&Self>) -> Self {
@@ -539,7 +572,7 @@ impl Scale {
         else {
             return self;
         };
-        let has_domain = |lo: f64, hi: f64| !(lo == 1.0 && hi == 1.0);
+        let has_domain = |lo: f64, _hi: f64| lo > 0.0;
         match (has_domain(*domain_min, *domain_max), has_domain(*lo, *hi)) {
             (true, true) => Self::LogSequential {
                 domain_min: domain_min.min(*lo),
@@ -1642,7 +1675,7 @@ impl ColourPin {
                 domain_min,
                 domain_max,
                 ..
-            } => Some(Self {
+            } if *domain_min > 0.0 || !matches!(scale, Scale::LogSequential { .. }) => Some(Self {
                 lo: *domain_min,
                 hi: *domain_max,
                 pivot: None,
@@ -1693,11 +1726,17 @@ impl ColourPin {
                     colours, values, ..
                 },
                 None,
-            ) => self.cuts.as_ref().map(|cuts| Scale::Quantile {
-                thresholds: cuts.clone(),
-                colours: colours.clone(),
-                values: values.clone(),
-            }),
+            ) => self
+                .cuts
+                .as_ref()
+                // A step count that has changed (`colorN` through a param) keeps
+                // the fresh scale, whose cuts are for the count asked for now.
+                .filter(|cuts| cuts.len() == colours.len() + 1)
+                .map(|cuts| Scale::Quantile {
+                    thresholds: cuts.clone(),
+                    colours: colours.clone(),
+                    values: values.clone(),
+                }),
             (Scale::Diverging { stops, .. }, Some(pivot)) => Some(Scale::Diverging {
                 domain_min: self.lo,
                 domain_max: self.hi,
@@ -6145,5 +6184,76 @@ mod tests {
             later.get(Channel::Fill).and_then(Scale::step_edges),
             Scale::quantile(&values, &ramp, 4).unwrap().step_edges()
         );
+    }
+
+    #[test]
+    fn a_thinned_quantile_layer_keeps_its_weight_when_another_layer_joins() {
+        let ramp = black_to_white();
+        // A holds twice the rows of B, and so the median.
+        let a: Vec<f64> = (0..200_000).map(|i| f64::from(i) / 200_000.0).collect();
+        let b: Vec<f64> = (0..100_000)
+            .map(|i| 1.0 + f64::from(i) / 100_000.0)
+            .collect();
+        let first = Scale::quantile(&a, &ramp, 2).expect("a scale");
+        let both = Scale::quantile_over(&b, Some(&first), &ramp, 2).expect("a scale");
+        let edges = both.step_edges().expect("edges");
+        assert!(
+            edges[1] < 1.0,
+            "the middle cut {} falls in A's range",
+            edges[1]
+        );
+        assert_eq!((edges[0], edges[2]), (0.0, 1.0 + 99_999.0 / 100_000.0));
+    }
+
+    #[test]
+    fn a_pinned_quantile_does_not_override_a_scale_of_another_step_count() {
+        let ramp = black_to_white();
+        let values: Vec<f64> = (1..=60).map(f64::from).collect();
+        let mut first = ScaleSet::new();
+        first.insert(Channel::Fill, Scale::quantile(&values, &ramp, 4).unwrap());
+        let mut pins = PinnedDomains::default();
+        pins.capture(
+            &first,
+            FixedDomains {
+                x: false,
+                y: false,
+                colour: true,
+            },
+        );
+        let mut later = ScaleSet::new();
+        later.insert(Channel::Fill, Scale::quantile(&values, &ramp, 6).unwrap());
+        apply_colour_pin(&mut later, &pins);
+        assert_eq!(
+            later
+                .get(Channel::Fill)
+                .and_then(Scale::step_edges)
+                .map(|e| e.len()),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn a_layer_of_ones_is_a_real_log_domain_and_no_positive_value_is_none() {
+        let ramp = black_to_white();
+        let ones = Scale::log_sequential(&[1.0, 1.0], ramp.clone()).unwrap();
+        let wide = Scale::log_sequential(&[5.0, 500.0], ramp.clone())
+            .unwrap()
+            .log_widened_over(Some(&ones));
+        assert_eq!(
+            (wide.domain_min(), wide.domain_max()),
+            (Some(1.0), Some(500.0))
+        );
+        // A layer with no positive value leaves the other's domain alone.
+        let none = Scale::log_sequential(&[0.0, -1.0], ramp.clone()).unwrap();
+        let kept = Scale::log_sequential(&[5.0, 500.0], ramp.clone())
+            .unwrap()
+            .log_widened_over(Some(&none));
+        assert_eq!(
+            (kept.domain_min(), kept.domain_max()),
+            (Some(5.0), Some(500.0))
+        );
+        // And a pin does not hold the placeholder as a domain.
+        assert_eq!(ColourPin::of(&none), None);
+        assert!(ColourPin::of(&ones).is_some());
     }
 }
