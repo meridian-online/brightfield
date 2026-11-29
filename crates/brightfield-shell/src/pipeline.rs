@@ -79,10 +79,11 @@ use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
     param_held_colour_warnings, placed_plots, plot_label, read_domains_in, resolve_axis_ends_in,
     resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_reverse,
-    resolve_colour_scale_diverging, resolve_colour_scheme_name, resolve_fixed_domains,
-    resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset,
-    resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse,
-    DomainReading, DomainReadings, PlotAxis, Rect, StackOffset, TickCounts, TickFormats,
+    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
+    resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in,
+    resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
+    resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
+    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, ParseWarning, Spec};
@@ -2554,6 +2555,13 @@ fn compose_from_results(
                     ColourScale::Diverging {
                         pivot: resolve_colour_pivot(node, &spec.params),
                         scheme: written_scheme,
+                    }
+                }
+                Some(node) if resolve_colour_scale_log(node, &spec.params) => ColourScale::Log,
+                Some(node) if resolve_colour_scale_quantile(node, &spec.params) => {
+                    ColourScale::Quantile {
+                        steps: resolve_colour_steps(node, &spec.params)
+                            .unwrap_or(DEFAULT_QUANTILE_STEPS),
                     }
                 }
                 _ => ColourScale::Linear,

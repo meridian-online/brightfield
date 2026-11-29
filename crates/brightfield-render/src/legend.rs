@@ -53,7 +53,10 @@ const BAR_SAMPLES: usize = 48;
 pub fn colour_legend_size(colour_scale: &Scale) -> Option<(f64, f64)> {
     match colour_scale {
         Scale::Colour { .. } => swatch_legend_size(colour_scale),
-        Scale::Sequential { .. } | Scale::Diverging { .. } => sequential_legend_size(colour_scale),
+        Scale::Sequential { .. } | Scale::Diverging { .. } | Scale::LogSequential { .. } => {
+            sequential_legend_size(colour_scale)
+        }
+        Scale::Quantile { .. } => steps_legend_size(colour_scale),
         _ => None,
     }
 }
@@ -120,16 +123,56 @@ pub fn sequential_legend_size(scale: &Scale) -> Option<(f64, f64)> {
             domain_min,
             domain_max,
             ..
+        }
+        | Scale::LogSequential {
+            domain_min,
+            domain_max,
+            ..
         } => (*domain_min, *domain_max),
         _ => return None,
     };
-    let max_label = [dmin, (dmin + dmax) / 2.0, dmax]
+    let max_label = ramp_labels(scale, dmin, dmax)
         .iter()
-        .map(|v| measure_width(&format_number(*v), LABEL_SIZE))
+        .map(|(_, v)| measure_width(&format_number(*v), LABEL_SIZE))
         .fold(0.0_f64, f64::max);
     let width = LEGEND_PADDING * 2.0 + BAR_WIDTH + LEGEND_LABEL_GAP + max_label;
     let height = LEGEND_PADDING * 2.0 + BAR_HEIGHT;
     Some((width, height))
+}
+
+/// The labels beside a gradient bar, as `(fraction up the bar from its foot,
+/// value)`, low first. A linear ramp names its two ends and its middle. A
+/// logarithmic one names its two ends and each power of ten between them that
+/// stands clear of both, since its middle value is not the middle of its bar.
+fn ramp_labels(scale: &Scale, dmin: f64, dmax: f64) -> Vec<(f64, f64)> {
+    if !matches!(scale, Scale::LogSequential { .. }) {
+        return vec![(0.0, dmin), (0.5, (dmin + dmax) / 2.0), (1.0, dmax)];
+    }
+    let clear = (f64::from(LABEL_SIZE) + 2.0) / BAR_HEIGHT;
+    let mut labels = vec![(0.0, dmin)];
+    labels.extend(
+        scale
+            .log_decades()
+            .into_iter()
+            .filter_map(|v| scale.log_fraction(v).map(|t| (t, v)))
+            .filter(|(t, _)| *t >= clear && *t <= 1.0 - clear),
+    );
+    labels.push((1.0, dmax));
+    labels
+}
+
+/// The pixel size of the stack of blocks a [`Scale::Quantile`] draws: wide enough
+/// for its widest edge label, as tall as a gradient bar.
+fn steps_legend_size(scale: &Scale) -> Option<(f64, f64)> {
+    let edges = scale.step_edges()?;
+    let max_label = edges
+        .iter()
+        .map(|v| measure_width(&format_number(*v), LABEL_SIZE))
+        .fold(0.0_f64, f64::max);
+    Some((
+        LEGEND_PADDING * 2.0 + BAR_WIDTH + LEGEND_LABEL_GAP + max_label,
+        LEGEND_PADDING * 2.0 + BAR_HEIGHT,
+    ))
 }
 
 /// Render a colour legend for a mark's fill encoding, anchored inside the plot
@@ -226,9 +269,10 @@ pub fn render_colour_legend_at_selected(
         Scale::Colour { .. } => {
             render_swatch_legend_at(scene, box_x, box_y, colour_scale, selected, hovered, ink)
         }
-        Scale::Sequential { .. } | Scale::Diverging { .. } => {
+        Scale::Sequential { .. } | Scale::Diverging { .. } | Scale::LogSequential { .. } => {
             render_sequential_legend_at(scene, box_x, box_y, colour_scale, ink)
         }
+        Scale::Quantile { .. } => render_steps_legend_at(scene, box_x, box_y, colour_scale, ink),
         _ => {}
     }
 }
@@ -350,6 +394,11 @@ pub fn render_sequential_legend_at(
             domain_min,
             domain_max,
             ..
+        }
+        | Scale::LogSequential {
+            domain_min,
+            domain_max,
+            ..
         } => (*domain_min, *domain_max),
         _ => return,
     };
@@ -383,7 +432,13 @@ pub fn render_sequential_legend_at(
     for s in 0..BAR_SAMPLES {
         let y = bar_top + s as f64 * slice_h;
         let t = 1.0 - (s as f64 + 0.5) / BAR_SAMPLES as f64;
-        let value = dmin + t * (dmax - dmin);
+        // A log ramp is linear in the logarithm, so its slice at `t` is the
+        // value that far along that.
+        let value = if matches!(scale, Scale::LogSequential { .. }) && dmin > 0.0 {
+            (dmin.ln() + t * (dmax.ln() - dmin.ln())).exp()
+        } else {
+            dmin + t * (dmax - dmin)
+        };
         let quad = Rect::new(bar_x, y, bar_x + BAR_WIDTH, y + slice_h + 0.5);
         scene.fill(
             Fill::NonZero,
@@ -407,16 +462,96 @@ pub fn render_sequential_legend_at(
     // Min / mid / max tick labels beside the bar (max at top, min at bottom).
     let label_x = bar_x + BAR_WIDTH + LEGEND_LABEL_GAP;
     let baseline_nudge = f64::from(LABEL_SIZE) / 3.0;
-    for (frac, value) in [(0.0, dmax), (0.5, (dmin + dmax) / 2.0), (1.0, dmin)] {
+    for (up, value) in ramp_labels(scale, dmin, dmax) {
         draw_text(
             scene,
             &format_number(value),
             label_x,
-            bar_top + frac * BAR_HEIGHT + baseline_nudge,
+            bar_top + (1.0 - up) * BAR_HEIGHT + baseline_nudge,
             LABEL_SIZE,
             ink.label,
             TextAnchor::Start,
         );
+    }
+}
+
+/// Render a [`Scale::Quantile`]'s legend with its panel's top-left corner at
+/// `(box_x, box_y)`: one flat block for each step, the highest at the top, with
+/// the value each step begins at beside it. A label that would stand within a
+/// label's height of the one above is left out; the two at the ends are always
+/// drawn. No-op for any other scale.
+pub fn render_steps_legend_at(
+    scene: &mut Scene,
+    box_x: f64,
+    box_y: f64,
+    scale: &Scale,
+    ink: ChartInk,
+) {
+    let (Scale::Quantile { colours, .. }, Some(edges)) = (scale, scale.step_edges()) else {
+        return;
+    };
+    let Some((box_width, box_height)) = steps_legend_size(scale) else {
+        return;
+    };
+    let panel = Rect::new(box_x, box_y, box_x + box_width, box_y + box_height);
+    scene.fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        ink.legend_panel,
+        None,
+        &panel,
+    );
+    scene.stroke(
+        &kurbo::Stroke::new(0.5),
+        Affine::IDENTITY,
+        ink.legend_border,
+        None,
+        &panel,
+    );
+    let bar_x = box_x + LEGEND_PADDING;
+    let bar_top = box_y + LEGEND_PADDING;
+    let steps = colours.len();
+    let block_h = BAR_HEIGHT / steps as f64;
+    for (i, colour) in colours.iter().rev().enumerate() {
+        let y = bar_top + i as f64 * block_h;
+        let quad = Rect::new(bar_x, y, bar_x + BAR_WIDTH, y + block_h + 0.5);
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            Color::new(*colour),
+            None,
+            &quad,
+        );
+    }
+    let bar = Rect::new(bar_x, bar_top, bar_x + BAR_WIDTH, bar_top + BAR_HEIGHT);
+    scene.stroke(
+        &kurbo::Stroke::new(0.5),
+        Affine::IDENTITY,
+        ink.legend_bar_border,
+        None,
+        &bar,
+    );
+    let label_x = bar_x + BAR_WIDTH + LEGEND_LABEL_GAP;
+    let nudge = f64::from(LABEL_SIZE) / 3.0;
+    let clear = f64::from(LABEL_SIZE) + 2.0;
+    // Edge `k` from the top is `k` blocks down the stack; the last is the foot.
+    let mut last_y = f64::NEG_INFINITY;
+    for (k, value) in edges.iter().rev().enumerate() {
+        let y = bar_top + k as f64 * block_h;
+        let is_end = k == 0 || k == steps;
+        let room_below = bar_top + BAR_HEIGHT - y >= clear;
+        if is_end || (y - last_y >= clear && room_below) {
+            draw_text(
+                scene,
+                &format_number(*value),
+                label_x,
+                y + nudge,
+                LABEL_SIZE,
+                ink.label,
+                TextAnchor::Start,
+            );
+            last_y = y;
+        }
     }
 }
 
@@ -815,5 +950,35 @@ mod tests {
             seq_sel.encoding().draw_data,
             "a gradient legend ignores selection"
         );
+    }
+
+    fn two_stops() -> Vec<[f32; 4]> {
+        vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]]
+    }
+
+    #[test]
+    fn a_log_legend_labels_the_ends_and_the_powers_of_ten_between() {
+        let scale = Scale::log_sequential(&[1.0, 1000.0], two_stops()).expect("a log scale");
+        let labels = ramp_labels(&scale, 1.0, 1000.0);
+        let values: Vec<f64> = labels.iter().map(|(_, v)| *v).collect();
+        assert_eq!(values, vec![1.0, 10.0, 100.0, 1000.0]);
+        // Each power of ten stands where the logarithm puts it, a third of the
+        // way up for 10, not at the bar's middle.
+        assert!((labels[1].0 - 1.0 / 3.0).abs() < 1e-9);
+        let mut scene = Scene::new();
+        render_colour_legend_at(&mut scene, 0.0, 0.0, &scale, ChartInk::LIGHT);
+        assert!(!scene.encoding().path_tags.is_empty());
+        assert!(colour_legend_size(&scale).is_some());
+    }
+
+    #[test]
+    fn a_quantile_legend_draws_a_block_for_each_step() {
+        let values: Vec<f64> = (1..=40).map(f64::from).collect();
+        let scale = Scale::quantile(&values, &two_stops(), 4).expect("a quantile scale");
+        assert!(colour_legend_size(&scale).is_some());
+        let mut scene = Scene::new();
+        render_colour_legend_at(&mut scene, 0.0, 0.0, &scale, ChartInk::LIGHT);
+        // Panel, four blocks, and the bar's border, at least.
+        assert!(scene.encoding().path_tags.len() >= 6);
     }
 }

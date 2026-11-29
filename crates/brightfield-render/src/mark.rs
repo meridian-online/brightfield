@@ -742,7 +742,9 @@ fn resolve_position(scale: &Scale, value_f64: Option<f64>, value_str: Option<&st
         Scale::Colour { .. }
         | Scale::Sequential { .. }
         | Scale::Diverging { .. }
-        | Scale::Quantized { .. } => None,
+        | Scale::Quantized { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Quantile { .. } => None,
     }
 }
 
@@ -923,7 +925,11 @@ impl<'a> NumberFill<'a> {
         let ramp = scales.get(Channel::Fill).filter(|scale| {
             matches!(
                 scale,
-                Scale::Sequential { .. } | Scale::Diverging { .. } | Scale::Quantized { .. }
+                Scale::Sequential { .. }
+                    | Scale::Diverging { .. }
+                    | Scale::Quantized { .. }
+                    | Scale::LogSequential { .. }
+                    | Scale::Quantile { .. }
             )
         })?;
         Some(Self {
@@ -1011,6 +1017,20 @@ impl DotRenderer {
             scales.insert(Channel::Fill, ramp);
             return;
         }
+        // A log or quantile ramp is built from the rows drawn, not from their
+        // ends alone; a ramp of the other kind another layer built stays.
+        if let Some(fresh) = number_ramp_for(colour_scale, &values, scheme.stops()) {
+            match scales.get(Channel::Fill) {
+                Some(Scale::Linear { .. }) | None => scales.insert(Channel::Fill, fresh),
+                Some(existing)
+                    if std::mem::discriminant(existing) == std::mem::discriminant(&fresh) =>
+                {
+                    scales.insert(Channel::Fill, fresh);
+                }
+                Some(_) => {}
+            }
+            return;
+        }
         // The rows' own ends, as Mosaic draws a ramp: a legend whose low end is
         // zero for a column that never reaches it spends part of its colours on
         // values no row holds.
@@ -1034,6 +1054,22 @@ impl DotRenderer {
             Some(_) => return,
         };
         scales.insert(Channel::Fill, ramp);
+    }
+}
+
+/// The ramp a plot's `colorScale` builds from the number column it draws: the
+/// logarithmic one or the quantile one, over `stops`. `None` for the scales that
+/// are not built from the rows (linear, diverging), which keep their own paths.
+fn number_ramp_for(
+    colour_scale: ColourScale,
+    values: &[Option<f64>],
+    stops: Vec<[f32; 4]>,
+) -> Option<Scale> {
+    let drawn: Vec<f64> = values.iter().flatten().copied().collect();
+    match colour_scale {
+        ColourScale::Log => Scale::log_sequential(&drawn, stops),
+        ColourScale::Quantile { steps } => Scale::quantile(&drawn, &stops, steps),
+        ColourScale::Linear | ColourScale::Diverging { .. } => None,
     }
 }
 
@@ -1782,6 +1818,8 @@ impl MarkRenderer for LineRenderer {
                         Scale::Sequential { .. }
                             | Scale::Diverging { .. }
                             | Scale::Quantized { .. }
+                            | Scale::LogSequential { .. }
+                            | Scale::Quantile { .. }
                     )
                 });
                 // A NaN or infinite value has no place on the ramp and
@@ -5521,6 +5559,10 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 pub struct GeoRenderer {
     /// Sequential scheme for a numeric `fill:` choropleth (default viridis).
     pub scheme: SequentialScheme,
+    /// How the choropleth's ramp is scaled: the plot's `colorScale`. `log` and
+    /// `quantile` build their own ramp from the values drawn; any other scale
+    /// keeps the zero-anchored sequential ramp.
+    pub colour_scale: ColourScale,
 }
 
 /// The projected bounding box `(u_min, u_max, v_min, v_max)` of the features
@@ -5579,7 +5621,11 @@ impl MarkRenderer for GeoRenderer {
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
         let fill_ramp = match scales.get(Channel::Fill) {
-            Some(scale @ Scale::Sequential { .. }) => Some(scale),
+            Some(
+                scale @ (Scale::Sequential { .. }
+                | Scale::LogSequential { .. }
+                | Scale::Quantile { .. }),
+            ) => Some(scale),
             _ => None,
         };
         let stroke = kurbo::Stroke::new(GEO_STROKE_WIDTH);
@@ -5736,7 +5782,7 @@ impl MarkRenderer for GeoRenderer {
                 }
             }
         }
-        build_geo_fill_ramp(scales, batch, channel_map, self.scheme);
+        build_geo_fill_ramp(scales, batch, channel_map, self.scheme, self.colour_scale);
     }
 
     /// Geo draws no cartesian frame — it projects its own coordinate space and
@@ -5789,6 +5835,7 @@ fn build_geo_fill_ramp(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
     scheme: SequentialScheme,
+    colour_scale: ColourScale,
 ) {
     let Some(fill_col) = channel_map.get(Channel::Fill) else {
         return;
@@ -5796,6 +5843,10 @@ fn build_geo_fill_ramp(
     let Some(vals) = column_as_f64(batch, fill_col) else {
         return; // Utf8 fill → categorical colour path, untouched.
     };
+    if let Some(ramp) = number_ramp_for(colour_scale, &vals, scheme.stops()) {
+        scales.insert(Channel::Fill, ramp);
+        return;
+    }
     let lo = vals.iter().flatten().cloned().fold(f64::INFINITY, f64::min);
     let hi = vals
         .iter()
@@ -6039,7 +6090,10 @@ pub fn configured_renderer(
             thresholds,
             bandwidth,
         })),
-        MarkKind::Geo => Some(Box::new(GeoRenderer { scheme })),
+        MarkKind::Geo => Some(Box::new(GeoRenderer {
+            scheme,
+            colour_scale: ColourScale::Linear,
+        })),
         _ => None,
     }
 }
@@ -6071,8 +6125,9 @@ pub fn default_renderers_at(
 /// plot wrote, which [`ColourScale::Diverging`] carries.
 ///
 /// A plot that draws `Linear` gets what [`default_renderers_at`] gives, byte for
-/// byte. Only the dot kinds read the scale: a raster, a heatmap, a cell and a
-/// hexbin keep the ramp they draw today under a diverging scale.
+/// byte. Only the dot kinds and a choropleth read the scale: a raster, a heatmap,
+/// a cell and a hexbin keep the ramp they draw today under a diverging, log or
+/// quantile scale, and a choropleth reads the log and the quantile scale only.
 #[must_use]
 pub fn default_renderers_scaled(
     scheme: SequentialScheme,
@@ -6088,6 +6143,12 @@ pub fn default_renderers_scaled(
                         colour_scale,
                     })
                 }
+                // A choropleth reads the two scales built from its rows, and
+                // keeps its own ramp under the rest.
+                MarkKind::Geo => Box::new(GeoRenderer {
+                    scheme,
+                    colour_scale,
+                }),
                 _ => configured_renderer(kind, scheme, None, None, None).unwrap_or(default),
             };
             (kind, renderer)
@@ -10825,7 +10886,13 @@ mod tests {
             let mut cm = ChannelMap::new();
             cm.insert(Channel::Fill, col.to_string());
             let mut scales = ScaleSet::new();
-            build_geo_fill_ramp(&mut scales, &batch, &cm, SequentialScheme::Viridis);
+            build_geo_fill_ramp(
+                &mut scales,
+                &batch,
+                &cm,
+                SequentialScheme::Viridis,
+                ColourScale::Linear,
+            );
             match scales.get(Channel::Fill) {
                 Some(Scale::Sequential {
                     domain_min,

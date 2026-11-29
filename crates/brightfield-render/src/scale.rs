@@ -164,6 +164,32 @@ pub enum Scale {
         domain_max: f64,
         colours: Vec<[f32; 4]>,
     },
+    /// Logarithmic colour scale (`colorScale: log`): `ln(v)` maps linearly onto
+    /// the ramp, so the ramp's middle stands at the geometric mean of the ends.
+    ///
+    /// `domain_min` is positive: the smallest positive value in the data, whether
+    /// or not the data's own minimum is. A value at or below zero has no
+    /// logarithm and takes the ramp's low end ([`Scale::map_continuous`]), never
+    /// a NaN. Built by [`Scale::log_sequential`].
+    LogSequential {
+        domain_min: f64,
+        domain_max: f64,
+        stops: Vec<[f32; 4]>,
+    },
+    /// Quantile colour scale (`colorScale: quantile`): the data cut into as many
+    /// steps as there are `colours`, each holding about the same number of
+    /// values, each step one flat colour.
+    ///
+    /// `thresholds` are the step edges, low first, one more than there are steps:
+    /// the lowest value, the cut between each pair of steps, and the highest
+    /// value. A value takes the colour of the step it falls in
+    /// ([`Scale::step_of`]); a step holds its low edge and not its high one, and
+    /// a value past either end takes the end step. Built by
+    /// [`Scale::quantile`] from the values drawn.
+    Quantile {
+        thresholds: Vec<f64>,
+        colours: Vec<[f32; 4]>,
+    },
 }
 
 /// d3's `scaleSymlog().constant()` default, and the one Mosaic inherits by
@@ -362,12 +388,138 @@ impl Scale {
                 };
                 ramp_at(stops, t)
             }
-            Self::Quantized { colours, .. } => match self.step_of(value) {
-                Some(step) => colours[step],
-                None => [0.0, 0.0, 0.0, 1.0],
-            },
+            Self::LogSequential {
+                domain_min,
+                domain_max,
+                stops,
+            } => {
+                let Some(&low) = stops.first() else {
+                    return [0.0, 0.0, 0.0, 1.0];
+                };
+                // No logarithm at or below zero (or for a NaN): the low end,
+                // never a NaN that paints nothing.
+                if value.is_nan() || value <= 0.0 || *domain_min <= 0.0 || domain_min.is_nan() {
+                    return low;
+                }
+                let span = domain_max.ln() - domain_min.ln();
+                if span.abs() < f64::EPSILON {
+                    return stops.last().copied().unwrap_or(low);
+                }
+                ramp_at(
+                    stops,
+                    ((value.ln() - domain_min.ln()) / span).clamp(0.0, 1.0),
+                )
+            }
+            Self::Quantized { colours, .. } | Self::Quantile { colours, .. } => {
+                match self.step_of(value) {
+                    Some(step) => colours[step],
+                    None => [0.0, 0.0, 0.0, 1.0],
+                }
+            }
             _ => [0.0, 0.0, 0.0, 1.0],
         }
+    }
+
+    /// A logarithmic ramp over `values`: its low end the smallest positive value
+    /// and its high end the largest, `stops` as the ramp. A value at or below
+    /// zero is not on the logarithm, so it never sets the low end; with no
+    /// positive value the domain is the single point one, and every value takes
+    /// the ramp's low end. `None` when `values` holds nothing finite.
+    #[must_use]
+    pub fn log_sequential(values: &[f64], stops: Vec<[f32; 4]>) -> Option<Self> {
+        let finite = values.iter().copied().filter(|v| v.is_finite());
+        let (mut lo, mut hi, mut any) = (f64::INFINITY, f64::NEG_INFINITY, false);
+        for v in finite {
+            any = true;
+            if v > 0.0 {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        if !any {
+            return None;
+        }
+        let (domain_min, domain_max) = if lo.is_finite() { (lo, hi) } else { (1.0, 1.0) };
+        Some(Self::LogSequential {
+            domain_min,
+            domain_max,
+            stops,
+        })
+    }
+
+    /// A quantile scale of `steps` steps over `values`, wearing `ramp` sampled at
+    /// even spacing as [`Scale::quantized`] does. The cut that begins step `k`
+    /// is the value `k / steps` of the way through the sorted values, so each
+    /// step holds the same number of them when none are tied; values that tie
+    /// across a cut all fall on one side of it, and a step may be uneven.
+    /// `None` when `values` holds nothing finite.
+    #[must_use]
+    pub fn quantile(values: &[f64], ramp: &[[f32; 4]], steps: usize) -> Option<Self> {
+        let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+        if sorted.is_empty() {
+            return None;
+        }
+        sorted.sort_by(f64::total_cmp);
+        let steps = steps.max(1);
+        let mut thresholds = Vec::with_capacity(steps + 1);
+        thresholds.push(sorted[0]);
+        for k in 1..steps {
+            thresholds.push(sorted[k * sorted.len() / steps]);
+        }
+        thresholds.push(sorted[sorted.len() - 1]);
+        let Self::Quantized { colours, .. } = Self::quantized(0.0, 1.0, ramp, steps) else {
+            return None;
+        };
+        Some(Self::Quantile {
+            thresholds,
+            colours,
+        })
+    }
+
+    /// The powers of ten strictly inside a [`Scale::LogSequential`]'s domain,
+    /// low first: where a legend can put a tick that reads as a round number.
+    /// Empty for any other scale and for a domain that holds none.
+    #[must_use]
+    pub fn log_decades(&self) -> Vec<f64> {
+        let Self::LogSequential {
+            domain_min,
+            domain_max,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        if domain_min.is_nan()
+            || *domain_min <= 0.0
+            || domain_max.is_nan()
+            || domain_max <= domain_min
+        {
+            return Vec::new();
+        }
+        let first = domain_min.log10().floor() as i32;
+        let last = domain_max.log10().ceil() as i32;
+        (first..=last)
+            .map(|e| 10f64.powi(e))
+            .filter(|p| p > domain_min && p < domain_max)
+            .collect()
+    }
+
+    /// Where `value` stands along a [`Scale::LogSequential`]'s ramp, `0.0` at its
+    /// low end and `1.0` at its high end, for a legend placing a tick. `None` for
+    /// any other scale or a domain with no span.
+    #[must_use]
+    pub fn log_fraction(&self, value: f64) -> Option<f64> {
+        let Self::LogSequential {
+            domain_min,
+            domain_max,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let span = domain_max.ln() - domain_min.ln();
+        (*domain_min > 0.0 && value > 0.0 && span > f64::EPSILON)
+            .then(|| ((value.ln() - domain_min.ln()) / span).clamp(0.0, 1.0))
     }
 
     /// A stepped scale of `steps` steps over `[domain_min, domain_max]`, wearing
@@ -402,13 +554,14 @@ impl Scale {
     /// that wears the colour of a block is a point the block's labels bound.
     #[must_use]
     pub fn step_edges(&self) -> Option<Vec<f64>> {
-        let Self::Quantized {
-            domain_min,
-            domain_max,
-            colours,
-        } = self
-        else {
-            return None;
+        let (domain_min, domain_max, colours) = match self {
+            Self::Quantized {
+                domain_min,
+                domain_max,
+                colours,
+            } => (domain_min, domain_max, colours),
+            Self::Quantile { thresholds, .. } => return Some(thresholds.clone()),
+            _ => return None,
         };
         let n = colours.len();
         Some(
@@ -424,13 +577,26 @@ impl Scale {
     /// step. `None` for any other scale, and for a scale with no colours.
     #[must_use]
     pub fn step_of(&self, value: f64) -> Option<usize> {
-        let Self::Quantized {
-            domain_min,
-            domain_max,
-            colours,
-        } = self
-        else {
-            return None;
+        let (domain_min, domain_max, colours) = match self {
+            Self::Quantized {
+                domain_min,
+                domain_max,
+                colours,
+            } => (domain_min, domain_max, colours),
+            Self::Quantile {
+                thresholds,
+                colours,
+            } => {
+                if colours.is_empty() {
+                    return None;
+                }
+                // The cuts are the edges between the two ends; a value past the
+                // last cut is in the last step, and a NaN reaches none.
+                let cuts = thresholds.get(1..thresholds.len().saturating_sub(1))?;
+                let reached = cuts.partition_point(|cut| *cut <= value);
+                return Some(reached.min(colours.len() - 1));
+            }
+            _ => return None,
         };
         let n = colours.len();
         if n == 0 {
@@ -515,7 +681,9 @@ impl Scale {
             | Self::Colour { .. }
             | Self::Sequential { .. }
             | Self::Diverging { .. }
-            | Self::Quantized { .. } => None,
+            | Self::Quantized { .. }
+            | Self::LogSequential { .. }
+            | Self::Quantile { .. } => None,
         }
     }
 
@@ -640,7 +808,9 @@ impl Scale {
             Self::Time { domain_min_us, .. } => Some(*domain_min_us as f64),
             Self::Sequential { domain_min, .. }
             | Self::Diverging { domain_min, .. }
+            | Self::LogSequential { domain_min, .. }
             | Self::Quantized { domain_min, .. } => Some(*domain_min),
+            Self::Quantile { thresholds, .. } => thresholds.first().copied(),
             _ => None,
         }
     }
@@ -655,7 +825,9 @@ impl Scale {
             Self::Time { domain_max_us, .. } => Some(*domain_max_us as f64),
             Self::Sequential { domain_max, .. }
             | Self::Diverging { domain_max, .. }
+            | Self::LogSequential { domain_max, .. }
             | Self::Quantized { domain_max, .. } => Some(*domain_max),
+            Self::Quantile { thresholds, .. } => thresholds.last().copied(),
             _ => None,
         }
     }
@@ -672,7 +844,9 @@ impl Scale {
             Self::Colour { .. }
             | Self::Sequential { .. }
             | Self::Diverging { .. }
-            | Self::Quantized { .. } => 0.0,
+            | Self::Quantized { .. }
+            | Self::LogSequential { .. }
+            | Self::Quantile { .. } => 0.0,
         }
     }
 
@@ -688,7 +862,9 @@ impl Scale {
             Self::Colour { .. }
             | Self::Sequential { .. }
             | Self::Diverging { .. }
-            | Self::Quantized { .. } => 0.0,
+            | Self::Quantized { .. }
+            | Self::LogSequential { .. }
+            | Self::Quantile { .. } => 0.0,
         }
     }
 
@@ -768,7 +944,9 @@ impl Scale {
             other @ (Self::Colour { .. }
             | Self::Sequential { .. }
             | Self::Diverging { .. }
-            | Self::Quantized { .. }) => other,
+            | Self::Quantized { .. }
+            | Self::LogSequential { .. }
+            | Self::Quantile { .. }) => other,
         }
     }
 
@@ -833,6 +1011,28 @@ impl Scale {
                 Self::Quantized {
                     domain_min,
                     domain_max,
+                    colours,
+                }
+            }
+            Self::LogSequential {
+                domain_min,
+                domain_max,
+                mut stops,
+            } => {
+                stops.reverse();
+                Self::LogSequential {
+                    domain_min,
+                    domain_max,
+                    stops,
+                }
+            }
+            Self::Quantile {
+                thresholds,
+                mut colours,
+            } => {
+                colours.reverse();
+                Self::Quantile {
+                    thresholds,
                     colours,
                 }
             }
@@ -1203,7 +1403,9 @@ impl PinnedDomain {
             Scale::Colour { .. }
             | Scale::Sequential { .. }
             | Scale::Diverging { .. }
-            | Scale::Quantized { .. } => None,
+            | Scale::Quantized { .. }
+            | Scale::LogSequential { .. }
+            | Scale::Quantile { .. } => None,
         }
     }
 
@@ -1674,7 +1876,10 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
             // A categorical-only override leaves a fill ramp alone. A stroke
             // ramp is a line's split by a number column, and the plot's
             // colour keys set it as they set a dot's fill ramp.
-            Scale::Sequential { .. } | Scale::Diverging { .. }
+            Scale::Sequential { .. }
+            | Scale::Diverging { .. }
+            | Scale::LogSequential { .. }
+            | Scale::Quantile { .. }
                 if ov.categorical_only && ch == Channel::Fill =>
             {
                 continue
@@ -1727,6 +1932,52 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
                     domain_max,
                     pivot: *pivot,
                     stops,
+                }
+            }
+            // The ends a log ramp runs between are the data's own, and a written
+            // domain only holds where it is on the logarithm (both ends positive).
+            Scale::LogSequential {
+                domain_min,
+                domain_max,
+                stops,
+            } => {
+                let (domain_min, domain_max) = ov
+                    .domain
+                    .filter(|(lo, hi)| *lo > 0.0 && hi > lo)
+                    .unwrap_or((*domain_min, *domain_max));
+                Scale::LogSequential {
+                    domain_min,
+                    domain_max,
+                    stops: ov
+                        .range
+                        .as_ref()
+                        .filter(|r| r.len() >= 2)
+                        .cloned()
+                        .unwrap_or_else(|| stops.clone()),
+                }
+            }
+            // The cuts are the data's own; a written colour range gives the
+            // steps their colours, sampled at as many as there are steps.
+            Scale::Quantile {
+                thresholds,
+                colours,
+            } => {
+                let colours = match ov.range.as_ref().filter(|r| r.len() >= 2) {
+                    Some(range) => (0..colours.len())
+                        .map(|i| {
+                            let t = if colours.len() == 1 {
+                                0.0
+                            } else {
+                                i as f64 / (colours.len() - 1) as f64
+                            };
+                            ramp_at(range, t)
+                        })
+                        .collect(),
+                    None => colours.clone(),
+                };
+                Scale::Quantile {
+                    thresholds: thresholds.clone(),
+                    colours,
                 }
             }
             _ => continue,
@@ -1918,6 +2169,16 @@ pub enum ColourScale {
         /// The plot's own `colorScheme`, or `None` when it wrote no scheme, which is
         /// the design system's blue-red pair rather than the sequential default.
         scheme: Option<SequentialScheme>,
+    },
+    /// The ramp runs along the logarithm of the value, so a column that spans
+    /// orders of magnitude uses all of it. A value at or below zero takes the
+    /// ramp's low end.
+    Log,
+    /// The ramp is cut into `steps` steps, each holding about the same number of
+    /// the rows drawn.
+    Quantile {
+        /// How many steps: the plot's `colorN`, or nine when it gives none.
+        steps: usize,
     },
 }
 
@@ -2749,7 +3010,27 @@ fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Sc
         // A stepped scale is cut from the ramp the marks built, after their scales
         // are united ([`apply_colour_override`]), so the list does not hold one;
         // were one there, the first stands.
-        Scale::Quantized { .. } => Some(scales[0].clone()),
+        Scale::Quantized { .. } | Scale::Quantile { .. } => Some(scales[0].clone()),
+        // Widened over every layer's rows, keeping the first's stops.
+        Scale::LogSequential { stops, .. } => {
+            let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+            for s in scales {
+                if let Scale::LogSequential {
+                    domain_min,
+                    domain_max,
+                    ..
+                } = s
+                {
+                    min = min.min(*domain_min);
+                    max = max.max(*domain_max);
+                }
+            }
+            Some(Scale::LogSequential {
+                domain_min: min,
+                domain_max: max,
+                stops: stops.clone(),
+            })
+        }
     }
 }
 
@@ -5640,5 +5921,71 @@ mod tests {
         let two = vec![own[0], own[2]];
         assert!(!is_own_diverging_range(&two));
         assert_eq!(diverging_fill_after(two.clone(), dark), two);
+    }
+
+    // --- log and quantile colour scales ---
+
+    fn black_to_white() -> Vec<[f32; 4]> {
+        vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]]
+    }
+
+    /// The red channel of a black-to-white ramp is `t`, so it reads the position
+    /// a value took along the ramp.
+    fn position(scale: &Scale, value: f64) -> f64 {
+        f64::from(scale.map_continuous(value)[0])
+    }
+
+    #[test]
+    fn quantile_colour_puts_equal_counts_in_each_step() {
+        let values: Vec<f64> = (1..=90).map(f64::from).collect();
+        let scale = Scale::quantile(&values, &black_to_white(), 9).expect("a scale");
+        let mut counts = [0usize; 9];
+        for v in &values {
+            counts[scale.step_of(*v).expect("a step")] += 1;
+        }
+        assert_eq!(counts, [10; 9]);
+        assert_eq!(scale.step_edges().map(|e| e.len()), Some(10));
+    }
+
+    #[test]
+    fn quantile_colour_steps_wear_the_ramp_at_even_spacing() {
+        let values: Vec<f64> = (1..=8).map(f64::from).collect();
+        let scale = Scale::quantile(&values, &black_to_white(), 4).expect("a scale");
+        assert_eq!(position(&scale, 1.0), 0.0);
+        assert_eq!(position(&scale, 8.0), 1.0);
+    }
+
+    #[test]
+    fn log_colour_is_linear_in_the_logarithm() {
+        let scale = Scale::log_sequential(&[1.0, 10.0, 100.0], black_to_white()).expect("a scale");
+        assert!((position(&scale, 1.0) - 0.0).abs() < 1e-6);
+        assert!((position(&scale, 10.0) - 0.5).abs() < 1e-6);
+        assert!((position(&scale, 100.0) - 1.0).abs() < 1e-6);
+        assert_eq!(scale.log_decades(), vec![10.0]);
+    }
+
+    #[test]
+    fn log_colour_takes_the_low_end_for_zero_and_negatives() {
+        let scale =
+            Scale::log_sequential(&[0.0, -5.0, 2.0, 200.0], black_to_white()).expect("a scale");
+        // The low end of the domain is the smallest positive value, not zero.
+        assert_eq!(scale.domain_min(), Some(2.0));
+        for v in [0.0, -5.0, -1e9, f64::NAN] {
+            let colour = scale.map_continuous(v);
+            assert_eq!(colour, [0.0, 0.0, 0.0, 1.0], "{v}");
+            assert!(colour.iter().all(|c| c.is_finite()));
+        }
+        let none_positive = Scale::log_sequential(&[0.0, -3.0], black_to_white()).expect("a scale");
+        for v in [0.0, -3.0] {
+            assert_eq!(none_positive.map_continuous(v), [0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+
+    #[test]
+    fn a_quantile_with_ties_keeps_every_value_on_one_side_of_a_cut() {
+        let values = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0];
+        let scale = Scale::quantile(&values, &black_to_white(), 4).expect("a scale");
+        let steps: Vec<usize> = values.iter().map(|v| scale.step_of(*v).unwrap()).collect();
+        assert!(steps[..6].iter().all(|s| *s == steps[0]), "{steps:?}");
     }
 }
