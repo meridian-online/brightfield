@@ -7,6 +7,10 @@
 
 use std::path::Path;
 
+use brightfield_ossie::{DecidedBy, Evidence, Grade, Relationship, RelationshipMeta, Verified};
+use brightfield_sql::lower::GeometryKey;
+use indexmap::IndexMap;
+
 use crate::operation::record_sql;
 use crate::run::Runner;
 
@@ -167,4 +171,278 @@ fn existing_steps(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
         .into_iter()
         .map(|s| (s.name, s.sql))
         .collect())
+}
+
+/// How a column names its countries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CountryForm {
+    /// Two-letter ISO codes, such as `FR`.
+    Alpha2,
+    /// Three-letter ISO codes, such as `FRA`.
+    Alpha3,
+    /// Names, in any of the spellings [`COUNTRY_NAMES`] holds, such as `France` or `UK`.
+    Name,
+}
+
+/// The column of [`COUNTRIES`] a join matches on, and the column of a joined table that holds it.
+const KEY: &str = "iso_a3";
+/// The column of [`COUNTRIES`] holding each country's outline, which a join carries over.
+const GEOMETRY: &str = "geom";
+
+/// `name` as a SQL identifier, any `"` in it doubled.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The statement of the step that joins `column` of `table` to the bundled countries: every
+/// column and every row of `table`, with each row's `iso_a3` and `geom`, both null for a row
+/// whose value matched no country.
+///
+/// Codes match the value upper-cased and trimmed; names match it lower-cased, trimmed and with its
+/// accents folded, as [`COUNTRY_NAMES`] folds its spellings. A blank value matches nothing. The
+/// table is joined to one row per value it can match, so no row of it is repeated
+/// (`every_row_survives_the_join`).
+#[must_use]
+pub fn country_join_sql(table: &str, column: &str, form: CountryForm) -> String {
+    let value = format!("t.{}", quoted(column));
+    let (matched, keys) = match form {
+        CountryForm::Alpha2 | CountryForm::Alpha3 => {
+            let code = if form == CountryForm::Alpha2 {
+                "iso_a2"
+            } else {
+                KEY
+            };
+            (
+                format!("upper(trim({value}))"),
+                format!(
+                    "SELECT {code} AS match_key, min({KEY}) AS {KEY}, arg_min({GEOMETRY}, {KEY}) AS {GEOMETRY} \
+                     FROM {countries} WHERE {code} IS NOT NULL GROUP BY {code}",
+                    countries = quoted(COUNTRIES)
+                ),
+            )
+        }
+        CountryForm::Name => (
+            format!("strip_accents(lower(trim({value})))"),
+            format!(
+                "SELECT n.name_key AS match_key, c.{KEY}, c.{GEOMETRY} \
+                 FROM (SELECT name_key, min({KEY}) AS {KEY} FROM {names} GROUP BY name_key) AS n \
+                 JOIN (SELECT {KEY}, min({GEOMETRY}) AS {GEOMETRY} FROM {countries} GROUP BY {KEY}) AS c \
+                 ON c.{KEY} = n.{KEY}",
+                names = quoted(COUNTRY_NAMES),
+                countries = quoted(COUNTRIES)
+            ),
+        ),
+    };
+    format!(
+        "SELECT t.*, k.{KEY}, k.{GEOMETRY} FROM {} AS t LEFT JOIN ({keys}) AS k \
+         ON k.match_key = NULLIF({matched}, '')",
+        quoted(table)
+    )
+}
+
+/// The name of the step [`add_country_join`] records for `table`.
+fn join_step(table: &str) -> String {
+    format!("{table}_{COUNTRIES}")
+}
+
+/// Join `column` of `table`, a table of the Protocol in `dir`, to the bundled countries: add the
+/// countries if they are not there ([`add_countries`]), record the step `<table>_countries` that
+/// [`country_join_sql`] states, and record in the Protocol's model that the step takes its
+/// outlines from [`COUNTRIES`] through `iso_a3`, so a map over it groups by the code
+/// ([`geometry_keys`]). Answers the step's name.
+///
+/// A step of that name already in the Protocol is reused when it is the statement this function
+/// records, and refused, with nothing written, when it is not. The relationship is written once.
+///
+/// # Errors
+///
+/// As [`add_countries`]; a step of the join's name that is not this join; the model file cannot
+/// be read or written; or arc refuses the step.
+pub fn add_country_join(
+    runner: &Runner,
+    dir: &Path,
+    table: &str,
+    column: &str,
+    form: CountryForm,
+) -> Result<String, String> {
+    let step = join_step(table);
+    let sql = country_join_sql(table, column, form);
+    let steps = existing_steps(dir)?;
+    let present = match steps.iter().find(|(name, _)| *name == step) {
+        None => false,
+        Some((_, model)) if records(dir, model.as_deref(), &sql) => true,
+        Some(_) => {
+            return Err(format!(
+                "this Protocol already has a step named {step} that is not the join of {table}'s {column} to the countries; rename it, or join another table"
+            ))
+        }
+    };
+    add_countries(runner, dir)?;
+    if !present {
+        record_sql(runner, dir, &sql, &step)?;
+    }
+    record_relationship(dir, &step, column)?;
+    Ok(step)
+}
+
+/// Whether the model file `model` of a step records `sql`, as `arc sql record` writes it: a
+/// `CREATE` line and then the statement.
+fn records(dir: &Path, model: Option<&str>, sql: &str) -> bool {
+    model
+        .and_then(|m| std::fs::read_to_string(dir.join(m)).ok())
+        .and_then(|have| {
+            have.split_once('\n')
+                .map(|(create, rest)| create.starts_with("CREATE ") && rest == format!("{sql}\n"))
+        })
+        .unwrap_or(false)
+}
+
+/// The key the extras of a relationship's Meridian metadata name the geometry column under,
+/// which marks the relationship as the one a joined table takes its outlines through.
+const GEOMETRY_EXTRA: &str = "geometry";
+/// The key the extras name the analyst's own column under, the one the join matched.
+const SOURCE_COLUMN_EXTRA: &str = "source_column";
+
+/// Write into the model file of the Protocol in `dir` that `step` takes its outlines from
+/// [`COUNTRIES`] through `iso_a3`, matched from `column`, unless the model says so already. A
+/// Protocol with no model file is given one holding that alone.
+fn record_relationship(dir: &Path, step: &str, column: &str) -> Result<(), String> {
+    let path = dir.join(crate::discovery::MODEL_FILE);
+    let mut model = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            brightfield_ossie::read(&text).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty_model(dir),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let key = vec![KEY.to_string()];
+    if model.relationships.iter().any(|r| {
+        r.from == step
+            && r.to == COUNTRIES
+            && r.from_columns == key
+            && r.to_columns == key
+            && r.meta.other.get(GEOMETRY_EXTRA).is_some()
+    }) {
+        return Ok(());
+    }
+    let mut name = format!("{step}_{COUNTRIES}");
+    let taken = |n: &str| {
+        model
+            .relationships
+            .iter()
+            .chain(&model.meta.rejected)
+            .any(|r| r.name == n)
+    };
+    if taken(&name) {
+        let base = name.clone();
+        let mut n = 2;
+        while taken(&format!("{base}_{n}")) {
+            n += 1;
+        }
+        name = format!("{base}_{n}");
+    }
+    let mut other = serde_json::Map::new();
+    other.insert(GEOMETRY_EXTRA.to_string(), GEOMETRY.into());
+    other.insert(SOURCE_COLUMN_EXTRA.to_string(), column.into());
+    model.relationships.push(Relationship {
+        name,
+        from: step.to_string(),
+        to: COUNTRIES.to_string(),
+        from_columns: key.clone(),
+        to_columns: key,
+        meta: RelationshipMeta {
+            grade: Grade::Likely,
+            evidence: Evidence {
+                value_overlap: 0.0,
+                orphans: 0,
+                child_rows: 0,
+                child_type: None,
+                parent_type: None,
+                types_agree: false,
+                name_similarity: 0.0,
+                parent_duplicates: 0,
+                other: serde_json::Map::new(),
+            },
+            cardinality: "N:1".to_string(),
+            verified: Verified::Unmeasured,
+            decided_by: DecidedBy::Analyst,
+            warning: None,
+            other,
+        },
+        extras: Default::default(),
+        other_extensions: Vec::new(),
+    });
+    crate::discovery::write_model_file(dir, &brightfield_ossie::write(&model))
+}
+
+/// A model with nothing in it, named for the Protocol folder `dir`.
+fn empty_model(dir: &Path) -> brightfield_ossie::Model {
+    brightfield_ossie::Model {
+        name: dir.file_name().map_or_else(
+            || "protocol".to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
+        description: None,
+        metrics: Vec::new(),
+        extras: Default::default(),
+        datasets: Vec::new(),
+        relationships: Vec::new(),
+        meta: brightfield_ossie::ModelMeta {
+            generator: "brightfield".to_string(),
+            pass: None,
+            typing: None,
+            sample_rows: None,
+            rejected: Vec::new(),
+            skipped_sources: Vec::new(),
+            other: serde_json::Map::new(),
+        },
+        other_extensions: Vec::new(),
+    }
+}
+
+/// The tables of `model` that take their outlines from another table through a key, each with
+/// that key: one for each relationship whose Meridian metadata names a geometry column, as
+/// [`add_country_join`] writes it, from the table it joins to the table of shapes.
+#[must_use]
+pub fn geometry_keys(model: &brightfield_ossie::Model) -> IndexMap<String, GeometryKey> {
+    model
+        .relationships
+        .iter()
+        .filter(|r| {
+            r.meta
+                .other
+                .get(GEOMETRY_EXTRA)
+                .is_some_and(serde_json::Value::is_string)
+        })
+        .filter_map(
+            |r| match (r.from_columns.as_slice(), r.to_columns.as_slice()) {
+                ([key], [shapes_key]) => Some((
+                    r.from.clone(),
+                    GeometryKey {
+                        key: key.clone(),
+                        shapes: r.to.clone(),
+                        shapes_key: shapes_key.clone(),
+                    },
+                )),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// [`geometry_keys`] of the model file in `dir`, or none when it holds no model file. One that
+/// does not read gives none too, said on stderr, and its maps then group by the outline.
+#[must_use]
+pub fn geometry_keys_in(dir: &Path) -> IndexMap<String, GeometryKey> {
+    let path = dir.join(crate::discovery::MODEL_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return IndexMap::new();
+    };
+    match brightfield_ossie::read(&text) {
+        Ok(model) => geometry_keys(&model),
+        Err(e) => {
+            eprintln!("warning: {}: {e}", path.display());
+            IndexMap::new()
+        }
+    }
 }

@@ -14,7 +14,7 @@ use brightfield_spec::vocab::{ImplStatus, InteractorKind, SelectionResolution};
 use crate::binding::{Binding, EmittedQuery, ParamValues};
 use crate::error::EmitError;
 use crate::ir::{AggregateExpr, Predicate, QueryPlan, SampleRate, SelectionPredicate};
-use crate::lower::{compile_selection, default_lowerers, find_lowerer, LowerCtx};
+use crate::lower::{compile_selection, default_lowerers, find_lowerer, GeometryKey, LowerCtx};
 use crate::passes::apply_passes;
 use crate::render::render_query;
 use crate::source;
@@ -756,6 +756,21 @@ pub fn emit_query(
 /// [`EmitError::InvariantViolation`] if `mark_index` is out of bounds;
 /// otherwise whatever the mark's lowerer returns.
 pub fn lower_mark_plan(spec: &Spec, mark_index: usize) -> Result<(QueryPlan, String), EmitError> {
+    lower_mark_plan_keyed(spec, mark_index, &IndexMap::new())
+}
+
+/// [`lower_mark_plan`], with the tables whose geometry comes from another
+/// table through a key ([`LowerCtx::geometry_keys`]). An empty map lowers
+/// exactly as [`lower_mark_plan`] does.
+///
+/// # Errors
+///
+/// As [`lower_mark_plan`].
+pub fn lower_mark_plan_keyed(
+    spec: &Spec,
+    mark_index: usize,
+    geometry_keys: &IndexMap<String, GeometryKey>,
+) -> Result<(QueryPlan, String), EmitError> {
     // Use the path-aware mark walker so we can compute the parent plot
     // identity for selection self-exclusion (v2 decision 4).
     let marks_with_paths = collect_marks_with_paths(spec);
@@ -771,14 +786,13 @@ pub fn lower_mark_plan(spec: &Spec, mark_index: usize) -> Result<(QueryPlan, Str
             })?;
 
     let lowerers = default_lowerers();
-    let geometry_keys = IndexMap::new();
     let ctx = LowerCtx {
         data_sources: &spec.data,
         params: &spec.params,
         plot_px: enclosing_plot_area_px(spec, mark_index),
         scales: enclosing_plot_scales(spec, mark_index),
         stack_offset: enclosing_plot_stack_offset(spec, mark_index),
-        geometry_keys: &geometry_keys,
+        geometry_keys,
     };
 
     let lowerer = find_lowerer(mark.kind, &lowerers);
@@ -958,7 +972,40 @@ pub fn emit_query_sampled(
     extra_passes: &[Box<dyn crate::passes::Pass>],
     sample: Option<SampleRate>,
 ) -> Result<EmittedQuery, EmitError> {
-    let plan = plan_for_mark(spec, mark_index, selection_predicates, sample)?;
+    emit_query_keyed(
+        spec,
+        mark_index,
+        param_values,
+        selection_predicates,
+        extra_passes,
+        sample,
+        &IndexMap::new(),
+    )
+}
+
+/// [`emit_query_sampled`], with the tables whose geometry comes from another
+/// table through a key ([`LowerCtx::geometry_keys`]). An empty map emits
+/// exactly what [`emit_query_sampled`] does.
+///
+/// # Errors
+///
+/// As [`emit_query_sampled`].
+pub fn emit_query_keyed(
+    spec: &Spec,
+    mark_index: usize,
+    param_values: Option<&ParamValues>,
+    selection_predicates: Option<&[SelectionPredicate]>,
+    extra_passes: &[Box<dyn crate::passes::Pass>],
+    sample: Option<SampleRate>,
+    geometry_keys: &IndexMap<String, GeometryKey>,
+) -> Result<EmittedQuery, EmitError> {
+    let plan = plan_for_mark_keyed(
+        spec,
+        mark_index,
+        selection_predicates,
+        sample,
+        geometry_keys,
+    )?;
 
     // Apply optimisation passes (built-in + caller-provided).
     let plan = apply_passes(plan, extra_passes);
@@ -1016,7 +1063,30 @@ pub fn plan_for_mark(
     selection_predicates: Option<&[SelectionPredicate]>,
     sample: Option<SampleRate>,
 ) -> Result<QueryPlan, EmitError> {
-    let (mut plan, mark_path) = lower_mark_plan(spec, mark_index)?;
+    plan_for_mark_keyed(
+        spec,
+        mark_index,
+        selection_predicates,
+        sample,
+        &IndexMap::new(),
+    )
+}
+
+/// [`plan_for_mark`], with the tables whose geometry comes from another table
+/// through a key ([`LowerCtx::geometry_keys`]). An empty map plans exactly as
+/// [`plan_for_mark`] does.
+///
+/// # Errors
+///
+/// As [`plan_for_mark`].
+pub fn plan_for_mark_keyed(
+    spec: &Spec,
+    mark_index: usize,
+    selection_predicates: Option<&[SelectionPredicate]>,
+    sample: Option<SampleRate>,
+    geometry_keys: &IndexMap<String, GeometryKey>,
+) -> Result<QueryPlan, EmitError> {
+    let (mut plan, mark_path) = lower_mark_plan_keyed(spec, mark_index, geometry_keys)?;
     let marks_with_paths = collect_marks_with_paths(spec);
     let (mark, _) = marks_with_paths
         .get(mark_index)

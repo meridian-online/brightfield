@@ -242,9 +242,10 @@ use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::binding::{Binding, EmittedQuery, ParamValues};
 pub use brightfield_sql::emit::RowsAudience;
 use brightfield_sql::emit::{
-    collect_marks, emit_query_sampled, emit_rows_query, emit_sources, SourceKindTag,
+    collect_marks, emit_query_keyed, emit_rows_query, emit_sources, SourceKindTag,
 };
 use brightfield_sql::ir::{Predicate, SampleRate, SelectionPredicate};
+use brightfield_sql::lower::GeometryKey;
 use brightfield_sql::navigation_filter_pass::NavigationFilterPass;
 use brightfield_sql::passes::Pass;
 
@@ -988,6 +989,7 @@ impl Engine {
             scan_tally: RefCell::new(None),
             copy_budget_baseline,
             hidden_columns: BTreeSet::new(),
+            geometry_keys: indexmap::IndexMap::new(),
         };
 
         Ok(LoadResult {
@@ -1166,6 +1168,8 @@ pub struct Session {
     copy_budget_baseline: Option<(String, String)>,
     /// See [`Session::hidden_columns`].
     hidden_columns: BTreeSet<String>,
+    /// See [`Session::set_geometry_keys`].
+    geometry_keys: indexmap::IndexMap<String, GeometryKey>,
 }
 
 /// One navigable axis of a navigation extent: the column the gesture moved
@@ -2485,6 +2489,28 @@ impl Session {
         self.sample = rate;
     }
 
+    /// Name the tables whose geometry comes from another table through a key,
+    /// as the Protocol's model records them, so a `geo` layer over one of them
+    /// that aggregates groups its rows by the key and then attaches each shape
+    /// ([`brightfield_sql::lower::LowerCtx::geometry_keys`]). Every mark this
+    /// session emits after the call reads them. Empty, the default, emits
+    /// every query as it was before keys could be named.
+    pub fn set_geometry_keys(&mut self, keys: indexmap::IndexMap<String, GeometryKey>) {
+        if self.geometry_keys != keys {
+            // As for a new sample rate: the cached SQL was emitted under the
+            // old keys.
+            self.cache.clear();
+            self.sql_cache = SqlCache::default();
+        }
+        self.geometry_keys = keys;
+    }
+
+    /// The tables [`Session::set_geometry_keys`] named.
+    #[must_use]
+    pub fn geometry_keys(&self) -> &indexmap::IndexMap<String, GeometryKey> {
+        &self.geometry_keys
+    }
+
     /// The rate this session is sampling at, if any.
     #[must_use]
     pub fn sample(&self) -> Option<SampleRate> {
@@ -2641,11 +2667,12 @@ impl Session {
             .filter(|&i| self.mark_plot_path(i).as_deref() == Some(plot))
             .filter_map(|index| {
                 let pass = self.navigation_pass(index)?;
-                let plan = brightfield_sql::emit::plan_for_mark(
+                let plan = brightfield_sql::emit::plan_for_mark_keyed(
                     &self.spec,
                     index,
                     selections_ref,
                     self.sample,
+                    &self.geometry_keys,
                 )
                 .ok()?;
                 let axes = pass.declined(&plan);
@@ -2671,7 +2698,15 @@ impl Session {
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, brightfield_sql::error::EmitError> {
         let passes = self.navigation_passes(index);
-        emit_query_sampled(&self.spec, index, params, selections, &passes, self.sample)
+        emit_query_keyed(
+            &self.spec,
+            index,
+            params,
+            selections,
+            &passes,
+            self.sample,
+            &self.geometry_keys,
+        )
     }
 
     /// What a sampled mark's plot needs to stay honest: the row count the
@@ -2740,11 +2775,18 @@ impl Session {
         // navigated plot whose extent appeared on only one side would answer it
         // by accident.
         let nav = self.navigation_passes(index);
-        let unsampled =
-            match emit_query_sampled(&self.spec, index, params, selections_ref, &nav, None) {
-                Ok(eq) => eq,
-                Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
-            };
+        let unsampled = match emit_query_keyed(
+            &self.spec,
+            index,
+            params,
+            selections_ref,
+            &nav,
+            None,
+            &self.geometry_keys,
+        ) {
+            Ok(eq) => eq,
+            Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
+        };
         // Did the rate reach this mark at all? Same emitter, same passes, one
         // with the rate and one without.
         match self.emit_for_mark(index, params, selections_ref) {
@@ -2928,8 +2970,16 @@ impl Session {
             // answer it by accident.
             let nav = self.navigation_passes(index);
             let emit = |rate| {
-                emit_query_sampled(&self.spec, index, params, selections_ref, &nav, rate)
-                    .map_err(|cause| EngineError::EmitFailed { cause })
+                emit_query_keyed(
+                    &self.spec,
+                    index,
+                    params,
+                    selections_ref,
+                    &nav,
+                    rate,
+                    &self.geometry_keys,
+                )
+                .map_err(|cause| EngineError::EmitFailed { cause })
             };
             // A mark this emitter cannot emit at all draws nothing, so it adds
             // nothing to the count — it will fail again at execution, where it
@@ -9850,9 +9900,16 @@ plot:
             Some(selections.as_slice())
         };
         let nav = session.navigation_passes(0);
-        emit_query_sampled(&session.spec, 0, None, selections_ref, &nav, None)
-            .expect("the fixture emits")
-            .sql
+        brightfield_sql::emit::emit_query_sampled(
+            &session.spec,
+            0,
+            None,
+            selections_ref,
+            &nav,
+            None,
+        )
+        .expect("the fixture emits")
+        .sql
     }
 
     /// **The cached answer is the measured answer, bit for bit.**

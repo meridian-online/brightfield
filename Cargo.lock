@@ -1014,6 +1014,7 @@ dependencies = [
  "egui_table",
  "egui_tiles",
  "image",
+ "indexmap",
  "kurbo",
  "libduckdb-sys",
  "meridian-design",

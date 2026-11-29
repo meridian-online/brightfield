@@ -1086,6 +1086,9 @@ fn compose_with(
         .load_spec_with(spec.clone(), analysis, spec_dir, options)
         .map_err(|e| format!("engine error: {e}"))?;
     let mut session = load.session;
+    if let Some(dir) = spec_dir {
+        session.set_geometry_keys(crate::boundaries::geometry_keys_in(dir));
+    }
     // Resolved BEFORE `execute_all`, which is the whole of the requirement: the
     // first SQL each row-level mark issues already carries the predicate, so no
     // full result set is ever materialised and discarded.
@@ -1269,20 +1272,34 @@ impl LiveDashboard {
         let diagnostics = LoadDiagnostics::collect(None, &spec, &[], &analysis.warnings);
         let coordinator = Coordinator::load(spec.clone(), analysis, spec_dir)
             .map_err(|e| format!("engine error: {e}"))?;
-        Ok(Self::sampled_by_policy(Self::raw_hidden(Self {
-            coordinator,
-            spec,
-            diagnostics,
-            base_dir: spec_dir.map(Path::to_path_buf),
-            view_extents: ViewExtents::new(),
-            pins: PlotPins::new(),
-            right_legends: None,
-            viewport: Rect::zero(),
-            sample_is_automatic: false,
-            mode: Mode::Light,
-            regions: RegionsWorker::default(),
-            region_columns: Vec::new(),
-        })))
+        Ok(Self::sampled_by_policy(Self::keyed_by_model(
+            Self::raw_hidden(Self {
+                coordinator,
+                spec,
+                diagnostics,
+                base_dir: spec_dir.map(Path::to_path_buf),
+                view_extents: ViewExtents::new(),
+                pins: PlotPins::new(),
+                right_legends: None,
+                viewport: Rect::zero(),
+                sample_is_automatic: false,
+                mode: Mode::Light,
+                regions: RegionsWorker::default(),
+                region_columns: Vec::new(),
+            }),
+        )))
+    }
+
+    /// `dash`, with its session told which tables take their outlines from
+    /// another table through a key, as the model file in its spec's folder
+    /// records them ([`crate::boundaries::geometry_keys_in`]). A folder with
+    /// no model file names none, and every query is emitted as before.
+    fn keyed_by_model(mut dash: Self) -> Self {
+        if let Some(dir) = &dash.base_dir {
+            let keys = crate::boundaries::geometry_keys_in(dir);
+            dash.coordinator.session_mut().set_geometry_keys(keys);
+        }
+        dash
     }
 
     /// `dash`, with the text its source's casts keep beside each cast column
@@ -1331,20 +1348,22 @@ impl LiveDashboard {
             LoadDiagnostics::collect(source, &spec, &parsed.warnings, &analysis.warnings);
         let coordinator = Coordinator::load(spec.clone(), analysis, spec_dir)
             .map_err(|e| format!("engine error: {e}"))?;
-        Ok(Self::sampled_by_policy(Self::raw_hidden(Self {
-            coordinator,
-            spec,
-            diagnostics,
-            base_dir: spec_dir.map(Path::to_path_buf),
-            view_extents: ViewExtents::new(),
-            pins: PlotPins::new(),
-            right_legends: None,
-            viewport: Rect::zero(),
-            sample_is_automatic: false,
-            mode: Mode::Light,
-            regions: RegionsWorker::default(),
-            region_columns: Vec::new(),
-        })))
+        Ok(Self::sampled_by_policy(Self::keyed_by_model(
+            Self::raw_hidden(Self {
+                coordinator,
+                spec,
+                diagnostics,
+                base_dir: spec_dir.map(Path::to_path_buf),
+                view_extents: ViewExtents::new(),
+                pins: PlotPins::new(),
+                right_legends: None,
+                viewport: Rect::zero(),
+                sample_is_automatic: false,
+                mode: Mode::Light,
+                regions: RegionsWorker::default(),
+                region_columns: Vec::new(),
+            }),
+        )))
     }
 
     /// Load from spec text (mirrors [`compose_spec_str`]).

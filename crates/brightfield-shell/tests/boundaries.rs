@@ -172,3 +172,263 @@ fn the_backdrop_copy_reads_the_bundled_step_and_is_not_rewritten_unchanged() {
         "the analyst's own countries are not drawn"
     );
 }
+
+/// A Protocol holding the bundled countries and a step `table` of `values`, one row each with an
+/// `id` in order and the value in `column`, a `NULL` for `None`.
+fn protocol_of(
+    name: &str,
+    table: &str,
+    column: &str,
+    values: &[Option<&str>],
+) -> (TempDir, PathBuf) {
+    let (keep, dir) = empty_protocol(name);
+    record_sql(&runner(), &dir, &values_sql(column, values), table).expect("the source table");
+    (keep, dir)
+}
+
+/// A SELECT of `values` as rows of an `id`, from 1, and `column`.
+fn values_sql(column: &str, values: &[Option<&str>]) -> String {
+    let rows: Vec<String> = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let value = v.map_or_else(
+                || "NULL::VARCHAR".to_string(),
+                |s| format!("'{}'", s.replace('\'', "''")),
+            );
+            format!("({}, {value})", i + 1)
+        })
+        .collect();
+    format!(
+        "SELECT * FROM (VALUES {}) AS v(id, \"{}\")",
+        rows.join(", "),
+        column.replace('"', "\"\"")
+    )
+}
+
+/// Each row's `iso_a3` in the joined table `step`, in `id` order.
+fn codes(dir: &Path, step: &str) -> Vec<serde_json::Value> {
+    query(
+        dir,
+        &format!(
+            "SELECT iso_a3 FROM \"{}\" ORDER BY id",
+            step.replace('"', "\"\"")
+        ),
+    )
+    .into_iter()
+    .map(|row| row[0].clone())
+    .collect()
+}
+
+fn run(dir: &Path) {
+    let run = arc_with_args(&runner(), dir, &["run"]);
+    assert!(run.succeeded, "the run: {}{}", run.stdout, run.stderr);
+}
+
+/// **A column of two-letter codes, of three-letter codes, or of names each finds its country**,
+/// whatever the case of the code.
+#[test]
+fn codes_and_names_both_match() {
+    use brightfield_shell::boundaries::{add_country_join, CountryForm};
+    let (_keep, dir) = empty_protocol("forms");
+    let cases = [
+        ("alpha2", CountryForm::Alpha2, ["FR", "gb", "de"]),
+        ("alpha3", CountryForm::Alpha3, ["FRA", "gbr", "Deu"]),
+        (
+            "names",
+            CountryForm::Name,
+            ["France", "united kingdom", "Deutschland"],
+        ),
+    ];
+    for (table, form, values) in &cases {
+        let values: Vec<Option<&str>> = values.iter().map(|v| Some(*v)).collect();
+        record_sql(&runner(), &dir, &values_sql("country", &values), table).expect("a table");
+        let step = add_country_join(&runner(), &dir, table, "country", *form).expect("the join");
+        assert_eq!(step, format!("{table}_countries"));
+    }
+    run(&dir);
+    for (table, _, _) in &cases {
+        assert_eq!(
+            codes(&dir, &format!("{table}_countries")),
+            [
+                serde_json::json!("FRA"),
+                serde_json::json!("GBR"),
+                serde_json::json!("DEU")
+            ],
+            "{table}"
+        );
+    }
+}
+
+/// **A null or blank country never matches; case and surrounding space never stop a match.**
+#[test]
+fn nulls_blanks_and_case_in_the_country_column() {
+    use brightfield_shell::boundaries::{add_country_join, CountryForm};
+    let (_keep, dir) = protocol_of(
+        "blanks",
+        "orders",
+        "country",
+        &[None, Some(""), Some(" france ")],
+    );
+    record_sql(
+        &runner(),
+        &dir,
+        &values_sql("code", &[None, Some(""), Some(" fr ")]),
+        "coded",
+    )
+    .expect("a table of codes");
+    add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name).expect("names");
+    add_country_join(&runner(), &dir, "coded", "code", CountryForm::Alpha2).expect("codes");
+    run(&dir);
+    let want = [
+        serde_json::Value::Null,
+        serde_json::Value::Null,
+        serde_json::json!("FRA"),
+    ];
+    assert_eq!(codes(&dir, "orders_countries"), want);
+    assert_eq!(codes(&dir, "coded_countries"), want);
+}
+
+/// **Two spellings of one country fill one country**, with both spellings' rows.
+#[test]
+fn two_spellings_fill_one_country() {
+    use brightfield_shell::boundaries::{add_country_join, CountryForm};
+    let (_keep, dir) = protocol_of(
+        "spellings",
+        "orders",
+        "country",
+        &[Some("UK"), Some("United Kingdom")],
+    );
+    add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name).expect("the join");
+    run(&dir);
+    assert_eq!(
+        codes(&dir, "orders_countries"),
+        [serde_json::json!("GBR"), serde_json::json!("GBR")]
+    );
+    assert_eq!(
+        query(
+            &dir,
+            "SELECT iso_a3, count(*) FROM orders_countries GROUP BY iso_a3"
+        ),
+        [serde_json::json!(["GBR", 2])]
+    );
+}
+
+/// **Quotes in the table's name, the column's name and the value keep the SQL valid**, and an
+/// accent folds to the match.
+#[test]
+fn quoted_names_and_accented_values() {
+    use brightfield_shell::boundaries::{add_country_join, CountryForm};
+    let (_keep, dir) = protocol_of(
+        "quotes",
+        "o\"rders",
+        "pays d'origine",
+        &[Some("Cote d'Ivoire"), Some("Côte d'Ivoire")],
+    );
+    let step = add_country_join(
+        &runner(),
+        &dir,
+        "o\"rders",
+        "pays d'origine",
+        CountryForm::Name,
+    )
+    .expect("the join");
+    assert_eq!(step, "o\"rders_countries");
+    run(&dir);
+    assert_eq!(
+        codes(&dir, &step),
+        [serde_json::json!("CIV"), serde_json::json!("CIV")]
+    );
+}
+
+/// **The join keeps every row of the table**: none dropped for a value that matched nothing, and
+/// none repeated for a value that matched.
+#[test]
+fn every_row_survives_the_join() {
+    use brightfield_shell::boundaries::{add_country_join, CountryForm};
+    let values = [
+        Some("UK"),
+        Some("UK"),
+        Some("Atlantis"),
+        None,
+        Some(""),
+        Some("France"),
+        Some("gbr"),
+    ];
+    let (_keep, dir) = protocol_of("rows", "orders", "country", &values);
+    add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name).expect("the join");
+    run(&dir);
+    assert_eq!(
+        query(
+            &dir,
+            "SELECT (SELECT count(*) FROM orders), (SELECT count(*) FROM orders_countries), \
+                    (SELECT count(DISTINCT id) FROM orders_countries)"
+        ),
+        [serde_json::json!([7, 7, 7])]
+    );
+    // Every column of the table is kept, and the two the join adds come after them.
+    assert_eq!(
+        query(
+            &dir,
+            "SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() \
+             WHERE table_name = 'orders_countries'"
+        ),
+        [serde_json::json!([["id", "country", "iso_a3", "geom"]])]
+    );
+}
+
+/// **The join's relationship in the model reaches the lowering**: the key it names is read back
+/// from the model file, and a geo layer over the joined table that counts its rows, emitted
+/// through the live dashboard a Protocol's panel opens as, groups by the key and attaches the
+/// shapes. Adding the join a second time records nothing more.
+#[test]
+fn the_relationship_reaches_the_lowerer() {
+    use brightfield_shell::boundaries::{add_country_join, geometry_keys, CountryForm};
+    use brightfield_sql::lower::GeometryKey;
+    let (_keep, dir) = protocol_of("lowerer", "orders", "country", &[Some("UK")]);
+    let step = add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name)
+        .expect("the join");
+    let read_model = || {
+        let text = std::fs::read_to_string(dir.join("model.ossie.yaml")).expect("a model file");
+        brightfield_ossie::read(&text).expect("the model reads")
+    };
+    let model = read_model();
+    let keys = geometry_keys(&model);
+    assert_eq!(
+        keys.into_iter().collect::<Vec<_>>(),
+        [(
+            "orders_countries".to_string(),
+            GeometryKey {
+                key: "iso_a3".to_string(),
+                shapes: COUNTRIES.to_string(),
+                shapes_key: "iso_a3".to_string(),
+            }
+        )]
+    );
+    let r = &model.relationships[0];
+    assert_eq!(
+        (r.from.as_str(), r.to.as_str()),
+        ("orders_countries", COUNTRIES)
+    );
+    assert_eq!(r.meta.other["geometry"], "geom");
+    assert_eq!(r.meta.other["source_column"], "country");
+
+    let steps = step_names(&dir);
+    assert_eq!(
+        add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name),
+        Ok(step)
+    );
+    assert_eq!(step_names(&dir), steps, "the join step is reused");
+    assert_eq!(read_model().relationships.len(), 1);
+
+    let spec = "data:\n  orders_countries: [{ iso_a3: GBR, geom: '{}' }]\n  countries: [{ iso_a3: GBR, name: United Kingdom, geom: '{}' }]\nplot:\n  - mark: geo\n    data: { from: orders_countries }\n    fill: { count: }\n";
+    let mut live =
+        brightfield_shell::pipeline::LiveDashboard::load_str(spec, Some(&dir)).expect("loads");
+    let _ = live.present();
+    let sql = live.coordinator().session().executed_sql();
+    assert!(
+        sql.iter()
+            .any(|s| s.contains("FROM \"countries\" AS s LEFT JOIN") && s.contains("GROUP BY 1")),
+        "the layer groups by the key and attaches the shapes: {sql:#?}"
+    );
+}
