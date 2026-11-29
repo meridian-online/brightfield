@@ -3331,6 +3331,9 @@ impl ChartDoc {
     /// same edit, so the one `u` takes both back.
     /// Returns whether the picture changed.
     pub fn set_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {

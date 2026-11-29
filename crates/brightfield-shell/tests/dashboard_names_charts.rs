@@ -262,6 +262,13 @@ hconcat:
         app.chart_doc().chart_fault().map(|f| f.title),
         Some(brightfield_shell::app::NAMED_CHARTS_REFUSAL.to_string())
     );
+    // The settings rows' write is refused the same way.
+    let row = brightfield_shell::shelf::RowEdit {
+        channel: brightfield_workbench::channel::ShelfChannel::X,
+        row: "scale",
+        value: brightfield_shell::shelf::SettingValue::Word("log".to_string()),
+    };
+    assert!(!app.chart_doc_mut().set_axis_row(0, &row));
     settle(&mut app, &ctx);
     assert_eq!(
         std::fs::read(&file).expect("the dashboard file reads"),
