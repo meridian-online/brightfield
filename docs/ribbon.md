@@ -6,8 +6,14 @@ The ribbon is the window's row of commands for the stage of the work in hand. It
 
 - **Four stage tabs and a contextual tab.** The stages are Connect, Shape, Model and Publish, in that order. The contextual tab follows a divider and is named for what the canvas holds and the node it holds: `Grid · ranking` over a node's grid, `Chart · <dashboard>` over a chart, `Graph` or `Graph · <node>` over the graph, and `Model` over the model pane. The front door draws no ribbon.
 - **The tabs stop short of Run and of the Protocol's name field.** The title band draws Run at its right end first and the tabs after the name, no wider than the room left before Run once the name field has its own, so a narrow window cuts the last tabs rather than covering either. A tab cut away is not recorded as a control, and a refused key's sentence is not anchored to it. The band measures the tabs' width on the frame they first say something new and lays its other controls out against it, as it does for the activity area.
-- **The command row is its own region,** `RIBBON_BAND` in `brightfield_workbench::arrangement`, declared after the title band at the title band's height. It is a band that may be put away whole (`Collapse::Away`), which only a band may declare, since the tabs that bring it back are drawn elsewhere: a tab clicked while the ribbon is put away opens it on that tab; a rail is reopened from its own strip and so collapses onto it. The window it asks for and the panel tiles' first layout both count the band.
+- **The command row is its own region,** `RIBBON_BAND` in `brightfield_workbench::arrangement`, declared after the title band at the title band's height. It is a band that may be put away whole (`Collapse::Away`), which only a band may declare, since the tabs that bring it back are drawn elsewhere; a rail is reopened from its own strip and so collapses onto it. The window it asks for and the panel tiles' first layout both count the band.
 - **A tab lists groups of commands.** A stage tab leads with its built operation forms, in arc's order, so a form joins its tab the day it is built. The Grid tab leads with the forms its foot row asks for, the filter and the sort. The rest of each tab is `brightfield_keys::ribbon`'s taxonomy. A command a tab's forms already list is not listed again, and a group left empty is not drawn.
+
+## Collapse and the dropdown row
+
+- **⌥R, View › Toggle ribbon, or a double click on a tab** collapses the ribbon to its tabs and opens it again. Collapsed, the command row's band is not drawn and the canvas takes its height.
+- **A tab clicked on a collapsed ribbon drops that tab's commands** in a row under the title band, the window's width, in the design system's popover. Another tab moves the row to its commands, and the same tab again puts it away, as a menu title does. Escape or a press outside it puts it away too, and choosing a command puts it away and performs the command as the open row would. A tab's key does the same as its click.
+- **The collapse is remembered** in the layout file (`SavedLayout::ribbon_collapsed`), so the next launch opens the ribbon the way it was left. A file from before the field opens it open. The dropped row is not remembered.
 
 ## How a command reads
 
@@ -30,3 +36,6 @@ These were made while Hugh was away and can each be undone without changing what
 - **The reason's time is the window's frame clock,** not the wall clock, so a test's frames decide when it comes down.
 - **The command row's region draws in the rail frame,** which has no margin: the row draws its own 32-point band, and a band margin would push it past the height the arrangement declares.
 - **A ribbon command named by both a form and the taxonomy** (the sources browser, on Connect) is listed once, with the forms.
+- **A double click on any tab collapses or opens the ribbon,** not on the selected tab alone. The double click's first click selects the tab, so by the time the double click is read the tab is the selected one either way.
+- **The dropped row spans the window,** from its left edge, rather than starting under the tab clicked, so its commands sit where the open row draws them.
+- **A tab's key on a collapsed ribbon drops the row,** as a click on the tab does, so the key and the click do one thing.

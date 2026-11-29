@@ -13,7 +13,7 @@ use brightfield_keys::ribbon::{context_groups, stage_groups, Context, Stage};
 use brightfield_keys::{registry, Availability, BindingContext, VerbStatus};
 use brightfield_shell::ribbon::RibbonPick;
 use brightfield_shell::window::RUN_PROTOCOL;
-use brightfield_workbench::arrangement::{RIBBON_BAND, RIBBON_BAND_HEIGHT, TITLE_BAND};
+use brightfield_workbench::arrangement::{CANVAS, RIBBON_BAND, RIBBON_BAND_HEIGHT, TITLE_BAND};
 use meridian_egui::Icon;
 use scenes::Window;
 
@@ -124,8 +124,48 @@ fn clicking_a_stage_tab_shows_its_commands() {
     );
 }
 
+/// Half a second with no input, so the next click is not read as the second of a double click.
+fn pause(win: &mut Window) {
+    win.run(vec![Vec::new(); 30]);
+}
+
+/// Two clicks on `at`, near enough together to be a double click.
+fn double_click(win: &mut Window, at: egui::Pos2) {
+    win.click(at);
+    win.click(at);
+}
+
 #[test]
-fn clicking_a_tab_while_the_ribbon_is_put_away_brings_it_back() {
+fn double_clicking_the_selected_tab_puts_the_command_row_away() {
+    let mut win = scenes::data_file();
+    let canvas = win.app.region_rect(CANVAS).expect("the canvas");
+    let shape = tab(&win, RibbonPick::Stage(Stage::Shape)).center();
+    double_click(&mut win, shape);
+    assert!(
+        win.app.ribbon().collapsed,
+        "the double click left the ribbon open"
+    );
+    assert!(!win.app.ribbon().dropdown, "the double click dropped a row");
+    assert_eq!(win.app.region_rect(RIBBON_BAND), None);
+    let grown = win.app.region_rect(CANVAS).expect("the canvas");
+    assert!(
+        (grown.height() - canvas.height() - RIBBON_BAND_HEIGHT).abs() < 1e-3,
+        "the canvas went from {} to {} tall, not by the band's {RIBBON_BAND_HEIGHT}",
+        canvas.height(),
+        grown.height()
+    );
+    pause(&mut win);
+    let shape = tab(&win, RibbonPick::Stage(Stage::Shape)).center();
+    double_click(&mut win, shape);
+    assert!(
+        !win.app.ribbon().collapsed,
+        "a second double click left it away"
+    );
+    assert!(win.app.region_rect(RIBBON_BAND).is_some());
+}
+
+#[test]
+fn toggle_ribbon_puts_it_away_and_brings_it_back() {
     let mut win = scenes::data_file();
     win.press("alt-r");
     assert!(win.app.ribbon().collapsed);
@@ -134,14 +174,160 @@ fn clicking_a_tab_while_the_ribbon_is_put_away_brings_it_back() {
         None,
         "the band is put away"
     );
-    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     assert!(
-        !win.app.ribbon().collapsed,
-        "the click left the ribbon away"
+        win.app.layout().ribbon_collapsed,
+        "the layout file was not told"
     );
-    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Publish));
+    win.press("alt-r");
+    assert!(!win.app.ribbon().collapsed);
     assert!(win.app.region_rect(RIBBON_BAND).is_some());
-    assert!(command(&win, "copy-chart-picture").is_some());
+    assert!(!win.app.layout().ribbon_collapsed);
+}
+
+#[test]
+fn a_window_whose_layout_kept_the_ribbon_collapsed_opens_it_collapsed() {
+    let mut layout = brightfield_shell::startup::default_layout();
+    layout.ribbon_collapsed = true;
+    let app = brightfield_shell::window::MeridianApp::headless_with_layout(
+        brightfield_shell::window::Boot::empty(),
+        layout,
+        brightfield_shell::design::Mode::Light,
+    );
+    assert!(app.ribbon().collapsed);
+    assert!(!app.ribbon().dropdown);
+}
+
+#[test]
+fn a_tab_of_a_collapsed_ribbon_opens_its_commands_as_a_dropdown_row() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    assert_eq!(command(&win, "copy-chart-picture"), None);
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().collapsed, "the click opened the ribbon");
+    assert!(win.app.ribbon().dropdown, "the click dropped no row");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Publish));
+    assert_eq!(
+        win.app.region_rect(RIBBON_BAND),
+        None,
+        "the dropped row is no band"
+    );
+    let title = win.app.region_rect(TITLE_BAND).expect("the title band");
+    let copy = command(&win, "copy-chart-picture").expect("the row lists Publish's commands");
+    assert!(
+        copy.top() >= title.bottom(),
+        "Copy picture at {copy:?} is not under the title band {title:?}"
+    );
+    assert!(
+        on_screen(&win, "Copy chart as picture"),
+        "the row drew no label"
+    );
+    // The same tab again puts it away, as a menu title does.
+    pause(&mut win);
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(!win.app.ribbon().dropdown);
+    assert_eq!(command(&win, "copy-chart-picture"), None);
+}
+
+#[test]
+fn escape_and_a_click_outside_close_the_dropdown() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().dropdown);
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert!(!win.app.ribbon().dropdown, "Escape left the row down");
+    assert!(win.app.ribbon().collapsed);
+
+    pause(&mut win);
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().dropdown);
+    pause(&mut win);
+    let canvas = win.app.region_rect(CANVAS).expect("the canvas");
+    win.click(canvas.center_bottom() - egui::vec2(0.0, 40.0));
+    assert!(
+        !win.app.ribbon().dropdown,
+        "a click on the canvas left the row down"
+    );
+    assert!(win.app.ribbon().collapsed);
+}
+
+#[test]
+fn going_home_puts_a_dropped_row_away() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().dropdown);
+    win.choose("open-home");
+    assert!(win.app.front_door_is_live(), "Home left the Protocol open");
+    assert!(
+        !win.app.ribbon().dropdown,
+        "the row stays down, to fall over the next Protocol opened"
+    );
+    assert!(win.app.ribbon().collapsed, "Home opened the ribbon");
+}
+
+#[test]
+fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
+    use brightfield_shell::node_activity::NodeActivity;
+    let mut win = scenes::data_file();
+    assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Context).center());
+    assert!(
+        win.app.ribbon().dropdown,
+        "the contextual tab dropped no row"
+    );
+    let grid = win
+        .app
+        .canvas_panes()
+        .pane_showing(NodeActivity::Grid)
+        .expect("the data file opens split, its grid beside its chart")
+        .rect;
+    let (longname, over_grid) = win
+        .app
+        .ribbon_command_rects()
+        .iter()
+        .find(|(_, rect)| grid.contains(rect.center()))
+        .copied()
+        .unwrap_or_else(|| {
+            panic!(
+                "no command of the dropped row lies over the grid pane {grid:?}: {:?}",
+                win.app.ribbon_command_rects()
+            )
+        });
+    pause(&mut win);
+    win.click(over_grid.center());
+    assert_eq!(
+        win.app.focused_canvas_pane(),
+        Some(NodeActivity::Chart),
+        "the press on {longname} in the row moved focus to the grid under it"
+    );
+}
+
+#[test]
+fn choosing_a_command_from_the_dropdown_closes_it_and_runs_the_command() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    let copy = command(&win, "copy-chart-picture").expect("the row lists Copy picture");
+    pause(&mut win);
+    win.applied.clear();
+    win.click(copy.center());
+    assert!(
+        win.applied.contains(&"copy-chart-picture"),
+        "the click applied {:?}",
+        win.applied
+    );
+    assert!(!win.app.ribbon().dropdown, "the row stayed down");
+    assert!(win.app.ribbon().collapsed);
+    assert!(
+        win.commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyImage(_))),
+        "the chart's picture did not reach the clipboard: {}",
+        win.said()
+    );
 }
 
 #[test]

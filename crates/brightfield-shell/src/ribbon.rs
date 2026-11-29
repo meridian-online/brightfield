@@ -176,6 +176,9 @@ pub struct RibbonState {
     pub selected: RibbonPick,
     /// Whether the ribbon shows its tabs alone.
     pub collapsed: bool,
+    /// Whether a collapsed ribbon shows the selected tab's commands in a row
+    /// dropped under its tabs. Always `false` while the ribbon is open.
+    pub dropdown: bool,
 }
 
 impl Default for RibbonState {
@@ -183,6 +186,7 @@ impl Default for RibbonState {
         Self {
             selected: RibbonPick::Stage(Stage::Shape),
             collapsed: false,
+            dropdown: false,
         }
     }
 }
@@ -198,12 +202,28 @@ impl RibbonState {
             SHOW_CONTEXT_TAB => RibbonPick::Context,
             TOGGLE_RIBBON => {
                 self.collapsed = !self.collapsed;
+                self.dropdown = false;
                 return true;
             }
             _ => return false,
         };
-        self.selected = pick;
+        self.pick(pick);
         true
+    }
+
+    /// Select the tab `pick`. On a collapsed ribbon this also drops the tab's
+    /// commands under the tabs, and picking the tab whose commands are already
+    /// dropped puts them away again, as a menu title does.
+    pub fn pick(&mut self, pick: RibbonPick) {
+        if self.collapsed {
+            self.dropdown = !(self.dropdown && self.selected == pick);
+        }
+        self.selected = pick;
+    }
+
+    /// Put a dropped row of commands away, leaving the ribbon collapsed.
+    pub fn close_dropdown(&mut self) {
+        self.dropdown = false;
     }
 }
 
@@ -361,6 +381,38 @@ mod tests {
         state.perform(TOGGLE_RIBBON);
         assert!(!state.collapsed);
         assert_eq!(state.selected, RibbonPick::Stage(Stage::Model));
+    }
+
+    #[test]
+    fn a_tab_of_a_collapsed_ribbon_drops_its_commands_and_a_second_pick_puts_them_away() {
+        let mut state = RibbonState::default();
+        state.perform(SHOW_SHAPE_TAB);
+        assert!(!state.dropdown, "an open ribbon drops nothing");
+        state.perform(TOGGLE_RIBBON);
+        state.perform(SHOW_PUBLISH_TAB);
+        assert!(state.dropdown);
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Publish));
+        state.perform(SHOW_MODEL_TAB);
+        assert!(
+            state.dropdown,
+            "another tab moves the dropped row to its commands"
+        );
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Model));
+        state.perform(SHOW_MODEL_TAB);
+        assert!(!state.dropdown);
+        assert!(state.collapsed);
+    }
+
+    #[test]
+    fn opening_the_ribbon_puts_its_dropped_row_away() {
+        let mut state = RibbonState::default();
+        state.perform(TOGGLE_RIBBON);
+        state.perform(SHOW_CONNECT_TAB);
+        assert!(state.dropdown);
+        state.perform(TOGGLE_RIBBON);
+        assert!(!state.collapsed);
+        assert!(!state.dropdown);
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Connect));
     }
 
     #[test]

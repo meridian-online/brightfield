@@ -2285,6 +2285,8 @@ struct TopBar {
     activity_said: Option<(TitleActivity, f32)>,
     /// The ribbon tab clicked this frame.
     tab_clicked: Option<crate::ribbon::RibbonPick>,
+    /// The ribbon tab double-clicked this frame.
+    tab_double_clicked: bool,
     /// Where the ribbon's tabs were drawn, on a frame that drew them.
     tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
     /// What the tabs said and how wide they drew, on a frame that drew them.
@@ -4229,6 +4231,9 @@ pub struct MeridianApp {
     ribbon_tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
     /// Where the last frame drew each command of the ribbon's row.
     ribbon_command_rects: Vec<(&'static str, egui::Rect)>,
+    /// Where the last frame drew a row dropped from a collapsed ribbon, over
+    /// the top of the canvas.
+    ribbon_dropdown_rect: Option<egui::Rect>,
     /// What the tabs said and how wide they drew, on the frame that last drew them: the
     /// title band lays out the rest of its controls against that width.
     ribbon_tabs_width: Option<(String, f32)>,
@@ -4540,6 +4545,8 @@ impl MeridianApp {
         // rather than defaulted: this is the edge the reader last dragged, and
         // a launch that opened at the even split would be the drag forgotten.
         let canvas_split = layout.live().canvas_split;
+        // The ribbon comes back collapsed when the analyst left it so.
+        let ribbon_collapsed = layout.live().ribbon_collapsed;
         // Which way the grid pane opens for this document — the same lookup
         // `open_protocol_path` makes after `adopt_boot`, moved here so a
         // launch that boots straight onto a document (the args route, or a
@@ -4800,10 +4807,14 @@ impl MeridianApp {
                     .and_then(brightfield_keys::VerbEntry::primary_key);
                 (key, longname)
             }),
-            ribbon: crate::ribbon::RibbonState::default(),
+            ribbon: crate::ribbon::RibbonState {
+                collapsed: ribbon_collapsed,
+                ..crate::ribbon::RibbonState::default()
+            },
             ribbon_reason: None,
             ribbon_tab_rects: Vec::new(),
             ribbon_command_rects: Vec::new(),
+            ribbon_dropdown_rect: None,
             ribbon_tabs_width: None,
             ribbon_reason_rect: None,
             ribbon_bindings: brightfield_keys::ribbon::RIBBON_VERBS.map(|longname| {
@@ -7808,7 +7819,12 @@ impl MeridianApp {
         // back from the window's handlers until the title band draws them.
         let menus_open = !self.mark_menu_drawn.is_empty();
         if self.overlay.is_none() && !menus_open {
-            self.hovered_plot = ctx.pointer_hover_pos().and_then(|at| self.plot_under(at));
+            // A pointer on a row dropped from a collapsed ribbon is on the row, not on a plot
+            // under it, so a picture command chosen there addresses the plot the open row would.
+            self.hovered_plot = ctx
+                .pointer_hover_pos()
+                .filter(|at| !self.ribbon_dropdown_rect.is_some_and(|r| r.contains(*at)))
+                .and_then(|at| self.plot_under(at));
         }
         let mut menu_keys = Vec::new();
         if menus_open {
@@ -7819,6 +7835,17 @@ impl MeridianApp {
                 menu_keys = keys;
                 i.events = rest;
             });
+        }
+        // A row dropped from a collapsed ribbon stands over the window as a menu does, so Esc
+        // is its way out before it is any handler's beneath it: going back from a panel,
+        // dropping an operation or letting go of a selection.
+        if self.ribbon.dropdown
+            && self.overlay.is_none()
+            && !menus_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.ribbon.close_dropdown();
+            ctx.request_repaint();
         }
         // The spine's pick, ahead of every other handler: while the spine picks a table for
         // an operation, its five keys are the pick's.
@@ -7999,7 +8026,8 @@ impl MeridianApp {
                 i.events.retain(|e| !is_keyboard_event(e));
             });
         }
-        self.regions.push((title.id, drawn.response.rect));
+        let title_rect = drawn.response.rect;
+        self.regions.push((title.id, title_rect));
         self.home_button = bar.home_rect;
         self.mark_rect = bar.mark_rect;
         self.mark_menu_drawn = std::mem::take(&mut bar.menu_drawn);
@@ -8035,17 +8063,27 @@ impl MeridianApp {
                 crate::ribbon::RibbonPick::Stage(stage) => stage.tab_verb(),
                 crate::ribbon::RibbonPick::Context => brightfield_keys::ribbon::SHOW_CONTEXT_TAB,
             };
-            // A tab clicked while the ribbon is put away opens it on that tab, so the tabs are
-            // the way the band comes back.
-            if self.perform_ribbon_verb(&ctx, verb) && self.ribbon.collapsed {
-                self.perform_ribbon_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON);
-            }
+            // A tab clicked while the ribbon is collapsed drops its commands under the tabs.
+            self.perform_ribbon_verb(&ctx, verb);
+        }
+        // A double click on a tab collapses the ribbon, or opens it again. Its first click has
+        // already selected the tab.
+        if std::mem::take(&mut bar.tab_double_clicked) {
+            self.perform_ribbon_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON);
         }
         // The selected tab's commands, in a band of their own under the title band, on every
         // Protocol whose ribbon is not collapsed.
         self.ribbon_command_rects.clear();
         let mut ribbon_clicked: Option<&'static str> = None;
+        // Where a row dropped from a collapsed ribbon lies over the canvas this frame: a press
+        // there is the row's, and gives no canvas pane focus.
+        let mut dropped_row: Option<egui::Rect> = None;
         let mut pointed_reason: Option<(egui::Rect, String, Option<String>)> = None;
+        if door {
+            // The front door draws no ribbon, so a row dropped before the window came here does
+            // not wait to fall over the next Protocol.
+            self.ribbon.close_dropdown();
+        }
         if !door && !self.ribbon.collapsed {
             let ribbon_band = plan.expect_region(arrangement::RIBBON_BAND);
             let views = crate::ribbon::ribbon_views(
@@ -8072,7 +8110,13 @@ impl MeridianApp {
             }
             ribbon_clicked = row.clicked;
             pointed_reason = row.pointed;
+        } else if !door && self.ribbon.dropdown {
+            let row = self.ribbon_dropdown(&ctx, title_rect, &mut bar.controls);
+            ribbon_clicked = row.clicked;
+            pointed_reason = row.pointed;
+            dropped_row = Some(row.band);
         }
+        self.ribbon_dropdown_rect = dropped_row;
         self.show_ribbon_reason(&ctx, pointed_reason);
         let placed = bar.placed.take();
         self.place_rects = placed.as_ref().map(|p| p.rects);
@@ -9243,7 +9287,10 @@ impl MeridianApp {
                                     let at = i
                                         .pointer
                                         .press_origin()
-                                        .filter(|_| i.pointer.primary_pressed())?;
+                                        .filter(|_| i.pointer.primary_pressed())
+                                        .filter(|at| {
+                                            !dropped_row.is_some_and(|r| r.contains(*at))
+                                        })?;
                                     if rects.hero.contains(at) {
                                         Some(NodeActivity::Chart)
                                     } else if rects.grid.contains(at) {
@@ -10019,6 +10066,9 @@ impl MeridianApp {
         }
         let moved = self.ribbon.perform(verb);
         if moved {
+            // The collapse is the window's, so the layout file keeps it; an unchanged value
+            // leaves the tracker clean.
+            self.layout.live_mut().ribbon_collapsed = self.ribbon.collapsed;
             ctx.request_repaint();
         }
         moved
@@ -10166,6 +10216,59 @@ impl MeridianApp {
             .iter()
             .find(|(pick, _)| *pick == crate::ribbon::RibbonPick::Stage(stage))
             .map(|(_, rect)| *rect)
+    }
+
+    /// Draw a collapsed ribbon's selected tab's commands as a row dropped
+    /// under the title band, the window's width, in the design system's
+    /// popover. Escape or a press outside it puts it away, and so does choosing
+    /// a command, which is performed as one chosen from the open row is.
+    /// Answers what the row drew: the command chosen, the greyed command
+    /// under the pointer, and where the row lies over the window.
+    fn ribbon_dropdown(
+        &mut self,
+        ctx: &egui::Context,
+        title: egui::Rect,
+        controls: &mut Vec<chrome::NamedControl>,
+    ) -> RibbonRowDrawn {
+        let views = crate::ribbon::ribbon_views(
+            &self.ribbon_groups(),
+            &self.situation(),
+            self.dispatch_context(),
+            brightfield_keys::KeyPlatform::host(),
+        );
+        // Anchored to the whole strip of tabs, so a press on another tab moves the row to its
+        // commands rather than putting it away; the card is the window's width, so it is
+        // clamped to the window's left edge whatever the anchor's. Its body is that less the
+        // card's 1-point rule on either side.
+        let strip = self
+            .ribbon_tab_rects
+            .iter()
+            .map(|(_, rect)| *rect)
+            .reduce(|a, b| a.union(b))
+            .unwrap_or(title);
+        let width = ctx.content_rect().width() - 2.0;
+        let shown = meridian_egui::Popover::show(
+            ctx,
+            "ribbon-dropdown",
+            strip,
+            meridian_egui::Anchor::Below,
+            |ui| {
+                ui.set_width(width);
+                ribbon_row_ui(ui, &views)
+            },
+        );
+        let row = shown.inner;
+        for (longname, label, rect, live) in &row.commands {
+            if *live {
+                controls.push(chrome::NamedControl::labelled(*rect, *label));
+            }
+            self.ribbon_command_rects.push((longname, *rect));
+        }
+        if shown.dismissed || row.clicked.is_some() {
+            self.ribbon.close_dropdown();
+            ctx.request_repaint();
+        }
+        row
     }
 
     /// Show a greyed command's sentence: the one the pointer is over on the
@@ -14466,6 +14569,7 @@ impl MeridianApp {
                     .map(|(pick, _, rect)| (*pick, *rect))
                     .collect();
                 bar.tab_clicked = drawn.clicked;
+                bar.tab_double_clicked = drawn.double_clicked;
                 bar.tabs_measured = Some((tabs.said(), drawn.width));
                 lead_end = left + drawn.width.min(room);
             }
@@ -25078,6 +25182,8 @@ struct TitleTabsDrawn {
     tabs: Vec<(crate::ribbon::RibbonPick, String, egui::Rect)>,
     /// The tab clicked.
     clicked: Option<crate::ribbon::RibbonPick>,
+    /// Whether a tab was double-clicked.
+    double_clicked: bool,
     /// How wide the tabs drew, from the strip's left edge past the last tab.
     width: f32,
 }
@@ -25176,12 +25282,12 @@ fn title_tabs_ui(
             })
             .collect(),
         clicked: response.clicked.map(pick_of),
+        double_clicked: response.double_clicked.is_some(),
         width: end - left,
     }
 }
 
 /// What the ribbon's command row drew.
-#[derive(Default)]
 struct RibbonRowDrawn {
     /// Each command, with its name, where it was drawn, and whether it takes a click.
     commands: Vec<(&'static str, &'static str, egui::Rect, bool)>,
@@ -25189,6 +25295,19 @@ struct RibbonRowDrawn {
     clicked: Option<&'static str>,
     /// A greyed command under the pointer: where, its sentence and its key.
     pointed: Option<(egui::Rect, String, Option<String>)>,
+    /// The whole row's band.
+    band: egui::Rect,
+}
+
+impl Default for RibbonRowDrawn {
+    fn default() -> Self {
+        Self {
+            commands: Vec::new(),
+            clicked: None,
+            pointed: None,
+            band: egui::Rect::NOTHING,
+        }
+    }
 }
 
 /// Draw the ribbon's command row: `views`' groups of quiet buttons, a greyed one carrying its
@@ -25248,6 +25367,7 @@ fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -
             let view = view_at(at);
             Some((rect, view.unavailable.clone()?, view.keycap.clone()))
         }),
+        band: response.response.rect,
     }
 }
 
