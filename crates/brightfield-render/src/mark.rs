@@ -5618,10 +5618,15 @@ impl MarkRenderer for GeoRenderer {
         };
         let projection = channel_map.projection().unwrap_or_default();
 
-        // A `fill:` channel fills each feature (numeric → the ramp built by
-        // augment_scales; else the categorical colour path). No fill → a
-        // stroke-only basemap outline.
-        let has_fill = channel_map.get(Channel::Fill).is_some();
+        // A `fill:` channel or colour fills each feature (numeric → the ramp
+        // built by augment_scales; else the colour path, which takes a
+        // constant first). No fill → a stroke-only basemap outline.
+        let has_fill =
+            channel_map.get(Channel::Fill).is_some() || channel_map.colour(Channel::Fill).is_some();
+        // A `stroke:` colour outlines each feature, over its fill when it has
+        // one, at the mark's `strokeWidth:`: a countries backdrop stroked in
+        // the page's own colour reads its borders as gaps.
+        let outline = channel_map.colour(Channel::Stroke);
         let fill_vals = channel_map
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
@@ -5633,7 +5638,7 @@ impl MarkRenderer for GeoRenderer {
             ) => Some(scale),
             _ => None,
         };
-        let stroke = kurbo::Stroke::new(GEO_STROKE_WIDTH);
+        let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
 
         for (row, geom) in geoms.iter().enumerate() {
             let Some(text) = geom.as_deref() else {
@@ -5687,11 +5692,14 @@ impl MarkRenderer for GeoRenderer {
                     _ => resolve_colour(scales, channel_map, batch, row),
                 };
                 scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
+                if let Some(outline) = outline {
+                    scene.stroke(&stroke, Affine::IDENTITY, outline, None, &path);
+                }
             } else {
                 scene.stroke(
                     &stroke,
                     Affine::IDENTITY,
-                    scales.ink().geo_stroke,
+                    outline.unwrap_or(scales.ink().geo_stroke),
                     None,
                     &path,
                 );
@@ -8686,6 +8694,55 @@ mod tests {
             (x0..=x1).contains(&px) && (y0..=y1).contains(&py),
             "the point ({px}, {py}) lies inside the rectangle's pixels \
              x {x0}..{x1}, y {y0}..{y1}"
+        );
+    }
+
+    /// A `geo` layer with a constant `fill:` fills each shape in that colour, and
+    /// a constant `stroke:` outlines it over the fill at the mark's
+    /// `strokeWidth:`: the countries behind a map, filled in a quiet wash with
+    /// their borders in the page's colour.
+    #[test]
+    fn a_geo_fill_and_stroke_colour_fill_then_outline_each_shape() {
+        use crate::channel::MarkProjection;
+        let fill = parse_css_hex("#7f7a7530").expect("a hex colour");
+        let border = parse_css_hex("#fcfcfb").expect("a hex colour");
+        let word = |c: Color| {
+            let rgba = c.premultiply().to_rgba8();
+            u32::from_le_bytes([rgba.r, rgba.g, rgba.b, rgba.a])
+        };
+        let batch = geo_batch(vec![SQUARE], None);
+        let mut cm = ChannelMap::new();
+        cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        cm.insert_colour(Channel::Fill, fill);
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        let mut scales = ScaleSet::new();
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+
+        let mut filled = Scene::new();
+        GeoRenderer::default().render(&mut filled, &batch, &cm, &scales, None);
+        let words: Vec<u32> = filled.encoding().draw_data.clone();
+        assert_eq!(
+            words,
+            [word(fill)],
+            "one shape, filled in the constant and not outlined in the basemap ink"
+        );
+
+        cm.insert_colour(Channel::Stroke, border);
+        cm.set_stroke_width(0.5);
+        let mut outlined = Scene::new();
+        GeoRenderer::default().render(&mut outlined, &batch, &cm, &scales, None);
+        assert_eq!(
+            outlined.encoding().draw_data,
+            [word(fill), word(border)],
+            "the fill, then the outline over it"
+        );
+        assert!(
+            outlined
+                .encoding()
+                .styles
+                .iter()
+                .any(|style| (style.line_width - 0.5).abs() < 1e-6),
+            "the outline is drawn at the width the mark wrote"
         );
     }
 

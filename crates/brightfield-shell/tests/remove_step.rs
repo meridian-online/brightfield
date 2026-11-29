@@ -503,10 +503,19 @@ fn a_load_step_and_the_model_step_cannot_be_removed() {
     let before = win.manifest();
     win.graph_to_canvas();
 
+    // The countries a file with a coordinate pair is given for its map are
+    // steps like any other the analyst keeps, not steps the Protocol was
+    // made with.
+    let countries = [
+        brightfield_shell::boundaries::COUNTRIES,
+        brightfield_shell::boundaries::COUNTRY_NAMES,
+    ];
     let fixed: Vec<String> = win
         .rows()
         .into_iter()
-        .filter(|r| r.role == SpineRole::Step && r.label != step)
+        .filter(|r| {
+            r.role == SpineRole::Step && r.label != step && !countries.contains(&r.label.as_str())
+        })
         .map(|r| r.label)
         .collect();
     let load = format!("load_{}", win.name);

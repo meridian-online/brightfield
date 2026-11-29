@@ -471,13 +471,20 @@ fn point_map() -> ChartKind<String> {
             "Plots a coordinate pair on a projected map, the whole cloud behind the selection",
         slots: POINT_MAP_SLOTS,
         controls: Vec::new,
-        build: |bound, _options| {
+        build: |bound, options| {
             let lon = bound.name("lon").unwrap_or_default();
             let lat = bound.name("lat").unwrap_or_default();
             let mut out = String::from("params:\n");
             let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
             out.push_str("hconcat:\n");
-            out.push_str(&point_map_tile(lon, lat, 2));
+            out.push_str(&point_map_tile_sized(
+                lon,
+                lat,
+                2,
+                crate::dashboard::TILE_WIDTH,
+                crate::dashboard::TILE_HEIGHT,
+                backdrop_of(options),
+            ));
             out
         },
     }
@@ -498,7 +505,79 @@ pub fn point_map_tile(lon: &str, lat: &str, indent: usize) -> String {
         indent,
         crate::dashboard::TILE_WIDTH,
         crate::dashboard::TILE_HEIGHT,
+        None,
     )
+}
+
+/// The option a point map is built with when the Protocol it reads holds the
+/// countries table ([`crate::boundaries::COUNTRIES`]): the map then draws them
+/// behind its points ([`backdrop_layer`]).
+///
+/// An option no control declares, so the chart pane never shows it: the
+/// generator sets it from what the Protocol holds, and a map built without it
+/// names no table that may not be there.
+pub const COUNTRIES_BACKDROP: &str = "countries-backdrop";
+
+/// The option that says some of the map's points lie south of 60°S, so the
+/// countries behind them keep Antarctica. Read only beside
+/// [`COUNTRIES_BACKDROP`].
+pub const POINTS_BELOW_60S: &str = "points-below-60s";
+
+/// The latitude below which a point is in the Southern Ocean or on Antarctica,
+/// and the countries behind a map keep Antarctica for it.
+pub const ANTARCTIC_LATITUDE: f64 = -60.0;
+
+/// What `options` ask of the backdrop: `None` for none, or whether the points
+/// reach below [`ANTARCTIC_LATITUDE`].
+fn backdrop_of(options: &brightfield_workbench::registry::ModuleOptions) -> Option<bool> {
+    options
+        .is_on(COUNTRIES_BACKDROP)
+        .then(|| options.is_on(POINTS_BELOW_60S))
+}
+
+/// The countries' fill: the design system's gray at step 10, which its light
+/// and dark scales give almost the same value, as a wash. A spec carries a
+/// colour as a literal and not as a token the renderer resolves per theme, so
+/// one colour has to sit back in both: at this alpha it comes out close to
+/// step 4 of the light scale over the light surface and close to step 4 of the
+/// dark scale over the dark one, lighter than the ghost ink in light and darker
+/// than it in dark.
+const BACKDROP_FILL: meridian_design::colour::Rgba =
+    meridian_design::scales::GRAY_LIGHT[9].with_alpha_u8(0x30);
+
+/// The countries' borders: the page's own colour, so a border reads as a gap
+/// between two shapes rather than as a line. It is the light surface in both
+/// themes, since a spec carries one literal for both, so in dark the borders
+/// draw as light lines rather than as gaps.
+const BACKDROP_STROKE: meridian_design::colour::Rgba = meridian_design::chrome::INK_LIGHT.surface;
+
+/// The world's countries as one `geo` layer of a plot, indented by `indent`
+/// spaces at its `- mark:` line: [`crate::boundaries::COUNTRIES`] in a quiet
+/// fill with hairline borders, for a map's points to be drawn over.
+///
+/// Antarctica is left out unless `below_60s`, because a map whose points are
+/// all north of it would otherwise give a fifth of its height to an empty
+/// continent.
+///
+/// It reads the whole table and no selection: the land does not narrow when a
+/// brush does.
+pub(crate) fn backdrop_layer(indent: usize, below_60s: bool) -> String {
+    let pad = " ".repeat(indent);
+    let countries = crate::boundaries::COUNTRIES;
+    let mut out = String::new();
+    let _ = writeln!(out, "{pad}- mark: geo");
+    if below_60s {
+        let _ = writeln!(out, "{pad}  data: {{ from: {countries} }}");
+    } else {
+        let _ = writeln!(
+            out,
+            "{pad}  data: {{ from: {countries}, filter: \"iso_a3 <> 'ATA'\" }}"
+        );
+    }
+    let _ = writeln!(out, "{pad}  fill: \"{}\"", BACKDROP_FILL.hex());
+    let _ = writeln!(out, "{pad}  stroke: \"{}\"", BACKDROP_STROKE.hex());
+    let _ = writeln!(out, "{pad}  strokeWidth: 0.5");
+    out
 }
 
 /// The projection the generated point-map tile draws through, as it is written
@@ -513,6 +592,10 @@ pub const POINT_MAP_PROJECTION: &str = "equirectangular";
 
 /// [`point_map_tile`] at a declared size — the weight a constrained concat
 /// shares its box out by. See [`crate::dashboard::HERO_WIDTH`].
+///
+/// With `backdrop` the countries are drawn first, behind both dot layers
+/// ([`backdrop_layer`]); its value is whether the points reach below
+/// [`ANTARCTIC_LATITUDE`].
 #[must_use]
 pub fn point_map_tile_sized(
     lon: &str,
@@ -520,11 +603,16 @@ pub fn point_map_tile_sized(
     indent: usize,
     width: u32,
     height: u32,
+    backdrop: Option<bool>,
 ) -> String {
     let pad = " ".repeat(indent);
     let (xq, yq) = (yaml_quoted(lon), yaml_quoted(lat));
     let mut out = String::new();
     let _ = writeln!(out, "{pad}- plot:");
+    // The land, first of all, so both clouds of points are drawn over it.
+    if let Some(below_60s) = backdrop {
+        out.push_str(&backdrop_layer(indent + 2, below_60s));
+    }
     // The ghost, first so the subset covers it: the whole table, with no
     // `filterBy:` to narrow it.
     let _ = writeln!(out, "{pad}  - mark: dot");

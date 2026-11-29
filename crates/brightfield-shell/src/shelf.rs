@@ -182,7 +182,9 @@ pub struct ShelfChannels {
 impl ShelfChannels {
     /// The channels `plot`'s marks take, or `None` when it has no mark.
     ///
-    /// The mark is the first mark's kind. x and y are read from the first mark
+    /// The mark is the kind of the first mark that binds x or y, or of the
+    /// first mark when none does, so a map's countries drawn behind its points
+    /// do not name the map's mark. x and y are read from the first mark
     /// that binds them, as [`crate::shelf_edit::put_column`] moves each mark
     /// that binds the channel. Colour is read where
     /// [`crate::shelf_edit::put_colour`] writes it: the first mark that reads
@@ -209,8 +211,12 @@ impl ShelfChannels {
         } else {
             &highlighted
         };
+        let positioned = marks
+            .iter()
+            .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+            .unwrap_or(first);
         Some(Self {
-            mark: first.kind.wire_name().to_string(),
+            mark: positioned.kind.wire_name().to_string(),
             x: bound("x", &marks),
             y: bound("y", &marks),
             colour: bound(COLOUR_KEY, painted),

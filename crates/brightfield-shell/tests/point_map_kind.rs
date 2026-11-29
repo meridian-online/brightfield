@@ -612,3 +612,199 @@ fn a_rectangle_swept_over_the_point_map_narrows_the_tile_beside_it() {
          resolving as crossfilter and the tile is filtering itself"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The countries behind the points
+// ---------------------------------------------------------------------------
+
+/// **With the countries at hand, the map draws them first**: a `geo` layer over
+/// the Protocol's countries table, ahead of both dot layers, so the points sit
+/// on top of the land. With the points all north of 60°S the layer leaves
+/// Antarctica out; with any point below it Antarctica stays.
+#[test]
+fn the_point_map_draws_countries_first() {
+    let kind = point_map();
+    let fields = vec![
+        Field::new(LON, FieldType::Quantitative),
+        Field::new(LAT, FieldType::Quantitative),
+    ];
+    let binding = kind.bind(&fields).expect("two measures bind");
+    let geo_source = |below_60s: bool| {
+        let mut options = kind.options();
+        options.set(chart_kinds::COUNTRIES_BACKDROP, true);
+        options.set(chart_kinds::POINTS_BELOW_60S, below_60s);
+        let source = format!(
+            "{}{}",
+            rows(),
+            kind.spec(&binding, &options).expect("the kind builds")
+        );
+        let spec = parsed(&source);
+        let layers = layers(the_plot(&spec));
+        assert_eq!(
+            layers.iter().map(|l| l.kind).collect::<Vec<_>>(),
+            [MarkKind::Geo, MarkKind::Dot, MarkKind::Dot],
+            "the countries are drawn first and the two dot layers over them\n{source}"
+        );
+        assert_eq!(
+            layers[0].options.get("strokeWidth"),
+            Some(&ValueOrParamRef::Value(SpecValue::Float(0.5))),
+            "the borders are a hairline\n{source}"
+        );
+        match layers[0].data.as_ref() {
+            Some(MarkData::From {
+                source,
+                filter_by,
+                extras,
+            }) => {
+                assert_eq!(source, brightfield_shell::boundaries::COUNTRIES);
+                assert_eq!(filter_by, &None, "the backdrop is never narrowed");
+                extras.get("filter").cloned()
+            }
+            other => panic!("the backdrop reads {other:?}"),
+        }
+    };
+    assert_eq!(
+        geo_source(false),
+        Some(SpecValue::String("iso_a3 <> 'ATA'".to_string())),
+        "points north of 60°S leave Antarctica out"
+    );
+    assert_eq!(
+        geo_source(true),
+        None,
+        "a point below 60°S keeps Antarctica"
+    );
+
+    // Without the countries the block is the two dot layers it always was.
+    let plain = parsed(&document(LON, LAT));
+    assert!(
+        layers(the_plot(&plain))
+            .iter()
+            .all(|l| l.kind == MarkKind::Dot),
+        "a map with no countries table at hand names none"
+    );
+}
+
+/// The scratch folders the Protocol tests write into, and arc's stores, set
+/// once for the whole file before anything reads them.
+fn protocol_scratch() -> &'static Path {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("point_map_kind_protocols_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for sub in ["config", "history", "db", "protocols", "input"] {
+            std::fs::create_dir_all(root.join(sub)).expect("a scratch folder");
+        }
+        std::env::set_var(
+            brightfield_shell::startup::CONFIG_DIR_VAR,
+            root.join("config"),
+        );
+        std::env::set_var(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            root.join("protocols"),
+        );
+        std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+        std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+        std::env::set_var("ARCFORM_FETCH_CACHE", "off");
+        root
+    })
+}
+
+fn runner() -> brightfield_shell::run::Runner {
+    brightfield_shell::run::Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
+}
+
+/// The step names in the manifest of the Protocol at `dir`.
+fn step_names(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
+    brightfield_protocol::parse_manifest_str(&text)
+        .expect("the manifest parses")
+        .steps
+        .into_iter()
+        .map(|s| s.name)
+        .collect()
+}
+
+/// **An analyst's own file with a coordinate pair gets the countries**: the
+/// open writes the `countries` step into the file's own Protocol, and the
+/// generated map draws them behind its points.
+#[test]
+fn an_own_file_with_coordinates_gets_the_countries() {
+    let root = protocol_scratch();
+    let csv = root.join("input").join("quakes.csv");
+    let mut text = String::from("longitude,latitude,depth\n");
+    for i in 0..40 {
+        let _ = writeln!(
+            text,
+            "{},{},{}",
+            -170.0 + f64::from(i) * 8.5,
+            -40.0 + f64::from(i % 9) * 10.0,
+            i * 3
+        );
+    }
+    std::fs::write(&csv, text).expect("the CSV writes");
+
+    let opened = data_file::open_any(&csv, &runner()).expect("the file opens");
+    let data_file::Opened::OneTable(opened, protocol) = opened else {
+        panic!("one CSV opens as one table");
+    };
+    let steps = step_names(&protocol.dir);
+    assert!(
+        steps
+            .iter()
+            .any(|s| s == brightfield_shell::boundaries::COUNTRIES),
+        "the Protocol has no countries step: {steps:?}"
+    );
+
+    let spec = opened.dashboard.to_spec();
+    assert!(
+        spec.contains("mark: geo") && spec.contains("from: countries"),
+        "the generated map draws no countries\n{spec}"
+    );
+    assert!(
+        spec.contains("iso_a3 <> 'ATA'"),
+        "no point is below 60°S, so Antarctica is left out\n{spec}"
+    );
+    let geo_layers = opened
+        .composed
+        .plots
+        .iter()
+        .flat_map(|p| p.marks.iter())
+        .filter(|m| **m == MarkKind::Geo)
+        .count();
+    assert_eq!(geo_layers, 1, "one plot draws the countries\n{spec}");
+}
+
+/// **A start's Protocol is not written to**: opening one adds no step, so its
+/// maps draw as they ship.
+#[test]
+fn a_shared_protocol_is_not_written() {
+    protocol_scratch();
+    let start = brightfield_shell::starts::find(brightfield_shell::starts::USGS_EARTHQUAKES)
+        .expect("this build ships the earthquakes start");
+    let shipped = start
+        .protocol
+        .as_ref()
+        .expect("the earthquakes start ships a Protocol");
+    let _boot = Boot::start_running(
+        brightfield_shell::starts::USGS_EARTHQUAKES,
+        brightfield_protocol::layout::Flow::Vertical,
+        Some(&runner()),
+    )
+    .expect("the start opens");
+    let dir = brightfield_shell::starts::protocol_path(shipped);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads"),
+        shipped
+            .manifest()
+            .expect("the start ships its manifest as text"),
+        "opening the start rewrote its manifest"
+    );
+    assert!(
+        !step_names(&dir)
+            .iter()
+            .any(|s| s == brightfield_shell::boundaries::COUNTRIES),
+        "opening the start added the countries to it"
+    );
+    assert!(!dir.join("data/boundaries").exists());
+}

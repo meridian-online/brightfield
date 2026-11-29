@@ -487,6 +487,11 @@ vocab_enum! {
 ///   mark that asks for it on a plot that names a `projectionType` is refused
 ///   rather than composed — see
 ///   [`ParseWarning::AspectRatioWithProjection`](crate::parse::ParseWarning::AspectRatioWithProjection).
+/// - `strokeWidth` — read by `brightfield_render::channel::ChannelMap::from_mark`
+///   into `ChannelMap::stroke_width`, and drawn by
+///   `brightfield_render::mark::GeoRenderer`, which outlines each shape at that
+///   width when the mark names a `stroke:` colour. The other marks draw their
+///   own widths and do not read it yet.
 ///
 /// **`projectionType` is deliberately absent.** Mosaic has no mark-level
 /// projection key: a projection is a plot attribute, and it replaces the plot's
@@ -517,6 +522,7 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
     "sort",
     "label",
     "aspectRatio",
+    "strokeWidth",
 ];
 
 /// Whether a mark option key reaches a lowerer or a renderer.

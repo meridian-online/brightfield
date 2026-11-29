@@ -190,6 +190,7 @@ pub struct ChannelMap {
     colours: HashMap<Channel, Color>,
     label: Option<LabelForm>,
     equal_aspect: bool,
+    stroke_width: Option<f64>,
     projection: MarkProjection,
     fixed_domains: FixedDomains,
     beside_cartesian_layers: bool,
@@ -420,6 +421,20 @@ impl ChannelMap {
     /// [`ChannelMap::equal_aspect`].
     pub fn set_equal_aspect(&mut self, on: bool) {
         self.equal_aspect = on;
+    }
+
+    /// Set the outline width this mark asked for (the `strokeWidth:` mark
+    /// option), in pixels.
+    pub fn set_stroke_width(&mut self, width: f64) {
+        self.stroke_width = Some(width);
+    }
+
+    /// The outline width this mark wrote, when it wrote a positive number.
+    /// `crate::mark::GeoRenderer` is the one reader: it strokes each shape at
+    /// this width when the mark names a stroke colour.
+    #[must_use]
+    pub fn stroke_width(&self) -> Option<f64> {
+        self.stroke_width
     }
 
     /// Set the transform each positional axis of this mark's plot asked for.
@@ -689,6 +704,16 @@ impl ChannelMap {
         };
         if asks_equal_aspect {
             cm.set_equal_aspect(true);
+        }
+        // `strokeWidth:` as a plain positive number. Anything else (a column,
+        // a `$param`) is not a width this renderer draws, and is left unbound.
+        let stroke_width = match mark.options.get("strokeWidth") {
+            Some(ValueOrParamRef::Value(SpecValue::Integer(i))) => Some(*i as f64),
+            Some(ValueOrParamRef::Value(SpecValue::Float(f))) => Some(*f),
+            _ => None,
+        };
+        if let Some(width) = stroke_width.filter(|w| w.is_finite() && *w > 0.0) {
+            cm.set_stroke_width(width);
         }
         cm.bind_stacked_value_axis(mark);
         // A band channel bound to a plain column. A transform there (a bin, an

@@ -1257,6 +1257,44 @@ fn text_columns(p: &OwnProtocol, table: &str) -> HashSet<String> {
         .collect()
 }
 
+/// Add the bundled countries to `p` when its one table has a coordinate pair, so the map its
+/// dashboard opens on has them to draw behind its points ([`crate::boundaries::add_countries`]).
+/// Run the Protocol afterwards to make the table.
+///
+/// The open goes on whatever happens here: a refusal, such as a step of the analyst's own already
+/// named `countries`, is said on stderr, and the map then draws with nothing behind it. A table of
+/// the analyst's own named as one of the countries tables is left alone, since the countries step
+/// would replace it.
+pub fn add_countries_for_a_map(p: &OwnProtocol, runner: &Runner) {
+    let [table] = p.sources.tables.as_slice() else {
+        return;
+    };
+    let taken = [
+        crate::boundaries::COUNTRIES,
+        crate::boundaries::COUNTRY_NAMES,
+    ];
+    if taken.iter().any(|t| t.eq_ignore_ascii_case(&table.name)) {
+        return;
+    }
+    let Some(ProfileOutcome::Profiled { columns, .. }) = p
+        .profiles
+        .iter()
+        .find(|s| s.name == table.name)
+        .map(|s| &s.outcome)
+    else {
+        return;
+    };
+    if crate::dashboard::coordinate_pair(columns).is_none() {
+        return;
+    }
+    if let Err(e) = crate::boundaries::add_countries(runner, &p.dir) {
+        eprintln!(
+            "warning: {}: the map draws no countries behind its points: {e}",
+            p.dir.display()
+        );
+    }
+}
+
 /// One Frictionless resource for `table`, its fields typed from the profile.
 fn resource(p: &OwnProtocol, table: &SourceTable, package_dir: &Path) -> Result<Value, String> {
     let profile = p

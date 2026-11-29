@@ -96,6 +96,38 @@ pub fn add_countries(runner: &Runner, dir: &Path) -> Result<Added, String> {
     Ok(Added::Recorded)
 }
 
+/// The name of the Parquet copy [`backdrop_copy`] writes, beside the grid's copies of the
+/// Protocol's tables. Not a table's name, so it cannot be taken for the copy of one.
+const BACKDROP_COPY: &str = "countries.backdrop";
+
+/// A Parquet copy of the countries table of the Protocol in `dir`, for a map to draw behind its
+/// points, or `None` when its manifest holds no [`COUNTRIES`] step.
+///
+/// The copy holds the columns the map reads, so a table of that name that lacks them, or one
+/// the Protocol has not made yet, gives no copy. Each failure is said on stderr, and the map then
+/// draws with nothing behind it.
+#[must_use]
+pub fn backdrop_copy(dir: &Path) -> Option<std::path::PathBuf> {
+    let steps = existing_steps(dir)
+        .map_err(|e| eprintln!("warning: {e}"))
+        .ok()?;
+    if !steps.iter().any(|(name, _)| name == COUNTRIES) {
+        return None;
+    }
+    crate::model_inspector::snapshot(
+        dir,
+        BACKDROP_COPY,
+        &format!("SELECT iso_a3, name, geom FROM \"{COUNTRIES}\""),
+    )
+    .map_err(|e| {
+        eprintln!(
+            "warning: {}: the map draws no countries behind its points: {e}",
+            dir.display()
+        );
+    })
+    .ok()
+}
+
 /// Each step in `dir`'s manifest with the model file it names, if any.
 fn existing_steps(dir: &Path) -> Result<Vec<(String, Option<String>)>, String> {
     let path = dir.join("arcform.yaml");

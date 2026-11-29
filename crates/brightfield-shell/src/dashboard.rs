@@ -450,6 +450,11 @@ pub struct Tile {
     /// [`Tile::column`]'s longitude, for [`chart_kinds::POINT_MAP`]. `None`
     /// for the rest of the kinds this dashboard draws, each one column.
     paired: Option<(String, Field)>,
+    /// Whether a point map draws the countries behind its points, and if so
+    /// whether those points reach below 60°S — see
+    /// [`chart_kinds::backdrop_layer`]. `None` for every other tile, and for a
+    /// map whose Protocol holds no countries table.
+    backdrop: Option<bool>,
 }
 
 impl Tile {
@@ -578,6 +583,10 @@ pub struct Dashboard {
     /// The file's columns were cast from their labels before it was opened, as a Protocol's grid
     /// copy is: a column whose label FineType's projection casts holds the cast values.
     cast_before_open: bool,
+    /// The Parquet copy of the Protocol's countries table the point map draws behind its points,
+    /// declared beside the file under [`crate::boundaries::COUNTRIES`]. `None` when the Protocol
+    /// holds no such table, or this dashboard has no point map.
+    countries: Option<std::path::PathBuf>,
 }
 
 impl Dashboard {
@@ -616,7 +625,12 @@ impl Dashboard {
             // reads back by column and by kind.
             if let Some((lon_i, lat_i, rule)) = pair {
                 if i == lon_i.min(lat_i) {
-                    tiles.push(point_map_tile_for(&columns[lon_i], &columns[lat_i], rule));
+                    tiles.push(point_map_tile_for(
+                        &columns[lon_i],
+                        &columns[lat_i],
+                        rule,
+                        None,
+                    ));
                 }
             }
             match tile_for(column, &taken) {
@@ -635,7 +649,37 @@ impl Dashboard {
             columns: columns.to_vec(),
             records: BTreeMap::new(),
             cast_before_open: false,
+            countries: None,
         }
+    }
+
+    /// This dashboard with the countries at `file` drawn behind its point map: `file` is a copy of
+    /// the Protocol's [`crate::boundaries::COUNTRIES`] table, declared as a source of that name.
+    /// A dashboard with no point map is handed back as it was, declaring nothing.
+    ///
+    /// Whether the map keeps Antarctica is read off the latitude's profile: it does when the
+    /// column's minimum is south of [`chart_kinds::ANTARCTIC_LATITUDE`].
+    #[must_use]
+    pub(crate) fn with_countries(mut self, file: std::path::PathBuf) -> Self {
+        let mut drawn = false;
+        for tile in &mut self.tiles {
+            let (Some((lat, _)), ChosenBy::CoordinatePair { rule, .. }) =
+                (tile.paired.as_ref(), &tile.chosen_by)
+            else {
+                continue;
+            };
+            let profile = |name: &str| self.columns.iter().find(|c| c.name == name);
+            let (Some(lon), Some(lat)) = (profile(&tile.column), profile(lat)) else {
+                continue;
+            };
+            let rule = *rule;
+            *tile = point_map_tile_for(lon, lat, rule, Some(reaches_below_60s(lat)));
+            drawn = true;
+        }
+        if drawn {
+            self.countries = Some(file);
+        }
+        self
     }
 
     /// This dashboard with the column record's `fields`, and whether the file's columns were
@@ -901,6 +945,14 @@ impl Dashboard {
             &self.casts,
             &self.derived_columns(),
         ));
+        if let Some(file) = &self.countries {
+            let _ = writeln!(out, "  {}:", crate::boundaries::COUNTRIES);
+            let _ = writeln!(
+                out,
+                "    file: '{}'",
+                file.to_string_lossy().replace('\'', "''")
+            );
+        }
         let Some(hero) = self.hero_index() else {
             let _ = writeln!(out, "vconcat:");
             for row in self.tiles.chunks(TILES_PER_ROW) {
@@ -1053,6 +1105,7 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
         chosen_by,
         resampled: bucket.map(|(_, step)| step),
         paired: None,
+        backdrop: None,
     })
 }
 
@@ -1084,6 +1137,7 @@ fn year_tile_for(column: &ColumnProfile, role: ColumnRole) -> Result<Tile, Omiss
         },
         resampled: None,
         paired: None,
+        backdrop: None,
     })
 }
 
@@ -1225,7 +1279,15 @@ pub(crate) fn coordinate_pair(columns: &[ColumnProfile]) -> Option<(usize, usize
 /// actually called with. They are `expect`s rather than a `Result` because a
 /// caller that reaches here has nothing left to hand back — the two columns
 /// were already promised a tile the moment [`coordinate_pair`] found them.
-fn point_map_tile_for(lon: &ColumnProfile, lat: &ColumnProfile, rule: &'static str) -> Tile {
+///
+/// `backdrop` is [`Tile`]'s field of that name: whether the countries are drawn
+/// behind the points, and if so whether the points reach below 60°S.
+fn point_map_tile_for(
+    lon: &ColumnProfile,
+    lat: &ColumnProfile,
+    rule: &'static str,
+    backdrop: Option<bool>,
+) -> Tile {
     let x = Field::new(&lon.name, FieldType::Quantitative);
     let y = Field::new(&lat.name, FieldType::Quantitative);
     let kind =
@@ -1233,8 +1295,13 @@ fn point_map_tile_for(lon: &ColumnProfile, lat: &ColumnProfile, rule: &'static s
     let binding = kind
         .bind(&[x.clone(), y.clone()])
         .expect("two measures fill the point map's two required slots");
+    let mut options = kind.options();
+    if let Some(below_60s) = backdrop {
+        options.set(chart_kinds::COUNTRIES_BACKDROP, true);
+        options.set(chart_kinds::POINTS_BELOW_60S, below_60s);
+    }
     let block = kind
-        .spec(&binding, &kind.options())
+        .spec(&binding, &options)
         .expect("the point map kind builds its spec");
     Tile {
         kind: kind.id,
@@ -1247,7 +1314,19 @@ fn point_map_tile_for(lon: &ColumnProfile, lat: &ColumnProfile, rule: &'static s
         },
         resampled: None,
         paired: Some((lat.name.clone(), y)),
+        backdrop,
     }
+}
+
+/// Whether any of `lat`'s values lies south of
+/// [`chart_kinds::ANTARCTIC_LATITUDE`], read off the minimum its profile
+/// measured. A profile with no minimum, or one that does not read as a number,
+/// answers no, and the countries behind the map leave Antarctica out.
+fn reaches_below_60s(lat: &ColumnProfile) -> bool {
+    lat.min
+        .as_deref()
+        .and_then(|min| min.trim().parse::<f64>().ok())
+        .is_some_and(|min| min < chart_kinds::ANTARCTIC_LATITUDE)
 }
 
 /// The temporal field a timestamp column is drawn through, and the step it is
@@ -1447,6 +1526,7 @@ fn tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height: u32) -
             indent,
             width,
             height,
+            tile.backdrop,
         ),
         // Unreachable: a tile's kind came from `single_column_kinds` or from
         // `point_map_tile_for`, and a kind reaching here from either one
