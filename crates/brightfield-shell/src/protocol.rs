@@ -4907,9 +4907,9 @@ pub struct PlaceTab {
 /// each was drawn and what the reader asked of one this frame.
 ///
 /// They take at most [`PLACES_MAX_SHARE`] of the pane and scroll in their own
-/// area past that, so a long list never squeezes the spine out. The current
-/// place is scrolled into view when it changes, and not on every frame, which
-/// would undo the reader's own scroll. Shared by the Protocol's spine and the
+/// area past that, so the spine keeps the rest of the pane however long the
+/// list. The current place is scrolled into view when it changes, and not on
+/// every frame, which would undo the reader's own scroll. Shared by the Protocol's spine and the
 /// model's, which the window draws beside the model pane.
 pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Option<PlaceAsk>) {
     let mut place_ask: Option<PlaceAsk> = None;
