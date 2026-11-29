@@ -31,7 +31,7 @@ const CONDITION: &str = "house_age > 28";
 const FILTER_STEP_SUFFIX: &str = "_filtered_by_house_age";
 
 /// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 4;
+const VERSIONS_AT: usize = 3;
 
 /// How long a run may take before a test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
@@ -1344,7 +1344,7 @@ impl Window {
     fn click_into_the_editor(&mut self) {
         let tab = self
             .app
-            .rail_name_rect(LEDGER_RAIL, 3)
+            .rail_name_rect(LEDGER_RAIL, 2)
             .expect("the ledger rail drew its editor tab")
             .center();
         self.click(tab);

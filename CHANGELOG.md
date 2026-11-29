@@ -9,6 +9,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 ## [Unreleased]
 
 - On macOS the window's title bar gives way to Brightfield's own title band: the close, minimise and zoom buttons sit at its left, the band moves the window when dragged and zooms it on a double-click, and the open Protocol's Name and Location fields move up into it from the locator band.
+- A data file's grid lives on the canvas beside its chart, shown and hidden by Split (⌘\). The ledger rail no longer has a Rows panel, and ⌘J, which moved the grid into it, is free.
 
 ## [0.1.9] - 2026-11-21
 

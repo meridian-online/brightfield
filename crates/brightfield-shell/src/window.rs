@@ -91,7 +91,7 @@ use crate::canvas::EguiCanvasHost;
 use crate::chart_item::PREDICATE_READOUT;
 use crate::column_header::GridDensity;
 use crate::column_profiles::{ColumnProfiles, ProfileRead};
-use crate::data_grid::{DATA, ROWS};
+use crate::data_grid::DATA;
 use crate::design::Mode;
 use crate::editor::EDITOR;
 use crate::inspector::{
@@ -3740,13 +3740,6 @@ pub struct MeridianApp {
     /// on the pane's own header band, and no document records it. A file opens
     /// on its rows.
     grid_layout: crate::app::GridLayout,
-    /// **Where the table's one grid draws** — beside the hero on the canvas,
-    /// or in the ledger rail's Rows spot. See [`crate::app::GridSpot`].
-    ///
-    /// Latched here beside [`Self::grid_layout`], and remembered per document
-    /// beside it: the layout is which way the grid reads the table and this is
-    /// where it sits. A file opens with the grid on the canvas.
-    grid_spot: crate::app::GridSpot,
     /// **What the canvas holds** — the graph, one view of one node, or a chart
     /// that is nobody's view.
     ///
@@ -4150,9 +4143,6 @@ pub struct MeridianApp {
     /// The `split-canvas` keystroke token, read off the registry at boot as
     /// the navigator's is.
     split_binding: Option<&'static str>,
-    /// The `move-grid` keystroke token, read off the registry at boot — same
-    /// rule as [`Self::home_binding`].
-    grid_binding: Option<&'static str>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
@@ -4491,11 +4481,6 @@ impl MeridianApp {
             .as_deref()
             .and_then(|id| layout.live().grid_layout_of(id))
             .unwrap_or_default();
-        // …and where the grid sits, off the same row for the same reason.
-        let grid_spot = opened_id
-            .as_deref()
-            .and_then(|id| layout.live().grid_spot_of(id))
-            .unwrap_or_default();
 
         // The restored tab strip is the authority over the model's default,
         // not the other way round. `ProtocolModel` boots with its sheet shut,
@@ -4577,7 +4562,6 @@ impl MeridianApp {
             canvas_scroll: 0.0,
             canvas_split,
             grid_layout,
-            grid_spot,
             // Reconciled from the documents on the next line, so the latch is
             // right before the first frame — a test that asks what a fresh
             // window holds should not have to draw one first.
@@ -4715,10 +4699,6 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == SPLIT_CANVAS)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
-            grid_binding: brightfield_keys::registry()
-                .iter()
-                .find(|v| v.longname == crate::data_grid::MOVE_GRID)
-                .and_then(brightfield_keys::VerbEntry::primary_key),
             run_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == RUN_PROTOCOL)
@@ -4811,11 +4791,6 @@ impl MeridianApp {
         app.apply_rail_defaults();
         app.say_folder_refused();
         app.say_refused(Ask::Now);
-        // The restored spot is put through the move rather than left as the
-        // field the struct literal wrote: the rail defaults above close the
-        // ledger for a one-step Protocol, and a grid whose spot is the ledger
-        // behind a closed ledger is drawn nowhere.
-        app.set_grid_spot(app.grid_spot);
         // Say what this document's load found, before its first frame. A
         // diagnostic that waits for the user to go looking is a diagnostic
         // that does not exist.
@@ -5835,16 +5810,6 @@ impl MeridianApp {
     /// of one step, and a caller that kept the sections the reader set would
     /// carry them over to a document they were not set on. The inspector rail's own default is the ledger's,
     /// copied rather than re-derived from a rule of its own.
-    ///
-    /// These are defaults, and a saved layout's grid spot comes after them:
-    /// [`Self::assemble`] applies them and then puts the restored grid spot
-    /// through [`Self::set_grid_spot`], which opens the ledger when the spot
-    /// is the ledger. So a saved layout that puts the grid in the ledger opens
-    /// the ledger at boot even beside a Protocol's panel tiles, which would
-    /// otherwise keep it shut: where the reader put the grid is the reader's
-    /// own choice, and it wins over the tiles' default. A later call, on a
-    /// document swap or on the way back from an open tile, applies the
-    /// defaults alone.
     fn apply_rail_defaults(&mut self) {
         if self.ledger_opens_collapsed() {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
@@ -6321,25 +6286,6 @@ impl MeridianApp {
         }
     }
 
-    /// **Where the table's one grid sits** — the canvas or the ledger. The
-    /// state the grid's spot switch is in, and what [`Self::move_grid`] flips.
-    #[must_use]
-    pub const fn grid_spot(&self) -> crate::app::GridSpot {
-        self.grid_spot
-    }
-
-    /// **Move the grid to its other spot** — the `move-grid` verb.
-    ///
-    /// Into the ledger, the rail opens on its Rows name, so the grid lands
-    /// somewhere a reader can see it rather than behind a collapsed strip; and
-    /// a canvas holding the node's grid view goes back to the node's
-    /// dashboard, because a grid in the ledger and a grid as the canvas would
-    /// be the same table drawn twice. Onto the canvas, the ledger is left
-    /// where it is: its Rows spot says where the grid went.
-    pub fn move_grid(&mut self) {
-        self.set_grid_spot(self.grid_spot.other());
-    }
-
     /// Open the ledger rail on `pane`, one of the panes the arrangement declares in it.
     fn open_ledger_on(&mut self, pane: ItemId) {
         if let Some(index) =
@@ -6349,34 +6295,6 @@ impl MeridianApp {
         {
             self.ledger_panel = index;
             self.collapsed.remove(&arrangement::LEDGER_RAIL);
-        }
-    }
-
-    /// Put the grid in `spot` — see [`Self::move_grid`].
-    fn set_grid_spot(&mut self, spot: crate::app::GridSpot) {
-        self.grid_spot = spot;
-        // The grid brought back to the canvas is drawn there: beside the
-        // chart, as a split, even when the split was closed, since a closed
-        // split leaves the grid nowhere else on the canvas.
-        if spot == crate::app::GridSpot::Canvas {
-            self.split_open = true;
-        }
-        if spot == crate::app::GridSpot::Ledger {
-            if let Some(rows) = region_panes(
-                arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL),
-            )
-            .iter()
-            .position(|item| *item == ROWS)
-            {
-                self.ledger_panel = rows;
-            }
-            self.collapsed.remove(&arrangement::LEDGER_RAIL);
-            if let (CanvasHolds::View { .. }, Some(table)) =
-                (&self.canvas_holds, self.protocol.doc.model.table().cloned())
-            {
-                self.canvas_holds =
-                    opening_canvas(self.protocol.doc.model.dashboard().cloned(), table);
-            }
         }
     }
 
@@ -7620,9 +7538,7 @@ impl MeridianApp {
         // without it, so the spine's ⌘B read first would take ⌘⌥B.
         self.inspector_key(&ctx);
         self.navigator_key(&ctx);
-        // The grid's move, on the same gate: a window verb, wherever focus is.
-        self.grid_key(&ctx);
-        // The run, on the same gate and for the same reason.
+        // The run, on the same gate: a window verb, wherever focus is.
         self.run_key(&ctx);
         // The ribbon's tabs and collapse, on the same gate.
         self.ribbon_keys(&ctx);
@@ -8345,18 +8261,12 @@ impl MeridianApp {
             let drawn_layout = self.drawn_grid_layout();
             let mut canvas_split = self.canvas_split;
             let mut picks = RegionPicks::default();
-            // **Where the one grid draws this frame**, decided before either of
-            // its spots draws, because the ledger draws before the canvas and
-            // has to know whether the canvas is about to draw the grid. The
-            // canvas draws it as the node's grid view, or beside the hero when
-            // the grid's spot is the canvas and the canvas holds the pane
-            // group; every other frame the ledger's Rows spot is where it
-            // draws. One answer read by both spots is what keeps it to one
-            // grid per frame.
+            // **Whether the canvas draws the grid this frame**: as the node's
+            // grid view, or beside the hero while the canvas is split and holds
+            // the pane group. Every other frame it draws nowhere.
             let canvas_draws_grid = !graph_on_canvas
                 && ((canvas_holds.view() == Some(NodeView::Grid) && grid_unheld.is_none())
                     || (self.split_open
-                        && self.grid_spot == crate::app::GridSpot::Canvas
                         && projections[projection].item == CHART
                         && self.charts.doc.stacked_tiles().is_some()));
             self.charts.doc.begin_grid_frame();
@@ -8399,7 +8309,6 @@ impl MeridianApp {
                 EDITOR,
                 CHART,
                 DATA,
-                ROWS,
             ] {
                 if let Some(tile) = ws.tile_of(PaneKey::new(item)) {
                     headed.insert(tile);
@@ -8419,30 +8328,17 @@ impl MeridianApp {
             // `a_rail_reopens_at_the_extent_it_was_dragged_to` measures.
             // egui's own `Panel::show_switched` carries the same rule as a
             // `debug_assert`.
-            //
-            // Open, it is one of two ids again, for the same reason: **the rail
-            // opens at the height of what it holds.** Holding the grid, it
-            // opens tall enough for `LEDGER_GRID_ROWS` of its rows; holding
-            // the run record, at the declared default. Each id keeps its own
-            // dragged height, so a rail dragged over the grid does not carry
-            // that height to the Log, nor the Log's back to the grid.
-            let ledger_holds = if ledger_panes[ledger_panel] == ROWS && !canvas_draws_grid {
-                LedgerHolds::Grid
-            } else {
-                LedgerHolds::Record
-            };
             let ledger_panel_widget = if ledger_collapsed {
                 Panel::bottom(panel_id(ledger, true))
                     .resizable(false)
                     .exact_size(rail_collapsed(ledger))
             } else {
-                Panel::bottom(panel_id(ledger, false).with(ledger_holds))
-                    .default_size(ledger_open_extent(ledger, ledger_holds, drawn_layout, mode))
+                Panel::bottom(panel_id(ledger, false))
+                    .default_size(rail_default(ledger))
                     .min_size(rail_min(ledger))
                     .resizable(true)
             };
             let mut ledger_strip = None;
-            let mut ledger_grid_body: Option<egui::Rect> = None;
             let drawn = ledger_panel_widget
                 .frame(chrome::region_frame(ledger.frame, ui, mode))
                 .show(ui, |ui| {
@@ -8490,28 +8386,14 @@ impl MeridianApp {
                     // **Which document owns this pane**, asked of the registries
                     // rather than of a list of ids written here. The rail draws
                     // panes of both documents — Log and Quality are the
-                    // protocol's, Rows and the Editor the chart's — and a
+                    // protocol's, the Editor and Versions the chart's — and a
                     // literal `item == …` here is a second declaration of which
-                    // is which, one a fifth pane joins the arrangement without.
+                    // is which, one a new pane joins the arrangement without.
                     // `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
                     // reddens when a pane reaches the wrong arm: the item is
                     // not in that document's map, so nothing draws and the
                     // empty state it reads is not there.
-                    if ledger_holds == LedgerHolds::Grid {
-                        // **The grid itself, in the Rows spot** — not a second
-                        // grid, but the one the canvas is not drawing.
-                        ledger_grid_body = Some(draw_ledger_grid_pane(
-                            ui,
-                            body,
-                            charts,
-                            ws,
-                            mode,
-                            focused,
-                            &mut requests,
-                            affordances,
-                            drawn_layout,
-                        ));
-                    } else if protocol.items.contains_key(&PaneKey::new(item)) {
+                    if protocol.items.contains_key(&PaneKey::new(item)) {
                         draw_protocol_pane(
                             ui,
                             body,
@@ -8831,24 +8713,16 @@ impl MeridianApp {
                         // left standing would have the grid item paint a band
                         // over them on the next frame it is asked for one.
                         //
-                        // And with the grid in the ledger, the hero has the
-                        // canvas to itself, whichever way the grid reads.
+                        // And with the split closed, the hero has the canvas
+                        // to itself, whichever way the grid reads.
                         let grid_here = canvas_draws_grid;
                         let transposed =
                             grid_here && drawn_layout == crate::app::GridLayout::Columns;
-                        // With the grid in the ledger and its saved layout
-                        // columns, `draw_ledger_grid_pane` has already drawn
-                        // the transposed rows into `ledger_grid_body`, and the
-                        // page below is composed with that rect as its second
-                        // view.
-                        let ledger_transposed = !grid_here
-                            && drawn_layout == crate::app::GridLayout::Columns
-                            && ledger_grid_body.is_some();
                         if grid_here {
                             charts.doc.grid_density =
                                 (stacked.is_some() && !transposed).then_some(GridDensity::Compact);
                         }
-                        if !((transposed || ledger_transposed) && stacked.is_some()) {
+                        if !(transposed && stacked.is_some()) {
                             // …and the rows the transposed layout drew are a
                             // record of a pane this frame is not drawing. Left
                             // standing they would report a layout the reader
@@ -8973,7 +8847,6 @@ impl MeridianApp {
                                     split,
                                     drawn_layout,
                                     grid_here,
-                                    ledger_grid_body,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
@@ -9070,7 +8943,7 @@ impl MeridianApp {
             // grid.
             //
             // A frame that began on the chart's page and drew no split (the
-            // grid in the ledger, the model, a statement's preview) puts focus
+            // split closed, the model, a statement's preview) puts focus
             // back too. Read off the frame's own start rather than the latch
             // now, because a `split-canvas` from the grid moves the latch to
             // the chart's page before its first split frame is drawn.
@@ -9102,16 +8975,6 @@ impl MeridianApp {
             if let Some(next) = picks.projection {
                 self.projection = next;
             }
-            // The grid's spot switch, in whichever spot drew it.
-            if let Some(spot) = self
-                .charts
-                .doc
-                .grid_spot_switch
-                .as_ref()
-                .and_then(|drawn| drawn.picked)
-            {
-                self.set_grid_spot(spot);
-            }
             // A name picked in a collapsed rail's strip reopens it. Picking a
             // pane you cannot see is a gesture with no result, and the strip
             // stays live while the rail is down precisely so it is a way back
@@ -9119,11 +8982,6 @@ impl MeridianApp {
             if let Some(next) = picks.ledger {
                 self.ledger_panel = next;
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);
-                // The Rows name is the ledger's handle on the grid: picking it
-                // brings the grid here, rather than opening a second one.
-                if ledger_panes.get(next) == Some(&ROWS) {
-                    self.set_grid_spot(crate::app::GridSpot::Ledger);
-                }
             }
             if picks.inspector.is_some() {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
@@ -10096,10 +9954,7 @@ impl MeridianApp {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
             }
-            CanvasHolds::View { node, .. } => {
-                if self.protocol.doc.model.table() == Some(node) {
-                    self.grid_spot = crate::app::GridSpot::Canvas;
-                }
+            CanvasHolds::View { .. } => {
                 self.graph_reached_from = None;
             }
             CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => {
@@ -10300,11 +10155,6 @@ impl MeridianApp {
         let taken = match verb {
             SHOW_GRID => match table {
                 Some(node) => {
-                    // The held table's grid is the one grid, so it leaves the
-                    // ledger, as a click on its `grid` row does.
-                    if self.protocol.doc.model.table() == Some(&node) {
-                        self.grid_spot = crate::app::GridSpot::Canvas;
-                    }
                     self.graph_reached_from = None;
                     self.canvas_holds = CanvasHolds::View {
                         node,
@@ -10338,13 +10188,11 @@ impl MeridianApp {
     ///
     /// A split pairs the chart a generated dashboard draws with the rows of
     /// the table it reads, so there is one for the held dashboard and nothing
-    /// else on the canvas. `None` while the split is closed, the grid is in
-    /// the ledger, the model or a panel holds the canvas, or the chart has no
-    /// tiles to draw as the pair.
+    /// else on the canvas. `None` while the split is closed, the model or a
+    /// panel holds the canvas, or the chart has no tiles to draw as the pair.
     #[must_use]
     pub fn split_partner(&self) -> Option<CanvasHolds> {
         if !self.split_open
-            || self.grid_spot != crate::app::GridSpot::Canvas
             || self.tiles.is_some()
             || self.model.as_ref().is_some_and(ModelDoc::shown)
             || self.model_behind_grid()
@@ -10393,8 +10241,7 @@ impl MeridianApp {
     ///
     /// Split, the node in focus keeps its pane and its other activity opens
     /// beside it: the chart beside a table's grid, the rows beside a chart.
-    /// The grid comes onto the canvas for it, as Grid brings it. Where the
-    /// node has no other activity the window can draw, nothing changes.
+    /// Where the node has no other activity the window can draw, nothing changes.
     fn split_canvas(&mut self, ctx: &egui::Context) -> bool {
         if !matches!(
             self.availability_of(SPLIT_CANVAS),
@@ -10414,12 +10261,7 @@ impl MeridianApp {
             ctx.request_repaint();
             return true;
         }
-        let before = (
-            self.split_open,
-            self.grid_spot,
-            self.canvas_holds.clone(),
-            self.split_focus,
-        );
+        let before = (self.split_open, self.canvas_holds.clone(), self.split_focus);
         // From a table's grid, its chart opens beside it and the grid keeps
         // focus; from a chart, its rows open beside it.
         if let CanvasHolds::View {
@@ -10438,14 +10280,8 @@ impl MeridianApp {
             self.split_focus = NodeActivity::Chart;
         }
         self.split_open = true;
-        self.grid_spot = crate::app::GridSpot::Canvas;
         if self.split_partner().is_none() {
-            (
-                self.split_open,
-                self.grid_spot,
-                self.canvas_holds,
-                self.split_focus,
-            ) = before;
+            (self.split_open, self.canvas_holds, self.split_focus) = before;
             return false;
         }
         ctx.request_repaint();
@@ -10486,21 +10322,6 @@ impl MeridianApp {
                 self.answered(longname);
                 self.chart_picture(ctx, longname);
             }
-        }
-    }
-
-    /// Move the grid to its other spot if the registry's `move-grid` keystroke
-    /// is down this frame. Gated exactly as [`Self::home_key`] is.
-    fn grid_key(&mut self, ctx: &egui::Context) {
-        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        if self.grid_binding.is_some_and(|t| consume_token(ctx, t))
-            && !self.refuse_key(ctx, crate::data_grid::MOVE_GRID)
-        {
-            self.answered(crate::data_grid::MOVE_GRID);
-            self.move_grid();
-            ctx.request_repaint();
         }
     }
 
@@ -11823,13 +11644,6 @@ impl MeridianApp {
             _ => None,
         };
         if let Some(holds) = holds {
-            // The held table's grid is the one grid, so it leaves the ledger,
-            // as Grid does.
-            if matches!(holds, CanvasHolds::View { .. })
-                && self.protocol.doc.model.table() == Some(&node)
-            {
-                self.grid_spot = crate::app::GridSpot::Canvas;
-            }
             self.graph_reached_from = None;
             self.canvas_holds = holds;
         }
@@ -14273,14 +14087,6 @@ impl MeridianApp {
                     .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
             );
         }
-        if let Some(switch) = &doc.grid_spot_switch {
-            controls.extend(
-                switch
-                    .states
-                    .iter()
-                    .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
-            );
-        }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
         if let Some(band) = &self.charts.shelf.drawn {
@@ -14438,15 +14244,6 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == RELOAD_DATA => {
                     self.reload_data_file(ctx);
                 }
-                // move-grid is the window's too: the grid's two spots are a
-                // chart pane and a rail, and neither document's model owns
-                // where the rail's panes are. Intercepted above the branch so
-                // it moves the grid whether the canvas holds a chart or the
-                // graph.
-                Request::Verb(verb) if verb.as_str() == crate::data_grid::MOVE_GRID => {
-                    self.move_grid();
-                    ctx.request_repaint();
-                }
                 // run-protocol is the window's: it writes the spec, starts a
                 // worker and later replaces the Protocol document, none of
                 // which either document's model can do to itself.
@@ -14599,19 +14396,6 @@ impl MeridianApp {
         // `reconcile_canvas_holds` is what refuses a view of a node the
         // documents no longer have — one rule for that, not two.
         if let Some(pick) = self.protocol.doc.take_canvas_pick() {
-            // The table's `grid` row is a way back for the grid as well as a
-            // view of the node: the grid it puts on the canvas is the one grid,
-            // so it is no longer in the ledger. Another node's grid is not that
-            // grid — the engine holds one table — and leaves it where it is.
-            if let CanvasHolds::View {
-                node,
-                view: NodeView::Grid,
-            } = &pick
-            {
-                if self.protocol.doc.model.table() == Some(node) {
-                    self.grid_spot = crate::app::GridSpot::Canvas;
-                }
-            }
             self.canvas_holds = pick;
             ctx.request_repaint();
         }
@@ -15334,14 +15118,9 @@ impl MeridianApp {
         // row for the Protocol the window is.
         let name = self.subject_name();
         let run = self.recorded_run_state();
-        self.layout.live_mut().remember(
-            id,
-            &name,
-            run,
-            self.grid_layout,
-            self.grid_spot,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(id, &name, run, self.grid_layout, now_secs());
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),
@@ -17678,22 +17457,16 @@ impl MeridianApp {
     fn remember_own_protocol(&mut self, dir: &std::path::Path, restore: bool) {
         let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
         let grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
-        let grid_spot = self.layout.live().grid_spot_of(&id).unwrap_or_default();
         if restore {
             self.grid_layout = grid_layout;
-            self.set_grid_spot(grid_spot);
+            self.split_open = true;
         }
         let run = crate::door_tree::run_state(dir);
         // And what the next launch reopens, as it was last saved.
         self.layout.live_mut().reopen_protocol_at(dir);
-        self.layout.live_mut().remember(
-            &id,
-            &display_name(dir),
-            run,
-            grid_layout,
-            grid_spot,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(&id, &display_name(dir), run, grid_layout, now_secs());
     }
 
     /// Raise the banner that names what did not follow `to`, done, when anything did not: the
@@ -18265,7 +18038,6 @@ impl MeridianApp {
                     &name,
                     run,
                     self.grid_layout,
-                    self.grid_spot,
                     now_secs(),
                 );
                 self.save_chart_beside_protocol(&source);
@@ -19805,14 +19577,9 @@ impl MeridianApp {
         let name = self.protocol.doc.model.protocol.clone();
         let run = self.recorded_run_state();
         let id = remembered_id(&spec);
-        self.layout.live_mut().remember(
-            &id,
-            &name,
-            run,
-            self.grid_layout,
-            self.grid_spot,
-            now_secs(),
-        );
+        self.layout
+            .live_mut()
+            .remember(&id, &name, run, self.grid_layout, now_secs());
         let opened = if beyond.is_some() {
             format!(
                 "Opened {}, restricted: this edition can't run it",
@@ -20138,17 +19905,11 @@ impl MeridianApp {
         // what `GridLayout::default()` is.
         let id = remembered_id(path);
         self.grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
-        // Through the move, for the reason the constructor gives: `adopt_boot`
-        // has just re-applied the rail defaults, which close the ledger.
-        self.set_grid_spot(self.layout.live().grid_spot_of(&id).unwrap_or_default());
-        self.layout.live_mut().remember(
-            &id,
-            &name,
-            run,
-            self.grid_layout,
-            self.grid_spot,
-            now_secs(),
-        );
+        // The Protocol opens on its own page, which is the split.
+        self.split_open = true;
+        self.layout
+            .live_mut()
+            .remember(&id, &name, run, self.grid_layout, now_secs());
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),
@@ -20503,7 +20264,6 @@ impl MeridianApp {
                         name: display_name(dir),
                         run: *run,
                         grid_layout: Default::default(),
-                        grid_spot: Default::default(),
                         opened_at: 0,
                     };
                     self.door_row(ui, width, &recent, now, Some(*depth), sem, requests);
@@ -21448,66 +21208,6 @@ fn rail_default(region: &Region) -> f32 {
     }
 }
 
-/// What the open ledger rail holds, as far as its height is concerned: the
-/// grid in its *Rows* spot, or one of the other panes. The key its open
-/// panel's id is derived with, so each keeps the height it was dragged to.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum LedgerHolds {
-    /// *Log*, *Quality*, the *Editor*, *Versions*, or the *Rows* spot saying
-    /// where the grid went — the panes that open at the rail's declared
-    /// default.
-    Record,
-    /// The grid, drawn in the *Rows* spot.
-    Grid,
-}
-
-/// What the open ledger rail opens at, holding `holds`.
-///
-/// Holding the grid: the chrome above the grid's first data row — the rail's
-/// tab strip, the pane's header band and inset, and the compact column band
-/// the grid draws in this spot — then
-/// [`arrangement::LEDGER_GRID_ROWS`] rows at [`crate::data_grid::row_height`],
-/// then, in the rows `layout`, the row at the grid's foot
-/// ([`crate::grid_foot::FOOT_BAND_HEIGHT`]), then the rail's foot. The foot is the band the status rail floats in or the
-/// pane's own inset, whichever is taller, and not the two summed: the floating
-/// band lies over the inset, so summing them leaves a slice of a sixth row
-/// showing above the band. Each term is the function that draws it, so a
-/// change to any of them moves the height with it and the count of rows
-/// holds. Held at or above the rail's declared default, so the grid's spot
-/// opens no shorter than the record panes —
-/// `no_ledger_pane_opens_shorter_than_it_did`.
-///
-/// # Panics
-///
-/// If the region is not a rail — as [`band_extent`].
-fn ledger_open_extent(
-    ledger: &Region,
-    holds: LedgerHolds,
-    layout: crate::app::GridLayout,
-    mode: Mode,
-) -> f32 {
-    let declared = rail_default(ledger);
-    if holds == LedgerHolds::Record {
-        return declared;
-    }
-    let above = chrome::rail_selector_height()
-        + chrome::header_band_height()
-        + chrome::pane_content_inset()
-        + crate::column_header::column_header_frame(GridDensity::Compact, mode).extent();
-    let rows = f32::from(arrangement::LEDGER_GRID_ROWS) * crate::data_grid::row_height();
-    let status =
-        overlay_extent(arrangement::default_arrangement().expect_region(arrangement::STATUS_BAND));
-    let foot = chrome::pane_content_inset().max(status);
-    // The row at the grid's foot is drawn under the rows layout's table only;
-    // the columns layout draws none.
-    let band = if layout == crate::app::GridLayout::Rows {
-        crate::grid_foot::FOOT_BAND_HEIGHT
-    } else {
-        0.0
-    };
-    (above + rows + band + foot).ceil().max(declared)
-}
-
 /// What a rail refuses to narrow past.
 ///
 /// # Panics
@@ -21662,7 +21362,6 @@ fn own_protocol_recent(dir: &std::path::Path, id: String) -> Recent {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         run: RunState::NeverRun,
         grid_layout: Default::default(),
-        grid_spot: Default::default(),
         opened_at,
     }
 }
@@ -22684,14 +22383,13 @@ fn draw_canvas_pane_group(
     split: f32,
     layout: crate::app::GridLayout,
     grid_here: bool,
-    ledger_rect: Option<egui::Rect>,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> (CanvasPanes, Option<crate::app::GridLayout>) {
-    // With the grid in the ledger the hero pane is the whole canvas — the
-    // grid view's one pane, in reverse.
+    // With the split closed the hero pane is the whole canvas — the grid
+    // view's one pane, in reverse.
     let rects = if grid_here {
         canvas_pane_rects(body, split)
     } else {
@@ -22720,61 +22418,6 @@ fn draw_canvas_pane_group(
     // The grid pane's frame comes after the page below, so its own fill and
     // header band are not painted over by anything the composition overruns
     // its clip with.
-
-    // **With the grid in the ledger and its saved layout columns**, the page
-    // is composed as `draw_transposed_pane_group` composes it, with the
-    // ledger's grid body as the second view: the tiles are laid out at a
-    // row's width and their rects rehomed into `ledger_rect`. The clip stays
-    // the hero's, so nothing of the page is painted outside the canvas from
-    // here. `draw_ledger_grid_pane` paints the rehomed picture and the numbers
-    // beside it, from the views this call writes.
-    let ledger_transposed = (!grid_here)
-        .then_some(())
-        .and(ledger_rect)
-        .filter(|_| layout == crate::app::GridLayout::Columns);
-    if let Some(second) = ledger_transposed {
-        let summaries = (second.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
-        let tile_width = (second.width() - summaries).max(1.0);
-        charts.doc.set_page_widths(map_body.width(), tile_width);
-        let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-        let from_x = map_body.width() + gutter;
-        charts.doc.pane_views = Some(crate::app::PaneViews {
-            first: map_body,
-            second,
-            by: 0.0,
-            from_x,
-            split: crate::app::PaneSplit::Rehomed { lead: summaries },
-        });
-        let laid = egui::Rect::from_min_size(
-            map_body.min,
-            egui::vec2(from_x + tile_width, map_body.height()),
-        );
-        draw_chart_body(
-            ui,
-            laid,
-            map_body,
-            charts,
-            ws,
-            item,
-            mode,
-            focused,
-            requests,
-            affordances,
-        );
-        let panes = CanvasPanes {
-            panes: vec![CanvasPane {
-                name: "map",
-                activity: crate::node_activity::NodeActivity::Chart,
-                rect: map_rect,
-                header: pane_header_of(map_rect, hero_body),
-                body: map_body,
-            }],
-            rows_note: None,
-            page: charts.doc.raster_rect,
-            headers: Vec::new(),
-        };
-        return (panes, None);
-    }
 
     // The page: the hero at the pane's own content width, the spec's tile
     // column past the gutter, and the clip at the hero pane so only the first
@@ -22844,13 +22487,7 @@ fn draw_canvas_pane_group(
     } else {
         record_layout_switch(ui, charts, grid_header, layout, mode)
     };
-    // …the spot switch beside it, in what that control leaves of the band…
-    let spot_band = band_less_switch(
-        grid_header,
-        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-    );
-    record_spot_switch(ui, charts, spot_band, crate::app::GridSpot::Canvas, mode);
-    // …and what the grid could not fit, inside what the two controls leave of
+    // …and what the grid could not fit, inside what that control leaves of
     // the band. Read off the cells the table drew — this frame's — rather than
     // off the widths it was handed.
     let rows_note = charts
@@ -22860,8 +22497,8 @@ fn draw_canvas_pane_group(
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
         .map(|text| {
             let mut band = band_less_switch(
-                spot_band,
-                charts.doc.grid_spot_switch.as_ref().map(|s| s.rect),
+                grid_header,
+                charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
             );
             if let Some(right) = grid_right {
                 band.min.x = (right + spacing::SPACE_4).min(band.max.x);
@@ -23000,11 +22637,6 @@ fn draw_transposed_pane_group(
         crate::app::GridLayout::Columns,
         mode,
     );
-    let spot_band = band_less_switch(
-        grid_header,
-        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-    );
-    record_spot_switch(ui, charts, spot_band, crate::app::GridSpot::Canvas, mode);
     let panes = CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -23679,139 +23311,6 @@ fn draw_word_switch<T: Copy + PartialEq>(
         states.push((state, seg));
     }
     Some((outer, states, picked))
-}
-
-/// The two spots the grid's spot switch offers, in the order drawn — the one a
-/// file opens on first.
-const GRID_SPOTS: [crate::app::GridSpot; 2] =
-    [crate::app::GridSpot::Canvas, crate::app::GridSpot::Ledger];
-
-/// The words the spot switch offers on hover: what moving the grid does.
-fn spot_switch_hover() -> String {
-    "grid: beside the chart, or in the ledger".to_string()
-}
-
-/// Draw **the grid's spot switch** on `band`, and record it — with the spot a
-/// click picked — on the document, where the window reads the pick once the
-/// frame has drawn. `active` is the spot the grid beneath the band is in.
-///
-/// On the grid's own header band in both spots, so the move is reachable from
-/// whichever spot holds the grid: from the canvas it sends the grid to the
-/// ledger, and from the ledger it brings it back.
-fn record_spot_switch(
-    ui: &mut egui::Ui,
-    charts: &mut ChartView,
-    band: egui::Rect,
-    active: crate::app::GridSpot,
-    mode: Mode,
-) {
-    let hover = spot_switch_hover();
-    let states: Vec<_> = GRID_SPOTS.iter().map(|s| (*s, s.word())).collect();
-    charts.doc.grid_spot_switch =
-        draw_word_switch(ui, band, &states, active, "grid-spot-switch", &hover, mode).map(
-            |(rect, states, picked)| crate::app::SpotSwitchDrawn {
-                rect,
-                states,
-                active,
-                hover,
-                picked: picked.filter(|spot| *spot != active),
-            },
-        );
-}
-
-/// Draw **the grid in the ledger rail's Rows spot**: the pane the canvas draws
-/// beside the hero, under the same `pane_frame`, the same header band and the
-/// same [`DATA`] item — so it is that pane moved, not a second grid.
-///
-/// Its band carries the spot switch reading *ledger*, which is the way back to
-/// the canvas from here, and the `N of M columns` note in what that leaves.
-/// The column header band draws compact, as it does beneath the hero: the
-/// ledger is a short rail, and the density follows the place.
-///
-/// **Transposed, this draws no table**: one row per tiled column, its
-/// histogram and its numbers, as [`draw_transposed_pane_group`] draws them on
-/// the canvas. This function returns its own body rect, and
-/// `draw_canvas_pane_group` composes the page with that rect as the second of
-/// its [`crate::app::PaneViews`], so the tiles' rects are rehomed here.
-///
-/// **The picture is painted here, not by the chart item.** `chart_item`'s
-/// second paint of the page is clipped by the canvas `Ui`, and egui
-/// intersects a painter's clip with its `Ui`'s, so a second view standing
-/// outside the canvas gets an empty clip. This rail's `Ui` does own the rect,
-/// so it paints the same texture through the same translation.
-///
-/// It reads the views and the raster rect the canvas wrote in the frame
-/// before, because this rail draws before the canvas (see
-/// `canvas_draws_grid`'s note). The texture's contents are this frame's, since
-/// it is sampled when the frame renders. Until the canvas has composed into
-/// this body, `views.second` is some other box and nothing is painted.
-#[allow(clippy::too_many_arguments)]
-fn draw_ledger_grid_pane(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    charts: &mut ChartView,
-    ws: &Workspace,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
-    grid_layout: crate::app::GridLayout,
-) -> egui::Rect {
-    let subject = Subject::new(
-        grid_pane_title(&charts.doc),
-        brightfield_workbench::subject::Icon("table"),
-        brightfield_keys::BindingContext::Workspace,
-    );
-    let body = pane_body(ui, rect, &subject, mode);
-    let header = pane_header_of(rect, body);
-    record_spot_switch(ui, charts, header, crate::app::GridSpot::Ledger, mode);
-    if grid_layout == crate::app::GridLayout::Columns {
-        // The pictures first and the numbers over them, the canvas's order.
-        let rehomed = charts.doc.pane_views.filter(|views| views.second == body);
-        if let (Some(views), Some(page), Some(texture)) =
-            (rehomed, charts.doc.raster_rect, charts.doc.canvas_texture())
-        {
-            ui.painter().with_clip_rect(body).image(
-                texture,
-                page.translate(views.moved(page)),
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
-        charts.doc.transposed_rows = draw_row_summaries(ui, charts, body, mode);
-        return body;
-    }
-    charts.doc.transposed_rows.clear();
-    charts.doc.set_min_page_height(0.0);
-    charts.doc.grid_density = Some(GridDensity::Compact);
-    // The ledger reaches the window's foot, where the status band floats over
-    // it, so the grid is drawn above the band: the row at the grid's foot
-    // would otherwise sit under it.
-    let status =
-        overlay_extent(arrangement::default_arrangement().expect_region(arrangement::STATUS_BAND));
-    let body = body.with_max_y(body.bottom().min(rect.bottom() - status).max(body.top()));
-    draw_chart_body(
-        ui,
-        body,
-        body,
-        charts,
-        ws,
-        DATA,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
-    if let Some(drawn) = charts
-        .doc
-        .grid_drawn()
-        .filter(|drawn| drawn.some_column_is_off_screen())
-    {
-        let text = format!("{} of {} columns", drawn.on_screen(), drawn.columns);
-        let band = band_less_switch(header, charts.doc.grid_spot_switch.as_ref().map(|s| s.rect));
-        band_note(ui, band, &text, mode);
-    }
-    body
 }
 
 /// The icon the map pane's header carries: the point-map kind's own for a

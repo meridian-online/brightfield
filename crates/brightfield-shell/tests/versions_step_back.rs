@@ -36,8 +36,8 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 /// The chart file's name: the Protocol's name, which is the data file's stem.
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
-/// Where the ledger strip's Versions name is: the fifth.
-const VERSIONS_AT: usize = 4;
+/// Where the ledger strip's Versions name is: the fourth.
+const VERSIONS_AT: usize = 3;
 
 /// The local time the newest version is pinned to read, 14:02:50 on
 /// 2026-10-05: late in its minute, so a version a few seconds older reads 14:02
@@ -308,7 +308,7 @@ impl Session {
         let name = self
             .app
             .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew a fifth name")
+            .expect("the ledger strip drew a fourth name")
             .center();
         self.click(name);
         self.settle();

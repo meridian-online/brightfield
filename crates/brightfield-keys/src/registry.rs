@@ -303,7 +303,6 @@ const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
     Need::Selected(Selected::Chart),
     "Open a chart to copy or export it as a picture.",
 )];
-const NEEDS_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Rows))];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
 const NEEDS_CHART: &[Requirement] = &[A_CHART];
 const NEEDS_SELECTION: &[Requirement] = &[
@@ -1863,25 +1862,6 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Open the run quality output, per step, in the ledger rail",
             scores: None,
         },
-        // The table's one grid, moved between its two spots: beside the hero on
-        // the canvas, and the ledger rail's Rows spot. One verb for both
-        // directions, because it is one grid and one fact about where it is —
-        // not a pane per spot, each with its own show/hide. Global, so it
-        // reaches the grid from whichever spot holds it, and from the rest of
-        // the window, and it is the toggle both spots' item specs name.
-        VerbEntry {
-            longname: "move-grid",
-            label: "Move grid",
-            needs: NEEDS_ROWS,
-            tier: CommandTier::View,
-            binding_specs: vec![global("cmd-j")],
-            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
-            drives: D::RuntimeDispatch,
-            status: VerbStatus::Built,
-            reserved_reason: None,
-            help: "Move the grid between the canvas and the ledger",
-            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 4, motor_note: "cmd-j = the bottom dock (Zed workspace::ToggleBottomDock, VS Code togglePanel); here it moves the grid into the bottom rail and back" }),
-        },
         // The dev-flagged design gallery tab, on the same terms as the pane
         // toggles above: a centre tab must name its show/hide verb (the
         // item-registry audit enforces it) and the shell may not invent one.
@@ -2455,6 +2435,22 @@ mod tests {
         assert_eq!(verb.binding_specs[0].context, BindingContext::Global);
     }
 
+    /// `cmd-j` moved the grid between the canvas and the ledger. The grid now lives on the canvas,
+    /// shown and hidden by the split, so the chord is free for a later verb and no verb binds it.
+    #[test]
+    fn cmd_j_is_free() {
+        let bound: Vec<&str> = keymap_bindings(&registry())
+            .into_iter()
+            .filter(|b| b.keystrokes == "cmd-j")
+            .map(|b| b.longname)
+            .collect();
+        assert!(bound.is_empty(), "cmd-j is bound to {bound:?}");
+        assert!(
+            !registry().iter().any(|v| v.longname == "move-grid"),
+            "move-grid is still in the registry"
+        );
+    }
+
     fn is_kebab_case(s: &str) -> bool {
         !s.is_empty()
             && s.chars()
@@ -2713,7 +2709,6 @@ mod tests {
             "open-chart-versions",
             "open-run-log",
             "open-run-quality",
-            "move-grid",
             "toggle-gallery",
             "cycle-model-view",
             "show-model-diagram",
