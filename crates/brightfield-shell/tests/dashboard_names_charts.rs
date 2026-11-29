@@ -257,3 +257,15 @@ hconcat:
         "an inline first plot keeps its shelf even when the dashboard names charts"
     );
 }
+
+#[test]
+fn a_missing_chart_draws_its_sentence_without_a_mark_fault() {
+    let (app, _ctx, _keep) = window_over("hconcat:\n  - chart: pick\n  - chart: gone\n");
+    let doc = app.chart_doc();
+    assert_eq!(doc.composed.plots.len(), 2, "the placeholder is a plot");
+    assert!(
+        doc.composed.mark_faults.is_empty(),
+        "the sentence's text mark composed: {:?}",
+        doc.composed.mark_faults
+    );
+}

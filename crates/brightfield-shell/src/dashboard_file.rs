@@ -54,7 +54,18 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     let Some(root) = doc.as_mapping_mut() else {
         return Err("a dashboard is a YAML mapping".to_string());
     };
-    let mut joined = Joined::default();
+    let mut joined = Joined {
+        taken: root
+            .get("data")
+            .and_then(Value::as_mapping)
+            .map(|m| {
+                m.keys()
+                    .filter_map(|k| k.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ..Joined::default()
+    };
     for key in LAYOUT_KEYS {
         if let Some(list) = root.get_mut(key).and_then(Value::as_sequence_mut) {
             for child in list {
@@ -91,18 +102,24 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     })
 }
 
-/// Whether the first component of the layout, descending through the first
-/// entry of each `hconcat:` or `vconcat:`, is a `chart:` entry.
+/// Whether the first plot the layout draws is a `chart:` entry: the first
+/// entry, in order and through nested layouts, that yields a plot, skipping
+/// spacers, legends and the like.
 fn first_is_chart(node: &Value) -> bool {
-    if node.get("chart").is_some_and(Value::is_string) {
-        return true;
+    fn first_plot(node: &Value) -> Option<bool> {
+        if node.get("chart").is_some_and(Value::is_string) {
+            return Some(true);
+        }
+        if node.get("plot").is_some() {
+            return Some(false);
+        }
+        LAYOUT_KEYS.iter().find_map(|key| {
+            node.get(key)
+                .and_then(Value::as_sequence)
+                .and_then(|list| list.iter().find_map(first_plot))
+        })
     }
-    LAYOUT_KEYS.iter().any(|key| {
-        node.get(key)
-            .and_then(Value::as_sequence)
-            .and_then(|list| list.first())
-            .is_some_and(first_is_chart)
-    })
+    first_plot(node) == Some(true)
 }
 
 /// The keys whose lists hold a layout's components.
@@ -118,6 +135,8 @@ struct Joined {
     data: Mapping,
     params: Mapping,
     missing: Vec<String>,
+    /// The dashboard's own table names, which a generated one must not take.
+    taken: Vec<String>,
 }
 
 fn replace(node: &mut Value, charts_dir: &Path, joined: &mut Joined) {
@@ -142,7 +161,7 @@ fn replace(node: &mut Value, charts_dir: &Path, joined: &mut Joined) {
                 if !joined.missing.contains(&name) {
                     joined.missing.push(name.clone());
                 }
-                missing_plot(&name)
+                missing_plot(&name, joined)
             }
         };
         return;
@@ -180,21 +199,33 @@ fn read_chart(name: &str, charts_dir: &Path) -> Option<Mapping> {
     }
 }
 
-/// A plot of one text mark over one inline row, which says the chart is not
-/// there. The row is inline so the sentence needs no table of its own.
-fn missing_plot(name: &str) -> Value {
+/// A plot of one text mark over one row, which says the chart is not there.
+/// The row goes in the dashboard's own `data:` under a name no table of the
+/// dashboard or of another chart holds, because the engine reads rows from
+/// named tables and not from a mark's own list.
+fn missing_plot(name: &str, joined: &mut Joined) -> Value {
+    let mut n = 1;
+    let table = loop {
+        let candidate = format!("bf_missing_chart_{n}");
+        if !joined.taken.contains(&candidate) && !joined.data.contains_key(&candidate) {
+            break candidate;
+        }
+        n += 1;
+    };
     let sentence = MISSING_CHART.replace("{name}", name);
     let row = Mapping::from_iter([
         (Value::from("x"), Value::from(0)),
         (Value::from("y"), Value::from(0)),
         (Value::from("message"), Value::from(sentence)),
     ]);
+    joined.data.insert(
+        Value::from(table.clone()),
+        Value::Sequence(vec![Value::Mapping(row)]),
+    );
+    let source = Mapping::from_iter([(Value::from("from"), Value::from(table))]);
     let mark = Mapping::from_iter([
         (Value::from("mark"), Value::from("text")),
-        (
-            Value::from("data"),
-            Value::Sequence(vec![Value::Mapping(row)]),
-        ),
+        (Value::from("data"), Value::Mapping(source)),
         (Value::from("x"), Value::from("x")),
         (Value::from("y"), Value::from("y")),
         (Value::from("text"), Value::from("message")),
@@ -314,11 +345,17 @@ mod tests {
         assert!(kinds.iter().any(|k| k == "Text"), "{kinds:?}");
         let sentence = MISSING_CHART.replace("{name}", "gone");
         assert_eq!(sentence, "No chart named gone in charts/.");
-        let said = rows.iter().any(|d| match d {
-            MarkData::Inline(rows) => format!("{rows:?}").contains(&sentence),
-            MarkData::From { .. } => false,
+        let from = rows.iter().find_map(|d| match d {
+            MarkData::From { source, .. } if source.starts_with("bf_missing") => {
+                Some(source.clone())
+            }
+            _ => None,
         });
-        assert!(said, "no inline row reads {sentence:?}: {rows:?}");
+        let table = &spec.data[from.as_deref().expect("the mark reads a table")];
+        assert!(
+            format!("{:?}", table.kind).contains(&sentence),
+            "no row reads {sentence:?}: {table:?}"
+        );
     }
 
     #[test]
@@ -345,6 +382,13 @@ mod tests {
         assert!(named.hero_named);
         let inline = "hconcat:\n  - plot: [{mark: dot, data: [{a: 1}], x: a, y: a}]\n    width: 100\n    height: 100\n  - chart: a\n";
         assert!(!resolve(inline, dir.path()).expect("ok").hero_named);
+    }
+
+    #[test]
+    fn a_spacer_before_the_first_plot_does_not_hide_that_it_is_a_chart() {
+        let dir = charts(&[("a", CHART_A)]);
+        let text = "hconcat:\n  - hspace: 10\n  - chart: a\n";
+        assert!(resolve(text, dir.path()).expect("ok").hero_named);
     }
 
     #[test]
