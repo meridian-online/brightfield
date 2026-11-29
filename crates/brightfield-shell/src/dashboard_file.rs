@@ -22,6 +22,10 @@ pub struct Resolved {
     pub text: String,
     /// The names that had no file, in layout order, each once.
     pub missing: Vec<String>,
+    /// Whether the first component the layout places is a `chart:` entry, so
+    /// the plot the window treats as the hero belongs to a saved chart and not
+    /// to the dashboard's own text.
+    pub hero_named: bool,
 }
 
 /// Replace each `chart: <name>` entry of the dashboard `text` with the root
@@ -36,15 +40,20 @@ pub struct Resolved {
 /// `text` is not a YAML mapping.
 pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     let mut doc: Value = serde_yaml::from_str(text).map_err(|e| format!("not YAML: {e}"))?;
-    let Some(root) = doc.as_mapping_mut() else {
+    if !doc.is_mapping() {
         return Err("a dashboard is a YAML mapping".to_string());
-    };
+    }
     if chart_names(text).is_empty() {
         return Ok(Resolved {
             text: text.to_string(),
             missing: Vec::new(),
+            hero_named: false,
         });
     }
+    let hero_named = first_is_chart(&doc);
+    let Some(root) = doc.as_mapping_mut() else {
+        return Err("a dashboard is a YAML mapping".to_string());
+    };
     let mut joined = Joined::default();
     for key in LAYOUT_KEYS {
         if let Some(list) = root.get_mut(key).and_then(Value::as_sequence_mut) {
@@ -60,6 +69,11 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
         let into = root
             .entry(Value::from(section))
             .or_insert_with(|| Value::Mapping(Mapping::new()));
+        // A bare `data:` is null, which holds no entries rather than refusing
+        // the ones the charts bring.
+        if into.is_null() {
+            *into = Value::Mapping(Mapping::new());
+        }
         if let Some(into) = into.as_mapping_mut() {
             for (name, entry) in entries {
                 if !into.contains_key(&name) {
@@ -73,6 +87,21 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     Ok(Resolved {
         text,
         missing: joined.missing,
+        hero_named,
+    })
+}
+
+/// Whether the first component of the layout, descending through the first
+/// entry of each `hconcat:` or `vconcat:`, is a `chart:` entry.
+fn first_is_chart(node: &Value) -> bool {
+    if node.get("chart").is_some_and(Value::is_string) {
+        return true;
+    }
+    LAYOUT_KEYS.iter().any(|key| {
+        node.get(key)
+            .and_then(Value::as_sequence)
+            .and_then(|list| list.first())
+            .is_some_and(first_is_chart)
     })
 }
 
@@ -299,6 +328,23 @@ mod tests {
         let resolved = resolve(text, dir.path()).expect("resolves");
         assert_eq!(resolved.text, text);
         assert!(resolved.missing.is_empty());
+    }
+
+    #[test]
+    fn a_bare_data_section_still_takes_the_charts_entries() {
+        let dir = charts(&[("a", CHART_A)]);
+        let dashboard = "data:\nhconcat:\n  - chart: a\n";
+        let spec = parse(&resolve(dashboard, dir.path()).expect("resolves").text);
+        assert!(spec.data.contains_key("pts"));
+    }
+
+    #[test]
+    fn the_hero_is_named_only_when_the_first_component_is_a_chart_entry() {
+        let dir = charts(&[("a", CHART_A)]);
+        let named = resolve("hconcat:\n  - chart: a\n  - chart: a\n", dir.path()).expect("ok");
+        assert!(named.hero_named);
+        let inline = "hconcat:\n  - plot: [{mark: dot, data: [{a: 1}], x: a, y: a}]\n    width: 100\n    height: 100\n  - chart: a\n";
+        assert!(!resolve(inline, dir.path()).expect("ok").hero_named);
     }
 
     #[test]

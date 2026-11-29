@@ -68,7 +68,13 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("bf-dashboard-names-{}", std::process::id()));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bf-dashboard-names-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temp directory for the fixture");
         Self(dir)
@@ -194,5 +200,60 @@ fn a_dashboard_naming_two_charts_draws_both_and_they_cross_filter() {
         rows(&mut app),
         2,
         "a brush on the first chart narrows the second to the rows inside it"
+    );
+}
+
+/// A window over a saved Protocol whose dashboard file is `dashboard`, with the
+/// two charts in `charts/`, the hero pane's shelf band switched on.
+fn window_over(dashboard: &str) -> (MeridianApp, egui::Context, TempDir) {
+    let root = TempDir::new();
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("the data file's folder");
+    saved_protocol(&folder);
+    std::fs::write(
+        folder.join("panels").join("california_housing_sample.yaml"),
+        dashboard,
+    )
+    .expect("the dashboard is written");
+    let charts = folder.join("charts");
+    std::fs::create_dir_all(&charts).expect("the charts folder");
+    std::fs::write(charts.join("pick.yaml"), PICK).expect("a chart is written");
+    std::fs::write(charts.join("view.yaml"), VIEW).expect("a chart is written");
+    let manifest = folder.join("arcform.yaml");
+    let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .unwrap_or_else(|e| panic!("reopen {}: {e}", manifest.display()));
+    let mut app = MeridianApp::headless(boot, Mode::Light);
+    app.set_shelf_band_drawn(true);
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    (app, ctx, root)
+}
+
+#[test]
+fn a_first_plot_that_is_a_named_chart_is_offered_no_shelf_and_an_inline_one_is() {
+    // Both dashboards draw the same two plots; only where the first one's text
+    // lives differs.
+    let inline = "\
+hconcat:
+  - plot:
+      - mark: dot
+        data: [{ a: 1, b: 2 }, { a: 3, b: 4 }]
+        x: a
+        y: b
+    width: 300
+    height: 240
+  - chart: view
+";
+    let (named, ctx_named, _keep_named) = window_over(DASHBOARD);
+    assert!(
+        named.shelf_drawn().is_none(),
+        "the first plot is a `chart:` entry, so no shelf band is offered"
+    );
+    drop(ctx_named);
+
+    let (with_own, _ctx, _keep) = window_over(inline);
+    assert!(
+        with_own.shelf_drawn().is_some(),
+        "an inline first plot keeps its shelf even when the dashboard names charts"
     );
 }

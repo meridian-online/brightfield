@@ -21947,6 +21947,7 @@ fn load_saved_chart(
     );
     let mut live =
         crate::pipeline::LiveDashboard::load_parsed(parsed, Some(name), base.as_deref())?;
+    live.set_hero_named(resolved.hero_named);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.
@@ -23221,7 +23222,13 @@ pub(crate) const HERO_PLOT: usize = 0;
 
 pub(crate) fn hero_shelf_channels(doc: &ChartDoc) -> Option<ShelfChannels> {
     let path = &doc.composed.plots.get(HERO_PLOT)?.path;
-    let spec = doc.live_dashboard()?.spec();
+    let live = doc.live_dashboard()?;
+    // A plot that is only a `chart:` entry in the file has no text of its own
+    // for an edit to be placed into.
+    if live.hero_named() {
+        return None;
+    }
+    let spec = live.spec();
     let plot = brightfield_spec::edit::plot_at_path(spec, path)?;
     ShelfChannels::of_plot(plot)
 }
