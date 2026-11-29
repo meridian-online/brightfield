@@ -300,6 +300,11 @@ pub struct Seam {
     /// `true` for `finetype_validate` — a gate renders as a shield on its
     /// guarded edge, never as a lineage node.
     pub gate: bool,
+    /// What the step is for, in its author's words: the step's `description`
+    /// in the manifest, or its `narrative.doc` in a run record. The inspector
+    /// draws it when the step is picked. `None` for a step that gives none,
+    /// and for a family tile, which stands for several.
+    pub description: Option<String>,
 }
 
 /// A lineage edge between two assets.
@@ -530,6 +535,12 @@ fn decode_step(
             index,
             kind: seam_kind,
             gate,
+            description: step
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_string),
         },
     }
 }

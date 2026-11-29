@@ -6218,6 +6218,9 @@ impl Item<ProtocolDoc> for InspectorPane {
 /// names `y` when it is fed, and drops the clause when it is not: this pane
 /// draws on a data-file window too, where no keystroke reaches the model,
 /// and a hint for a key that does nothing is worse than no hint.
+/// The heading the Step section draws over a picked step's reason.
+pub const REASON_LABEL: &str = "Why";
+
 fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_grammar_fed: bool) {
     let sem = semantic(mode.is_dark());
     ui.label(
@@ -6261,6 +6264,19 @@ fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_gra
             "Fetched from outside the build — nothing in the protocol produces it.",
             false,
         ),
+    }
+
+    // Why the step is in the Protocol, in its author's words, beside the step
+    // it is the reason for: what it does follows in the Transform below.
+    if let Some(reason) = &facts.reason {
+        field(
+            ui,
+            mode,
+            REASON_LABEL,
+            reason,
+            "What this step is for in the Protocol, as its author wrote it.",
+            false,
+        );
     }
 
     if let Some(t) = &facts.transform {
@@ -6972,6 +6988,99 @@ mod tests {
     fn model() -> ProtocolModel {
         let inputs = load_protocol_offline(EDGAR).expect("load edgar_gleif");
         ProtocolModel::new(inputs, Flow::Vertical)
+    }
+
+    /// The text each shape painted, nested shapes included.
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// **Every step of every Protocol the front door opens says why it is in
+    /// the Protocol, and picking it draws that reason in the Step section.**
+    ///
+    /// The getting-started Protocols are there to show a newcomer how an
+    /// analysis is built, so a step that loses its reason, or a Step section
+    /// that stops drawing it, fails here. Each step's table is picked the way
+    /// a click on its row picks it, and the section is drawn in a headless
+    /// frame and read back as painted text.
+    #[test]
+    fn every_step_of_a_door_protocol_shows_its_reason_when_picked() {
+        let ctx = egui::Context::default();
+        let mut checked = 0;
+        for start in crate::starts::on_door() {
+            let Some(shipped) = &start.protocol else {
+                continue;
+            };
+            let text = shipped
+                .manifest()
+                .expect("a shipped Protocol ships its manifest");
+            let models: Vec<(&str, &str)> = shipped
+                .files
+                .iter()
+                .filter(|(path, _)| path.ends_with(".sql"))
+                .filter_map(|(path, bytes)| Some((*path, std::str::from_utf8(bytes).ok()?)))
+                .collect();
+            let manifest = brightfield_protocol::parse_manifest_str(text).expect("parses");
+            let inputs =
+                load_protocol_str(text, &models).unwrap_or_else(|e| panic!("{}: {e}", start.id));
+            let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            for step in &manifest.steps {
+                let reason = step
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| panic!("{}: step {} gives no reason", start.id, step.name));
+                let node = model
+                    .graph_collapsed
+                    .nodes
+                    .values()
+                    .find(|node| node.step.as_deref() == Some(step.name.as_str()))
+                    .map(|node| node.id.clone())
+                    .unwrap_or_else(|| panic!("{}: step {} has no node", start.id, step.name));
+                model.select_id(node);
+                let facts = model.inspector(None);
+                assert_eq!(
+                    facts.reason.as_deref(),
+                    Some(reason),
+                    "{}: picking {} carries its reason",
+                    start.id,
+                    step.name
+                );
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    inspector_body(ui, &facts, Mode::Light, true);
+                });
+                let painted = painted_text(&output.shapes);
+                assert!(
+                    painted.iter().any(|t| *t == REASON_LABEL.to_uppercase()),
+                    "{}: {} draws no {REASON_LABEL} heading in {painted:?}",
+                    start.id,
+                    step.name
+                );
+                assert!(
+                    painted.iter().any(|t| t == reason),
+                    "{}: {} draws no reason in {painted:?}",
+                    start.id,
+                    step.name
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 10,
+            "the door's Protocols have their steps: {checked}"
+        );
     }
 
     /// A theme switch invalidates the cached DAG raster, and does so through

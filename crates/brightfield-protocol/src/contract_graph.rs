@@ -457,6 +457,13 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 index,
                 kind: seam_kind(step),
                 gate: step.op_name() == Some(GATE_OP),
+                description: step
+                    .narrative
+                    .as_ref()
+                    .and_then(|n| n.doc.as_deref())
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string),
             },
         );
     }
