@@ -1017,10 +1017,12 @@ impl DotRenderer {
             scales.insert(Channel::Fill, ramp);
             return;
         }
-        // A log or quantile ramp is built from the rows drawn, not from their
-        // ends alone; a ramp of the other kind another layer built stays.
-        if let Some(fresh) = number_ramp_for(colour_scale, &values, scheme.stops()) {
-            match scales.get(Channel::Fill) {
+        // A log or quantile ramp is built from the rows drawn, widened over any
+        // earlier layer's ramp of its own kind; a ramp of the other kind another
+        // layer built stays.
+        let earlier = scales.get(Channel::Fill);
+        if let Some(fresh) = number_ramp_for(colour_scale, &values, scheme.stops(), earlier) {
+            match earlier {
                 Some(Scale::Linear { .. }) | None => scales.insert(Channel::Fill, fresh),
                 Some(existing)
                     if std::mem::discriminant(existing) == std::mem::discriminant(&fresh) =>
@@ -1064,11 +1066,14 @@ fn number_ramp_for(
     colour_scale: ColourScale,
     values: &[Option<f64>],
     stops: Vec<[f32; 4]>,
+    earlier: Option<&Scale>,
 ) -> Option<Scale> {
     let drawn: Vec<f64> = values.iter().flatten().copied().collect();
     match colour_scale {
-        ColourScale::Log => Scale::log_sequential(&drawn, stops),
-        ColourScale::Quantile { steps } => Scale::quantile(&drawn, &stops, steps),
+        ColourScale::Log => {
+            Scale::log_sequential(&drawn, stops).map(|fresh| fresh.log_widened_over(earlier))
+        }
+        ColourScale::Quantile { steps } => Scale::quantile_over(&drawn, earlier, &stops, steps),
         ColourScale::Linear | ColourScale::Diverging { .. } => None,
     }
 }
@@ -5843,7 +5848,12 @@ fn build_geo_fill_ramp(
     let Some(vals) = column_as_f64(batch, fill_col) else {
         return; // Utf8 fill → categorical colour path, untouched.
     };
-    if let Some(ramp) = number_ramp_for(colour_scale, &vals, scheme.stops()) {
+    if let Some(ramp) = number_ramp_for(
+        colour_scale,
+        &vals,
+        scheme.stops(),
+        scales.get(Channel::Fill),
+    ) {
         scales.insert(Channel::Fill, ramp);
         return;
     }
@@ -10904,5 +10914,81 @@ mod tests {
         };
         assert_eq!(ramp("f"), (-0.5, 999.99), "fixture check");
         assert_eq!(ramp("d"), ramp("f"));
+    }
+
+    // --- log and quantile ramps over more than one layer ---
+
+    fn fill_batch(values: &[f64]) -> RecordBatch {
+        use arrow::datatypes::{Field, Schema};
+        let schema = std::sync::Arc::new(Schema::new(vec![Field::new(
+            "v",
+            arrow::datatypes::DataType::Float64,
+            true,
+        )]));
+        RecordBatch::try_new(
+            schema,
+            vec![std::sync::Arc::new(arrow::array::Float64Array::from(
+                values.to_vec(),
+            ))],
+        )
+        .unwrap()
+    }
+
+    fn two_layer_fill(colour_scale: ColourScale, layers: &[&[f64]]) -> ScaleSet {
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Fill, "v".to_string());
+        let mut scales = ScaleSet::new();
+        for values in layers {
+            DotRenderer::augment_fill_ramp(
+                SequentialScheme::Viridis,
+                colour_scale,
+                &mut scales,
+                &fill_batch(values),
+                &cm,
+            );
+        }
+        scales
+    }
+
+    #[test]
+    fn two_dot_layers_under_log_share_one_domain_over_both() {
+        let scales = two_layer_fill(ColourScale::Log, &[&[1.0, 10.0], &[100.0, 1000.0]]);
+        match scales.get(Channel::Fill) {
+            Some(Scale::LogSequential {
+                domain_min,
+                domain_max,
+                ..
+            }) => assert_eq!((*domain_min, *domain_max), (1.0, 1000.0)),
+            other => panic!("expected a log ramp, got {other:?}"),
+        }
+        // A layer with no positive value leaves the other's domain alone, in
+        // either order.
+        for layers in [
+            [&[0.0, -2.0][..], &[5.0, 500.0][..]],
+            [&[5.0, 500.0], &[0.0]],
+        ] {
+            let scales = two_layer_fill(ColourScale::Log, &layers);
+            assert_eq!(
+                scales.get(Channel::Fill).and_then(Scale::domain_min),
+                Some(5.0)
+            );
+            assert_eq!(
+                scales.get(Channel::Fill).and_then(Scale::domain_max),
+                Some(500.0)
+            );
+        }
+    }
+
+    #[test]
+    fn two_dot_layers_under_quantile_are_cut_over_both() {
+        let low: Vec<f64> = (1..=45).map(f64::from).collect();
+        let high: Vec<f64> = (46..=90).map(f64::from).collect();
+        let scales = two_layer_fill(ColourScale::Quantile { steps: 9 }, &[&low, &high]);
+        let scale = scales.get(Channel::Fill).expect("a fill scale");
+        let mut counts = [0usize; 9];
+        for v in low.iter().chain(&high) {
+            counts[scale.step_of(*v).expect("a step")] += 1;
+        }
+        assert_eq!(counts, [10; 9]);
     }
 }

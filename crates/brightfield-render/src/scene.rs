@@ -1047,7 +1047,7 @@ fn pins_yielding_to_navigation(pins: &PinnedDomains, entry: &ChartData<'_>) -> P
         y: extent.y.is_none().then(|| pins.y.clone()).flatten(),
         x_written: extent.x.is_none() && pins.x_written,
         y_written: extent.y.is_none() && pins.y_written,
-        colour: pins.colour,
+        colour: pins.colour.clone(),
     }
 }
 
@@ -1209,7 +1209,9 @@ pub fn unrestorable_under_sampling(
             Some(scale @ Scale::Band { .. }) => restored_band_categories(scale, domains, c)
                 .is_none()
                 .then_some((c, Unrestorable::BandUnmeasured)),
-            Some(Scale::Sequential { .. }) => Some((c, Unrestorable::SequentialAnchor)),
+            Some(
+                Scale::Sequential { .. } | Scale::LogSequential { .. } | Scale::Quantile { .. },
+            ) => Some((c, Unrestorable::SequentialAnchor)),
             Some(scale @ Scale::Colour { .. }) => restored_colour_categories(scale, domains, c)
                 .is_none()
                 .then_some((c, Unrestorable::ColourUnmeasured)),
@@ -4168,6 +4170,25 @@ mod tests {
             assert!(
                 lo > 0.0 && hi < 10.0,
                 "{channel:?} {lo}..{hi} lies inside the square"
+            );
+        }
+    }
+
+    /// A log or quantile fill is anchored on the rows drawn, as a sequential
+    /// ramp is, so a sampled plot refuses it and names the fill channel.
+    #[test]
+    fn a_log_or_quantile_fill_is_refused_under_sampling() {
+        let values: Vec<f64> = (1..=20).map(f64::from).collect();
+        let ramp = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
+        for scale in [
+            Scale::log_sequential(&values, ramp.to_vec()).unwrap(),
+            Scale::quantile(&values, &ramp, 4).unwrap(),
+        ] {
+            let mut scales = ScaleSet::new();
+            scales.insert(Channel::Fill, scale);
+            assert_eq!(
+                unrestorable_under_sampling(&scales, &UnsampledDomains::default()),
+                vec![(Channel::Fill, Unrestorable::SequentialAnchor)]
             );
         }
     }

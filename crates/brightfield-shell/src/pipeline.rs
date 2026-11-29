@@ -2537,9 +2537,11 @@ fn compose_from_results(
             //
             // A plot's `colorScale` and `colorPivot` ride the same route: read from
             // the spec this composition draws, so a param that holds either is read
-            // as it stands now, and handed to the dot renderers beside the scheme.
-            // `diverging` is the one scale named here; any other draws the linear
-            // ramp, and the parser has said so. The scheme the plot WROTE is kept
+            // as it stands now, and handed to the dot renderers and the geo
+            // renderer beside the scheme. `diverging`, `log` and `quantile` are
+            // named here; the dots read all three, and a geo mark reads `log` and
+            // `quantile`. Any other name draws the linear ramp, and the parser has
+            // said so. The scheme the plot WROTE is kept
             // apart from the one it draws, because a diverging scale with no scheme
             // is the design system's blue-red pair and not the sequential default.
             let plot_node = plot_nodes

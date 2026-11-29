@@ -161,6 +161,23 @@ fn ramp_labels(scale: &Scale, dmin: f64, dmax: f64) -> Vec<(f64, f64)> {
     labels
 }
 
+/// The value a gradient bar's slice stands for at `t` of the way up the bar. A
+/// log ramp is linear in the logarithm, so its slice at `t` is the value that
+/// far along that.
+fn bar_value_at(scale: &Scale, dmin: f64, dmax: f64, t: f64) -> f64 {
+    if matches!(scale, Scale::LogSequential { .. }) && dmin > 0.0 {
+        (dmin.ln() + t * (dmax.ln() - dmin.ln())).exp()
+    } else {
+        dmin + t * (dmax - dmin)
+    }
+}
+
+/// The colour of each block of a quantile legend, top to bottom: the highest
+/// step first.
+fn step_blocks_top_down(colours: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    colours.iter().rev().copied().collect()
+}
+
 /// The pixel size of the stack of blocks a [`Scale::Quantile`] draws: wide enough
 /// for its widest edge label, as tall as a gradient bar.
 fn steps_legend_size(scale: &Scale) -> Option<(f64, f64)> {
@@ -434,11 +451,7 @@ pub fn render_sequential_legend_at(
         let t = 1.0 - (s as f64 + 0.5) / BAR_SAMPLES as f64;
         // A log ramp is linear in the logarithm, so its slice at `t` is the
         // value that far along that.
-        let value = if matches!(scale, Scale::LogSequential { .. }) && dmin > 0.0 {
-            (dmin.ln() + t * (dmax.ln() - dmin.ln())).exp()
-        } else {
-            dmin + t * (dmax - dmin)
-        };
+        let value = bar_value_at(scale, dmin, dmax, t);
         let quad = Rect::new(bar_x, y, bar_x + BAR_WIDTH, y + slice_h + 0.5);
         scene.fill(
             Fill::NonZero,
@@ -512,7 +525,7 @@ pub fn render_steps_legend_at(
     let bar_top = box_y + LEGEND_PADDING;
     let steps = colours.len();
     let block_h = BAR_HEIGHT / steps as f64;
-    for (i, colour) in colours.iter().rev().enumerate() {
+    for (i, colour) in step_blocks_top_down(colours).iter().enumerate() {
         let y = bar_top + i as f64 * block_h;
         let quad = Rect::new(bar_x, y, bar_x + BAR_WIDTH, y + block_h + 0.5);
         scene.fill(
@@ -969,6 +982,15 @@ mod tests {
         render_colour_legend_at(&mut scene, 0.0, 0.0, &scale, ChartInk::LIGHT);
         assert!(!scene.encoding().path_tags.is_empty());
         assert!(colour_legend_size(&scale).is_some());
+        // The bar's top slice is the high end's value and its colour, the foot
+        // the low end's, and the middle slice stands at the geometric mean.
+        let top = bar_value_at(&scale, 1.0, 1000.0, 1.0);
+        let foot = bar_value_at(&scale, 1.0, 1000.0, 0.0);
+        let middle = bar_value_at(&scale, 1.0, 1000.0, 0.5);
+        assert!((top - 1000.0).abs() < 1e-6 && (foot - 1.0).abs() < 1e-9);
+        assert!((middle - 1000f64.sqrt()).abs() < 1e-6);
+        assert_eq!(scale.map_continuous(top), [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(scale.map_continuous(foot), [0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -980,5 +1002,18 @@ mod tests {
         render_colour_legend_at(&mut scene, 0.0, 0.0, &scale, ChartInk::LIGHT);
         // Panel, four blocks, and the bar's border, at least.
         assert!(scene.encoding().path_tags.len() >= 6);
+        // The blocks run highest step first, each in its step's colour, which
+        // is the colour a value in that step wears on the marks.
+        let Scale::Quantile { colours, .. } = &scale else {
+            panic!("a quantile scale");
+        };
+        let top_down = step_blocks_top_down(colours);
+        assert_eq!(top_down.len(), 4);
+        for (block, step) in top_down.iter().zip((0..4).rev()) {
+            assert_eq!(*block, colours[step]);
+        }
+        assert_eq!(top_down[0], scale.map_continuous(40.0));
+        assert_eq!(top_down[3], scale.map_continuous(1.0));
+        assert_ne!(top_down[0], top_down[3]);
     }
 }

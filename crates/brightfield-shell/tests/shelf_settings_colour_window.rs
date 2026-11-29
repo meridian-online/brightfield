@@ -1508,7 +1508,7 @@ fn saved_and_opened_again_the_scale_domain_and_legend_hold() {
                     .expect("the reopened chart is live")
                     .pins()
                     .get(&hero.path)
-                    .and_then(|p| p.colour)
+                    .and_then(|p| p.colour.clone())
                     .expect("reopening captured the colour pin");
                 assert_eq!((pin.lo, pin.hi), (lo, hi), "the pin holds the drawn ends");
             }

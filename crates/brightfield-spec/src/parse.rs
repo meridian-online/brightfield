@@ -1899,6 +1899,36 @@ impl Walker {
             if PLOT_COLOUR_KEYS.contains(&key.as_str()) {
                 self.warn_colour_key(&key, &value);
             }
+            // `log` and `quantile` are drawn by a dot or a geo mark only; a plot
+            // whose marks are others (a raster, a heatmap, a cell, a hexbin) keeps
+            // its linear ramp, so name the value there as before it was drawn.
+            if key == "colorScale"
+                && matches!(&value, SpecValue::String(name) if name == "log" || name == "quantile")
+            {
+                let marks: Vec<MarkKind> = plot_items
+                    .iter()
+                    .filter_map(|c| match c {
+                        Component::Mark(m) => Some(m.kind),
+                        _ => None,
+                    })
+                    .collect();
+                let draws = marks.iter().any(|k| {
+                    matches!(
+                        k,
+                        MarkKind::Dot
+                            | MarkKind::DotX
+                            | MarkKind::DotY
+                            | MarkKind::Circle
+                            | MarkKind::Geo
+                    )
+                });
+                if !marks.is_empty() && !draws {
+                    self.warnings.push(ParseWarning::UnreadColourKey {
+                        attribute: key.clone(),
+                        value: written_value_text(&value),
+                    });
+                }
+            }
             // A plot-level gridline attribute (`grid`, `xGrid`, `yGrid`) that is
             // no literal `true` or `false` is ignored and the plot draws its
             // default gridlines; name it so the author sees the typo. A lifted

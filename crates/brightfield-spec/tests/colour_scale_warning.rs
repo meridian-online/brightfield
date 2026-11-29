@@ -315,3 +315,24 @@ fn the_vendored_examples_that_write_a_scale_outside_the_drawn_names_are_warned()
         "the vendored density example writes `colorScale: symlog` and is warned: {warned_files:?}"
     );
 }
+
+/// `log` and `quantile` are named on a plot whose marks do not draw them (a
+/// heatmap keeps its linear ramp), and are not on a dot or a geo mark.
+#[test]
+fn log_and_quantile_are_named_on_a_mark_that_does_not_draw_them() {
+    let on = |mark: &str, scale: &str| {
+        let source = format!(
+            "data:\n  t:\n    - {{ x: 1, y: 2 }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: x\n    y: y\ncolorScale: {scale}\n"
+        );
+        warned(
+            &parse_spec(&source, Format::Yaml).expect("parses").warnings,
+            &KEYS,
+        )
+    };
+    for scale in ["log", "quantile"] {
+        assert_eq!(on("heatmap", scale), [pair("colorScale", scale)], "{scale}");
+        assert_eq!(on("hexbin", scale), [pair("colorScale", scale)], "{scale}");
+        assert!(on("dot", scale).is_empty(), "{scale}");
+        assert!(on("geo", scale).is_empty(), "{scale}");
+    }
+}

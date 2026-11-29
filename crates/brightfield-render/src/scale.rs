@@ -189,8 +189,16 @@ pub enum Scale {
     Quantile {
         thresholds: Vec<f64>,
         colours: Vec<[f32; 4]>,
+        /// The values the cuts were taken from, sorted, thinned to at most
+        /// [`QUANTILE_KEPT`] evenly spaced order statistics, so a second layer
+        /// on the same fill is cut over both layers' values.
+        values: Vec<f64>,
     },
 }
+
+/// How many sorted values a [`Scale::Quantile`] keeps to be cut again over
+/// another layer's.
+pub const QUANTILE_KEPT: usize = 65_536;
 
 /// d3's `scaleSymlog().constant()` default, and the one Mosaic inherits by
 /// never setting it. A spec has no key for it, so it is a constant here rather
@@ -402,8 +410,10 @@ impl Scale {
                     return low;
                 }
                 let span = domain_max.ln() - domain_min.ln();
+                // One value on the logarithm has no ramp to run along: the low
+                // end, which is what the marks and the legend both wear.
                 if span.abs() < f64::EPSILON {
-                    return stops.last().copied().unwrap_or(low);
+                    return low;
                 }
                 ramp_at(
                     stops,
@@ -460,6 +470,31 @@ impl Scale {
             return None;
         }
         sorted.sort_by(f64::total_cmp);
+        Self::quantile_of_sorted(sorted, ramp, steps)
+    }
+
+    /// [`Scale::quantile`] over `values` together with the values `earlier` was
+    /// cut from, when `earlier` is a quantile scale: how a second layer on the
+    /// same fill is cut over every layer's rows.
+    #[must_use]
+    pub fn quantile_over(
+        values: &[f64],
+        earlier: Option<&Self>,
+        ramp: &[[f32; 4]],
+        steps: usize,
+    ) -> Option<Self> {
+        let mut all: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+        if let Some(Self::Quantile { values: kept, .. }) = earlier {
+            all.extend_from_slice(kept);
+        }
+        if all.is_empty() {
+            return None;
+        }
+        all.sort_by(f64::total_cmp);
+        Self::quantile_of_sorted(all, ramp, steps)
+    }
+
+    fn quantile_of_sorted(mut sorted: Vec<f64>, ramp: &[[f32; 4]], steps: usize) -> Option<Self> {
         let steps = steps.max(1);
         let mut thresholds = Vec::with_capacity(steps + 1);
         thresholds.push(sorted[0]);
@@ -470,10 +505,54 @@ impl Scale {
         let Self::Quantized { colours, .. } = Self::quantized(0.0, 1.0, ramp, steps) else {
             return None;
         };
+        if sorted.len() > QUANTILE_KEPT {
+            let n = sorted.len();
+            sorted = (0..QUANTILE_KEPT)
+                .map(|i| sorted[i * (n - 1) / (QUANTILE_KEPT - 1)])
+                .collect();
+        }
         Some(Self::Quantile {
             thresholds,
             colours,
+            values: sorted,
         })
+    }
+
+    /// This log ramp widened over the one an earlier layer drew: the lowest
+    /// positive low end and the highest high end. A ramp with no positive value
+    /// (the single point one) has no domain to give, so it leaves the other's
+    /// alone. Any other `earlier` is ignored.
+    #[must_use]
+    pub fn log_widened_over(self, earlier: Option<&Self>) -> Self {
+        let (
+            Self::LogSequential {
+                domain_min,
+                domain_max,
+                stops,
+            },
+            Some(Self::LogSequential {
+                domain_min: lo,
+                domain_max: hi,
+                ..
+            }),
+        ) = (&self, earlier)
+        else {
+            return self;
+        };
+        let has_domain = |lo: f64, hi: f64| !(lo == 1.0 && hi == 1.0);
+        match (has_domain(*domain_min, *domain_max), has_domain(*lo, *hi)) {
+            (true, true) => Self::LogSequential {
+                domain_min: domain_min.min(*lo),
+                domain_max: domain_max.max(*hi),
+                stops: stops.clone(),
+            },
+            (false, true) => Self::LogSequential {
+                domain_min: *lo,
+                domain_max: *hi,
+                stops: stops.clone(),
+            },
+            _ => self,
+        }
     }
 
     /// The powers of ten strictly inside a [`Scale::LogSequential`]'s domain,
@@ -586,6 +665,7 @@ impl Scale {
             Self::Quantile {
                 thresholds,
                 colours,
+                ..
             } => {
                 if colours.is_empty() {
                     return None;
@@ -1029,11 +1109,13 @@ impl Scale {
             Self::Quantile {
                 thresholds,
                 mut colours,
+                values,
             } => {
                 colours.reverse();
                 Self::Quantile {
                     thresholds,
                     colours,
+                    values,
                 }
             }
             other @ (Self::Linear { .. }
@@ -1528,7 +1610,7 @@ pub struct PinnedDomains {
 /// pinned here. Only the fill is pinned: a number column bound to `stroke`
 /// builds no ramp under the stroke channel (every ramp is built under the fill),
 /// so there is no stroke scale with ends to hold.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ColourPin {
     /// The low end.
     pub lo: f64,
@@ -1536,6 +1618,9 @@ pub struct ColourPin {
     pub hi: f64,
     /// A diverging scale's pivot. `None` for a ramp or steps.
     pub pivot: Option<f64>,
+    /// A quantile scale's step edges, held so the cuts keep their values. `None`
+    /// for every other scale.
+    pub cuts: Option<Vec<f64>>,
 }
 
 impl ColourPin {
@@ -1552,10 +1637,22 @@ impl ColourPin {
                 domain_min,
                 domain_max,
                 ..
+            }
+            | Scale::LogSequential {
+                domain_min,
+                domain_max,
+                ..
             } => Some(Self {
                 lo: *domain_min,
                 hi: *domain_max,
                 pivot: None,
+                cuts: None,
+            }),
+            Scale::Quantile { thresholds, .. } => Some(Self {
+                lo: *thresholds.first()?,
+                hi: *thresholds.last()?,
+                pivot: None,
+                cuts: Some(thresholds.clone()),
             }),
             Scale::Diverging {
                 domain_min,
@@ -1566,6 +1663,7 @@ impl ColourPin {
                 lo: *domain_min,
                 hi: *domain_max,
                 pivot: Some(*pivot),
+                cuts: None,
             }),
             _ => None,
         }
@@ -1584,6 +1682,21 @@ impl ColourPin {
                 domain_min: self.lo,
                 domain_max: self.hi,
                 colours: colours.clone(),
+            }),
+            (Scale::LogSequential { stops, .. }, None) => Some(Scale::LogSequential {
+                domain_min: self.lo,
+                domain_max: self.hi,
+                stops: stops.clone(),
+            }),
+            (
+                Scale::Quantile {
+                    colours, values, ..
+                },
+                None,
+            ) => self.cuts.as_ref().map(|cuts| Scale::Quantile {
+                thresholds: cuts.clone(),
+                colours: colours.clone(),
+                values: values.clone(),
             }),
             (Scale::Diverging { stops, .. }, Some(pivot)) => Some(Scale::Diverging {
                 domain_min: self.lo,
@@ -1961,6 +2074,7 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
             Scale::Quantile {
                 thresholds,
                 colours,
+                values,
             } => {
                 let colours = match ov.range.as_ref().filter(|r| r.len() >= 2) {
                     Some(range) => (0..colours.len())
@@ -1978,6 +2092,7 @@ pub fn apply_colour_override(set: &mut ScaleSet, ov: &ColourOverride) {
                 Scale::Quantile {
                     thresholds: thresholds.clone(),
                     colours,
+                    values: values.clone(),
                 }
             }
             _ => continue,
@@ -3009,27 +3124,11 @@ fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Sc
         ),
         // A stepped scale is cut from the ramp the marks built, after their scales
         // are united ([`apply_colour_override`]), so the list does not hold one;
-        // were one there, the first stands.
-        Scale::Quantized { .. } | Scale::Quantile { .. } => Some(scales[0].clone()),
-        // Widened over every layer's rows, keeping the first's stops.
-        Scale::LogSequential { stops, .. } => {
-            let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
-            for s in scales {
-                if let Scale::LogSequential {
-                    domain_min,
-                    domain_max,
-                    ..
-                } = s
-                {
-                    min = min.min(*domain_min);
-                    max = max.max(*domain_max);
-                }
-            }
-            Some(Scale::LogSequential {
-                domain_min: min,
-                domain_max: max,
-                stops: stops.clone(),
-            })
+        // were one there, the first stands. A log or quantile ramp is built by
+        // the marks themselves ([`Scale::log_widened_over`],
+        // [`Scale::quantile_over`]) and never reaches this list either.
+        Scale::Quantized { .. } | Scale::Quantile { .. } | Scale::LogSequential { .. } => {
+            Some(scales[0].clone())
         }
     }
 }
@@ -5382,7 +5481,8 @@ mod tests {
             Some(ColourPin {
                 lo: 0.5,
                 hi: 15.0,
-                pivot: None
+                pivot: None,
+                cuts: None
             })
         );
 
@@ -5484,6 +5584,7 @@ mod tests {
                 lo: -8.0,
                 hi: 15.0,
                 pivot: Some(3.47),
+                cuts: None,
             }),
             ..PinnedDomains::default()
         };
@@ -5552,6 +5653,7 @@ mod tests {
                 lo: 0.0,
                 hi: 1.0,
                 pivot: None,
+                cuts: None,
             }),
             ..PinnedDomains::default()
         };
@@ -5987,5 +6089,61 @@ mod tests {
         let scale = Scale::quantile(&values, &black_to_white(), 4).expect("a scale");
         let steps: Vec<usize> = values.iter().map(|v| scale.step_of(*v).unwrap()).collect();
         assert!(steps[..6].iter().all(|s| *s == steps[0]), "{steps:?}");
+    }
+
+    #[test]
+    fn a_log_domain_with_no_span_maps_every_value_to_the_low_end() {
+        let scale = Scale::log_sequential(&[7.0, 7.0], black_to_white()).expect("a scale");
+        for v in [7.0, 70.0, 0.5] {
+            assert_eq!(scale.map_continuous(v), [0.0, 0.0, 0.0, 1.0], "{v}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_colour_domain_holds_a_log_scale_and_a_quantile_scale() {
+        let ramp = black_to_white();
+        let first = |s: Scale| {
+            let mut set = ScaleSet::new();
+            set.insert(Channel::Fill, s);
+            let mut pins = PinnedDomains::default();
+            pins.capture(
+                &set,
+                FixedDomains {
+                    x: false,
+                    y: false,
+                    colour: true,
+                },
+            );
+            pins
+        };
+        // Log: the rows move, the ends stay.
+        let pins = first(Scale::log_sequential(&[1.0, 100.0], ramp.clone()).unwrap());
+        let mut later = ScaleSet::new();
+        later.insert(
+            Channel::Fill,
+            Scale::log_sequential(&[10.0, 20.0], ramp.clone()).unwrap(),
+        );
+        apply_colour_pin(&mut later, &pins);
+        assert_eq!(
+            later.get(Channel::Fill).and_then(Scale::domain_min),
+            Some(1.0)
+        );
+        assert_eq!(
+            later.get(Channel::Fill).and_then(Scale::domain_max),
+            Some(100.0)
+        );
+        // Quantile: the cuts stay.
+        let values: Vec<f64> = (1..=40).map(f64::from).collect();
+        let pins = first(Scale::quantile(&values, &ramp, 4).unwrap());
+        let mut later = ScaleSet::new();
+        later.insert(
+            Channel::Fill,
+            Scale::quantile(&[100.0, 200.0, 300.0, 400.0], &ramp, 4).unwrap(),
+        );
+        apply_colour_pin(&mut later, &pins);
+        assert_eq!(
+            later.get(Channel::Fill).and_then(Scale::step_edges),
+            Scale::quantile(&values, &ramp, 4).unwrap().step_edges()
+        );
     }
 }
