@@ -1425,3 +1425,38 @@ fn a_column_off_the_pair_takes_the_countries_out_and_the_pair_brings_them_back()
         );
     }
 }
+
+/// **A geo layer over the countries whose fill reads a column is the map's
+/// subject, not the land behind it**: a column put off the pair takes out the
+/// grey backdrop and leaves that layer where it is.
+#[test]
+fn a_data_filled_layer_over_the_countries_stays_when_the_pair_goes() {
+    let o = open_with("countries-filled", true);
+    let mut spec = o.generated.clone();
+    let filled = parse_spec(
+        "plot:\n  - mark: geo\n    data: { from: countries }\n    fill: iso_a3\n",
+        Format::Yaml,
+    )
+    .expect("the layer parses")
+    .spec;
+    let Some(Component::Plot(p)) = filled.root else {
+        panic!("a plot");
+    };
+    let layer = p.items.into_iter().next().expect("the layer");
+    plot_at_path_mut(&mut spec, &o.hero.0)
+        .expect("the hero")
+        .items
+        .insert(1, layer);
+
+    put_column(&mut spec, &o.hero, PlotAxis::X, INCOME, &o.table)
+        .expect("the table has the column");
+    let kinds: Vec<(MarkKind, String)> = layers(&spec, &o.hero, "fill")
+        .into_iter()
+        .filter(|(k, _)| *k == MarkKind::Geo)
+        .collect();
+    assert_eq!(
+        kinds,
+        [(MarkKind::Geo, "iso_a3".to_string())],
+        "the grey backdrop goes and the filled layer stays"
+    );
+}

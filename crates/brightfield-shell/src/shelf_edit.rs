@@ -991,9 +991,19 @@ pub(crate) fn column_of<'a>(mark: &'a Mark, channel: &str) -> Option<&'a str> {
 
 /// Whether `mark` is the countries a map draws behind its points
 /// ([`crate::chart_kinds::backdrop_layer`]): a `geo` layer over
-/// [`crate::boundaries::COUNTRIES`].
+/// [`crate::boundaries::COUNTRIES`] filled in a literal colour, or not filled.
+/// One whose fill reads a column, an aggregate or a `$param` is a map of its
+/// own and stays.
 fn is_backdrop(mark: &Mark) -> bool {
+    let literal_fill = match mark.options.get(COLOUR_KEY) {
+        None => true,
+        Some(ValueOrParamRef::Value(SpecValue::String(fill))) => {
+            brightfield_spec::vocab::is_colour_literal(fill)
+        }
+        Some(_) => false,
+    };
     mark.kind == MarkKind::Geo
+        && literal_fill
         && matches!(&mark.data, Some(MarkData::From { source, .. }) if source == crate::boundaries::COUNTRIES)
 }
 

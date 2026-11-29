@@ -4221,6 +4221,53 @@ mod tests {
         assert_eq!(linear_domain(&scales, Channel::Y), (-30.0, 50.0));
     }
 
+    /// A `geo` layer whose fill is bound to a `$param` reads data through it, so
+    /// it frames a projected plot beside points as a column-filled layer does.
+    #[test]
+    fn a_param_filled_geo_layer_frames_the_plot_beside_points() {
+        use brightfield_spec::ast::{Mark, ParamRef, ValueOrParamRef};
+        use brightfield_spec::layout::ResolvedProjection;
+        use brightfield_spec::vocab::ImplStatus;
+        let mut mark = Mark {
+            kind: MarkKind::Geo,
+            status: ImplStatus::Implemented,
+            data: None,
+            options: Default::default(),
+        };
+        mark.options.insert(
+            "fill".to_string(),
+            ValueOrParamRef::Param(ParamRef("metric".to_string())),
+        );
+        let mut geo_cm = ChannelMap::from_mark(&mark);
+        geo_cm.set_projection(crate::channel::MarkProjection::of_resolved(
+            MarkKind::Geo,
+            Some(ResolvedProjection::Equirectangular),
+        ));
+        geo_cm.set_beside_cartesian_layers(true);
+        let wide = rectangle((-60.0, 60.0), (-30.0, 50.0));
+        let shapes = geo_shapes(&[wide.as_str()]);
+        let points = quakes(&[(1.0, 1.0), (1.01, 1.01)]);
+        let mut scatter = quake_channels();
+        scatter.set_projection(crate::channel::MarkProjection::of_resolved(
+            MarkKind::Dot,
+            Some(ResolvedProjection::Equirectangular),
+        ));
+        let (geo, dot) = (GeoRenderer::default(), DotRenderer::default());
+        let scales = compose(
+            &[
+                &layer(&shapes, &geo_cm, &geo, None),
+                &layer(&points, &scatter, &dot, None),
+            ],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        let (x0, x1) = linear_domain(&scales, Channel::X);
+        assert!(
+            x0 <= -60.0 && x1 >= 60.0,
+            "the param-filled shapes are in the frame: x {x0}..{x1}"
+        );
+    }
+
     /// Two `geo` layers with no scatter beside them are a map: they share one
     /// fit, at one px-per-degree on both axes, and each layer's shapes lie
     /// inside it.

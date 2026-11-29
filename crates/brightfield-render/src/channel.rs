@@ -191,6 +191,9 @@ pub struct ChannelMap {
     /// The colour channels that wrote `var(--plot-background)`: painted in the
     /// surface of whichever theme draws them ([`ChannelMap::colour_in`]).
     plot_background: Vec<Channel>,
+    /// The non-positional channels bound to a `$param`, which this build does
+    /// not draw from yet but which read data all the same.
+    param_bound: Vec<Channel>,
     label: Option<LabelForm>,
     equal_aspect: bool,
     stroke_width: Option<f64>,
@@ -558,6 +561,13 @@ impl ChannelMap {
         self.beside_cartesian_layers
     }
 
+    /// Whether this mark's fill reads data: a column, an aggregate or a
+    /// `$param`. A literal colour, or no fill, does not.
+    #[must_use]
+    pub fn fill_reads_data(&self) -> bool {
+        self.get(Channel::Fill).is_some() || self.param_bound.contains(&Channel::Fill)
+    }
+
     /// Whether this mark is a `geo` layer drawn in its plot's cartesian x and y
     /// scales: a plot that names no projection, beside a layer that binds `x`
     /// and `y` (a scatter of longitudes and latitudes, a hexbin).
@@ -712,6 +722,7 @@ impl ChannelMap {
                         ) {
                             cm.insert(*ch, param_ref.0.clone());
                         } else {
+                            cm.param_bound.push(*ch);
                             eprintln!(
                                 "warning: skipping non-positional channel `{}` \
                                  bound to param `{}` — render-only param channels \

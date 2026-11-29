@@ -5771,11 +5771,11 @@ impl MarkRenderer for GeoRenderer {
                 _ => None,
             };
             let (x_have, y_have) = (linear(Channel::X), linear(Channel::Y));
-            // A layer whose fill reads a column or an aggregate is the map's
-            // subject and frames it; one with a constant fill or none is the
-            // land behind the data, and leaves the frame to the data.
+            // A layer whose fill reads a column, an aggregate or a `$param` is
+            // the map's subject and frames it; one with a literal fill or none
+            // is the land behind the data, and leaves the frame to the data.
             let behind_the_data = channel_map.beside_cartesian_layers()
-                && channel_map.get(Channel::Fill).is_none()
+                && !channel_map.fill_reads_data()
                 && x_have.is_some()
                 && y_have.is_some();
             let fitted = if behind_the_data {

@@ -2826,7 +2826,7 @@ pub fn infer_scales_multi_in(
 
 /// Widen a cartesian plot's x and y by the extent, in degrees, of each `geo`
 /// layer drawn in its scales ([`ChannelMap::draws_in_plot_scales`]) whose fill
-/// reads a column or an aggregate, as the column pass above widens them by each
+/// reads data ([`ChannelMap::fill_reads_data`]), as the column pass above widens them by each
 /// layer's rows. Such a layer is the map's subject; one with a constant fill or
 /// none is the land behind the data and widens nothing.
 ///
@@ -2841,7 +2841,7 @@ fn widen_by_mapped_geometry(
     y_range: (f64, f64),
 ) {
     for (batch, cm) in entries {
-        if !cm.draws_in_plot_scales() || cm.get(Channel::Fill).is_none() {
+        if !cm.draws_in_plot_scales() || !cm.fill_reads_data() {
             continue;
         }
         let Some((lon0, lon1, lat0, lat1)) =
