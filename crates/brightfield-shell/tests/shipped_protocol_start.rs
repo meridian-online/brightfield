@@ -956,28 +956,28 @@ fn coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run() {
 const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::PALMER_PENGUINS,
-        1,
-        "22be6ee482cd01180e1e04505e7bc71797f3e618225e5d97a612668d20bfd78e",
+        2,
+        "b0ae6b126cd5573eaa0f8d041cf5d5a2dccea408af3bb50fc8d093e39cb030e3",
     ),
     (
         starts::USGS_EARTHQUAKES,
-        1,
-        "3deb5fa0f2e1a92fcd563a17f06f44f509f7066145ee5a30061d5344bce0806f",
+        2,
+        "4a08d94abcce1c0ad4226c5dd25fddaeee42dadbea7d548248875c894e752a00",
     ),
     (
         starts::NYC_YELLOW_TAXI,
-        1,
-        "dd27c9c29c6ea30aa4c003b58bb6011fd4cbc0a311d046541ea4f629aa384961",
+        2,
+        "a7a45b3f14415f977d17eb9474f809fb24d57151f966dbf30aa05ccf81287206",
     ),
     (
         starts::ONLINE_RETAIL,
-        1,
-        "d640c3f69524fbd629e6335f12e12da3342626244727b811495dba2e3802a57f",
+        2,
+        "5138fdd1c2f88d4229ae3ccdf886cdba4d25abc859cd5438a9ad81f9bdc2d271",
     ),
     (
         starts::EPOCH_AI_MODELS,
-        2,
-        "e0b32a200e4641a74767c5e266a33bda069b2d3b92596ec32fbcb2c4ae1232e0",
+        3,
+        "bb3989295c574ebcd42f0982c615378aa5d23e69f7317ffb452e03750f908e2e",
     ),
 ];
 

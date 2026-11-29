@@ -16,11 +16,11 @@ steps:
     with:
       out: data/notable_ai_models.csv
       url: https://epoch.ai/data/notable_ai_models.csv
-    description: Fetch Epoch AI's notable AI models
+    description: 'Fetch Epoch AI''s notable AI models from Epoch AI''s own file, which grows as models are released, so each run reads the current list'
   - name: raw_models
     sql: models/01_raw_models.sql
-    description: Load Epoch AI's notable models as they arrive, leaving out the Authors and Abstract columns
+    description: 'Load the models as they arrive, leaving out the Authors and Abstract columns, which are long text the analysis never reads'
   - name: models
     sql: models/02_models.sql
-    description: 'The models the dashboard reads: when each was published, its training compute, its first-listed domain, the kind of organisation behind it, how it can be reached, and how its compute is known'
+    description: 'Place each model on a year scale and its training compute on a log scale, so models decades and orders of magnitude apart fit one chart; sort its domain, organisation and access into a few named kinds the dashboard can colour and filter by; and say how its compute is known, since many of the figures are estimates'
 assets: {}

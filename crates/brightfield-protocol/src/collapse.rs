@@ -239,6 +239,7 @@ pub fn collapse_families_except(graph: &AssetGraph, open: &BTreeSet<String>) -> 
                 index: anchor_index,
                 kind: SeamKind::Opaque,
                 gate: false,
+                description: None,
             },
         );
     }
