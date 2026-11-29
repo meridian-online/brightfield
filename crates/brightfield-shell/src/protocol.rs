@@ -287,7 +287,7 @@ impl ProtocolInputs {
         self.table = Some(table);
     }
 
-    /// Hang the chart and dashboard files a Protocol folder holds on all four
+    /// Hang the chart and dashboard files a Protocol folder holds on the four
     /// graphs, as [`Self::hold_table`] does the generated dashboard. Called
     /// after `hold_table`, so a saved dashboard that is the generated one's
     /// node is not added a second time.
@@ -2730,7 +2730,7 @@ impl ProtocolModel {
 
     /// The charts that read `table`: the chart and dashboard nodes an edge out
     /// of it reaches in the collapsed graph, then the dashboards reached from
-    /// those charts, each in the order the graph lists its edges and none twice.
+    /// those charts, each in the order the graph lists its edges, without repeats.
     ///
     /// [`Self::dashboard`] answers the first dashboard of these for the held
     /// table, which is the page the canvas opens on. This answers all of them
