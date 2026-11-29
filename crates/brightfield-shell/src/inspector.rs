@@ -471,10 +471,10 @@ pub struct ColumnCommand {
 /// selected on the dashboard puts the Outline's cursor on its row, which is
 /// where these verbs read it.
 ///
-/// [`RETYPE_COLUMN`] is not here: the window lists it on its own, and only
-/// while the grid shows a model's table, since it retypes the column in that
-/// table's model and a window with no model behind its grid has nothing it
-/// could retype.
+/// [`RETYPE_COLUMN`] is not here: the window lists it on its own while the
+/// grid shows rows the model pane opened, since it retypes the column in the
+/// model, and a window with no model behind its grid lists no retype row
+/// (`what_can_be_done_lists_the_columns_commands_with_their_keys`).
 pub const COLUMN_VERBS: [&str; 3] = ["put-column-on-x", "put-column-on-y", "put-column-on-colour"];
 
 /// The verb that gives a column of a model's table another type. Listed in
