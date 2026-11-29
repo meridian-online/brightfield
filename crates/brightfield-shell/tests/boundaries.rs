@@ -173,8 +173,8 @@ fn the_backdrop_copy_reads_the_bundled_step_and_is_not_rewritten_unchanged() {
     );
 }
 
-/// A Protocol holding the bundled countries and a step `table` of `values`, one row each with an
-/// `id` in order and the value in `column`, a `NULL` for `None`.
+/// A Protocol holding a step `table` of `values`, one row each with an `id` in order and the
+/// value in `column`, a `NULL` for `None`, run so the table is made.
 fn protocol_of(
     name: &str,
     table: &str,
@@ -183,6 +183,7 @@ fn protocol_of(
 ) -> (TempDir, PathBuf) {
     let (keep, dir) = empty_protocol(name);
     record_sql(&runner(), &dir, &values_sql(column, values), table).expect("the source table");
+    run(&dir);
     (keep, dir)
 }
 
@@ -240,11 +241,18 @@ fn codes_and_names_both_match() {
             ["France", "united kingdom", "Deutschland"],
         ),
     ];
-    for (table, form, values) in &cases {
+    for (table, _, values) in &cases {
         let values: Vec<Option<&str>> = values.iter().map(|v| Some(*v)).collect();
         record_sql(&runner(), &dir, &values_sql("country", &values), table).expect("a table");
-        let step = add_country_join(&runner(), &dir, table, "country", *form).expect("the join");
-        assert_eq!(step, format!("{table}_countries"));
+    }
+    run(&dir);
+    for (table, form, _) in &cases {
+        let join = add_country_join(&runner(), &dir, table, "country", *form).expect("the join");
+        assert_eq!(join.step, format!("{table}_countries"));
+        assert_eq!(
+            (join.key.as_str(), join.geometry.as_str()),
+            ("iso_a3", "geom")
+        );
     }
     run(&dir);
     for (table, _, _) in &cases {
@@ -277,6 +285,7 @@ fn nulls_blanks_and_case_in_the_country_column() {
         "coded",
     )
     .expect("a table of codes");
+    run(&dir);
     add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name).expect("names");
     add_country_join(&runner(), &dir, "coded", "code", CountryForm::Alpha2).expect("codes");
     run(&dir);
@@ -332,7 +341,8 @@ fn quoted_names_and_accented_values() {
         "pays d'origine",
         CountryForm::Name,
     )
-    .expect("the join");
+    .expect("the join")
+    .step;
     assert_eq!(step, "o\"rders_countries");
     run(&dir);
     assert_eq!(
@@ -370,10 +380,17 @@ fn every_row_survives_the_join() {
     assert_eq!(
         query(
             &dir,
-            "SELECT list(column_name ORDER BY column_index) FROM duckdb_columns() \
-             WHERE table_name = 'orders_countries'"
+            "SELECT list(column_name) FROM (DESCRIBE SELECT * FROM orders_countries)"
         ),
         [serde_json::json!([["id", "country", "iso_a3", "geom"]])]
+    );
+    // The step is a view, so no row holds a copy of its country's outline.
+    assert_eq!(
+        query(
+            &dir,
+            "SELECT table_type FROM information_schema.tables WHERE table_name = 'orders_countries'"
+        ),
+        [serde_json::json!(["VIEW"])]
     );
 }
 
@@ -386,7 +403,7 @@ fn the_relationship_reaches_the_lowerer() {
     use brightfield_shell::boundaries::{add_country_join, geometry_keys, CountryForm};
     use brightfield_sql::lower::GeometryKey;
     let (_keep, dir) = protocol_of("lowerer", "orders", "country", &[Some("UK")]);
-    let step = add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name)
+    let join = add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name)
         .expect("the join");
     let read_model = || {
         let text = std::fs::read_to_string(dir.join("model.ossie.yaml")).expect("a model file");
@@ -416,7 +433,7 @@ fn the_relationship_reaches_the_lowerer() {
     let steps = step_names(&dir);
     assert_eq!(
         add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name),
-        Ok(step)
+        Ok(join)
     );
     assert_eq!(step_names(&dir), steps, "the join step is reused");
     assert_eq!(read_model().relationships.len(), 1);
@@ -431,4 +448,100 @@ fn the_relationship_reaches_the_lowerer() {
             .any(|s| s.contains("FROM \"countries\" AS s LEFT JOIN") && s.contains("GROUP BY 1")),
         "the layer groups by the key and attaches the shapes: {sql:#?}"
     );
+}
+
+/// **A table with columns of its own named `iso_a3` and `geom` keeps them**, and the join adds the
+/// matched code and the outline under free names, which the model and the lowering then use: the
+/// map groups by the matched code, not by the analyst's raw one.
+#[test]
+fn a_column_named_like_the_joins_own_keeps_its_name() {
+    use brightfield_shell::boundaries::{add_country_join, geometry_keys, CountryForm};
+    let (_keep, dir) = empty_protocol("clash-columns");
+    record_sql(
+        &runner(),
+        &dir,
+        "SELECT * FROM (VALUES (1, 'fra', 'mine'), (2, ' gbr ', 'mine')) AS v(id, iso_a3, geom)",
+        "orders",
+    )
+    .expect("the source table");
+    run(&dir);
+    let join = add_country_join(&runner(), &dir, "orders", "iso_a3", CountryForm::Alpha3)
+        .expect("the join");
+    assert_eq!(
+        (
+            join.step.as_str(),
+            join.key.as_str(),
+            join.geometry.as_str()
+        ),
+        ("orders_countries", "iso_a3_matched", "geom_matched")
+    );
+    run(&dir);
+    assert_eq!(
+        query(
+            &dir,
+            "SELECT iso_a3, iso_a3_matched, geom, json_valid(geom_matched) \
+             FROM orders_countries ORDER BY id"
+        ),
+        [
+            serde_json::json!(["fra", "FRA", "mine", true]),
+            serde_json::json!([" gbr ", "GBR", "mine", true]),
+        ]
+    );
+
+    let text = std::fs::read_to_string(dir.join("model.ossie.yaml")).expect("a model file");
+    let model = brightfield_ossie::read(&text).expect("the model reads");
+    let keys = geometry_keys(&model);
+    assert_eq!(keys["orders_countries"].key, "iso_a3_matched");
+    assert_eq!(
+        model.relationships[0].meta.other["geometry"],
+        "geom_matched"
+    );
+
+    let spec = "data:\n  orders_countries: [{ iso_a3: fra, iso_a3_matched: FRA, geom: mine }]\n  countries: [{ iso_a3: FRA, name: France, geom: '{}' }]\nplot:\n  - mark: geo\n    data: { from: orders_countries }\n    fill: { count: }\n";
+    let mut live =
+        brightfield_shell::pipeline::LiveDashboard::load_str(spec, Some(&dir)).expect("loads");
+    let _ = live.present();
+    let sql = live.coordinator().session().executed_sql();
+    assert!(
+        sql.iter()
+            .any(|s| s.contains("ON s.\"iso_a3\" = a.\"iso_a3_matched\"")),
+        "the layer groups by the matched code: {sql:#?}"
+    );
+}
+
+/// **A step of the analyst's own named `<table>_countries` is refused**, with nothing written.
+#[test]
+fn a_step_of_the_analysts_own_named_like_the_join_is_refused() {
+    use brightfield_shell::boundaries::{add_country_join, CountryForm};
+    let (_keep, dir) = protocol_of("own-join", "orders", "country", &[Some("UK")]);
+    record_sql(&runner(), &dir, "SELECT 1 AS x", "orders_countries").expect("an own step");
+    let before = step_names(&dir);
+    let e = add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name).unwrap_err();
+    assert!(e.contains("orders_countries"), "{e}");
+    assert_eq!(step_names(&dir), before);
+    assert!(
+        !dir.join("model.ossie.yaml").exists(),
+        "no model was written"
+    );
+    assert!(
+        !dir.join("data/boundaries").exists(),
+        "no countries were copied"
+    );
+}
+
+/// **A folder with no model file, or one that does not read, names no keys**, and says so rather
+/// than failing.
+#[test]
+fn the_keys_of_a_missing_or_unreadable_model_are_none() {
+    use brightfield_shell::boundaries::geometry_keys_in;
+    let dir = TempDir::new("no-model");
+    assert!(geometry_keys_in(dir.path()).is_empty());
+    std::fs::write(
+        dir.path().join("model.ossie.yaml"),
+        "relationships: [ { name: \n",
+    )
+    .unwrap();
+    assert!(geometry_keys_in(dir.path()).is_empty());
+    std::fs::write(dir.path().join("model.ossie.yaml"), "just: text\n").unwrap();
+    assert!(geometry_keys_in(dir.path()).is_empty());
 }

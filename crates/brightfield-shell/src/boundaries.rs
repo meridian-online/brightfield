@@ -204,6 +204,25 @@ fn quoted(name: &str) -> String {
 /// (`every_row_survives_the_join`).
 #[must_use]
 pub fn country_join_sql(table: &str, column: &str, form: CountryForm) -> String {
+    country_join_sql_as(table, column, form, KEY, GEOMETRY)
+}
+
+/// [`country_join_sql`], with the code and the outline added under the names `key` and
+/// `geometry`, for a table that already has a column named like one of them.
+fn country_join_sql_as(
+    table: &str,
+    column: &str,
+    form: CountryForm,
+    key: &str,
+    geometry: &str,
+) -> String {
+    let added = |column: &str, name: &str| {
+        if column == name {
+            format!("k.{column}")
+        } else {
+            format!("k.{column} AS {}", quoted(name))
+        }
+    };
     let value = format!("t.{}", quoted(column));
     let (matched, keys) = match form {
         CountryForm::Alpha2 | CountryForm::Alpha3 => {
@@ -234,8 +253,10 @@ pub fn country_join_sql(table: &str, column: &str, form: CountryForm) -> String 
         ),
     };
     format!(
-        "SELECT t.*, k.{KEY}, k.{GEOMETRY} FROM {} AS t LEFT JOIN ({keys}) AS k \
+        "SELECT t.*, {}, {} FROM {} AS t LEFT JOIN ({keys}) AS k \
          ON k.match_key = NULLIF({matched}, '')",
+        added(KEY, key),
+        added(GEOMETRY, geometry),
         quoted(table)
     )
 }
@@ -245,56 +266,121 @@ fn join_step(table: &str) -> String {
     format!("{table}_{COUNTRIES}")
 }
 
+/// What [`add_country_join`] made: the step, and the names of the two columns it adds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CountryJoin {
+    /// The step, `<table>_countries`.
+    pub step: String,
+    /// The column holding each row's matched three-letter code: `iso_a3`, unless the table has
+    /// a column of that name already.
+    pub key: String,
+    /// The column holding each row's country outline: `geom`, unless the table has a column of
+    /// that name already.
+    pub geometry: String,
+}
+
 /// Join `column` of `table`, a table of the Protocol in `dir`, to the bundled countries: add the
-/// countries if they are not there ([`add_countries`]), record the step `<table>_countries` that
-/// [`country_join_sql`] states, and record in the Protocol's model that the step takes its
-/// outlines from [`COUNTRIES`] through `iso_a3`, so a map over it groups by the code
-/// ([`geometry_keys`]). Answers the step's name.
+/// countries if they are not there ([`add_countries`]), record the step `<table>_countries`, a
+/// view of what [`country_join_sql`] states, and record in the Protocol's model that the step
+/// takes its outlines from [`COUNTRIES`] through the code it adds, so a map over it groups by the
+/// code ([`geometry_keys`]).
+///
+/// The table must have been made, since its columns are read first: a table with a column named
+/// `iso_a3` or `geom` of its own keeps it, and the join adds its column under a free name
+/// instead, `iso_a3_matched` or the next free one
+/// (`a_column_named_like_the_joins_own_keeps_its_name`).
 ///
 /// A step of that name already in the Protocol is reused when it is the statement this function
-/// records, and refused, with nothing written, when it is not. The relationship is written once.
+/// records, and refused, with nothing written, when it is not
+/// (`a_step_of_the_analysts_own_named_like_the_join_is_refused`). The relationship is written
+/// once.
 ///
 /// # Errors
 ///
-/// As [`add_countries`]; a step of the join's name that is not this join; the model file cannot
-/// be read or written; or arc refuses the step.
+/// The table's columns cannot be read, such as before the Protocol has run; as
+/// [`add_countries`]; a step of the join's name that is not this join; the model file cannot be
+/// read or written; or arc refuses the step.
 pub fn add_country_join(
     runner: &Runner,
     dir: &Path,
     table: &str,
     column: &str,
     form: CountryForm,
-) -> Result<String, String> {
-    let step = join_step(table);
-    let sql = country_join_sql(table, column, form);
+) -> Result<CountryJoin, String> {
+    let columns = columns_of(runner, dir, table)?;
+    let free = |name: &str| {
+        let taken = |n: &str| columns.iter().any(|c| c.eq_ignore_ascii_case(n));
+        if !taken(name) {
+            return name.to_string();
+        }
+        let matched = format!("{name}_matched");
+        if !taken(&matched) {
+            return matched;
+        }
+        (2..)
+            .map(|n| format!("{matched}_{n}"))
+            .find(|n| !taken(n))
+            .expect("a table has finitely many columns")
+    };
+    let join = CountryJoin {
+        step: join_step(table),
+        key: free(KEY),
+        geometry: free(GEOMETRY),
+    };
+    let statement = format!(
+        "CREATE OR REPLACE VIEW {} AS\n{}",
+        quoted(&join.step),
+        country_join_sql_as(table, column, form, &join.key, &join.geometry)
+    );
     let steps = existing_steps(dir)?;
-    let present = match steps.iter().find(|(name, _)| *name == step) {
+    let present = match steps.iter().find(|(name, _)| *name == join.step) {
         None => false,
-        Some((_, model)) if records(dir, model.as_deref(), &sql) => true,
+        Some((_, model)) if records(dir, model.as_deref(), &statement) => true,
         Some(_) => {
             return Err(format!(
-                "this Protocol already has a step named {step} that is not the join of {table}'s {column} to the countries; rename it, or join another table"
+                "this Protocol already has a step named {} that is not the join of {table}'s {column} to the countries; rename it, or join another table",
+                join.step
             ))
         }
     };
     add_countries(runner, dir)?;
     if !present {
-        record_sql(runner, dir, &sql, &step)?;
+        record_sql(runner, dir, &statement, &join.step)?;
     }
-    record_relationship(dir, &step, column)?;
-    Ok(step)
+    record_relationship(dir, &join, column)?;
+    Ok(join)
 }
 
-/// Whether the model file `model` of a step records `sql`, as `arc sql record` writes it: a
-/// `CREATE` line and then the statement.
-fn records(dir: &Path, model: Option<&str>, sql: &str) -> bool {
+/// The columns of the table `table` of the Protocol in `dir`, as its database holds them.
+fn columns_of(runner: &Runner, dir: &Path, table: &str) -> Result<Vec<String>, String> {
+    let sql = format!(
+        "SELECT column_name FROM (DESCRIBE SELECT * FROM {})",
+        quoted(table)
+    );
+    let out = crate::run::arc_with_args(runner, dir, &["sql", "query", &sql]);
+    let unread = |why: &str| {
+        format!("the columns of {table} could not be read, so it cannot be joined to the countries; run the Protocol first: {why}")
+    };
+    if !out.succeeded {
+        return Err(unread(out.stderr.trim()));
+    }
+    let answer: serde_json::Value =
+        serde_json::from_str(&out.stdout).map_err(|e| unread(&e.to_string()))?;
+    let rows = answer["results"][0]["rows"]
+        .as_array()
+        .ok_or_else(|| unread("arc answered no rows"))?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row[0].as_str().map(str::to_string))
+        .collect())
+}
+
+/// Whether the model file `model` of a step holds `statement`, as `arc sql record` writes a
+/// statement it does not wrap: the statement and a newline.
+fn records(dir: &Path, model: Option<&str>, statement: &str) -> bool {
     model
         .and_then(|m| std::fs::read_to_string(dir.join(m)).ok())
-        .and_then(|have| {
-            have.split_once('\n')
-                .map(|(create, rest)| create.starts_with("CREATE ") && rest == format!("{sql}\n"))
-        })
-        .unwrap_or(false)
+        .is_some_and(|have| have == format!("{statement}\n"))
 }
 
 /// The key the extras of a relationship's Meridian metadata name the geometry column under,
@@ -303,10 +389,11 @@ const GEOMETRY_EXTRA: &str = "geometry";
 /// The key the extras name the analyst's own column under, the one the join matched.
 const SOURCE_COLUMN_EXTRA: &str = "source_column";
 
-/// Write into the model file of the Protocol in `dir` that `step` takes its outlines from
-/// [`COUNTRIES`] through `iso_a3`, matched from `column`, unless the model says so already. A
-/// Protocol with no model file is given one holding that alone.
-fn record_relationship(dir: &Path, step: &str, column: &str) -> Result<(), String> {
+/// Write into the model file of the Protocol in `dir` that the step of `join` takes its outlines
+/// from [`COUNTRIES`] through its key column, matched from `column`, unless the model says so
+/// already. A Protocol with no model file is given one holding that alone.
+fn record_relationship(dir: &Path, join: &CountryJoin, column: &str) -> Result<(), String> {
+    let step = join.step.as_str();
     let path = dir.join(crate::discovery::MODEL_FILE);
     let mut model = match std::fs::read_to_string(&path) {
         Ok(text) => {
@@ -315,11 +402,12 @@ fn record_relationship(dir: &Path, step: &str, column: &str) -> Result<(), Strin
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty_model(dir),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    let from_columns = vec![join.key.clone()];
     let key = vec![KEY.to_string()];
     if model.relationships.iter().any(|r| {
         r.from == step
             && r.to == COUNTRIES
-            && r.from_columns == key
+            && r.from_columns == from_columns
             && r.to_columns == key
             && r.meta.other.get(GEOMETRY_EXTRA).is_some()
     }) {
@@ -342,13 +430,13 @@ fn record_relationship(dir: &Path, step: &str, column: &str) -> Result<(), Strin
         name = format!("{base}_{n}");
     }
     let mut other = serde_json::Map::new();
-    other.insert(GEOMETRY_EXTRA.to_string(), GEOMETRY.into());
+    other.insert(GEOMETRY_EXTRA.to_string(), join.geometry.clone().into());
     other.insert(SOURCE_COLUMN_EXTRA.to_string(), column.into());
     model.relationships.push(Relationship {
         name,
         from: step.to_string(),
         to: COUNTRIES.to_string(),
-        from_columns: key.clone(),
+        from_columns,
         to_columns: key,
         meta: RelationshipMeta {
             grade: Grade::Likely,
