@@ -867,7 +867,7 @@ pub(crate) fn sql_string(text: &str) -> String {
 ///
 /// A table that cannot be copied, or cannot be written to Parquet, is left out of `out`, and
 /// answered with what stopped it, by its name in lower case, so only the panels reading it fail.
-fn snapshot_tables(
+pub(crate) fn snapshot_tables(
     db: &Path,
     wanted: &BTreeSet<String>,
     out: &Path,

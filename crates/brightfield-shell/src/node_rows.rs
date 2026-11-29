@@ -1,0 +1,187 @@
+//! The rows of any node of a Protocol, read from the Protocol's last run.
+//!
+//! A run leaves each step's table in the Protocol's database. This reads the
+//! tables a node's spec names out of it as Parquet snapshots, the form
+//! [`crate::protocol_panels::with_protocol_tables`] points a spec's `data:` at.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::protocol_panels::{
+    parquet_name, shipped_database, snapshot_tables, with_protocol_tables,
+};
+
+/// What the last run holds for the tables a node reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeRows {
+    /// Every table is snapshotted: each name as the spec writes it, with the
+    /// Parquet file holding its rows. `sample` is set when the rows come from
+    /// a sampled run, not the whole one.
+    Ready {
+        tables: Vec<(String, PathBuf)>,
+        sample: bool,
+    },
+    /// At least one table has no rows to read, so the node has to be run
+    /// first. `tables` names each one that is missing. `reasons` says why for
+    /// those the database holds but could not be copied; a table the database
+    /// simply lacks has no entry.
+    NotReached {
+        tables: Vec<String>,
+        reasons: BTreeMap<String, String>,
+    },
+}
+
+/// Snapshot each of `tables` the Protocol in `dir` holds rows for, as
+/// `<into>/<name in lower case>.parquet`. A Protocol with no database, a table
+/// the database lacks, or one that cannot be copied makes the whole answer
+/// [`NodeRows::NotReached`]. With `confined`, DuckDB may touch the database
+/// and `into` alone.
+///
+/// # Errors
+///
+/// The database exists but could not be opened or read.
+pub fn rows_from_run(
+    dir: &Path,
+    tables: &[String],
+    into: &Path,
+    confined: bool,
+) -> Result<NodeRows, String> {
+    let not_reached = |reasons| NodeRows::NotReached {
+        tables: tables.to_vec(),
+        reasons,
+    };
+    let Some(db) = arc::spec::Manifest::load(dir)
+        .ok()
+        .and_then(|manifest| shipped_database(dir, &manifest))
+    else {
+        return Ok(not_reached(BTreeMap::new()));
+    };
+    let wanted: BTreeSet<String> = tables.iter().cloned().collect();
+    let failed =
+        snapshot_tables(&db, &wanted, into, confined).map_err(|problem| problem.message())?;
+
+    let mut missing = Vec::new();
+    let mut reasons = BTreeMap::new();
+    let mut ready = Vec::new();
+    for table in tables {
+        let lower = table.to_lowercase();
+        let file = into.join(parquet_name(&lower));
+        if let Some(reason) = failed.get(&lower) {
+            missing.push(table.clone());
+            reasons.insert(table.clone(), reason.clone());
+        } else if file.is_file() {
+            ready.push((table.clone(), file));
+        } else {
+            missing.push(table.clone());
+        }
+    }
+    if missing.is_empty() {
+        Ok(NodeRows::Ready {
+            tables: ready,
+            sample: false,
+        })
+    } else {
+        Ok(NodeRows::NotReached {
+            tables: missing,
+            reasons,
+        })
+    }
+}
+
+/// `spec` with a `data:` entry for each snapshot in `rows`, so it loads them.
+/// Rows not reached add nothing: the spec comes back as it was.
+///
+/// # Errors
+///
+/// The spec is not a YAML mapping.
+pub fn inject(spec: &str, rows: &NodeRows) -> Result<String, String> {
+    let NodeRows::Ready { tables, .. } = rows else {
+        return Ok(spec.to_string());
+    };
+    let Some((_, file)) = tables.first() else {
+        return Ok(spec.to_string());
+    };
+    let dir = file.parent().unwrap_or_else(|| Path::new(""));
+    with_protocol_tables(spec, dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Protocol folder whose manifest names `local.duckdb`, holding the
+    /// tables made by `sql` (none when `sql` is empty and `made` is false).
+    fn protocol(sql: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = String::from("name: fixture\n");
+        if let Some(sql) = sql {
+            manifest.push_str("db: local.duckdb\n");
+            let conn = duckdb::Connection::open(dir.path().join("local.duckdb")).unwrap();
+            conn.execute_batch(sql).unwrap();
+        }
+        std::fs::write(dir.path().join("arcform.yaml"), manifest).unwrap();
+        dir
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    #[test]
+    fn a_run_table_is_snapshotted_under_its_lower_case_name() {
+        let dir = protocol(Some("CREATE TABLE Sales AS SELECT 1 AS x, 2 AS y"));
+        let out = tempfile::tempdir().unwrap();
+        let rows = rows_from_run(dir.path(), &names(&["Sales"]), out.path(), false).unwrap();
+        let NodeRows::Ready { tables, sample } = rows else {
+            panic!("expected Ready, got {rows:?}");
+        };
+        assert!(!sample);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].0, "Sales");
+        assert_eq!(tables[0].1, out.path().join("sales.parquet"));
+        assert!(tables[0].1.is_file());
+
+        let spec = "plot:\n  - mark: dot\n    data:\n      from: Sales\n";
+        let injected = inject(spec, &NodeRows::Ready { tables, sample }).unwrap();
+        assert!(injected.contains("sales.parquet"), "{injected}");
+    }
+
+    #[test]
+    fn a_protocol_with_no_database_has_every_table_not_reached() {
+        let dir = protocol(None);
+        let out = tempfile::tempdir().unwrap();
+        let rows = rows_from_run(dir.path(), &names(&["a", "b"]), out.path(), false).unwrap();
+        assert_eq!(
+            rows,
+            NodeRows::NotReached {
+                tables: names(&["a", "b"]),
+                reasons: BTreeMap::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_table_the_run_did_not_make_is_named_as_not_reached_and_the_rest_are_ready() {
+        let dir = protocol(Some("CREATE TABLE a AS SELECT 1 AS x"));
+        let out = tempfile::tempdir().unwrap();
+        let rows = rows_from_run(dir.path(), &names(&["a", "b"]), out.path(), false).unwrap();
+        assert_eq!(
+            rows,
+            NodeRows::NotReached {
+                tables: names(&["b"]),
+                reasons: BTreeMap::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_database_is_left_unlocked_after_a_snapshot() {
+        let dir = protocol(Some("CREATE TABLE a AS SELECT 1 AS x"));
+        let out = tempfile::tempdir().unwrap();
+        let rows = rows_from_run(dir.path(), &names(&["a"]), out.path(), false).unwrap();
+        assert!(matches!(rows, NodeRows::Ready { .. }));
+        let writer = duckdb::Connection::open(dir.path().join("local.duckdb"))
+            .expect("a writer opens the database after the snapshot");
+        writer.execute_batch("INSERT INTO a VALUES (2)").unwrap();
+    }
+}
