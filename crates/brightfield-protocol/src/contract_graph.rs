@@ -825,6 +825,30 @@ mod tests {
         parse_contract(json.as_bytes()).expect("chain contract parses")
     }
 
+    /// A run record read alone gives each step's reason from its
+    /// `narrative.doc`, trimmed; a blank doc, or none, is no reason.
+    #[test]
+    fn a_records_narrative_doc_is_the_steps_reason() {
+        let mut contract = chain_contract();
+        let doc = |text: &str| {
+            Some(crate::contract::Narrative {
+                label: None,
+                stage: None,
+                doc: Some(text.to_string()),
+            })
+        };
+        contract.steps[0].narrative = doc("  So the chart reads typed numbers  ");
+        contract.steps[1].narrative = doc("   ");
+        let view = build_contract_view(&contract);
+        let reason = |step: &str| view.graph.seams[step].description.clone();
+        assert_eq!(
+            reason("s1").as_deref(),
+            Some("So the chart reads typed numbers")
+        );
+        assert_eq!(reason("s2"), None);
+        assert_eq!(reason("s3"), None);
+    }
+
     /// The content fingerprint is deterministic across identical views,
     /// changes when any asset's hash changes or a hash is first computed, and
     /// is insensitive to nothing else.

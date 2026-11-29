@@ -302,8 +302,8 @@ pub struct Seam {
     pub gate: bool,
     /// What the step is for, in its author's words: the step's `description`
     /// in the manifest, or its `narrative.doc` in a run record. The inspector
-    /// draws it when the step is picked. `None` for a step that gives none,
-    /// and for a family tile, which stands for several.
+    /// draws it when the step is picked. `None` for a step whose description
+    /// is absent or blank, and for a family tile, which stands for several.
     pub description: Option<String>,
 }
 

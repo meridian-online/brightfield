@@ -6207,6 +6207,9 @@ impl Item<ProtocolDoc> for InspectorPane {
     }
 }
 
+/// The heading the Step section draws over a picked step's reason.
+pub const REASON_LABEL: &str = "Why";
+
 /// Render the selected asset's fields with explainers.
 ///
 /// The asset's label used to be a `heading()` here — a second type size inside
@@ -6218,9 +6221,6 @@ impl Item<ProtocolDoc> for InspectorPane {
 /// names `y` when it is fed, and drops the clause when it is not: this pane
 /// draws on a data-file window too, where no keystroke reaches the model,
 /// and a hint for a key that does nothing is worse than no hint.
-/// The heading the Step section draws over a picked step's reason.
-pub const REASON_LABEL: &str = "Why";
-
 fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_grammar_fed: bool) {
     let sem = semantic(mode.is_dark());
     ui.label(
