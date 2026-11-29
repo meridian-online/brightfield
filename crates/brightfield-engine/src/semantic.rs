@@ -949,8 +949,10 @@ fn verify_against_manifest_except(
 }
 
 /// The model directory of the bundle in `dir`, once the model's own files are
-/// the ones that were packaged: its weights and label map are there, and every
-/// file under [`MODEL_DIR`] the manifest names has the bytes it recorded.
+/// the ones that were packaged: its weights and label map are there, and the
+/// files under [`MODEL_DIR`] the manifest names have the bytes it recorded
+/// (`a_model_the_manifest_contradicts_is_not_handed_on` in the shell's
+/// `tests/finetype_helper.rs`).
 ///
 /// For a process that hands the model on rather than loading it, as a run
 /// hands it to arc's DuckDB CLI in `FINETYPE_MODEL_DIR`. It makes the checks of

@@ -148,12 +148,13 @@ pub const MODEL_ENV: &str = semantic::MODEL_DIR_ENV;
 /// Measured with the pinned DuckDB CLI on a fresh `HOME`: the community
 /// extension at the pin's version, pointed at the bundle's model, classified a
 /// fixture as it did with the model it downloads, which is the same model at
-/// the same registry revision, and wrote nothing under `~/.cache`. A newer
+/// the same registry revision, and left `~/.cache` absent. A newer
 /// community extension than the pin would read this older model.
 ///
-/// Only a model whose files are the ones packaged is named
-/// ([`semantic::verified_model_dir`]), so a damaged one is never handed on in
-/// place of the one the extension would fetch. That check hashes the model,
+/// The model is named once its files are the ones packaged
+/// ([`semantic::verified_model_dir`]), so a damaged one is not handed on in
+/// place of the one the extension would fetch
+/// (`a_model_the_manifest_contradicts_is_not_handed_on`). That check hashes the model,
 /// so its answer is kept for each bundle for the life of the process.
 ///
 /// `None` when no bundle is found or its model fails that check — a `cargo
