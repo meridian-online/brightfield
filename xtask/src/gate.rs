@@ -133,7 +133,7 @@ pub fn run(pr: u64) -> ExitCode {
         }
     };
     say(&format!("running in gate lane {}", lane.number));
-    crate::lanes::adopt_old_target(&gate_dir, &lane, &root, say);
+    crate::lanes::adopt_old_target(&gate_dir, &lane, &root, None, say);
 
     let stale = crate::prune::remove_stale_gate_trees(&lane.trees(), &root);
     if stale > 0 {
@@ -173,8 +173,7 @@ pub fn run(pr: u64) -> ExitCode {
         &Paths {
             root: &root,
             home: &home,
-            gate_dir: &gate_dir,
-            target: &lane.target(),
+            lane_dir: &lane.dir,
             log: &log,
             kept: &kept,
         },
@@ -342,10 +341,8 @@ struct Paths<'a> {
     root: &'a Path,
     /// The real HOME.
     home: &'a Path,
-    /// The gate's own folder: logs, the DuckDB CLI copy and the lanes.
-    gate_dir: &'a Path,
-    /// The lane's persistent target directory.
-    target: &'a Path,
+    /// The lane's folder: its target directory and DuckDB CLI copy.
+    lane_dir: &'a Path,
     /// The run's teed output.
     log: &'a Path,
     /// Where test-default's own log is kept.
@@ -400,23 +397,15 @@ fn gate_head(
     }
 
     let summary = scratch.dir.join("summary.json");
-    let mut command = isolated_ci(
-        root,
-        tree,
-        paths.home,
-        paths.gate_dir,
-        paths.target,
-        &scratch.dir,
-        false,
-    )
-    .map_err(|unready| {
-        match unready {
-            Unready::Scratch(e) => fail(Stage::Worktree)(e),
-            Unready::DuckDb(e) => fail(Stage::DuckDb)(e),
-            // Not asked for, so not reached; mapped for completeness.
-            Unready::OpenAnalytics(e) => fail(Stage::Unexpected)(e),
-        }
-    })?;
+    let mut command = isolated_ci(root, tree, paths.home, paths.lane_dir, &scratch.dir, false)
+        .map_err(|unready| {
+            match unready {
+                Unready::Scratch(e) => fail(Stage::Worktree)(e),
+                Unready::DuckDb(e) => fail(Stage::DuckDb)(e),
+                // Not asked for, so not reached; mapped for completeness.
+                Unready::OpenAnalytics(e) => fail(Stage::Unexpected)(e),
+            }
+        })?;
     command.arg("--summary-json").arg(&summary);
     let share = crate::share::at_start();
     let threads = share.threads.to_string();

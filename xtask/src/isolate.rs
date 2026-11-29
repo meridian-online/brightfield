@@ -121,8 +121,10 @@ pub enum Unready {
 
 /// The tree's `cargo xtask ci`, unstarted, under the gate's isolated
 /// environment: a fresh HOME and TMPDIR under `scratch_dir`, the real cargo
-/// and rustup homes under `home`, the lane's persistent `target`, the DuckDB
-/// CLI the tree pins, kept under `gate_dir`, and none of the variables
+/// and rustup homes under `home`, the lane's persistent `target` under
+/// `lane_dir`, the DuckDB CLI the tree pins, a copy of which is kept under
+/// `lane_dir` too, so a gate whose branch moves the pin never replaces the
+/// binary the other lane's run is testing with, and none of the variables
 /// `removed_from_child` names, and incremental compilation off. With `open_analytics`, the real
 /// `open-analytics` checkout found from `invoking` too, for the nightly's
 /// report on it; without, the run gets no checkout, so a pull request's gate
@@ -132,8 +134,7 @@ pub fn isolated_ci(
     invoking: &Path,
     tree: &Path,
     home: &Path,
-    gate_dir: &Path,
-    target: &Path,
+    lane_dir: &Path,
     scratch_dir: &Path,
     open_analytics: bool,
 ) -> Result<Command, Unready> {
@@ -154,7 +155,7 @@ pub fn isolated_ci(
         &tree.join("scripts/fetch-duckdb-cli.sh"),
         &host,
         &candidate,
-        &gate_dir.join("duckdb-cli"),
+        &lane_dir.join("duckdb-cli"),
     )
     .map_err(Unready::DuckDb)?;
     let open_analytics = if open_analytics {
@@ -186,7 +187,7 @@ pub fn isolated_ci(
         .env("TMPDIR", &child_tmp)
         .env("CARGO_HOME", real("CARGO_HOME", ".cargo"))
         .env("RUSTUP_HOME", real("RUSTUP_HOME", ".rustup"))
-        .env("CARGO_TARGET_DIR", target)
+        .env("CARGO_TARGET_DIR", lane_dir.join("target"))
         // With it on, each rebuild of a crate leaves its last build's object
         // files behind in `deps`; the tree's crates rebuild in every run
         // anyway, from a new checkout, so it saves no time. See `prune`.
@@ -299,14 +300,15 @@ pub struct Lock {
 }
 
 impl Lock {
-    /// Take `gate.lock` in `dir`, polling every `poll` while another gate
-    /// holds it and saying once who does.
+    /// Take `gate.lock` in `dir`, waiting as `acquire_file` does: the tests'
+    /// way to hold a lane's or the old one-lane gate's lock.
+    #[cfg(test)]
     pub fn acquire(dir: &Path, poll: Duration, say: impl Fn(&str)) -> Result<Lock, String> {
         Lock::acquire_by(&dir.join("gate.lock"), poll, "a gate", say)
     }
 
-    /// Take the lock on the file at `path`, waiting as `acquire` does, and
-    /// record `what` as its holder.
+    /// Take the lock on the file at `path`, polling every `poll` while another
+    /// holds it and saying once who does, and record `what` as its holder.
     pub fn acquire_file(
         path: &Path,
         poll: Duration,

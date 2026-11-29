@@ -259,11 +259,12 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         USUAL_WAIT
     });
     let sha7: String = sha.chars().take(7).collect();
+    let deadline = SystemTime::now() + wait;
     let lane = match crate::lanes::take(
         &crate::lanes::lanes_dir(&home),
         crate::lanes::lane_count(),
         Duration::from_secs(30),
-        Some(SystemTime::now() + wait),
+        Some(deadline),
         &format!("the nightly on {sha7}"),
         say,
     ) {
@@ -271,7 +272,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         Err(e) => return stopped(NightStage::Lock, &e),
     };
     say(&format!("running in gate lane {}", lane.number));
-    crate::lanes::adopt_old_target(&gate_dir, &lane, &root, say);
+    crate::lanes::adopt_old_target(&gate_dir, &lane, &root, Some(deadline), say);
 
     let log = logs.join(format!("nightly-{sha7}-{day}.log"));
     let scratch = Scratch {
@@ -283,17 +284,8 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     // goes ahead without one, and the report's step fails for want of it,
     // which posts on the report's own status and leaves the gate's alone.
     let target = lane.target();
-    let isolated = |open_analytics| {
-        isolated_ci(
-            &root,
-            &root,
-            &home,
-            &gate_dir,
-            &target,
-            &scratch.dir,
-            open_analytics,
-        )
-    };
+    let isolated =
+        |open_analytics| isolated_ci(&root, &root, &home, &lane.dir, &scratch.dir, open_analytics);
     let unready = |unready| match unready {
         Unready::Scratch(e) | Unready::OpenAnalytics(e) => stopped(NightStage::Start, &e),
         Unready::DuckDb(e) => stopped(NightStage::DuckDb, &e),

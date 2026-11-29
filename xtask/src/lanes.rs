@@ -7,8 +7,10 @@
 //! machine's cargo wrapper admits a gate by the same names, so both read one
 //! contract.
 //!
-//! What the lanes share stays in the gate's own folder: the logs, the DuckDB
-//! CLI copy, the nightly's managed and parity builds, and `backstop.lock`, a
+//! Each lane keeps its own copy of the DuckDB CLI a tree pins, so a gate whose
+//! branch moves the pin never replaces the binary the other lane is testing
+//! with. What the lanes share stays in the gate's own folder: the logs, the
+//! nightly's managed and parity builds, and `backstop.lock`, a
 //! short lock the backstop read and the Kata flag writes take so that two
 //! gates never race to find or create the same issue.
 
@@ -141,21 +143,51 @@ pub fn backstop_lock(gate_dir: &Path, what: &str, say: impl Fn(&str)) -> Result<
 /// Move the one-lane gate's warm `target/` into lane 1 the first time lane 1
 /// is taken, so only the second lane starts cold: a rename, since both are in
 /// the gate's folder. It waits for the old single `gate.lock`, so a gate still
-/// running from an older checkout finishes first, and removes the worktrees
-/// killed gates left in the old `trees/`. Says what it did; a failure leaves
-/// lane 1 to build from cold.
-pub fn adopt_old_target(gate_dir: &Path, lane: &Lane, root: &Path, say: impl Fn(&str)) {
+/// running from an older checkout finishes first, then removes the worktrees
+/// killed gates left in the old `trees/`. With a `deadline` it waits no later,
+/// and lane 1 starts cold, leaving the old folder for a later run to move.
+/// Says what it did.
+pub fn adopt_old_target(
+    gate_dir: &Path,
+    lane: &Lane,
+    root: &Path,
+    deadline: Option<SystemTime>,
+    say: impl Fn(&str),
+) {
     let old = gate_dir.join("target");
     let new = lane.target();
     if lane.number != 1 || !old.is_dir() || new.exists() {
         return;
     }
-    let _old_lock = match Lock::acquire(gate_dir, Duration::from_secs(30), &say) {
-        Ok(lock) => lock,
-        Err(e) => {
-            say(&format!("lane 1 starts cold: {e}"));
+    let path = gate_dir.join("gate.lock");
+    let mut said = false;
+    let _old_lock = loop {
+        match Lock::try_take(&path, "a gate moving the build folder into lane 1") {
+            Ok(Some(lock)) => break lock,
+            Ok(None) => {}
+            Err(e) => {
+                say(&format!("lane 1 starts cold: {e}"));
+                return;
+            }
+        }
+        if deadline.is_some_and(|deadline| SystemTime::now() >= deadline) {
+            say(&format!(
+                "lane 1 starts cold, since {} still held {}; a later run moves {}",
+                Lock::holder(&path),
+                path.display(),
+                old.display()
+            ));
             return;
         }
+        if !said {
+            said = true;
+            say(&format!(
+                "{} holds {}; waiting to move its build folder into lane 1",
+                Lock::holder(&path),
+                path.display()
+            ));
+        }
+        std::thread::sleep(OLD_LOCK_POLL);
     };
     let stale = crate::prune::remove_stale_gate_trees(&gate_dir.join("trees"), root);
     if stale > 0 {
@@ -176,6 +208,9 @@ pub fn adopt_old_target(gate_dir: &Path, lane: &Lane, root: &Path, say: impl Fn(
         )),
     }
 }
+
+/// How often a run waiting to move the old build folder tries the old lock.
+const OLD_LOCK_POLL: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests {
@@ -252,19 +287,19 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_wait_past_the_deadline_gives_up_and_a_free_lane_is_taken_even_late() {
+    fn a_lane_wait_past_the_deadline_gives_up_and_a_freed_lane_is_taken() {
         let dir = scratch("deadline");
         let only = take(&dir, 1, POLL, None, "pull request 1", |_| {}).unwrap();
         let late = SystemTime::now() + Duration::from_millis(100);
         let refused = take(&dir, 1, POLL, Some(late), "the nightly", |_| {}).unwrap_err();
         assert!(refused.contains("still held at the deadline"), "{refused}");
         drop(only);
-        let past = SystemTime::now() - Duration::from_secs(60);
-        let lane = take(&dir, 1, POLL, Some(past), "the nightly", |_| {}).unwrap();
-        assert_eq!(
-            lane.number, 1,
-            "a free lane is taken even past the deadline"
-        );
+        // A deadline a moment ahead, not one already past: a child another
+        // test forks shares the lock's open file until it execs, so a lock
+        // just dropped can read as held for an instant.
+        let soon = SystemTime::now() + Duration::from_secs(2);
+        let lane = take(&dir, 1, POLL, Some(soon), "the nightly", |_| {}).unwrap();
+        assert_eq!(lane.number, 1, "a freed lane is taken before the deadline");
         drop(lane);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -280,9 +315,19 @@ mod tests {
 
         let first = take(&lanes, 2, POLL, None, "pull request 1", |_| {}).unwrap();
         let second = take(&lanes, 2, POLL, None, "pull request 2", |_| {}).unwrap();
-        adopt_old_target(&gate, &second, &gate, |_| {});
+        adopt_old_target(&gate, &second, &gate, None, |_| {});
         assert!(gate.join("target").is_dir(), "lane 2 does not take it");
-        adopt_old_target(&gate, &first, &gate, |_| {});
+
+        // An older gate still holding the old lock keeps the folder past a
+        // deadline: lane 1 starts cold, and the old folder stays to move later.
+        let older = Lock::acquire(&gate, POLL, |_| {}).unwrap();
+        let past = SystemTime::now() - Duration::from_secs(1);
+        adopt_old_target(&gate, &first, &gate, Some(past), |_| {});
+        assert!(gate.join("target/debug/warm").is_file());
+        assert!(!first.target().exists());
+        drop(older);
+
+        adopt_old_target(&gate, &first, &gate, None, |_| {});
         assert_eq!(
             fs::read_to_string(first.target().join("debug/warm")).unwrap(),
             "built"
@@ -296,7 +341,7 @@ mod tests {
 
         // Once lane 1 has a target, a stray old one is left alone.
         fs::create_dir_all(gate.join("target")).unwrap();
-        adopt_old_target(&gate, &first, &gate, |_| {});
+        adopt_old_target(&gate, &first, &gate, None, |_| {});
         assert!(gate.join("target").is_dir());
         drop((first, second));
         fs::remove_dir_all(&gate).unwrap();
