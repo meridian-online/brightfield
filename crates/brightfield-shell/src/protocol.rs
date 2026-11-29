@@ -2771,8 +2771,9 @@ impl ProtocolModel {
     /// **Hold `table` in place of the table held now**, with its `columns` and
     /// `tiles`, and `chart` as the node the chart document holds: what a move
     /// to another node of the graph changes. The graph, the spine's folds,
-    /// the selection and the run are kept, and no dashboard is added, as
-    /// [`ProtocolInputs::hold_node`] adds none.
+    /// the selection and the run are kept, and the graph gains no dashboard
+    /// for it, as with [`ProtocolInputs::hold_node`]
+    /// (`moving_to_another_node_adds_no_dashboard_to_it`).
     pub fn hold_node(
         &mut self,
         table: AssetId,
