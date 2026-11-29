@@ -5666,12 +5666,17 @@ impl MarkRenderer for GeoRenderer {
     /// the domain the other layers give it.
     ///
     /// **Several `geo` layers on a plot that names no projection share one
-    /// fit.** Each fits the box that holds its own geometry and the domain the
-    /// layers before it fitted, so the plot ends at one px-per-degree on both
-    /// axes whatever the order, and a fit of a domain that is already fitted
-    /// maps back to itself: the second pass over a navigated plot keeps the
-    /// navigated frame at an equal aspect. On a plot that names a projection
-    /// the fit merges into the domain the other layers projected, as before.
+    /// fit.** Each fits the box that holds its own geometry and, axis by axis,
+    /// the domain already on the plot (the layers before it, or a mark that
+    /// binds one axis only, such as a rule at a longitude), so the plot ends at
+    /// one px-per-degree on both axes whatever the order
+    /// (`two_geo_layers_on_a_bare_plot_share_one_aspect_fit`). Over a plot a
+    /// pan or zoom has navigated ([`ScaleSet::navigated`]) it fits the
+    /// navigated frame alone, widening its narrower axis as
+    /// [`DotRenderer::augment_scales`] does, so a zoom inside the shapes stays
+    /// inside them (`a_lone_geo_layer_zoomed_inside_its_shapes_stays_there`).
+    /// On a plot that names a projection the fit merges into the domain the
+    /// other layers projected, as before.
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -5682,48 +5687,52 @@ impl MarkRenderer for GeoRenderer {
     ) {
         if !channel_map.draws_in_plot_scales() {
             let projection = channel_map.projection().unwrap_or_default();
-            if let Some(bbox) = geo_projected_bbox(batch, projection) {
-                let unprojected = channel_map.mark_projection().on_the_plot().is_none();
-                let bbox = match (unprojected, scales.get(Channel::X), scales.get(Channel::Y)) {
-                    (
-                        true,
-                        Some(Scale::Linear {
-                            domain_min: x0,
-                            domain_max: x1,
-                            ..
-                        }),
-                        Some(Scale::Linear {
-                            domain_min: y0,
-                            domain_max: y1,
-                            ..
-                        }),
-                    ) => (
-                        bbox.0.min(*x0),
-                        bbox.1.max(*x1),
-                        bbox.2.min(*y0),
-                        bbox.3.max(*y1),
-                    ),
-                    _ => bbox,
+            let unprojected = channel_map.mark_projection().on_the_plot().is_none();
+            let linear = |channel| match scales.get(channel) {
+                Some(Scale::Linear {
+                    domain_min,
+                    domain_max,
+                    ..
+                }) => Some((*domain_min, *domain_max)),
+                _ => None,
+            };
+            let (x_have, y_have) = (linear(Channel::X), linear(Channel::Y));
+            let fitted = if unprojected && scales.navigated() {
+                match (x_have, y_have) {
+                    (Some((x0, x1)), Some((y0, y1))) => Some((x0, x1, y0, y1)),
+                    _ => None,
+                }
+            } else if unprojected {
+                let union = |(lo, hi): (f64, f64), have: Option<(f64, f64)>| {
+                    have.map_or((lo, hi), |(a, b)| (lo.min(a), hi.max(b)))
                 };
-                let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
-                if unprojected {
-                    for (channel, (lo, hi), range) in [
-                        (Channel::X, (x0, x1), x_range),
-                        (Channel::Y, (y0, y1), y_range),
-                    ] {
-                        scales.insert(
-                            channel,
-                            Scale::Linear {
-                                domain_min: lo,
-                                domain_max: hi,
-                                range_start: range.0,
-                                range_end: range.1,
-                            },
-                        );
-                    }
-                } else {
+                geo_projected_bbox(batch, projection).map(|(u0, u1, v0, v1)| {
+                    let ((x0, x1), (y0, y1)) = (union((u0, u1), x_have), union((v0, v1), y_have));
+                    (x0, x1, y0, y1)
+                })
+            } else {
+                if let Some(bbox) = geo_projected_bbox(batch, projection) {
+                    let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
                     merge_linear_scale(scales, Channel::X, x0, x1, x_range);
                     merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
+                }
+                None
+            };
+            if let Some(bbox) = fitted {
+                let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
+                for (channel, (lo, hi), range) in [
+                    (Channel::X, (x0, x1), x_range),
+                    (Channel::Y, (y0, y1), y_range),
+                ] {
+                    scales.insert(
+                        channel,
+                        Scale::Linear {
+                            domain_min: lo,
+                            domain_max: hi,
+                            range_start: range.0,
+                            range_end: range.1,
+                        },
+                    );
                 }
             }
         }
@@ -8606,6 +8615,41 @@ mod tests {
             (x0..=x1).contains(&px) && (y0..=y1).contains(&py),
             "the point ({px}, {py}) lies inside the rectangle's pixels \
              x {x0}..{x1}, y {y0}..{y1}"
+        );
+    }
+
+    /// A mark that binds one axis only (a rule at a longitude) on a geo-only
+    /// map keeps its extent: the geometry's box is joined to the domain on
+    /// that axis before the fit, not put in its place.
+    #[test]
+    fn a_geo_fit_keeps_a_one_axis_marks_extent() {
+        use crate::channel::MarkProjection;
+        let batch = geo_batch(vec![SQUARE], None);
+        let mut cm = ChannelMap::new();
+        cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: -50.0,
+                domain_max: -40.0,
+                range_start: x_range.0,
+                range_end: x_range.1,
+            },
+        );
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+        let Some(Scale::Linear {
+            domain_min,
+            domain_max,
+            ..
+        }) = scales.get(Channel::X)
+        else {
+            panic!("a linear x scale");
+        };
+        assert!(
+            *domain_min <= -50.0 + 1e-9 && *domain_max >= 10.0 - 1e-9,
+            "x {domain_min}..{domain_max} holds the rule and the square"
         );
     }
 

@@ -879,9 +879,25 @@ pub struct ScaleSet {
     ink: ChartInk,
     projection: Option<crate::mark::Projection>,
     geo_extent: Option<crate::mark::GeoExtent>,
+    navigated: bool,
 }
 
 impl ScaleSet {
+    /// Whether a pan or zoom has installed the plot's positional domains: the
+    /// frame the reader chose, which a mark re-fitting its aspect fits on its
+    /// own rather than widening back to its data. Set by the scene builder
+    /// before its second `augment_scales` pass over a navigated plot.
+    #[must_use]
+    pub fn navigated(&self) -> bool {
+        self.navigated
+    }
+
+    /// Record that a pan or zoom installed the positional domains
+    /// ([`Self::navigated`]).
+    pub fn set_navigated(&mut self) {
+        self.navigated = true;
+    }
+
     /// Create an empty scale set on the light canvas.
     pub fn new() -> Self {
         Self::default()
@@ -895,6 +911,7 @@ impl ScaleSet {
             ink,
             projection: None,
             geo_extent: None,
+            navigated: false,
         }
     }
 

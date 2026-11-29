@@ -1330,6 +1330,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
         // aspect — an unnavigated resize, or a resize back to the box the
         // extent was set at — comes out unchanged, since the fit of an
         // already-fit domain maps back to itself.
+        scales.set_navigated();
         for entry in entries {
             if entry.channel_map.mark_projection().is_undrawable() {
                 continue;
@@ -4095,8 +4096,9 @@ mod tests {
         }
     }
 
-    /// A lone `geo` layer re-fitted over a navigated frame keeps one
-    /// px-per-degree on both axes.
+    /// A lone `geo` layer re-fitted over a navigated frame fits that frame:
+    /// one px-per-degree on both axes, centred on the frame and holding it,
+    /// with the narrower axis widened rather than the whole shape put back.
     #[test]
     fn a_lone_geo_layer_navigated_keeps_an_equal_aspect() {
         let square = rectangle((0.0, 10.0), (0.0, 10.0));
@@ -4117,5 +4119,56 @@ mod tests {
             px_per_unit(&scales, Channel::Y),
         );
         assert!((kx - ky).abs() < 1e-9, "px per degree x {kx} vs y {ky}");
+        let ((x0, x1), (y0, y1)) = (
+            linear_domain(&scales, Channel::X),
+            linear_domain(&scales, Channel::Y),
+        );
+        assert!(
+            x0 <= 2.0 && x1 >= 30.0 && y0 <= 1.0 && y1 >= 4.0,
+            "holds the frame"
+        );
+        assert!(
+            ((x0 + x1) / 2.0 - 16.0).abs() < 1e-9,
+            "x centred on the frame"
+        );
+        assert!(
+            ((y0 + y1) / 2.0 - 2.5).abs() < 1e-9,
+            "y centred on the frame"
+        );
+        assert!(
+            (x0, x1) == (2.0, 30.0) || (y0, y1) == (1.0, 4.0),
+            "only the narrower axis widens: x {x0}..{x1}, y {y0}..{y1}"
+        );
+    }
+
+    /// A zoom strictly inside a lone `geo` layer's shapes stays inside them,
+    /// at one px-per-degree on both axes.
+    #[test]
+    fn a_lone_geo_layer_zoomed_inside_its_shapes_stays_there() {
+        let square = rectangle((0.0, 10.0), (0.0, 10.0));
+        let shapes = geo_shapes(&[square.as_str()]);
+        let map = backdrop_channels(false, Default::default());
+        let geo = GeoRenderer::default();
+        let zoom = ViewExtent {
+            x: Some((2.0, 4.0)),
+            y: Some((2.0, 4.0)),
+        };
+        let scales = compose(
+            &[&layer(&shapes, &map, &geo, Some(&zoom))],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        let (kx, ky) = (
+            px_per_unit(&scales, Channel::X),
+            px_per_unit(&scales, Channel::Y),
+        );
+        assert!((kx - ky).abs() < 1e-9, "px per degree x {kx} vs y {ky}");
+        for channel in [Channel::X, Channel::Y] {
+            let (lo, hi) = linear_domain(&scales, channel);
+            assert!(
+                lo > 0.0 && hi < 10.0,
+                "{channel:?} {lo}..{hi} lies inside the square"
+            );
+        }
     }
 }
