@@ -1244,3 +1244,54 @@ fn unsaved_grid_edits_hold_a_place_and_its_close() {
         "no notice of the unsaved edits"
     );
 }
+
+/// **A join's rows are a place too**, drawn above the grid's own spine, since the rail lists no
+/// model spine over a join's rows: its tab goes back to the model, and the join's tab opens the
+/// same rows again without adding a second place.
+#[test]
+fn a_joins_rows_opened_from_the_model_are_a_place_and_its_tab_reopens_them() {
+    use brightfield_shell::spine::ModelPlace;
+    let mut win = Window::over_fixture();
+    let join = win
+        .pane()
+        .model
+        .relationships
+        .iter()
+        .find(|r| !brightfield_ossie::is_proposal(r))
+        .map(|r| r.name.clone())
+        .expect("the written model makes a join");
+    win.app.perform_model_action(
+        &win.ctx.clone(),
+        ModelAction::OpenInGrid(brightfield_render::model_scene::Selection::Relationship(
+            join.clone(),
+        )),
+    );
+    win.frame(Vec::new());
+    win.frame(Vec::new());
+    assert!(
+        win.app.is_model_behind_grid(),
+        "the join's rows did not open"
+    );
+    let listed = vec![ModelPlace::Model, ModelPlace::Join(join.clone())];
+    let places = |win: &Window| win.app.open_model_places().map(|p| p.places().to_vec());
+    assert_eq!(places(&win), Some(listed.clone()));
+    assert_eq!(
+        place_labels(&win),
+        [
+            "Protocol \u{b7} Model".to_string(),
+            format!("{join} \u{b7} Grid")
+        ]
+    );
+    click_place(&mut win, 0);
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "the model's tab left the grid"
+    );
+    click_place(&mut win, 1);
+    assert!(
+        win.app.is_model_behind_grid(),
+        "the join's tab opened no rows"
+    );
+    assert_eq!(win.app.model_grid_table(), None, "a table's rows opened");
+    assert_eq!(places(&win), Some(listed), "a place was added twice");
+}

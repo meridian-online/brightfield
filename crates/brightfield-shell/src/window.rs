@@ -10163,21 +10163,28 @@ impl MeridianApp {
 
     /// Close the model's open place at `index`. Closing the current place
     /// shows the one that is current after it first, and closes it only once
-    /// that is on the canvas: a grid with unsaved edits keeps both.
+    /// the canvas has left it: a grid with unsaved edits keeps both, and rows
+    /// that fail to open after the way back leave the pane on the canvas and
+    /// the place closed.
     fn close_model_place(&mut self, ctx: &egui::Context, index: usize) {
         let Some(model) = self.model.as_ref() else {
             return;
         };
         let shown = model.places.current();
         let mut after = model.places.clone();
-        if after.close(index).is_none() {
+        let Some(closed) = after.close(index) else {
             return;
-        }
+        };
         if shown == Some(index) {
             let Some(next) = after.current_place().cloned() else {
                 return;
             };
-            if !self.show_model_place(ctx, &next) {
+            let moved = self.show_model_place(ctx, &next);
+            let still = self
+                .model
+                .as_ref()
+                .is_some_and(|m| m.place_shown() == closed);
+            if !moved && still {
                 return;
             }
         }
