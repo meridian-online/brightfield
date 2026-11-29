@@ -7834,6 +7834,9 @@ impl MeridianApp {
         // Protocol whose ribbon is not collapsed.
         self.ribbon_command_rects.clear();
         let mut ribbon_clicked: Option<&'static str> = None;
+        // Where a row dropped from a collapsed ribbon lies over the canvas this frame: a press
+        // there is the row's, and gives no canvas pane focus.
+        let mut dropped_row: Option<egui::Rect> = None;
         let mut pointed_reason: Option<(egui::Rect, String, Option<String>)> = None;
         if door {
             // The front door draws no ribbon, so a row dropped before the window came here does
@@ -7867,9 +7870,10 @@ impl MeridianApp {
             ribbon_clicked = row.clicked;
             pointed_reason = row.pointed;
         } else if !door && self.ribbon.dropdown {
-            let (clicked, pointed) = self.ribbon_dropdown(&ctx, title_rect, &mut bar.controls);
-            ribbon_clicked = clicked;
-            pointed_reason = pointed;
+            let row = self.ribbon_dropdown(&ctx, title_rect, &mut bar.controls);
+            ribbon_clicked = row.clicked;
+            pointed_reason = row.pointed;
+            dropped_row = Some(row.band);
         }
         self.show_ribbon_reason(&ctx, pointed_reason);
         let placed = bar.placed.take();
@@ -9027,7 +9031,8 @@ impl MeridianApp {
                                     let at = i
                                         .pointer
                                         .press_origin()
-                                        .filter(|_| i.pointer.primary_pressed())?;
+                                        .filter(|_| i.pointer.primary_pressed())
+                                        .filter(|at| !dropped_row.is_some_and(|r| r.contains(*at)))?;
                                     if rects.hero.contains(at) {
                                         Some(NodeActivity::Chart)
                                     } else if rects.grid.contains(at) {
@@ -9956,13 +9961,14 @@ impl MeridianApp {
     /// under the title band, the window's width, in the design system's
     /// popover. Escape or a press outside it puts it away, and so does choosing
     /// a command, which is performed as one chosen from the open row is.
-    /// Answers the command chosen and the greyed command under the pointer.
+    /// Answers what the row drew: the command chosen, the greyed command
+    /// under the pointer, and where the row lies over the window.
     fn ribbon_dropdown(
         &mut self,
         ctx: &egui::Context,
         title: egui::Rect,
         controls: &mut Vec<chrome::NamedControl>,
-    ) -> (Option<&'static str>, Option<PointedReason>) {
+    ) -> RibbonRowDrawn {
         let views = crate::ribbon::ribbon_views(
             &self.ribbon_groups(),
             &self.situation(),
@@ -10001,7 +10007,7 @@ impl MeridianApp {
             self.ribbon.close_dropdown();
             ctx.request_repaint();
         }
-        (row.clicked, row.pointed)
+        row
     }
 
     /// Show a greyed command's sentence: the one the pointer is over on the
@@ -24692,11 +24698,7 @@ fn title_tabs_ui(
     }
 }
 
-/// A greyed command under the pointer: where it was drawn, its sentence and its key.
-type PointedReason = (egui::Rect, String, Option<String>);
-
 /// What the ribbon's command row drew.
-#[derive(Default)]
 struct RibbonRowDrawn {
     /// Each command, with its name, where it was drawn, and whether it takes a click.
     commands: Vec<(&'static str, &'static str, egui::Rect, bool)>,
@@ -24704,6 +24706,19 @@ struct RibbonRowDrawn {
     clicked: Option<&'static str>,
     /// A greyed command under the pointer: where, its sentence and its key.
     pointed: Option<(egui::Rect, String, Option<String>)>,
+    /// The whole row's band.
+    band: egui::Rect,
+}
+
+impl Default for RibbonRowDrawn {
+    fn default() -> Self {
+        Self {
+            commands: Vec::new(),
+            clicked: None,
+            pointed: None,
+            band: egui::Rect::NOTHING,
+        }
+    }
 }
 
 /// Draw the ribbon's command row: `views`' groups of quiet buttons, a greyed one carrying its
@@ -24763,6 +24778,7 @@ fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -
             let view = view_at(at);
             Some((rect, view.unavailable.clone()?, view.keycap.clone()))
         }),
+        band: response.response.rect,
     }
 }
 
