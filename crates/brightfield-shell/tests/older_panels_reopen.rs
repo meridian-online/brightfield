@@ -230,10 +230,15 @@ fn saving_a_protocol_that_has_an_older_panel_writes_dashboards_and_leaves_the_pa
 
 /// Open the Protocol with a version store at `root`, and the Versions panel shown.
 fn open_showing_versions(older: &Older, root: &Path) -> MeridianApp {
+    open_with_history(older, root).0
+}
+
+/// The same, with the window's context for the frames that follow.
+fn open_with_history(older: &Older, root: &Path) -> (MeridianApp, egui::Context) {
     use brightfield_workbench::arrangement::LEDGER_RAIL;
-    let data = older.folder.join(format!("{NAME}.csv"));
-    let boot = Boot::data_file(data.to_str().expect("utf-8"))
-        .unwrap_or_else(|e| panic!("open {}: {e}", data.display()));
+    let manifest = older.folder.join("arcform.yaml");
+    let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .unwrap_or_else(|e| panic!("reopen {}: {e}", manifest.display()));
     let mut app = MeridianApp::headless(boot, Mode::Light).keeping_history(Some(
         brightfield_protocol::HistoryStore::At(root.join("history")),
     ));
@@ -276,7 +281,116 @@ fn open_showing_versions(older: &Older, root: &Path) -> MeridianApp {
         Some("Versions"),
         "the click opened the Versions panel"
     );
-    app
+    (app, ctx)
+}
+
+/// The rows the Versions panel lists, newest first: each row's kind and the file it was
+/// recorded under, relative to the Protocol's folder.
+fn listed(
+    app: &MeridianApp,
+    folder: &Path,
+) -> Vec<(brightfield_protocol::chart_history::HistoryKind, String)> {
+    match app.chart_doc().versions().listing() {
+        brightfield_shell::versions::Listing::Listed { rows, .. } => rows
+            .iter()
+            .map(|row| {
+                let file = row.file.strip_prefix(folder).unwrap_or(&row.file);
+                (row.recorded, file.display().to_string())
+            })
+            .collect(),
+        other => panic!("the panel lists versions, not {other:?}"),
+    }
+}
+
+fn seed_panels_history(older: &Older, root: &Path) {
+    let history = brightfield_protocol::chart_history::LocalHistory::at_root(root.join("history"));
+    history
+        .record_checkpoint_for_file(&older.panel, "# an earlier text\n")
+        .expect("a version records");
+    history
+        .record_save_for_file(&older.panel, "# the text saved last\n")
+        .expect("a version records");
+}
+
+#[test]
+fn after_the_first_save_the_panel_lists_the_panels_versions_and_the_new_one() {
+    let older = Older::new("older_after_save");
+    let root = older.folder.parent().unwrap().to_path_buf();
+    seed_panels_history(&older, &root);
+    let (mut app, ctx) = open_with_history(&older, &root);
+
+    edit_and_save(&mut app, &ctx);
+    settle(&mut app, &ctx);
+
+    assert!(older.dashboard().is_file(), "Save wrote dashboards/");
+    let rows = listed(&app, &older.folder);
+    let under = |folder: &str| rows.iter().filter(|(_, f)| f.starts_with(folder)).count();
+    assert_eq!(
+        under("panels"),
+        2,
+        "the panels/ versions stay listed: {rows:?}"
+    );
+    assert_eq!(under("dashboards"), 1, "the new Save is listed: {rows:?}");
+}
+
+#[test]
+fn a_version_kept_by_closing_without_saving_is_listed_after_a_reopen() {
+    use brightfield_protocol::chart_history::HistoryKind;
+    let older = Older::new("older_close");
+    let root = older.folder.parent().unwrap().to_path_buf();
+    seed_panels_history(&older, &root);
+    let (mut app, ctx) = open_with_history(&older, &root);
+    app.chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("house_age > 28".to_owned()),
+            order: None,
+        });
+    settle(&mut app, &ctx);
+    // Close, then answer "Close without saving".
+    let close = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1440.0, 900.0),
+        )),
+        viewports: std::iter::once((
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                ..Default::default()
+            },
+        ))
+        .collect(),
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(close, |ui| app.draw(ui));
+    settle(&mut app, &ctx);
+    frame(
+        &mut app,
+        &ctx,
+        0.0,
+        vec![egui::Event::Key {
+            key: egui::Key::D,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    settle(&mut app, &ctx);
+    drop(app);
+
+    let app = open_showing_versions(&older, &root);
+
+    let rows = listed(&app, &older.folder);
+    assert!(
+        rows.iter().any(|(kind, _)| *kind == HistoryKind::Unsaved),
+        "the version kept by the close is listed: {rows:?}"
+    );
+    assert_eq!(
+        rows.iter().filter(|(_, f)| f.starts_with("panels")).count(),
+        2,
+        "and so are the panels/ versions: {rows:?}"
+    );
 }
 
 #[test]

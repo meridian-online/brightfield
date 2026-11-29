@@ -7195,13 +7195,15 @@ impl MeridianApp {
                 return Some(crate::versions::Source {
                     store: store.clone(),
                     file,
+                    older: None,
                     dir,
                 });
             }
             let protocol = self.protocol.doc.model.source()?;
             Some(crate::versions::Source {
                 store: store.clone(),
-                file: protocol.history_file(),
+                file: protocol.chart_file(),
+                older: Some(protocol.older_chart_file()).filter(|file| file.is_file()),
                 dir: protocol.dir.clone(),
             })
         });

@@ -270,22 +270,6 @@ impl OneStepProtocol {
         }
     }
 
-    /// **The file whose versions the Versions panel lists**: [`Self::chart_file`], except for a
-    /// Protocol whose chart is at [`Self::older_chart_file`] and has no `dashboards/` file yet,
-    /// where an earlier build kept its versions. Once a Save has written the `dashboards/` file,
-    /// that is the one
-    /// (`the_versions_an_earlier_build_kept_for_the_panels_file_are_listed_after_a_reopen`).
-    #[must_use]
-    pub fn history_file(&self) -> PathBuf {
-        let chart = self.chart_file();
-        let older = self.older_chart_file();
-        if !chart.exists() && older.is_file() {
-            older
-        } else {
-            chart
-        }
-    }
-
     /// Whether the file is the grid copy of a model's joined rows.
     #[must_use]
     pub fn is_join(&self) -> bool {
