@@ -10242,7 +10242,10 @@ impl MeridianApp {
     /// **The chart Chart puts on the canvas for `node`**, with the table it
     /// reads: for a table or view, the chart that reads it
     /// ([`Self::chart_reading`]); for a chart, itself, when it is the one the
-    /// window holds. `None` when the window has no such chart to show.
+    /// window holds. `None` when the window has no such chart to show, as for a
+    /// saved chart or dashboard that is a node of the graph but that the window
+    /// cannot load: offering Chart there would put it on the canvas for a frame
+    /// and then reset the canvas to the held dashboard.
     #[must_use]
     pub fn chart_for(
         &self,
@@ -10254,8 +10257,8 @@ impl MeridianApp {
             FocusedNode::Table(table) => self
                 .chart_reading(table)
                 .map(|chart| (chart, table.clone())),
-            FocusedNode::Chart { node, table } => (model.table() == Some(table)
-                && model.charts_reading(table).contains(node))
+            FocusedNode::Chart { node, table } => (model.dashboard() == Some(node)
+                && model.table() == Some(table))
             .then(|| (node.clone(), table.clone())),
             FocusedNode::Model => None,
         }
