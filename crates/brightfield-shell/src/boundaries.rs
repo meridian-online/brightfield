@@ -262,7 +262,7 @@ fn country_join_sql_as(
 }
 
 /// The name of the step [`add_country_join`] records for `table`.
-fn join_step(table: &str) -> String {
+pub(crate) fn join_step(table: &str) -> String {
     format!("{table}_{COUNTRIES}")
 }
 
@@ -349,6 +349,13 @@ pub fn add_country_join(
     }
     record_relationship(dir, &join, column)?;
     Ok(join)
+}
+
+/// Whether the table `table` of the Protocol in `dir` has been made, so its columns can be read
+/// and [`add_country_join`] can join it.
+#[must_use]
+pub fn table_is_made(runner: &Runner, dir: &Path, table: &str) -> bool {
+    columns_of(runner, dir, table).is_ok()
 }
 
 /// The columns of the table `table` of the Protocol in `dir`, as its database holds them.
@@ -534,4 +541,136 @@ pub fn geometry_keys_in(dir: &Path) -> IndexMap<String, GeometryKey> {
             IndexMap::new()
         }
     }
+}
+
+/// The Protocol in `dir` as a choice found it: its steps, and the relationships its model holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Before {
+    steps: Vec<String>,
+    model: Option<Vec<String>>,
+}
+
+/// Read the Protocol in `dir` before a choice writes to it, so [`written_since`] can say what
+/// the choice wrote.
+///
+/// # Errors
+///
+/// The manifest, or a model file that is there, cannot be read.
+pub fn before(dir: &Path) -> Result<Before, String> {
+    Ok(Before {
+        steps: existing_steps(dir)?
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+        model: read_model(dir)?
+            .map(|model| model.relationships.into_iter().map(|r| r.name).collect()),
+    })
+}
+
+/// The model file in `dir`, or `None` when it has none.
+fn read_model(dir: &Path) -> Result<Option<brightfield_ossie::Model>, String> {
+    let path = dir.join(crate::discovery::MODEL_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => brightfield_ossie::read(&text)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// What one choice wrote into a Protocol, which [`undo`] takes back whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Written {
+    /// The steps the choice added, in the order they were recorded.
+    pub steps: Vec<String>,
+    /// The relationships the choice added to the model, by name.
+    pub relationships: Vec<String>,
+    /// Whether the choice made the model file, which held nothing before it.
+    made_the_model: bool,
+}
+
+impl Written {
+    /// Whether the choice wrote nothing, as a second choice of what is already there writes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty() && self.relationships.is_empty() && !self.made_the_model
+    }
+}
+
+/// What has been written into the Protocol in `dir` since `before` was read: the steps and the
+/// model's relationships added.
+///
+/// # Errors
+///
+/// As [`before`].
+pub fn written_since(dir: &Path, before: &Before) -> Result<Written, String> {
+    let now = self::before(dir)?;
+    let had = before.model.clone().unwrap_or_default();
+    Ok(Written {
+        steps: now
+            .steps
+            .into_iter()
+            .filter(|s| !before.steps.contains(s))
+            .collect(),
+        relationships: now
+            .model
+            .iter()
+            .flatten()
+            .filter(|r| !had.contains(r))
+            .cloned()
+            .collect(),
+        made_the_model: before.model.is_none() && now.model.is_some(),
+    })
+}
+
+/// **Take back what one choice wrote into the Protocol in `dir`**: each step it added is removed
+/// through arc, last first, as a Save removes a step the analyst took back
+/// ([`crate::operation::remove_step`]); each relationship it added is taken out of the model,
+/// and the model file is removed when the choice made it and nothing else has been written to it
+/// since; and when the choice added the countries, the copies of the bundled files it made are
+/// deleted. The rest of the model, written by anyone meanwhile, stays as it is.
+///
+/// # Errors
+///
+/// arc refuses a removal, the manifest changed under one, or the model file cannot be read or
+/// written. What came before the failure is taken back, and what follows is left.
+pub fn undo(runner: &Runner, dir: &Path, written: &Written) -> Result<(), String> {
+    use crate::operation::{remove_step, StepRemoval, CHANGED_MEANWHILE};
+    for step in written.steps.iter().rev() {
+        match remove_step(runner, dir, step)? {
+            StepRemoval::NotPutBack { .. } => return Err(CHANGED_MEANWHILE.to_string()),
+            StepRemoval::Removed {
+                left_behind: Some(why),
+            } => eprintln!("warning: the removed step's SQL file was left behind: {why}"),
+            StepRemoval::Removed { left_behind: None } | StepRemoval::Gone => {}
+        }
+    }
+    if !written.relationships.is_empty() || written.made_the_model {
+        if let Some(mut model) = read_model(dir)? {
+            model
+                .relationships
+                .retain(|r| !written.relationships.contains(&r.name));
+            let text = brightfield_ossie::write(&model);
+            if written.made_the_model && text == brightfield_ossie::write(&empty_model(dir)) {
+                let path = dir.join(crate::discovery::MODEL_FILE);
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            } else {
+                crate::discovery::write_model_file(dir, &text)?;
+            }
+        }
+    }
+    let added = |name: &str| written.steps.iter().any(|s| s == name);
+    let folder = dir.join("data").join("boundaries");
+    for (name, file) in [
+        (COUNTRIES, COUNTRIES_FILE),
+        (COUNTRY_NAMES, COUNTRY_NAMES_FILE),
+    ] {
+        if added(name) {
+            let _ = std::fs::remove_file(folder.join(file));
+        }
+    }
+    // Only an empty folder goes; one holding anything else is the analyst's.
+    let _ = std::fs::remove_dir(&folder);
+    Ok(())
 }

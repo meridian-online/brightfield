@@ -1746,6 +1746,15 @@ mod tests {
             let marks = brightfield_sql::collect_marks(&parsed.spec);
             assert!(!marks.is_empty(), "{}: declares no mark", kind.id);
             for mark in marks {
+                // The world's countries a map draws behind its own marks are
+                // the one other table a kind reads.
+                if matches!(
+                    &mark.data,
+                    Some(brightfield_spec::ast::MarkData::From { source, .. })
+                        if source == crate::boundaries::COUNTRIES
+                ) {
+                    continue;
+                }
                 let from = format!("{:?}", mark.data);
                 assert!(
                     from.contains(SOURCE),

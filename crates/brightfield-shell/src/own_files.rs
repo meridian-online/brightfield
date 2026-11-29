@@ -787,11 +787,21 @@ fn lock_key(path: &Path) -> PathBuf {
 ///
 /// What `arc` printed, when the run did not succeed.
 pub fn run_loads(p: &OwnProtocol, runner: &Runner) -> Result<(), String> {
-    let _writing = protocol_database_lock(&p.dir);
-    let finished: Finished = Run::begin(runner, &p.dir, || {}).wait();
+    run_preview(&p.dir, runner)
+}
+
+/// Run the Protocol in `dir` with `runner` and wait for it, as [`run_loads`] does: a preview, and
+/// marked as one.
+///
+/// # Errors
+///
+/// What `arc` printed, when the run did not succeed.
+pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
+    let _writing = protocol_database_lock(dir);
+    let finished: Finished = Run::begin(runner, dir, || {}).wait();
     // Brightfield ran it to make the tables it previews, so it is marked as a preview: the door
     // says the Protocol has not been run until the analyst runs it.
-    crate::run::mark_preview(&p.dir, &finished);
+    crate::run::mark_preview(dir, &finished);
     if finished.succeeded {
         Ok(())
     } else {

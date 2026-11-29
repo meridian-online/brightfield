@@ -71,6 +71,9 @@ pub const SCATTER: ChartKindId = ChartKindId::new("scatter");
 /// and latitude drawn through `projectionType`, with a labelled graticule in
 /// place of the cartesian axes.
 pub const POINT_MAP: ChartKindId = ChartKindId::new("point-map");
+/// A column of countries drawn as a world map, each country filled by its
+/// rows: a `geo` layer over the table joined to the bundled countries.
+pub const CHOROPLETH: ChartKindId = ChartKindId::new("choropleth");
 
 /// The widest **category** axis this registry will cross: a `distinct ×
 /// distinct` grid past this on either side is a wall of cells rather than a
@@ -227,6 +230,7 @@ fn kinds() -> Vec<ChartKind<String>> {
         binned_histogram(),
         scatter(),
         point_map(),
+        choropleth(),
         counts_over_time(),
         line_over_time(),
         count_grid(),
@@ -652,6 +656,233 @@ pub fn point_map_tile_sized(
     out
 }
 
+/// The column a choropleth fills countries from, and the measure it sums.
+///
+/// The country is a [`FieldType::Place`], a type no column's storage type
+/// gives, so the registry never offers a choropleth for a column of text by
+/// its type: [`choropleth_offer`] reads the column as one of countries first,
+/// by its label or its name. The measure is optional, and with none the map
+/// counts each country's rows.
+const CHOROPLETH_SLOTS: &[FieldSlot] = &[
+    FieldSlot::required("country", &[FieldType::Place]),
+    FieldSlot::optional("measure", &[FieldType::Quantitative]),
+];
+
+/// The one-hue ramp a choropleth fills its countries with, light to dark.
+const CHOROPLETH_SCHEME: &str = "blues";
+
+/// A column of countries as a filled world map.
+///
+/// The registry's form of the kind reads the join of [`SOURCE`] to the
+/// countries, as every kind here reads [`SOURCE`]. A choropleth of a
+/// Protocol's own table is made by [`choose_choropleth`], which records the
+/// countries and the join in the Protocol first and builds the same block over
+/// the join it recorded.
+fn choropleth() -> ChartKind<String> {
+    ChartKind {
+        id: CHOROPLETH,
+        icon: Icon("globe"),
+        description: "Fills each country by its rows, joined to the world's countries",
+        slots: CHOROPLETH_SLOTS,
+        controls: Vec::new,
+        build: |bound, _options| {
+            let join = crate::boundaries::CountryJoin {
+                step: crate::boundaries::join_step(SOURCE),
+                key: "iso_a3".to_string(),
+                geometry: "geom".to_string(),
+            };
+            choropleth_block(&join, bound.name("measure"))
+        },
+    }
+}
+
+/// A choropleth over the join `join` as a self-contained block: one plot of
+/// the countries behind ([`backdrop_layer`], Antarctica left out), then a
+/// `geo` layer over the joined table filled by its rows through the page's
+/// selection, a count, or the sum of `measure` when one is given, with a tip,
+/// and a `select: toggle` into [`SELECTION`].
+///
+/// Plain Mosaic: the layer names the joined table and its outline column, as
+/// any Mosaic reader draws it by grouping the rows on the outline. That the
+/// outlines come from the countries through a key is the Protocol's model's to
+/// say, and Brightfield's lowering reads it there.
+#[must_use]
+pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&str>) -> String {
+    let mut out = String::from("params:\n");
+    let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
+    out.push_str("hconcat:\n");
+    out.push_str("  - plot:\n");
+    // The countries first, so the filled ones are drawn over them, and a
+    // country with no rows still has its shape.
+    out.push_str(&backdrop_layer(4, false));
+    let _ = writeln!(out, "    - mark: geo");
+    let _ = writeln!(
+        out,
+        "      data: {{ from: {}, filterBy: ${SELECTION} }}",
+        yaml_quoted(&join.step)
+    );
+    if join.geometry != "geom" {
+        let _ = writeln!(out, "      geometry: {}", yaml_quoted(&join.geometry));
+    }
+    match measure {
+        Some(measure) => {
+            let _ = writeln!(out, "      fill: {{ sum: {} }}", yaml_quoted(measure));
+        }
+        None => {
+            let _ = writeln!(out, "      fill: {{ count: }}");
+        }
+    }
+    let _ = writeln!(out, "      tip: true");
+    let _ = writeln!(out, "    - select: toggle");
+    let _ = writeln!(out, "      as: ${SELECTION}");
+    let _ = writeln!(out, "    colorScheme: {CHOROPLETH_SCHEME}");
+    let _ = writeln!(out, "    colorScale: linear");
+    let _ = writeln!(out, "    projectionType: {POINT_MAP_PROJECTION}");
+    out
+}
+
+/// A choropleth offered for a table: the column it fills the countries from,
+/// and whether it can be chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoroplethOffer {
+    /// The column of countries.
+    pub column: String,
+    /// How the column names its countries.
+    pub form: crate::boundaries::CountryForm,
+    /// Which test found the column: `label` or `name`.
+    pub rule: &'static str,
+    /// The offer's line: the kind's own, and for a column of names, that names
+    /// match less surely than codes.
+    pub description: String,
+    /// Why it cannot be chosen, when the Protocol is not one a form may add a
+    /// step to: the forms' own sentence. `None` when it can be.
+    pub greyed: Option<String>,
+}
+
+/// The name a refusal gives the choropleth, in the forms' sentences.
+const CHOROPLETH_COMMAND: &str = "A choropleth";
+
+/// The choropleth offered over a table of `columns`, or `None` when no column
+/// holds countries ([`crate::dashboard::country_column`]).
+///
+/// `protocol` is the folder of the Protocol the table is in, when it is one a
+/// form may add a step to, as a Save records a form's step into. With none,
+/// such as a shared start's, the offer is greyed with the sentence a form says
+/// there.
+#[must_use]
+pub fn choropleth_offer(
+    columns: &[ColumnProfile],
+    protocol: Option<&std::path::Path>,
+) -> Option<ChoroplethOffer> {
+    use brightfield_keys::availability::{Condition, Need};
+    let (i, form, rule) = crate::dashboard::country_column(columns)?;
+    let kind = choropleth();
+    let description = if form == crate::boundaries::CountryForm::Name {
+        format!(
+            "{} by name, which matches less surely than a code",
+            kind.description
+        )
+    } else {
+        kind.description.to_string()
+    };
+    let greyed = protocol.is_none().then(|| {
+        Need::Condition(Condition::ProtocolSource)
+            .default_sentence()
+            .replace("{command}", CHOROPLETH_COMMAND)
+    });
+    Some(ChoroplethOffer {
+        column: columns[i].name.clone(),
+        form,
+        rule,
+        description,
+        greyed,
+    })
+}
+
+/// What choosing a choropleth made: the block, the join it reads, and what it
+/// wrote into the Protocol, which [`crate::boundaries::undo`] takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoroplethChoice {
+    /// The block, as [`choropleth_block`] writes it over [`Self::join`].
+    pub block: String,
+    /// The join step the map reads.
+    pub join: crate::boundaries::CountryJoin,
+    /// What this choice wrote. Empty when the Protocol already held the
+    /// countries and the join, as a second choice over the same table finds it.
+    pub written: crate::boundaries::Written,
+}
+
+/// **Choose a choropleth of `table`**, a table of the Protocol in `protocol`
+/// whose profile is `columns`, filled by its rows or by the sum of `measure`.
+///
+/// The Protocol is written first, through the steps a hand-built Protocol
+/// would hold and the path a form's step is saved by: the countries and their
+/// names as sources unless they are there ([`crate::boundaries::add_countries`]),
+/// and the join of the country column to them, with its relationship in the
+/// model ([`crate::boundaries::add_country_join`]). The join reads the table's
+/// columns, so a table not yet made is made first by running the Protocol, as
+/// a preview. Once something is written the Protocol is run again, so the map
+/// has the tables it reads. A choice over a Protocol that holds all of it
+/// already writes nothing and reuses what is there.
+///
+/// # Errors
+///
+/// The table has no column of countries; the Protocol is not one a form may
+/// add a step to, with the forms' sentence; `measure` is not a number column
+/// of the table; a run fails, with its log; or a write is refused, with its
+/// reason. When a write or the run after it fails, what this choice wrote is
+/// taken back.
+pub fn choose_choropleth(
+    runner: &crate::run::Runner,
+    protocol: Option<&std::path::Path>,
+    table: &str,
+    columns: &[ColumnProfile],
+    measure: Option<&str>,
+) -> Result<ChoroplethChoice, String> {
+    use crate::boundaries;
+    let offer = choropleth_offer(columns, protocol)
+        .ok_or_else(|| format!("{table} has no column of countries to draw a choropleth from"))?;
+    if let Some(why) = offer.greyed {
+        return Err(why);
+    }
+    let dir = protocol.expect("an offer that is not greyed has a Protocol");
+    if let Some(measure) = measure {
+        let number = columns
+            .iter()
+            .any(|c| c.name == measure && is_binnable_type(&c.type_name));
+        if !number {
+            return Err(format!(
+                "{measure} is not a column of numbers in {table}, so a choropleth cannot sum it"
+            ));
+        }
+    }
+    if !boundaries::table_is_made(runner, dir, table) {
+        crate::own_files::run_preview(dir, runner).map_err(|log| {
+            format!("{table} could not be made, so it cannot be joined to the countries: {log}")
+        })?;
+    }
+    let before = boundaries::before(dir)?;
+    let joined = boundaries::add_country_join(runner, dir, table, &offer.column, offer.form);
+    let written = boundaries::written_since(dir, &before)?;
+    let taken_back = |why: String| match boundaries::undo(runner, dir, &written) {
+        Ok(()) => why,
+        Err(e) => format!("{why} What it wrote could not all be taken back: {e}"),
+    };
+    let join = joined.map_err(taken_back)?;
+    if !written.steps.is_empty() {
+        crate::own_files::run_preview(dir, runner).map_err(|log| {
+            taken_back(format!(
+                "the countries could not be joined to {table}, so nothing was kept: {log}"
+            ))
+        })?;
+    }
+    Ok(ChoroplethChoice {
+        block: choropleth_block(&join, measure),
+        join,
+        written,
+    })
+}
+
 /// A dated column's rows counted per day, **in time order**.
 ///
 /// [`crate::dashboard::time_bars_tile`] over this registry's source, as a
@@ -1022,6 +1253,7 @@ mod tests {
                 BINNED_HISTOGRAM,
                 SCATTER,
                 POINT_MAP,
+                CHOROPLETH,
                 COUNTS_OVER_TIME,
                 LINE_OVER_TIME,
                 COUNT_GRID,
@@ -1178,6 +1410,9 @@ mod tests {
                 .advisory()
                 .iter()
                 .map(ToString::to_string)
+                // A choropleth writes Mosaic's `tip`, which this build reads
+                // on no mark yet; that one advisory is known and allowed.
+                .filter(|a| !(kind.id == CHOROPLETH && a.contains("sets `tip`")))
                 .collect();
             assert!(
                 found.is_empty(),
@@ -1205,6 +1440,7 @@ mod tests {
                 FieldType::Quantitative | FieldType::Temporal => ["1", "4", "9", "16"],
                 FieldType::Categorical => ["north", "north", "south", "east"],
                 FieldType::Boolean => ["true", "true", "false", "true"],
+                FieldType::Place => ["France", "France", "Spain", "Italy"],
             })
             .collect();
         let mut out = String::from("data:\n  opened:\n");
@@ -1215,6 +1451,38 @@ mod tests {
                 .map(|(i, values)| format!("c{i}: {}", values[row]))
                 .collect();
             out.push_str(&format!("    - {{ {} }}\n", cells.join(", ")));
+        }
+        // A choropleth reads the table joined to the countries, and the
+        // countries behind it: two shapes, one of them matched.
+        if kind.id == CHOROPLETH {
+            let square = |x: u8| {
+                format!(
+                    "'{{\"type\":\"Polygon\",\"coordinates\":[[[{x},0],[{x1},0],[{x1},1],[{x},1],[{x},0]]]}}'",
+                    x1 = x + 1
+                )
+            };
+            out.push_str("  opened_countries:\n");
+            for (country, code, x) in [
+                ("France", "FRA", 0),
+                ("France", "FRA", 0),
+                ("Spain", "ESP", 2),
+            ] {
+                out.push_str(&format!(
+                    "    - {{ c0: {country}, iso_a3: {code}, geom: {} }}\n",
+                    square(x)
+                ));
+            }
+            out.push_str("  countries:\n");
+            for (name, code, x) in [
+                ("France", "FRA", 0),
+                ("Spain", "ESP", 2),
+                ("Italy", "ITA", 4),
+            ] {
+                out.push_str(&format!(
+                    "    - {{ iso_a3: {code}, name: {name}, geom: {} }}\n",
+                    square(x)
+                ));
+            }
         }
         out
     }
