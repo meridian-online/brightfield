@@ -1,0 +1,361 @@
+//! The gate's lanes: two gates, or a gate and the nightly, run at once, each in
+//! a lane of its own. Lane `n` is `~/.cache/meridian/gate/lanes/<n>/`, holding
+//! its own `gate.lock`, persistent `target/` and `trees/`, so the two runs never
+//! wait on each other's cargo build lock and neither run's cleanup touches the
+//! other's tree or build. There are `MERIDIAN_GATE_LANES` lanes, two when it is
+//! unset, and `MERIDIAN_GATE_LANES_DIR` moves the lanes' folder for a test. The
+//! machine's cargo wrapper admits a gate by the same names, so both read one
+//! contract.
+//!
+//! What the lanes share stays in the gate's own folder: the logs, the DuckDB
+//! CLI copy, the nightly's managed and parity builds, and `backstop.lock`, a
+//! short lock the backstop read and the Kata flag writes take so that two
+//! gates never race to find or create the same issue.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use crate::isolate::Lock;
+
+/// How many lanes there are when `MERIDIAN_GATE_LANES` is unset or unreadable.
+pub const DEFAULT_LANES: usize = 2;
+
+/// The gate's own folder under `home`.
+pub fn gate_dir(home: &Path) -> PathBuf {
+    home.join(".cache/meridian/gate")
+}
+
+/// The folder holding the lanes: `MERIDIAN_GATE_LANES_DIR` when set, otherwise
+/// `lanes/` in the gate's folder.
+pub fn lanes_dir(home: &Path) -> PathBuf {
+    std::env::var_os("MERIDIAN_GATE_LANES_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| gate_dir(home).join("lanes"), PathBuf::from)
+}
+
+/// The number of lanes `MERIDIAN_GATE_LANES` gives: a whole number of at least
+/// one, or [`DEFAULT_LANES`].
+pub fn lane_count() -> usize {
+    count_from(std::env::var("MERIDIAN_GATE_LANES").ok().as_deref())
+}
+
+fn count_from(text: Option<&str>) -> usize {
+    text.and_then(|t| t.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(DEFAULT_LANES)
+}
+
+/// A lane this run holds, by its lock, until dropped.
+#[derive(Debug)]
+pub struct Lane {
+    /// The lane's number, from 1.
+    pub number: usize,
+    /// The lane's folder.
+    pub dir: PathBuf,
+    _lock: Lock,
+}
+
+impl Lane {
+    /// The lane's persistent cargo target directory.
+    pub fn target(&self) -> PathBuf {
+        self.dir.join("target")
+    }
+
+    /// The folder the lane's gate worktrees go in.
+    pub fn trees(&self) -> PathBuf {
+        self.dir.join("trees")
+    }
+}
+
+/// Take the first of the `count` lanes under `lanes` whose lock is free,
+/// recording `what` as its holder. While every lane is held, poll every
+/// `poll`, saying once which runs hold them; with a `deadline`, give up once
+/// it has passed with every lane still held, after trying each lane at least
+/// once.
+pub fn take(
+    lanes: &Path,
+    count: usize,
+    poll: Duration,
+    deadline: Option<SystemTime>,
+    what: &str,
+    say: impl Fn(&str),
+) -> Result<Lane, String> {
+    let count = count.max(1);
+    let mut said = false;
+    loop {
+        for number in 1..=count {
+            let dir = lanes.join(number.to_string());
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            if let Some(lock) = Lock::try_take(&dir.join("gate.lock"), what)? {
+                return Ok(Lane {
+                    number,
+                    dir,
+                    _lock: lock,
+                });
+            }
+        }
+        if deadline.is_some_and(|deadline| SystemTime::now() >= deadline) {
+            return Err(format!(
+                "every gate lane under {} was still held at the deadline",
+                lanes.display()
+            ));
+        }
+        if !said {
+            said = true;
+            say(&format!(
+                "every gate lane is held; waiting for one: {}",
+                holders(lanes, count)
+            ));
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Who holds each of the `count` lanes, as "lane 1: …; lane 2: …".
+fn holders(lanes: &Path, count: usize) -> String {
+    (1..=count)
+        .map(|n| {
+            let lock = lanes.join(n.to_string()).join("gate.lock");
+            format!("lane {n}: {}", Lock::holder(&lock))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Take the backstop's short lock in the gate's folder, which the backstop
+/// read, the Kata flag writes and the nightly's status posts run under.
+/// Waiting is bounded by the calls under it, each of which times out.
+pub fn backstop_lock(gate_dir: &Path, what: &str, say: impl Fn(&str)) -> Result<Lock, String> {
+    fs::create_dir_all(gate_dir)
+        .map_err(|e| format!("cannot create {}: {e}", gate_dir.display()))?;
+    Lock::acquire_file(
+        &gate_dir.join("backstop.lock"),
+        Duration::from_secs(1),
+        what,
+        say,
+    )
+}
+
+/// Move the one-lane gate's warm `target/` into lane 1 the first time lane 1
+/// is taken, so only the second lane starts cold: a rename, since both are in
+/// the gate's folder. It waits for the old single `gate.lock`, so a gate still
+/// running from an older checkout finishes first, and removes the worktrees
+/// killed gates left in the old `trees/`. Says what it did; a failure leaves
+/// lane 1 to build from cold.
+pub fn adopt_old_target(gate_dir: &Path, lane: &Lane, root: &Path, say: impl Fn(&str)) {
+    let old = gate_dir.join("target");
+    let new = lane.target();
+    if lane.number != 1 || !old.is_dir() || new.exists() {
+        return;
+    }
+    let _old_lock = match Lock::acquire(gate_dir, Duration::from_secs(30), &say) {
+        Ok(lock) => lock,
+        Err(e) => {
+            say(&format!("lane 1 starts cold: {e}"));
+            return;
+        }
+    };
+    let stale = crate::prune::remove_stale_gate_trees(&gate_dir.join("trees"), root);
+    if stale > 0 {
+        say(&format!(
+            "removed {stale} worktrees killed gates left behind"
+        ));
+    }
+    match fs::rename(&old, &new) {
+        Ok(()) => say(&format!(
+            "moved the gate's build folder {} into lane 1 at {}",
+            old.display(),
+            new.display()
+        )),
+        Err(e) => say(&format!(
+            "lane 1 starts cold: cannot move {} to {}: {e}",
+            old.display(),
+            new.display()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gate-lanes-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const POLL: Duration = Duration::from_millis(20);
+
+    #[test]
+    fn the_lane_count_defaults_to_two_and_refuses_nonsense() {
+        assert_eq!(count_from(None), 2);
+        assert_eq!(count_from(Some("3")), 3);
+        assert_eq!(count_from(Some(" 1 ")), 1);
+        for bad in ["0", "-1", "two", ""] {
+            assert_eq!(count_from(Some(bad)), 2, "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_gates_take_two_lanes_each_with_its_own_target_and_trees() {
+        let dir = scratch("two");
+        let first = take(&dir, 2, POLL, None, "pull request 1", |_| {}).unwrap();
+        let second = take(&dir, 2, POLL, None, "pull request 2", |_| {}).unwrap();
+        assert_eq!((first.number, second.number), (1, 2));
+        assert_ne!(first.target(), second.target());
+        assert_ne!(first.trees(), second.trees());
+        assert_eq!(second.target(), dir.join("2/target"));
+        drop((first, second));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_third_gate_waits_naming_who_holds_each_lane_and_takes_the_first_freed() {
+        let dir = scratch("third");
+        let first = take(&dir, 2, POLL, None, "pull request 11", |_| {}).unwrap();
+        let second = take(&dir, 2, POLL, None, "the nightly on abc1234", |_| {}).unwrap();
+        let said = Arc::new(Mutex::new(Vec::<String>::new()));
+        let done = Arc::new(AtomicBool::new(false));
+        let (words, flag, wdir) = (Arc::clone(&said), Arc::clone(&done), dir.clone());
+        let waiter = std::thread::spawn(move || {
+            let lane = take(&wdir, 2, POLL, None, "pull request 33", |m| {
+                words.lock().unwrap().push(m.to_owned());
+            });
+            flag.store(true, Ordering::SeqCst);
+            lane
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "took a lane while both were held"
+        );
+        drop(second);
+        let third = waiter.join().unwrap().unwrap();
+        assert_eq!(third.number, 2, "takes the lane that was freed");
+        let said = said.lock().unwrap();
+        assert_eq!(said.len(), 1, "says who holds the lanes once: {said:?}");
+        let pid = std::process::id();
+        assert!(
+            said[0].contains(&format!("lane 1: pull request 11 (pid {pid})"))
+                && said[0].contains(&format!("lane 2: the nightly on abc1234 (pid {pid})")),
+            "{}",
+            said[0]
+        );
+        drop((first, third));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_lane_wait_past_the_deadline_gives_up_and_a_free_lane_is_taken_even_late() {
+        let dir = scratch("deadline");
+        let only = take(&dir, 1, POLL, None, "pull request 1", |_| {}).unwrap();
+        let late = SystemTime::now() + Duration::from_millis(100);
+        let refused = take(&dir, 1, POLL, Some(late), "the nightly", |_| {}).unwrap_err();
+        assert!(refused.contains("still held at the deadline"), "{refused}");
+        drop(only);
+        let past = SystemTime::now() - Duration::from_secs(60);
+        let lane = take(&dir, 1, POLL, Some(past), "the nightly", |_| {}).unwrap();
+        assert_eq!(
+            lane.number, 1,
+            "a free lane is taken even past the deadline"
+        );
+        drop(lane);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_old_target_moves_into_lane_one_once_and_lane_two_leaves_it() {
+        let gate = scratch("adopt");
+        let lanes = gate.join("lanes");
+        fs::create_dir_all(gate.join("target/debug")).unwrap();
+        fs::write(gate.join("target/debug/warm"), "built").unwrap();
+        fs::create_dir_all(gate.join("trees/brightfield-gate-1-99")).unwrap();
+        fs::create_dir_all(gate.join("trees/nightly-abc.x")).unwrap();
+
+        let first = take(&lanes, 2, POLL, None, "pull request 1", |_| {}).unwrap();
+        let second = take(&lanes, 2, POLL, None, "pull request 2", |_| {}).unwrap();
+        adopt_old_target(&gate, &second, &gate, |_| {});
+        assert!(gate.join("target").is_dir(), "lane 2 does not take it");
+        adopt_old_target(&gate, &first, &gate, |_| {});
+        assert_eq!(
+            fs::read_to_string(first.target().join("debug/warm")).unwrap(),
+            "built"
+        );
+        assert!(!gate.join("target").exists());
+        assert!(!gate.join("trees/brightfield-gate-1-99").exists());
+        assert!(
+            gate.join("trees/nightly-abc.x").is_dir(),
+            "the nightly launcher's tree is its own"
+        );
+
+        // Once lane 1 has a target, a stray old one is left alone.
+        fs::create_dir_all(gate.join("target")).unwrap();
+        adopt_old_target(&gate, &first, &gate, |_| {});
+        assert!(gate.join("target").is_dir());
+        drop((first, second));
+        fs::remove_dir_all(&gate).unwrap();
+    }
+
+    #[test]
+    fn a_lanes_cleanup_and_prune_leave_the_other_lanes_tree_and_build_alone() {
+        let dir = scratch("cleanup");
+        let first = take(&dir, 2, POLL, None, "pull request 1", |_| {}).unwrap();
+        let second = take(&dir, 2, POLL, None, "pull request 2", |_| {}).unwrap();
+        let artifact = |lane: &Lane| {
+            lane.target()
+                .join("debug/deps/libmine-0123456789abcdef.rlib")
+        };
+        for lane in [&first, &second] {
+            fs::create_dir_all(lane.trees().join("brightfield-gate-7-1")).unwrap();
+            fs::create_dir_all(lane.target().join("debug/.fingerprint")).unwrap();
+            fs::create_dir_all(artifact(lane).parent().unwrap()).unwrap();
+            fs::write(artifact(lane), "built").unwrap();
+        }
+        let workspace = crate::prune::workspace_from_metadata(
+            r#"{"packages":[{"id":"mine","name":"mine","source":null,"targets":[{"name":"mine"}]}],"resolve":{"nodes":[]}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            crate::prune::remove_stale_gate_trees(&first.trees(), &dir),
+            1
+        );
+        crate::prune::after_run(&first.target(), Ok(workspace), |_| {});
+        assert!(!first.trees().join("brightfield-gate-7-1").exists());
+        assert!(!artifact(&first).exists());
+        assert!(
+            second.trees().join("brightfield-gate-7-1").is_dir(),
+            "the other lane's running tree is kept"
+        );
+        assert!(
+            artifact(&second).is_file(),
+            "the other lane's build is kept"
+        );
+        drop((first, second));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_backstop_lock_is_one_at_a_time() {
+        let gate = scratch("backstop");
+        let held = backstop_lock(&gate, "pull request 1", |_| {}).unwrap();
+        assert!(
+            Lock::try_take(&gate.join("backstop.lock"), "pull request 2")
+                .unwrap()
+                .is_none()
+        );
+        drop(held);
+        assert!(
+            Lock::try_take(&gate.join("backstop.lock"), "pull request 2")
+                .unwrap()
+                .is_some()
+        );
+        fs::remove_dir_all(&gate).unwrap();
+    }
+}
