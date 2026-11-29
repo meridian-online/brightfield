@@ -3831,4 +3831,291 @@ mod tests {
              first mark gave it"
         );
     }
+
+    // --- a `geo` layer on a plot that names no projection ---
+
+    /// A `geo` batch of one GeoJSON polygon per string, in the canonical
+    /// `geom` column the renderer reads.
+    fn geo_shapes(geoms: &[&str]) -> RecordBatch {
+        use arrow::array::StringArray;
+        use arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+        RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new("geom", DataType::Utf8, true)])),
+            vec![Arc::new(StringArray::from(geoms.to_vec()))],
+        )
+        .unwrap()
+    }
+
+    /// An axis-aligned GeoJSON rectangle over `lon` and `lat`.
+    fn rectangle(lon: (f64, f64), lat: (f64, f64)) -> String {
+        let ((a, b), (c, d)) = (lon, lat);
+        format!(
+            r#"{{"type":"Polygon","coordinates":[[[{a},{c}],[{b},{c}],[{b},{d}],[{a},{d}],[{a},{c}]]]}}"#
+        )
+    }
+
+    /// A batch of `longitude` / `latitude` points.
+    fn quakes(points: &[(f64, f64)]) -> RecordBatch {
+        use arrow::array::Float64Array;
+        use arrow::datatypes::{DataType, Field, Schema};
+        use std::sync::Arc;
+        RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("longitude", DataType::Float64, false),
+                Field::new("latitude", DataType::Float64, false),
+            ])),
+            vec![
+                Arc::new(Float64Array::from(
+                    points.iter().map(|p| p.0).collect::<Vec<_>>(),
+                )),
+                Arc::new(Float64Array::from(
+                    points.iter().map(|p| p.1).collect::<Vec<_>>(),
+                )),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn quake_channels() -> ChannelMap {
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "longitude".to_string());
+        cm.insert(Channel::Y, "latitude".to_string());
+        cm
+    }
+
+    /// The channel map `from_mark_in` gives a `geo` layer on a plot that names
+    /// no projection, beside a layer that binds x and y or not.
+    fn backdrop_channels(
+        beside: bool,
+        fixed: brightfield_spec::layout::FixedDomains,
+    ) -> ChannelMap {
+        let mut cm = ChannelMap::new();
+        cm.set_projection(crate::channel::MarkProjection::of_resolved(
+            MarkKind::Geo,
+            None,
+        ));
+        cm.set_beside_cartesian_layers(beside);
+        cm.set_fixed_domains(fixed);
+        cm
+    }
+
+    fn layer<'a>(
+        batch: &'a RecordBatch,
+        channel_map: &'a ChannelMap,
+        renderer: &'a dyn MarkRenderer,
+        view_extent: Option<&'a ViewExtent>,
+    ) -> ChartData<'a> {
+        ChartData {
+            batch,
+            channel_map,
+            renderer,
+            layout: ChartLayout::new(640.0, 400.0),
+            view_extent,
+            highlight: None,
+            sample: None,
+            beyond_frame: false,
+        }
+    }
+
+    fn compose(entries: &[&ChartData<'_>], pins: &PinnedDomains, reverse: AxisReverse) -> ScaleSet {
+        build_multi_mark_scene_pinned(
+            entries,
+            false,
+            &ResolvedTitles::default(),
+            &UnsampledDomains::default(),
+            pins,
+            TickCounts::default(),
+            TickFormats::default(),
+            GridLines { x: true, y: true },
+            AxisEnds::default(),
+            reverse,
+            &ColourOverride::default(),
+            false,
+            ChartInk::LIGHT,
+        )
+        .1
+    }
+
+    fn linear_domain(scales: &ScaleSet, channel: Channel) -> (f64, f64) {
+        match scales.get(channel) {
+            Some(Scale::Linear {
+                domain_min,
+                domain_max,
+                ..
+            }) => (*domain_min, *domain_max),
+            other => panic!("a linear {channel:?} scale, got {other:?}"),
+        }
+    }
+
+    /// Pixels per unit of domain along `channel`, unsigned.
+    fn px_per_unit(scales: &ScaleSet, channel: Channel) -> f64 {
+        let scale = scales.get(channel).expect("a positional scale");
+        let (lo, hi) = linear_domain(scales, channel);
+        ((scale.map_f64(hi) - scale.map_f64(lo)) / (hi - lo)).abs()
+    }
+
+    /// A grey countries layer behind a scatter of earthquakes, on a plot that
+    /// names no projection, leaves the plot cartesian: it keeps its frame and
+    /// axes, records no projection on its scales, the axis keys still apply
+    /// (`xReverse` turns x), and the backdrop's extent widens the unfixed axes
+    /// as a layer's rows do.
+    #[test]
+    fn a_geo_backdrop_beside_a_scatter_keeps_the_plot_cartesian() {
+        let world = rectangle((-170.0, 170.0), (-55.0, 80.0));
+        let shapes = geo_shapes(&[world.as_str()]);
+        let backdrop = backdrop_channels(true, Default::default());
+        let points = quakes(&[(-10.0, 40.0), (20.0, 60.0)]);
+        let scatter = quake_channels();
+        let (geo, dot) = (GeoRenderer::default(), DotRenderer::default());
+        let entries = [
+            &layer(&shapes, &backdrop, &geo, None),
+            &layer(&points, &scatter, &dot, None),
+        ];
+
+        let scales = compose(&entries, &PinnedDomains::default(), AxisReverse::default());
+        assert!(
+            scales.projection().is_none(),
+            "the plot names no projection"
+        );
+        assert!(
+            axis_keys_apply(&scales),
+            "the axis keys still have axes to act on"
+        );
+        assert_eq!(linear_domain(&scales, Channel::X), (-170.0, 170.0));
+        assert_eq!(linear_domain(&scales, Channel::Y), (-55.0, 80.0));
+        let axes = plot_axis_targets(
+            &entries,
+            &ResolvedTitles::default(),
+            TickCounts::default(),
+            &TickFormats::default(),
+            &scales,
+        );
+        assert!(axes.x.is_some() && axes.y.is_some(), "both axes are drawn");
+
+        let reversed = compose(
+            &entries,
+            &PinnedDomains::default(),
+            AxisReverse { x: true, y: false },
+        );
+        let x = reversed.get(Channel::X).unwrap();
+        assert!(
+            x.map_f64(-170.0) > x.map_f64(170.0),
+            "xReverse draws the lowest longitude at the right"
+        );
+    }
+
+    /// Under `xDomain: Fixed` and `yDomain: Fixed` the pin a plot captures from
+    /// its first composition is the scatter's alone, so the backdrop moves no
+    /// point; and a zoom installed over a backdrop is not widened back to it.
+    #[test]
+    fn a_geo_backdrop_leaves_fixed_axes_and_a_zoom_to_the_scatter() {
+        use brightfield_spec::layout::FixedDomains;
+        let world = rectangle((-170.0, 170.0), (-55.0, 80.0));
+        let shapes = geo_shapes(&[world.as_str()]);
+        let fixed = FixedDomains {
+            x: true,
+            y: true,
+            colour: false,
+        };
+        let backdrop = backdrop_channels(true, fixed);
+        let points = quakes(&[(-10.0, 40.0), (20.0, 60.0)]);
+        let scatter = quake_channels();
+        let (geo, dot) = (GeoRenderer::default(), DotRenderer::default());
+
+        let alone = compose(
+            &[&layer(&points, &scatter, &dot, None)],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        let entries = [
+            &layer(&shapes, &backdrop, &geo, None),
+            &layer(&points, &scatter, &dot, None),
+        ];
+        let first = compose(&entries, &PinnedDomains::default(), AxisReverse::default());
+        let mut pins = PinnedDomains::default();
+        pins.capture(&first, fixed);
+        let later = compose(&entries, &pins, AxisReverse::default());
+        for channel in [Channel::X, Channel::Y] {
+            assert_eq!(
+                linear_domain(&later, channel),
+                linear_domain(&alone, channel),
+                "{channel:?} is the scatter's domain, backdrop or not"
+            );
+        }
+
+        let unfixed = backdrop_channels(true, FixedDomains::default());
+        let zoom = ViewExtent {
+            x: Some((-5.0, 5.0)),
+            y: Some((45.0, 55.0)),
+        };
+        let zoomed = compose(
+            &[
+                &layer(&shapes, &unfixed, &geo, Some(&zoom)),
+                &layer(&points, &scatter, &dot, Some(&zoom)),
+            ],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        assert_eq!(linear_domain(&zoomed, Channel::X), (-5.0, 5.0));
+        assert_eq!(linear_domain(&zoomed, Channel::Y), (45.0, 55.0));
+    }
+
+    /// Two `geo` layers with no scatter beside them are a map: they share one
+    /// fit, at one px-per-degree on both axes, and each layer's shapes lie
+    /// inside it.
+    #[test]
+    fn two_geo_layers_on_a_bare_plot_share_one_aspect_fit() {
+        let (west, east) = (
+            rectangle((0.0, 10.0), (0.0, 10.0)),
+            rectangle((20.0, 60.0), (-5.0, 5.0)),
+        );
+        let (a, b) = (geo_shapes(&[west.as_str()]), geo_shapes(&[east.as_str()]));
+        let map = backdrop_channels(false, Default::default());
+        let geo = GeoRenderer::default();
+        for order in [[&a, &b], [&b, &a]] {
+            let scales = compose(
+                &[
+                    &layer(order[0], &map, &geo, None),
+                    &layer(order[1], &map, &geo, None),
+                ],
+                &PinnedDomains::default(),
+                AxisReverse::default(),
+            );
+            let (kx, ky) = (
+                px_per_unit(&scales, Channel::X),
+                px_per_unit(&scales, Channel::Y),
+            );
+            assert!((kx - ky).abs() < 1e-9, "px per degree x {kx} vs y {ky}");
+            let ((x0, x1), (y0, y1)) = (
+                linear_domain(&scales, Channel::X),
+                linear_domain(&scales, Channel::Y),
+            );
+            assert!(x0 <= 0.0 && x1 >= 60.0 && y0 <= -5.0 && y1 >= 10.0);
+        }
+    }
+
+    /// A lone `geo` layer re-fitted over a navigated frame keeps one
+    /// px-per-degree on both axes.
+    #[test]
+    fn a_lone_geo_layer_navigated_keeps_an_equal_aspect() {
+        let square = rectangle((0.0, 10.0), (0.0, 10.0));
+        let shapes = geo_shapes(&[square.as_str()]);
+        let map = backdrop_channels(false, Default::default());
+        let geo = GeoRenderer::default();
+        let pan = ViewExtent {
+            x: Some((2.0, 30.0)),
+            y: Some((1.0, 4.0)),
+        };
+        let scales = compose(
+            &[&layer(&shapes, &map, &geo, Some(&pan))],
+            &PinnedDomains::default(),
+            AxisReverse::default(),
+        );
+        let (kx, ky) = (
+            px_per_unit(&scales, Channel::X),
+            px_per_unit(&scales, Channel::Y),
+        );
+        assert!((kx - ky).abs() < 1e-9, "px per degree x {kx} vs y {ky}");
+    }
 }

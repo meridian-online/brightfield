@@ -6,7 +6,9 @@
 
 use std::collections::HashMap;
 
-use brightfield_spec::ast::{AggregateFunc, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{
+    AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
+};
 use brightfield_spec::layout::{
     plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, FixedDomains, PlotAxis,
     PlotScales, ScaleType,
@@ -190,6 +192,7 @@ pub struct ChannelMap {
     equal_aspect: bool,
     projection: MarkProjection,
     fixed_domains: FixedDomains,
+    beside_cartesian_layers: bool,
     scale_types: PlotScales,
     bands: Vec<Channel>,
 }
@@ -232,6 +235,19 @@ fn written_continuous(
     name.is_some_and(|name| ScaleType::from_wire(name).is_some())
 }
 
+/// Whether `plot` holds a mark, other than a `geo` one, that binds both `x`
+/// and `y` to columns: the layer whose scales a `geo` backdrop on an
+/// unprojected plot draws in ([`ChannelMap::draws_in_plot_scales`]).
+fn binds_cartesian_layer(plot: &PlotNode) -> bool {
+    plot.items.iter().any(|item| match item {
+        Component::Mark(mark) if mark.kind != MarkKind::Geo => {
+            let cm = ChannelMap::from_mark(mark);
+            cm.get(Channel::X).is_some() && cm.get(Channel::Y).is_some()
+        }
+        _ => false,
+    })
+}
+
 /// What the plot's map projection means for one mark on it.
 ///
 /// A projection is a plot attribute in Mosaic, as it is in Observable Plot, and
@@ -253,7 +269,8 @@ pub enum MarkProjection {
     /// `Through(Equirectangular)` is that the plot's x and y are still
     /// cartesian axes in degrees: a `geo` layer behind a scatter of
     /// longitudes and latitudes draws in that scatter's scales rather than
-    /// fitting its own (`crate::mark::GeoRenderer`).
+    /// fitting its own, and the plot keeps its frame
+    /// ([`ChannelMap::draws_in_plot_scales`]).
     PlateCarree,
     /// The plot names a projection and this mark's kind cannot draw through it
     /// ([`MarkKind::draws_through_a_projection`](brightfield_spec::vocab::MarkKind::draws_through_a_projection)).
@@ -476,6 +493,29 @@ impl ChannelMap {
     /// spec behind it.
     pub fn set_fixed_domains(&mut self, fixed: FixedDomains) {
         self.fixed_domains = fixed;
+    }
+
+    /// Whether this mark's plot holds another layer, not a `geo` one, that
+    /// binds both `x` and `y`. Set by [`ChannelMap::from_mark_in`] from the
+    /// plot's other marks, and by tests that build a map without a spec.
+    pub fn set_beside_cartesian_layers(&mut self, beside: bool) {
+        self.beside_cartesian_layers = beside;
+    }
+
+    /// Whether this mark is a `geo` layer drawn in its plot's cartesian x and y
+    /// scales: a plot that names no projection, beside a layer that binds `x`
+    /// and `y` (a scatter of longitudes and latitudes, a hexbin).
+    ///
+    /// Such a plot stays cartesian. Its x and y are that layer's columns, in
+    /// degrees, and the shapes' degrees draw through them as they stand: the
+    /// geometry widens each axis it is not fixed on, as a layer's rows do
+    /// (`infer_scales_multi`), fits no domain of its own, records no projection
+    /// on the scale set, and leaves the plot its frame and axes
+    /// (`crate::mark::GeoRenderer`). A `geo` layer on a plot with no such
+    /// sibling is a map in its own right and fits its own domain as before.
+    #[must_use]
+    pub fn draws_in_plot_scales(&self) -> bool {
+        self.beside_cartesian_layers && matches!(self.projection, MarkProjection::PlateCarree)
     }
 
     /// Whether this mark wrote `aspectRatio: 1`, asking the positional axes it
@@ -784,6 +824,9 @@ impl ChannelMap {
         let mut cm = Self::from_mark(mark);
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.set_fixed_domains(plot.map(resolve_fixed_domains).unwrap_or_default());
+        if mark.kind == MarkKind::Geo {
+            cm.set_beside_cartesian_layers(plot.is_some_and(binds_cartesian_layer));
+        }
         cm.set_scale_types(
             plot.map(|plot| resolve_plot_scales_in(plot, params))
                 .unwrap_or_default(),

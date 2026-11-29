@@ -5510,8 +5510,9 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 /// reaches a projected `dot` — on the [`ChannelMap`], put there by
 /// `ChannelMap::from_mark_in` from the owning plot's `projectionType`. A geo
 /// mark on an unprojected plot draws the plate carrée, which
-/// `MarkProjection::of` supplies, and beside other layers it draws in their x
-/// and y scales rather than fitting its own ([`Self::augment_scales`]). That a geo mark and a dot mark on one plot
+/// `MarkProjection::of` supplies, and beside a layer that binds x and y it draws
+/// in that layer's scales rather than fitting its own
+/// ([`ChannelMap::draws_in_plot_scales`]). That a geo mark and a dot mark on one plot
 /// draw in the same coordinate system is held by
 /// `the_land_is_drawn_where_the_orthographic_puts_it` and
 /// `an_earthquake_lands_where_the_orthographic_puts_it` (brightfield-ui's
@@ -5522,34 +5523,34 @@ pub struct GeoRenderer {
     pub scheme: SequentialScheme,
 }
 
-impl GeoRenderer {
-    /// The projected bounding box `(u_min, u_max, v_min, v_max)` over every
-    /// vertex of every feature, or `None` when the geometry column is absent /
-    /// empty / unparseable (the caller then synthesizes no scales).
-    fn projected_bbox(
-        &self,
-        batch: &RecordBatch,
-        projection: Projection,
-    ) -> Option<(f64, f64, f64, f64)> {
-        let geoms = column_as_string(batch, DEFAULT_GEOMETRY_COLUMN)?;
-        let (mut umin, mut umax) = (f64::INFINITY, f64::NEG_INFINITY);
-        let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
-        for geom in geoms.iter().flatten() {
-            for ring in parse_geojson_rings(geom) {
-                for (lon, lat) in ring {
-                    let Some((u, v)) = projection.project(lon, lat) else {
-                        continue;
-                    };
-                    umin = umin.min(u);
-                    umax = umax.max(u);
-                    vmin = vmin.min(v);
-                    vmax = vmax.max(v);
-                }
+/// The projected bounding box `(u_min, u_max, v_min, v_max)` over every vertex
+/// of every feature in a geo batch's [`DEFAULT_GEOMETRY_COLUMN`], or `None` when
+/// that column is absent / empty / unparseable (the caller then widens no
+/// scale). Under [`Projection::Equirectangular`] it is the box in degrees of
+/// longitude and latitude, which is what `crate::scale::infer_scales_multi`
+/// widens a cartesian plot's axes by for a `geo` layer drawn in its scales.
+pub(crate) fn geo_projected_bbox(
+    batch: &RecordBatch,
+    projection: Projection,
+) -> Option<(f64, f64, f64, f64)> {
+    let geoms = column_as_string(batch, DEFAULT_GEOMETRY_COLUMN)?;
+    let (mut umin, mut umax) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for geom in geoms.iter().flatten() {
+        for ring in parse_geojson_rings(geom) {
+            for (lon, lat) in ring {
+                let Some((u, v)) = projection.project(lon, lat) else {
+                    continue;
+                };
+                umin = umin.min(u);
+                umax = umax.max(u);
+                vmin = vmin.min(v);
+                vmax = vmax.max(v);
             }
         }
-        (umin.is_finite() && umax.is_finite() && vmin.is_finite() && vmax.is_finite())
-            .then_some((umin, umax, vmin, vmax))
     }
+    (umin.is_finite() && umax.is_finite() && vmin.is_finite() && vmax.is_finite())
+        .then_some((umin, umax, vmin, vmax))
 }
 
 impl MarkRenderer for GeoRenderer {
@@ -5652,21 +5653,24 @@ impl MarkRenderer for GeoRenderer {
     /// ramp for a choropleth. There is no inferable positional column (the geom
     /// column is a string), so `merge_linear_scale` CREATES the x/y scales here.
     ///
-    /// **On a plot that names no projection, beside other layers, it fits
-    /// nothing.** There the plot's x and y are cartesian axes that another
-    /// layer's longitude and latitude columns have already given domains, and
-    /// the geometry's degrees are in the same units, so the shapes draw through
-    /// those scales as they stand: a grey countries layer behind a scatter of
-    /// earthquakes puts each tremor on its coast. Fitting its own bbox there
-    /// would move the other layers' points. The geometry still widens an axis
-    /// by its own extent, as any layer's rows do, except an axis the plot
-    /// writes `Domain: Fixed` for, which keeps the domain the other layers
-    /// give it: a fixed axis is pinned to what its first composition drew, and
-    /// a backdrop of the whole world would otherwise become the pin.
+    /// **A `geo` layer drawn in its plot's scales fits nothing**
+    /// ([`ChannelMap::draws_in_plot_scales`]). There the plot's x and y are
+    /// cartesian axes another layer's longitude and latitude columns gave
+    /// domains, and the geometry's degrees are in the same units, so the shapes
+    /// draw through those scales as they stand: a grey countries layer behind
+    /// a scatter of earthquakes puts each tremor on its coast. Its extent
+    /// widens the axes at inference instead (`crate::scale::infer_scales_multi`),
+    /// where a layer's rows do, so a pan or zoom installed after inference is
+    /// not widened back, and an axis the plot writes `Domain: Fixed` for keeps
+    /// the domain the other layers give it.
     ///
-    /// A `geo` layer alone on such a plot has no scales to share and fits its
-    /// own as before, as does every `geo` layer on a plot that names a
-    /// projection, whose axes are in that projection's planar units.
+    /// **Several `geo` layers on a plot that names no projection share one
+    /// fit.** Each fits the box that holds its own geometry and the domain the
+    /// layers before it fitted, so the plot ends at one px-per-degree on both
+    /// axes whatever the order, and a fit of a domain that is already fitted
+    /// maps back to itself: the second pass over a navigated plot keeps the
+    /// navigated frame at an equal aspect. On a plot that names a projection
+    /// the fit merges into the domain the other layers projected, as before.
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -5675,34 +5679,63 @@ impl MarkRenderer for GeoRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
-        if let Some(bbox) = self.projected_bbox(batch, channel_map.projection().unwrap_or_default())
-        {
-            let unprojected = channel_map.mark_projection().on_the_plot().is_none();
-            let shared = scales.get(Channel::X).is_some() && scales.get(Channel::Y).is_some();
-            if unprojected && shared {
-                let (lon0, lon1, lat0, lat1) = bbox;
-                let fixed = channel_map.fixed_domains();
-                if !fixed.x {
-                    merge_linear_scale(scales, Channel::X, lon0, lon1, x_range);
-                }
-                if !fixed.y {
-                    merge_linear_scale(scales, Channel::Y, lat0, lat1, y_range);
-                }
-            } else {
+        if !channel_map.draws_in_plot_scales() {
+            let projection = channel_map.projection().unwrap_or_default();
+            if let Some(bbox) = geo_projected_bbox(batch, projection) {
+                let unprojected = channel_map.mark_projection().on_the_plot().is_none();
+                let bbox = match (unprojected, scales.get(Channel::X), scales.get(Channel::Y)) {
+                    (
+                        true,
+                        Some(Scale::Linear {
+                            domain_min: x0,
+                            domain_max: x1,
+                            ..
+                        }),
+                        Some(Scale::Linear {
+                            domain_min: y0,
+                            domain_max: y1,
+                            ..
+                        }),
+                    ) => (
+                        bbox.0.min(*x0),
+                        bbox.1.max(*x1),
+                        bbox.2.min(*y0),
+                        bbox.3.max(*y1),
+                    ),
+                    _ => bbox,
+                };
                 let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
-                merge_linear_scale(scales, Channel::X, x0, x1, x_range);
-                merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
+                if unprojected {
+                    for (channel, (lo, hi), range) in [
+                        (Channel::X, (x0, x1), x_range),
+                        (Channel::Y, (y0, y1), y_range),
+                    ] {
+                        scales.insert(
+                            channel,
+                            Scale::Linear {
+                                domain_min: lo,
+                                domain_max: hi,
+                                range_start: range.0,
+                                range_end: range.1,
+                            },
+                        );
+                    }
+                } else {
+                    merge_linear_scale(scales, Channel::X, x0, x1, x_range);
+                    merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
+                }
             }
         }
         build_geo_fill_ramp(scales, batch, channel_map, self.scheme);
     }
 
     /// Geo draws no cartesian frame — it projects its own coordinate space and
-    /// reads as a map. Unconditionally, unlike `DotRenderer`'s: a geo mark's
-    /// column is longitude/latitude geometry and has no cartesian reading, so
-    /// there is no unprojected case to keep axes for.
-    fn suppresses_frame(&self, _channel_map: &ChannelMap) -> bool {
-        true
+    /// reads as a map — except when it is drawn in its plot's cartesian scales
+    /// ([`ChannelMap::draws_in_plot_scales`]): a backdrop behind a scatter of
+    /// longitudes and latitudes leaves the scatter its axes, its labels and
+    /// every axis key the plot writes.
+    fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
+        !channel_map.draws_in_plot_scales()
     }
 }
 
@@ -8524,6 +8557,7 @@ mod tests {
         let geo = geo_batch(vec![rectangle], None);
         let mut geo_cm = ChannelMap::new();
         geo_cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        geo_cm.set_beside_cartesian_layers(true);
         geo_cm.set_fixed_domains(FixedDomains {
             x: true,
             y: false,
