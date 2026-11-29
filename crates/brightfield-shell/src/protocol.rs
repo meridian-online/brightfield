@@ -287,6 +287,14 @@ impl ProtocolInputs {
         self.table = Some(table);
     }
 
+    /// Name `table` as the relation an engine session holds, **adding no
+    /// dashboard**: the way a window that moved to another node of its graph
+    /// holds it. A generated dashboard is made only for the table the file
+    /// opened as, so moving to a node gives that node no chart it did not have.
+    pub fn hold_node(&mut self, table: AssetId) {
+        self.table = Some(table);
+    }
+
     /// Hang the chart and dashboard files a Protocol folder holds on the four
     /// graphs, as [`Self::hold_table`] does the generated dashboard. Called
     /// after `hold_table`, so a saved dashboard that is the generated one's
@@ -1625,6 +1633,11 @@ pub struct ProtocolModel {
     tiles: Vec<ColumnFacts>,
     /// The asset those columns hang under.
     table: Option<AssetId>,
+    /// The chart or dashboard node whose file the chart document holds: the
+    /// page [`Self::dashboard`] names when a document opens, and `None` once
+    /// the window moves to a node no chart it holds reads. See
+    /// [`Self::held_chart`].
+    held_chart: Option<AssetId>,
     /// The spec brightfield wrote when a data file was opened, and where it
     /// would be written. `None` for a Protocol read off disk.
     source: Option<OneStepProtocol>,
@@ -1732,6 +1745,7 @@ impl ProtocolModel {
             columns: inputs.columns,
             tiles: inputs.tiles,
             table: inputs.table,
+            held_chart: None,
             source: inputs.source,
             generated: inputs.generated,
             folder_refused: inputs.folder_refused,
@@ -1770,6 +1784,8 @@ impl ProtocolModel {
             key_table: protocol_key_table(),
             keys_answered: Vec::new(),
         };
+        // A document opens with the chart document holding its table's page.
+        model.held_chart = model.dashboard().cloned();
         // Seed the nav's spatial geometry from the collapsed layout so the very
         // first keystroke moves along the drawn flow.
         model.sync_nav_geometry();
@@ -2726,6 +2742,52 @@ impl ProtocolModel {
                     .is_some_and(|n| n.kind == AssetKind::Dashboard))
             .then_some(&edge.to)
         })
+    }
+
+    /// **The chart or dashboard node whose file the chart document holds**:
+    /// the one chart the window can draw. It is [`Self::dashboard`] when a
+    /// document opens, and `None` after the window moves to a node no chart
+    /// it holds reads, where [`Self::dashboard`] keeps answering for the held
+    /// table.
+    #[must_use]
+    pub const fn held_chart(&self) -> Option<&AssetId> {
+        self.held_chart.as_ref()
+    }
+
+    /// Name `chart` as the node whose file the chart document holds.
+    pub fn set_held_chart(&mut self, chart: Option<AssetId>) {
+        self.held_chart = chart;
+    }
+
+    /// Whether `node` is a chart or dashboard node of the collapsed graph.
+    #[must_use]
+    pub fn is_chart_node(&self, node: &AssetId) -> bool {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+    }
+
+    /// **Hold `table` in place of the table held now**, with its `columns` and
+    /// `tiles`, and `chart` as the node the chart document holds: what a move
+    /// to another node of the graph changes. The graph, the spine's folds,
+    /// the selection and the run are kept, and no dashboard is added, as
+    /// [`ProtocolInputs::hold_node`] adds none.
+    pub fn hold_node(
+        &mut self,
+        table: AssetId,
+        columns: Vec<ColumnFacts>,
+        tiles: Vec<ColumnFacts>,
+        chart: Option<AssetId>,
+    ) {
+        self.table = Some(table);
+        self.columns = columns;
+        self.tiles = tiles;
+        self.held_chart = chart;
+        // A column of the table the window left names nothing in this one.
+        self.selected_column = None;
+        self.on_column_row = false;
+        self.column_list = None;
     }
 
     /// The charts that read `table`: the chart and dashboard nodes an edge out
@@ -4756,11 +4818,11 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut clicked: Option<AssetId> = None;
         let mut column: Option<String> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
-        // The dashboard the canvas opens on, and the table it reads — what a
-        // click on the dashboard's own row puts on the canvas.
+        // The dashboard the chart document holds, and the table it reads — what
+        // a click on the dashboard's own row puts on the canvas.
         let dashboard = doc
             .model
-            .dashboard()
+            .held_chart()
             .cloned()
             .zip(doc.model.table().cloned());
         let mut graph_picked = false;

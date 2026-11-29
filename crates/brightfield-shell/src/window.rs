@@ -2627,6 +2627,16 @@ pub enum Leaving {
     /// Reading the open Protocol's data again from its file, which opens it afresh and so
     /// replaces the chart, the grid view and the statements the window holds.
     Reload,
+    /// Moving the window to another node of the Protocol's graph, which
+    /// replaces the chart document with that node's, and showing it in
+    /// `then`: see [`MeridianApp::move_to_node`]. Refused, for now, while the
+    /// window holds work no file does, which the move would drop.
+    Focus {
+        /// The node moved to.
+        node: AssetId,
+        /// The activity it is shown in.
+        then: crate::node_activity::NodeActivity,
+    },
 }
 
 /// Whether a reading of the open Protocol's refusals may ask for the refused folders: an open
@@ -3790,6 +3800,16 @@ pub struct MeridianApp {
     /// `opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard`
     /// is what holds the clearing.
     graph_reached_from: Option<CanvasHolds>,
+    /// The node the window moved to, while it holds one other than the table
+    /// the file opened as: see [`MeridianApp::move_to_node`]. `None` while it
+    /// holds that table, and whenever a document arrives.
+    moved: Option<node_move::Moved>,
+    /// What the canvas held on the last frame it held a node the window has:
+    /// where a refused move puts the canvas back.
+    settled_canvas: CanvasHolds,
+    /// The node a move found no run had reached, so the window does not try
+    /// it again on every frame the canvas stays on it.
+    unreached: Option<AssetId>,
     /// Where focus was before the navigator rail's toggle took it, so pressing
     /// that toggle again puts it back. `None` when the rail does not hold
     /// focus — see [`MeridianApp::toggle_navigator_focus`].
@@ -4602,6 +4622,9 @@ impl MeridianApp {
             // window holds should not have to draw one first.
             canvas_holds: CanvasHolds::Graph,
             graph_reached_from: None,
+            moved: None,
+            settled_canvas: CanvasHolds::Graph,
+            unreached: None,
             focus_return: None,
             home_button: None,
             controls: Vec::new(),
@@ -5079,7 +5102,7 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let still_there = |holds: &CanvasHolds| match holds {
             CanvasHolds::View { node, .. } => model.is_viewable(node),
-            CanvasHolds::Dashboard { node, .. } => model.dashboard() == Some(node),
+            CanvasHolds::Dashboard { node, .. } => model.held_chart() == Some(node),
             CanvasHolds::Graph | CanvasHolds::Chart => false,
         };
         let held = match &self.canvas_holds {
@@ -5088,7 +5111,7 @@ impl MeridianApp {
         };
         if !held {
             self.graph_reached_from = None;
-            self.canvas_holds = opening_canvas(model.dashboard().cloned(), table);
+            self.canvas_holds = opening_canvas(model.held_chart().cloned(), table);
         }
     }
 
@@ -5152,6 +5175,9 @@ impl MeridianApp {
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).
         self.places.clear();
+        // A document arriving holds the table it opened as.
+        self.moved = None;
+        self.unreached = None;
         self.reconcile_canvas_holds();
         // Each document opens on its own page, which a data file's is the
         // split, whatever the last one was left as.
@@ -6394,7 +6420,7 @@ impl MeridianApp {
                 (&self.canvas_holds, self.protocol.doc.model.table().cloned())
             {
                 self.canvas_holds =
-                    opening_canvas(self.protocol.doc.model.dashboard().cloned(), table);
+                    opening_canvas(self.protocol.doc.model.held_chart().cloned(), table);
             }
         }
     }
@@ -7555,6 +7581,9 @@ impl MeridianApp {
         // documents — see `MeridianApp::graph_on_canvas` — so reading it first
         // would answer for the frame before this one, and on the frame a click
         // on the graph chip lands that is the frame that drew the other thing.
+        // A node the canvas was put on that the window does not hold moves the
+        // window to it, before the latch is reconciled against the documents.
+        self.follow_the_canvas(&ctx);
         self.reconcile_canvas_holds();
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
@@ -10146,7 +10175,9 @@ impl MeridianApp {
         self.places.retain(|place| match place {
             crate::spine::Place::Graph => model.has_assets(),
             crate::spine::Place::Grid(node) => model.is_viewable(node),
-            crate::spine::Place::Chart { node, .. } => model.dashboard() == Some(node),
+            // A chart's place stays while its node is a chart of the graph, held
+            // or not: a click on it moves the window back to it.
+            crate::spine::Place::Chart { node, .. } => model.is_chart_node(node),
         });
         if !self.places_shown() {
             return;
@@ -10232,9 +10263,9 @@ impl MeridianApp {
                 if model.is_viewable(node) {
                     return Some(FocusedNode::Table(node.clone()));
                 }
-                // The held dashboard reads the held table, whichever of its
+                // The held chart reads the held table, whichever of its
                 // tables the graph lists first.
-                let table = if model.dashboard() == Some(node) {
+                let table = if model.held_chart() == Some(node) {
                     model.table()?
                 } else {
                     model.table_read_by(node)?
@@ -10255,7 +10286,7 @@ impl MeridianApp {
     #[must_use]
     pub fn chart_reading(&self, table: &AssetId) -> Option<AssetId> {
         let model = &self.protocol.doc.model;
-        let held = model.dashboard()?;
+        let held = model.held_chart()?;
         (model.table() == Some(table) && model.charts_reading(table).contains(held))
             .then(|| held.clone())
     }
@@ -10278,7 +10309,7 @@ impl MeridianApp {
             FocusedNode::Table(table) => self
                 .chart_reading(table)
                 .map(|chart| (chart, table.clone())),
-            FocusedNode::Chart { node, table } => (model.dashboard() == Some(node)
+            FocusedNode::Chart { node, table } => (model.held_chart() == Some(node)
                 && model.table() == Some(table))
             .then(|| (node.clone(), table.clone())),
             FocusedNode::Model => None,
@@ -10379,7 +10410,7 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         match &self.canvas_holds {
             CanvasHolds::Dashboard { node, table }
-                if model.dashboard() == Some(node) && model.table() == Some(table) =>
+                if model.held_chart() == Some(node) && model.table() == Some(table) =>
             {
                 Some(CanvasHolds::View {
                     node: table.clone(),
@@ -12749,6 +12780,7 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
+                self.hold_moved_node();
                 if was_one_step && !self.ledger_opens_collapsed() {
                     self.apply_rail_defaults();
                 }
@@ -12958,7 +12990,8 @@ impl MeridianApp {
                 | Leaving::Move(_)
                 | Leaving::Make(_)
                 | Leaving::MoveAll { .. }
-                | Leaving::Reload => {
+                | Leaving::Reload
+                | Leaving::Focus { .. } => {
                     self.say_waiting_for_runs(ctx);
                 }
                 Leaving::Open(request) => {
@@ -12973,6 +13006,15 @@ impl MeridianApp {
         }
         if matches!(to, Leaving::Home) && self.front_door_is_live() {
             return;
+        }
+        // A move to another node asks nothing yet: over work no file holds it
+        // is refused, so nothing is dropped.
+        if let Leaving::Focus { node, .. } = &to {
+            if self.has_unsaved_work() {
+                let node = node.clone();
+                self.refuse_move(ctx, &node);
+                return;
+            }
         }
         if self.carries_unsaved_mark() {
             self.ask(to);
@@ -13044,6 +13086,7 @@ impl MeridianApp {
             Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
             Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
             Leaving::Reload => self.reload_now(ctx),
+            Leaving::Focus { node, then } => self.focus_now(ctx, &node, then),
         }
     }
 
@@ -13437,6 +13480,9 @@ impl MeridianApp {
                 .keep_unsaved_at(&file, self.history.as_ref());
             self.charts.doc.versions_mut().invalidate();
             return kept;
+        }
+        if let Some(why) = self.moved_save_refusal() {
+            return Err(why);
         }
         let Some(source) = self.protocol.doc.model.source() else {
             return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
@@ -18273,6 +18319,18 @@ impl MeridianApp {
             return Some(saved);
         }
         let banner = NotificationId::new("save-protocol");
+        // Edits over a node the window moved to would be written as the chart
+        // and steps of the table the Protocol opened as, so they are not saved.
+        if self.charts.doc.has_unsaved_work() {
+            if let Some(why) = self.moved_save_refusal() {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Warning, "These edits were not saved")
+                        .body(why.clone()),
+                );
+                ctx.request_repaint();
+                return Some(Err(why));
+            }
+        }
         let source = self.protocol.doc.model.source()?.clone();
         let written = self
             .write_source(&source)
@@ -18686,6 +18744,7 @@ impl MeridianApp {
                     })
                     .map(|step| step.name.clone());
                 self.protocol.doc.open(inputs);
+                self.hold_moved_node();
                 if let Some(newest) = newest {
                     self.protocol.doc.model.select_step_table(&newest);
                 }
@@ -19649,6 +19708,7 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
+                self.hold_moved_node();
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);
                 wire_columns(
@@ -24808,6 +24868,7 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 // through its private entry points.
 // ---------------------------------------------------------------------------
 
+mod node_move;
 mod operation_host;
 pub use operation_host::{NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN};
 

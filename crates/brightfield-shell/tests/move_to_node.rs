@@ -1,0 +1,385 @@
+//! **The window moves to the node in focus**: Grid over a table or view the
+//! window does not hold makes that node the held one, its rows read from the
+//! Protocol's last run, while the spine, the selection, the open places and
+//! the split stay as the analyst left them.
+
+#[path = "support/scenes.rs"]
+mod scenes;
+
+use std::path::{Path, PathBuf};
+
+use brightfield_shell::protocol::{NodeView, SpineRole};
+use brightfield_shell::spine::Place;
+use brightfield_shell::window::{Boot, CanvasHolds};
+
+/// The table the file opens as, and the second table the Protocol's last run
+/// made, each as the graph spells it.
+const OPENED: &str = "asset.prices.prices";
+const BANDS: &str = "asset.prices.price_bands";
+/// The cell only the second table holds.
+const BANDS_CELL: &str = "7001";
+
+/// A folder holding the data file, a manifest naming the database a run left,
+/// and that database, with both tables in it. Each of `files` is written too,
+/// with `{dir}` in its text spelling the folder.
+fn ran_folder(stem: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("move-{stem}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    std::fs::write(dir.join("prices.csv"), "price,beds\n10,1\n20,2\n30,3\n").expect("the table");
+    std::fs::write(dir.join("arcform.yaml"), "name: prices\ndb: local.duckdb\n")
+        .expect("the manifest");
+    let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+    conn.execute_batch(
+        "CREATE TABLE prices AS SELECT * FROM (VALUES (10, 1), (20, 2), (30, 3)) t(price, beds);
+         CREATE TABLE price_bands AS SELECT * FROM (VALUES ('low', 7001), ('high', 7002)) t(band, total);",
+    )
+    .expect("the run's tables");
+    drop(conn);
+    for (rel, text) in files {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+        let text = text.replace("{dir}", &dir.to_string_lossy());
+        std::fs::write(path, text).expect("the file writes");
+    }
+    dir
+}
+
+/// A boot over `dir`'s data file whose Protocol has a second table, `bands`
+/// making `price_bands`, with the chart and dashboard files of the folder hung
+/// on its graph after the held table's own dashboard.
+fn boot_over(dir: &Path) -> Boot {
+    let data = dir.join("prices.csv");
+    let mut boot = Boot::data_file(&data.to_string_lossy()).expect("the file opens");
+    let manifest = "name: prices\n\
+                    engine: duckdb\n\
+                    steps:\n  \
+                    - name: load\n    \
+                    sql: models/load.sql\n    \
+                    depends_on:\n      \
+                    - './prices.csv'\n    \
+                    produces:\n      \
+                    - prices\n  \
+                    - name: bands\n    \
+                    sql: models/bands.sql\n    \
+                    produces:\n      \
+                    - price_bands\n";
+    let models = [
+        (
+            "models/load.sql",
+            "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+        ),
+        (
+            "models/bands.sql",
+            "CREATE OR REPLACE TABLE price_bands AS SELECT 'low' AS band, 7001 AS total;\n",
+        ),
+    ];
+    let mut inputs = brightfield_shell::protocol::load_protocol_str(manifest, &models)
+        .unwrap_or_else(|e| panic!("the two-table manifest loads: {e}"));
+    let table = boot.protocol.table.clone().expect("the file holds a table");
+    assert_eq!(table, OPENED);
+    inputs.hold_table(table);
+    inputs.add_chart_files(&brightfield_shell::chart_files::chart_files_in(
+        dir,
+        Some("prices"),
+    ));
+    inputs.columns = std::mem::take(&mut boot.protocol.columns);
+    inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
+    inputs.source = boot.protocol.source.take();
+    boot.protocol = inputs;
+    boot
+}
+
+fn open(stem: &str, files: &[(&str, &str)]) -> scenes::Window {
+    let dir = ran_folder(stem, files);
+    scenes::Window::open(boot_over(&dir))
+}
+
+/// Click the `grid` row under the asset row labelled `node`.
+fn click_grid_under(win: &mut scenes::Window, node: &str) {
+    let rows = win.app.spine_rows().to_vec();
+    let at = rows
+        .iter()
+        .position(|row| row.role == SpineRole::Asset && row.label == node)
+        .unwrap_or_else(|| panic!("the rail drew no asset row labelled {node:?}"));
+    let grid = rows
+        .get(at + 1)
+        .filter(|row| row.role == SpineRole::View && row.label == "grid")
+        .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
+    win.click(grid.rect.center());
+}
+
+fn drawn(win: &scenes::Window) -> Vec<String> {
+    win.drawn.iter().map(|(_, text)| text.clone()).collect()
+}
+
+fn generated_dashboard() -> String {
+    brightfield_protocol::graph::generated_dashboard_id(&OPENED.to_string())
+}
+
+#[test]
+fn grid_over_a_run_view_lists_its_rows() {
+    let mut win = open("rows", &[]);
+    assert!(
+        !drawn(&win).iter().any(|t| t == BANDS_CELL),
+        "the second table's rows were drawn before any move"
+    );
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS),
+        "the window did not move to the second table: {}",
+        win.said()
+    );
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::View {
+            node: BANDS.to_string(),
+            view: NodeView::Grid,
+        }
+    );
+    let texts = drawn(&win);
+    assert!(
+        texts.iter().any(|t| t == BANDS_CELL),
+        "the second table's grid drew none of its rows: {texts:?}"
+    );
+    assert!(
+        !texts.contains(&brightfield_shell::window::unheld_grid_headline(
+            "price_bands"
+        )),
+        "the second table's grid still says it has no rows"
+    );
+    assert!(
+        !texts.iter().any(|t| t == "30"),
+        "the second table's grid drew the opened table's rows"
+    );
+}
+
+#[test]
+fn moving_to_another_node_adds_no_dashboard_to_it() {
+    let mut win = open("nodash", &[]);
+    let dashboards = |win: &scenes::Window| {
+        win.app
+            .protocol_model()
+            .spine()
+            .iter()
+            .filter(|r| r.kind == "dashboard")
+            .count()
+    };
+    let before = dashboards(&win);
+    click_grid_under(&mut win, "price_bands");
+    let model = win.app.protocol_model();
+    assert_eq!(model.table().map(String::as_str), Some(BANDS));
+    assert!(
+        model.charts_reading(&BANDS.to_string()).is_empty(),
+        "a move gave the node a dashboard: {:?}",
+        model.charts_reading(&BANDS.to_string())
+    );
+    assert_eq!(
+        model.held_chart(),
+        None,
+        "the window holds no chart of the node"
+    );
+    assert_eq!(model.dashboard(), None);
+    assert_eq!(dashboards(&win), before, "the spine's dashboards changed");
+}
+
+#[test]
+fn moving_back_to_the_opened_table_brings_back_its_generated_dashboard() {
+    // A dashboard saved in the folder that reads the opened table, beside the
+    // one Brightfield generates for it.
+    let overview = "plot:\n  - mark: rectY\n    data: { from: prices }\n    x: price\n";
+    let mut win = open("back", &[("dashboards/overview.yaml", overview)]);
+    let opened = OPENED.to_string();
+    let proto = win.app.protocol_model().protocol.clone();
+    let saved = format!("dashboard.{proto}.overview");
+    assert_eq!(
+        win.app.protocol_model().charts_reading(&opened),
+        [generated_dashboard(), saved.clone()],
+        "the folder's dashboard kept the generated one from being added"
+    );
+
+    click_grid_under(&mut win, "price_bands");
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    assert_eq!(win.app.opened_as().map(String::as_str), Some(OPENED));
+
+    click_grid_under(&mut win, "prices");
+    let model = win.app.protocol_model();
+    assert_eq!(model.table().map(String::as_str), Some(OPENED));
+    assert_eq!(model.dashboard(), Some(&generated_dashboard()));
+    assert_eq!(model.held_chart(), Some(&generated_dashboard()));
+    assert_eq!(
+        model.charts_reading(&opened),
+        [generated_dashboard(), saved],
+        "the round trip changed what reads the opened table"
+    );
+    assert_eq!(win.app.chart_reading(&opened), Some(generated_dashboard()));
+    assert!(
+        win.app.chart_doc().stacked_tiles().is_some(),
+        "the chart document does not hold the generated dashboard again"
+    );
+    assert!(
+        drawn(&win).iter().any(|t| t == "30"),
+        "the opened table's grid drew none of its rows"
+    );
+
+    // Chart is offered over it again, and puts its dashboard on the canvas.
+    win.press("cmd-alt-c");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated_dashboard(),
+            table: opened,
+        }
+    );
+}
+
+#[test]
+fn moving_back_reads_the_saved_chart_of_the_opened_table() {
+    // As Save writes it: the table read as `opened`, from the data file.
+    let saved = "data:\n  opened:\n    file: '{dir}/prices.csv'\n\
+                 plot:\n  - mark: rectY\n    data: { from: opened }\n    x: beds\n";
+    let mut win = open("savedback", &[("dashboards/prices.yaml", saved)]);
+    click_grid_under(&mut win, "price_bands");
+    click_grid_under(&mut win, "prices");
+    let spec = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("the chart document names its file");
+    assert!(
+        spec.ends_with("dashboards/prices.yaml"),
+        "moving back did not read the saved chart: {}; {}",
+        spec.display(),
+        win.said()
+    );
+    assert_eq!(
+        win.app.protocol_model().held_chart(),
+        Some(&generated_dashboard())
+    );
+}
+
+#[test]
+fn the_spine_and_the_selection_survive_a_move() {
+    let mut win = open("spine", &[]);
+    let labels = |win: &scenes::Window| {
+        win.app
+            .protocol_model()
+            .spine()
+            .into_iter()
+            .map(|row| (row.label, row.kind))
+            .collect::<Vec<_>>()
+    };
+    let before = labels(&win);
+    let row = win
+        .app
+        .spine_rows()
+        .iter()
+        .find(|r| r.role == SpineRole::Asset && r.label == "price_bands")
+        .expect("the second table's row")
+        .rect;
+    win.click(row.center());
+    let selected = win.app.protocol_model().selected().cloned();
+    assert!(selected.is_some(), "the click selected nothing");
+
+    click_grid_under(&mut win, "price_bands");
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    assert_eq!(labels(&win), before, "the spine changed with the move");
+    assert_eq!(
+        win.app.protocol_model().selected().cloned(),
+        selected,
+        "the move lost the selection"
+    );
+}
+
+#[test]
+fn the_places_and_the_split_survive_a_move() {
+    let mut win = open("places", &[]);
+    let chart = Place::Chart {
+        node: generated_dashboard(),
+        table: OPENED.to_string(),
+    };
+    assert_eq!(win.app.open_places().places(), std::slice::from_ref(&chart));
+    // The split closed, which a document arriving would open again.
+    win.press("cmd-\\");
+    assert!(!win.app.split_is_open(), "the split did not close");
+
+    click_grid_under(&mut win, "price_bands");
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    assert_eq!(
+        win.app.open_places().places(),
+        [chart, Place::Grid(BANDS.to_string())],
+        "the move closed a place"
+    );
+    assert!(
+        !win.app.places_drawn().is_empty(),
+        "the places are no longer drawn"
+    );
+    assert!(!win.app.split_is_open(), "the move opened the split again");
+
+    // The chart's place leads back to the opened table, on its dashboard.
+    let tab = win
+        .app
+        .places_drawn()
+        .iter()
+        .find(|p| p.label.starts_with("dashboard"))
+        .unwrap_or_else(|| panic!("no dashboard tab: {:?}", win.app.places_drawn()))
+        .rect;
+    win.click(tab.center());
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(OPENED)
+    );
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated_dashboard(),
+            table: OPENED.to_string(),
+        }
+    );
+}
+
+#[test]
+fn a_move_with_unsaved_work_is_refused_and_keeps_the_work() {
+    let mut win = open("unsaved", &[]);
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: None,
+            order: Some("price".into()),
+        });
+    assert!(win.app.has_unsaved_work(), "the order is unsaved");
+    win.settle();
+    let before = win.app.canvas_holds().clone();
+    let toasts = win.app.toasts().len();
+
+    click_grid_under(&mut win, "price_bands");
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(OPENED),
+        "the window moved over unsaved work"
+    );
+    assert!(win.app.has_unsaved_work(), "the move dropped the work");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &before,
+        "the canvas was not put back"
+    );
+    assert!(
+        win.app.toasts().len() > toasts,
+        "nothing said why the move was refused"
+    );
+}

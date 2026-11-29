@@ -1,0 +1,436 @@
+//! **The window moves to the node in focus.** The window holds one table's
+//! rows and one chart document. Grid over another table or view of the
+//! Protocol's graph makes that node the held one: its rows are copied out of
+//! the Protocol's last run and opened in the chart document's session, and
+//! the held table is changed in place. The Protocol's graph, its spine, the
+//! selection, the open places and the split stay as they were, so only what
+//! the window shows of the node changes.
+//!
+//! **One door.** Every route that puts a node on the canvas (a spine row, a
+//! place, quick open, the graph's chip, an activity key) only sets the latch.
+//! At the head of the next frame [`MeridianApp::follow_the_canvas`] sees a
+//! node the window does not hold and moves to it, so each route moves the
+//! same way and a refusal is made once.
+//!
+//! Moving back to the table the file opened as opens that file again, as it
+//! was opened: its saved chart when it has one, its generated dashboard
+//! otherwise.
+
+use crate::node_activity::NodeActivity;
+use crate::one_step::ColumnFacts;
+use crate::protocol::NodeView;
+
+use super::{
+    wire_columns, AssetId, Boot, CanvasHolds, Leaving, MeridianApp, Notification, NotificationId,
+    Overlay, Severity, Toast,
+};
+
+/// What the window keeps while it holds a node other than the table the file
+/// opened as.
+pub(super) struct Moved {
+    /// The table the file opened as.
+    opened_as: AssetId,
+    /// Its columns and tiles, held again when the window moves back to it.
+    opened_columns: Vec<ColumnFacts>,
+    opened_tiles: Vec<ColumnFacts>,
+    /// The node held now, with its columns and tiles: held again when the
+    /// Protocol is laid out afresh from its folder, which holds the table the
+    /// file opened as.
+    node: AssetId,
+    columns: Vec<ColumnFacts>,
+    tiles: Vec<ColumnFacts>,
+}
+
+/// The banner that says a move could not read a node's rows.
+const MOVE_BANNER: &str = "move-to-node";
+/// The banner that says the opened table's saved chart could not be read on
+/// the way back to it.
+const MOVE_CHART_BANNER: &str = "move-chart-unread";
+
+/// What a refused move says.
+fn refused_sentence(label: &str) -> String {
+    format!("Save or discard your changes before moving to {label}.")
+}
+
+impl MeridianApp {
+    /// The table the file opened as: the held table, until the window moves
+    /// to another node.
+    #[must_use]
+    pub fn opened_as(&self) -> Option<&AssetId> {
+        match &self.moved {
+            Some(moved) => Some(&moved.opened_as),
+            None => self.protocol.doc.model.table(),
+        }
+    }
+
+    /// Whether the canvas's split is open. A test hook.
+    #[must_use]
+    pub const fn split_is_open(&self) -> bool {
+        self.split_open
+    }
+
+    /// Whether the window can move between the nodes of its Protocol: it holds
+    /// a data file's Protocol, and neither the model pane nor a Protocol's
+    /// panel tiles, whose grids are another document's.
+    fn can_move(&self) -> bool {
+        !self.front_door_is_live()
+            && self.model.is_none()
+            && self.tiles.is_none()
+            && self.protocol.doc.model.source().is_some()
+    }
+
+    /// The node the canvas was put on that the window does not hold, and the
+    /// activity it was put on in: a table's or view's grid, or a chart of the
+    /// graph over a table the window does not hold.
+    ///
+    /// A generated step's grid whose operation preview is drawn is not one,
+    /// and keeps its preview, nor is a grid while an operation is made or the
+    /// statement form stands: each draws rows of its own there.
+    fn node_the_canvas_wants(&self) -> Option<(AssetId, NodeActivity)> {
+        if !self.can_move() {
+            return None;
+        }
+        let model = &self.protocol.doc.model;
+        match &self.canvas_holds {
+            CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            } if model.table() != Some(node) && model.is_viewable(node) => {
+                let previewed = self.preview_request().is_some()
+                    || self.making_grid_step().is_some()
+                    || matches!(self.overlay, Some(Overlay::Statement(_)));
+                (!previewed).then(|| (node.clone(), NodeActivity::Grid))
+            }
+            CanvasHolds::Dashboard { node, table }
+                if model.held_chart() != Some(node)
+                    && model.table() != Some(table)
+                    && model.is_chart_node(node)
+                    && model.is_viewable(table) =>
+            {
+                Some((table.clone(), NodeActivity::Chart))
+            }
+            _ => None,
+        }
+    }
+
+    /// **Move the window to the node the canvas was put on**, when it does
+    /// not hold it. Run at the head of each frame, before the latch is
+    /// reconciled against the documents.
+    pub(super) fn follow_the_canvas(&mut self, ctx: &egui::Context) {
+        match self.node_the_canvas_wants() {
+            Some((node, then)) => {
+                // A node no run reached stays drawn as having no rows, and is
+                // not tried again until the canvas leaves it or a run lands.
+                if self.unreached.as_ref() != Some(&node) {
+                    self.move_to_node(ctx, &node, then);
+                }
+            }
+            None => {
+                self.unreached = None;
+                self.settled_canvas = self.canvas_holds.clone();
+            }
+        }
+    }
+
+    /// **Make `node` the held node and show it in `then`**, answering whether
+    /// the window now holds it.
+    ///
+    /// Its rows are copied from the Protocol's last run into the Protocol's
+    /// `.grid/` folder and opened as the chart document's session; the held
+    /// table changes in place and no dashboard is added for it. Moving to the
+    /// table the file opened as opens that file again, with its saved chart or
+    /// its generated dashboard. The spine, the selection, the open places and
+    /// the split are kept.
+    ///
+    /// It goes as a way out of what the window shows ([`Leaving::Focus`]),
+    /// which is refused while the window holds work no file does: a toast says
+    /// so, the canvas goes back to what it held, and the work stays. A node no
+    /// run reached is not moved to, and its grid says it has no rows.
+    pub fn move_to_node(
+        &mut self,
+        ctx: &egui::Context,
+        node: &AssetId,
+        then: NodeActivity,
+    ) -> bool {
+        if self.protocol.doc.model.table() == Some(node) {
+            self.show_after_move(node, then);
+            return true;
+        }
+        if !self.can_move() {
+            return false;
+        }
+        self.leave(
+            ctx,
+            Leaving::Focus {
+                node: node.clone(),
+                then,
+            },
+        );
+        self.protocol.doc.model.table() == Some(node)
+    }
+
+    /// A move refused over unsaved work: said in a toast, and the canvas put
+    /// back where it was.
+    pub(super) fn refuse_move(&mut self, ctx: &egui::Context, node: &AssetId) {
+        let label = self
+            .protocol
+            .doc
+            .model
+            .label_of(node)
+            .unwrap_or(node)
+            .to_string();
+        self.toasts
+            .push(Toast::new(Severity::Warning, refused_sentence(&label)));
+        self.canvas_holds = self.settled_canvas.clone();
+        ctx.request_repaint();
+    }
+
+    /// Carry out a move nothing stands in the way of.
+    pub(super) fn focus_now(&mut self, ctx: &egui::Context, node: &AssetId, then: NodeActivity) {
+        let banner = NotificationId::new(MOVE_BANNER);
+        let moved = if self.moved.is_some() && self.opened_as() == Some(node) {
+            self.move_back().map(|()| true)
+        } else {
+            self.move_away(node)
+        };
+        match moved {
+            Ok(true) => {
+                self.notifications.dismiss(banner);
+                self.unreached = None;
+                self.show_after_move(node, then);
+            }
+            // No run reached the node: its grid says it has no rows.
+            Ok(false) => self.unreached = Some(node.clone()),
+            Err(e) => {
+                self.unreached = Some(node.clone());
+                let label = self
+                    .protocol
+                    .doc
+                    .model
+                    .label_of(node)
+                    .unwrap_or(node)
+                    .to_string();
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Error,
+                        format!("The rows of {label} could not be read"),
+                    )
+                    .body(e),
+                );
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Put `node`, now held, on the canvas in `then`: its chart, when the
+    /// chart document holds one that reads it, and otherwise its grid.
+    fn show_after_move(&mut self, node: &AssetId, then: NodeActivity) {
+        let model = &self.protocol.doc.model;
+        let chart = model
+            .held_chart()
+            .filter(|chart| model.tables_read_by(chart).contains(&node))
+            .cloned();
+        self.graph_reached_from = None;
+        self.canvas_holds = match (then, chart) {
+            (NodeActivity::Chart, Some(chart)) => CanvasHolds::Dashboard {
+                node: chart,
+                table: node.clone(),
+            },
+            _ => {
+                // The held table's grid is the one grid, so it leaves the
+                // ledger, as a click on its `grid` row does.
+                self.grid_spot = crate::app::GridSpot::Canvas;
+                CanvasHolds::View {
+                    node: node.clone(),
+                    view: NodeView::Grid,
+                }
+            }
+        };
+        self.settled_canvas = self.canvas_holds.clone();
+    }
+
+    /// Hold `node`'s rows from the last run, answering `Ok(false)` when no run
+    /// reached it.
+    fn move_away(&mut self, node: &AssetId) -> Result<bool, String> {
+        let model = &self.protocol.doc.model;
+        let Some(dir) = model.source().map(|source| source.dir.clone()) else {
+            return Ok(false);
+        };
+        if !dir.join(arc::spec::MANIFEST_FILENAME).is_file() {
+            return Ok(false);
+        }
+        let label = model.label_of(node).unwrap_or(node).to_string();
+        // The snapshot is judged by whether its file is there after the copy,
+        // so the copy an earlier move left is removed first.
+        let into = dir.join(crate::model_inspector::GRID_DIR);
+        std::fs::create_dir_all(&into)
+            .map_err(|e| format!("could not make {}: {e}", into.display()))?;
+        let _ = std::fs::remove_file(
+            into.join(crate::protocol_panels::parquet_name(&label.to_lowercase())),
+        );
+        let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+        let rows =
+            crate::node_rows::rows_from_run(&dir, std::slice::from_ref(&label), &into, confined)?;
+        let crate::node_rows::NodeRows::Ready { tables, .. } = rows else {
+            return Ok(false);
+        };
+        let Some((_, file)) = tables.first() else {
+            return Ok(false);
+        };
+        let mut opened = crate::data_file::open(&file.to_string_lossy())?;
+        // What a Save writes for these rows goes into the Protocol's folder,
+        // under the node's own name, never beside the copy.
+        opened.protocol.dir.clone_from(&dir);
+        opened.protocol.model_grid = None;
+        let columns = opened.protocol.columns.clone();
+        let tiles = opened.protocol.tiles.clone();
+        self.adopt_chart_of(Boot::of_opened_file(opened));
+        let model = &mut self.protocol.doc.model;
+        let (opened_as, opened_columns, opened_tiles) = match self.moved.take() {
+            Some(moved) => (moved.opened_as, moved.opened_columns, moved.opened_tiles),
+            None => (
+                model.table().cloned().unwrap_or_default(),
+                model.columns().to_vec(),
+                model.tiles().to_vec(),
+            ),
+        };
+        model.hold_node(node.clone(), columns.clone(), tiles.clone(), None);
+        self.moved = Some(Moved {
+            opened_as,
+            opened_columns,
+            opened_tiles,
+            node: node.clone(),
+            columns,
+            tiles,
+        });
+        wire_columns(
+            &mut self.charts.doc,
+            &self.protocol.doc.model,
+            &self.charts.inspector_table,
+        );
+        Ok(true)
+    }
+
+    /// Hold the table the file opened as again, opened as it was: its saved
+    /// chart when its folder holds one that reads, and its generated
+    /// dashboard otherwise.
+    fn move_back(&mut self) -> Result<(), String> {
+        let Some(moved) = self.moved.take() else {
+            return Ok(());
+        };
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            self.moved = Some(moved);
+            return Ok(());
+        };
+        let mut opened = match crate::data_file::open(&source.data.to_string_lossy()) {
+            Ok(opened) => opened,
+            Err(e) => {
+                self.moved = Some(moved);
+                return Err(e);
+            }
+        };
+        opened.protocol.dir.clone_from(&source.dir);
+        let chart = opened.protocol.chart_file();
+        // A saved chart that will not read does not keep the table from
+        // opening: it opens on its generated dashboard, and a Save replaces
+        // the file, keeping its text as a version.
+        let unread = Boot::read_saved_chart_tried(&mut opened).err();
+        self.adopt_chart_of(Boot::of_opened_file(opened));
+        let banner = NotificationId::new(MOVE_CHART_BANNER);
+        match unread {
+            Some((tried, e)) => {
+                self.charts.doc.set_unread_chart(chart);
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        "The saved chart for this table could not be read",
+                    )
+                    .body(format!(
+                        "{} could not be read, so the table shows its generated dashboard. \
+                         Saving replaces it; the old chart is kept in Versions. {e}",
+                        tried.display()
+                    )),
+                );
+            }
+            None => {
+                self.notifications.dismiss(banner);
+            }
+        }
+        let model = &mut self.protocol.doc.model;
+        model.hold_node(
+            moved.opened_as,
+            moved.opened_columns,
+            moved.opened_tiles,
+            None,
+        );
+        let page = model.dashboard().cloned();
+        model.set_held_chart(page);
+        wire_columns(
+            &mut self.charts.doc,
+            &self.protocol.doc.model,
+            &self.charts.inspector_table,
+        );
+        Ok(())
+    }
+
+    /// Take the chart half of `boot` into the chart document, and nothing
+    /// else: the places, the split, the rails and the Protocol document stay
+    /// as they are, which is what keeps a move from reading as a new document.
+    fn adopt_chart_of(&mut self, boot: Boot) {
+        self.open_chart(boot.composed);
+        if let Some(live) = boot.live {
+            self.charts.doc.attach_live(live);
+        }
+        self.charts.doc.spec_path = boot.spec_path;
+        self.charts.doc.wire_watch();
+        if let Some(authored) = boot.authored {
+            self.charts.doc.set_authored(authored);
+        }
+        self.charts.doc.set_stacked_tiles(boot.stacked_tiles);
+    }
+
+    /// **Hold the moved-to node again** after the Protocol was laid out afresh
+    /// from its folder, which builds it holding the table the file opened as.
+    /// A node the new layout no longer has sends the window back to that table.
+    pub(super) fn hold_moved_node(&mut self) {
+        self.unreached = None;
+        let Some(moved) = self.moved.as_mut() else {
+            return;
+        };
+        let model = &mut self.protocol.doc.model;
+        // The fresh layout holds the opened table, read afresh.
+        moved.opened_columns = model.columns().to_vec();
+        moved.opened_tiles = model.tiles().to_vec();
+        if model.is_viewable(&moved.node) {
+            model.hold_node(
+                moved.node.clone(),
+                moved.columns.clone(),
+                moved.tiles.clone(),
+                None,
+            );
+            return;
+        }
+        if let Err(e) = self.move_back() {
+            eprintln!("the window could not hold the table it opened as again: {e}");
+        }
+    }
+
+    /// The sentence that refuses to save or keep the chart document's edits
+    /// while the window holds a node it moved to, whose chart has no file of
+    /// its own yet. `None` while it holds the table the file opened as.
+    pub(super) fn moved_save_refusal(&self) -> Option<String> {
+        let moved = self.moved.as_ref()?;
+        let label = self
+            .protocol
+            .doc
+            .model
+            .label_of(&moved.node)
+            .unwrap_or(&moved.node);
+        Some(format!(
+            "Edits over {label} are not saved yet. Move back to the table the Protocol \
+             opened as to save its chart, or discard these edits."
+        ))
+    }
+}
