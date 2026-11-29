@@ -1131,3 +1131,116 @@ fn a_pick_over_a_models_tables_waits_for_the_run_to_end() {
     );
     assert!(win.app.spine_pick().is_some());
 }
+
+/// The model's open places as their tabs read, top to bottom.
+fn place_labels(win: &Window) -> Vec<String> {
+    win.app
+        .places_drawn()
+        .iter()
+        .map(|p| p.label.clone())
+        .collect()
+}
+
+/// Click the open place at `index`, on its label rather than its close control.
+fn click_place(win: &mut Window, index: usize) {
+    let at = win.app.places_drawn()[index].rect.left_center() + egui::vec2(24.0, 0.0);
+    win.click(at);
+}
+
+/// Press ⌘W, the close-place key.
+fn close_key(win: &mut Window) {
+    win.frame(vec![egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    win.frame(Vec::new());
+}
+
+#[test]
+fn the_model_pane_is_an_open_place_above_its_spine() {
+    let win = Window::over_fixture();
+    assert_eq!(place_labels(&win), ["Protocol \u{b7} Model"]);
+    assert_eq!(
+        win.app.open_model_places().map(|p| p.places().to_vec()),
+        Some(vec![brightfield_shell::spine::ModelPlace::Model])
+    );
+    // The places stand above the spine, which is drawn below them.
+    let tab = win.app.places_drawn()[0].rect;
+    let model = win.drawn_row(MODEL_STEP);
+    assert!(tab.bottom() <= model.rect.top(), "{tab:?} over {model:?}");
+}
+
+#[test]
+fn a_tables_rows_opened_from_the_model_are_a_place_and_its_tab_goes_back() {
+    let mut win = Window::over_fixture();
+    let row = win.drawn_row("customers");
+    win.click(row.rect.center());
+    assert!(win.app.is_model_behind_grid());
+    assert_eq!(
+        place_labels(&win),
+        ["Protocol \u{b7} Model", "customers \u{b7} Grid"]
+    );
+    assert!(win.app.places_drawn()[1].current);
+    click_place(&mut win, 0);
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "the model's tab left the grid"
+    );
+    assert!(win.app.places_drawn()[0].current);
+    click_place(&mut win, 1);
+    assert!(
+        win.app.is_model_behind_grid(),
+        "the rows' tab opened no grid"
+    );
+    assert_eq!(win.app.model_grid_table(), Some("customers"));
+    // Another table's rows add a place of their own; going back to the first takes its tab.
+    let other = win.drawn_row("loyalty_visits");
+    win.click(other.rect.center());
+    assert_eq!(place_labels(&win).len(), 3);
+    click_place(&mut win, 1);
+    assert_eq!(win.app.model_grid_table(), Some("customers"));
+    assert_eq!(place_labels(&win).len(), 3, "a place was added twice");
+}
+
+#[test]
+fn closing_the_rows_place_goes_back_to_the_model_and_the_model_stays() {
+    let mut win = Window::over_fixture();
+    let row = win.drawn_row("customers");
+    win.click(row.rect.center());
+    close_key(&mut win);
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "⌘W left the rows on the canvas"
+    );
+    assert_eq!(place_labels(&win), ["Protocol \u{b7} Model"]);
+    // The last place is never closed: the model stays on the canvas.
+    close_key(&mut win);
+    assert!(win.app.model_pane().is_some() && !win.app.is_model_behind_grid());
+    assert_eq!(place_labels(&win), ["Protocol \u{b7} Model"]);
+}
+
+#[test]
+fn unsaved_grid_edits_hold_a_place_and_its_close() {
+    let mut win = dirty_customers_grid();
+    let before = place_labels(&win);
+    assert_eq!(before.len(), 2);
+    assert!(
+        win.app.open_model_places().is_some(),
+        "the model holds no places"
+    );
+    click_place(&mut win, 0);
+    assert!(win.app.is_model_behind_grid(), "the grid let go");
+    close_key(&mut win);
+    assert!(win.app.is_model_behind_grid(), "⌘W let the grid go");
+    assert_eq!(place_labels(&win), before, "the list moved");
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "These rows have unsaved edits"),
+        "no notice of the unsaved edits"
+    );
+}
