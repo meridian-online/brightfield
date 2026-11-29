@@ -3535,6 +3535,13 @@ struct ModelDoc {
     /// pane is on the canvas, and for a join's rows. Held beside [`Self::in_grid`], whose words
     /// are for the header, so the table's name is not read back out of them.
     grid_table: Option<String>,
+    /// The join whose joined rows the grid holds while the pane waits behind it: `None` while the
+    /// pane is on the canvas, and for a table's rows.
+    grid_join: Option<String>,
+    /// The places the reader has been while the window holds the model, listed above its spine:
+    /// the pane, and each table's or join's rows it opened in the grid. Kept with the pane, so
+    /// they go when it does.
+    places: crate::spine::OpenPlaces<crate::spine::ModelPlace>,
     /// The Protocol's spine as the pane's model makes it, built on a frame and kept until the
     /// model, the run or the manifest's modification time moves on.
     spine: Option<ModelSpine>,
@@ -3603,6 +3610,28 @@ impl ModelDoc {
     /// Whether the pane is on the canvas, rather than waiting behind the grid.
     fn shown(&self) -> bool {
         self.in_grid.is_none()
+    }
+
+    /// The place the canvas shows: the pane, or the rows it opened in the grid.
+    fn place_shown(&self) -> crate::spine::ModelPlace {
+        use crate::spine::ModelPlace;
+        match (&self.in_grid, &self.grid_table, &self.grid_join) {
+            (None, _, _) => ModelPlace::Model,
+            (Some(_), Some(table), _) => ModelPlace::Table(table.clone()),
+            (Some(_), None, Some(join)) => ModelPlace::Join(join.clone()),
+            (Some(_), None, None) => ModelPlace::Model,
+        }
+    }
+
+    /// Whether the model still has what `place` shows: its table, or its join.
+    fn has_place(&self, place: &crate::spine::ModelPlace) -> bool {
+        use crate::spine::ModelPlace;
+        let model = &self.doc.model;
+        match place {
+            ModelPlace::Model => true,
+            ModelPlace::Table(name) => model.datasets.iter().any(|d| d.name == *name),
+            ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
+        }
     }
 }
 
@@ -8235,7 +8264,20 @@ impl MeridianApp {
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
                     child.shrink_clip_rect(body);
-                    protocol_doc.spine_body = Some(body);
+                    // The model's open places stand above its spine, as a
+                    // Protocol's stand above its own.
+                    if protocol_doc.places.is_empty() {
+                        protocol_doc.spine_body = Some(body);
+                        protocol_doc.places_drawn.clear();
+                    } else {
+                        let (drawn, ask) =
+                            crate::protocol::places_ui(&mut child, &protocol_doc.places);
+                        protocol_doc.spine_body = Some(child.available_rect_before_wrap());
+                        protocol_doc.places_drawn = drawn;
+                        if let Some(ask) = ask {
+                            protocol_doc.ask_place(ask);
+                        }
+                    }
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(&mut child, |ui| {
@@ -10226,6 +10268,30 @@ impl MeridianApp {
         ) {
             return false;
         }
+        if let Some(model) = self.model.as_ref() {
+            let mut places = model.places.clone();
+            match verb {
+                NEXT_PLACE => {
+                    places.go_next();
+                }
+                PREV_PLACE => {
+                    places.go_prev();
+                }
+                CLOSE_PLACE => {
+                    if let Some(current) = places.current() {
+                        self.close_model_place(ctx, current);
+                    }
+                    ctx.request_repaint();
+                    return true;
+                }
+                _ => return false,
+            }
+            if let Some(index) = places.current() {
+                self.go_to_model_place(ctx, index);
+            }
+            ctx.request_repaint();
+            return true;
+        }
         match verb {
             NEXT_PLACE => {
                 self.places.go_next();
@@ -10237,7 +10303,7 @@ impl MeridianApp {
             }
             CLOSE_PLACE => {
                 if let Some(current) = self.places.current() {
-                    self.close_place(current);
+                    self.close_place(ctx, current);
                 }
             }
             _ => return false,
@@ -10249,18 +10315,100 @@ impl MeridianApp {
     }
 
     /// **Bring the open place at `index` back**: its node, in its activity.
-    fn go_to_place(&mut self, index: usize) {
-        if self.places.go(index).is_some() {
+    fn go_to_place(&mut self, ctx: &egui::Context, index: usize) {
+        if self.model.is_some() {
+            self.go_to_model_place(ctx, index);
+        } else if self.places.go(index).is_some() {
             self.show_current_place();
         }
     }
 
     /// Close the open place at `index`; the canvas shows the place that is
     /// current after it. The last place is kept.
-    fn close_place(&mut self, index: usize) {
-        if self.places.close(index).is_some() {
+    fn close_place(&mut self, ctx: &egui::Context, index: usize) {
+        if self.model.is_some() {
+            self.close_model_place(ctx, index);
+        } else if self.places.close(index).is_some() {
             self.show_current_place();
         }
+    }
+
+    /// **Bring the model's open place at `index` back**: the pane, or the
+    /// rows it names in the grid. It goes the model's own ways, back to the
+    /// pane and on to the rows, so unsaved edits in the grid hold it as they
+    /// hold a click on the spine, and then the list stays as it was.
+    fn go_to_model_place(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(place) = self
+            .model
+            .as_ref()
+            .and_then(|m| m.places.places().get(index).cloned())
+        else {
+            return;
+        };
+        self.show_model_place(ctx, &place);
+    }
+
+    /// Close the model's open place at `index`. Closing the current place
+    /// shows the one that is current after it first, and closes it only once
+    /// the canvas has left it: a grid with unsaved edits keeps both, and rows
+    /// that fail to open after the way back leave the pane on the canvas and
+    /// the place closed.
+    fn close_model_place(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let shown = model.places.current();
+        let mut after = model.places.clone();
+        let Some(closed) = after.close(index) else {
+            return;
+        };
+        if shown == Some(index) {
+            let Some(next) = after.current_place().cloned() else {
+                return;
+            };
+            let moved = self.show_model_place(ctx, &next);
+            let still = self
+                .model
+                .as_ref()
+                .is_some_and(|m| m.place_shown() == closed);
+            if !moved && still {
+                return;
+            }
+        }
+        if let Some(model) = self.model.as_mut() {
+            let current = model.place_shown();
+            model.places = after;
+            model.places.open(current);
+        }
+    }
+
+    /// **Put `place` on the canvas over the model**, answering whether it is
+    /// shown: back to the pane for the model, and on to the rows for a table
+    /// or a join, from the pane. Unsaved edits in the grid hold the way back,
+    /// as they hold a click on the spine.
+    fn show_model_place(&mut self, ctx: &egui::Context, place: &crate::spine::ModelPlace) -> bool {
+        use crate::spine::ModelPlace;
+        use brightfield_render::model_scene::Selection;
+        let Some(model) = self.model.as_ref() else {
+            return false;
+        };
+        if model.place_shown() == *place {
+            return true;
+        }
+        if self.model_behind_grid() && !self.back_to_model() {
+            return false;
+        }
+        let shown = match place {
+            ModelPlace::Model => true,
+            ModelPlace::Table(name) => {
+                self.open_model_in_grid(ctx, &Selection::Dataset(name.clone()))
+            }
+            ModelPlace::Join(name) => {
+                self.open_model_in_grid(ctx, &Selection::Relationship(name.clone()))
+            }
+        };
+        self.sync_places();
+        shown
     }
 
     /// Put the current place on the canvas, as a click on its spine row
@@ -10308,6 +10456,14 @@ impl MeridianApp {
             self.places.clear();
             return;
         }
+        // The model's places are its own, and stand while the model does.
+        if let Some(model) = self.model.as_mut() {
+            let mut kept = std::mem::take(&mut model.places);
+            kept.retain(|place| model.has_place(place));
+            kept.open(model.place_shown());
+            model.places = kept;
+            return;
+        }
         let model = &self.protocol.doc.model;
         self.places.retain(|place| match place {
             crate::spine::Place::Graph => model.has_assets(),
@@ -10323,13 +10479,11 @@ impl MeridianApp {
     }
 
     /// **Whether the open places are drawn above the spine**, and so whether
-    /// their keys are offered. Not on the front door, and not while the
-    /// window holds the model, whether its pane is on the canvas or waits
-    /// behind a grid it opened: that grid is another document's, and the
-    /// rail lists the model's spine in the places' room. Not while the panel
-    /// tiles hold the canvas either, since a tile is no place.
+    /// their keys are offered. Not on the front door, and not while the panel
+    /// tiles hold the canvas, since a tile is no place. While the window holds
+    /// the model the list drawn is the model's own (`ModelDoc::places`).
     fn places_shown(&self) -> bool {
-        !self.front_door_is_live() && self.model.is_none() && self.tiles.is_none()
+        !self.front_door_is_live() && self.tiles.is_none()
     }
 
     /// The open places as their tabs name them, top to bottom: the node's
@@ -10340,9 +10494,30 @@ impl MeridianApp {
         if !self.places_shown() {
             return Vec::new();
         }
+        let unsaved = self.charts.doc.has_unsaved_work();
+        if let Some(held) = self.model.as_ref() {
+            // The model's tab carries the dot while the pane holds a draft, and
+            // the rows' tab while the grid's dashboard holds unsaved edits.
+            let draft = self.model_draft_unsaved();
+            let current = held.places.current();
+            return held
+                .places
+                .places()
+                .iter()
+                .enumerate()
+                .map(|(i, place)| crate::protocol::PlaceTab {
+                    node: place.node().to_owned(),
+                    activity: place.activity(),
+                    current: current == Some(i),
+                    dirty: match place {
+                        crate::spine::ModelPlace::Model => draft,
+                        _ => unsaved && current == Some(i),
+                    },
+                })
+                .collect();
+        }
         let model = &self.protocol.doc.model;
         let current = self.places.current();
-        let unsaved = self.charts.doc.has_unsaved_work();
         self.places
             .places()
             .iter()
@@ -10370,6 +10545,13 @@ impl MeridianApp {
     #[must_use]
     pub const fn open_places(&self) -> &crate::spine::OpenPlaces {
         &self.places
+    }
+
+    /// The model's open places, while the window holds the model — a test
+    /// hook.
+    #[must_use]
+    pub fn open_model_places(&self) -> Option<&crate::spine::OpenPlaces<crate::spine::ModelPlace>> {
+        self.model.as_ref().map(|m| &m.places)
     }
 
     /// **The node whose activities the window offers**: the model step while
@@ -14808,8 +14990,8 @@ impl MeridianApp {
         // reports which, and the window moves the canvas.
         if let Some(ask) = self.protocol.doc.take_place_ask() {
             match ask {
-                crate::protocol::PlaceAsk::Go(index) => self.go_to_place(index),
-                crate::protocol::PlaceAsk::Close(index) => self.close_place(index),
+                crate::protocol::PlaceAsk::Go(index) => self.go_to_place(ctx, index),
+                crate::protocol::PlaceAsk::Close(index) => self.close_place(ctx, index),
             }
             ctx.request_repaint();
         }
@@ -18060,6 +18242,8 @@ impl MeridianApp {
             last_run: None,
             last_run_said: None,
             grid_table: None,
+            grid_join: None,
+            places: crate::spine::OpenPlaces::default(),
             spine: None,
         });
         self.remember_own_protocol(&dir, false);
@@ -18231,6 +18415,12 @@ impl MeridianApp {
                     brightfield_render::model_scene::Selection::Dataset(name) => Some(name.clone()),
                     brightfield_render::model_scene::Selection::Relationship(_) => None,
                 };
+                model.grid_join = match target {
+                    brightfield_render::model_scene::Selection::Dataset(_) => None,
+                    brightfield_render::model_scene::Selection::Relationship(name) => {
+                        Some(name.clone())
+                    }
+                };
                 model.in_grid = Some(showing);
                 self.model = Some(model);
                 self.notifications
@@ -18276,6 +18466,7 @@ impl MeridianApp {
         self.adopt_boot(Boot::empty());
         model.in_grid = None;
         model.grid_table = None;
+        model.grid_join = None;
         model.doc.forget_raster();
         self.model = Some(model);
         true

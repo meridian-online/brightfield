@@ -253,48 +253,46 @@ fn opening_another_file_closes_the_places_of_the_one_before() {
     );
 }
 
-/// **The place verbs wait while the list is not drawn.** With the model pane
-/// on the canvas the places are not shown, so ⌘W refuses with its sentence
-/// and the list and the canvas are as they were.
+/// **The model lists places of its own.** With the model pane on the canvas
+/// its one place is drawn and the place verbs are offered; ⌘W is taken, and
+/// leaves the pane, the last place, where it was.
 #[test]
-fn the_place_verbs_wait_while_the_model_holds_the_canvas() {
+fn the_model_holds_the_canvas_as_a_place_of_its_own() {
+    use brightfield_shell::spine::ModelPlace;
     let mut win = scenes::own_files();
     assert!(win.app.model_pane().is_some() && !win.app.is_model_behind_grid());
-    assert!(
-        win.app.places_drawn().is_empty(),
-        "the model hides the list"
-    );
+    let labels: Vec<String> = win
+        .app
+        .places_drawn()
+        .iter()
+        .map(|p| p.label.clone())
+        .collect();
+    assert_eq!(labels, ["Protocol \u{b7} Model"]);
     for verb in [NEXT_PLACE, PREV_PLACE, CLOSE_PLACE] {
-        assert!(
-            matches!(
-                win.app.availability_of(verb),
-                Some(brightfield_keys::Availability::Missing(_))
-            ),
-            "{verb} is offered over the model"
+        assert_eq!(
+            win.app.availability_of(verb),
+            Some(brightfield_keys::Availability::Available),
+            "{verb} is not offered over the model"
         );
     }
-    let before = win.app.open_places().clone();
-    let holds = win.app.canvas_holds().clone();
     win.answered.clear();
     win.press("cmd-w");
-    assert!(win.answered.is_empty(), "⌘W acted over the model");
-    assert!(
-        win.app
-            .menu_said()
-            .is_some_and(|s| s.contains("open places")),
-        "⌘W said nothing: {:?}",
-        win.app.menu_said()
+    assert_eq!(win.answered, [CLOSE_PLACE]);
+    assert!(win.app.model_pane().is_some() && !win.app.is_model_behind_grid());
+    assert_eq!(
+        win.app.open_model_places().map(|p| p.places().to_vec()),
+        Some(vec![ModelPlace::Model])
     );
-    assert_eq!(*win.app.open_places(), before, "the hidden list moved");
-    assert_eq!(win.app.canvas_holds(), &holds, "the canvas moved");
 }
 
-/// **Nor while the model waits behind a table's grid.** The grid it opened is
-/// another document's, and the rail lists the model's spine, so no place is
-/// drawn there and ⌘W leaves the list and the canvas as they were.
+/// **A table's rows opened from the model are a place**, below the model's,
+/// and the place verbs walk between the two: ⇧⌘[ goes back to the pane, ⇧⌘]
+/// opens the rows again, and ⌘W on the rows closes their place and shows the
+/// pane.
 #[test]
-fn the_place_verbs_wait_while_the_model_waits_behind_a_grid() {
+fn the_model_and_the_rows_it_opened_are_walked_as_places() {
     use brightfield_render::model_scene::Selection;
+    use brightfield_shell::spine::ModelPlace;
     let mut win = scenes::own_files();
     let dataset = win
         .app
@@ -304,28 +302,30 @@ fn the_place_verbs_wait_while_the_model_waits_behind_a_grid() {
     let ctx = win.ctx.clone();
     assert!(win
         .app
-        .open_model_in_grid(&ctx, &Selection::Dataset(dataset)));
+        .open_model_in_grid(&ctx, &Selection::Dataset(dataset.clone())));
     win.settle();
+    // The grid's own activities do not add a place: the rows are one place.
     win.press("cmd-alt-g");
     assert!(win.app.is_model_behind_grid(), "the model is not waiting");
-    assert!(
-        win.app.places_drawn().is_empty(),
-        "the model hides the list"
+    let rows = ModelPlace::Table(dataset.clone());
+    let model_places =
+        |win: &scenes::Window| win.app.open_model_places().map(|p| p.places().to_vec());
+    assert_eq!(
+        model_places(&win),
+        Some(vec![ModelPlace::Model, rows.clone()])
     );
-    for verb in [NEXT_PLACE, PREV_PLACE, CLOSE_PLACE] {
-        assert!(
-            matches!(
-                win.app.availability_of(verb),
-                Some(brightfield_keys::Availability::Missing(_))
-            ),
-            "{verb} is offered over the model's grid"
-        );
-    }
-    let before = win.app.open_places().clone();
-    let holds = win.app.canvas_holds().clone();
-    win.answered.clear();
+    assert_eq!(win.app.places_drawn().len(), 2);
+    assert!(win.app.places_drawn()[1].current);
+    win.press("cmd-shift-[");
+    assert_eq!(win.answered, [PREV_PLACE]);
+    assert!(!win.app.is_model_behind_grid(), "⇧⌘[ left the rows up");
+    win.press("cmd-shift-]");
+    assert!(win.app.is_model_behind_grid(), "⇧⌘] opened no rows");
+    assert_eq!(win.app.model_grid_table(), Some(dataset.as_str()));
     win.press("cmd-w");
-    assert!(win.answered.is_empty(), "⌘W acted over the model's grid");
-    assert_eq!(*win.app.open_places(), before, "the hidden list moved");
-    assert_eq!(win.app.canvas_holds(), &holds, "the canvas moved");
+    assert_eq!(win.answered, [CLOSE_PLACE]);
+    assert!(!win.app.is_model_behind_grid(), "⌘W left the rows up");
+    assert_eq!(model_places(&win), Some(vec![ModelPlace::Model]));
+    // The Protocol's own list was never opened over the model.
+    assert!(win.app.open_places().places().is_empty());
 }

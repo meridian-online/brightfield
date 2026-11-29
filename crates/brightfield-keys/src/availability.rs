@@ -126,8 +126,8 @@ pub enum Condition {
     /// The Protocol holds a table other than the one in front that shares a
     /// column's name with it.
     AnotherTableSharingAColumn,
-    /// The open places are drawn above the spine: neither the model pane nor
-    /// the Protocol's panel tiles hold the canvas.
+    /// The open places are drawn above the spine: the Protocol's panel tiles
+    /// do not hold the canvas.
     PlacesShown,
 }
 
@@ -224,7 +224,7 @@ impl Need {
                 "{command} needs a second table with matching columns."
             }
             Need::Condition(Condition::PlacesShown) => {
-                "{command} needs the open places above the spine: close the model or the panels first."
+                "{command} needs the open places above the spine: close the panels first."
             }
         }
     }

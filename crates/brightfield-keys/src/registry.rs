@@ -342,7 +342,8 @@ const NEEDS_RIBBON: &[Requirement] = &[A_PROTOCOL];
 // Quick open lists the Protocol's tables: the front door has none.
 const NEEDS_QUICK_OPEN: &[Requirement] = &[A_PROTOCOL];
 // The place verbs walk and close a list the reader can see, so they wait while
-// the model pane or the panel tiles hold the canvas and the list is not drawn.
+// the panel tiles hold the canvas and the list is not drawn. Over the model
+// they walk the model's own list.
 const NEEDS_PLACES: &[Requirement] = &[
     A_PROTOCOL,
     Requirement::of(Need::Condition(Condition::PlacesShown)),

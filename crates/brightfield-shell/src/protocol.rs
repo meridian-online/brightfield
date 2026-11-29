@@ -4371,6 +4371,12 @@ impl ProtocolDoc {
         self.place_ask.take()
     }
 
+    /// Record what a reader asked of an open place drawn outside this pane:
+    /// the model's, which the window draws beside the model pane.
+    pub(crate) fn ask_place(&mut self, ask: PlaceAsk) {
+        self.place_ask = Some(ask);
+    }
+
     /// Take the graph chip's click, if the spine's head was clicked this frame.
     ///
     /// [`ProtocolDoc::take_canvas_pick`]'s twin, and separate from it because
@@ -4704,57 +4710,20 @@ impl Item<ProtocolDoc> for OutlinePane {
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
         let mut ask: Option<SpineAsk> = None;
-        // The open places stand above the spine and do not scroll with it.
-        // They take at most a third of the pane, and scroll in their own
-        // area past that, so a long list never squeezes the spine out. The
-        // model's spine, drawn in this pane's place, has none.
-        let mut place_ask: Option<PlaceAsk> = None;
-        let mut places_drawn: Vec<PlaceDrawn> = Vec::new();
-        if overridden.is_none() && !doc.places.is_empty() {
-            let current = doc.places.iter().position(|p| p.current);
-            // The current place is scrolled into view when it changes, and
-            // not on every frame, which would undo the reader's own scroll.
-            let shown_id = ui.id().with("open_places_current");
-            let moved = ui.data_mut(|d| {
-                let last = d.get_temp::<Option<usize>>(shown_id);
-                d.insert_temp(shown_id, current);
-                last != Some(current)
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("open_places")
-                .max_height(ui.available_height() * PLACES_MAX_SHARE)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (index, place) in doc.places.iter().enumerate() {
-                        let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
-                            .current(place.current)
-                            .dirty(place.dirty);
-                        let drawn = meridian_egui::vertical_tab(ui, tab);
-                        if place.current && moved {
-                            drawn.response.scroll_to_me(None);
-                        }
-                        places_drawn.push(PlaceDrawn {
-                            rect: drawn.response.rect,
-                            label: format!("{} \u{b7} {}", place.node, place.activity),
-                            current: place.current,
-                        });
-                        if drawn.close_clicked {
-                            place_ask = Some(PlaceAsk::Close(index));
-                        } else if drawn.clicked {
-                            place_ask = Some(PlaceAsk::Go(index));
-                        }
-                    }
-                });
-            ui.add_space(spacing::SPACE_2);
-            doc.spine_body = Some(ui.available_rect_before_wrap());
-        } else {
+        // The open places stand above the spine and do not scroll with it
+        // (`places_ui`). The model's, while its spine stands in for this
+        // document's, are drawn here too.
+        if doc.places.is_empty() {
             doc.spine_body = Some(ui.max_rect());
-        }
-        doc.places_drawn = places_drawn;
-        if place_ask.is_some() {
-            doc.place_ask = place_ask;
-            cx.request_repaint();
+            doc.places_drawn.clear();
+        } else {
+            let (drawn, place_ask) = places_ui(ui, &doc.places);
+            doc.spine_body = Some(ui.available_rect_before_wrap());
+            doc.places_drawn = drawn;
+            if place_ask.is_some() {
+                doc.place_ask = place_ask;
+                cx.request_repaint();
+            }
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -4932,6 +4901,54 @@ pub struct PlaceTab {
     pub current: bool,
     /// Whether it holds an unsaved draft.
     pub dirty: bool,
+}
+
+/// **Draw the open places** above a spine, top to bottom, answering where
+/// each was drawn and what the reader asked of one this frame.
+///
+/// They take at most [`PLACES_MAX_SHARE`] of the pane and scroll in their own
+/// area past that, so the spine keeps the rest of the pane however long the
+/// list. The current place is scrolled into view when it changes, and not on
+/// every frame, which would undo the reader's own scroll. Shared by the Protocol's spine and the
+/// model's, which the window draws beside the model pane.
+pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Option<PlaceAsk>) {
+    let mut place_ask: Option<PlaceAsk> = None;
+    let mut places_drawn: Vec<PlaceDrawn> = Vec::new();
+    let current = places.iter().position(|p| p.current);
+    let shown_id = ui.id().with("open_places_current");
+    let moved = ui.data_mut(|d| {
+        let last = d.get_temp::<Option<usize>>(shown_id);
+        d.insert_temp(shown_id, current);
+        last != Some(current)
+    });
+    egui::ScrollArea::vertical()
+        .id_salt("open_places")
+        .max_height(ui.available_height() * PLACES_MAX_SHARE)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (index, place) in places.iter().enumerate() {
+                let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
+                    .current(place.current)
+                    .dirty(place.dirty);
+                let drawn = meridian_egui::vertical_tab(ui, tab);
+                if place.current && moved {
+                    drawn.response.scroll_to_me(None);
+                }
+                places_drawn.push(PlaceDrawn {
+                    rect: drawn.response.rect,
+                    label: format!("{} \u{b7} {}", place.node, place.activity),
+                    current: place.current,
+                });
+                if drawn.close_clicked {
+                    place_ask = Some(PlaceAsk::Close(index));
+                } else if drawn.clicked {
+                    place_ask = Some(PlaceAsk::Go(index));
+                }
+            }
+        });
+    ui.add_space(spacing::SPACE_2);
+    (places_drawn, place_ask)
 }
 
 /// The most of the spine pane's height the open places take before they
