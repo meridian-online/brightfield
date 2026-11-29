@@ -9032,7 +9032,9 @@ impl MeridianApp {
                                         .pointer
                                         .press_origin()
                                         .filter(|_| i.pointer.primary_pressed())
-                                        .filter(|at| !dropped_row.is_some_and(|r| r.contains(*at)))?;
+                                        .filter(|at| {
+                                            !dropped_row.is_some_and(|r| r.contains(*at))
+                                        })?;
                                     if rects.hero.contains(at) {
                                         Some(NodeActivity::Chart)
                                     } else if rects.grid.contains(at) {

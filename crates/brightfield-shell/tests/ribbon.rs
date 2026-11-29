@@ -274,7 +274,10 @@ fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
     assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
     win.press("alt-r");
     win.click(tab(&win, RibbonPick::Context).center());
-    assert!(win.app.ribbon().dropdown, "the contextual tab dropped no row");
+    assert!(
+        win.app.ribbon().dropdown,
+        "the contextual tab dropped no row"
+    );
     let grid = win
         .app
         .canvas_panes()

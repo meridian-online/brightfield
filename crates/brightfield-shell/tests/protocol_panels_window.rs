@@ -1082,9 +1082,10 @@ fn escape_puts_a_dropped_ribbon_row_away_before_it_goes_back_to_the_tiles() {
         .ribbon_tab_rects()
         .iter()
         .find(|(pick, _)| {
-            *pick == brightfield_shell::ribbon::RibbonPick::Stage(
-                brightfield_keys::ribbon::Stage::Publish,
-            )
+            *pick
+                == brightfield_shell::ribbon::RibbonPick::Stage(
+                    brightfield_keys::ribbon::Stage::Publish,
+                )
         })
         .map(|(_, rect)| *rect)
         .expect("the title band drew the Publish tab");
