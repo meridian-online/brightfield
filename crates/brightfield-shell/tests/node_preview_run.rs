@@ -434,7 +434,7 @@ fn a_protocol_naming_no_database_is_previewed_the_same_way() {
 }
 
 #[test]
-fn a_node_with_no_fetch_upstream_runs_in_full_beside_an_unrelated_fetch() {
+fn a_node_with_no_fetch_upstream_runs_without_an_unrelated_fetch() {
     let stub = Stub::declaring_length(b"not a zip archive".repeat(200));
     let (manifest, models) = bands_manifest();
     let manifest = format!(
@@ -455,7 +455,20 @@ fn a_node_with_no_fetch_upstream_runs_in_full_beside_an_unrelated_fetch() {
         "whole rows are called a sample"
     );
     assert!(!draws(&win, RUN_IN_FULL), "whole rows offer a full run");
-    assert_eq!(win.app.protocol_model().last_run_label(), "last preview");
+    // The unrelated source is not fetched: the run went in a copy without it.
+    assert_eq!(
+        stub.hits(),
+        0,
+        "the preview fetched a source the node does not need"
+    );
+    assert!(
+        !dir.join("raw").exists(),
+        "a fetched file reached the folder"
+    );
+    assert!(
+        records(&dir).is_empty(),
+        "the copy's run was recorded in the folder"
+    );
 }
 
 #[test]

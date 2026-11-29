@@ -66,6 +66,10 @@ pub enum PreviewPlan {
     Run,
     /// The Protocol runs in a scratch copy with these URLs read as samples.
     Sample { fetches: Vec<String> },
+    /// The node needs no source read over the network, but the Protocol has
+    /// steps that would read one in full. It runs in a scratch copy without
+    /// them, so its rows are whole and nothing is fetched.
+    Isolated,
     /// A source the node needs is read over the network in a way a sample
     /// cannot read, so only a full run shows the node. `source` is its URL,
     /// or its step's name when it names no URL.
@@ -170,7 +174,8 @@ fn network_steps(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -
 /// a node no run has reached that stands on `needs`**: decided from the steps
 /// it needs that read over the network for a file not on disk. An
 /// `http_fetch` whose URL ends, query string ignored, in a form of rows is
-/// sampled; any other such step can only be run in full.
+/// sampled; any other such step can only be run in full. A Protocol with such
+/// steps the node does not need runs without them, in a copy.
 #[must_use]
 pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream) -> PreviewPlan {
     let mut fetches = Vec::new();
@@ -182,10 +187,12 @@ pub fn preview_plan(dir: &Path, manifest: &arc::spec::Manifest, needs: &Upstream
         }
         fetches.push(step.source);
     }
-    if fetches.is_empty() {
+    if !fetches.is_empty() {
+        PreviewPlan::Sample { fetches }
+    } else if network_steps(dir, manifest, &Upstream::default()).is_empty() {
         PreviewPlan::Run
     } else {
-        PreviewPlan::Sample { fetches }
+        PreviewPlan::Isolated
     }
 }
 
@@ -522,7 +529,7 @@ mod tests {
             fetching("https://h/x.zip")
         ));
         let needs = Upstream::new(["a".to_string()], Vec::new());
-        assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Run);
+        assert_eq!(preview_plan(dir.path(), &m, &needs), PreviewPlan::Isolated);
         let needs = Upstream::new(["a".to_string()], ["./raw/x.data".to_string()]);
         assert_eq!(
             preview_plan(dir.path(), &m, &needs),

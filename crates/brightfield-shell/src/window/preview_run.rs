@@ -273,6 +273,8 @@ impl MeridianApp {
             }
             PreviewPlan::Run => None,
             PreviewPlan::Sample { fetches } => Some(fetches),
+            // A copy with no source sampled: its rows are whole.
+            PreviewPlan::Isolated => Some(Vec::new()),
         };
         let outcome = spawn(
             ctx,

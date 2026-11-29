@@ -331,7 +331,8 @@ impl MeridianApp {
         let mut rows =
             crate::node_rows::rows_from_run(ran, std::slice::from_ref(&label), &into, confined)?;
         // The copy goes once its rows are read.
-        let sample = landed.map(|(_, urls)| urls);
+        // A copy that sampled no source holds whole rows, and is no sample.
+        let sample = landed.map(|(_, urls)| urls).filter(|urls| !urls.is_empty());
         if let crate::node_rows::NodeRows::Ready {
             sample: sampled, ..
         } = &mut rows
