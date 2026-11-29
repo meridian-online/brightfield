@@ -4170,6 +4170,9 @@ pub struct MeridianApp {
     ribbon_tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
     /// Where the last frame drew each command of the ribbon's row.
     ribbon_command_rects: Vec<(&'static str, egui::Rect)>,
+    /// Where the last frame drew a row dropped from a collapsed ribbon, over
+    /// the top of the canvas.
+    ribbon_dropdown_rect: Option<egui::Rect>,
     /// What the tabs said and how wide they drew, on the frame that last drew them: the
     /// title band lays out the rest of its controls against that width.
     ribbon_tabs_width: Option<(String, f32)>,
@@ -4745,6 +4748,7 @@ impl MeridianApp {
             ribbon_reason: None,
             ribbon_tab_rects: Vec::new(),
             ribbon_command_rects: Vec::new(),
+            ribbon_dropdown_rect: None,
             ribbon_tabs_width: None,
             ribbon_reason_rect: None,
             ribbon_bindings: brightfield_keys::ribbon::RIBBON_VERBS.map(|longname| {
@@ -7583,7 +7587,12 @@ impl MeridianApp {
         // back from the window's handlers until the title band draws them.
         let menus_open = !self.mark_menu_drawn.is_empty();
         if self.overlay.is_none() && !menus_open {
-            self.hovered_plot = ctx.pointer_hover_pos().and_then(|at| self.plot_under(at));
+            // A pointer on a row dropped from a collapsed ribbon is on the row, not on a plot
+            // under it, so a picture command chosen there addresses the plot the open row would.
+            self.hovered_plot = ctx
+                .pointer_hover_pos()
+                .filter(|at| !self.ribbon_dropdown_rect.is_some_and(|r| r.contains(*at)))
+                .and_then(|at| self.plot_under(at));
         }
         let mut menu_keys = Vec::new();
         if menus_open {
@@ -7875,6 +7884,7 @@ impl MeridianApp {
             pointed_reason = row.pointed;
             dropped_row = Some(row.band);
         }
+        self.ribbon_dropdown_rect = dropped_row;
         self.show_ribbon_reason(&ctx, pointed_reason);
         let placed = bar.placed.take();
         self.place_rects = placed.as_ref().map(|p| p.rects);
