@@ -22,6 +22,7 @@ use brightfield_workbench::persist::{GridSort, SortField};
 enum Key {
     Number(f64),
     Date(String),
+    Time(String),
     Text(String),
 }
 
@@ -30,16 +31,30 @@ impl Key {
         match self {
             Self::Number(_) => 0,
             Self::Date(_) => 1,
-            Self::Text(_) => 2,
+            Self::Time(_) => 2,
+            Self::Text(_) => 3,
         }
     }
 
     fn compare(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => a.total_cmp(b),
-            (Self::Date(a), Self::Date(b)) | (Self::Text(a), Self::Text(b)) => a.cmp(b),
+            (Self::Date(a), Self::Date(b))
+            | (Self::Time(a), Self::Time(b))
+            | (Self::Text(a), Self::Text(b)) => a.cmp(b),
             _ => self.kind().cmp(&other.kind()),
         }
+    }
+}
+
+/// A temporal value's key: a time of day is a kind of its own, since its
+/// text has no year and would scatter among dates.
+fn temporal_key(column: &ColumnProfile, value: String) -> Key {
+    let type_name = column.type_name.to_uppercase();
+    if type_name == "TIME" || type_name.starts_with("TIME ") || type_name == "TIMETZ" {
+        Key::Time(value)
+    } else {
+        Key::Date(value)
     }
 }
 
@@ -49,7 +64,7 @@ fn median_key(column: &ColumnProfile) -> Option<Key> {
         return (!moments.median.is_nan()).then_some(Key::Number(moments.median));
     }
     if let Some(temporal) = &column.temporal {
-        return Some(Key::Date(temporal.median.clone()));
+        return Some(temporal_key(column, temporal.median.clone()));
     }
     column.top.as_ref().map(|top| Key::Text(top.to_lowercase()))
 }
@@ -60,7 +75,7 @@ fn range_key(column: &ColumnProfile) -> Option<Key> {
         return (!moments.min.is_nan()).then_some(Key::Number(moments.min));
     }
     if column.temporal.is_some() {
-        return column.min.clone().map(Key::Date);
+        return column.min.clone().map(|min| temporal_key(column, min));
     }
     column.top.as_ref().map(|top| Key::Text(top.to_lowercase()))
 }
@@ -192,6 +207,12 @@ mod tests {
         c
     }
 
+    fn time(name: &str, median: &str) -> ColumnProfile {
+        let mut c = date(name, median, median);
+        c.type_name = "TIME".to_string();
+        c
+    }
+
     fn text(name: &str, top: &str) -> ColumnProfile {
         let mut c = column(name);
         c.top = Some(top.to_string());
@@ -256,6 +277,18 @@ mod tests {
             names(&columns, &order),
             ["t_b", "t_a", "d_late", "d_early", "n_big", "n_small"]
         );
+    }
+
+    #[test]
+    fn times_of_day_sit_together_after_the_dates() {
+        let columns = vec![
+            time("late", "23:00:00"),
+            date("d", "2020-01-01", "2019-01-01"),
+            time("noon", "12:30:00"),
+            text("t", "x"),
+        ];
+        let order = ordered(&columns, sort(SortField::Median, false));
+        assert_eq!(names(&columns, &order), ["d", "noon", "late", "t"]);
     }
 
     #[test]

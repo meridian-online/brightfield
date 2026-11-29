@@ -310,12 +310,14 @@ pub enum SortField {
     Valid,
     /// The column's median, grouped by kind of column.
     Median,
-    /// The column's lowest value, grouped by kind of column.
+    /// The column's lowest value, grouped by kind of column; a text column
+    /// sorts by its most frequent value.
     Range,
 }
 
 /// How a table's column list is ordered: by which field, and which way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GridSort {
     /// The field the list is ordered by.
     pub field: SortField,

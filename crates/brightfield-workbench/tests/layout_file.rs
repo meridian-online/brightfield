@@ -723,3 +723,34 @@ fn a_saved_grid_layout_is_spelled_the_way_the_switch_says_it() {
         );
     }
 }
+
+/// A saved column sort is spelled in lowercase words, round-trips through the
+/// layout's own serialiser, and a partial record fills in what it leaves out.
+#[test]
+fn a_saved_column_sort_round_trips_and_a_partial_one_loads() {
+    use brightfield_workbench::persist::{GridSort, SortField};
+
+    let sort = GridSort {
+        field: SortField::Median,
+        descending: true,
+    };
+    let json = serde_json::to_string(&sort).unwrap();
+    assert!(json.contains("\"median\""), "{json}");
+    assert_eq!(serde_json::from_str::<GridSort>(&json).unwrap(), sort);
+
+    let default_json = serde_json::to_string(&GridSort::default()).unwrap();
+    assert!(default_json.contains("\"index\""), "{default_json}");
+    assert_eq!(
+        serde_json::from_str::<GridSort>("{}").unwrap(),
+        GridSort::default()
+    );
+
+    let partial: GridSort = serde_json::from_str(r#"{ "field": "name" }"#).unwrap();
+    assert_eq!(
+        partial,
+        GridSort {
+            field: SortField::Name,
+            descending: false
+        }
+    );
+}
