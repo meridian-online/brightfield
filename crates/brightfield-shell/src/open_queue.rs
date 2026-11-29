@@ -88,7 +88,10 @@ pub enum OpenOutcome {
 /// - a Protocol, by its folder, its `arcform.yaml` or a file in it, needs its folder, and then
 ///   the folders of the sources its record of sources names outside it
 ///   (`a_protocol_with_an_ungranted_source_folder_asks_for_it`). A lone `arcform.yaml` granted on
-///   its own is not enough: its folder is asked for (`a_lone_manifest_asks_for_its_folder`);
+///   its own is not enough: its folder is asked for (`a_lone_manifest_asks_for_its_folder`). A
+///   source that is not there is not asked for, since a grant cannot bring it back: the open goes
+///   ahead and says the file is missing
+///   (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`);
 /// - an archive needs the archive file, which a grant on that file alone covers;
 /// - data needs itself: a data file the system granted on its own opens with that grant
 ///   (`a_lone_data_file_opens_with_its_own_grant`), and a folder needs a grant on it.
@@ -113,11 +116,16 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
                     continue;
                 }
                 for file in crate::own_files::source_files(&dir).unwrap_or_default() {
-                    wanted.push(if file.is_absolute() {
+                    let file = if file.is_absolute() {
                         file
                     } else {
                         dir.join(file)
-                    });
+                    };
+                    // A source that is gone is not asked for, since no grant brings it back: the
+                    // open goes ahead and names the missing file.
+                    if !crate::own_files::is_missing(&file) {
+                        wanted.push(file);
+                    }
                 }
                 wanted.push(dir);
             }
