@@ -392,7 +392,7 @@ five steps, and the page's warning names the key and the value.
 
 
 **Rationale.** The scale row of the settings list reads *steps · 5*, written as `colorN`,
-and a count the analyst types is a count they expect to see: five colours
+and a count the explorer types is a count they expect to see: five colours
 they can tell apart and name the band of, with a legend of five blocks.
 Rounding the edges to tidy values gives a different count from the one in
 the file and edges that are not the equal fifths the legend's labels say.
@@ -422,7 +422,7 @@ direction. A key that asks for nothing (a switch set to `false`) is not
 named. A plot with no projection reads each of these keys as it did.
 
 
-**Rationale.** An analyst who opens a Mosaic map that sets one of these keys is looking at
+**Rationale.** An explorer who opens a Mosaic map that sets one of these keys is looking at
 a map that differs from what they wrote only if brightfield acted on the
 key, and is owed a line saying the key was not used if it did not. Reading
 the key on a projected plot would move the map's extent for a request
@@ -454,7 +454,7 @@ format (DEV-0019 says what it prints with none). A format that is no format at a
 such. A plot with no format on an axis of names says nothing.
 
 
-**Rationale.** An analyst who opens a Mosaic chart that sets a format on an axis of names
+**Rationale.** An explorer who opens a Mosaic chart that sets a format on an axis of names
 sees the names and was told nothing, so a format that looked like it
 should change the labels reads as a fault in brightfield. The picture is
 the one Mosaic draws, because formatting names as numbers or dates would
@@ -487,7 +487,7 @@ it. `xDomain: Fixed` and `yDomain: Fixed` are read (DEV-0005), and
 **Rationale.** The schema rule that decides which plot attributes are axis attributes
 counted a name by an `x` or `y` before a capital letter, so these six were
 neither read nor named: a chart that set one differed from its file and
-the analyst was told nothing. They are named until a chart needs one
+the explorer was told nothing. They are named until a chart needs one
 read, which is a change of its own.
 
 
@@ -659,7 +659,7 @@ misstating the intervals without a word.
 **Brightfield behaviour.** A band whose categories are all whole numbers, spelled the way an integer prints, prints each category's text as it is with no format, whether its column holds numbers or text: `2024`, `12000`. With a number format set it is a number axis and prints through that format (DEV-0013). The counts-per-year tile Brightfield generates writes `xTickFormat: "d"`, so it prints `2024` in both; a chart over a numeric column on a band with no format, hand-written or not, draws `2024` here and `2,024` in Plot.
 
 
-**Rationale.** A band of whole numbers is most often years or codes, which an analyst reads ungrouped, and grouping them by default would print `2,024` on every year axis Brightfield did not write a format for. A chart that wants either reading can say so with a format, which both draw alike.
+**Rationale.** A band of whole numbers is most often years or codes, which an explorer reads ungrouped, and grouping them by default would print `2,024` on every year axis Brightfield did not write a format for. A chart that wants either reading can say so with a format, which both draw alike.
 
 
 **Conformance layers suppressed:** 3

@@ -39,6 +39,14 @@
 //! variable is left as the parent had it, so an inherited [`ENGINE_ENV`] or the
 //! search path answers.
 //!
+//! FineType's model is handed on the same way. A Protocol that installs
+//! FineType's community extension would otherwise download the extension's
+//! model into the Hugging Face cache, though a packaged build already carries
+//! that model in its bundle, so [`bundled_model_beside`] names it to the child
+//! in [`MODEL_ENV`]. The extension itself is still installed from the
+//! community repository: the bundle's is unsigned, and the DuckDB CLI loads
+//! only signed extensions.
+//!
 //! # Where the record is
 //!
 //! Where `arc run` writes it: `<dir>/build/.arcform/runs/<run_id>.json`, with
@@ -61,6 +69,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+use brightfield_engine::semantic;
 use brightfield_protocol::ContractView;
 
 /// The environment variable that turns this binary into `arc`.
@@ -119,6 +128,52 @@ pub const FINETYPE_ENV: &str = "FINETYPE_BIN";
 pub fn staged_finetype_beside(program: &Path) -> Option<PathBuf> {
     let candidate = program.parent()?.join("../Helpers/finetype");
     candidate.is_file().then_some(candidate)
+}
+
+/// The environment variable the FineType extension reads for its model
+/// directory: the engine's [`semantic::MODEL_DIR_ENV`], which a Protocol's own
+/// `INSTALL finetype FROM community` reads in the DuckDB CLI arc starts, as the
+/// window's own bundle does in process.
+pub const MODEL_ENV: &str = semantic::MODEL_DIR_ENV;
+
+/// The FineType model a packaged build carries beside `program`, when there is
+/// one: the `model/` directory of the bundle [`semantic::bundle_beside`] finds,
+/// so `finetype/model` beside a tarball's executable and
+/// `Contents/Resources/finetype/model` in the app, which the Store's helper in
+/// `Contents/Helpers/` finds at the same depth.
+///
+/// Named to the child so that a Protocol which installs FineType's community
+/// extension classifies with the model already on the analyst's machine
+/// rather than downloading the same one again into the Hugging Face cache.
+/// Measured with the pinned DuckDB CLI on a fresh `HOME`: the community
+/// extension at the pin's version, pointed at the bundle's model, classified a
+/// fixture as it did with the model it downloads, which is the same model at
+/// the same registry revision, and left `~/.cache` absent. A newer
+/// community extension than the pin would read this older model.
+///
+/// The model is named once its files are the ones packaged
+/// ([`semantic::verified_model_dir`]), so a damaged one is not handed on in
+/// place of the one the extension would fetch
+/// (`a_model_the_manifest_contradicts_is_not_handed_on`). That check hashes the model,
+/// so its answer is kept for each bundle for the life of the process.
+///
+/// `None` when no bundle is found or its model fails that check — a `cargo
+/// run` or a test harness — and then the variable is left as the parent had it
+/// (`without_a_bundled_model_the_child_keeps_what_it_inherits`).
+#[must_use]
+pub fn bundled_model_beside(program: &Path) -> Option<PathBuf> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
+    let bundle = semantic::bundle_beside(program)?;
+    let mut verified = VERIFIED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    verified
+        .entry(bundle)
+        .or_insert_with_key(|bundle| semantic::verified_model_dir(bundle).ok())
+        .clone()
 }
 
 /// The query both DuckDBs answer for `--check-engine`: the release and the
@@ -602,6 +657,9 @@ fn arc_command(program: &Path, dir: &Path, args: &[&str]) -> Command {
     }
     if let Some(finetype) = staged_finetype_beside(program) {
         command.env(FINETYPE_ENV, finetype);
+    }
+    if let Some(model) = bundled_model_beside(program) {
+        command.env(MODEL_ENV, model);
     }
     command
 }
