@@ -769,3 +769,31 @@ fn a_saved_grid_layout_is_spelled_the_way_the_switch_says_it() {
         );
     }
 }
+
+/// **A recent saved while the grid could sit in the ledger still loads.**
+///
+/// A build that let the grid move to the ledger rail wrote where it was beside
+/// each document's grid layout, as `"grid_spot": "ledger"`. The grid lives on
+/// the canvas now and the field is gone, so the row parses with that field
+/// ignored and keeps everything else it recorded.
+#[test]
+fn a_recent_that_kept_the_grid_in_the_ledger_still_loads() {
+    use brightfield_workbench::{GridLayout, Recent, RunState};
+    let row = r#"{
+        "id": "/p/housing/arcform.yaml",
+        "name": "housing",
+        "run": "Fresh",
+        "grid_layout": "columns",
+        "grid_spot": "ledger",
+        "opened_at": 1000
+    }"#;
+    let recent: Recent = serde_json::from_str(row).expect("a row naming the retired spot parses");
+    assert_eq!(recent.id, "/p/housing/arcform.yaml");
+    assert_eq!(recent.grid_layout, GridLayout::Columns);
+    assert_eq!(recent.run, RunState::Fresh);
+    let written = serde_json::to_string(&recent).expect("the row serialises");
+    assert!(
+        !written.contains("grid_spot"),
+        "the row still writes the retired field: {written}"
+    );
+}

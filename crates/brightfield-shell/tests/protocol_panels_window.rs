@@ -178,12 +178,12 @@ impl Window {
             .expect("the window holds the Protocol's panels")
     }
 
-    /// Open the ledger rail on its Versions panel, the strip's fifth name.
+    /// Open the ledger rail on its Versions panel, the strip's fourth name.
     fn show_versions(&mut self) {
         let at = self
             .app
-            .rail_name_rect(LEDGER_RAIL, 4)
-            .expect("the ledger strip drew a fifth name")
+            .rail_name_rect(LEDGER_RAIL, 3)
+            .expect("the ledger strip drew a fourth name")
             .center();
         self.click(at);
         assert_eq!(

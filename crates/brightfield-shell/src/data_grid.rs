@@ -127,7 +127,6 @@ use brightfield_keys::BindingContext;
 use brightfield_protocol::{sheet, StepRow};
 use brightfield_spec::date_format::DateFormat;
 use brightfield_workbench::registry::Slot;
-use brightfield_workbench::subject::Affordance;
 use brightfield_workbench::{
     chrome, Activity, EmptyState, Icon, Item, ItemCtx, ItemId, ItemSpec, Subject, Verb,
 };
@@ -2728,110 +2727,41 @@ fn truncate(s: &str, max: usize) -> String {
 // The Data pane.
 // ---------------------------------------------------------------------------
 
-/// The table's grid — one view of the table node, drawn in one spot per frame.
+/// The table's grid — one view of the table node, drawn in one place per frame.
 pub const DATA: ItemId = ItemId::new("chart-data-grid");
 
-/// The ledger rail's Rows **spot** — where the grid draws when a reader sends it
-/// to the ledger, and a line saying where it went when it is on the canvas.
+/// The id of the ledger rail's retired Rows pane, where the grid could once be
+/// sent. No item is made under it: it stays published so a layout file whose
+/// tile tree names it still parses, and its tile falls back to the orphan-pane
+/// treatment, as the gallery's does with its flag off.
 pub const ROWS: ItemId = ItemId::new("chart-rows");
-
-/// The verb that moves the grid between its two spots.
-pub const MOVE_GRID: &str = "move-grid";
 
 /// The pane's icon name, from the Meridian icon set.
 const ICON_DATA: Icon = Icon("table");
 
 /// The grid's registry entry: a centre tab beside the chart, which is what
-/// gives it a tile in the window's tree. The window draws it in whichever spot
-/// holds it — beside the hero, or in the ledger rail — rather than through the
-/// dock, the way it draws the chart.
+/// gives it a tile in the window's tree. The window draws it beside the hero,
+/// as the canvas split's second pane, rather than through the dock, the way it
+/// draws the chart; `split-canvas` is what shows and hides it.
 #[must_use]
 pub fn data_grid_spec() -> ItemSpec<ChartDoc> {
     ItemSpec {
         id: DATA,
         slot: Slot::CentreTab,
-        toggle: Some(Verb::new(MOVE_GRID)),
+        toggle: Some(Verb::new(brightfield_keys::activity::SPLIT_CANVAS)),
         make: || Box::new(DataGridItem::new()),
     }
 }
 
-/// The Rows spot's registry entry — the ledger rail's third pane.
-///
-/// **A spot, not a second grid.** The grid is one [`DataGridItem`] under one
-/// id; drawing it in the ledger and on the canvas as two items gave each its
-/// own column widths and scroll offset, and put the same table on the screen
-/// twice. So what the ledger's Rows name holds is either that one grid, drawn
-/// here by the window when the grid is not on the canvas, or this item, which
-/// draws the line saying where the grid is and the way to bring it here.
-#[must_use]
-pub fn rows_spot_spec() -> ItemSpec<ChartDoc> {
-    ItemSpec {
-        id: ROWS,
-        slot: Slot::CentreTab,
-        toggle: Some(Verb::new(MOVE_GRID)),
-        make: || Box::new(RowsSpot),
-    }
-}
-
-/// The ledger's Rows spot while the grid is on the canvas: a line that names
-/// where the grid is, and the action that brings it here.
-///
-/// Drawn by the window on a frame whose canvas drew the grid. The line is its
-/// content rather than an empty state: over a live dashboard nothing about this
-/// pane is missing — the grid is on the screen, one rail away —
-/// and `no_pane_is_empty_over_a_real_dashboard` holds every pane to that. It is
-/// drawn through the empty state's own widget so it reads as the same kind of
-/// line the Log and Quality panes draw.
-pub struct RowsSpot;
-
-/// The Rows spot's headline while the grid is on the canvas.
-pub const GRID_ON_CANVAS: &str = "The grid is on the canvas";
-
-impl Item<ChartDoc> for RowsSpot {
-    fn item_id(&self) -> ItemId {
-        ROWS
-    }
-
-    /// Empty when nothing is open, as the grid is: over a live document the
-    /// line this spot draws is content, not absence.
-    fn empty_state(&self, doc: &ChartDoc) -> Option<EmptyState> {
-        doc.is_empty().then(|| {
-            EmptyState::new(
-                ICON_DATA,
-                "No data to tabulate",
-                "The grid shows the rows behind the chart. Open a file to see them here.",
-            )
-        })
-    }
-
-    fn describe(&self, _doc: &ChartDoc) -> Subject {
-        Subject::new("Rows", ICON_DATA, BindingContext::Workspace)
-    }
-
-    fn ui(&mut self, _doc: &mut ChartDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
-        let line = EmptyState::new(
-            ICON_DATA,
-            GRID_ON_CANVAS,
-            "It draws beside the chart. Move it here to read the rows in the ledger.",
-        )
-        .with_next(Affordance::new("Move the grid here", Verb::new(MOVE_GRID)));
-        let drawn = chrome::empty_state(ui, &line, cx.mode);
-        if let Some(brightfield_workbench::subject::Action::Verb(verb)) = drawn.activated {
-            cx.request(verb);
-        }
-    }
-}
-
 /// The `egui` id every draw of the grid's table is scoped under, **whichever
-/// spot draws it**.
+/// pane draws it**: beside the hero, or as the node's whole grid view.
 ///
 /// `egui_table` keys its state — the scroll offset, the stored column widths —
 /// off the id of the `Ui` it is shown in, and that id is otherwise derived from
-/// the parent: a grid drawn under the ledger rail and the same grid drawn under
-/// the canvas would be two states, and a move would reset the scroll. An id
+/// the parent: the grid beside the hero and the same grid as the node's view
+/// would be two states, and a switch between them would reset the scroll. An id
 /// independent of the parent is `egui`'s own mechanism for a widget that moves
-/// in the tree, on the condition that it is drawn in one place per frame —
-/// which is the condition the spot exists to keep.
+/// in the tree, on the condition that it is drawn in one place per frame.
 #[must_use]
 pub fn grid_state_id() -> egui::Id {
     egui::Id::new(("brightfield-grid", DATA.as_str()))
