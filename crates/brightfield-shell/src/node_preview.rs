@@ -153,7 +153,7 @@ fn quoted(text: &str) -> String {
 }
 
 /// The `COPY` options that write rows to `out` in the form its file ending
-/// names, the form of the source at `url` when it names none this knows.
+/// names, or else in the form of the source at `url`.
 fn copy_options(out: &str, url: &str) -> &'static str {
     let ending = |path: &str| {
         path.rsplit_once('.')

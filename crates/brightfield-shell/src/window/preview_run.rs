@@ -111,7 +111,7 @@ impl NodePreview {
         }
     }
 
-    /// Forget what was latched for nodes other than `node`, or for every node
+    /// Forget what was latched for nodes other than `node`, or for any node
     /// with `None`: the canvas left them.
     pub(super) fn left_for(&mut self, node: Option<&AssetId>) {
         let other = |at: &AssetId| node != Some(at);
