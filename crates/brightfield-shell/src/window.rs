@@ -1755,8 +1755,8 @@ impl Boot {
         Self::with_saved_chart(crate::data_file::open(chosen)?)
     }
 
-    /// `opened`, with the chart Save wrote under its Protocol's `panels/` drawn in place of the
-    /// generated dashboard when that file is there.
+    /// `opened`, with the chart Save wrote under its Protocol's `dashboards/` (or, saved before
+    /// that, `panels/`) drawn in place of the generated dashboard when that file is there.
     ///
     /// # Errors
     ///
@@ -1766,16 +1766,22 @@ impl Boot {
         Ok(Self::of_opened_file(opened))
     }
 
-    /// Put the chart Save wrote under `opened`'s Protocol's `panels/` in place of its generated
-    /// dashboard, when that file is there. `opened` is left as it was when the file is not there,
+    /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
+    /// `panels/`) in place of its generated dashboard, when that file is there. `opened` is left as it was when the file is not there,
     /// and when it will not parse or load.
     ///
     /// # Errors
     ///
     /// A chart file that will not parse or load.
     fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<(), String> {
-        let chart = opened.protocol.chart_file();
-        if chart.is_file() {
+        // Where Save writes, then where a Protocol saved before it did kept the chart.
+        let chart = [
+            opened.protocol.chart_file(),
+            opened.protocol.older_chart_file(),
+        ]
+        .into_iter()
+        .find(|path| path.is_file());
+        if let Some(chart) = chart {
             // Absolute, as Save names the file it wrote: the chart document's
             // spec path then equals what a later Save compares it to, and the
             // watch stays on the file rather than being re-pointed at it.
@@ -21935,8 +21941,16 @@ fn load_saved_chart(
     // names a chart is replaced by that chart first, so the parser sees one
     // dashboard. The file on disk is not touched.
     let text = std::fs::read_to_string(chart).map_err(|e| format!("parse error: {e}"))?;
-    let resolved =
-        crate::dashboard_file::resolve(&text, charts).map_err(|e| format!("parse error: {e}"))?;
+    // A file that is not YAML is refused with the parser's own words, the same as when the chart
+    // is opened by name, so the refusal does not depend on which route reached it.
+    let resolved = match crate::dashboard_file::resolve(&text, charts) {
+        Ok(resolved) => resolved,
+        Err(refusal) => {
+            brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+                .map_err(|e| format!("parse error: {e}"))?;
+            return Err(format!("parse error: {refusal}"));
+        }
+    };
     let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
         .map_err(|e| format!("parse error: {e}"))?;
     parsed.base_dir = chart.parent().map(std::path::Path::to_path_buf);

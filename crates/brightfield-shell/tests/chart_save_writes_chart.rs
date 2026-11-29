@@ -3,7 +3,7 @@
 //!
 //! Save wrote `arcform.yaml` and its model into the data file's folder and no
 //! chart, so a scale or normalise switch was on the screen until the window
-//! closed and in no file. It now also writes `panels/<name>.yaml` in that
+//! closed and in no file. It now also writes `dashboards/<name>.yaml` in that
 //! folder: the text the generator wrote at open on a first Save, and the edits
 //! made since the last Save placed into the text on disk on every Save after.
 //!
@@ -92,7 +92,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// The text the generator wrote at open, read off the spec file the window
     /// opened the document from.
@@ -131,7 +131,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_text(&self) -> String {
@@ -432,7 +432,7 @@ fn type_a_note_into(session: &Session) -> String {
 // ---------------------------------------------------------------------------
 
 /// The shared body of the two AC1 tests: the chart is in no file until Save,
-/// and after it is in `panels/` beside `arcform.yaml`, differing from the text
+/// and after it is in `dashboards/` beside `arcform.yaml`, differing from the text
 /// the generator wrote by the one line `expected`, with every comment kept.
 fn assert_saved_as_the_generated_text_plus(session: &mut Session, expected: &str) {
     assert!(
@@ -607,7 +607,7 @@ fn a_save_with_no_edit_writes_the_generators_text_when_no_chart_file_is_there() 
 fn a_save_with_no_edit_leaves_a_chart_file_that_is_there_byte_identical() {
     let mut session = Session::open("ac4-there");
     let theirs = format!("# a chart an analyst kept\n{}", session.generated);
-    std::fs::create_dir_all(session.folder.join("panels")).expect("panels/");
+    std::fs::create_dir_all(session.folder.join("dashboards")).expect("dashboards/");
     std::fs::write(session.chart_file(), &theirs).expect("the chart file");
 
     session.save();
@@ -645,7 +645,7 @@ fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
 /// **AC5, a failure to read.** A Save that could not write the chart leaves
 /// the mark and says why, and the next Save that can clears both.
 ///
-/// The failure is a regular file where the `panels/` folder belongs, so the
+/// The failure is a regular file where the `dashboards/` folder belongs, so the
 /// text the edit goes into cannot be read; the Protocol beside it is written
 /// all the same, which is the point of keeping the two apart. The failure of
 /// the write itself, after the text is read and the edit placed, is the next
@@ -655,8 +655,8 @@ fn a_save_that_could_not_write_the_chart_keeps_the_mark_and_says_why() {
     let mut session = Session::open("ac5-keeps");
     session.transpose();
     session.throw("population", ScaleType::Log);
-    let blocker = session.folder.join("panels");
-    std::fs::write(&blocker, "not a folder").expect("a file where panels/ belongs");
+    let blocker = session.folder.join("dashboards");
+    std::fs::write(&blocker, "not a folder").expect("a file where dashboards/ belongs");
 
     session.save();
 
@@ -672,7 +672,7 @@ fn a_save_that_could_not_write_the_chart_keeps_the_mark_and_says_why() {
         )
     });
     assert!(
-        said.contains("panels"),
+        said.contains("dashboards"),
         "the banner does not say where the write failed: {said:?}"
     );
     assert!(
@@ -707,9 +707,9 @@ impl Drop for Restore {
 }
 
 /// **AC5, a failure to write.** The edit is read, placed and ready, and the
-/// write into `panels/` is refused: the mark stays and the window says why.
+/// write into `dashboards/` is refused: the mark stays and the window says why.
 ///
-/// The `panels/` folder is there and read-only, so no chart file is there to
+/// The `dashboards/` folder is there and read-only, so no chart file is there to
 /// read, the scratch spec is read instead, the edit goes into it, and creating
 /// the file is what fails. A window that cleared the held edits before the
 /// write landed would lose the mark here and lose the edit with it; the read
@@ -724,12 +724,12 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
     let mut session = Session::open("ac5-write");
     session.transpose();
     session.throw("population", ScaleType::Log);
-    let panels = session.folder.join("panels");
-    std::fs::create_dir_all(&panels).expect("panels/");
-    let _restore = Restore(panels.clone());
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o555))
-        .expect("panels/ is made read-only");
-    let probe = panels.join(".probe");
+    let dashboards = session.folder.join("dashboards");
+    std::fs::create_dir_all(&dashboards).expect("dashboards/");
+    let _restore = Restore(dashboards.clone());
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o555))
+        .expect("dashboards/ is made read-only");
+    let probe = dashboards.join(".probe");
     if std::fs::write(&probe, "").is_ok() {
         let _ = std::fs::remove_file(&probe);
         eprintln!("this process ignores directory permissions; the write cannot be refused");
@@ -750,13 +750,13 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
         )
     });
     assert!(
-        said.contains("panels"),
+        said.contains("dashboards"),
         "the banner does not say where the write failed: {said:?}"
     );
     assert!(!session.chart_file().exists());
 
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o755))
-        .expect("panels/ is made writable again");
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o755))
+        .expect("dashboards/ is made writable again");
     session.save();
 
     assert!(

@@ -239,12 +239,29 @@ pub enum ModelGrid {
 }
 
 impl OneStepProtocol {
-    /// **The chart file a Save of this Protocol's chart writes**, and an open
-    /// reads back: the panel file for its name, or, for rows opened from the
-    /// model, the table's own file under `panels/tables/` or the join's under
-    /// `panels/joins/`.
+    /// **The file a Save of this Protocol's chart writes**, and an open reads
+    /// back first: the dashboard for its name under `dashboards/`, or, for rows
+    /// opened from the model, the table's own file under `dashboards/tables/` or
+    /// the join's under `dashboards/joins/`. For the table the file opened as,
+    /// that is the very file the folder reader passes over, so it is never read
+    /// as a second node.
     #[must_use]
     pub fn chart_file(&self) -> PathBuf {
+        use brightfield_model::panel_capture::{
+            dashboard_file, join_dashboard_file, table_dashboard_file,
+        };
+        match self.model_grid {
+            Some(ModelGrid::Join) => join_dashboard_file(&self.dir, &self.name),
+            Some(ModelGrid::Table) => table_dashboard_file(&self.dir, &self.name),
+            None => dashboard_file(&self.dir, &self.name),
+        }
+    }
+
+    /// **Where a Protocol saved before `dashboards/` kept the same chart**:
+    /// under `panels/`, by the same match [`Self::chart_file`] makes. An open
+    /// reads it when [`Self::chart_file`] is not there; a Save never writes it.
+    #[must_use]
+    pub fn older_chart_file(&self) -> PathBuf {
         use brightfield_model::panel_capture::{join_panel_file, panel_file, table_panel_file};
         match self.model_grid {
             Some(ModelGrid::Join) => join_panel_file(&self.dir, &self.name),

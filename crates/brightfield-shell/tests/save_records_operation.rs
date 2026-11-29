@@ -461,7 +461,7 @@ fn a_view_leaves_charts_on_the_load() {
     win.save().expect("the Save records");
 
     assert_eq!(win.chart_sources(), before);
-    let chart = std::fs::read_to_string(win.folder.join("panels").join(format!("{ROOT}.yaml")))
+    let chart = std::fs::read_to_string(win.folder.join("dashboards").join(format!("{ROOT}.yaml")))
         .expect("the chart file was written");
     assert!(chart.contains(ROOT), "{chart}");
     assert!(

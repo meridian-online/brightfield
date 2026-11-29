@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+use brightfield_model::panel_capture::{filename_slug, CHARTS_DIR, DASHBOARDS_DIR};
 use brightfield_protocol::chart_file::{ChartFile, ChartFileKind};
 
 use crate::dashboard_file::chart_names;
@@ -43,7 +43,10 @@ fn files_of(dir: &Path, folder: &str, kind: ChartFileKind, skip: Option<&str>) -
         .into_iter()
         .filter_map(|path| {
             let name = path.file_stem()?.to_str()?.to_string();
-            if skip.is_some_and(|s| s.eq_ignore_ascii_case(&name)) {
+            // Save names the file by the slug of the table's name, so that is the name to match.
+            if skip.is_some_and(|s| {
+                s.eq_ignore_ascii_case(&name) || filename_slug(s).eq_ignore_ascii_case(&name)
+            }) {
                 return None;
             }
             let text = std::fs::read_to_string(&path).ok()?;

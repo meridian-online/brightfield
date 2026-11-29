@@ -547,7 +547,8 @@ fn a_one_step_protocol_with_agent_panels_opens_by_the_new_route() {
 
 /// A folder made the way an analyst makes one: a window over the housing file
 /// applies a view and Saves, which records it through arc and writes the chart
-/// file beside it. Its `panels/` holds Brightfield's own file and nothing else.
+/// file beside it. Its `dashboards/` holds Brightfield's own file, and it has no `panels/`
+/// for the tile window to open.
 #[test]
 fn a_brightfield_protocol_opens_as_before() {
     let tmp = tempfile::tempdir().unwrap();
@@ -570,13 +571,13 @@ fn a_brightfield_protocol_opens_as_before() {
             .expect("the window has a Protocol to save")
             .expect("the Save records");
     }
-    let panels_dir: Vec<PathBuf> = std::fs::read_dir(folder.join("panels"))
+    let saved: Vec<PathBuf> = std::fs::read_dir(folder.join("dashboards"))
         .map(|entries| entries.map(|e| e.unwrap().path()).collect())
         .unwrap_or_default();
-    assert_eq!(
-        panels_dir.len(),
-        1,
-        "Save wrote its own chart file: {panels_dir:?}"
+    assert_eq!(saved.len(), 1, "Save wrote its own chart file: {saved:?}");
+    assert!(
+        !folder.join("panels").exists(),
+        "Save wrote nothing under panels/"
     );
 
     let boot = open(&folder);

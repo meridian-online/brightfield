@@ -155,7 +155,9 @@ fn a_dashboard_naming_two_charts_draws_both_and_they_cross_filter() {
 
     // Where a reopened Protocol reads the dashboard it draws, and the folder the
     // dashboard's charts are named from.
-    let dashboard = folder.join("panels").join("california_housing_sample.yaml");
+    let dashboard = folder
+        .join("dashboards")
+        .join("california_housing_sample.yaml");
     std::fs::write(&dashboard, DASHBOARD).expect("the dashboard is written");
     let charts = folder.join("charts");
     std::fs::create_dir_all(&charts).expect("the charts folder");
@@ -211,7 +213,9 @@ fn window_over(dashboard: &str) -> (MeridianApp, egui::Context, TempDir) {
     std::fs::create_dir_all(&folder).expect("the data file's folder");
     saved_protocol(&folder);
     std::fs::write(
-        folder.join("panels").join("california_housing_sample.yaml"),
+        folder
+            .join("dashboards")
+            .join("california_housing_sample.yaml"),
         dashboard,
     )
     .expect("the dashboard is written");
@@ -244,7 +248,9 @@ hconcat:
   - chart: view
 ";
     let (mut app, ctx, root) = window_over(inline_first);
-    let file = root.0.join("data/panels/california_housing_sample.yaml");
+    let file = root
+        .0
+        .join("data/dashboards/california_housing_sample.yaml");
     let before = std::fs::read(&file).expect("the dashboard file reads");
     assert!(
         app.shelf_drawn().is_none(),

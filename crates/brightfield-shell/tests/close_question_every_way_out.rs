@@ -1418,7 +1418,7 @@ fn save_on_the_question_over_a_buffer_changed_on_disk_stays() {
 fn a_stepped_back_unsaved_version_saves_as_the_chart_alone() {
     let mut win = Window::opened("step_back_kept");
     let dir = win.dir();
-    let chart = dir.join("panels").join("step_back_kept.yaml");
+    let chart = dir.join("dashboards").join("step_back_kept.yaml");
     win.keep_filter();
     win.home();
     win.key(egui::Key::D, egui::Modifiers::NONE);

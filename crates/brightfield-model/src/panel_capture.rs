@@ -124,6 +124,43 @@ pub fn table_panel_file(dir: &Path, name: &str) -> PathBuf {
         .join(format!("{}.yaml", filename_slug(name)))
 }
 
+/// Where the saved chart `name` is kept under the protocol directory `dir`:
+/// `charts/<slug of name>.yaml`.
+#[must_use]
+pub fn chart_file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(CHARTS_DIR)
+        .join(format!("{}.yaml", filename_slug(name)))
+}
+
+/// Where the saved dashboard `name` is kept under the protocol directory `dir`:
+/// `dashboards/<slug of name>.yaml`. A dashboard named for the table a file
+/// opened as is that table's own, which the chart-file reader passes over.
+#[must_use]
+pub fn dashboard_file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(DASHBOARDS_DIR)
+        .join(format!("{}.yaml", filename_slug(name)))
+}
+
+/// Where the dashboard of a model's table `name`, opened in the grid from the
+/// model, is kept: `dashboards/tables/<slug of name>.yaml`. It is kept apart from
+/// [`dashboard_file`] because a table can be named as its Protocol is.
+#[must_use]
+pub fn table_dashboard_file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(DASHBOARDS_DIR)
+        .join("tables")
+        .join(format!("{}.yaml", filename_slug(name)))
+}
+
+/// Where the dashboard of a model's join `name` is kept:
+/// `dashboards/joins/<slug of name>.yaml`, apart from the tables', because a
+/// join's name can be a table's.
+#[must_use]
+pub fn join_dashboard_file(dir: &Path, name: &str) -> PathBuf {
+    dir.join(DASHBOARDS_DIR)
+        .join("joins")
+        .join(format!("{}.yaml", filename_slug(name)))
+}
+
 /// Where the panel file for `name` is, under the protocol directory `dir` —
 /// the path [`capture_panel`] writes, joined onto `dir`.
 #[must_use]
@@ -154,9 +191,9 @@ pub fn write_panel_text(dir: &Path, name: &str, text: &str) -> std::io::Result<P
     Ok(path)
 }
 
-/// The panel name, made safe for a filename: anything outside `[A-Za-z0-9_-]`
+/// The name, made safe for a filename: anything outside `[A-Za-z0-9_-]`
 /// becomes `_`, and a name with nothing usable degrades to `panel`.
-fn filename_slug(name: &str) -> String {
+pub fn filename_slug(name: &str) -> String {
     let slug: String = name
         .chars()
         .map(|c| {
