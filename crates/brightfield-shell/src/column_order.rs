@@ -6,7 +6,8 @@
 //! profiles, with no window state in it.
 //!
 //! Median and Range compare columns of one kind with each other: numeric
-//! columns first, then temporal, then text. A column of none of those kinds
+//! columns first, then dates and timestamps, then times of day, then text.
+//! A column of none of those kinds
 //! has no value to compare and sorts last in either direction. Descending
 //! reverses the order inside each kind and the order of the kinds, never the
 //! source order of ties.
