@@ -6,13 +6,15 @@ The window's session holds one table: the one the data file opened as. Its colum
 
 A numeric column's moments are its mean, median, p5, both quartiles, p95, sample deviation, skew, exact distinct count, bounds and counted shape. The five quantiles come from one `quantile_cont(col, [0.05, 0.25, 0.5, 0.75, 0.95])` term, which keeps one buffer of the column's values rather than five, and interpolates as DuckDB's median does, so 1 to 100 gives 5.95, 25.75, 50.5, 75.25 and 95.05. The chrome spec asks for the "upper quantile", which is not a defined term; this reads it as the upper quartile.
 
-Skew is DuckDB's `skewness` over the column's finite values below 1e100 in size. Unguarded, `skewness` throws on a NaN, an infinity or a value whose cube overflows, and since every column shares one query, one such column would fail the profile of the whole table. A constant column, or one with two values or fewer, has no skew.
+Skew is DuckDB's `skewness` over the column's finite values below 1e100 in size. Unguarded, `skewness` throws on a NaN, an infinity or a value whose cube overflows, and since every column shares one query, one such column would fail the profile of the whole table. A constant column, or one with two or fewer finite values, has no skew.
 
-A date, time or timestamp column carries five quantiles instead (`quantile_disc`), rendered by DuckDB, so a reader sees a date that is in the column rather than an interpolated one.
+A date, time or timestamp column carries five quantiles instead (`quantile_disc`), rendered by DuckDB, so a reader sees a date that is in the column rather than an interpolated one. The quantile terms, numeric and temporal, hold their column's values in memory for the query, unlike the other terms, whose state is fixed in size.
 
 A text column carries its most frequent value, from `approx_top_k(col, 10)[1]`, without a count. An exact most frequent value needs a count per distinct value: on ten million unique strings that held 5.2 GB, and `mode` 924 MB, against 30 MB for this form. Asking for ten candidates and keeping the first holds a value over about a thirtieth of the rows; asking for one would hold only a value over a third of them. Where no value leads, it names one of the leaders, so a reader weighs it against the distinct count.
 
 Everything here rides the one aggregate query the profile already issues, so a column costs no second scan.
+
+The profile pass (`Profiler` in `brightfield-engine`) runs on any DuckDB connection. A session profiles its own views through it, labelled by its type source and counted by its scan tally. A preview profiles a step's table on its own connection through the same pass (`preview_profile_stoppable`), so the two cannot drift apart in what they measure.
 
 ## How columns are ordered
 
@@ -21,8 +23,6 @@ The grid's columns can be ordered by a field: index, name, valid share, median o
 - Index ascending is the source order; a second click on a heading reverses it, and a click on a new heading starts ascending.
 - Median and range group columns by kind: numbers, then dates and timestamps, then times of day, then text. Within a kind a number sorts by its median or its minimum, a date or time by its rendered quantile or minimum, and a text column by its most frequent value. Times of day are their own kind because "12:30:00" and "2020-01-01" compared as text interleave.
 - A descending sort reverses both the kinds and the order within each. A column with no value for the field (an all-null column, a NaN median, a table of no rows for the valid share) stays last in both directions, and ties keep the source order in both, since the sort is stable over a reversed comparison rather than a reversed list.
-
-The profile pass (`Profiler` in `brightfield-engine`) runs on any DuckDB connection. A session profiles its own views through it, labelled by its type source and counted by its scan tally. A preview profiles a step's table on its own connection through the same pass (`preview_profile_stoppable`), so the two cannot drift apart in what they measure.
 
 ## How a step's table is read
 

@@ -43,7 +43,7 @@ The work is on the path to promoting Meridian because the grid must be consisten
 
 - The brush is the shared crossfilter selection the dashboard's tiles already use; nothing here adds a second brush mechanism.
 - The grid only ever holds the rows in view; the column view must not change that.
-- Statistics are over the whole table. The profile pass (`aggregate_source` in `brightfield-engine`) gains p5, p25, p95 and skewness (`quantile_cont` and `skewness`) in its one aggregate query, so a column costs no second scan. The valid share is the non-null share until a column's FineType label can judge validity, which is the share the validity band already draws.
+- Statistics are over the whole table. The profile pass (`aggregate_source` in `brightfield-engine`) gains p5, p25, p95 and skewness (`quantile_cont` and `skewness`), the date and time quantiles (`quantile_disc`) and the most frequent value (`approx_top_k`) in its one aggregate query, so a column costs no second scan. The valid share is the non-null share until a column's FineType label can judge validity, which is the share the validity band already draws.
 - Icons come from the design system's one icon set (Tabler, per its icons guideline). Icons not yet in its desktop manifest are added there by a pull request to the design repository, and Brightfield takes them at its next bump of that dependency.
 - Pixel baselines are drawn on the Mac Studio. The transposed layout's committed baselines (`dashboard_transposed_*`, `grid_in_ledger_columns_*`, `legend_ring_right_columns_*`) are redrawn on purpose and reviewed by the owner.
 - This repository is public: no planning identifiers in code, comments, commits or pull request text.

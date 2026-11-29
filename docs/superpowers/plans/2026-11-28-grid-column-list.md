@@ -41,16 +41,16 @@
 
 **Interfaces:**
 - Produces on `ColumnMoments`: `p5: Option<f64>`, `lower_quartile: Option<f64>`, `p95: Option<f64>`, `skew: Option<f64>` (DuckDB `skewness`), beside the existing `upper_quartile`.
-- Produces on `ColumnProfile`: `temporal: Option<TemporalQuantiles>` with `pub struct TemporalQuantiles { pub p5: String, pub p25: String, pub median: String, pub p75: String, pub p95: String }` (values as DuckDB renders them, via `quantile_disc`), `Some` for DATE/TIMESTAMP columns with a non-null row; and `top: Option<(String, u64)>`, the most frequent value and its count (`mode` and a count), `Some` for VARCHAR and other non-numeric, non-temporal columns.
+- Produces on `ColumnProfile`: `temporal: Option<TemporalQuantiles>` with `pub struct TemporalQuantiles { pub p5: String, pub p25: String, pub median: String, pub p75: String, pub p95: String }` (values as DuckDB renders them, via `quantile_disc`), `Some` for DATE/TIMESTAMP columns with a non-null row; and `top: Option<String>`, the most frequent value (`approx_top_k(col, 10)[1]`, with no count), `Some` for VARCHAR and other non-numeric, non-temporal columns.
 - All added to the one aggregate SELECT, so no second scan.
 
 - [ ] **Step 1: Write the failing tests**
   - `the_profile_carries_p5_p25_p95_and_skew`: over `range(1, 101)`, `p5 == Some(5.95)`, `lower_quartile == Some(25.75)`, `p95 == Some(95.05)`, `skew` within 1e-9 of 0.0.
   - `a_skewed_column_reports_positive_skew`: values `[1,1,1,1,100]`, `skew > 1.0`.
   - `a_date_column_carries_its_quartiles_as_dates`: dates 2024-01-01..2024-12-31 daily, `temporal.median == "2024-07-01"` (or the exact `quantile_disc` answer, asserted literally once measured), `moments.is_none()`.
-  - `a_text_column_carries_its_most_frequent_value`: `['a','b','b']` → `top == Some(("b".into(), 2))`.
+  - `a_text_column_carries_its_most_frequent_value`: `['a','b','b']` → `top == Some("b".into())`.
 - [ ] **Step 2:** `cargo test -p brightfield-engine the_profile_carries a_skewed_column a_date_column_carries a_text_column_carries` — expect FAIL (no such fields).
-- [ ] **Step 3:** Add the fields and the SELECT terms (`quantile_cont(q, [0.05, 0.25, 0.95])` or three terms, `skewness(q)`, `quantile_disc(q, [...])::VARCHAR[]` for temporal, `mode(q)` and `count(*) FILTER (WHERE q = mode)` via a subquery-free form). Update every struct literal the compiler names.
+- [ ] **Step 3:** Add the fields and the SELECT terms (`quantile_cont(q, [0.05, 0.25, 0.95])` or three terms, `skewness(q)`, `quantile_disc(q, [...])::VARCHAR[]` for temporal, `approx_top_k(q, 10)[1]`). Update every struct literal the compiler names.
 - [ ] **Step 4:** Same command — expect PASS. Then `cargo test -p brightfield-engine` — expect PASS.
 - [ ] **Step 5: Commit** "The column profile carries p5, the quartiles, p95, skew, temporal quartiles and the most frequent value".
 
@@ -253,7 +253,7 @@ Work in a worktree of `meridian-online/design`, as its own pull request there.
   - Storage fallbacks: numeric `hash`, temporal `clock`, text `letter-case`, boolean `toggle-left`, other `question-mark`.
 
 - [ ] **Step 1:** Regenerate the manifest with the new names; `cargo test -p meridian-egui` — expect PASS (its inventory and manifest tests).
-- [ ] **Step 2: Commit and open the pull request** "Tabler icons for FineType's type families". Hugh merges it.
+- [ ] **Step 2: Commit and open the pull request** "Tabler icons for FineType's type families". the owner merges it.
 
 ### Task 13: Every place the grid names a column draws its FineType glyph
 
@@ -265,9 +265,9 @@ Starts once Task 12's pull request is merged.
 - Test: unit tests in `type_glyph.rs`; the e2e targets above
 
 **Interfaces:**
-- Produces: `pub enum Glyph { Icon(meridian_egui::icons::Icon) }` and `pub fn glyph_for(semantic: &SemanticType, storage: &str, catalogue: Option<&SchemaCatalogue>) -> Glyph`: the catalogue's `icon(label)` when it names one that the manifest holds; else the family table by the label's first two segments; else the storage fallback. `SemanticType::Unusable` takes the storage fallback, as the generator distrusts it.
+- Produces: `pub enum Glyph { Icon(meridian_egui::icons::Icon) }` and `pub fn glyph_for(semantic: &SemanticType, storage: &str, catalogue: Option<&SchemaCatalogue>, coordinate: bool) -> Glyph`: the coordinate glyph when `coordinate` is set, which the caller reads off `ColumnFacts::coordinate` (a column the dashboard pairs as a coordinate, found by name or value range with no FineType label, keeps the coordinate glyph whatever its label); else the catalogue's `icon(label)` when it names one that the manifest holds; else the family table by the label's first two segments; else the storage fallback. `SemanticType::Unusable` takes the storage fallback, as the generator distrusts it.
 
-- [ ] **Step 1: Write the failing tests**: `a_date_label_draws_a_calendar`, `a_coordinate_label_draws_the_coordinate_glyph`, `a_catalogue_icon_wins_over_the_family`, `an_unlabelled_varchar_draws_the_text_fallback`, `an_unusable_label_takes_the_storage_fallback`, `every_finetype_family_has_a_glyph` (walks the families in the vendored catalogue; none falls through to `question-mark`).
+- [ ] **Step 1: Write the failing tests**: `a_date_label_draws_a_calendar`, `a_coordinate_label_draws_the_coordinate_glyph`, `a_paired_coordinate_keeps_its_glyph_whatever_its_label`, `a_catalogue_icon_wins_over_the_family`, `an_unlabelled_varchar_draws_the_text_fallback`, `an_unusable_label_takes_the_storage_fallback`, `every_finetype_family_has_a_glyph` (walks the families in the vendored catalogue; none falls through to `question-mark`).
 - [ ] **Step 2:** `cargo test -p brightfield-shell --lib type_glyph` — expect FAIL.
 - [ ] **Step 3:** Implement, replacing every caller of the old `glyph_for`.
 - [ ] **Step 4:** Same — expect PASS; then `--test grid_column_list --test grid_transposed_layout` — expect PASS.

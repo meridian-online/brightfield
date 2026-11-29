@@ -73,7 +73,7 @@ pub struct ColumnProfile {
     /// [`ColumnMoments`]. `None` for a column with no moment defined over it:
     /// a VARCHAR, a temporal column, or a numeric one with no non-null row.
     pub moments: Option<ColumnMoments>,
-    /// The quantiles of a date or timestamp column, as the values themselves
+    /// The quantiles of a date, time or timestamp column, as the values themselves
     /// rather than as numbers — see [`TemporalQuantiles`]. `None` for any
     /// other column, and for a temporal one with no non-null row.
     pub temporal: Option<TemporalQuantiles>,
@@ -90,7 +90,7 @@ pub struct ColumnProfile {
     pub top: Option<String>,
 }
 
-/// Where a date or timestamp column's values fall, picked from the values
+/// Where a date, time or timestamp column's values fall, picked from the values
 /// themselves (`quantile_disc`) and rendered by DuckDB, so a reader sees a date
 /// that is in the column rather than an interpolated one.
 #[derive(Debug, Clone, PartialEq)]
@@ -230,7 +230,8 @@ pub struct ColumnMoments {
     pub p95: Option<f64>,
     /// `skewness("col")` — positive for a long right tail, zero for a
     /// symmetric column. `None` where DuckDB answers no value, which is a
-    /// column too short to have one.
+    /// constant column or one with two or fewer finite values; non-finite
+    /// values and those of 1e100 or more in size are left out.
     pub skew: Option<f64>,
     /// `stddev_samp("col")`. `None` where the sample deviation is undefined,
     /// which is a column with one non-null row.
