@@ -14392,8 +14392,9 @@ impl MeridianApp {
                 // set-channel hands the hero pane's keys to the shelf band, as
                 // `e` does with the pane focused.
                 Request::Verb(verb) if verb.as_str() == "set-channel" => {
-                    // Read as `ShelfDrawn` is, not off the band, which
-                    // outlives a chart that draws none.
+                    // Read as `ShelfDrawn` is, not off the band, which stays
+                    // made after its chart has gone
+                    // (`e_on_a_chart_that_draws_no_shelf_says_its_sentence`).
                     taken = !graph_on_canvas
                         && matches!(
                             self.availability_of("set-channel"),
