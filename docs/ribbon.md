@@ -18,8 +18,8 @@ The ribbon is the window's row of commands for the stage of the work in hand. It
 ## Key tips while ⌥ is held
 
 - **Holding ⌥ alone puts each key on what it performs.** Each tab shows its key (⌥C, ⌥S, ⌥M, ⌥P, and ⌥X on the contextual tab) as a key tip, and each command on the row shows its keycap as a tip at the end of its label in place of the keycap it draws at rest. Nothing moves when the tips come and go. A collapsed ribbon shows its tabs' tips, and a dropped row its commands'. `brightfield_shell::ribbon::key_tips_shown` reads the modifiers; ⌥ with Shift, Cmd or Ctrl shows none.
-- **⌥ typed into a text field is the field's.** On macOS ⌥ types characters (⌥C types ç), so no tip shows and no tab opens while an egui text field has the keyboard, as the title band's Name and Location fields and the palette's query line do, or while an operation's field in place on a column header takes the typing. That field is no egui text field, so the window says so itself: the field takes a key held with ⌥ alone along with the text it types, and the ribbon's tips stay off while it is open. A key held with Cmd or Ctrl is still the window's.
-- A tip, like a keycap, is drawn only for a key that fires where the keys are now.
+- **⌥ typed into a text field is the field's.** On macOS ⌥ types characters (⌥C types ç), so no tip shows and no tab opens while an egui text field has the keyboard, as the title band's Name and Location fields and the palette's query line do, or while an operation's field in place on a column header, or the shelf's column list (its query, or a typed row's field), takes the typing. Neither of those is an egui text field, so the window says so itself: each takes a key held with ⌥ along with the text it types, and the ribbon's tips stay off while it types. A key held with Cmd or Ctrl is still the window's.
+- A tip, like a keycap, is drawn only for a key that fires where the keys are now, so none shows while the mark's menus hold the keys.
 
 ## How a command reads
 

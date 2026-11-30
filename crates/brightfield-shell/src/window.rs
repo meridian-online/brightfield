@@ -3321,19 +3321,18 @@ fn is_bare_tab(event: &egui::Event) -> bool {
 }
 
 /// Whether the shelf takes `event` out of the frame's input when it holds the
-/// keys: a bare key press, and the text a keystroke makes. With the query
-/// typing, a shifted key is text too, so a `?` typed in it is not a help sheet.
-/// A key with the command, control or alt held is the window's and is left.
-fn shelf_owns(event: &egui::Event, querying: bool) -> bool {
+/// keys: a bare key press, and the text a keystroke makes. With the query or a
+/// typed row's field typing, a shifted key is text too, so a `?` typed in it is
+/// not a help sheet, and so is a key held with ⌥, which types characters on
+/// macOS: ⌥C typed there opens no ribbon tab. A key with the command or control
+/// held is the window's and is left.
+fn shelf_owns(event: &egui::Event, typing: bool) -> bool {
     match event {
         egui::Event::Key {
             pressed: true,
             modifiers,
             ..
-        } => {
-            modifiers.is_none()
-                || (querying && !modifiers.command && !modifiers.ctrl && !modifiers.alt)
-        }
+        } => modifiers.is_none() || (typing && !modifiers.command && !modifiers.ctrl),
         egui::Event::Text(_) => true,
         _ => false,
     }
@@ -7959,10 +7958,12 @@ impl MeridianApp {
         // The ribbon's tabs and collapse, on the same gate.
         self.ribbon_keys(&ctx);
         // Their key tips, while ⌥ alone is held, on the same gate and off while an operation's
-        // field in place takes the typing or the mark's menus hold the keys.
+        // field in place or the shelf's column list takes the typing, or the mark's menus hold
+        // the keys.
         self.key_tips = self.overlay.is_none()
             && !menus_open
             && !self.field_in_place_takes_typing()
+            && !self.shelf_takes_typing()
             && crate::ribbon::key_tips_shown(&ctx);
         // The node's activities, on the same gate.
         self.activity_keys(&ctx);
@@ -11432,7 +11433,7 @@ impl MeridianApp {
             }
         }
         if owned {
-            let querying = self
+            let typing = self
                 .protocol
                 .doc
                 .model
@@ -11447,7 +11448,7 @@ impl MeridianApp {
             if events.iter().any(is_bare_tab) {
                 ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
-            ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, querying)));
+            ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, typing)));
         }
     }
 
@@ -11882,6 +11883,19 @@ impl MeridianApp {
     #[must_use]
     pub fn shelf_holds_keys(&self) -> bool {
         self.charts.shelf.holds
+    }
+
+    /// Whether the shelf's column list takes the typing: its query, or a typed
+    /// row's field, while the shelf holds the keys. Neither is an egui text
+    /// field.
+    fn shelf_takes_typing(&self) -> bool {
+        self.charts.shelf.holds
+            && self
+                .protocol
+                .doc
+                .model
+                .column_list()
+                .is_some_and(crate::shelf::ColumnList::typing)
     }
 
     /// Draw the shelf band under the hero's header, or draw none.
