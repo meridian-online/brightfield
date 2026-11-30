@@ -267,17 +267,17 @@ pub fn step_marks(reading: &arc::spec::ProtocolReading) -> BTreeMap<String, Vec<
   - `NoDeclaration` applies to a `command:` step whose `depends_on` and `produces` are both `Absent`. `between_data_steps` is true when a step before it and a step after it each read or create data. A `Declared::Empty` step carries no mark.
   - `UnknownOperator` applies when `operator.known` is false.
   - `SecondCreator` goes on every creator of an asset with more than one `created_by`.
-  - `ChangesUncreated` goes on a step in an asset's `changed_by` when its `created_by` is empty and no file of that name is read from outside the Protocol.
+  - `ChangesUncreated` goes on a step in an asset's `changed_by` when no step before it is in the asset's `created_by` and the step does not name the asset in its `depends_on:`. A `depends_on:` entry is how a step says the asset comes from outside the Protocol.
   - Nothing marks a step that changes an asset an earlier step created.
 - Words (exact; each says what is missing and how to fix it):
   - UnreadStatement: `Statement {statement} (line {line}) was not read: {reason}`
   - UnknownOperator: `arc does not know what {name}@{version} reads or makes`
   - NoDeclaration: `Does work but declares no data`, followed when `between_data_steps` by `. It sits between steps that read and make data, so it may change what a later step reads: list what it reads under depends_on and what it makes under produces, or write depends_on: [] if it reads nothing.`
   - SecondCreator: `{asset} is created by more than one step ({creators joined by ", "}), so where it came from has no single answer. Keep one step that creates it, and have the others insert into it.`
-  - ChangesUncreated: `This step changes {asset}, which no earlier step creates, so it would fail or write into what a previous run left behind.`
+  - ChangesUncreated: `This step changes {asset}, which no earlier step creates, so it would fail or write into what a previous run left behind. If {asset} comes from outside this Protocol, list it under depends_on.`
 - A marked step's edits mark no later step out of date when the mark is `NoDeclaration`, as the spec says. Check whatever staleness the window computes on this route, and make it skip such steps.
 
-- [ ] **Step 1: Write the failing unit tests**, one per mark from the Task 4 shapes' readings, plus `a_change_after_a_create_is_not_marked` and `explicit_empty_is_not_marked`. Each asserts the exact words.
+- [ ] **Step 1: Write the failing unit tests**, one per mark from the Task 4 shapes' readings, plus `a_change_after_a_create_is_not_marked`, `a_change_to_a_declared_outside_table_is_not_marked` (`change_before_create` with `depends_on: [orders]` on its step) and `explicit_empty_is_not_marked`. Each asserts the exact words.
 - [ ] **Step 2: Write the failing end-to-end test** `marks_show_in_the_row_and_on_the_node`: opening `two_creators` shows the SecondCreator words in the inspector for both steps, and the `orders` node carries an issue badge.
 - [ ] **Step 3: Run them to see them fail.** Run `cargo test -p brightfield-protocol marks::` and `cargo test -p brightfield-shell --test open_hand_written`.
 - [ ] **Step 4: Implement**, following `docs/ribbon.md`'s rule that what is greyed or flagged says why.

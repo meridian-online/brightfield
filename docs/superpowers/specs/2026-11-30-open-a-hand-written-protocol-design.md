@@ -19,7 +19,7 @@ The principle behind the approach, also ruled in the design session: **the spec 
 ## Non-goals
 
 - **A read-only Protocol.** Some Brightfield experiences, such as an iOS one, may show a Protocol without editing it; that is more likely served by interactive panels made from a managed Protocol, and is not built here.
-- **Forking a managed Protocol.** It belongs to a later paid plan and is not built here.
+- **Forking a managed Protocol.** Not built here.
 - **Changing how arc orders a run.** arc runs steps in the order the manifest lists them and checks that order against its asset graph. Whether it should order by the graph, or let independent steps run early is a question for arcform, taken separately. This spec draws whatever arc's order is.
 - **Showing each step's table as the last run left it.** Showing a run's tables on reopening is separate work already planned. This spec shows each step's run state from the run record, as Brightfield does today, and a step's grid shows the last run's table where that work provides it.
 - **Guardrails on `command:` steps in arc,** such as a shell arc ships at a pinned version. That is arcform work, taken separately.
@@ -51,7 +51,7 @@ A Protocol opens when arc loads its manifest. Within it, each step is held to th
 | any step that reads nothing | It says so with an explicit empty declaration (for example `depends_on: []`). It is drawn with no incoming edges and no warning. | — |
 | any step with no declaration at all | — | "Does work but declares no data", and, when it sits between steps that read and make data, a warning that it may change what a later step reads, and how to declare it. |
 | an asset two steps create | — | Each data file or table has one creator, so "where did this come from" has one answer. Both creators are named. |
-| a step that changes an asset | An earlier step creates the asset, or it comes from outside the Protocol. It is drawn with an edge into the asset and one out, and carries no mark. | That the step changes an asset no earlier step creates, so it would fail or write into what a previous run left behind. |
+| a step that changes an asset | An earlier step creates the asset, or the step names it in `depends_on:`, which says it comes from outside the Protocol. It is drawn with an edge into the asset and one out, and carries no mark. | That the step changes an asset no earlier step creates and that it does not declare, so it would fail or write into what a previous run left behind, and how to declare it. arc's reading gives each asset's creators and changers and each step's declarations; the mark is computed from those in one place in Brightfield. |
 
 ### Creating an asset and changing it
 
@@ -71,7 +71,7 @@ Only what arc refuses to load: a manifest that will not parse, a step kind arc d
 2. **arcform publishes its reading, and Brightfield draws from it.** arc adds a library call that takes a Protocol folder and returns each step with its kind, operator, statements and their reads and makes, its declarations, and what arc refuses. Brightfield draws the graph from that and adds its marks on top. An agent gets the same answer by asking arc. arcform's call lands first.
 3. **Brightfield runs the `arc` command for its reading on each open.** The same reading without a library change, but the window would depend on a second copy of arc beside the app, where the App Store build links arc as a library and ships no `arc` program.
 
-**Chosen: the second**, in the design session, because it is the only one that gives an agent and the app the same reading of a Protocol, through the library both already share, which is the principle this work rests on. Every approach starts a DuckDB process on open, since arc's DuckDB reading asks the DuckDB command line to parse the SQL (`sql_tokenize`, `json_serialize_sql`); parsing reads the text and runs none of it.
+**Chosen: the second**, in the design session, because it is the only one that gives an agent and the app the same reading of a Protocol, through the library both already share, which is the principle this work rests on. Approaches 2 and 3 start a DuckDB process on open, since arc's DuckDB reading asks the DuckDB command line to parse the SQL (`sql_tokenize`, `json_serialize_sql`); parsing reads the text and runs none of it.
 
 ## The design
 
