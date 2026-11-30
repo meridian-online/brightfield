@@ -215,7 +215,7 @@ impl MarkLower for GeoLowerer {
 /// The column of a shapes table that names each shape. A keyed geo layer
 /// carries it into its result for the tip to show, beside the geometry it
 /// draws and the key a click selects by.
-const SHAPE_NAME_COLUMN: &str = "name";
+pub const SHAPE_NAME_COLUMN: &str = "name";
 
 /// A geo layer that aggregates over a table with no key to its shapes: the
 /// rows grouped by their own geometry, the form any Mosaic reader draws.

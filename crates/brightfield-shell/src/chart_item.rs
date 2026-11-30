@@ -77,7 +77,7 @@ use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
-use crate::pipeline::{GestureBinding, HoverLayer, PlotHandle};
+use crate::pipeline::{GestureBinding, HoverLayer, PlotHandle, ShapeLayer};
 use crate::starts;
 use crate::window::HERO_PLOT;
 
@@ -207,7 +207,9 @@ pub fn gesture_for(kind: BrushKind) -> GestureClass {
         BrushKind::IntervalX | BrushKind::IntervalY | BrushKind::IntervalXY => {
             GestureClass::Interval
         }
-        BrushKind::Point | BrushKind::PointX | BrushKind::PointY => GestureClass::Point,
+        BrushKind::Point | BrushKind::PointX | BrushKind::PointY | BrushKind::Shape => {
+            GestureClass::Point
+        }
     }
 }
 
@@ -715,6 +717,14 @@ impl ChartItem {
 
         if released {
             if let Some(drag) = self.drag.take() {
+                // The rows of the shape under a click on a map, read before the
+                // plot is borrowed below, since the read queries the session.
+                let shape = doc.composed.plots[drag.plot]
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|g| g.kind == BrushKind::Shape)
+                    .then(|| doc.shape_clause_at(drag.plot, drag.current))
+                    .flatten();
                 let plot = &doc.composed.plots[drag.plot];
                 if let Some(binding) = plot.gesture.clone() {
                     // What this contributor is holding right now, read out of
@@ -728,7 +738,8 @@ impl ChartItem {
                     // and only a two-axis selection is listened for that way.
                     let region = (binding.kind == BrushKind::IntervalXY)
                         .then(|| doc.region_clause_at(drag.plot, drag.start))
-                        .flatten();
+                        .flatten()
+                        .or(shape);
                     if let Some(interaction) =
                         resolve_gesture(&binding, plot, drag, held.as_ref(), region)
                     {
@@ -838,6 +849,13 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
             return true;
         }
     }
+    if handle
+        .shapes
+        .as_ref()
+        .is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+    {
+        return true;
+    }
     hover_read(doc, p, egui::Pos2::ZERO).is_some()
 }
 
@@ -863,6 +881,13 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
     // handful of column names and four floats.
     let (layer, probe) = {
         let plot = doc.composed.plots.get(plot_at(&doc.composed.plots, p)?)?;
+        if let Some(lines) = plot
+            .shapes
+            .as_ref()
+            .and_then(|s| shape_tip(s, &plot.rect, p))
+        {
+            return Some(HoverReadout { at, lines });
+        }
         let layer = plot.hover.clone()?;
         let probe = hover_probe(plot, &layer, p)?;
         (layer, probe)
@@ -880,6 +905,44 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             .map(|cell| hover_line(facts.shown(), &layer, &cell.column, &cell.value))
             .collect(),
     })
+}
+
+/// **What the tip of the shape under `p` says**: its name, and the value its
+/// fill was drawn from, as `count: 12`. `None` off every shape, on a layer that
+/// asks for no tip, and for a shape with neither a name nor a value to show.
+/// Read off the rows the layer drew, so it costs no query.
+fn shape_tip(
+    shapes: &ShapeLayer,
+    rect: &brightfield_spec::layout::Rect,
+    p: kurbo::Point,
+) -> Option<Vec<String>> {
+    if !shapes.tip {
+        return None;
+    }
+    let row = shapes.row_at(rect, p)?;
+    let mut lines = Vec::new();
+    if let Some(name) = shapes.names.get(row).cloned().flatten() {
+        lines.push(name);
+    }
+    if let Some(label) = &shapes.value_label {
+        let value = shapes
+            .values
+            .get(row)
+            .copied()
+            .flatten()
+            .map_or_else(|| "no rows".to_string(), tip_number);
+        lines.push(format!("{label}: {value}"));
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// A tip's number: whole numbers without a fraction, others to two places.
+fn tip_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
 }
 
 /// One readout line: the column a cell is of, and its value in that column's unit.
@@ -2403,6 +2466,11 @@ fn surface_rect_corners(r: brightfield_render::canvas_host::SurfaceRect) -> kurb
 ///   still leaves the rectangle alone.
 /// - A **point** click becomes [`SqlPredicate::Point`] over the category the
 ///   band scale places under the pointer.
+/// - A click on a **shape** becomes the clause the caller read for the shape
+///   under the pointer, offered as `region` on a plot whose binding is
+///   [`BrushKind::Shape`], and a click off every shape publishes nothing. A
+///   click that would publish the clause already held clears it, as a point
+///   click does.
 fn resolve_gesture(
     binding: &GestureBinding,
     plot: &PlotHandle,
@@ -2444,7 +2512,11 @@ fn resolve_gesture(
             if swept {
                 return None;
             }
-            let predicate = point_predicate(binding, plot, drag.current)?;
+            let predicate = if binding.kind == BrushKind::Shape {
+                region?
+            } else {
+                point_predicate(binding, plot, drag.current)?
+            };
             // A click that would publish the clause this contributor is
             // already holding retracts it instead. That is Mosaic's toggle,
             // and it is what a reader who filtered by clicking reaches for
@@ -2702,6 +2774,7 @@ mod tests {
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
             }),
+            shapes: None,
             navigated_empty: false,
             committed_rect: None,
             legend_declared: false,
@@ -3377,7 +3450,7 @@ mod tests {
                         "{kind:?} follows the pointer down: {painted:?}"
                     );
                 }
-                BrushKind::IntervalXY | BrushKind::Point => {
+                BrushKind::IntervalXY | BrushKind::Point | BrushKind::Shape => {
                     assert!(!full_width && !full_height, "{kind:?}: {painted:?}");
                 }
             }

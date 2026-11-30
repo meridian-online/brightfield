@@ -1361,6 +1361,10 @@ struct Walker {
     /// [`crate::layout::collect_plot_nodes`] gives the same plot, so a warning
     /// that names a plot names it where a caller would find it.
     component_path: Vec<String>,
+    /// Whether the plot being walked holds a `geo` mark, set by `walk_plot`
+    /// before it walks the plot's items. A `select: toggle` there is a click
+    /// on a shape, which this build draws; on any other plot it is not.
+    in_geo_plot: bool,
 }
 
 impl Walker {
@@ -1822,10 +1826,21 @@ impl Walker {
                 })
             }
         };
+        let has_geo = seq.iter().any(|item| {
+            item.get("mark").and_then(serde_yaml::Value::as_str) == Some(MarkKind::Geo.wire_name())
+        });
+        let outer_geo = std::mem::replace(&mut self.in_geo_plot, has_geo);
         let mut plot_items = Vec::with_capacity(seq.len());
         for item in seq {
-            plot_items.push(self.walk_component(item)?);
+            match self.walk_component(item) {
+                Ok(component) => plot_items.push(component),
+                Err(e) => {
+                    self.in_geo_plot = outer_geo;
+                    return Err(e);
+                }
+            }
         }
+        self.in_geo_plot = outer_geo;
         // Plot-level inset attributes (axis-inset round). Distinct
         // from the mark-level `inset*` names in the attribute allowlist — these
         // resolve into positional-scale range insets.
@@ -2551,7 +2566,10 @@ impl Walker {
             span: None,
         })?;
         let status = kind.status();
-        if status != ImplStatus::Implemented {
+        // A `toggle` on a plot that draws shapes selects the shape clicked,
+        // which this build does; on any other plot it does nothing yet.
+        let shape_toggle = kind == InteractorKind::Toggle && self.in_geo_plot;
+        if status != ImplStatus::Implemented && !shape_toggle {
             self.warnings.push(ParseWarning::Unimplemented {
                 name: name.to_string(),
                 surface: NameSurface::Interactor,
@@ -5572,6 +5590,65 @@ plot:
                 .any(|w| matches!(w, ParseWarning::Unimplemented { .. })),
             "highlight is Implemented — no Unimplemented warning"
         );
+    }
+
+    /// **A `select: toggle` on a plot that draws shapes is read, and on any
+    /// other plot it is still named as doing nothing.** The geo plot's `tip`
+    /// is read too, so a choropleth parses clean; the same two keys on a dot
+    /// plot each earn their warning.
+    #[test]
+    fn a_toggle_on_a_plot_of_shapes_is_read_and_elsewhere_is_named() {
+        let shapes = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: geo
+    data: { from: t, filterBy: $sel }
+    fill: { count: }
+    tip: true
+  - select: toggle
+    as: $sel
+"#;
+        let out = parse_spec(shapes, Format::Yaml).expect("parses");
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let analysis = crate::analysis::build_brushable_bindings(&out.spec);
+        assert_eq!(
+            analysis.iter().map(|b| b.kind).collect::<Vec<_>>(),
+            [crate::analysis::BrushKind::Shape],
+            "the toggle is a click on a shape"
+        );
+
+        let dots = r#"
+params:
+  sel: { select: crossfilter }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+    tip: true
+  - select: toggle
+    as: $sel
+"#;
+        let out = parse_spec(dots, Format::Yaml).expect("parses");
+        assert!(
+            out.warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::Unimplemented { name, surface: NameSurface::Interactor, .. }
+                    if name == "toggle"
+            )),
+            "{:?}",
+            out.warnings
+        );
+        assert!(
+            out.warnings.iter().any(|w| matches!(
+                w,
+                ParseWarning::UnconsumedMarkOption { mark, key } if mark == "dot" && key == "tip"
+            )),
+            "{:?}",
+            out.warnings
+        );
+        assert!(crate::analysis::build_brushable_bindings(&out.spec).is_empty());
     }
 
     // --- design phase 4 PR B: `colorScheme: meridian` export expansion ---

@@ -1422,9 +1422,6 @@ mod tests {
                 .advisory()
                 .iter()
                 .map(ToString::to_string)
-                // A choropleth writes Mosaic's `tip`, which this build reads
-                // on no mark yet; that one advisory is known and allowed.
-                .filter(|a| !(kind.id == CHOROPLETH && a.contains("sets `tip`")))
                 .collect();
             assert!(
                 found.is_empty(),

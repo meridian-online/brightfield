@@ -5555,8 +5555,10 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 /// each feature — a numeric fill through the sequential ramp (choropleth), else
 /// the categorical colour path; a mark with NO fill strokes a basemap outline.
 ///
-/// v1 draws Polygon / MultiPolygon only (LineString / Point deferred). Geo is a
-/// STATIC mark (the `highlight` arg is ignored — no cross-filter dimming).
+/// v1 draws Polygon / MultiPolygon only (LineString / Point deferred). The
+/// `highlight` arg is ignored, so a selection dims no shape; a layer that
+/// reads one through `filterBy:` is re-queried under it instead, and a click
+/// on a shape is hit-tested through [`GeoFeatures`].
 ///
 /// **The projection is not a field here.** It reaches this renderer the way it
 /// reaches a projected `dot` — on the [`ChannelMap`], put there by
@@ -5653,47 +5655,12 @@ impl MarkRenderer for GeoRenderer {
         let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
 
         for (row, geom) in geoms.iter().enumerate() {
-            let Some(text) = geom.as_deref() else {
+            let Some(path) = geom
+                .as_deref()
+                .and_then(|text| feature_path(text, projection, x_scale, y_scale))
+            else {
                 continue;
             };
-            let rings = parse_geojson_rings(text);
-            if rings.is_empty() {
-                continue;
-            }
-            let mut path = BezPath::new();
-            for ring in &rings {
-                // A ring is drawn whole or not at all. A projection with a
-                // horizon (orthographic, gnomonic) has no position for a vertex
-                // on the far side, and joining the vertices that remain draws a
-                // chord across the globe rather than the shape that was asked
-                // for. Proper clipping — cutting the ring at the horizon and
-                // closing it along the rim — is d3's `clipCircle`, and this
-                // build has no equivalent, so it declines rather than
-                // approximates. The three names this build recognised before the
-                // catalogue widened are total, so a spec naming one of those
-                // loses no ring; a spec naming `orthographic` was getting a
-                // plate carrée and now gets a globe, which is a changed picture
-                // and is the point of the change.
-                let Some(pixels) = ring
-                    .iter()
-                    .map(|(lon, lat)| {
-                        projection
-                            .project(*lon, *lat)
-                            .map(|(u, v)| (x_scale.map_f64(u), y_scale.map_f64(v)))
-                    })
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    continue;
-                };
-                let mut pts = pixels.into_iter();
-                if let Some((x0, y0)) = pts.next() {
-                    path.move_to((x0, y0));
-                    for (x, y) in pts {
-                        path.line_to((x, y));
-                    }
-                    path.close_path();
-                }
-            }
             if has_fill {
                 let colour = match (&fill_ramp, fill_vals.as_ref().and_then(|v| v[row])) {
                     (Some(ramp), Some(value)) => Color::new(ramp.map_continuous(value)),
@@ -5832,6 +5799,121 @@ impl MarkRenderer for GeoRenderer {
     /// (`a_geo_backdrop_beside_a_scatter_keeps_the_plot_cartesian`).
     fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
         !channel_map.draws_in_plot_scales()
+    }
+}
+
+/// The pixel path of one feature's GeoJSON text `text`, each ring projected
+/// through `projection` and mapped through the plot's scales, or `None` when
+/// the text holds no ring this build draws. What [`GeoRenderer::render`] fills
+/// or strokes, and what [`GeoFeatures::geo_feature_at`] tests a pointer
+/// against, so a click lands on the shape that is drawn.
+fn feature_path(
+    text: &str,
+    projection: Projection,
+    x_scale: &Scale,
+    y_scale: &Scale,
+) -> Option<BezPath> {
+    let rings = parse_geojson_rings(text);
+    if rings.is_empty() {
+        return None;
+    }
+    let mut path = BezPath::new();
+    for ring in &rings {
+        // A ring is drawn whole or not at all. A projection with a
+        // horizon (orthographic, gnomonic) has no position for a vertex
+        // on the far side, and joining the vertices that remain draws a
+        // chord across the globe rather than the shape that was asked
+        // for. Proper clipping — cutting the ring at the horizon and
+        // closing it along the rim — is d3's `clipCircle`, and this
+        // build has no equivalent, so it declines rather than
+        // approximates. The three names this build recognised before the
+        // catalogue widened are total, so a spec naming one of those
+        // loses no ring; a spec naming `orthographic` was getting a
+        // plate carrée and now gets a globe, which is a changed picture
+        // and is the point of the change.
+        let Some(pixels) = ring
+            .iter()
+            .map(|(lon, lat)| {
+                projection
+                    .project(*lon, *lat)
+                    .map(|(u, v)| (x_scale.map_f64(u), y_scale.map_f64(v)))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let mut pts = pixels.into_iter();
+        if let Some((x0, y0)) = pts.next() {
+            path.move_to((x0, y0));
+            for (x, y) in pts {
+                path.line_to((x, y));
+            }
+            path.close_path();
+        }
+    }
+    Some(path)
+}
+
+/// **The shapes a `geo` layer drew, as pixel paths**, for asking which of
+/// them a pointer is on: the hit-test a click on a choropleth and its tip
+/// read. Built from the same batch, channel map and scales the layer was drawn
+/// with, through the path [`GeoRenderer::render`] draws, so a shape is hit
+/// exactly where it is painted (`a_point_inside_a_drawn_shape_hits_its_row`).
+#[derive(Debug, Clone, Default)]
+pub struct GeoFeatures {
+    /// Each drawn feature's row of the batch, with its path in the plot's
+    /// pixels.
+    paths: Vec<(usize, BezPath)>,
+}
+
+impl GeoFeatures {
+    /// The features of `batch` as `channel_map` and `scales` draw them. Empty
+    /// when the plot has no positional scales or the batch no geometry.
+    #[must_use]
+    pub fn of(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
+        let (Some(x_scale), Some(y_scale)) = (scales.get(Channel::X), scales.get(Channel::Y))
+        else {
+            return Self::default();
+        };
+        let Some(geoms) = column_as_string(batch, DEFAULT_GEOMETRY_COLUMN) else {
+            return Self::default();
+        };
+        let projection = channel_map.projection().unwrap_or_default();
+        let paths = geoms
+            .iter()
+            .enumerate()
+            .filter_map(|(row, geom)| {
+                let text = geom.as_deref()?;
+                Some((row, feature_path(text, projection, x_scale, y_scale)?))
+            })
+            .collect();
+        Self { paths }
+    }
+
+    /// The row of the feature under `px`, a point in the plot's pixels, or
+    /// `None` off every shape. A hole in a shape is not the shape, as its fill
+    /// leaves it unpainted. Where two shapes overlap the one drawn last, on
+    /// top, is the one hit.
+    #[must_use]
+    pub fn geo_feature_at(&self, px: kurbo::Point) -> Option<usize> {
+        use kurbo::Shape;
+        self.paths
+            .iter()
+            .rev()
+            .find(|(_, path)| path.winding(px) != 0)
+            .map(|(row, _)| *row)
+    }
+
+    /// How many features were drawn.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    /// Whether no feature was drawn.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
     }
 }
 
@@ -8502,6 +8584,32 @@ mod tests {
             Projection::Equirectangular
         );
         assert_eq!(Projection::from(R::Albers), Projection::Albers);
+    }
+
+    /// **A point inside a drawn shape hits its row, and a point outside every
+    /// shape, or in a shape's hole, hits none.** Two squares side by side, the
+    /// second with a hole wound the other way, as GeoJSON winds one: a point in
+    /// each solid part is that row.
+    #[test]
+    fn a_point_inside_a_drawn_shape_hits_its_row() {
+        const HOLED: &str = r#"{"type":"Polygon","coordinates":[[[20,0],[30,0],[30,10],[20,10],[20,0]],[[24,4],[24,6],[26,6],[26,4],[24,4]]]}"#;
+        let batch = geo_batch(vec![SQUARE, HOLED], None);
+        let cm = ChannelMap::new();
+        let (x_range, y_range) = ((0.0, 600.0), (400.0, 0.0));
+        let mut scales = infer_scales(&batch, &cm, x_range, y_range);
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+        let features = GeoFeatures::of(&batch, &cm, &scales);
+        assert_eq!(features.len(), 2);
+        let px = |lon: f64, lat: f64| {
+            kurbo::Point::new(
+                scales.get(Channel::X).unwrap().map_f64(lon),
+                scales.get(Channel::Y).unwrap().map_f64(lat),
+            )
+        };
+        assert_eq!(features.geo_feature_at(px(5.0, 5.0)), Some(0));
+        assert_eq!(features.geo_feature_at(px(22.0, 5.0)), Some(1));
+        assert_eq!(features.geo_feature_at(px(25.0, 5.0)), None, "the hole");
+        assert_eq!(features.geo_feature_at(px(15.0, 5.0)), None, "between");
     }
 
     #[test]

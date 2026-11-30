@@ -563,6 +563,36 @@ pub fn geometry_keys_in(dir: &Path) -> IndexMap<String, GeometryKey> {
     }
 }
 
+/// The analyst's own column each table of `model` that takes its outlines through a key was
+/// matched from, keyed by that table: the column a click on one of its shapes selects rows by,
+/// read from the Meridian metadata of the relationship [`add_country_join`] writes. A table
+/// whose relationship names no such column is left out, and a click on its shapes selects
+/// nothing.
+#[must_use]
+pub fn source_columns(model: &brightfield_ossie::Model) -> IndexMap<String, String> {
+    let keyed = geometry_keys(model);
+    model
+        .relationships
+        .iter()
+        .filter(|r| keyed.contains_key(&r.from))
+        .filter_map(|r| {
+            let column = r.meta.other.get(SOURCE_COLUMN_EXTRA)?.as_str()?;
+            Some((r.from.clone(), column.to_string()))
+        })
+        .collect()
+}
+
+/// [`source_columns`] of the model file in `dir`, or an empty map when it holds none or one
+/// that does not read, as [`geometry_keys_in`] reads it.
+#[must_use]
+pub fn source_columns_in(dir: &Path) -> IndexMap<String, String> {
+    std::fs::read_to_string(dir.join(crate::discovery::MODEL_FILE))
+        .ok()
+        .and_then(|text| brightfield_ossie::read(&text).ok())
+        .map(|model| source_columns(&model))
+        .unwrap_or_default()
+}
+
 /// The Protocol in `dir` as a choice found it: its steps, and the relationships its model holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Before {

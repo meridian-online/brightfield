@@ -202,6 +202,9 @@ pub struct PlotHandle {
     /// (a histogram's bars are bins, and there is no row under one), and for
     /// a plot whose positional channels are not both plain columns.
     pub hover: Option<HoverLayer>,
+    /// **The shapes this plot's `geo` layer drew**, when it has one — what a
+    /// click on a shape and its tip read. See [`ShapeLayer`].
+    pub shapes: Option<ShapeLayer>,
     /// **This plot's navigated extent has no data beneath it** — its own
     /// marks queried clean and drew zero rows apiece, and it stayed placed
     /// (see the empty-under-navigation fallback in `compose_from_results`)
@@ -383,6 +386,154 @@ impl HoverLayer {
             .find(|(c, _)| *c == channel)
             .map(|(_, col)| col.as_str())
     }
+}
+
+/// **The shapes a plot's `geo` layer drew, and what each one stands for**: the
+/// layer a click on a shape selects through and a pointer resting on one reads.
+///
+/// The layer is the topmost drawn `geo` mark whose fill reads the data, as a
+/// choropleth's does, or the topmost drawn `geo` mark when none does: the
+/// countries behind a choropleth have a literal fill and are not the map's
+/// subject. Each shape's name, value and key are read off the rows the layer
+/// drew, so a tip and a click say what is painted.
+#[derive(Clone, Debug)]
+pub struct ShapeLayer {
+    /// The mark's depth-first index.
+    pub mark: usize,
+    /// The drawn shapes, as pixel paths in the plot's own coordinates.
+    pub features: brightfield_render::mark::GeoFeatures,
+    /// The table the layer reads, when it names one.
+    pub table: Option<String>,
+    /// How the table takes its shapes from a table of shapes through a key,
+    /// when the Protocol's model says so: what a click needs to name the
+    /// rows of the shape clicked.
+    pub key: Option<brightfield_sql::lower::GeometryKey>,
+    /// Each drawn row's value of the shapes' key, when the layer is keyed.
+    pub keys: Vec<Option<String>>,
+    /// Each drawn row's `name`, when the layer's rows carry one.
+    pub names: Vec<Option<String>>,
+    /// Each drawn row's fill value, when the fill reads a number.
+    pub values: Vec<Option<f64>>,
+    /// What the fill value is, as a tip names it: `count`, `sum of amount`.
+    pub value_label: Option<String>,
+    /// Whether the mark asks for a tip (`tip: true`).
+    pub tip: bool,
+}
+
+impl ShapeLayer {
+    /// The row of the shape under `p`, a point in page-local logical pixels,
+    /// on a plot placed at `rect`.
+    #[must_use]
+    pub fn row_at(&self, rect: &Rect, p: kurbo::Point) -> Option<usize> {
+        self.features
+            .geo_feature_at(kurbo::Point::new(p.x - rect.x, p.y - rect.y))
+    }
+}
+
+/// The values of `column` in `batch`, as text, or `None` when the batch has no
+/// such column or it does not cast to text.
+fn text_column(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
+    use arrow::array::{Array, StringArray};
+    let index = batch.schema().index_of(column).ok()?;
+    let cast = arrow::compute::cast(batch.column(index), &arrow::datatypes::DataType::Utf8).ok()?;
+    let strings = cast.as_any().downcast_ref::<StringArray>()?;
+    Some(
+        (0..strings.len())
+            .map(|i| (!strings.is_null(i)).then(|| strings.value(i).to_string()))
+            .collect(),
+    )
+}
+
+/// The values of `column` in `batch`, as numbers, or `None` when the batch has
+/// no such column or it does not cast to a number.
+fn number_column(batch: &RecordBatch, column: &str) -> Option<Vec<Option<f64>>> {
+    use arrow::array::{Array, Float64Array};
+    let index = batch.schema().index_of(column).ok()?;
+    let cast =
+        arrow::compute::cast(batch.column(index), &arrow::datatypes::DataType::Float64).ok()?;
+    let numbers = cast.as_any().downcast_ref::<Float64Array>()?;
+    Some(
+        (0..numbers.len())
+            .map(|i| (!numbers.is_null(i)).then(|| numbers.value(i)))
+            .collect(),
+    )
+}
+
+/// What a mark's `fill:` is, as a tip names its value: the aggregate and its
+/// column (`count`, `sum of amount`), or the column a plain fill reads.
+fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
+    use brightfield_spec::ast::{AggregateFunc, ValueOrParamRef};
+    match mark.options.get(Channel::Fill.wire_name())? {
+        ValueOrParamRef::Value(SpecValue::Aggregate {
+            func: AggregateFunc::Count,
+            ..
+        }) => Some("count".to_string()),
+        ValueOrParamRef::Value(SpecValue::Aggregate {
+            func,
+            column: Some(column),
+        }) => Some(format!("{} of {column}", func.wire_name())),
+        ValueOrParamRef::Value(SpecValue::String(column)) => Some(column.clone()),
+        _ => None,
+    }
+}
+
+/// The [`ShapeLayer`] of a plot, given the marks it drew in draw order, the
+/// batches and channel maps they were drawn with, the plot's scales, and the
+/// tables the Protocol's model says take their shapes through a key.
+fn shape_layer(
+    drawn: &[usize],
+    marks: &[&brightfield_spec::ast::Mark],
+    batches: &[Option<RecordBatch>],
+    maps: &[ChannelMap],
+    scales: &ScaleSet,
+    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+) -> Option<ShapeLayer> {
+    let geo: Vec<usize> = drawn
+        .iter()
+        .copied()
+        .filter(|&mi| marks[mi].kind == MarkKind::Geo)
+        .collect();
+    let mark = geo
+        .iter()
+        .rev()
+        .find(|&&mi| maps[mi].fill_reads_data())
+        .or_else(|| geo.last())
+        .copied()?;
+    let batch = batches.get(mark)?.as_ref()?;
+    let map = &maps[mark];
+    let table = match &marks[mark].data {
+        Some(MarkData::From { source, .. }) => Some(source.clone()),
+        _ => None,
+    };
+    let key = table.as_ref().and_then(|t| keys?.get(t)).cloned();
+    let rows = batch.num_rows();
+    let keys = key
+        .as_ref()
+        .and_then(|k| text_column(batch, &k.shapes_key))
+        .unwrap_or_else(|| vec![None; rows]);
+    let names = text_column(batch, brightfield_sql::lower::SHAPE_NAME_COLUMN)
+        .unwrap_or_else(|| vec![None; rows]);
+    let values = map
+        .get(Channel::Fill)
+        .and_then(|c| number_column(batch, c))
+        .unwrap_or_else(|| vec![None; rows]);
+    let tip = matches!(
+        marks[mark].options.get("tip"),
+        Some(brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::Bool(true)
+        ))
+    );
+    Some(ShapeLayer {
+        mark,
+        features: brightfield_render::mark::GeoFeatures::of(batch, map, scales),
+        table,
+        key,
+        keys,
+        names,
+        values,
+        value_label: fill_label(marks[mark]),
+        tip,
+    })
 }
 
 /// The channels this readout names, in the order it names them.
@@ -1234,6 +1385,11 @@ pub struct LiveDashboard {
     /// dashboard no data file was opened into; a region run then profiles the
     /// rows it reads.
     region_columns: Vec<KnownColumn>,
+    /// The analyst's column each table that takes its shapes through a key was
+    /// matched from, as the model in [`Self::base_dir`] records it
+    /// ([`crate::boundaries::source_columns_in`]): the column a click on one of
+    /// its shapes selects rows by. Empty with no model.
+    source_columns: indexmap::IndexMap<String, String>,
 }
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -1286,6 +1442,7 @@ impl LiveDashboard {
                 mode: Mode::Light,
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
+                source_columns: indexmap::IndexMap::new(),
             }),
         )))
     }
@@ -1298,6 +1455,7 @@ impl LiveDashboard {
         if let Some(dir) = &dash.base_dir {
             let keys = crate::boundaries::geometry_keys_in(dir);
             dash.coordinator.session_mut().set_geometry_keys(keys);
+            dash.source_columns = crate::boundaries::source_columns_in(dir);
         }
         dash
     }
@@ -1362,6 +1520,7 @@ impl LiveDashboard {
                 mode: Mode::Light,
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
+                source_columns: indexmap::IndexMap::new(),
             }),
         )))
     }
@@ -1909,6 +2068,54 @@ impl LiveDashboard {
         probe: &NearestProbe,
     ) -> Result<NearestRead, brightfield_engine::error::EngineError> {
         self.coordinator.session_mut().nearest_row(mark, probe)
+    }
+
+    /// **The clause a click on row `row` of `shapes` selects**: every row of
+    /// the layer's table matched to that shape, named by the analyst's own
+    /// column, so the other plots, which read that column, narrow to them.
+    ///
+    /// A country written two ways ("UK" and "United Kingdom") is one shape,
+    /// and the clause holds both spellings, read from the table as they are
+    /// written (`a_click_selects_every_spelling_of_the_country`). `None` when
+    /// the layer is not keyed, the model names no column it was matched from,
+    /// the shape has no key, or no row matched it.
+    pub fn shape_clause(
+        &mut self,
+        shapes: &ShapeLayer,
+        row: usize,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        use brightfield_sql::ir::ScalarValue;
+        let table = shapes.table.as_ref()?;
+        let key = shapes.key.as_ref()?;
+        let column = self.source_columns.get(table)?;
+        let value = shapes.keys.get(row)?.as_ref()?;
+        let quote = crate::sql_ident::quote;
+        let sql = format!(
+            "SELECT DISTINCT CAST({col} AS VARCHAR) FROM {table} WHERE {key} = '{value}' AND {col} IS NOT NULL ORDER BY 1",
+            col = quote(column),
+            table = quote(table),
+            key = quote(&key.key),
+            value = value.replace('\'', "''"),
+        );
+        let batches = match self.coordinator.session_mut().execute_uncached(&sql) {
+            Ok(batches) => batches,
+            Err(e) => {
+                eprintln!("warning: the rows of the shape clicked could not be read: {e}");
+                return None;
+            }
+        };
+        let values: Vec<ScalarValue> = batches
+            .iter()
+            .filter_map(|batch| text_column(batch, batch.schema().field(0).name()))
+            .flatten()
+            .flatten()
+            .map(ScalarValue::Text)
+            .collect();
+        (!values.is_empty()).then(|| brightfield_engine::SqlPredicate::Point {
+            column: quote(column),
+            values,
+            meta: None,
+        })
     }
 
     /// How many DuckDB executes this dashboard's session has performed.
@@ -3117,6 +3324,14 @@ fn compose_from_results(
                     y_field: b.channels.y.clone(),
                 });
             let hover = hover_layer(&drawn, &marks, &channel_maps, &scales, &tick_formats);
+            let shapes = shape_layer(
+                &drawn,
+                &marks,
+                &batches,
+                &channel_maps,
+                &scales,
+                session.map(Session::geometry_keys),
+            );
             plots.push(PlotHandle {
                 path: plot.path.clone(),
                 rect,
@@ -3138,6 +3353,7 @@ fn compose_from_results(
                 sample: plot_sample,
                 rows_past,
                 hover,
+                shapes,
                 navigated_empty,
                 // Set by `ink_committed_selections` alone — a one-shot
                 // composition has no session to hold a selection and does not

@@ -4280,6 +4280,21 @@ impl ChartDoc {
         self.live.as_ref()?.region_clause_at(handle, local)
     }
 
+    /// The selection a click at page-local `p` on plot `plot` makes on the
+    /// shape drawn there, or `None` off every shape — see
+    /// [`LiveDashboard::shape_clause`]. `None` on a document with no live
+    /// session.
+    pub fn shape_clause_at(
+        &mut self,
+        plot: usize,
+        p: kurbo::Point,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        let handle = self.composed.plots.get(plot)?;
+        let shapes = handle.shapes.as_ref()?;
+        let row = shapes.row_at(&handle.rect, p)?;
+        self.live.as_mut()?.shape_clause(shapes, row)
+    }
+
     /// **The SQL the gestures on this chart are currently holding**, as one
     /// line — `$brush = ("temp" >= 8.6 AND "temp" <= 15.2)`, several selections
     /// joined by ` · `. `None` when nothing is held, which is what makes a

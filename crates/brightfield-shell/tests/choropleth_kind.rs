@@ -6,80 +6,20 @@
 //! which becomes `arc` under the runner variable. The bundled countries are
 //! read from the Protocol's own folder, so a run needs no network.
 
+#[path = "support/orders_protocol.rs"]
+mod orders_protocol;
+
 use std::path::{Path, PathBuf};
 
-use brightfield_engine::{ColumnProfile, SemanticType};
+use brightfield_engine::SemanticType;
 use brightfield_shell::boundaries::{
     add_countries, geometry_keys_in, undo, Added, CountryForm, COUNTRIES, COUNTRY_NAMES,
 };
 use brightfield_shell::chart_kinds::{self, choose_choropleth, choropleth_offer};
 use brightfield_shell::operation::record_sql;
-use brightfield_shell::run::{arc_with_args, Runner};
-use brightfield_spec::{parse_spec, Format, ParseWarning};
-
-fn runner() -> Runner {
-    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
-}
-
-/// A directory of this test's own, removed when the test ends.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("bf-choropleth-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a temp directory");
-        Self(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// A profiled column of `type_name`, with values and no label.
-fn column(name: &str, type_name: &str) -> ColumnProfile {
-    ColumnProfile {
-        name: name.to_string(),
-        type_name: type_name.to_string(),
-        non_null: 6,
-        nulls: 0,
-        distinct: 4,
-        min: None,
-        max: None,
-        semantic: SemanticType::NotAsked,
-        moments: None,
-    }
-}
-
-/// The profile of [`orders`]: an id, a column of countries by name, and an amount.
-fn order_columns() -> Vec<ColumnProfile> {
-    vec![
-        column("id", "INTEGER"),
-        column("country", "VARCHAR"),
-        column("amount", "DOUBLE"),
-    ]
-}
-
-/// A Protocol holding the step `orders`, recorded and not yet run: an id, a country by name, and
-/// an amount on each row, one row's country (`Unspecified`) matching no country.
-fn orders(name: &str) -> (TempDir, PathBuf) {
-    let keep = TempDir::new(name);
-    let out = arc_with_args(&runner(), &keep.0, &["init", "shop"]);
-    assert!(out.succeeded, "arc init: {}", out.stderr);
-    let dir = keep.0.join("shop");
-    record_sql(
-        &runner(),
-        &dir,
-        "SELECT * FROM (VALUES (1, 'France', 10.0), (2, 'UK', 5.0), (3, 'United Kingdom', 2.5), \
-         (4, 'Spain', 1.0), (5, 'Unspecified', 4.0), (6, 'France', 3.0)) AS v(id, country, amount)",
-        "orders",
-    )
-    .expect("the orders step");
-    (keep, dir)
-}
+use brightfield_shell::run::arc_with_args;
+use brightfield_spec::{parse_spec, Format};
+use orders_protocol::{column, order_columns, orders, query, runner, TempDir};
 
 fn step_names(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
@@ -93,17 +33,6 @@ fn step_names(dir: &Path) -> Vec<String> {
 
 fn model_text(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("model.ossie.yaml")).ok()
-}
-
-/// The rows of `sql` over the Protocol's database.
-fn query(dir: &Path, sql: &str) -> Vec<serde_json::Value> {
-    let out = arc_with_args(&runner(), dir, &["sql", "query", sql]);
-    assert!(out.succeeded, "{sql}: {}", out.stderr);
-    let answer: serde_json::Value = serde_json::from_str(&out.stdout).expect("arc answers JSON");
-    answer["results"][0]["rows"]
-        .as_array()
-        .expect("rows")
-        .clone()
 }
 
 #[test]
@@ -321,18 +250,9 @@ fn choosing_it_writes_the_sources_the_join_and_a_plain_mosaic_plot() {
     let source = format!("data:\n  orders: []\n{block}");
     let parsed = parse_spec(&source, Format::Yaml)
         .unwrap_or_else(|e| panic!("the block parses: {e}\n{source}"));
-    // Two warnings are known, both on words that are Mosaic's: this build draws no `tip` on any
-    // mark yet, and its geo layer does not take a `select: toggle` click yet. Any other warning
-    // is the block's own.
-    let warnings: Vec<&ParseWarning> = parsed
-        .warnings
-        .iter()
-        .filter(|w| {
-            !matches!(w, ParseWarning::UnconsumedMarkOption { mark, key } if mark == "geo" && key == "tip")
-                && !matches!(w, ParseWarning::Unimplemented { name, .. } if name == "toggle")
-        })
-        .collect();
-    assert!(warnings.is_empty(), "{warnings:?}\n{block}");
+    // The geo layer's `tip` and the plot's `select: toggle` are both read, so the block parses
+    // without a warning.
+    assert!(parsed.warnings.is_empty(), "{:?}\n{block}", parsed.warnings);
 
     let yaml: serde_yaml::Value = serde_yaml::from_str(block).expect("the block is YAML");
     let mut found = Vec::new();

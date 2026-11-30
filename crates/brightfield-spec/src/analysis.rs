@@ -975,6 +975,9 @@ pub fn validate_crossfilter_columns(spec: &Spec) -> Result<(), ParseError> {
             BrushKind::IntervalX | BrushKind::PointX => vec![&b.channels.x],
             BrushKind::IntervalY | BrushKind::PointY => vec![&b.channels.y],
             BrushKind::IntervalXY | BrushKind::Point => vec![&b.channels.x, &b.channels.y],
+            // The clicked shape's rows are named by a column of the model, not
+            // of a channel, so there is nothing here to check.
+            BrushKind::Shape => Vec::new(),
         };
         // An expression's columns are not read out of its text, so whether a
         // subscriber exposes them is left to the runtime binder, as it is for
@@ -1670,6 +1673,10 @@ pub enum BrushKind {
     PointX,
     /// Y-channel point selection (toggleY): `y = <clicked value>`.
     PointY,
+    /// A click on a shape (`toggle` on a plot holding a `geo` mark): the rows
+    /// of the clicked shape. Which column those rows are named by is not a
+    /// channel of the plot; the window reads it from the Protocol's model.
+    Shape,
 }
 
 impl BrushKind {
@@ -1818,6 +1825,11 @@ fn collect_brushable_bindings(
             // — and this is what makes it true.
             let curved = crate::layout::resolve_projection(p)
                 .is_some_and(|proj| !proj.axes_invert_separately());
+            // A `toggle` on a plot that draws shapes is a click on a shape.
+            let draws_shapes = p
+                .items
+                .iter()
+                .any(|item| matches!(item, Component::Mark(m) if m.kind == MarkKind::Geo));
             // Mirror `collect_interactor_bindings`'s convention: each item
             // position contributes `/plot[i]` to the path, then the matched
             // Interactor branch appends `/interactor[kind]`. The synthetic
@@ -1827,7 +1839,10 @@ fn collect_brushable_bindings(
                 let item_path = format!("{path}/plot[{i}]");
                 match item {
                     Component::Interactor(intc) => {
-                        let Some(kind) = BrushKind::from_interactor_kind(intc.kind) else {
+                        let shape = draws_shapes && intc.kind == InteractorKind::Toggle;
+                        let Some(kind) = BrushKind::from_interactor_kind(intc.kind)
+                            .or(shape.then_some(BrushKind::Shape))
+                        else {
                             continue;
                         };
                         if curved
