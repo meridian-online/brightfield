@@ -72,7 +72,7 @@ hconcat:
         as: $sel
       title: Orders, by country, on the map
       colorScheme: blues
-      colorScale: linear
+      colorScale: log
       projectionType: equirectangular
       width: 380
       height: 200
