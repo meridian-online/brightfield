@@ -137,7 +137,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_bytes(&self) -> Vec<u8> {

@@ -3,7 +3,7 @@
 //!
 //! Save spells the chart's `file:` as the caller spelled the data file, so a
 //! file opened as `data/housing.csv` leaves `file: 'data/housing.csv'` in a
-//! chart that sits one folder below it, in `panels/`. That spelling is relative
+//! chart that sits one folder below it, in `dashboards/`. That spelling is relative
 //! to the working directory of the launch that saved it. A reopen has to
 //! resolve it to the data file the Protocol names, from the same working
 //! directory and from another one — a front-door row reopens a Protocol by its
@@ -281,12 +281,12 @@ fn open_and_save(data: &str) -> String {
     window.transpose();
     window.throw("population", ScaleType::Log);
     window.save();
-    // The chart sits under `panels/` beside the Protocol, which is beside the
+    // The chart sits under `dashboards/` beside the Protocol, which is beside the
     // data file as the caller spelled it.
     let chart = Path::new(data)
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-        .join("panels")
+        .join("dashboards")
         .join("california_housing_sample.yaml");
     std::fs::read_to_string(&chart).unwrap_or_else(|e| panic!("read {}: {e}", chart.display()))
 }
@@ -340,7 +340,7 @@ fn assert_reopens_over(manifest: &str, expected: &Path) {
 /// ```text
 /// <root>/data/arcform.yaml
 /// <root>/data/california_housing_sample.csv
-/// <root>/data/panels/california_housing_sample.yaml   file: 'data/california_housing_sample.csv'
+/// <root>/data/dashboards/california_housing_sample.yaml   file: 'data/california_housing_sample.csv'
 /// ```
 #[test]
 fn a_protocol_saved_from_a_relative_path_reopens_from_the_same_directory() {

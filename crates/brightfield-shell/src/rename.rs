@@ -344,7 +344,7 @@ pub fn follow_a_move(dir: &Path) -> Vec<String> {
 /// Rewrite each source path in the Protocol in `dir` that is written relative to its folder and
 /// points outside it, so it points from `dir` at the file it pointed at from `was`: the paths in
 /// `packages/*/datapackage.json`, in `.sources.json`, and in the model. The data each saved chart
-/// under `panels/` reads, an absolute path inside the folder, is pointed inside `dir`, and so is a
+/// under `charts/`, `dashboards/` and (saved by an earlier build) `panels/` reads, an absolute path inside the folder, is pointed inside `dir`, and so is a
 /// source file inside the folder that a load step's SQL or `.sources.json` names by its absolute
 /// path (`a_source_inside_the_protocol_follows_a_rename`). Answers how many were rewritten. A
 /// file that is not there is passed over.
@@ -359,7 +359,9 @@ pub fn repair(dir: &Path, was: &Path) -> Result<usize, String> {
     count += repair_packages(dir, was)?;
     count += repair_sources(dir, was)?;
     count += repair_model(dir, was)?;
-    count += repair_panels(&dir.join("panels"), dir, was)?;
+    for folder in ["panels", "charts", "dashboards"] {
+        count += repair_panels(&dir.join(folder), dir, was)?;
+    }
     count += repair_step_sql(&dir.join("models"), dir, was)?;
     Ok(count)
 }
@@ -443,7 +445,7 @@ fn moved_sql_literals(sql: &str, dir: &Path, was: &Path) -> (String, usize) {
 
 /// The data a saved chart reads, which Save writes as an absolute path to the grid copy inside the
 /// Protocol (`.grid/<table>.parquet`): each `file:` naming a place inside `was` is written again
-/// inside `dir`. Every chart file under `panels/` is read, the folders of table and join grids'
+/// inside `dir`. Every chart file under those folders is read, the folders of table and join grids'
 /// charts included; each other line is kept as it was.
 fn repair_panels(panels: &Path, dir: &Path, was: &Path) -> Result<usize, String> {
     let Ok(entries) = std::fs::read_dir(panels) else {

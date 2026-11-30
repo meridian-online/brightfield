@@ -95,7 +95,7 @@ struct Window {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder, where Save writes `panels/`.
+    /// The data file's folder, where Save writes `dashboards/`.
     folder: std::path::PathBuf,
     /// The text the frame before drew.
     texts: Vec<text_ink::DrawnText>,
@@ -637,8 +637,8 @@ fn save_writes_the_kept_column_and_not_the_one_backed_out_of() {
         "a Save that wrote the chart left the mark"
     );
 
-    let chart = std::fs::read_dir(win.folder.join("panels"))
-        .expect("Save wrote a panels folder")
+    let chart = std::fs::read_dir(win.folder.join("dashboards"))
+        .expect("Save wrote a dashboards folder")
         .filter_map(Result::ok)
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "yaml"))
@@ -692,8 +692,8 @@ fn a_column_kept_after_the_cursor_passed_others_saves_the_edits_the_kept_spec_ne
         .expect("a data file's window has a Protocol to save")
         .expect("the Protocol saves");
 
-    let chart = std::fs::read_dir(win.folder.join("panels"))
-        .expect("Save wrote a panels folder")
+    let chart = std::fs::read_dir(win.folder.join("dashboards"))
+        .expect("Save wrote a dashboards folder")
         .filter_map(Result::ok)
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "yaml"))

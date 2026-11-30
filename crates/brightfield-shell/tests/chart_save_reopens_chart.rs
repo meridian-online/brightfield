@@ -1,7 +1,7 @@
 //! **Reopening a saved Protocol draws the chart file Save wrote beside it.**
 //!
 //! Opening a saved Protocol read the manifest to find the data file, threw it
-//! away and generated the dashboard again, so the chart in `panels/` was on
+//! away and generated the dashboard again, so the chart in `dashboards/` was on
 //! disk and unread: a scale switch saved yesterday was linear again today. The
 //! Protocol still opens as its data file — that is what gives the window its
 //! rails and the Protocol Save writes again — and the chart file, when it is
@@ -80,7 +80,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// Held last so the folder outlives the window.
     _root: TempDir,
@@ -133,7 +133,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_text(&self) -> String {
@@ -592,9 +592,9 @@ fn an_edit_made_to_the_reopened_chart_file_from_outside_is_noticed() {
 #[test]
 fn a_saved_protocol_with_no_chart_file_opens_with_a_generated_dashboard() {
     let saved = saved_with_log("ac4", &["population"]);
-    std::fs::remove_dir_all(saved.folder.join("panels")).expect("remove the chart");
+    std::fs::remove_dir_all(saved.folder.join("dashboards")).expect("remove the chart");
     let files = saved.files();
-    assert!(!files.iter().any(|f| f.starts_with("panels")));
+    assert!(!files.iter().any(|f| f.starts_with("dashboards")));
 
     let mut reopened = saved.reopen();
     reopened.transpose();

@@ -350,21 +350,58 @@ const NEEDS_PLACES: &[Requirement] = &[
 const NEEDS_MODEL_TABLE: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelTable))];
 const NEEDS_MODEL_JOIN: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelJoin))];
 // The node's activities. Grid and Chart look at a table or view; Relate is the
-// model's, and a model relates two sources or more.
-const NEEDS_GRID: &[Requirement] = &[Requirement::new(
-    Need::Selected(Selected::NodeRows),
-    "Grid needs a table or view in focus.",
-)];
+// model's, and a model relates two sources or more. A node other than the held
+// table has its rows read from a run of the Protocol's folder, which a data
+// file opened and not yet saved does not have.
+const NEEDS_GRID: &[Requirement] = &[
+    Requirement::new(
+        Need::Selected(Selected::NodeRows),
+        "Grid needs a table or view in focus.",
+    ),
+    Requirement::new(
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to see the rows of this node.",
+    ),
+];
 const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
     Requirement::new(
         Need::Selected(Selected::NodeRows),
         "Chart needs a table or view in focus.",
     ),
     Requirement::new(
-        Need::Condition(Condition::ChartReadsFocus),
-        "There is no chart to show for this node yet.",
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to chart this node.",
+    ),
+    // The model and the panel tiles hold rows of their own, and show the one
+    // chart the window holds over them.
+    Requirement::new(
+        Need::Condition(Condition::ChartOpens),
+        "Chart needs a table of the Protocol's own: the model and the panels open no other chart.",
     ),
 ];
+// A new chart starts over the rows of the node in focus, as Chart does.
+const NEEDS_NEW_CHART: &[Requirement] = &[
+    Requirement::new(
+        Need::Selected(Selected::NodeRows),
+        "New chart needs a table or view in focus.",
+    ),
+    Requirement::new(
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to chart this node.",
+    ),
+    // A draft is drawn over a Protocol's own table, which neither the model
+    // nor the panel tiles hold.
+    Requirement::new(
+        Need::Condition(Condition::DraftOpens),
+        "New chart needs a table of the Protocol's own: the model and the panels start no chart.",
+    ),
+];
+// A chart is renamed by its file's name, or a draft's by the name its Save
+// takes: the table's own generated dashboard is named for the table.
+const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
+    Need::Condition(Condition::ChartToRename),
+    "Rename chart needs a new or saved chart on the canvas.",
+)];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
     "Relate needs two sources.",
@@ -1714,6 +1751,39 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Show the chart that reads the table or view in focus",
             scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 3, motor_note: "⌘⌥ and C for chart; a bare c is the chart grammar's, and ⌥C the Connect tab" }),
         },
+        // A new chart over the node in focus, on the suggestion four-square,
+        // whatever charts already read it. It writes nothing until a Save.
+        VerbEntry {
+            longname: "new-chart",
+            label: "New chart",
+            needs: NEEDS_NEW_CHART,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-alt-n")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Start a new chart over the table or view in focus",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "⌘⌥ and N for a new chart beside ⌘⌥C's Chart; ⌘N alone is New Protocol" }),
+        },
+        // Rename the chart on the canvas: a saved chart's file, and the
+        // dashboards that arrange it, or a new chart's name before its Save.
+        // F2 renames the Protocol, so the chart's rename is ⇧F2 beside it;
+        // global, as rename-protocol is, since no text field reads a function
+        // key. A rename writes no step, so View, as rename-protocol is.
+        VerbEntry {
+            longname: "rename-chart",
+            label: "Rename chart",
+            needs: NEEDS_RENAME_CHART,
+            tier: CommandTier::View,
+            binding_specs: vec![global("shift-f2")],
+            scope_applicability: vec![Dashboard, View],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Rename the chart on the canvas, and the dashboards that arrange it follow",
+            scores: Some(Scores { frequency: 1, mnemonic: 2, convention: 3, motor_note: "shift-f2, beside f2's rename of the Protocol" }),
+        },
         VerbEntry {
             longname: "relate",
             label: "Relate",
@@ -2700,6 +2770,8 @@ mod tests {
             "toggle-ribbon",
             "show-grid",
             "show-chart",
+            "new-chart",
+            "rename-chart",
             "relate",
             "quick-open",
             "toggle-inspector-rail",

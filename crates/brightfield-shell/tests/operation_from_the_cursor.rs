@@ -462,7 +462,7 @@ fn model(folder: &Path, name: &str) -> String {
 
 /// The chart the Save wrote reads the load's table, and no generated step.
 fn saved_chart_reads_the_load(folder: &Path) {
-    let chart = std::fs::read_to_string(folder.join("panels").join(format!("{ROOT}.yaml")))
+    let chart = std::fs::read_to_string(folder.join("dashboards").join(format!("{ROOT}.yaml")))
         .expect("the chart file was written");
     assert!(chart.contains(ROOT), "{chart}");
     assert!(

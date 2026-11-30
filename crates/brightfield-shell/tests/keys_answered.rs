@@ -114,3 +114,26 @@ fn the_palette_chord_opens_it_from_a_text_field() {
     assert_eq!(win.app.open_overlay(), Some("palette"));
     assert_eq!(win.answered, ["open-palette"]);
 }
+
+/// ⌥⌘N is New chart: over a table it opens a draft on the suggestion
+/// four-square, and on the front door, with no table in focus, it says why and
+/// is not answered.
+#[test]
+fn cmd_alt_n_is_new_chart_and_answers() {
+    use brightfield_keys::activity::NEW_CHART;
+    use brightfield_shell::window::CanvasHolds;
+    let mut win = scenes::data_file();
+    let table = win.app.protocol_model().table().cloned().expect("a table");
+    win.press("cmd-alt-n");
+    assert_eq!(win.answered, [NEW_CHART]);
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Draft { table });
+    assert!(win.app.four_square_cells().is_some());
+
+    let mut door = scenes::door();
+    door.press("cmd-alt-n");
+    assert!(door.answered.is_empty(), "a refused key is not answered");
+    assert_eq!(
+        door.app.menu_said(),
+        Some("New chart needs a table or view in focus.")
+    );
+}

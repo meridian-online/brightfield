@@ -150,6 +150,7 @@ fn the_panel_marks_a_version_not_on_this_machine_and_will_not_read_it() {
         Some(Source {
             store,
             file: fixture.dir.join(SINCE),
+            older: None,
             dir: fixture.dir.clone(),
         }),
         true,

@@ -275,6 +275,11 @@ pub enum Place {
         /// The table it reads.
         table: AssetId,
     },
+    /// A draft chart, no file holds yet, over the table it reads.
+    Draft {
+        /// The node whose table the draft reads.
+        table: AssetId,
+    },
 }
 
 impl Place {
@@ -294,6 +299,9 @@ impl Place {
                 node: node.clone(),
                 table: table.clone(),
             }),
+            CanvasHolds::Draft { table } => Some(Self::Draft {
+                table: table.clone(),
+            }),
             CanvasHolds::Chart => None,
         }
     }
@@ -311,15 +319,19 @@ impl Place {
                 node: node.clone(),
                 table: table.clone(),
             },
+            Self::Draft { table } => CanvasHolds::Draft {
+                table: table.clone(),
+            },
         }
     }
 
-    /// The node the place shows, when it shows one: the graph shows them all.
+    /// The node the place shows, when it shows one: the graph shows them all,
+    /// and a draft shows the table it reads.
     #[must_use]
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
             Self::Graph => None,
-            Self::Grid(node) | Self::Chart { node, .. } => Some(node),
+            Self::Grid(node) | Self::Chart { node, .. } | Self::Draft { table: node } => Some(node),
         }
     }
 
@@ -329,7 +341,7 @@ impl Place {
         match self {
             Self::Graph => "Graph",
             Self::Grid(_) => "Grid",
-            Self::Chart { .. } => "Chart",
+            Self::Chart { .. } | Self::Draft { .. } => "Chart",
         }
     }
 }

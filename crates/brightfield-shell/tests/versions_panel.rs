@@ -121,7 +121,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// The root of the store the window records into, outside `folder`.
     history_root: PathBuf,
@@ -193,7 +193,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_text(&self) -> String {
@@ -1172,7 +1172,7 @@ fn the_head_line_names_the_file_the_count_the_prune_rule_and_the_store() {
     s.pin_clock(SAME_DAY);
     s.show_versions();
     let want = format!(
-        "panels/{CHART_FILE} \u{b7} 2 versions kept of 50 \u{b7} the oldest is dropped first \
+        "dashboards/{CHART_FILE} \u{b7} 2 versions kept of 50 \u{b7} the oldest is dropped first \
          \u{b7} kept in ~/.arcform/history, outside the data folder"
     );
     assert!(

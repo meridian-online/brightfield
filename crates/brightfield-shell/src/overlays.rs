@@ -944,6 +944,10 @@ pub const MOVE_TO_FOLDER_QUESTION_TITLE: &str =
 /// which opens the Protocol afresh and replaces what its canvas shows.
 pub const RELOAD_QUESTION_TITLE: &str = "Save before reloading?";
 
+/// The headline of the question asked before the window leaves the chart it shows: for another
+/// node of the Protocol, another chart, or by closing its place.
+pub const MOVING_NODE_QUESTION_TITLE: &str = "Save before leaving this chart?";
+
 /// What the close question is asked before: the window closing or the Protocol left, or its
 /// folder renamed or moved, after which the window opens it again where it now is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -964,6 +968,9 @@ pub enum AskedBefore {
     MovingToNewFolder,
     /// Reading the Protocol's data again from its file, which opens it afresh.
     Reloading,
+    /// Leaving the chart the canvas shows for another node, or another chart,
+    /// or closing its place: the chart document is replaced.
+    MovingNode,
 }
 
 /// How many rows the list of unsaved edits takes at most: the two the accepted
@@ -1019,6 +1026,7 @@ impl CloseQuestion {
             AskedBefore::Making => MAKE_QUESTION_TITLE,
             AskedBefore::MovingToNewFolder => MOVE_TO_FOLDER_QUESTION_TITLE,
             AskedBefore::Reloading => RELOAD_QUESTION_TITLE,
+            AskedBefore::MovingNode => MOVING_NODE_QUESTION_TITLE,
         }
     }
 
@@ -1059,6 +1067,10 @@ impl CloseQuestion {
             (AskedBefore::Reloading, CloseAnswer::SaveAndClose) => "Save and reload",
             (AskedBefore::Reloading, CloseAnswer::CloseWithoutSaving) => {
                 "Keep as a version and reload"
+            }
+            (AskedBefore::MovingNode, CloseAnswer::SaveAndClose) => "Save and leave",
+            (AskedBefore::MovingNode, CloseAnswer::CloseWithoutSaving) => {
+                "Keep as a version and leave"
             }
             _ => CLOSE_ANSWERS
                 .iter()

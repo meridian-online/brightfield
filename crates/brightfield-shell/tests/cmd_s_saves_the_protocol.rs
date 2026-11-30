@@ -229,6 +229,18 @@ impl Window {
             "Cmd+S {from} took the unsaved mark off the title: {}",
             self.app.title()
         );
+        self.assert_nothing_under_panels(from);
+    }
+
+    /// Assert a Save wrote nothing under `panels/`, which holds only what an agent or an earlier
+    /// Brightfield wrote.
+    fn assert_nothing_under_panels(&self, from: &str) {
+        assert!(
+            !self.dir().join("panels").exists(),
+            "Cmd+S {from} wrote under panels/: {:?}",
+            std::fs::read_dir(self.dir().join("panels"))
+                .map(|e| e.flatten().map(|e| e.path()).collect::<Vec<_>>())
+        );
     }
 
     fn said(&self) -> String {
@@ -271,7 +283,7 @@ impl Window {
 /// The modification time of `arcform.yaml` and of each file under `panels/` and `models/`.
 fn modification_times(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
     let mut files = vec![dir.join("arcform.yaml")];
-    for sub in ["panels", "models"] {
+    for sub in ["dashboards", "panels", "models"] {
         if let Ok(entries) = std::fs::read_dir(dir.join(sub)) {
             files.extend(entries.flatten().map(|e| e.path()));
         }
@@ -300,6 +312,21 @@ fn cmd_s_on_the_dashboard_records_a_kept_filter() {
     win.cmd_s();
 
     win.assert_saved("on the dashboard");
+}
+
+#[test]
+fn nothing_is_written_under_panels_by_any_save() {
+    let mut win = Window::opened("cmd_s_no_panels");
+    win.keep_filter();
+
+    win.cmd_s();
+
+    win.assert_nothing_under_panels("on the dashboard");
+    assert!(
+        brightfield_model::panel_capture::dashboard_file(&win.dir(), "cmd_s_no_panels").is_file(),
+        "the dashboard is under dashboards/: {}",
+        win.said()
+    );
 }
 
 #[test]
@@ -994,11 +1021,11 @@ fn run_on_a_joins_grid_runs_the_protocol_and_shows_its_run() {
 fn a_joins_chart_is_saved_apart_from_the_tables_and_read_back() {
     let (mut win, join) = joined_grid("cmd_s_join_chart");
     // A table's panel of the same name as the join, which the join's chart must not touch.
-    let panels = win.dir().join("panels");
-    std::fs::create_dir_all(&panels).expect("the panels folder");
-    let table_panel = brightfield_model::panel_capture::panel_file(&win.dir(), &join);
+    let panels = win.dir().join("dashboards");
+    std::fs::create_dir_all(&panels).expect("the dashboards folder");
+    let table_panel = brightfield_model::panel_capture::dashboard_file(&win.dir(), &join);
     std::fs::write(&table_panel, "# a table's panel\n").expect("the table's panel writes");
-    let join_panel = brightfield_model::panel_capture::join_panel_file(&win.dir(), &join);
+    let join_panel = brightfield_model::panel_capture::join_dashboard_file(&win.dir(), &join);
 
     throw_a_log_scale(&mut win);
 
@@ -1009,6 +1036,7 @@ fn a_joins_chart_is_saved_apart_from_the_tables_and_read_back() {
         "Cmd+S saved the join's chart: {}",
         win.said()
     );
+    win.assert_nothing_under_panels("on a join's chart");
     let saved = std::fs::read_to_string(&join_panel).expect("the join's chart is written");
     assert!(saved.contains("log"), "{saved}");
     assert_eq!(
@@ -1248,8 +1276,8 @@ fn a_step_reading_a_step_of_another_table_reads_from_the_second_tables_grid() {
 fn a_saved_chart_that_will_not_read_opens_the_rows_on_their_dashboard_and_warns() {
     use brightfield_render::model_scene::Selection;
     let mut win = orders_and_stores("cmd_s_unread_chart", "orders");
-    let chart = brightfield_model::panel_capture::table_panel_file(&win.dir(), "orders");
-    std::fs::create_dir_all(chart.parent().expect("a parent")).expect("panels/tables/");
+    let chart = brightfield_model::panel_capture::table_dashboard_file(&win.dir(), "orders");
+    std::fs::create_dir_all(chart.parent().expect("a parent")).expect("dashboards/tables/");
     let broken = "data: [unclosed\n";
     std::fs::write(&chart, broken).expect("the broken chart writes");
 
@@ -1281,15 +1309,35 @@ fn a_saved_chart_that_will_not_read_opens_the_rows_on_their_dashboard_and_warns(
 }
 
 #[test]
+fn an_older_chart_that_will_not_read_is_the_file_the_warning_names() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = orders_and_stores("cmd_s_unread_older_chart", "orders");
+    let older = brightfield_model::panel_capture::table_panel_file(&win.dir(), "orders");
+    std::fs::create_dir_all(older.parent().expect("a parent")).expect("panels/tables/");
+    std::fs::write(&older, "data: [unclosed\n").expect("the broken chart writes");
+
+    open_in_grid(&mut win, Selection::Dataset("orders".into()));
+
+    let older_name = older.display().to_string();
+    assert!(
+        win.app.notifications().iter().any(|n| n.title
+            == "The saved chart for these rows could not be read"
+            && n.body.as_deref().is_some_and(|b| b.contains(&older_name))),
+        "the warning names the older file that was tried: {}",
+        win.said()
+    );
+}
+
+#[test]
 fn a_table_named_as_its_protocol_keeps_its_chart_apart_from_the_protocols_panel() {
     use brightfield_render::model_scene::Selection;
     let name = "cmd_s_named_orders";
     let mut win = orders_and_stores(name, name);
-    let own = brightfield_model::panel_capture::panel_file(&win.dir(), name);
-    std::fs::create_dir_all(own.parent().expect("a parent")).expect("panels/");
+    let own = brightfield_model::panel_capture::dashboard_file(&win.dir(), name);
+    std::fs::create_dir_all(own.parent().expect("a parent")).expect("dashboards/");
     let own_text = "# the Protocol's own panel\n";
     std::fs::write(&own, own_text).expect("the Protocol's panel writes");
-    let table_chart = std::path::absolute(brightfield_model::panel_capture::table_panel_file(
+    let table_chart = std::path::absolute(brightfield_model::panel_capture::table_dashboard_file(
         &win.dir(),
         name,
     ))
@@ -1309,6 +1357,7 @@ fn a_table_named_as_its_protocol_keeps_its_chart_apart_from_the_protocols_panel(
         "Cmd+S saved the table's chart: {}",
         win.said()
     );
+    win.assert_nothing_under_panels("on a table's chart");
     let saved = std::fs::read_to_string(&table_chart).expect("the table's chart is written");
     assert!(saved.contains("log"), "{saved}");
     assert_eq!(
@@ -1345,7 +1394,7 @@ fn opened_past_an_unread_chart(name: &str, how: Unread) -> (Window, PathBuf, Str
         .set_history(Some(brightfield_protocol::HistoryStore::At(
             scratch().join("history"),
         )));
-    let chart = std::path::absolute(brightfield_model::panel_capture::table_panel_file(
+    let chart = std::path::absolute(brightfield_model::panel_capture::table_dashboard_file(
         &win.dir(),
         "orders",
     ))
@@ -1368,7 +1417,7 @@ fn opened_past_an_unread_chart(name: &str, how: Unread) -> (Window, PathBuf, Str
             text.replace("from: \"opened\"", "from: \"gone\"")
         }
     };
-    std::fs::create_dir_all(chart.parent().expect("a parent")).expect("panels/tables/");
+    std::fs::create_dir_all(chart.parent().expect("a parent")).expect("dashboards/tables/");
     std::fs::write(&chart, &broken).expect("the unread chart writes");
 
     open_in_grid(&mut win, Selection::Dataset("orders".into()));

@@ -80,7 +80,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// The root of the store the window records into, outside `folder`.
     history_root: PathBuf,
@@ -117,7 +117,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_text(&self) -> String {
@@ -362,7 +362,7 @@ fn two_saves_inside_the_merge_window_are_two_saves_and_two_lines_in_the_log() {
     let logged: Vec<String> = arc::spec::read_log(&session.folder)
         .expect("the log reads")
         .into_iter()
-        .filter(|line| line.file == format!("panels/{CHART_FILE}") && line.kind == "save")
+        .filter(|line| line.file == format!("dashboards/{CHART_FILE}") && line.kind == "save")
         .map(|line| line.version)
         .collect();
     let recorded: Vec<String> = session
@@ -462,7 +462,7 @@ fn the_protocols_own_history_lists_what_it_listed_before_two_saves() {
 // ---------------------------------------------------------------------------
 
 /// **AC3.** After two Saves the data file's folder has gained `arcform.yaml`,
-/// `models/`, `panels/` and arc's version log, and no other entry: the
+/// `models/`, `dashboards/` and arc's version log, and no other entry: the
 /// versions' texts live in the store and not beside the data, and the log
 /// beside the Protocol names them without their contents.
 #[test]
@@ -481,7 +481,7 @@ fn two_saves_leave_the_data_folder_with_the_protocol_the_chart_and_nothing_else(
     let gained: Vec<&String> = after.iter().filter(|name| !before.contains(name)).collect();
     assert_eq!(
         gained,
-        vec!["arcform-log.txt", "arcform.yaml", "models", "panels"],
+        vec!["arcform-log.txt", "arcform.yaml", "dashboards", "models"],
         "the folder holds {after:?}"
     );
     assert!(

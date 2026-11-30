@@ -287,6 +287,30 @@ impl ProtocolInputs {
         self.table = Some(table);
     }
 
+    /// Name `table` as the relation an engine session holds, **adding no
+    /// dashboard**: the way a window that moved to another node of its graph
+    /// holds it. A generated dashboard is made only for the table the file
+    /// opened as, so moving to a node gives that node no chart it did not have.
+    pub fn hold_node(&mut self, table: AssetId) {
+        self.table = Some(table);
+    }
+
+    /// Hang the chart and dashboard files a Protocol folder holds on the four
+    /// graphs, as [`Self::hold_table`] does the generated dashboard. Called
+    /// after `hold_table`, so a saved dashboard that is the generated one's
+    /// node is not added a second time.
+    pub fn add_chart_files(&mut self, files: &[brightfield_protocol::chart_file::ChartFile]) {
+        let protocol = self.protocol.clone();
+        for graph in [
+            &mut self.graph_collapsed,
+            &mut self.graph_full,
+            &mut self.graph_exploded,
+            &mut self.graph_contracted,
+        ] {
+            brightfield_protocol::chart_file::add_chart_files(graph, &protocol, files);
+        }
+    }
+
     /// Adopt the newest record in the Protocol folder `dir` of a run of `protocol` that matches
     /// these steps ([`Self::adopt_run`]), noting whether it was a preview
     /// ([`crate::run::preview_ids`]).
@@ -479,6 +503,7 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     let mut inputs = inputs_from(&manifest, &sources);
     inputs.model_joins = ModelJoins::read(dir);
+    inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
     Ok(inputs)
 }
 
@@ -1608,6 +1633,11 @@ pub struct ProtocolModel {
     tiles: Vec<ColumnFacts>,
     /// The asset those columns hang under.
     table: Option<AssetId>,
+    /// The chart or dashboard node whose file the chart document holds: the
+    /// page [`Self::dashboard`] names when a document opens, and `None` once
+    /// the window moves to a node no chart it holds reads. See
+    /// [`Self::held_chart`].
+    held_chart: Option<AssetId>,
     /// The spec brightfield wrote when a data file was opened, and where it
     /// would be written. `None` for a Protocol read off disk.
     source: Option<OneStepProtocol>,
@@ -1715,6 +1745,7 @@ impl ProtocolModel {
             columns: inputs.columns,
             tiles: inputs.tiles,
             table: inputs.table,
+            held_chart: None,
             source: inputs.source,
             generated: inputs.generated,
             folder_refused: inputs.folder_refused,
@@ -1753,6 +1784,8 @@ impl ProtocolModel {
             key_table: protocol_key_table(),
             keys_answered: Vec::new(),
         };
+        // A document opens with the chart document holding its table's page.
+        model.held_chart = model.dashboard().cloned();
         // Seed the nav's spatial geometry from the collapsed layout so the very
         // first keystroke moves along the drawn flow.
         model.sync_nav_geometry();
@@ -2109,6 +2142,75 @@ impl ProtocolModel {
         } else {
             "last run"
         }
+    }
+
+    /// **What `node` stands on** in the Protocol's graph: the step that makes it and each step
+    /// upstream of it, by the edges into it and its ancestors, and the files among those
+    /// ancestors, by their labels. A node the graph lacks stands on nothing it knows of.
+    #[must_use]
+    pub fn upstream_of(&self, node: &AssetId) -> crate::node_preview::Upstream {
+        let graph = &self.graph_full;
+        let mut seen: BTreeSet<AssetId> = BTreeSet::new();
+        let mut steps = BTreeSet::new();
+        let mut frontier = vec![node.clone()];
+        if !graph.nodes.contains_key(node) {
+            return crate::node_preview::Upstream::default();
+        }
+        seen.insert(node.clone());
+        while let Some(at) = frontier.pop() {
+            if let Some(step) = graph.nodes.get(&at).and_then(|n| n.step.clone()) {
+                steps.insert(step);
+            }
+            for edge in graph.edges.iter().filter(|edge| edge.to == at) {
+                if let Some(via) = &edge.via {
+                    steps.insert(via.clone());
+                }
+                if seen.insert(edge.from.clone()) {
+                    frontier.push(edge.from.clone());
+                }
+            }
+        }
+        let files = seen
+            .iter()
+            .filter_map(|id| graph.nodes.get(id))
+            .filter(|n| n.kind == AssetKind::File)
+            .map(|n| n.label.clone());
+        crate::node_preview::Upstream::new(steps, files)
+    }
+
+    /// Take on the newest record in the Protocol folder `dir` of a run of these steps, as
+    /// [`ProtocolInputs::adopt_newest_run`] does for a declaration, keeping the graph as it is:
+    /// how a preview the window ran to show a node lands, with no lay-out afresh. Answers whether
+    /// a record was taken on.
+    pub fn adopt_newest_run(&mut self, dir: &Path) -> bool {
+        let declared: BTreeSet<&StepId> = self
+            .graph_full
+            .seams
+            .keys()
+            .filter(|step| !self.typed.contains_key(*step))
+            .collect();
+        let Some(view) = crate::run::records_newest_first(dir, &self.protocol).find(|view| {
+            view.steps.keys().collect::<BTreeSet<_>>() == declared
+                && view.run.protocol == self.protocol
+        }) else {
+            return false;
+        };
+        self.statuses = view.seam_statuses();
+        self.assets.clone_from(&view.assets);
+        self.steps.clone_from(&view.steps);
+        self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
+        self.run = Some(view.run.clone());
+        let waiting: Vec<StepRow> = self
+            .sheet
+            .rows()
+            .iter()
+            .filter(|row| self.typed.contains_key(&row.name))
+            .cloned()
+            .collect();
+        let mut rows = StepsSheet::from_view(&view).rows().to_vec();
+        rows.extend(waiting);
+        self.sheet = StepsSheet::from_rows(rows);
+        true
     }
 
     /// What the last run started from this window printed, when this window
@@ -2711,22 +2813,117 @@ impl ProtocolModel {
         })
     }
 
-    /// The charts that read `table`: the dashboard nodes an edge out of it
-    /// reaches in the collapsed graph, in the order the graph lists its edges.
+    /// **The chart or dashboard node whose file the chart document holds**:
+    /// the one chart the window can draw. It is [`Self::dashboard`] when a
+    /// document opens, and `None` after the window moves to a node no chart
+    /// it holds reads, where [`Self::dashboard`] keeps answering for the held
+    /// table.
+    #[must_use]
+    pub const fn held_chart(&self) -> Option<&AssetId> {
+        self.held_chart.as_ref()
+    }
+
+    /// Name `chart` as the node whose file the chart document holds.
+    pub fn set_held_chart(&mut self, chart: Option<AssetId>) {
+        self.held_chart = chart;
+    }
+
+    /// **The dashboards whose spine row puts a page on the canvas**, each with
+    /// the table it reads: the chart the document holds, over the held table,
+    /// then each table's generated dashboard. A generated dashboard's page is
+    /// the one its table opens on, so after the window has moved, the opened
+    /// table's dashboard row still leads back to it. A saved chart the
+    /// document does not hold is selected by its row instead.
+    #[must_use]
+    pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
+        let mut pages: Vec<(AssetId, AssetId)> = self
+            .held_chart
+            .clone()
+            .zip(self.table.clone())
+            .into_iter()
+            .collect();
+        if self.table.is_none() {
+            return pages;
+        }
+        for edge in &self.graph_collapsed.edges {
+            let generated = brightfield_protocol::graph::generated_dashboard_id(&edge.from);
+            if edge.to == generated
+                && self.is_chart_node(&edge.to)
+                && !pages.iter().any(|(page, _)| *page == edge.to)
+            {
+                pages.push((edge.to.clone(), edge.from.clone()));
+            }
+        }
+        pages
+    }
+
+    /// The kind the collapsed graph gives `node`, when it has it.
+    #[must_use]
+    pub fn kind_of(&self, node: &AssetId) -> Option<AssetKind> {
+        self.graph_collapsed.nodes.get(node).map(|n| n.kind)
+    }
+
+    /// Whether `node` is a chart or dashboard node of the collapsed graph.
+    #[must_use]
+    pub fn is_chart_node(&self, node: &AssetId) -> bool {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+    }
+
+    /// **Hold `table` in place of the table held now**, with its `columns` and
+    /// `tiles`, and `chart` as the node the chart document holds: what a move
+    /// to another node of the graph changes. The graph, the spine's folds,
+    /// the selection and the run are kept, and the graph gains no dashboard
+    /// for it, as with [`ProtocolInputs::hold_node`]
+    /// (`moving_to_another_node_adds_no_dashboard_to_it`).
+    pub fn hold_node(
+        &mut self,
+        table: AssetId,
+        columns: Vec<ColumnFacts>,
+        tiles: Vec<ColumnFacts>,
+        chart: Option<AssetId>,
+    ) {
+        self.table = Some(table);
+        self.columns = columns;
+        self.tiles = tiles;
+        self.held_chart = chart;
+        // A column of the table the window left names nothing in this one.
+        self.selected_column = None;
+        self.on_column_row = false;
+        self.column_list = None;
+    }
+
+    /// The charts that read `table`: the chart and dashboard nodes an edge out
+    /// of it reaches in the collapsed graph, then the dashboards reached from
+    /// those charts, each in the order the graph lists its edges, without repeats.
     ///
-    /// [`Self::dashboard`] answers the first of these for the held table, which
-    /// is the page the canvas opens on. This answers all of them for any node,
-    /// which is what the Chart activity asks: none, one, or several.
+    /// [`Self::dashboard`] answers the first dashboard of these for the held
+    /// table, which is the page the canvas opens on. This answers all of them
+    /// for any node, which is what the Chart activity asks: none, one, or
+    /// several.
     #[must_use]
     pub fn charts_reading(&self, table: &AssetId) -> Vec<AssetId> {
         let graph = &self.graph_collapsed;
+        let kind_of = |id: &AssetId| graph.nodes.get(id).map(|n| n.kind);
         let mut charts: Vec<AssetId> = Vec::new();
         for edge in &graph.edges {
             if edge.from == *table
-                && graph
-                    .nodes
-                    .get(&edge.to)
-                    .is_some_and(|n| n.kind == AssetKind::Dashboard)
+                && matches!(
+                    kind_of(&edge.to),
+                    Some(AssetKind::Chart | AssetKind::Dashboard)
+                )
+                && !charts.contains(&edge.to)
+            {
+                charts.push(edge.to.clone());
+            }
+        }
+        let direct = charts.clone();
+        for edge in &graph.edges {
+            if direct.contains(&edge.from)
+                && kind_of(&edge.from) == Some(AssetKind::Chart)
+                && kind_of(&edge.to) == Some(AssetKind::Dashboard)
                 && !charts.contains(&edge.to)
             {
                 charts.push(edge.to.clone());
@@ -2735,24 +2932,70 @@ impl ProtocolModel {
         charts
     }
 
-    /// The table the chart `chart` reads: the tabular node an edge into it
-    /// comes from in the collapsed graph. `None` for a node that is not a chart,
-    /// or a chart no table feeds.
+    /// The tables the chart or dashboard `chart` reads: the tabular nodes an
+    /// edge into it comes from, then those that feed the charts it arranges, in
+    /// the collapsed graph and without repeats. Empty for a node that is
+    /// neither, or one no table feeds.
+    #[must_use]
+    pub fn tables_read_by(&self, chart: &AssetId) -> Vec<&AssetId> {
+        let graph = &self.graph_collapsed;
+        let is_chart = |id: &AssetId| {
+            graph
+                .nodes
+                .get(id)
+                .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+        };
+        if !is_chart(chart) {
+            return Vec::new();
+        }
+        fn tables_into<'g>(graph: &'g AssetGraph, target: &AssetId) -> Vec<&'g AssetId> {
+            graph
+                .edges
+                .iter()
+                .filter(|edge| {
+                    edge.to == *target
+                        && graph
+                            .nodes
+                            .get(&edge.from)
+                            .is_some_and(|n| n.kind.is_tabular())
+                })
+                .map(|edge| &edge.from)
+                .collect()
+        }
+        let mut tables = tables_into(graph, chart);
+        let arranged: Vec<&AssetId> = graph
+            .edges
+            .iter()
+            .filter(|e| {
+                e.to == *chart
+                    && graph
+                        .nodes
+                        .get(&e.from)
+                        .is_some_and(|n| n.kind == AssetKind::Chart)
+            })
+            .map(|e| &e.from)
+            .collect();
+        for feeder in arranged {
+            for table in tables_into(graph, feeder) {
+                if !tables.contains(&table) {
+                    tables.push(table);
+                }
+            }
+        }
+        let mut seen = Vec::new();
+        tables.retain(|t| {
+            let fresh = !seen.contains(t);
+            seen.push(*t);
+            fresh
+        });
+        tables
+    }
+
+    /// The first of [`Self::tables_read_by`]: the table the chart `chart`
+    /// reads. `None` for a node that is not a chart, or a chart no table feeds.
     #[must_use]
     pub fn table_read_by(&self, chart: &AssetId) -> Option<&AssetId> {
-        let graph = &self.graph_collapsed;
-        graph
-            .nodes
-            .get(chart)
-            .filter(|n| n.kind == AssetKind::Dashboard)?;
-        graph.edges.iter().find_map(|edge| {
-            (edge.to == *chart
-                && graph
-                    .nodes
-                    .get(&edge.from)
-                    .is_some_and(|n| n.kind.is_tabular()))
-            .then_some(&edge.from)
-        })
+        self.tables_read_by(chart).into_iter().next()
     }
 
     /// Whether `node` is a node of the collapsed graph a grid can list — the
@@ -4674,11 +4917,14 @@ impl Item<ProtocolDoc> for OutlinePane {
         };
         let outline_caption = doc.model.outline_caption();
         let holds = doc.canvas_holds.clone();
-        // A column's row offers the column verbs only while the dashboard holds
-        // the canvas: the hero they put a column on is drawn there and nowhere
-        // else, and a chip that put a column on a chart nobody can see would be
-        // a control that does nothing visible.
-        let verbs = matches!(holds, crate::window::CanvasHolds::Dashboard { .. });
+        // A column's row offers the column verbs only while the dashboard or a
+        // draft holds the canvas: the hero they put a column on is drawn there
+        // and nowhere else, and a chip that put a column on a chart nobody can
+        // see would be a control that does nothing visible.
+        let verbs = matches!(
+            holds,
+            crate::window::CanvasHolds::Dashboard { .. } | crate::window::CanvasHolds::Draft { .. }
+        );
         let mut outline_chips: Vec<OutlineChipDrawn> = Vec::new();
         let mut put: Option<(String, &'static str)> = None;
         let mut drawn: Vec<SpineRowDrawn> = Vec::new();
@@ -4686,13 +4932,10 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut clicked: Option<AssetId> = None;
         let mut column: Option<String> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
-        // The dashboard the canvas opens on, and the table it reads — what a
-        // click on the dashboard's own row puts on the canvas.
-        let dashboard = doc
-            .model
-            .dashboard()
-            .cloned()
-            .zip(doc.model.table().cloned());
+        // The pages a click on a dashboard's own row puts on the canvas, each
+        // with the table it reads: the chart the document holds, and each
+        // table's generated dashboard, which moves the window back to it.
+        let pages = doc.model.row_pages();
         let mut graph_picked = false;
         let mut fold_family: Option<AssetId> = None;
         // The list a shelf cell opens takes the columns' place while it is open.
@@ -4811,11 +5054,12 @@ impl Item<ProtocolDoc> for OutlinePane {
                         // The dashboard's row is an asset row, and what it
                         // moves is the canvas, as the view row it replaced
                         // did: the page is what a reader clicks it to see.
-                        (SpineRole::Asset, Some(id), _)
-                            if dashboard.as_ref().is_some_and(|(d, _)| d == id) =>
-                        {
-                            if let Some((node, table)) = dashboard.clone() {
-                                pick = Some(crate::window::CanvasHolds::Dashboard { node, table });
+                        (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
+                            if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
+                                pick = Some(crate::window::CanvasHolds::Dashboard {
+                                    node: node.clone(),
+                                    table: table.clone(),
+                                });
                             }
                         }
                         (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),
@@ -6728,6 +6972,7 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
         AssetKind::Family => "family · a collapsed group of parameterised steps",
         AssetKind::Opaque => "opaque · a degraded or unreadable step",
         AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
+        AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
     }
 }
 
