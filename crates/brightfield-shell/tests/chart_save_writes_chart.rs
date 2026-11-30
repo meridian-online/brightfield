@@ -889,7 +889,7 @@ fn after_a_save_the_editor_pane_shows_the_saved_chart_file() {
     // Reach the editor the way a person does: its tab on the ledger rail.
     let tab = session
         .app
-        .rail_name_rect(LEDGER_RAIL, 3)
+        .rail_name_rect(LEDGER_RAIL, 2)
         .expect("the ledger rail drew its editor tab")
         .center();
     session.click(tab);

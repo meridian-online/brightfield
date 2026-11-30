@@ -676,6 +676,52 @@ fn the_layout_file_survives_a_restart_and_every_way_it_can_be_broken() {
         None,
         "an empty override is not an override"
     );
+
+    // -----------------------------------------------------------------
+    // The ribbon's collapse. After the ids are published, since it goes
+    // through a whole layout file.
+    // -----------------------------------------------------------------
+    the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open(&scratch);
+}
+
+/// **A collapsed ribbon is written to the file and read back collapsed, and a
+/// file written before the field existed opens the ribbon open.**
+///
+/// Would catch: the field without `#[serde(default)]`, which makes every file
+/// already on disk fail to parse, and the window coming up on the default
+/// arrangement with the analyst's own discarded.
+fn the_collapsed_ribbon_is_remembered_and_an_older_file_opens_it_open(scratch: &Scratch) {
+    let path = scratch.0.join("ribbon.json");
+    let mut collapsed = defaults();
+    arrange(&mut collapsed, 0.37);
+    collapsed.ribbon_collapsed = true;
+    collapsed.save(&path).expect("the layout is written");
+    let (back, outcome) = persist::load(&path, defaults);
+    assert_eq!(outcome, LoadOutcome::Restored);
+    assert!(back.ribbon_collapsed, "the collapse was not read back");
+
+    let mut older: serde_json::Value =
+        serde_json::from_str(&collapsed.to_json().expect("a layout serialises"))
+            .expect("the layout is JSON");
+    older
+        .as_object_mut()
+        .expect("the layout is an object")
+        .remove("ribbon_collapsed")
+        .expect("the layout writes the ribbon's collapse");
+    let (back, outcome) = persist::from_json(Some(&older.to_string()), defaults);
+    assert_eq!(
+        outcome,
+        LoadOutcome::Restored,
+        "a file from before the field existed was discarded"
+    );
+    assert!(
+        !back.ribbon_collapsed,
+        "an older file opened the ribbon collapsed"
+    );
+    assert!(
+        (share_of(&back) - 0.37).abs() < 1e-6,
+        "the older file's arrangement was not the one restored"
+    );
 }
 
 /// **A saved grid layout is spelled the way the switch says it.**
@@ -722,4 +768,63 @@ fn a_saved_grid_layout_is_spelled_the_way_the_switch_says_it() {
              as {back:?}"
         );
     }
+}
+
+/// A saved column sort is spelled in lowercase words, round-trips through the
+/// layout's own serialiser, and a partial record fills in what it leaves out.
+#[test]
+fn a_saved_column_sort_round_trips_and_a_partial_one_loads() {
+    use brightfield_workbench::persist::{GridSort, SortField};
+
+    let sort = GridSort {
+        field: SortField::Median,
+        descending: true,
+    };
+    let json = serde_json::to_string(&sort).unwrap();
+    assert!(json.contains("\"median\""), "{json}");
+    assert_eq!(serde_json::from_str::<GridSort>(&json).unwrap(), sort);
+
+    let default_json = serde_json::to_string(&GridSort::default()).unwrap();
+    assert!(default_json.contains("\"index\""), "{default_json}");
+    assert_eq!(
+        serde_json::from_str::<GridSort>("{}").unwrap(),
+        GridSort::default()
+    );
+
+    let partial: GridSort = serde_json::from_str(r#"{ "field": "name" }"#).unwrap();
+    assert_eq!(
+        partial,
+        GridSort {
+            field: SortField::Name,
+            descending: false
+        }
+    );
+}
+
+/// **A recent saved while the grid could sit in the ledger still loads.**
+///
+/// A build that let the grid move to the ledger rail wrote where it was beside
+/// each document's grid layout, as `"grid_spot": "ledger"`. The grid lives on
+/// the canvas now and the field is gone, so the row parses with that field
+/// ignored and keeps everything else it recorded.
+#[test]
+fn a_recent_that_kept_the_grid_in_the_ledger_still_loads() {
+    use brightfield_workbench::{GridLayout, Recent, RunState};
+    let row = r#"{
+        "id": "/p/housing/arcform.yaml",
+        "name": "housing",
+        "run": "Fresh",
+        "grid_layout": "columns",
+        "grid_spot": "ledger",
+        "opened_at": 1000
+    }"#;
+    let recent: Recent = serde_json::from_str(row).expect("a row naming the retired spot parses");
+    assert_eq!(recent.id, "/p/housing/arcform.yaml");
+    assert_eq!(recent.grid_layout, GridLayout::Columns);
+    assert_eq!(recent.run, RunState::Fresh);
+    let written = serde_json::to_string(&recent).expect("the row serialises");
+    assert!(
+        !written.contains("grid_spot"),
+        "the row still writes the retired field: {written}"
+    );
 }

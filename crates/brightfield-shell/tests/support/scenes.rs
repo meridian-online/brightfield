@@ -810,8 +810,8 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
 }
 
 /// Where the ledger strip names the editor and the Versions panel.
-const EDITOR_AT: usize = 3;
-const VERSIONS_AT: usize = 4;
+const EDITOR_AT: usize = 2;
+const VERSIONS_AT: usize = 3;
 
 /// The front door: nothing open.
 pub fn door() -> Window {

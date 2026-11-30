@@ -511,6 +511,8 @@ mod tests {
             max: None,
             semantic: SemanticType::NotAsked,
             moments: None,
+            temporal: None,
+            top: None,
         }
     }
 

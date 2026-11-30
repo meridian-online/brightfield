@@ -677,6 +677,8 @@ fn profile_rows(
                 min: None,
                 max: None,
                 semantic: SemanticType::NotAsked,
+                temporal: None,
+                top: None,
                 moments: None,
             })
         })

@@ -476,7 +476,7 @@ pub struct HoverReadout {
 /// cannot be typed by a crate that does not exist from where it is written.
 /// One enum, one serialised spelling, and the canvas goes on reading it under
 /// the name it always used.
-pub use brightfield_workbench::persist::{GridLayout, GridSpot};
+pub use brightfield_workbench::persist::GridLayout;
 
 /// **The grid pane's layout switch, as the last frame drew it.**
 ///
@@ -497,25 +497,6 @@ pub struct LayoutSwitchDrawn {
     /// The words the control offers on hover, verbatim. The same `String` is
     /// handed to the tooltip, so the two cannot drift.
     pub hover: String,
-}
-
-/// **The grid's spot switch, as the frame drew it** — *canvas · ledger*, on the
-/// grid's own header band in whichever spot holds it.
-///
-/// The record a test clicks, on the standing of [`LayoutSwitchDrawn`]: the
-/// rects are the ones the painter and the hit test were handed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SpotSwitchDrawn {
-    /// The control's outer rect.
-    pub rect: egui::Rect,
-    /// One entry per spot, in the order drawn, with the rect that picks it.
-    pub states: Vec<(GridSpot, egui::Rect)>,
-    /// The spot the grid beneath this band is drawing in.
-    pub active: GridSpot,
-    /// The words offered on hover, verbatim.
-    pub hover: String,
-    /// The spot a click picked this frame, if one did.
-    pub picked: Option<GridSpot>,
 }
 
 /// **One histogram tile's scale switch, as the last frame drew it.**
@@ -985,9 +966,9 @@ pub struct ChartDoc {
     /// through here.
     ///
     /// **One slot, because there is one grid.** The table is one
-    /// [`crate::data_grid::DataGridItem`] under one id, drawn in one spot per
-    /// frame — beside the hero on the canvas or in the ledger rail — so there
-    /// is one record to keep. [`Self::tables_filed`] counts the filings a
+    /// [`crate::data_grid::DataGridItem`] under one id, drawn in one place per
+    /// frame — beside the hero, or as the node's grid view — so there is one
+    /// record to keep. [`Self::tables_filed`] counts the filings a
     /// frame made, which is how a second grid drawn in the same frame is seen
     /// rather than silently overwriting the first. Cleared at the start of each
     /// frame by [`Self::begin_grid_frame`], so a grid that drew nowhere this
@@ -996,8 +977,7 @@ pub struct ChartDoc {
     pub table_drawn: Option<crate::data_grid::TableDrawn>,
     /// How many tables the grid filed into [`Self::table_drawn`] this frame —
     /// one when the grid drew, zero when it drew nowhere, and two when a frame
-    /// drew the grid in both spots, which is the defect this exists to make
-    /// visible (`one_grid_draws_in_one_spot_and_a_brush_narrows_it_in_either`).
+    /// drew the grid twice, which is the defect this exists to make visible.
     pub tables_filed: usize,
     /// **The grid pane's layout switch, as this frame drew it** — see
     /// [`LayoutSwitchDrawn`]. `None` on a frame whose canvas drew no grid
@@ -1007,11 +987,6 @@ pub struct ChartDoc {
     /// control that is no longer there, and names one in
     /// [`MeridianApp::named_controls`](crate::window::MeridianApp::named_controls).
     pub grid_layout_switch: Option<LayoutSwitchDrawn>,
-    /// **The grid's spot switch, as this frame drew it** — see
-    /// [`SpotSwitchDrawn`]. `None` on a frame that drew the grid without a
-    /// header band, or drew no grid; cleared by
-    /// [`Self::begin_controls_frame`] beside [`Self::grid_layout_switch`].
-    pub grid_spot_switch: Option<SpotSwitchDrawn>,
     /// **What the transposed layout's rows stated**, in tile order, one entry
     /// per row the last frame drew.
     ///
@@ -1694,7 +1669,6 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
-            grid_spot_switch: None,
             transposed_rows: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1785,7 +1759,6 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
-            grid_spot_switch: None,
             transposed_rows: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1927,7 +1900,6 @@ impl ChartDoc {
         self.grid_foot = crate::grid_foot::FootState::default();
         self.grid_preview = None;
         self.grid_layout_switch = None;
-        self.grid_spot_switch = None;
         self.transposed_rows = Vec::new();
         self.gesture_latched = false;
         self.gesture_ink = None;
@@ -4230,9 +4202,8 @@ impl ChartDoc {
 
     /// Forget the last frame's table record before this frame's grid draws.
     ///
-    /// Called by the window once per frame, ahead of the ledger rail and the
-    /// canvas — the two spots the grid can draw in — so what the record holds
-    /// afterwards is what this frame drew and nothing older.
+    /// Called by the window once per frame, ahead of the canvas, so what the
+    /// record holds afterwards is what this frame drew and nothing older.
     pub fn begin_grid_frame(&mut self) {
         self.table_drawn = None;
         self.tables_filed = 0;
@@ -4261,7 +4232,6 @@ impl ChartDoc {
         self.controls.clear();
         self.column_bar = None;
         self.grid_layout_switch = None;
-        self.grid_spot_switch = None;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {
@@ -5355,7 +5325,13 @@ pub fn publish_item_ids() {
     // window draws it from this document's panes and the protocol's. It is
     // published with this view's ids because the rail holds this view's
     // inspector.
-    ItemId::publish(&[brightfield_workbench::arrangement::INSPECTOR]);
+    // The ledger's retired Rows pane is published beside it: no item is made
+    // under it, and a layout saved while the ledger had it names it, which an
+    // unpublished id would make unloadable.
+    ItemId::publish(&[
+        brightfield_workbench::arrangement::INSPECTOR,
+        crate::data_grid::ROWS,
+    ]);
 }
 
 /// The chart pane's address — the key its Vello texture slot is filed under.
@@ -5404,7 +5380,6 @@ pub fn chart_registry_with(gallery: bool) -> ItemRegistry<ChartDoc> {
             make: || Box::new(ChartItem::new()),
         },
         crate::data_grid::data_grid_spec(),
-        crate::data_grid::rows_spot_spec(),
         ItemSpec {
             id: CONTROLS,
             slot: Slot::Rail {

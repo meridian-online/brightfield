@@ -485,7 +485,7 @@ fn the_reopened_document_names_the_chart_file_and_the_editor_shows_its_text() {
     // Reach the editor the way a person does: its tab on the ledger rail.
     let tab = reopened
         .app
-        .rail_name_rect(LEDGER_RAIL, 3)
+        .rail_name_rect(LEDGER_RAIL, 2)
         .expect("the ledger rail drew its editor tab")
         .center();
     reopened.click(tab);

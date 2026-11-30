@@ -175,7 +175,7 @@ const POST_PAUSES: [Duration; 2] = [Duration::from_secs(15), Duration::from_secs
 /// process's own HOME and so its own credentials. A post that fails is tried
 /// again after each of `POST_PAUSES`, unless GitHub refused the request
 /// itself (`a_post_github_refused_is_not_tried_again`), since the same
-/// request would be refused again. A post happens under the gate lock, so
+/// request would be refused again. A post happens under a lane's lock, so
 /// each try is held to `CALL_TIMEOUT` like the gate's other calls
 /// (`a_status_post_that_hangs_is_stopped_and_is_an_error`).
 pub fn post_status(

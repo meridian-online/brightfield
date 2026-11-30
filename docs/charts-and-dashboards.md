@@ -6,7 +6,7 @@ A chart is a node of the Protocol graph with a file of its own, and a dashboard 
 
 - **A chart** is a Mosaic spec holding one plot, saved as `charts/<name>.yaml` in the Protocol's folder. Its node id is `chart.<protocol>.<slug>`. It is a spine row under each table or view its `data:` block reads. The graph has one edge from each such table, since a plot's marks may each read a different table.
 - **A dashboard** arranges charts by name, and may also hold plots written into its own file. It is saved as `dashboards/<name>.yaml`, with node id `dashboard.<protocol>.<slug>`. Its edges run from each chart it names, and from each table that one of its own plots reads.
-- **Why chart and dashboard nodes.** Hugh's reason, when he approved the design: "Yes, that matches how I see analysts working". A chart is something an analyst makes about one result. A dashboard is where several such charts are put together.
+- **Why chart and dashboard nodes.** Hugh's reason, when he approved the design: "Yes, that matches how I see analysts working". A chart is something an explorer makes about one result. A dashboard is where several such charts are put together.
 - **The folders.** Hugh's view of the split: "Yes, that split makes sense". `panels/` is kept free for the Panel, which is a dashboard that ends in an action.
 - **Reading back.** When a Protocol opens, Brightfield reads `charts/` and `dashboards/` itself and adds a node for each file, without waiting on arc.
 - **Older Protocols.** A Protocol whose `panels/` holds an agent's files still opens in the panel-tile window, and Brightfield never moves those files. A `panels/<name>.yaml` that Brightfield saved before this change is still read as that Protocol's dashboard, so it does not open in tile mode.
@@ -52,7 +52,7 @@ When no run has reached the node, Brightfield runs the Protocol on its own as a 
 
 Hugh asked for one exception, for a step that would fetch from the network: "fetch 1,000 rows instead of showing nothing? That's what we'd do with a grid view". A preview never fetches a whole source unasked.
 
-- **A needed fetch.** When a step the node needs would fetch from the network and its output is not on disk, Brightfield works on a scratch copy of the Protocol. There it writes the first 1,000 rows of that source, read through DuckDB with `LIMIT 1000` and chosen by extension (CSV, Parquet or JSON). It drops the fetch steps, runs arc in the copy, and reads the node's rows from it. The pane says the rows are a sample, and its *Run in full* control starts the analyst's own whole run.
+- **A needed fetch.** When a step the node needs would fetch from the network and its output is not on disk, Brightfield works on a scratch copy of the Protocol. There it writes the first 1,000 rows of that source, read through DuckDB with `LIMIT 1000` and chosen by extension (CSV, Parquet or JSON). It drops the fetch steps, runs arc in the copy, and reads the node's rows from it. The pane says the rows are a sample, and its *Run in full* control starts the explorer's own whole run.
 - **A source that cannot be sampled.** A source in another format, a zip for example, is offered *Run in full*, with the sentence *<source> is not rows Brightfield can sample; a full run fetches it.*
 - **Other fetches.** When the Protocol has network steps the node does not need, the preview runs in a scratch copy with those steps removed, so they are not fetched either. A Protocol that fetches nothing is previewed in place.
 - **Writes stay in the scratch copy.** A sample whose `db:` or `out:` points outside the folder is refused. The copy leaves out `.git`, databases and fetched files, and does not follow symlinks.
@@ -65,7 +65,7 @@ A new chart opens the chart editor with a live shelf above, and the four-square 
 - **How the cells draw.** Each cell draws live on the canvas through `present_keyed`. It is composed at the cell's size, composed again once that size settles, and cached by node and size.
 - **A cell with no kind.** When fewer than three kinds apply, an unfilled cell takes the next kind in order that does not apply, and reads *<description>: <bind error>*. A cell is never blank.
 - **Binding.** Each cell's spec is bound to the node's table by name (`chart_kinds::rebind_source`). A derived suggestion's SQL entry is named `<table>_derived` and reads `FROM "<table>"`, so no suggestion reads the opened file's name.
-- **The shelf works from the start.** It is usable before any cell is picked, so an analyst can build from columns without picking. No suggestion needs typing before it shows.
+- **The shelf works from the start.** It is usable before any cell is picked, so an explorer can build from columns without picking. No suggestion needs typing before it shows.
 
 ## Drafts
 

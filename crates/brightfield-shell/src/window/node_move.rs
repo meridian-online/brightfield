@@ -288,15 +288,10 @@ impl MeridianApp {
                 node: chart,
                 table: node.clone(),
             },
-            _ => {
-                // The held table's grid is the one grid, so it leaves the
-                // ledger, as a click on its `grid` row does.
-                self.grid_spot = crate::app::GridSpot::Canvas;
-                CanvasHolds::View {
-                    node: node.clone(),
-                    view: NodeView::Grid,
-                }
-            }
+            _ => CanvasHolds::View {
+                node: node.clone(),
+                view: NodeView::Grid,
+            },
         };
         self.settled_canvas = self.canvas_holds.clone();
     }

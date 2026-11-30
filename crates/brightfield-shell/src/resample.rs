@@ -338,6 +338,8 @@ mod tests {
             min: Some(min.to_string()),
             max: Some(max.to_string()),
             semantic: SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         }
     }

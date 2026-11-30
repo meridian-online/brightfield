@@ -1270,6 +1270,8 @@ mod tests {
             min: None,
             max: None,
             semantic: brightfield_engine::SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         }
     }

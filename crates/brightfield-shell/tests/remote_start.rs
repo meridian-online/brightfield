@@ -204,7 +204,6 @@ impl Window {
             name: "remembered".to_string(),
             run: brightfield_workbench::RunState::NeverRun,
             grid_layout: brightfield_workbench::GridLayout::default(),
-            grid_spot: brightfield_workbench::GridSpot::default(),
             opened_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("a clock after 1970")
