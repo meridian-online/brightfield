@@ -7959,8 +7959,9 @@ impl MeridianApp {
         // The ribbon's tabs and collapse, on the same gate.
         self.ribbon_keys(&ctx);
         // Their key tips, while ⌥ alone is held, on the same gate and off while an operation's
-        // field in place takes the typing.
+        // field in place takes the typing or the mark's menus hold the keys.
         self.key_tips = self.overlay.is_none()
+            && !menus_open
             && !self.field_in_place_takes_typing()
             && crate::ribbon::key_tips_shown(&ctx);
         // The node's activities, on the same gate.
