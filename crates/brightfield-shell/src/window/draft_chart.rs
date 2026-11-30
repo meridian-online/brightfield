@@ -232,9 +232,10 @@ impl MeridianApp {
     /// as a hero beside its tiles for a dashboard, keeping the draft, the
     /// four-square and the chart kept aside across the document's swap.
     ///
-    /// `kind` is `None` for the empty draft, a chart whose one mark draws
-    /// nothing until a column lands: the load's notes, which say so, are not
-    /// raised over the four-square that stands in its place.
+    /// `picked` is `None` for the empty draft, a chart whose one mark has no
+    /// column to draw until one lands: the load's notes, which say so, are
+    /// not raised over the four-square that stands in its place
+    /// (`a_draft_shows_the_shelf_and_the_four_square_with_no_typing`).
     fn load_draft_page(
         &mut self,
         text: &str,

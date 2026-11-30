@@ -8,8 +8,8 @@
 //!
 //! A draft reads its node's table by name, as a saved chart does.
 //! [`with_node_rows`] gives the spec a `data:` entry for that name, pointing at
-//! the file the window holds the node's rows in, so the draft draws before the
-//! name means anything to a session.
+//! the file the window holds the node's rows in, so a session that has never
+//! met the name loads the rows under it.
 
 use std::path::Path;
 
