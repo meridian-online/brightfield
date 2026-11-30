@@ -112,7 +112,7 @@ fn try_raise(kata: &OsStr, flag: &Flag, key: &str, comment: &str) -> Result<(), 
         Some(issue) => issue,
         None => {
             // `--force-new` past a closed look-alike is safe because this runs
-            // under the gate lock, after finding no open one.
+            // under the backstop lock, after finding no open one.
             kata_with(
                 kata,
                 &[
