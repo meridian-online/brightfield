@@ -90,6 +90,10 @@ pub struct InspectorFacts {
     pub producing_step: Option<String>,
     /// The transform: the op name, or the SQL model (`None` for an input).
     pub transform: Option<String>,
+    /// Why the producing step is in the Protocol, as its author wrote it
+    /// ([`Seam::description`](crate::graph::Seam::description)); `None` for
+    /// an external input or a step that gives no reason.
+    pub reason: Option<String>,
     /// Execution status of the producing step.
     pub status: SeamStatus,
     /// The producing step's recorded terminal state, verbatim from the run
@@ -121,6 +125,7 @@ impl InspectorFacts {
             kind: AssetKind::Table,
             producing_step: None,
             transform: None,
+            reason: None,
             status: SeamStatus::NotRun,
             step_state: None,
             skip_reason: None,
@@ -285,6 +290,11 @@ pub fn inspector_for(
         kind: node.kind,
         producing_step: node.step.clone(),
         transform,
+        reason: node
+            .step
+            .as_ref()
+            .and_then(|s| graph.seams.get(s))
+            .and_then(|seam| seam.description.clone()),
         status: status_of(graph, statuses, id),
         step_state: step_view.map(|s| s.state),
         skip_reason: step_view.and_then(StepView::skip_reason_kind),
@@ -312,6 +322,45 @@ mod tests {
         let dir = manifest_path.parent().unwrap();
         let sources = crate::graph::load_model_sources(&manifest, dir);
         collapse_families(&build_graph(&manifest, &sources))
+    }
+
+    /// A step's `description` is the reason a picked step's inspector gives,
+    /// trimmed; a blank one is no reason at all.
+    #[test]
+    fn a_steps_description_is_the_reason_its_table_gives() {
+        let text = "name: m\nsteps:\n  - name: t\n    sql: models/t.sql\n    description: '  So the chart reads typed numbers  '\n  - name: u\n    sql: models/u.sql\n    description: '   '\n";
+        let manifest = parse_manifest_str(text).expect("parse");
+        let sources: BTreeMap<StepId, Result<String, String>> = [
+            (
+                "t".to_string(),
+                Ok("CREATE TABLE t AS SELECT 1 AS x".to_string()),
+            ),
+            (
+                "u".to_string(),
+                Ok("CREATE TABLE u AS SELECT * FROM t".to_string()),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let graph = build_graph(&manifest, &sources);
+        let of = |step: &str| {
+            let id = graph
+                .nodes
+                .values()
+                .find(|n| n.step.as_deref() == Some(step))
+                .map(|n| n.id.clone())
+                .expect("a node of the step");
+            inspector_for(
+                &graph,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Some(&id),
+            )
+            .reason
+        };
+        assert_eq!(of("t").as_deref(), Some("So the chart reads typed numbers"));
+        assert_eq!(of("u"), None);
     }
 
     /// The outline is a total order over the nodes — every node once, producers

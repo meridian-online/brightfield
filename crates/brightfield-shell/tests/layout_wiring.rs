@@ -649,7 +649,6 @@ fn the_recents_list_is_capped_and_most_recent_first() {
             &format!("protocol {i}"),
             RunState::NeverRun,
             GridLayout::Rows,
-            brightfield_workbench::GridSpot::Canvas,
             1_000 + i as u64,
         );
     }
@@ -691,7 +690,6 @@ fn the_recents_list_is_capped_and_most_recent_first() {
         "renamed",
         RunState::Fresh,
         GridLayout::Columns,
-        brightfield_workbench::GridSpot::Canvas,
         9_000,
     );
     assert_eq!(
@@ -1079,7 +1077,6 @@ fn a_renamed_protocols_row_and_restore_follow_it() {
         "other",
         RunState::NeverRun,
         GridLayout::Rows,
-        brightfield_workbench::GridSpot::Canvas,
         1_000,
     );
     layout.remember(
@@ -1087,7 +1084,6 @@ fn a_renamed_protocols_row_and_restore_follow_it() {
         "sales",
         RunState::Fresh,
         GridLayout::Columns,
-        brightfield_workbench::GridSpot::Ledger,
         2_000,
     );
     layout.opened = Some("/p/sales/arcform.yaml".to_string());

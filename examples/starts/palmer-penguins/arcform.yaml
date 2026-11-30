@@ -13,8 +13,8 @@ hooks:
 steps:
   - name: raw_penguins
     sql: models/01_raw_penguins.sql
-    description: Load the Palmer penguins as they arrive
+    description: 'Load the Palmer penguins exactly as the CSV has them, so each later step can be checked against what the source said'
   - name: penguins
     sql: models/02_penguins.sql
-    description: 'The penguins the dashboard reads: the source''s NA read as missing, each measure typed, and whether each penguin''s record is complete'
+    description: 'Read the source''s NA as missing and type each measure, so bills, flippers and body mass can be plotted as numbers, and mark each penguin whose record is incomplete, so the dashboard can show what its pictures leave out'
 assets: {}

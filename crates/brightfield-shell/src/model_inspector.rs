@@ -368,6 +368,45 @@ pub fn retype_picker(model: &Model, dataset: &str) -> Result<ModelPicker, String
     })
 }
 
+/// [`retype_picker`] opened on `field` and the label it has, for the inspector's Column section,
+/// which retypes the column selected in the grid.
+///
+/// # Errors
+///
+/// When `field` is not one of the table's columns, or the table has none.
+pub fn retype_picker_on(model: &Model, dataset: &str, field: &str) -> Result<ModelPicker, String> {
+    let mut picker = retype_picker(model, dataset)?;
+    if let ModelPicker::Retype {
+        fields,
+        labels,
+        field: chosen,
+        finetype,
+        typed_for,
+        ..
+    } = &mut picker
+    {
+        if !fields.iter().any(|(f, _)| f == field) {
+            return Err(not_a_field(dataset, field));
+        }
+        *finetype = offered_label(fields, labels, field);
+        *chosen = field.to_string();
+        *typed_for = field.to_string();
+    }
+    Ok(picker)
+}
+
+/// Whether `field` is one of the columns of `dataset` the model types, lineage left out.
+#[must_use]
+pub fn is_field(model: &Model, dataset: &str, field: &str) -> bool {
+    columns(model, dataset).iter().any(|f| f == field)
+}
+
+/// What the retype says of a column the model does not type in `dataset`.
+#[must_use]
+pub fn not_a_field(dataset: &str, field: &str) -> String {
+    format!("{field} is not one of {dataset}'s columns in the model, so it has no type to change")
+}
+
 /// The label the Retype picker offers for `field`: the one the model gives it, or else the first
 /// label FineType defines.
 fn offered_label(fields: &[(String, Option<String>)], labels: &[String], field: &str) -> String {
@@ -1009,7 +1048,7 @@ pub fn ui(
                 };
                 let who = match j.decided_by {
                     DecidedBy::Dovetail => "found by discovery",
-                    DecidedBy::Analyst => "settled by the analyst",
+                    DecidedBy::Analyst => "settled by the explorer",
                 };
                 line(ui, drawn, format!("Grade: {grade}, {who}"), primary);
                 line(ui, drawn, j.verified.clone(), secondary);

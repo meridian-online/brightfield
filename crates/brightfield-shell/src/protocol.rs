@@ -4371,6 +4371,12 @@ impl ProtocolDoc {
         self.place_ask.take()
     }
 
+    /// Record what a reader asked of an open place drawn outside this pane:
+    /// the model's, which the window draws beside the model pane.
+    pub(crate) fn ask_place(&mut self, ask: PlaceAsk) {
+        self.place_ask = Some(ask);
+    }
+
     /// Take the graph chip's click, if the spine's head was clicked this frame.
     ///
     /// [`ProtocolDoc::take_canvas_pick`]'s twin, and separate from it because
@@ -4704,57 +4710,20 @@ impl Item<ProtocolDoc> for OutlinePane {
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
         let mut ask: Option<SpineAsk> = None;
-        // The open places stand above the spine and do not scroll with it.
-        // They take at most a third of the pane, and scroll in their own
-        // area past that, so a long list never squeezes the spine out. The
-        // model's spine, drawn in this pane's place, has none.
-        let mut place_ask: Option<PlaceAsk> = None;
-        let mut places_drawn: Vec<PlaceDrawn> = Vec::new();
-        if overridden.is_none() && !doc.places.is_empty() {
-            let current = doc.places.iter().position(|p| p.current);
-            // The current place is scrolled into view when it changes, and
-            // not on every frame, which would undo the reader's own scroll.
-            let shown_id = ui.id().with("open_places_current");
-            let moved = ui.data_mut(|d| {
-                let last = d.get_temp::<Option<usize>>(shown_id);
-                d.insert_temp(shown_id, current);
-                last != Some(current)
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("open_places")
-                .max_height(ui.available_height() * PLACES_MAX_SHARE)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (index, place) in doc.places.iter().enumerate() {
-                        let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
-                            .current(place.current)
-                            .dirty(place.dirty);
-                        let drawn = meridian_egui::vertical_tab(ui, tab);
-                        if place.current && moved {
-                            drawn.response.scroll_to_me(None);
-                        }
-                        places_drawn.push(PlaceDrawn {
-                            rect: drawn.response.rect,
-                            label: format!("{} \u{b7} {}", place.node, place.activity),
-                            current: place.current,
-                        });
-                        if drawn.close_clicked {
-                            place_ask = Some(PlaceAsk::Close(index));
-                        } else if drawn.clicked {
-                            place_ask = Some(PlaceAsk::Go(index));
-                        }
-                    }
-                });
-            ui.add_space(spacing::SPACE_2);
-            doc.spine_body = Some(ui.available_rect_before_wrap());
-        } else {
+        // The open places stand above the spine and do not scroll with it
+        // (`places_ui`). The model's, while its spine stands in for this
+        // document's, are drawn here too.
+        if doc.places.is_empty() {
             doc.spine_body = Some(ui.max_rect());
-        }
-        doc.places_drawn = places_drawn;
-        if place_ask.is_some() {
-            doc.place_ask = place_ask;
-            cx.request_repaint();
+            doc.places_drawn.clear();
+        } else {
+            let (drawn, place_ask) = places_ui(ui, &doc.places);
+            doc.spine_body = Some(ui.available_rect_before_wrap());
+            doc.places_drawn = drawn;
+            if place_ask.is_some() {
+                doc.place_ask = place_ask;
+                cx.request_repaint();
+            }
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -4932,6 +4901,54 @@ pub struct PlaceTab {
     pub current: bool,
     /// Whether it holds an unsaved draft.
     pub dirty: bool,
+}
+
+/// **Draw the open places** above a spine, top to bottom, answering where
+/// each was drawn and what the reader asked of one this frame.
+///
+/// They take at most [`PLACES_MAX_SHARE`] of the pane and scroll in their own
+/// area past that, so the spine keeps the rest of the pane however long the
+/// list. The current place is scrolled into view when it changes, and not on
+/// every frame, which would undo the reader's own scroll. Shared by the Protocol's spine and the
+/// model's, which the window draws beside the model pane.
+pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Option<PlaceAsk>) {
+    let mut place_ask: Option<PlaceAsk> = None;
+    let mut places_drawn: Vec<PlaceDrawn> = Vec::new();
+    let current = places.iter().position(|p| p.current);
+    let shown_id = ui.id().with("open_places_current");
+    let moved = ui.data_mut(|d| {
+        let last = d.get_temp::<Option<usize>>(shown_id);
+        d.insert_temp(shown_id, current);
+        last != Some(current)
+    });
+    egui::ScrollArea::vertical()
+        .id_salt("open_places")
+        .max_height(ui.available_height() * PLACES_MAX_SHARE)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (index, place) in places.iter().enumerate() {
+                let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
+                    .current(place.current)
+                    .dirty(place.dirty);
+                let drawn = meridian_egui::vertical_tab(ui, tab);
+                if place.current && moved {
+                    drawn.response.scroll_to_me(None);
+                }
+                places_drawn.push(PlaceDrawn {
+                    rect: drawn.response.rect,
+                    label: format!("{} \u{b7} {}", place.node, place.activity),
+                    current: place.current,
+                });
+                if drawn.close_clicked {
+                    place_ask = Some(PlaceAsk::Close(index));
+                } else if drawn.clicked {
+                    place_ask = Some(PlaceAsk::Go(index));
+                }
+            }
+        });
+    ui.add_space(spacing::SPACE_2);
+    (places_drawn, place_ask)
 }
 
 /// The most of the spine pane's height the open places take before they
@@ -6207,6 +6224,9 @@ impl Item<ProtocolDoc> for InspectorPane {
     }
 }
 
+/// The heading the Step section draws over a picked step's reason.
+pub const REASON_LABEL: &str = "Why";
+
 /// Render the selected asset's fields with explainers.
 ///
 /// The asset's label used to be a `heading()` here — a second type size inside
@@ -6261,6 +6281,19 @@ fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_gra
             "Fetched from outside the build — nothing in the protocol produces it.",
             false,
         ),
+    }
+
+    // Why the step is in the Protocol, in its author's words, beside the step
+    // it is the reason for: what it does follows in the Transform below.
+    if let Some(reason) = &facts.reason {
+        field(
+            ui,
+            mode,
+            REASON_LABEL,
+            reason,
+            "What this step is for in the Protocol, as its author wrote it.",
+            false,
+        );
     }
 
     if let Some(t) = &facts.transform {
@@ -6972,6 +7005,99 @@ mod tests {
     fn model() -> ProtocolModel {
         let inputs = load_protocol_offline(EDGAR).expect("load edgar_gleif");
         ProtocolModel::new(inputs, Flow::Vertical)
+    }
+
+    /// The text each shape painted, nested shapes included.
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// **Every step of every Protocol the front door opens says why it is in
+    /// the Protocol, and picking it draws that reason in the Step section.**
+    ///
+    /// The getting-started Protocols are there to show a newcomer how an
+    /// analysis is built, so a step that loses its reason, or a Step section
+    /// that stops drawing it, fails here. Each step's table is picked the way
+    /// a click on its row picks it, and the section is drawn in a headless
+    /// frame and read back as painted text.
+    #[test]
+    fn every_step_of_a_door_protocol_shows_its_reason_when_picked() {
+        let ctx = egui::Context::default();
+        let mut checked = 0;
+        for start in crate::starts::on_door() {
+            let Some(shipped) = &start.protocol else {
+                continue;
+            };
+            let text = shipped
+                .manifest()
+                .expect("a shipped Protocol ships its manifest");
+            let models: Vec<(&str, &str)> = shipped
+                .files
+                .iter()
+                .filter(|(path, _)| path.ends_with(".sql"))
+                .filter_map(|(path, bytes)| Some((*path, std::str::from_utf8(bytes).ok()?)))
+                .collect();
+            let manifest = brightfield_protocol::parse_manifest_str(text).expect("parses");
+            let inputs =
+                load_protocol_str(text, &models).unwrap_or_else(|e| panic!("{}: {e}", start.id));
+            let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            for step in &manifest.steps {
+                let reason = step
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| panic!("{}: step {} gives no reason", start.id, step.name));
+                let node = model
+                    .graph_collapsed
+                    .nodes
+                    .values()
+                    .find(|node| node.step.as_deref() == Some(step.name.as_str()))
+                    .map(|node| node.id.clone())
+                    .unwrap_or_else(|| panic!("{}: step {} has no node", start.id, step.name));
+                model.select_id(node);
+                let facts = model.inspector(None);
+                assert_eq!(
+                    facts.reason.as_deref(),
+                    Some(reason),
+                    "{}: picking {} carries its reason",
+                    start.id,
+                    step.name
+                );
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    inspector_body(ui, &facts, Mode::Light, true);
+                });
+                let painted = painted_text(&output.shapes);
+                assert!(
+                    painted.iter().any(|t| *t == REASON_LABEL.to_uppercase()),
+                    "{}: {} draws no {REASON_LABEL} heading in {painted:?}",
+                    start.id,
+                    step.name
+                );
+                assert!(
+                    painted.iter().any(|t| t == reason),
+                    "{}: {} draws no reason in {painted:?}",
+                    start.id,
+                    step.name
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 10,
+            "the door's Protocols have their steps: {checked}"
+        );
     }
 
     /// A theme switch invalidates the cached DAG raster, and does so through
