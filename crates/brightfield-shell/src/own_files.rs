@@ -2098,6 +2098,8 @@ mod tests {
                 failed: 9,
                 first_failure: None,
             },
+            temporal: None,
+            top: None,
             moments: None,
         };
         let f = field(&column);
