@@ -2214,6 +2214,9 @@ impl ProtocolModel {
         let mut rows = StepsSheet::from_view(&view).rows().to_vec();
         rows.extend(waiting);
         self.sheet = StepsSheet::from_rows(rows);
+        // A record newer than the log of a run that wrote none: the record is
+        // the last run's now.
+        self.run_log_unrecorded = false;
         true
     }
 

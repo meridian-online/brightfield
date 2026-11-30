@@ -283,3 +283,35 @@ fn problems_says_a_refused_first_run_wrote_no_record() {
     assert!(model.last_run_unrecorded());
     assert!(model.problems().is_empty());
 }
+
+/// A record that lands after a run that wrote none is the last run's again:
+/// the heading, the latest entry and Problems read it.
+#[test]
+fn a_record_landing_after_a_refused_run_is_read_again() {
+    let mut model = ProtocolModel::new(
+        protocol::load_contract_str(&contract(false)).expect("the record loads"),
+        Flow::Vertical,
+    );
+    model.set_unrecorded_run_log("arc: the manifest was refused\n".to_owned());
+    assert!(model.last_run_unrecorded());
+
+    let dir = scenes::scratch().join("console-newer-record");
+    let runs = brightfield_shell::run::runs_dir(&dir);
+    std::fs::create_dir_all(&runs).expect("a runs folder");
+    let newer = String::from_utf8(contract(true))
+        .expect("utf-8")
+        .replace("20260718-100107-208baa40", "20260719-090000-00000001");
+    std::fs::write(runs.join("20260719-090000-00000001.json"), newer).expect("the record");
+    assert!(
+        model.adopt_newest_run(&dir),
+        "the newer record was not taken on"
+    );
+
+    assert!(!model.last_run_unrecorded());
+    assert_ne!(model.run_heading(), protocol::NO_RECORD_HEADING);
+    assert_eq!(
+        model.latest_log_entry().as_deref(),
+        Some("last run \u{b7} failed")
+    );
+    assert_eq!(model.problems().len(), 1);
+}
