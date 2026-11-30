@@ -407,7 +407,8 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
 
     let tiles = checked
         .into_iter()
-        .map(|(file, findings)| {
+        .map(|(file, mut findings)| {
+            findings.retain(|finding| !is_css_variable_colour(finding));
             let source = std::fs::read_to_string(dir.join(&file)).unwrap_or_default();
             let title = serde_yaml::from_str::<Value>(&source)
                 .ok()
@@ -774,6 +775,21 @@ fn compose_tile(
         return Ok((composed, notes));
     }
     Ok((composed, notes))
+}
+
+/// Whether arc's `finding` is a column it read off a colour written as a CSS variable, such as
+/// `var(--plot-background)`, which the countries behind a map are stroked in. Observable Plot, and
+/// Brightfield's renderer, take such a value as a colour; arc's check knows hex, functional and
+/// named colours only, and reads it as a column the table lacks
+/// (`a_colour_written_as_a_css_variable_is_not_a_missing_column`).
+fn is_css_variable_colour(finding: &PanelFinding) -> bool {
+    match finding {
+        PanelFinding::MissingColumn { column, .. } => {
+            let value = column.trim();
+            value.starts_with("var(--") && value.ends_with(')')
+        }
+        _ => false,
+    }
 }
 
 /// The problem of the first table `source` reads from the database that the snapshot could not
