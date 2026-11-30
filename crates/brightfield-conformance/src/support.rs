@@ -56,37 +56,45 @@ impl SupportReport {
 pub fn preflight(spec: &Spec) -> SupportReport {
     let mut entries = Vec::new();
     if let Some(root) = &spec.root {
-        walk_component(root, &mut entries);
+        walk_component(root, false, &mut entries);
     }
     SupportReport { entries }
 }
 
-fn walk_component(component: &brightfield_spec::Component, entries: &mut Vec<SupportEntry>) {
+/// Walk `component`, which sits in a plot that draws shapes when `in_geo_plot`.
+fn walk_component(
+    component: &brightfield_spec::Component,
+    in_geo_plot: bool,
+    entries: &mut Vec<SupportEntry>,
+) {
     use brightfield_spec::Component;
     match component {
         Component::Plot(plot) => {
             maybe_push_layout(ComponentKind::Plot, entries);
+            let has_geo = plot.items.iter().any(
+                |item| matches!(item, Component::Mark(m) if m.kind == brightfield_spec::MarkKind::Geo),
+            );
             for item in &plot.items {
-                walk_component(item, entries);
+                walk_component(item, has_geo, entries);
             }
         }
         Component::HConcat(cn) => {
             maybe_push_layout(ComponentKind::HConcat, entries);
             for item in &cn.items {
-                walk_component(item, entries);
+                walk_component(item, false, entries);
             }
         }
         Component::VConcat(cn) => {
             maybe_push_layout(ComponentKind::VConcat, entries);
             for item in &cn.items {
-                walk_component(item, entries);
+                walk_component(item, false, entries);
             }
         }
         Component::HSpace(_) => maybe_push_layout(ComponentKind::HSpace, entries),
         Component::VSpace(_) => maybe_push_layout(ComponentKind::VSpace, entries),
         Component::Legend(node) => push_legend(node, entries),
         Component::Mark(m) => push_mark(m, entries),
-        Component::Interactor(i) => push_interactor(i, entries),
+        Component::Interactor(i) => push_interactor(i, in_geo_plot, entries),
         Component::Input(ip) => push_input(ip, entries),
     }
 }
@@ -138,9 +146,17 @@ fn push_mark(mark: &Mark, entries: &mut Vec<SupportEntry>) {
     }
 }
 
-fn push_interactor(interactor: &brightfield_spec::Interactor, entries: &mut Vec<SupportEntry>) {
+/// Record `interactor` unless it is implemented. A `toggle` on a plot that draws shapes, when
+/// `in_geo_plot`, is a click on a shape, which this build draws, as the parser lets it through
+/// (`a_toggle_on_a_plot_of_shapes_is_not_blocking`).
+fn push_interactor(
+    interactor: &brightfield_spec::Interactor,
+    in_geo_plot: bool,
+    entries: &mut Vec<SupportEntry>,
+) {
     let status = interactor.kind.status();
-    if status != ImplStatus::Implemented {
+    let shape_toggle = in_geo_plot && interactor.kind == brightfield_spec::InteractorKind::Toggle;
+    if status != ImplStatus::Implemented && !shape_toggle {
         entries.push(SupportEntry {
             identity: ComponentIdentity::Interactor(interactor.kind),
             surface: Surface::Interactor,
@@ -203,6 +219,29 @@ mod tests {
         assert_eq!(i.identity.wire_name(), "intervalX");
         assert_eq!(inp.identity.wire_name(), "menu");
         assert_eq!(c.identity.wire_name(), "plot");
+    }
+
+    /// A `toggle` on a plot that draws shapes is a click on a shape, which this build draws and
+    /// the parser lets through: preflight does not block it there, and still blocks it on a plot
+    /// with no `geo` mark, where it does nothing.
+    #[test]
+    fn a_toggle_on_a_plot_of_shapes_is_not_blocking() {
+        use brightfield_spec::InteractorKind;
+        let toggles = |report: &SupportReport| {
+            report
+                .blocking()
+                .iter()
+                .filter(|e| e.identity == ComponentIdentity::Interactor(InteractorKind::Toggle))
+                .count()
+        };
+        let map = parse(
+            "hconcat:\n  - plot:\n    - mark: geo\n      data: { from: t }\n    - select: toggle\n      as: $sel\n  - plot:\n    - mark: dot\n      data: { from: t }\n      x: a\n      y: b\n    - select: toggle\n      as: $sel\n",
+        );
+        assert_eq!(
+            toggles(&preflight(&map)),
+            1,
+            "only the toggle on the plot without shapes blocks"
+        );
     }
 
     #[test]
