@@ -149,6 +149,18 @@ pub fn ribbon_views(
         .collect()
 }
 
+/// Whether the ribbon shows its key tips: while ⌥ is the only modifier held
+/// and no text field of egui's has the keyboard, since ⌥ types characters
+/// there on macOS. The window also hides them while an operation's field in
+/// place takes the typing, which egui does not see.
+#[must_use]
+pub fn key_tips_shown(ctx: &egui::Context) -> bool {
+    let held = ctx.input(|i| i.modifiers);
+    held.alt
+        && !(held.shift || held.ctrl || held.command || held.mac_cmd)
+        && !ctx.egui_wants_keyboard_input()
+}
+
 /// The stage tab that lists `longname`: a form's own stage, or the stage the
 /// taxonomy files it under. `None` for a command on no stage tab.
 #[must_use]

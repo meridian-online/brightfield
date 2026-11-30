@@ -676,3 +676,134 @@ fn e_on_a_single_pane_chart_says_its_sentence() {
         win.said()
     );
 }
+
+/// One frame with ⌥ alone held and nothing pressed.
+fn hold_option(win: &mut Window) {
+    win.frame(egui::Modifiers::ALT, Vec::new());
+}
+
+/// Each tab's key, as its key tip reads.
+fn tab_keys() -> Vec<String> {
+    let reg = registry();
+    brightfield_keys::ribbon::RIBBON_VERBS
+        .into_iter()
+        .filter(|verb| *verb != brightfield_keys::ribbon::TOGGLE_RIBBON)
+        .map(|verb| {
+            let binding = reg
+                .iter()
+                .find(|v| v.longname == verb)
+                .and_then(|v| v.binding_specs.first())
+                .unwrap_or_else(|| panic!("{verb} has a binding"));
+            brightfield_keys::keys_label(binding.keystrokes, brightfield_keys::KeyPlatform::host())
+        })
+        .collect()
+}
+
+#[test]
+fn holding_option_puts_a_key_tip_on_every_tab_and_command() {
+    let mut win = scenes::data_file();
+    // Connect lists Open, whose ⌘O fires over the canvas.
+    win.press("alt-c");
+    let keys = tab_keys();
+    assert_eq!(keys.len(), 5, "four stages and the contextual tab");
+    for key in &keys {
+        assert!(!on_screen(&win, key), "{key} is drawn before ⌥ is held");
+    }
+    hold_option(&mut win);
+    assert!(win.app.key_tips());
+    for key in &keys {
+        assert!(on_screen(&win, key), "no key tip reads {key}");
+    }
+    // Each command the row drew with a key carries it as its tip, outside its own slot.
+    let views = brightfield_shell::ribbon::ribbon_views(
+        &brightfield_shell::ribbon::stage_commands(Stage::Connect),
+        &brightfield_keys::Situation::default(),
+        win.app.dispatch_context(),
+        brightfield_keys::KeyPlatform::host(),
+    );
+    let keyed: Vec<_> = views
+        .iter()
+        .flatten()
+        .filter_map(|view| Some((view.longname, view.keycap.clone()?)))
+        .filter(|(longname, _)| command(&win, longname).is_some())
+        .collect();
+    assert!(
+        !keyed.is_empty(),
+        "the Connect tab drew no command with a key"
+    );
+    for (longname, key) in keyed {
+        let at = command(&win, longname).expect("drawn");
+        assert!(
+            win.drawn
+                .iter()
+                .any(|(rect, text)| *text == key && !at.contains_rect(*rect)),
+            "{longname}'s key {key} is not drawn as a tip on it"
+        );
+    }
+    // Let go, and the tips are gone.
+    win.settle();
+    assert!(!win.app.key_tips());
+    for key in &keys {
+        assert!(!on_screen(&win, key), "{key} stays after ⌥ is let go");
+    }
+}
+
+#[test]
+fn option_held_with_another_modifier_shows_no_key_tips() {
+    let mut win = scenes::data_file();
+    win.frame(egui::Modifiers::ALT | egui::Modifiers::SHIFT, Vec::new());
+    assert!(!win.app.key_tips());
+    win.frame(egui::Modifiers::ALT | egui::Modifiers::COMMAND, Vec::new());
+    assert!(!win.app.key_tips());
+}
+
+#[test]
+fn option_typed_into_a_text_field_shows_no_key_tips_and_opens_no_tab() {
+    let mut win = scenes::data_file();
+    win.key(egui::Key::F2);
+    assert!(
+        win.app.title_place_rects().and_then(|p| p.name).is_some(),
+        "F2 opens the title band's Name field"
+    );
+    let before = win.app.ribbon().selected;
+    // ⌥C on macOS types ç.
+    win.frame(
+        egui::Modifiers::ALT,
+        vec![
+            scenes::chord(egui::Modifiers::ALT, egui::Key::C),
+            egui::Event::Text("ç".to_owned()),
+        ],
+    );
+    assert!(!win.app.key_tips(), "a key tip showed over the Name field");
+    for key in tab_keys() {
+        assert!(!on_screen(&win, &key), "{key} is drawn over the Name field");
+    }
+    win.settle();
+    assert_eq!(win.app.ribbon().selected, before, "⌥C opened a tab");
+    assert!(on_screen(&win, "ç"), "the Name field took no ç");
+}
+
+#[test]
+fn key_tips_still_show_on_a_collapsed_ribbon() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    assert!(win.app.ribbon().collapsed);
+    hold_option(&mut win);
+    assert!(win.app.key_tips());
+    for key in tab_keys() {
+        assert!(on_screen(&win, &key), "no key tip reads {key}");
+    }
+}
+
+#[test]
+fn option_and_a_tabs_letter_opens_that_tab() {
+    let mut win = scenes::data_file();
+    win.press("alt-c");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Connect));
+    win.press("alt-p");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Publish));
+    win.press("alt-x");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Context);
+    win.press("alt-s");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Shape));
+}
