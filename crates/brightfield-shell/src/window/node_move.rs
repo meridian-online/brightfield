@@ -468,7 +468,9 @@ impl MeridianApp {
     /// **Hold the moved-to node again** after the Protocol was laid out afresh
     /// from its folder, which builds it holding the table the file opened as.
     /// With `reread`, after a run landed, its rows are copied again from that
-    /// run, so the grid shows what the run made. A node the new layout no
+    /// run, so the grid shows what the run made, while the chart document is
+    /// the node's own grid copy; a saved chart or a draft over the node is
+    /// kept as it is. A node the new layout no
     /// longer has, or whose rows can no longer be read, sends the window back
     /// to that table.
     pub(super) fn hold_moved_node(&mut self, reread: bool) {
@@ -491,8 +493,12 @@ impl MeridianApp {
             moved.opened_tiles = model.tiles().to_vec();
         }
         let node = moved.node.clone();
-        // Rows read again would replace a chart document holding edits.
-        let reread = reread && !self.charts.doc.has_unsaved_work();
+        // Rows read again replace the chart document, so they are read again
+        // only while it is the node's own grid copy: a saved chart or a draft
+        // shown over the node is kept, and the node held again under it, as
+        // is a document holding edits.
+        let own_copy = self.charts.doc.drawn_over.is_none() && self.charts.draft.is_none();
+        let reread = reread && own_copy && !self.charts.doc.has_unsaved_work();
         let model = &self.protocol.doc.model;
         if reread && model.is_viewable(&node) {
             match self.move_away(&node) {

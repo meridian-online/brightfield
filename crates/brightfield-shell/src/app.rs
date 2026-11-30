@@ -95,13 +95,13 @@ use brightfield_spec::layout::Rect as SpecRect;
 // ChartDoc — the state every pane in this view shares.
 // ---------------------------------------------------------------------------
 
-/// The headline over a fault the engine itself reported — a mark it would not
-/// run, or a re-composite that produced nothing and left the previous picture
-/// standing.
 /// What a refused edit says on a dashboard that arranges saved charts.
 pub const NAMED_CHARTS_REFUSAL: &str =
     "This dashboard arranges saved charts, so it takes no edits here; open a chart to change it.";
 
+/// The headline over a fault the engine itself reported — a mark it would not
+/// run, or a re-composite that produced nothing and left the previous picture
+/// standing.
 const ENGINE_REFUSED: &str = "The chart is missing data the engine refused to query";
 
 /// The headline over a column the shelf could not put on a channel, the chart

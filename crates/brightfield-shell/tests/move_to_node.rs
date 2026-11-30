@@ -539,3 +539,82 @@ fn a_draft_over_a_moved_node_takes_the_nodes_own_columns() {
     );
     assert!(win.app.draft().is_some_and(|d| d.picked));
 }
+
+/// A saved chart that reads the second table only.
+const PLOT_OVER_BANDS: &str =
+    "plot:\n  - mark: dot\n    data: { from: price_bands }\n    x: total\n    y: band\n";
+
+#[test]
+fn a_saved_chart_over_a_moved_node_stays_when_its_rows_are_read_again() {
+    let dir = ran_folder("rereadchart", &[("charts/bands.yaml", PLOT_OVER_BANDS)]);
+    let mut win = scenes::Window::open(boot_over(&dir));
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart = format!("chart.{proto}.bands");
+    // The one chart that reads the node opens on Chart, with no sheet.
+    win.press("cmd-alt-c");
+    win.settle();
+    let shown = CanvasHolds::Dashboard {
+        node: chart.clone(),
+        table: BANDS.to_string(),
+    };
+    assert_eq!(win.app.canvas_holds(), &shown, "{}", win.said());
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart));
+    win.app.read_moved_rows_again();
+    win.settle();
+    assert_eq!(win.app.canvas_holds(), &shown, "{}", win.said());
+    assert_eq!(
+        win.app.protocol_model().held_chart(),
+        Some(&chart),
+        "the saved chart was let go"
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/bands.yaml")),
+        "the chart document no longer holds the saved chart"
+    );
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+}
+
+#[test]
+fn an_untouched_draft_over_a_moved_node_stays_when_its_rows_are_read_again() {
+    let mut win = open("rereaddraft", &[]);
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.open_draft(&ctx, &BANDS.to_string()),
+        "no draft over the moved node: {}",
+        win.said()
+    );
+    win.settle();
+    let shown = win.app.canvas_holds().clone();
+    assert_eq!(
+        shown,
+        CanvasHolds::Draft {
+            table: BANDS.to_string()
+        }
+    );
+    let held = win.app.protocol_model().held_chart().cloned();
+    assert!(win.app.draft().is_some_and(|d| !d.picked));
+    win.app.read_moved_rows_again();
+    win.settle();
+    assert_eq!(win.app.canvas_holds(), &shown, "{}", win.said());
+    assert!(win.app.draft().is_some(), "the draft was dropped");
+    assert_eq!(win.app.protocol_model().held_chart().cloned(), held);
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS)
+    );
+}

@@ -87,7 +87,7 @@ The plain Protocol rename path renames only the Protocol's folder, which is why 
 
 A dashboard it cannot rewrite is named in a warning, and the window still follows the moved file. That covers a flow entry like `{chart: a}`, an unreadable file and a failed write. A rename that changes only letter case goes ahead on a case-insensitive disk, but never overwrites a separate file that differs only in case.
 
-F2's handler lets a shifted press through, so ⇧F2 reaches Rename chart. Check this on a real keyboard as well.
+egui's key match would let a Shift through, so F2's handler refuses a shifted press, which leaves ⇧F2 to Rename chart. Check this on a real keyboard as well.
 
 ## Not done here
 

@@ -8710,11 +8710,11 @@ impl MeridianApp {
                     let label = model.label_of(&node).unwrap_or(&node).to_string();
                     (label, activity, says)
                 });
-            // The band over the grid or chart of a node whose rows are a
-            // sample.
             // The held node's column profiles, which the shelf's settings read.
             let held_table: Vec<brightfield_engine::ColumnProfile> =
                 node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).to_vec();
+            // The band over the grid or chart of a node whose rows are a
+            // sample.
             let sample_note = match &canvas_holds {
                 CanvasHolds::View {
                     node,
