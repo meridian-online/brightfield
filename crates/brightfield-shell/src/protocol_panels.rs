@@ -975,8 +975,16 @@ fn query_tables(sql: &str) -> Vec<String> {
         let before = at.checked_sub(1).and_then(|b| tokens.get(b));
         match token {
             Token::Open => {
-                let call = matches!(before, Some(Token::Word(w))
-                    if !NOT_CALLS.iter().any(|k| w.eq_ignore_ascii_case(k)));
+                // A parenthesis that opens a query is a subquery, whatever
+                // word stands before it (`UNION ALL (`, `= ANY (`, `THEN (`).
+                let query = tokens.get(at + 1).is_some_and(|next| {
+                    ["select", "with", "from", "values"]
+                        .iter()
+                        .any(|k| next.is_keyword(k))
+                });
+                let call = !query
+                    && matches!(before, Some(Token::Word(w))
+                        if !NOT_CALLS.iter().any(|k| w.eq_ignore_ascii_case(k)));
                 calls.push(call);
                 continue;
             }
@@ -1299,6 +1307,19 @@ mod query_table_tests {
             ),
             ["prices"]
         );
+    }
+
+    #[test]
+    fn a_subquery_after_any_word_reads_its_tables() {
+        assert_eq!(
+            query_tables("SELECT * FROM a UNION ALL (SELECT * FROM b)"),
+            ["a", "b"]
+        );
+        assert_eq!(
+            query_tables("SELECT * FROM a WHERE x = ANY (SELECT id FROM b)"),
+            ["a", "b"]
+        );
+        assert!(query_tables("SELECT EXTRACT(year FROM d)").is_empty());
     }
 
     #[test]

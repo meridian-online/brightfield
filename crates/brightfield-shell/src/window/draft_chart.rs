@@ -433,13 +433,18 @@ impl MeridianApp {
             CanvasHolds::Chart => {
                 // A chart of no node is nothing the close question can open
                 // once answered, so the draft stays and says why.
-                let name = self.charts.draft.as_ref().map(|d| d.name.clone());
+                // As closing it says: the draft's own edits, or the other
+                // work an untouched one stands over.
+                let sentence = self.charts.draft.as_ref().map(|d| {
+                    if d.picked {
+                        leave_refused_sentence(&d.name)
+                    } else {
+                        work_refused_sentence(&d.name)
+                    }
+                });
                 self.canvas_holds = CanvasHolds::Draft { table };
-                if let Some(name) = name {
-                    self.toasts.push(Toast::new(
-                        Severity::Warning,
-                        format!("Save or close {name} first: it holds edits no file does."),
-                    ));
+                if let Some(sentence) = sentence {
+                    self.toasts.push(Toast::new(Severity::Warning, sentence));
                 }
                 ctx.request_repaint();
             }

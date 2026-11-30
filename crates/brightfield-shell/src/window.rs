@@ -10354,8 +10354,11 @@ impl MeridianApp {
         if let Some(CanvasHolds::Dashboard { node, table }) =
             self.places.current_place().map(crate::spine::Place::holds)
         {
-            if self.protocol.doc.model.held_chart() != Some(&node) {
-                self.open_chart_now(ctx, &node, &table);
+            // A chart that will not open says why, and the place is shown
+            // as the latch can hold it rather than left on the gone draft.
+            if self.protocol.doc.model.held_chart() != Some(&node)
+                && self.open_chart_now(ctx, &node, &table)
+            {
                 return;
             }
         }

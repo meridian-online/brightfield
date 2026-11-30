@@ -180,6 +180,20 @@ fn rename_chart_is_greyed_over_the_tables_own_dashboard() {
 /// A dashboard that cannot be written does not keep the window on the chart's
 /// old file: the window follows the renamed file and says which dashboard did
 /// not follow.
+/// Makes a file writable again when dropped, so a failed assertion leaves no
+/// read-only file behind.
+#[cfg(unix)]
+struct Restore(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for Restore {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn a_dashboard_that_cannot_follow_leaves_the_window_on_the_renamed_file() {
     use std::os::unix::fs::PermissionsExt;
@@ -187,10 +201,11 @@ fn a_dashboard_that_cannot_follow_leaves_the_window_on_the_renamed_file() {
     let dir = folder(&win);
     let d = dir.join("dashboards/d.yaml");
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o444)).expect("read-only");
+    let restore = Restore(d.clone());
     let ctx = win.ctx.clone();
     let toasts = win.app.toasts().len();
     let renamed = win.app.rename_chart(&ctx, "spread");
-    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o644)).expect("writable");
+    drop(restore);
     assert_eq!(renamed.as_deref(), Ok("spread"));
     win.settle();
     assert!(dir.join("charts/spread.yaml").is_file());

@@ -41,9 +41,7 @@ pub fn checked_name(
     }
     let name = filename_slug(to);
     let folder = kind.folder();
-    // A name that changes only its case is the same file to a file system
-    // that folds case, as the Mac's does: that is no clash.
-    if !name.eq_ignore_ascii_case(from) && dir.join(folder).join(format!("{name}.yaml")).exists() {
+    if name != from && taken(&dir.join(folder), from, &name) {
         return Err(format!(
             "{folder}/ already holds {name}.yaml: choose another name."
         ));
@@ -73,6 +71,25 @@ pub struct Renamed {
     /// that could not be read or written, or that still names the old name
     /// in a form the rewrite does not reach.
     pub unfollowed: Vec<String>,
+}
+
+/// Whether a file of `folder` other than `from`'s holds the name `name`. A
+/// name that changes only the case of `from` is `from`'s own file to a file
+/// system that folds case, as the Mac's does, so it is taken only when the
+/// folder lists a file of exactly that name, as one that keeps case may.
+fn taken(folder: &Path, from: &str, name: &str) -> bool {
+    let file = format!("{name}.yaml");
+    if !folder.join(&file).exists() {
+        return false;
+    }
+    if !name.eq_ignore_ascii_case(from) {
+        return true;
+    }
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.file_name().to_str() == Some(file.as_str()))
 }
 
 /// **Rename the chart or dashboard `from`, of `kind`, in the Protocol folder
@@ -317,6 +334,30 @@ mod tests {
             checked_name(dir.path(), &[], DraftKind::Chart, "a", "A"),
             Ok("A".to_string())
         );
+    }
+
+    #[test]
+    fn a_case_only_rename_never_writes_over_another_file() {
+        let dir = folder();
+        std::fs::write(dir.path().join("charts/A.yaml"), "plot: [other]\n").expect("A");
+        let listed = std::fs::read_dir(dir.path().join("charts"))
+            .expect("the folder")
+            .count();
+        let renamed = rename_chart(dir.path(), &[], DraftKind::Chart, "a", "A");
+        if listed == 3 {
+            // a.yaml, A.yaml and b.yaml are three files: A is taken.
+            let refused = renamed.expect_err("A.yaml is another chart");
+            assert!(refused.contains("already holds A.yaml"), "{refused}");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("charts/A.yaml")).expect("A"),
+                "plot: [other]\n"
+            );
+            assert!(dir.path().join("charts/a.yaml").is_file());
+        } else {
+            // The file system folds case: A.yaml was a.yaml all along.
+            let renamed = renamed.expect("a case-only rename");
+            assert_eq!(renamed.file, dir.path().join("charts/A.yaml"));
+        }
     }
 
     #[test]
