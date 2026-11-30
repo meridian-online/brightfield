@@ -10553,6 +10553,16 @@ impl MeridianApp {
             return;
         }
         if self.undo_binding.is_some_and(|t| consume_token(ctx, t)) {
+            // On a chart with nothing to take back `u` says why. This handler
+            // also sees `u` on the model pane and a table's view, which are not
+            // its own, so the refusal waits for a chart on the canvas.
+            let on_chart = self
+                .situation()
+                .selected
+                .contains(&brightfield_keys::Selected::Chart);
+            if on_chart && self.refuse_key(ctx, crate::shelf::UNDO) {
+                return;
+            }
             self.answered(crate::shelf::UNDO);
             if self.shelf_undo() {
                 ctx.request_repaint();
@@ -10682,6 +10692,22 @@ impl MeridianApp {
         }
         if graph_on_canvas || last.is_none() || !self.hero_has_focus() {
             self.shelf_release();
+            // A chart that draws no band, such as one with no live spec behind
+            // it, has no shelf for `e` to open, and `e` says so.
+            let on_chart = self
+                .situation()
+                .selected
+                .contains(&brightfield_keys::Selected::Chart);
+            if on_chart
+                && last.is_none()
+                && self.hero_has_focus()
+                && self.overlay.is_none()
+                && !ctx.egui_wants_keyboard_input()
+                && shelf_entry_key()
+                    .is_some_and(|key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)))
+            {
+                self.refuse_key(ctx, "set-channel");
+            }
             return;
         }
         if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
@@ -11437,6 +11463,12 @@ impl MeridianApp {
             }
         }
         for longname in pressed {
+            // A key whose pick is missing says so as a Global key does, and
+            // performs nothing; a refusal that is not a missing need is the
+            // reshape's own, said in its toast.
+            if self.refuse_key(ctx, longname) {
+                continue;
+            }
             self.answered(longname);
             self.perform_model_verb(ctx, longname);
         }

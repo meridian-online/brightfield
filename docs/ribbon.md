@@ -19,12 +19,12 @@ A click on a command goes the way a menu command goes: it joins the frame's requ
 
 - **Pointed at,** a greyed command opens its sentence in the reason popover under it.
 - **Its key pressed,** a greyed command's handler refuses it (`MeridianApp::refuse_key`). The handler performs nothing and notes nothing in `keys_answered`, and the sentence is shown for four seconds: under the command when the window drew it (on the row, or Run in the title band), under its stage's tab when only the tab is drawn, and in an Info toast when neither is, as on the front door. `tests/ribbon.rs` presses every Global key of a command that is greyed on the front door and checks its sentence reaches the screen.
+- **A canvas key is refused the same way on its own view.** The chart's and the model pane's bare keys (`u` and `e` on a chart, `y`, `r`, `z`, `i` and the shifted join and table keys on the model pane) say their sentence when their view is on the canvas and only what they act on is missing: a join or table picked, an edit to take back, a shelf. Hugh ruled this, for the reason that a key pressed on its own view is meant, so saying nothing makes it look broken. Over another view the key says nothing and passes on, since there the press is a stray one or another handler's key, and a sentence on every arrow over the graph would be noise. `u` is read off a chart too, so its refusal waits for a chart on the canvas. `Esc` with nothing selected stays silent, as it steps back through every layer of the window. A model key's refusal that is not a missing pick (a table not folded, say) stays the reshape's own Error toast.
 
 ## Rulings made in the build
 
 These were made while Hugh was away and can each be undone without changing what the ribbon offers.
 
-- **Only Global keys are refused this way.** Workspace keys are bare keys on the chart canvas (the arrows, `e`, `u`, `1` to `3`, `r`), and several are read by other handlers when their own command cannot act. Saying a sentence for each of them would put a popover or a toast on every arrow pressed over the graph, and could take a key another handler wants. They are left as they were.
 - **F2 on the front door still renames the row under the pointer,** though Rename the Protocol needs a Protocol open; it is refused only where it would act on nothing.
 - **⌘S is not refused while an operation is being made,** since Save keeps the operation first whatever else is left to write.
 - **The reason's time is the window's frame clock,** not the wall clock, so a test's frames decide when it comes down.
