@@ -4063,8 +4063,8 @@ impl ChartDoc {
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
         }
-        let spec = match brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml) {
-            Ok(parsed) => parsed.spec,
+        let spec = match version_spec(text, self.spec_path.as_deref()) {
+            Ok(spec) => spec,
             Err(e) => {
                 self.refuse_version(format!("the version's text does not read as a chart: {e}"));
                 return false;
@@ -5552,6 +5552,34 @@ fn readable_clause(clause: &brightfield_engine::SqlPredicate) -> String {
 // through the private fields.
 // ---------------------------------------------------------------------------
 
+/// The spec a version's `text` draws. A dashboard's version may name saved
+/// charts, as its file may, so each `chart:` entry is first replaced by the
+/// chart it names in the `charts/` folder of the Protocol that `file`, the
+/// file the version is of, sits in. Text that is not a dashboard naming charts
+/// is read as it is.
+///
+/// # Errors
+///
+/// The text does not parse as a chart spec.
+fn version_spec(
+    text: &str,
+    file: Option<&std::path::Path>,
+) -> Result<brightfield_spec::Spec, String> {
+    let charts = file
+        .and_then(std::path::Path::parent)
+        .and_then(std::path::Path::parent)
+        .map(|protocol| protocol.join(brightfield_model::panel_capture::CHARTS_DIR));
+    let resolved = charts
+        .and_then(|charts| crate::dashboard_file::resolve(text, &charts).ok())
+        .map(|resolved| resolved.text);
+    brightfield_spec::parse_spec(
+        resolved.as_deref().unwrap_or(text),
+        brightfield_spec::Format::Yaml,
+    )
+    .map(|parsed| parsed.spec)
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5578,6 +5606,35 @@ plot:
     x: x
     y: y
 "#;
+
+    /// A dashboard's version may name saved charts, as its file may: its text
+    /// reads as a chart once each name is replaced by the chart it names in the
+    /// Protocol's `charts/` folder.
+    #[test]
+    fn a_dashboard_version_naming_a_chart_reads_as_the_chart_it_names() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let charts = dir
+            .path()
+            .join(brightfield_model::panel_capture::CHARTS_DIR);
+        std::fs::create_dir_all(&charts).expect("the charts folder");
+        std::fs::write(
+            charts.join("a.yaml"),
+            "data:\n  t:\n    - { x: 1, y: 2 }\nplot:\n  - mark: dot\n    \
+             data: { from: t }\n    x: x\n    y: y\n",
+        )
+        .expect("the chart writes");
+        let file = dir.path().join("dashboards").join("d.yaml");
+        let text = "vconcat:\n  - chart: a\n";
+        assert!(
+            brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml).is_err(),
+            "the parser reads a chart's name on its own"
+        );
+        let spec = version_spec(text, Some(&file)).expect("the version reads as a chart");
+        assert!(
+            spec.data.contains_key("t"),
+            "the named chart's data is merged"
+        );
+    }
 
     fn live_doc() -> ChartDoc {
         let mut live = LiveDashboard::load_str(SPEC, None).expect("load");

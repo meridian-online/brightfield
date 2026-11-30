@@ -109,8 +109,11 @@ pub enum Condition {
     ShelfDrawn,
     /// No run of the Protocol is under way.
     NotRunning,
-    /// A chart the window can show reads the table or view in focus.
-    ChartReadsFocus,
+    /// The rows of the table or view in focus can be read: it is the table
+    /// the window holds, or the Protocol has a folder whose run holds them or
+    /// a preview of it can make them. A data file opened and not yet saved
+    /// has no folder for that run.
+    RowsReachable,
     /// The window holds a Protocol of the analyst's own, made from a data file
     /// or a folder, which a Save records a step into.
     ProtocolSource,
@@ -202,8 +205,8 @@ impl Need {
             Need::Condition(Condition::FileToReload) => "{command} needs a data file open.",
             Need::Condition(Condition::ShelfDrawn) => "{command} needs the chart's shelf.",
             Need::Condition(Condition::NotRunning) => "{command} waits for the run under way.",
-            Need::Condition(Condition::ChartReadsFocus) => {
-                "{command} needs a chart that reads the table or view in focus."
+            Need::Condition(Condition::RowsReachable) => {
+                "{command} needs the Protocol saved: save it to read the rows of the node in focus."
             }
             Need::Condition(Condition::ProtocolSource) => {
                 "{command} needs a Protocol of your own: open a data file or a folder."

@@ -126,38 +126,19 @@ fn an_agent_panel_protocol_still_opens_as_tiles() {
 }
 
 #[test]
-fn chart_is_not_offered_on_a_saved_chart_the_window_cannot_load() {
+fn chart_is_offered_on_a_saved_chart_of_the_graph() {
     use brightfield_shell::node_activity::FocusedNode;
-    let dir = folder("notoffered");
+    let dir = folder("offered");
     write(&dir, "charts/price_hist.yaml", &plot_over("prices"));
-    let mut app = open(&dir);
-    let before = app.canvas_holds().clone();
+    let app = open(&dir);
     let table = app.protocol_model().table().expect("a held table").clone();
     let saved = format!("chart.{}.price_hist", app.protocol_model().protocol);
     let focus = FocusedNode::Chart {
-        node: saved,
+        node: saved.clone(),
         table: table.clone(),
     };
-    assert_eq!(app.chart_for(&focus), None);
-    // The generated dashboard the window holds is still offered.
-    let held = app
-        .protocol_model()
-        .dashboard()
-        .expect("a dashboard")
-        .clone();
-    assert!(app
-        .chart_for(&FocusedNode::Chart { node: held, table })
-        .is_some());
-    let ctx = egui::Context::default();
-    for _ in 0..3 {
-        let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1280.0, 800.0),
-            )),
-            ..Default::default()
-        };
-        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-    }
-    assert_eq!(app.canvas_holds(), &before);
+    assert_eq!(app.chart_for(&focus), Some((saved, table.clone())));
+    // Two charts read the table, so Chart over it asks which rather than
+    // naming one.
+    assert_eq!(app.chart_for(&FocusedNode::Table(table)), None);
 }

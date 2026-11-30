@@ -65,7 +65,9 @@ impl MeridianApp {
 
     /// The file the held node's rows are read from, and their profiles: the
     /// copy a move made, or the data file the Protocol opened as.
-    fn held_rows(&self) -> Option<(std::path::PathBuf, Vec<brightfield_engine::ColumnProfile>)> {
+    pub(super) fn held_rows(
+        &self,
+    ) -> Option<(std::path::PathBuf, Vec<brightfield_engine::ColumnProfile>)> {
         if let Some((file, profiles)) = self.moved_rows() {
             return Some((file.to_path_buf(), profiles.to_vec()));
         }

@@ -414,17 +414,36 @@ impl MeridianApp {
         let Some(moved) = self.moved.take() else {
             return Ok(());
         };
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
+        if self.protocol.doc.model.source().is_none() {
             self.moved = Some(moved);
             return Ok(());
+        }
+        if let Err(e) = self.open_the_page_again() {
+            self.moved = Some(moved);
+            return Err(e);
+        }
+        let model = &mut self.protocol.doc.model;
+        model.hold_node(
+            moved.opened_as,
+            moved.opened_columns,
+            moved.opened_tiles,
+            None,
+        );
+        let page = model.dashboard().cloned();
+        model.set_held_chart(page);
+        self.wire_chart_columns();
+        Ok(())
+    }
+
+    /// **Open the page of the table the file opened as again** in the chart
+    /// document: its saved chart when its folder holds one that reads, and its
+    /// generated dashboard otherwise. A saved chart that will not read is said
+    /// in a banner, and the generated dashboard is drawn.
+    pub(super) fn open_the_page_again(&mut self) -> Result<(), String> {
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            return Err("the Protocol has no data file to open".to_string());
         };
-        let mut opened = match crate::data_file::open(&source.data.to_string_lossy()) {
-            Ok(opened) => opened,
-            Err(e) => {
-                self.moved = Some(moved);
-                return Err(e);
-            }
-        };
+        let mut opened = crate::data_file::open(&source.data.to_string_lossy())?;
         opened.protocol.dir.clone_from(&source.dir);
         let chart = opened.protocol.chart_file();
         // A saved chart that will not read does not keep the table from
@@ -453,16 +472,6 @@ impl MeridianApp {
                 self.notifications.dismiss(banner);
             }
         }
-        let model = &mut self.protocol.doc.model;
-        model.hold_node(
-            moved.opened_as,
-            moved.opened_columns,
-            moved.opened_tiles,
-            None,
-        );
-        let page = model.dashboard().cloned();
-        model.set_held_chart(page);
-        self.wire_chart_columns();
         Ok(())
     }
 
@@ -489,6 +498,13 @@ impl MeridianApp {
     /// longer has, or whose rows can no longer be read, sends the window back
     /// to that table.
     pub(super) fn hold_moved_node(&mut self, reread: bool) {
+        self.hold_moved_node_again(reread);
+        self.hold_the_saved_chart_shown();
+    }
+
+    /// [`Self::hold_moved_node`]'s move: the node held again, or the window
+    /// back on the table the file opened as.
+    fn hold_moved_node_again(&mut self, reread: bool) {
         self.unreached = None;
         self.move_refused = None;
         let Some(moved) = self.moved.as_mut() else {

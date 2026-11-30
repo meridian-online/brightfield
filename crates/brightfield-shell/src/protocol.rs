@@ -2857,6 +2857,12 @@ impl ProtocolModel {
         pages
     }
 
+    /// The kind the collapsed graph gives `node`, when it has it.
+    #[must_use]
+    pub fn kind_of(&self, node: &AssetId) -> Option<AssetKind> {
+        self.graph_collapsed.nodes.get(node).map(|n| n.kind)
+    }
+
     /// Whether `node` is a chart or dashboard node of the collapsed graph.
     #[must_use]
     pub fn is_chart_node(&self, node: &AssetId) -> bool {

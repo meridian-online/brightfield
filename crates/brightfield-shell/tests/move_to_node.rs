@@ -229,8 +229,12 @@ fn moving_back_to_the_opened_table_brings_back_its_generated_dashboard() {
         "the opened table's grid drew none of its rows"
     );
 
-    // Chart is offered over it again, and puts its dashboard on the canvas.
+    // Chart is offered over it again. Two charts read it, so Chart asks
+    // which, the generated dashboard first, and Enter puts it on the canvas.
     win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    win.frame(egui::Modifiers::NONE, vec![scenes::press(egui::Key::Enter)]);
+    win.settle();
     assert_eq!(
         win.app.canvas_holds(),
         &CanvasHolds::Dashboard {

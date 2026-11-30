@@ -1,0 +1,491 @@
+//! **Chart works over any table or view.** Chart over a node asks the graph
+//! which charts read it ([`crate::protocol::ProtocolModel::charts_reading`]):
+//! none opens a draft on the suggestion four-square, one opens that chart, and
+//! several raise the Which chart sheet, each chart by name and kind in the
+//! graph's order, then *New chart* last. New chart opens the four-square
+//! whatever reads the node.
+//!
+//! **A saved chart opens from its file.** A chart in the Protocol's `charts/`
+//! folder, or a dashboard in its `dashboards/`, is read from its file, its
+//! `chart:` entries replaced by the charts they name, and drawn over the rows
+//! of each table it reads: the held table's from the rows the window holds,
+//! and any other's from the Protocol's last run. It draws in the chart pane
+//! with the node's rows beside it, as a draft does. The window moves to the
+//! table first when it holds another node.
+
+use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+use brightfield_protocol::graph::AssetKind;
+use meridian_egui::{ModalChrome, ModalLayer};
+
+use crate::node_activity::{FocusedNode, NodeActivity};
+
+use super::{chrome, AssetId, CanvasHolds, MeridianApp, Severity, Toast};
+
+/// The Which chart sheet's last row, which opens a draft over the table on the
+/// suggestion four-square.
+pub const WHICH_CHART_NEW: &str = "New chart";
+
+/// The sheet that asks which chart to open over a table several charts read:
+/// each chart that reads it, then New chart last.
+#[derive(Debug)]
+pub(super) struct WhichChartSheet {
+    /// The table the charts read.
+    pub(super) table: AssetId,
+    /// The charts that read it, in the order the graph lists them.
+    pub(super) choices: Vec<AssetId>,
+    /// The row chosen: one of `choices`, or New chart at `choices.len()`.
+    pub(super) selected: usize,
+    /// Where each row was drawn on the last frame.
+    pub(super) rows: Vec<egui::Rect>,
+}
+
+/// What the Which chart sheet was answered with: the table, and the chart
+/// chosen, or `None` for New chart.
+pub(super) type WhichChartAnswer = (AssetId, Option<AssetId>);
+
+/// What a chart that could not be opened over unsaved work says.
+fn open_refused_sentence(label: &str) -> String {
+    format!("Save or discard your changes before opening {label}.")
+}
+
+impl MeridianApp {
+    /// Whether the rows of the node in focus can be read: it is the table
+    /// the window holds, or the Protocol has a folder whose run holds them or
+    /// a preview can make them. A data file opened and not saved has none.
+    pub(super) fn rows_reachable(&self, focus: Option<&FocusedNode>) -> bool {
+        let Some(table) = focus.and_then(FocusedNode::table) else {
+            return true;
+        };
+        let model = &self.protocol.doc.model;
+        if model.table() == Some(table) {
+            return true;
+        }
+        model
+            .source()
+            .is_none_or(|source| source.dir.join(arc::spec::MANIFEST_FILENAME).is_file())
+    }
+
+    /// Whether the one chart that reads `table` is the one the chart document
+    /// holds, so Chart in a split's grid pane is the chart beside it.
+    pub(super) fn only_the_held_chart_reads(&self, table: &AssetId) -> bool {
+        let model = &self.protocol.doc.model;
+        model.held_chart().is_some_and(|held| {
+            model.table() == Some(table) && model.charts_reading(table) == [held.clone()]
+        })
+    }
+
+    /// **Chart over `focus`**: a chart in focus opens; a table opens the one
+    /// chart that reads it, a draft when none does, and the Which chart sheet
+    /// when several do. Answers whether it was taken.
+    pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
+        match focus {
+            FocusedNode::Chart { node, table } => self.open_chart_node(ctx, node, table),
+            FocusedNode::Table(table) => {
+                let readers = self.protocol.doc.model.charts_reading(table);
+                match readers.as_slice() {
+                    [] => self.open_draft(ctx, table),
+                    [chart] => self.open_chart_node(ctx, chart, table),
+                    _ => {
+                        self.overlay = Some(super::Overlay::WhichChart(WhichChartSheet {
+                            table: table.clone(),
+                            choices: readers,
+                            selected: 0,
+                            rows: Vec::new(),
+                        }));
+                        ctx.request_repaint();
+                        true
+                    }
+                }
+            }
+            FocusedNode::Model => false,
+        }
+    }
+
+    /// **New chart**: a draft over the table or view in focus, on the
+    /// suggestion four-square, whatever charts already read it. Answers
+    /// whether the canvas holds it.
+    pub(super) fn new_chart(&mut self, ctx: &egui::Context) -> bool {
+        use brightfield_keys::activity::NEW_CHART;
+        if !matches!(
+            self.availability_of(NEW_CHART),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        let Some(table) = self
+            .node_in_focus()
+            .as_ref()
+            .and_then(FocusedNode::table)
+            .cloned()
+        else {
+            return false;
+        };
+        self.open_draft(ctx, &table)
+    }
+
+    /// New chart, if the registry's `new-chart` keystroke is down this frame.
+    /// Gated as the activity keys are; a key that cannot act says why.
+    pub(super) fn new_chart_key(&mut self, ctx: &egui::Context) {
+        use brightfield_keys::activity::NEW_CHART;
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self
+            .new_chart_binding
+            .is_some_and(|t| super::consume_token(ctx, t))
+            && !self.refuse_key(ctx, NEW_CHART)
+        {
+            self.answered(NEW_CHART);
+            self.new_chart(ctx);
+        }
+    }
+
+    /// Carry out the Which chart sheet's answer: the chart chosen opens, and
+    /// New chart opens a draft over the table.
+    pub(super) fn answer_which_chart(&mut self, ctx: &egui::Context, answer: WhichChartAnswer) {
+        let (table, chosen) = answer;
+        match chosen {
+            Some(chart) => {
+                self.open_chart_node(ctx, &chart, &table);
+            }
+            None => {
+                self.open_draft(ctx, &table);
+            }
+        }
+    }
+
+    /// **Put `chart`, over `table`, on the canvas**: the window moves to the
+    /// table first when it holds another node, then shows the chart the
+    /// document holds, brings the table's own page back, or reads the chart's
+    /// file. Answers whether the canvas holds it.
+    ///
+    /// A draft is left first, as any way out of it is, and an edited one
+    /// refuses; a chart document holding other edits is not replaced, and a
+    /// toast says so.
+    pub(super) fn open_chart_node(
+        &mut self,
+        ctx: &egui::Context,
+        chart: &AssetId,
+        table: &AssetId,
+    ) -> bool {
+        if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
+            return false;
+        }
+        if !self.close_draft() {
+            ctx.request_repaint();
+            return false;
+        }
+        if self.protocol.doc.model.table() != Some(table)
+            && !self.move_to_node(ctx, table, NodeActivity::Chart)
+        {
+            return false;
+        }
+        let model = &self.protocol.doc.model;
+        if model.held_chart() != Some(chart) {
+            let label = model.label_of(chart).unwrap_or(chart).to_string();
+            if self.charts.doc.has_unsaved_work() {
+                self.toasts
+                    .push(Toast::new(Severity::Warning, open_refused_sentence(&label)));
+                ctx.request_repaint();
+                return false;
+            }
+            let page = model.dashboard().filter(|_| !self.holds_a_moved_node());
+            let opened = if page == Some(chart) {
+                self.open_the_page_again()
+                    .map(|()| self.wire_chart_columns())
+            } else {
+                self.open_chart_file(chart, table)
+            };
+            if let Err(e) = opened {
+                self.toasts.push(Toast::new(
+                    Severity::Error,
+                    format!("{label} could not be drawn: {e}"),
+                ));
+                ctx.request_repaint();
+                return false;
+            }
+            self.protocol.doc.model.set_held_chart(Some(chart.clone()));
+        }
+        self.graph_reached_from = None;
+        self.canvas_holds = CanvasHolds::Dashboard {
+            node: chart.clone(),
+            table: table.clone(),
+        };
+        self.settled_canvas = self.canvas_holds.clone();
+        ctx.request_repaint();
+        true
+    }
+
+    /// The sentence that refuses to save the chart document's edits while it
+    /// holds a saved chart or dashboard read from its own file, other than
+    /// the page of the table the file opened as: Save writes that page's file,
+    /// and the edits are not the page's. `None` otherwise.
+    pub(super) fn saved_chart_save_refusal(&self) -> Option<String> {
+        let model = &self.protocol.doc.model;
+        let held = model.held_chart()?;
+        if self.holds_a_moved_node() || model.dashboard() == Some(held) {
+            return None;
+        }
+        let label = model.label_of(held).unwrap_or(held);
+        Some(format!(
+            "{label} is read from its own file, which this Save does not write, so its \
+             edits stay unsaved."
+        ))
+    }
+
+    /// **Hold the saved chart the chart document shows again** after the
+    /// Protocol was laid out afresh, which holds the page of its table: the
+    /// chart read from a file of the Protocol's `charts/` or `dashboards/`
+    /// folder is still the one the canvas shows while its node is in the
+    /// graph and reads the held table.
+    pub(super) fn hold_the_saved_chart_shown(&mut self) {
+        let Some(file) = self.charts.doc.spec_path.as_deref() else {
+            return;
+        };
+        let (Some(stem), Some(folder)) = (
+            file.file_stem().and_then(|s| s.to_str()),
+            file.parent()
+                .and_then(std::path::Path::file_name)
+                .and_then(|f| f.to_str()),
+        ) else {
+            return;
+        };
+        let model = &self.protocol.doc.model;
+        let proto = &model.protocol;
+        let node = match folder {
+            CHARTS_DIR => brightfield_protocol::chart_file::chart_node_id(proto, stem),
+            DASHBOARDS_DIR => brightfield_protocol::chart_file::saved_dashboard_id(proto, stem),
+            _ => return,
+        };
+        let reads_held = model
+            .table()
+            .is_some_and(|table| model.tables_read_by(&node).contains(&table));
+        if model.held_chart() != Some(&node) && reads_held {
+            self.protocol.doc.model.set_held_chart(Some(node));
+        }
+    }
+
+    /// The file a saved chart or dashboard node is read from in the
+    /// Protocol's folder: `charts/<name>.yaml` or `dashboards/<name>.yaml`.
+    fn chart_file_of(&self, chart: &AssetId) -> Option<std::path::PathBuf> {
+        let model = &self.protocol.doc.model;
+        let folder = match model.kind_of(chart)? {
+            AssetKind::Chart => CHARTS_DIR,
+            AssetKind::Dashboard => DASHBOARDS_DIR,
+            _ => return None,
+        };
+        let dir = &model.source()?.dir;
+        let label = model.label_of(chart)?;
+        let file = dir.join(folder).join(format!("{label}.yaml"));
+        Some(std::path::absolute(&file).unwrap_or(file))
+    }
+
+    /// **Read `chart`'s file into the chart document**, over the rows of each
+    /// table it reads, drawn in the chart pane beside `table`'s rows.
+    fn open_chart_file(&mut self, chart: &AssetId, table: &AssetId) -> Result<(), String> {
+        let file = self
+            .chart_file_of(chart)
+            .ok_or_else(|| "it has no file in the Protocol's folder".to_string())?;
+        let model = &self.protocol.doc.model;
+        let dir = model
+            .source()
+            .map(|s| s.dir.clone())
+            .ok_or_else(|| "the Protocol has no folder".to_string())?;
+        let held = model.label_of(table).unwrap_or(table).to_string();
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
+        let resolved = crate::dashboard_file::resolve(&text, &dir.join(CHARTS_DIR))?;
+        let (rows, profiles) = self
+            .held_rows()
+            .ok_or_else(|| format!("the rows of {held} are not held"))?;
+        let reads = crate::protocol_panels::protocol_tables(&resolved.text);
+        let (mine, others): (Vec<String>, Vec<String>) = reads
+            .into_iter()
+            .partition(|name| name.eq_ignore_ascii_case(&held));
+        let mut spec = resolved.text.clone();
+        for name in &mine {
+            spec = crate::draft::with_node_rows(&spec, name, &rows)?;
+        }
+        for (name, snapshot) in self.rows_of_other_tables(&dir, &others)? {
+            spec = crate::draft::with_node_rows(&spec, &name, &snapshot)?;
+        }
+        let mut parsed = brightfield_spec::parse_spec(&spec, brightfield_spec::Format::Yaml)
+            .map_err(|e| format!("parse error: {e}"))?;
+        parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+        let mut live = crate::pipeline::LiveDashboard::load_parsed(parsed, name, Some(&dir))?;
+        live.set_names_charts(resolved.names_charts);
+        let dashboard = crate::dashboard::Dashboard::of(&rows, &profiles);
+        live.set_region_columns(
+            profiles
+                .iter()
+                .map(|profile| crate::regions::KnownColumn {
+                    profile: profile.clone(),
+                    representation: dashboard.representation(&profile.name),
+                })
+                .collect(),
+        );
+        let composed = live.present()?;
+        self.open_chart(composed);
+        self.charts.doc.attach_live(live);
+        self.charts.doc.spec_path = Some(file);
+        self.charts.doc.wire_watch();
+        // A saved chart draws in the chart pane with its table's rows beside
+        // it, as a draft does; its plots are no tiles of the table's dashboard.
+        self.charts.doc.set_stacked_tiles(Some(0));
+        self.wire_chart_columns();
+        self.charts.doc.set_tile_columns(Vec::new());
+        Ok(())
+    }
+
+    /// The rows of each of `tables` from the Protocol's last run, copied into
+    /// its `.grid/` folder: what a chart reads of the tables other than the
+    /// held one.
+    fn rows_of_other_tables(
+        &self,
+        dir: &std::path::Path,
+        tables: &[String],
+    ) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+        if tables.is_empty() {
+            return Ok(Vec::new());
+        }
+        let into = dir.join(crate::model_inspector::GRID_DIR);
+        std::fs::create_dir_all(&into)
+            .map_err(|e| format!("could not make {}: {e}", into.display()))?;
+        // A copy an earlier read left would read as this run's.
+        for table in tables {
+            let _ = std::fs::remove_file(
+                into.join(crate::protocol_panels::parquet_name(&table.to_lowercase())),
+            );
+        }
+        let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+        match crate::node_rows::rows_from_run(dir, tables, &into, confined)? {
+            crate::node_rows::NodeRows::Ready { tables, .. } => Ok(tables),
+            crate::node_rows::NodeRows::NotReached { tables, reasons } => {
+                Err(reasons.into_values().next().unwrap_or_else(|| {
+                    format!(
+                        "no run of the Protocol has made {} yet: run it first",
+                        tables.join(" or ")
+                    )
+                }))
+            }
+        }
+    }
+
+    /// The row each chart of the Which chart sheet reads as: its name and
+    /// kind, `<label> · chart` or `<label> · dashboard`. The dashboard
+    /// Brightfield generates for a table is labelled `dashboard`, so its row
+    /// names the table instead.
+    pub(super) fn which_chart_rows(&self, sheet: &WhichChartSheet) -> Vec<String> {
+        let model = &self.protocol.doc.model;
+        let generated = brightfield_protocol::graph::generated_dashboard_id(&sheet.table);
+        sheet
+            .choices
+            .iter()
+            .map(|chart| {
+                let kind = match model.kind_of(chart) {
+                    Some(AssetKind::Chart) => "chart",
+                    _ => "dashboard",
+                };
+                let label = if *chart == generated {
+                    model.label_of(&sheet.table).unwrap_or(&sheet.table)
+                } else {
+                    model.label_of(chart).unwrap_or(chart)
+                };
+                format!("{label} \u{b7} {kind}")
+            })
+            .collect()
+    }
+
+    /// The rows the Which chart sheet offers, while it is open, New chart
+    /// last: a test hook.
+    #[must_use]
+    pub fn which_chart_choices(&self) -> Option<Vec<String>> {
+        match &self.overlay {
+            Some(super::Overlay::WhichChart(sheet)) => Some(
+                self.which_chart_rows(sheet)
+                    .into_iter()
+                    .chain(std::iter::once(WHICH_CHART_NEW.to_string()))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// **Draw the Which chart sheet** and answer what it was answered with:
+    /// Enter or Open takes the row chosen, the arrows move the choice, and Esc
+    /// or a click on the backdrop opens nothing. Answers whether it closes,
+    /// with the answer when one was given.
+    pub(super) fn which_chart_ui(
+        &self,
+        ctx: &egui::Context,
+        sheet: &mut WhichChartSheet,
+    ) -> (bool, Option<WhichChartAnswer>) {
+        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let (down, up) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+            )
+        });
+        let last = sheet.choices.len();
+        if down {
+            sheet.selected = (sheet.selected + 1).min(last);
+        }
+        if up {
+            sheet.selected = sheet.selected.saturating_sub(1);
+        }
+        let rows = self.which_chart_rows(sheet);
+        let model = &self.protocol.doc.model;
+        let table = model
+            .label_of(&sheet.table)
+            .unwrap_or(&sheet.table)
+            .to_string();
+        let chrome = ModalChrome::new()
+            .title("Which chart?")
+            .enter_hint("open")
+            .esc_hint("cancel");
+        let shown = ModalLayer::show(ctx, "bf-overlay-which-chart", &chrome, |ui| {
+            which_chart_body(ui, sheet, &table, &rows)
+        });
+        if enter || shown.inner {
+            let chosen = sheet.choices.get(sheet.selected).cloned();
+            (true, Some((sheet.table.clone(), chosen)))
+        } else {
+            (shown.dismissed, None)
+        }
+    }
+}
+
+/// Draw the Which chart sheet's body: how many charts read the table, each by
+/// name and kind, New chart, and Open. A click on a row chooses it; answers
+/// whether Open was clicked.
+fn which_chart_body(
+    ui: &mut egui::Ui,
+    sheet: &mut WhichChartSheet,
+    table: &str,
+    rows: &[String],
+) -> bool {
+    use meridian_egui::MeridianUi as _;
+    let gap = ui.tokens().section_gap;
+    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+    ui.label(
+        egui::RichText::new(format!(
+            "{} charts read {table}. Open one, or start a new chart over it.",
+            rows.len()
+        ))
+        .color(chrome::colour(sem.text.secondary)),
+    );
+    ui.add_space(gap);
+    sheet.rows.clear();
+    for at in 0..=rows.len() {
+        let label = rows.get(at).map_or(WHICH_CHART_NEW, String::as_str);
+        let row = chrome::selectable_row(ui, sheet.selected == at, label);
+        sheet.rows.push(row.rect);
+        if row.clicked() {
+            sheet.selected = at;
+        }
+    }
+    ui.add_space(gap);
+    ui.button("Open").clicked()
+}

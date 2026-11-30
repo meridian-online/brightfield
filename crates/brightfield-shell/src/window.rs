@@ -2374,6 +2374,9 @@ enum Overlay {
     /// The question opening a data file asks when known Protocols already read it and none of
     /// them is plainly the one: which to open, or a new Protocol.
     WhichProtocol(WhichProtocolSheet),
+    /// The question Chart asks over a table several charts read: which to
+    /// open, or a new chart.
+    WhichChart(chart_choice::WhichChartSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
@@ -3061,6 +3064,9 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         }
         "cmd-alt-m" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::M))
+        }
+        "cmd-alt-n" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::N))
         }
         // C with the command key held arrives as `Event::Copy`, as for
         // cmd-shift-c below, here with ⌥ held and Shift not.
@@ -4220,6 +4226,9 @@ pub struct MeridianApp {
     /// The `split-canvas` keystroke token, read off the registry at boot as
     /// the navigator's is.
     split_binding: Option<&'static str>,
+    /// The `new-chart` keystroke token, read off the registry at boot as the
+    /// navigator's is.
+    new_chart_binding: Option<&'static str>,
     /// The `move-grid` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     grid_binding: Option<&'static str>,
@@ -4793,6 +4802,10 @@ impl MeridianApp {
             split_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == SPLIT_CANVAS)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            new_chart_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == brightfield_keys::activity::NEW_CHART)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             grid_binding: brightfield_keys::registry()
                 .iter()
@@ -7747,6 +7760,7 @@ impl MeridianApp {
         self.ribbon_keys(&ctx);
         // The node's activities, on the same gate.
         self.activity_keys(&ctx);
+        self.new_chart_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
         // The open places' keys, on the same gate.
@@ -10474,12 +10488,11 @@ impl MeridianApp {
     }
 
     /// **The chart Chart puts on the canvas for `node`**, with the table it
-    /// reads: for a table or view, the chart that reads it
-    /// ([`Self::chart_reading`]); for a chart, itself, when it is the one the
-    /// window holds. `None` when the window has no such chart to show, as for a
-    /// saved chart or dashboard that is a node of the graph but that the window
-    /// cannot load: offering Chart there would put it on the canvas for a frame
-    /// and then reset the canvas to the held dashboard.
+    /// reads, when there is one answer: for a table or view, the one chart
+    /// that reads it ([`ProtocolModel::charts_reading`]); for a chart or
+    /// dashboard of the graph, itself, which opens from its file when the
+    /// window does not hold it. `None` for a table no chart reads, where Chart
+    /// opens a draft, and one several read, where it asks which.
     #[must_use]
     pub fn chart_for(
         &self,
@@ -10488,12 +10501,13 @@ impl MeridianApp {
         use crate::node_activity::FocusedNode;
         let model = &self.protocol.doc.model;
         match node {
-            FocusedNode::Table(table) => self
-                .chart_reading(table)
-                .map(|chart| (chart, table.clone())),
-            FocusedNode::Chart { node, table } => (model.held_chart() == Some(node)
-                && model.table() == Some(table))
-            .then(|| (node.clone(), table.clone())),
+            FocusedNode::Table(table) => match model.charts_reading(table).as_slice() {
+                [chart] => Some((chart.clone(), table.clone())),
+                _ => None,
+            },
+            FocusedNode::Chart { node, table } => model
+                .is_chart_node(node)
+                .then(|| (node.clone(), table.clone())),
             FocusedNode::Model => None,
         }
     }
@@ -10502,7 +10516,9 @@ impl MeridianApp {
     /// window can. Answers whether the canvas now shows it.
     ///
     /// Grid puts the node's rows on the canvas, or the rows a chart reads.
-    /// Chart puts on the chart that reads the node, or the chart in focus.
+    /// Chart puts on the chart in focus, or the one chart that reads the node;
+    /// over a node no chart reads it opens a draft, and over one several read
+    /// it asks which ([`Self::show_chart_over`]).
     /// Relate brings the model pane back from behind a table's grid,
     /// and is already taken while the pane holds the canvas. The node, the
     /// selected column and the grid's cursor are left as they were, so a trip
@@ -10519,14 +10535,20 @@ impl MeridianApp {
         let table = focus.as_ref().and_then(|f| f.table()).cloned();
         // **In a split, the activity keys act on the pane with focus.** Grid
         // on the grid's pane and Chart on the chart's are already taken;
-        // Chart on the grid's pane moves focus to the chart beside it, since
-        // the window draws one chart. Grid on the chart's pane is the table's
-        // grid, alone, as it is from a chart that is not split.
+        // Chart on the grid's pane moves focus to the chart beside it while
+        // that chart is the one chart that reads the table, since the window
+        // draws one chart. With none or several, it opens the draft or asks
+        // which, as it does outside a split. Grid on the chart's pane is the
+        // table's grid, alone, as it is from a chart that is not split.
         if self.split_partner().is_some() {
             use crate::node_activity::NodeActivity;
             match (verb, self.split_focus) {
                 (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => return true,
-                (SHOW_CHART, NodeActivity::Grid) => {
+                (SHOW_CHART, NodeActivity::Grid)
+                    if table
+                        .as_ref()
+                        .is_some_and(|t| self.only_the_held_chart_reads(t)) =>
+                {
                     self.split_focus = NodeActivity::Chart;
                     ctx.request_repaint();
                     return true;
@@ -10551,12 +10573,8 @@ impl MeridianApp {
                 }
                 None => false,
             },
-            SHOW_CHART => match focus.as_ref().and_then(|f| self.chart_for(f)) {
-                Some((node, table)) => {
-                    self.graph_reached_from = None;
-                    self.canvas_holds = CanvasHolds::Dashboard { node, table };
-                    true
-                }
+            SHOW_CHART => match focus {
+                Some(focus) => self.show_chart_over(ctx, &focus),
                 None => false,
             },
             RELATE => self.model.as_ref().is_some_and(ModelDoc::shown) || self.back_to_model(),
@@ -11914,8 +11932,8 @@ impl MeridianApp {
         // A run of the document open now, which Run would start a second of.
         when(!self.run_in_progress(), Condition::NotRunning);
         when(
-            focus.as_ref().and_then(|f| self.chart_for(f)).is_some(),
-            Condition::ChartReadsFocus,
+            self.rows_reachable(focus.as_ref()),
+            Condition::RowsReachable,
         );
         when(
             self.held_protocol_dir().is_some(),
@@ -12101,6 +12119,7 @@ impl MeridianApp {
         let mut where_kept: Option<String> = None;
         let mut make_in: Option<NewProtocolPlace> = None;
         let mut which_open: Option<PathBuf> = None;
+        let mut which_chart = None;
         let mut preferences_action = None;
         // The folders the Preferences sheet listed as trusted this frame, which its Remove names
         // by place in the list.
@@ -12333,6 +12352,11 @@ impl MeridianApp {
                     close = shown.dismissed;
                 }
             }
+            Overlay::WhichChart(sheet) => {
+                let (closes, answer) = self.which_chart_ui(ctx, sheet);
+                close = closes;
+                which_chart = answer;
+            }
             Overlay::SourcesBrowser(open) => {
                 // A sheet wider than the modal rungs, for its three columns, on the same scrim
                 // and in the same frame a modal card takes from the theme. Its keys, Esc among
@@ -12477,6 +12501,9 @@ impl MeridianApp {
         // A Protocol chosen opens as any open does, asking first over a draft; New Protocol opens
         // the file itself, which makes a Protocol of it, since only a request taken off the queue
         // looks for the Protocols a file already has.
+        if let Some(answer) = which_chart {
+            self.answer_which_chart(ctx, answer);
+        }
         if let Some(path) = which_open {
             if path.is_dir() {
                 self.open_known(ctx, path);
@@ -13668,6 +13695,7 @@ impl MeridianApp {
         if let Some(why) = self
             .draft_save_refusal()
             .or_else(|| self.moved_save_refusal())
+            .or_else(|| self.saved_chart_save_refusal())
         {
             return Err(why);
         }
@@ -13840,6 +13868,7 @@ impl MeridianApp {
             Overlay::NewProtocol(_) => "new-protocol",
             Overlay::Preferences(_) => "preferences",
             Overlay::WhichProtocol(_) => "which-protocol",
+            Overlay::WhichChart(_) => "which-chart",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
@@ -14723,6 +14752,10 @@ impl MeridianApp {
                     if brightfield_keys::activity::ACTIVITY_VERBS.contains(&verb.as_str()) =>
                 {
                     taken = self.perform_activity(ctx, verb.as_str());
+                }
+                // New chart is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::NEW_CHART => {
+                    taken = self.new_chart(ctx);
                 }
                 // The open places are the window's for the same reason.
                 Request::Verb(verb)
@@ -18511,6 +18544,7 @@ impl MeridianApp {
             if let Some(why) = self
                 .draft_save_refusal()
                 .or_else(|| self.moved_save_refusal())
+                .or_else(|| self.saved_chart_save_refusal())
             {
                 self.notifications.raise(
                     Notification::new(banner, Severity::Warning, "These edits were not saved")
@@ -18954,10 +18988,13 @@ impl MeridianApp {
     /// failure's words rather than stacking beside them, and a Save that
     /// writes the chart takes it down.
     fn save_chart_beside_protocol(&mut self, source: &crate::one_step::OneStepProtocol) {
-        // The chart document holds a node the window moved to, or a draft,
-        // whose chart would be written as the chart of the table the Protocol
-        // opened as.
-        if self.holds_a_moved_node() || self.charts.draft.is_some() {
+        // The chart document holds a node the window moved to, a draft, or a
+        // saved chart read from its own file, whose chart would be written as
+        // the chart of the table the Protocol opened as.
+        if self.holds_a_moved_node()
+            || self.charts.draft.is_some()
+            || self.saved_chart_save_refusal().is_some()
+        {
             return;
         }
         let saved = self
@@ -25223,10 +25260,12 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 // through its private entry points.
 // ---------------------------------------------------------------------------
 
+mod chart_choice;
 mod draft_chart;
 mod node_move;
 mod operation_host;
 mod preview_run;
+pub use chart_choice::WHICH_CHART_NEW;
 pub use operation_host::{NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN};
 
 #[cfg(test)]

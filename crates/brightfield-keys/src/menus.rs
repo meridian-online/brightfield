@@ -124,6 +124,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 Separator,
                 acts("show-grid"),
                 acts("show-chart"),
+                acts("new-chart"),
                 acts("relate"),
                 Separator,
                 acts("show-model-diagram"),

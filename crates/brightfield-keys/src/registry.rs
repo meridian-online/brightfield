@@ -350,19 +350,38 @@ const NEEDS_PLACES: &[Requirement] = &[
 const NEEDS_MODEL_TABLE: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelTable))];
 const NEEDS_MODEL_JOIN: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelJoin))];
 // The node's activities. Grid and Chart look at a table or view; Relate is the
-// model's, and a model relates two sources or more.
-const NEEDS_GRID: &[Requirement] = &[Requirement::new(
-    Need::Selected(Selected::NodeRows),
-    "Grid needs a table or view in focus.",
-)];
+// model's, and a model relates two sources or more. A node other than the held
+// table has its rows read from a run of the Protocol's folder, which a data
+// file opened and not yet saved does not have.
+const NEEDS_GRID: &[Requirement] = &[
+    Requirement::new(
+        Need::Selected(Selected::NodeRows),
+        "Grid needs a table or view in focus.",
+    ),
+    Requirement::new(
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to see the rows of this node.",
+    ),
+];
 const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
     Requirement::new(
         Need::Selected(Selected::NodeRows),
         "Chart needs a table or view in focus.",
     ),
     Requirement::new(
-        Need::Condition(Condition::ChartReadsFocus),
-        "There is no chart to show for this node yet.",
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to chart this node.",
+    ),
+];
+// A new chart starts over the rows of the node in focus, as Chart does.
+const NEEDS_NEW_CHART: &[Requirement] = &[
+    Requirement::new(
+        Need::Selected(Selected::NodeRows),
+        "New chart needs a table or view in focus.",
+    ),
+    Requirement::new(
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to chart this node.",
     ),
 ];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
@@ -1714,6 +1733,21 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Show the chart that reads the table or view in focus",
             scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 3, motor_note: "⌘⌥ and C for chart; a bare c is the chart grammar's, and ⌥C the Connect tab" }),
         },
+        // A new chart over the node in focus, on the suggestion four-square,
+        // whatever charts already read it. It writes nothing until a Save.
+        VerbEntry {
+            longname: "new-chart",
+            label: "New chart",
+            needs: NEEDS_NEW_CHART,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-alt-n")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Start a new chart over the table or view in focus",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "⌘⌥ and N for a new chart beside ⌘⌥C's Chart; ⌘N alone is New Protocol" }),
+        },
         VerbEntry {
             longname: "relate",
             label: "Relate",
@@ -2703,6 +2737,7 @@ mod tests {
             "toggle-ribbon",
             "show-grid",
             "show-chart",
+            "new-chart",
             "relate",
             "quick-open",
             "toggle-inspector-rail",
