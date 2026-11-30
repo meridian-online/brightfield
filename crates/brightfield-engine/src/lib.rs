@@ -159,7 +159,7 @@ pub struct Unmatched {
     pub top: Vec<(String, u64)>,
 }
 
-/// How [`Unmatched::top`] names a value that is null, or nothing but spaces.
+/// How [`Unmatched::top`] names a value that is null, or blank once trimmed.
 pub const UNMATCHED_BLANK: &str = "(blank)";
 
 /// How many values [`Unmatched::top`] holds at most.
@@ -2459,8 +2459,9 @@ impl Session {
     /// [`Unmatched`] for the order.
     ///
     /// No selection, filter or sample applies: this says how much of the
-    /// table its join covers, not what the page has picked. Read from DuckDB
-    /// directly, as [`Self::distinct_values`] is, bypassing every cache.
+    /// table its join covers, not what the page has picked
+    /// (`the_note_ignores_a_brush`). Read from DuckDB directly and uncached,
+    /// as [`Self::distinct_values`] is.
     ///
     /// # Errors
     ///

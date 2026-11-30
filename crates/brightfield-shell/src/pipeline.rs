@@ -429,8 +429,10 @@ pub struct ShapeLayer {
 impl ShapeLayer {
     /// **The note written under the map** for [`Self::unmatched`]: how many
     /// rows were not drawn, and the values they hold, most rows first
-    /// ("3 rows not drawn: Unspecified 2, European Community 1"). `None` when
-    /// every row matched, or the count does not apply.
+    /// ("3 rows not drawn: Unspecified 2, European Community 1",
+    /// `the_note_counts_and_names_unmatched_values`). `None` when no row was
+    /// left unmatched (`no_note_when_every_row_matched`), or the count does
+    /// not apply.
     #[must_use]
     pub fn unmatched_note(&self) -> Option<String> {
         let unmatched = self.unmatched.as_ref().filter(|u| u.rows > 0)?;
