@@ -172,7 +172,7 @@ impl MeridianApp {
     /// It goes as a way out of what the window shows ([`Leaving::Focus`]):
     /// over work no file holds, an edited draft's included, the close question
     /// asks first, and Keep editing puts the canvas back on what it held. A node no
-    /// run reached is previewed ([`MeridianApp::preview_unreached`]), and the
+    /// run reached is previewed (`MeridianApp::preview_unreached`), and the
     /// move completes when the preview lands.
     pub fn move_to_node(
         &mut self,

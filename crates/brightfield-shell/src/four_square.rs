@@ -7,7 +7,7 @@
 //! its spec at the cell's size.
 //!
 //! Every spec a cell holds reads the node by its table name. The chart kinds
-//! and the dashboard write the fixed source name [`SOURCE`], which is the name
+//! and the dashboard write the fixed source name `SOURCE`, which is the name
 //! of a file opened on its own, so [`crate::chart_kinds::rebind_source`] points
 //! each spec at the table instead.
 

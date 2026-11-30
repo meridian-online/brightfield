@@ -91,7 +91,7 @@ impl MeridianApp {
     /// dashboard. Answers `None` while there is no picked draft or no folder,
     /// and the file written otherwise.
     ///
-    /// The Protocol's folder is read again ([`Self::adopt_saved_protocol`]), so
+    /// The Protocol's folder is read again (`Self::adopt_saved_protocol`), so
     /// the chart is a node of its graph; the chart is read back from its file
     /// over the rows it was drawn over, held, and put on the canvas over its
     /// table. A draft that could not be written stays, with a banner saying why.
