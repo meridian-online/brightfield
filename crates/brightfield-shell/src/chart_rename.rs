@@ -84,13 +84,14 @@ pub struct Renamed {
 /// the new name, a line at a time, so the rest of each dashboard's text is
 /// left as it was; a dashboard naming no such chart is not written. Each
 /// dashboard is then read again, and one that still names the old chart, or
-/// cannot be read or written, is named in [`Renamed::unfollowed`]: the chart
-/// is renamed all the same.
+/// cannot be read or written, is named in [`Renamed::unfollowed`], and the
+/// chart is still renamed
+/// (`an_entry_with_a_comment_follows_and_a_flow_entry_is_named`).
 ///
 /// # Errors
 ///
 /// [`checked_name`]'s sentence, a file `from` names that is not there, and a
-/// move that fails, each with nothing changed.
+/// move that fails, each before the chart's file is moved.
 pub fn rename_chart(
     dir: &Path,
     tables: &[&str],
