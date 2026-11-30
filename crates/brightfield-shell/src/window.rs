@@ -14393,7 +14393,7 @@ impl MeridianApp {
                 // `e` does with the pane focused.
                 Request::Verb(verb) if verb.as_str() == "set-channel" => {
                     // Read as `ShelfDrawn` is, not off the band, which stays
-                    // made after its chart has gone
+                    // made after the shelf is switched off
                     // (`e_on_a_chart_that_draws_no_shelf_says_its_sentence`).
                     taken = !graph_on_canvas
                         && matches!(
