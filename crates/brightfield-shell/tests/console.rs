@@ -315,3 +315,27 @@ fn a_record_landing_after_a_refused_run_is_read_again() {
     );
     assert_eq!(model.problems().len(), 1);
 }
+
+/// The same record taken on again after a run that wrote none is still the
+/// older run's: the refusal stays the latest entry.
+#[test]
+fn the_same_record_taken_on_again_leaves_the_refused_run_the_last() {
+    let mut model = ProtocolModel::new(
+        protocol::load_contract_str(&contract(false)).expect("the record loads"),
+        Flow::Vertical,
+    );
+    model.set_unrecorded_run_log("arc: the manifest was refused\n".to_owned());
+
+    let dir = scenes::scratch().join("console-same-record");
+    let runs = brightfield_shell::run::runs_dir(&dir);
+    std::fs::create_dir_all(&runs).expect("a runs folder");
+    std::fs::write(runs.join("20260718-100107-208baa40.json"), contract(false))
+        .expect("the record");
+    assert!(model.adopt_newest_run(&dir), "the record was not taken on");
+
+    assert!(model.last_run_unrecorded());
+    assert_eq!(
+        model.latest_log_entry().as_deref(),
+        Some("arc: the manifest was refused")
+    );
+}

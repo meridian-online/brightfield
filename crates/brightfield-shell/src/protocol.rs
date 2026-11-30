@@ -2199,6 +2199,7 @@ impl ProtocolModel {
         }) else {
             return false;
         };
+        let held = self.run.as_ref().map(|run| run.run_id.clone());
         self.statuses = view.seam_statuses();
         self.assets.clone_from(&view.assets);
         self.steps.clone_from(&view.steps);
@@ -2214,9 +2215,12 @@ impl ProtocolModel {
         let mut rows = StepsSheet::from_view(&view).rows().to_vec();
         rows.extend(waiting);
         self.sheet = StepsSheet::from_rows(rows);
-        // A record newer than the log of a run that wrote none: the record is
-        // the last run's now.
-        self.run_log_unrecorded = false;
+        // A record of another run than the one held is newer than the log of
+        // a run that wrote none, so it is the last run's now. The same record
+        // taken on again is not: that run is still the older one.
+        if held.as_deref() != Some(view.run.run_id.as_str()) {
+            self.run_log_unrecorded = false;
+        }
         true
     }
 
