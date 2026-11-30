@@ -221,10 +221,10 @@ impl MeridianApp {
         self.open_chart_now(ctx, chart, table)
     }
 
-    /// [`Self::open_chart_node`] with nothing left to ask: a draft nothing
-    /// was done to is left, the window moves to `table` when it holds another
-    /// node, and the chart document's work, which the close question settled,
-    /// is replaced.
+    /// [`Self::open_chart_node`] once the close question is answered, or
+    /// when it is not needed: an untouched draft is left, the window moves to
+    /// `table` when it holds another node, and the chart document's work,
+    /// which the question settled, is replaced.
     pub(super) fn open_chart_now(
         &mut self,
         ctx: &egui::Context,
