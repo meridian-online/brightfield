@@ -73,7 +73,7 @@ fn page(dir: &Path, block: &str) -> String {
 /// one: egui resolves a pointer event against widget ids registered on a
 /// previous frame.
 struct Window {
-    _keep: orders_protocol::TempDir,
+    _keep: Option<orders_protocol::TempDir>,
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
@@ -85,7 +85,17 @@ impl Window {
         let choice = choose_choropleth(&runner(), Some(&dir), "orders", &order_columns(), None)
             .expect("the choropleth is chosen");
         let spec = page(&dir, &choice.block);
-        let mut live = LiveDashboard::load_str(&spec, Some(&dir))
+        let win = Self::over(&spec, Some(&dir), Some(keep));
+        assert!(
+            win.app.chart_doc().composed.plots[MAP].shapes.is_some(),
+            "the map's plot carries the shapes it drew"
+        );
+        win
+    }
+
+    /// A window over `spec`, its relative sources and model read from `dir`.
+    fn over(spec: &str, dir: Option<&Path>, keep: Option<orders_protocol::TempDir>) -> Self {
+        let mut live = LiveDashboard::load_str(spec, dir)
             .unwrap_or_else(|e| panic!("the page loads: {e}\n{spec}"));
         let composed = live.present().expect("the page composes");
         let mut boot = Boot::charts(composed);
@@ -97,11 +107,29 @@ impl Window {
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0)),
         };
         win.settle();
-        assert!(
-            win.app.chart_doc().composed.plots[MAP].shapes.is_some(),
-            "the map's plot carries the shapes it drew"
-        );
         win
+    }
+
+    /// The advisories the window holds over its picture.
+    fn advisories(&self) -> Vec<String> {
+        self.app
+            .chart_doc()
+            .composed
+            .diagnostics
+            .advisory()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// The lines of the readout on screen.
+    fn readout(&self) -> Vec<String> {
+        self.app
+            .chart_doc()
+            .hover_readout
+            .as_ref()
+            .map(|r| r.lines.clone())
+            .unwrap_or_default()
     }
 
     fn run(&mut self, frames: Vec<Vec<egui::Event>>) {
@@ -274,6 +302,11 @@ const FRANCE: (f64, f64) = (2.5, 46.5);
 fn a_click_selects_every_spelling_of_the_country() {
     let mut win = Window::open("click");
     assert!(win.clauses().is_empty(), "nothing is selected at first");
+    assert_eq!(
+        win.advisories(),
+        Vec::<String>::new(),
+        "a keyed choropleth's click selects, so nothing is said about it"
+    );
     let before = win.map_value("FRA");
     assert_eq!(before, Some(2.0), "two orders from France");
 
@@ -370,4 +403,44 @@ fn the_tip_names_the_country_and_its_value() {
         .map(|r| r.lines.clone())
         .unwrap_or_default();
     assert_eq!(lines, ["Germany", "count: no rows"]);
+}
+
+/// A square of land drawn from an inline table of its own, filled in a colour,
+/// with a tip and a toggle: a map no Protocol's model keys.
+const UNKEYED_MAP: &str = r#"params:
+  sel: { select: crossfilter }
+data:
+  shapes:
+    - { name: Square, geom: '{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,10],[0,10],[0,0]]]}' }
+plot:
+  - mark: geo
+    data: { from: shapes }
+    fill: steelblue
+    tip: true
+  - select: toggle
+    as: $sel
+"#;
+
+/// **A toggle on a map no model keys is named**, since a click on it can
+/// select no rows: the window says `toggle` does nothing there, as the parser
+/// says it of a toggle on any other plot. And a click selects nothing.
+#[test]
+fn a_toggle_on_an_unkeyed_map_is_named() {
+    let mut win = Window::over(UNKEYED_MAP, None, None);
+    let advisories = win.advisories();
+    assert!(
+        advisories.iter().any(|a| a.contains("toggle")),
+        "{advisories:?}"
+    );
+    win.click(win.on_map(5.0, 5.0));
+    assert!(win.clauses().is_empty(), "{:?}", win.clauses());
+}
+
+/// **A layer filled in a colour tips only the shape's name**: its fill reads
+/// no column, so there is no value to show beside it.
+#[test]
+fn a_colour_filled_layer_tips_only_the_name() {
+    let mut win = Window::over(UNKEYED_MAP, None, None);
+    win.rest(win.on_map(5.0, 5.0));
+    assert_eq!(win.readout(), ["Square"]);
 }

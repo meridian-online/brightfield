@@ -430,6 +430,47 @@ impl ShapeLayer {
     }
 }
 
+/// **A `select: toggle` on a map that a click cannot select through**, named
+/// as the parser names a toggle on any other plot: one warning when a plot's
+/// binding is a [`BrushKind::Shape`] and its shapes layer reads no
+/// table, is not keyed to a table of shapes in the Protocol's model, or whose
+/// relationship records no column of the analyst's to select rows by.
+/// [`LiveDashboard::shape_clause`] answers nothing on such a plot, so a click
+/// there would do nothing unsaid (`a_toggle_on_an_unkeyed_map_is_named`). A
+/// keyed choropleth earns none
+/// (`a_click_selects_every_spelling_of_the_country`).
+fn dead_shape_toggles(
+    plots: &[PlotHandle],
+    source_columns: &indexmap::IndexMap<String, String>,
+) -> Vec<ParseWarning> {
+    let selects = |plot: &PlotHandle| {
+        plot.shapes.as_ref().is_some_and(|shapes| {
+            shapes.key.is_some()
+                && shapes
+                    .table
+                    .as_ref()
+                    .is_some_and(|t| source_columns.contains_key(t))
+        })
+    };
+    let dead = plots.iter().any(|plot| {
+        plot.gesture
+            .as_ref()
+            .is_some_and(|g| g.kind == BrushKind::Shape)
+            && !selects(plot)
+    });
+    if dead {
+        vec![ParseWarning::Unimplemented {
+            name: brightfield_spec::vocab::InteractorKind::Toggle
+                .wire_name()
+                .to_string(),
+            surface: brightfield_spec::error::NameSurface::Interactor,
+            status: brightfield_spec::vocab::InteractorKind::Toggle.status(),
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The values of `column` in `batch`, as text, or `None` when the batch has no
 /// such column or it does not cast to text.
 fn text_column(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
@@ -472,7 +513,11 @@ fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
             func,
             column: Some(column),
         }) => Some(format!("{} of {column}", func.wire_name())),
-        ValueOrParamRef::Value(SpecValue::String(column)) => Some(column.clone()),
+        ValueOrParamRef::Value(SpecValue::String(column))
+            if !brightfield_spec::vocab::is_colour_literal(column) =>
+        {
+            Some(column.clone())
+        }
         _ => None,
     }
 }
@@ -1728,6 +1773,10 @@ impl LiveDashboard {
         )?
         .with_diagnostics(self.diagnostics.clone())
         .with_row_count(rows);
+        let dead = dead_shape_toggles(&composed.plots, &self.source_columns);
+        if !dead.is_empty() {
+            composed = composed.with_diagnostics(LoadDiagnostics::from_composition(&dead));
+        }
         // The rows each plot is drawn over now, so an answer found over other
         // rows (before a parameter moved) is not drawn over these.
         self.regions
