@@ -59,6 +59,24 @@ hconcat:
       height: 230
       marginLeft: 130
     - plot:
+      - mark: geo
+        data: { from: countries, filter: "iso_a3 <> 'ATA'" }
+        fill: "#7f7a7530"
+        stroke: "var(--plot-background)"
+        strokeWidth: 0.5
+      - mark: geo
+        data: { from: retail_orders_countries, filter: "iso_a3 <> 'ATA'", filterBy: $sel }
+        fill: { count: }
+        tip: true
+      - select: toggle
+        as: $sel
+      title: Orders, by country, on the map
+      colorScheme: blues
+      colorScale: linear
+      projectionType: equirectangular
+      width: 380
+      height: 200
+    - plot:
       - mark: barX
         data: { from: retail_orders }
         x: { count: }

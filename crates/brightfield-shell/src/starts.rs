@@ -257,7 +257,8 @@ pub const CALIFORNIA_HOUSING: &str = "california-housing";
 pub const PALMER_PENGUINS: &str = "palmer-penguins";
 /// The USGS's own earthquakes of magnitude 4.5 and up in 2025: a shipped
 /// Protocol over a bundled Parquet cut by `scripts/cut-usgs-earthquakes.sh`,
-/// whose panel is a map of where they struck beside their weeks.
+/// whose panel is a map of where they struck, over the world's countries,
+/// beside their weeks.
 pub const USGS_EARTHQUAKES: &str = "usgs-earthquakes-2025";
 /// The NYC Taxi and Limousine Commission's yellow taxi trips of January 2026:
 /// a shipped Protocol that fetches the TLC's own month of trips, whose panel
@@ -265,7 +266,8 @@ pub const USGS_EARTHQUAKES: &str = "usgs-earthquakes-2025";
 pub const NYC_YELLOW_TAXI: &str = "nyc-yellow-taxi";
 /// UCI's Online Retail II: a shipped Protocol that fetches the UCI Machine
 /// Learning Repository's own archive, whose panel shows each month's orders by
-/// whether the customer was new or returning.
+/// whether the customer was new or returning, and a map of the orders by
+/// country beside the bar of them.
 ///
 /// Its first run reaches a second host as well: the workbook is read with
 /// DuckDB's `excel` extension, which DuckDB downloads from
@@ -619,7 +621,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: USGS_EARTHQUAKES,
-            revision: 1,
+            revision: 2,
             files: USGS_EARTHQUAKES_FILES,
         }),
     },
@@ -661,7 +663,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: ONLINE_RETAIL,
-            revision: 1,
+            revision: 2,
             files: ONLINE_RETAIL_FILES,
         }),
     },
@@ -908,7 +910,8 @@ const NYC_YELLOW_TAXI_FILES: &[(&str, &[u8])] = &[
 ];
 
 /// The files of the [`ONLINE_RETAIL`] Protocol folder under `examples/starts/`, as its
-/// start writes them. Its data is not among them: the first run fetches it.
+/// start writes them. Its orders are not among them: the first run fetches them. The
+/// countries its map draws are, bundled under `data/boundaries/`.
 const ONLINE_RETAIL_FILES: &[(&str, &[u8])] = &[
     (
         "arcform.yaml",
@@ -923,6 +926,20 @@ const ONLINE_RETAIL_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../examples/starts/online-retail-ii/models/02_retail_orders.sql"),
     ),
     (
+        "models/03_countries.sql",
+        include_bytes!("../../../examples/starts/online-retail-ii/models/03_countries.sql"),
+    ),
+    (
+        "models/04_country_names.sql",
+        include_bytes!("../../../examples/starts/online-retail-ii/models/04_country_names.sql"),
+    ),
+    (
+        "models/05_retail_orders_countries.sql",
+        include_bytes!(
+            "../../../examples/starts/online-retail-ii/models/05_retail_orders_countries.sql"
+        ),
+    ),
+    (
         "schemas/retail_lines.json",
         include_bytes!("../../../examples/starts/online-retail-ii/schemas/retail_lines.json"),
     ),
@@ -933,6 +950,22 @@ const ONLINE_RETAIL_FILES: &[(&str, &[u8])] = &[
     (
         "datapackage.json",
         include_bytes!("../../../examples/starts/online-retail-ii/datapackage.json"),
+    ),
+    (
+        "model.ossie.yaml",
+        include_bytes!("../../../examples/starts/online-retail-ii/model.ossie.yaml"),
+    ),
+    (
+        "data/boundaries/countries_110m.parquet",
+        include_bytes!(
+            "../../../examples/starts/online-retail-ii/data/boundaries/countries_110m.parquet"
+        ),
+    ),
+    (
+        "data/boundaries/country_names.parquet",
+        include_bytes!(
+            "../../../examples/starts/online-retail-ii/data/boundaries/country_names.parquet"
+        ),
     ),
 ];
 
@@ -1033,6 +1066,28 @@ const USGS_EARTHQUAKES_FILES: &[(&str, &[u8])] = &[
         "data/earthquakes_2025.parquet",
         include_bytes!(
             "../../../examples/starts/usgs-earthquakes-2025/data/earthquakes_2025.parquet"
+        ),
+    ),
+    (
+        "models/03_countries.sql",
+        include_bytes!("../../../examples/starts/usgs-earthquakes-2025/models/03_countries.sql"),
+    ),
+    (
+        "models/04_country_names.sql",
+        include_bytes!(
+            "../../../examples/starts/usgs-earthquakes-2025/models/04_country_names.sql"
+        ),
+    ),
+    (
+        "data/boundaries/countries_110m.parquet",
+        include_bytes!(
+            "../../../examples/starts/usgs-earthquakes-2025/data/boundaries/countries_110m.parquet"
+        ),
+    ),
+    (
+        "data/boundaries/country_names.parquet",
+        include_bytes!(
+            "../../../examples/starts/usgs-earthquakes-2025/data/boundaries/country_names.parquet"
         ),
     ),
 ];

@@ -4,6 +4,11 @@ params:
 hconcat:
   - vconcat:
     - plot:
+      - mark: geo
+        data: { from: countries }
+        fill: "#7f7a7530"
+        stroke: "var(--plot-background)"
+        strokeWidth: 0.5
       - mark: dot
         data: { from: earthquakes }
         x: longitude

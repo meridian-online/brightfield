@@ -783,7 +783,8 @@ fn an_own_file_with_coordinates_gets_the_countries() {
 }
 
 /// **A start's Protocol is not written to**: opening one adds no step, so its
-/// maps draw as they ship.
+/// maps draw as they ship. The earthquake start ships the countries its map
+/// draws behind its points, and the open adds no second copy of them.
 #[test]
 fn a_shared_protocol_is_not_written() {
     protocol_scratch();
@@ -807,11 +808,32 @@ fn a_shared_protocol_is_not_written() {
             .expect("the start ships its manifest as text"),
         "opening the start rewrote its manifest"
     );
-    assert!(
-        !step_names(&dir)
+    assert_eq!(
+        step_names(&dir)
             .iter()
-            .any(|s| s == brightfield_shell::boundaries::COUNTRIES),
-        "opening the start added the countries to it"
+            .filter(|s| *s == brightfield_shell::boundaries::COUNTRIES)
+            .count(),
+        1,
+        "the start's own countries step, and no other"
     );
-    assert!(!dir.join("data/boundaries").exists());
+    let mut copies: Vec<String> = std::fs::read_dir(dir.join("data/boundaries"))
+        .expect("the start ships its countries")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    copies.sort();
+    let mut shipped_copies: Vec<String> = shipped
+        .files
+        .iter()
+        .filter_map(|(path, _)| path.strip_prefix("data/boundaries/").map(str::to_string))
+        .collect();
+    shipped_copies.sort();
+    assert_eq!(
+        copies, shipped_copies,
+        "the open wrote no countries of its own"
+    );
 }

@@ -31,4 +31,13 @@ steps:
   - name: retail_orders
     sql: models/02_retail_orders.sql
     description: 'The purchases the dashboard reads, one row per invoice that is not a cancellation and has a positive value: its month, country and value, whether its customer was new that month or returning, and how much history that label rests on'
+  - name: countries
+    sql: models/03_countries.sql
+    description: "Natural Earth's 1:110m countries, one row per country with its outline as GeoJSON text, read from the copy bundled with Brightfield"
+  - name: country_names
+    sql: models/04_country_names.sql
+    description: The names and codes people write for each country, folded to lower case without accents, from the copy bundled with Brightfield
+  - name: retail_orders_countries
+    sql: models/05_retail_orders_countries.sql
+    description: "Every order, with the three-letter code and outline of the country its country names, through the names and aliases of country_names; an order whose country matches none keeps its row, with no code"
 assets: {}
