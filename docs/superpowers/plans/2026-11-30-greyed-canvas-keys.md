@@ -4,7 +4,7 @@
 
 **Goal:** A canvas key whose own view is on the canvas but whose declared need is missing refuses through `MeridianApp::refuse_key`, as a Global key does.
 
-**Architecture:** Three key handlers in `crates/brightfield-shell/src/window.rs` (`model_keys`, `undo_key`, and `set-channel`'s entry in `shelf_keys`) call `refuse_key` before they answer or perform. Each one is gated on its own view already, so a press over another view never reaches the refusal.
+**Architecture:** Three key handlers in `crates/brightfield-shell/src/window.rs` (`model_keys`, `undo_key`, and `set-channel`'s entry in `shelf_keys`) call `refuse_key` before they answer or perform. `model_keys` and the shelf's branch are already gated on their own view. `undo_key` is not, since it only skips the graph, so its refusal is gated on a chart holding the canvas.
 
 **Tech Stack:** Rust, egui, the shell's scene-driven tests (`tests/support/scenes.rs`).
 
@@ -42,6 +42,8 @@
   - `undo_with_nothing_to_take_back_says_its_sentence`: in `scenes::live_chart("crossfilter.yaml")`, run `hold_keys(Workspace, "undo")`, take `sentence = missing(&win, "undo")`, and press `"u"`. Assert it isn't answered and the sentence is on screen.
   - `a_canvas_key_over_another_view_says_nothing`: in `scenes::data_file()`, run `win.graph_to_canvas()`, then press `"u"` and then `"y"`. After each press, assert `win.app.ribbon_reason().is_none()` and that neither sentence for `undo` nor for `keep-join` is on screen.
 
+  - In `a_canvas_key_over_another_view_says_nothing`, also press `"u"` on the model pane (`scenes::scene_for("keep-join", BindingContext::Workspace)`) and assert no reason opens and `undo`'s sentence is not on screen.
+
 - [ ] **Step 2: Run them and check the first two fail**
 
   Run: `cargo test -p brightfield-shell --test ribbon -- model_key undo_with canvas_key_over`
@@ -50,7 +52,7 @@
 - [ ] **Step 3: Implement**
 
   - `model_keys`: for each pressed `longname`, `if self.refuse_key(ctx, longname) { continue; }` before `answered` and `perform_model_verb`.
-  - `undo_key`: once the binding is consumed, `if self.refuse_key(ctx, crate::shelf::UNDO) { return; }` before `answered`.
+  - `undo_key`: once the binding is consumed, `if self.situation().selected.contains(&Selected::Chart) && self.refuse_key(ctx, crate::shelf::UNDO) { return; }` before `answered`; off a chart `u` keeps today's behaviour.
   - `set-channel`: check whether a chart that holds the keys can have no band drawn. If it can, refuse `"set-channel"` on its key there. If it can't, the key is never greyed on its own view: leave the branch as it is and say so in the commit message.
 
 - [ ] **Step 4: Run the tests and the sweeps that touch these keys**
