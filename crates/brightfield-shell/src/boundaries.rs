@@ -197,13 +197,13 @@ fn quoted(name: &str) -> String {
 
 /// The query of the step that joins `column` of `table` to the bundled countries: every column
 /// and every row of `table` (`every_row_survives_the_join`), with each row's `iso_a3`, null for a
-/// row whose value matched no country. A code counts as a match only when [`COUNTRIES`] holds its
-/// outline.
+/// row whose value matched no country. A code [`COUNTRIES`] holds no outline for is no match.
 ///
 /// The outline itself is not carried over. A map over the join groups its rows by the code and
 /// takes each outline from [`COUNTRIES`] through the relationship [`add_country_join`] records,
 /// so no row holds a copy of its country's shape. [`add_country_join`] records this query as a
-/// table, so a brush on the page reads the codes as stored rather than matching every row again.
+/// table, so a brush on the page reads the codes as stored rather than matching the rows again
+/// (`geo_key_lowering_is_within_three_times_a_plain_group_by` in the engine's tests).
 ///
 /// Codes match the value upper-cased and trimmed; names match it lower-cased, trimmed and with its
 /// accents folded, as [`COUNTRY_NAMES`] folds its spellings. A blank value matches nothing. The
