@@ -1,9 +1,10 @@
 //! **Chart works over any table or view.** Chart over a node asks the graph
-//! which charts read it ([`crate::protocol::ProtocolModel::charts_reading`]):
-//! none opens a draft on the suggestion four-square, one opens that chart, and
-//! several raise the Which chart sheet, each chart by name and kind in the
-//! graph's order, then *New chart* last. New chart opens the four-square
-//! whatever reads the node.
+//! which charts read it ([`crate::protocol::ProtocolModel::charts_reading`]).
+//! With no reader it opens a draft on the suggestion four-square, with one it
+//! opens that chart, and with several it raises the Which chart sheet, each
+//! chart by name and kind in the graph's order, then *New chart* last
+//! (`several_readers_ask_which_with_new_chart_last`). New chart opens the
+//! four-square whatever reads the node.
 //!
 //! **A saved chart opens from its file.** A chart in the Protocol's `charts/`
 //! folder, or a dashboard in its `dashboards/`, is read from its file, its
