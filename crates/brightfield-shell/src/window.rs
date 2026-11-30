@@ -2377,6 +2377,8 @@ enum Overlay {
     /// The question Chart asks over a table several charts read: which to
     /// open, or a new chart.
     WhichChart(chart_choice::WhichChartSheet),
+    /// The name field Rename chart opens over the chart on the canvas.
+    RenameChart(chart_rename_sheet::RenameChartSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
@@ -3116,7 +3118,10 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "cmd-," => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)),
         "cmd-s" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)),
         "cmd-q" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)),
-        "f2" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2)),
+        // egui's key match lets a Shift the pattern leaves out through, and
+        // ⇧F2 is Rename chart's.
+        "f2" => ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::F2)),
+        "shift-f2" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)),
         "cmd-j" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)),
         "cmd-enter" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)),
         // egui-winit 0.35 turns a press of C with the command key held, Shift
@@ -4239,6 +4244,8 @@ pub struct MeridianApp {
     /// The `new-chart` keystroke token, read off the registry at boot as the
     /// navigator's is.
     new_chart_binding: Option<&'static str>,
+    /// The registry's `rename-chart` keystroke, read once.
+    rename_chart_binding: Option<&'static str>,
     /// The `move-grid` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     grid_binding: Option<&'static str>,
@@ -4816,6 +4823,10 @@ impl MeridianApp {
             new_chart_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == brightfield_keys::activity::NEW_CHART)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            rename_chart_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == chart_rename_sheet::RENAME_CHART)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             grid_binding: brightfield_keys::registry()
                 .iter()
@@ -7772,6 +7783,7 @@ impl MeridianApp {
         // The node's activities, on the same gate.
         self.activity_keys(&ctx);
         self.new_chart_key(&ctx);
+        self.rename_chart_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
         // The open places' keys, on the same gate.
@@ -11981,6 +11993,7 @@ impl MeridianApp {
                     .is_some_and(|f| self.chart_held_over(f).is_some()),
             Condition::ChartOpens,
         );
+        when(self.has_chart_to_rename(), Condition::ChartToRename);
 
         // Counted from the model the window holds, on the canvas or waiting
         // behind a table's grid, as `open_organise_joins` reads it.
@@ -12397,6 +12410,9 @@ impl MeridianApp {
                 let (closes, answer) = self.which_chart_ui(ctx, sheet);
                 close = closes;
                 which_chart = answer;
+            }
+            Overlay::RenameChart(sheet) => {
+                close = self.rename_chart_ui(ctx, sheet);
             }
             Overlay::SourcesBrowser(open) => {
                 // A sheet wider than the modal rungs, for its three columns, on the same scrim
@@ -13950,6 +13966,7 @@ impl MeridianApp {
             Overlay::Preferences(_) => "preferences",
             Overlay::WhichProtocol(_) => "which-protocol",
             Overlay::WhichChart(_) => "which-chart",
+            Overlay::RenameChart(_) => "rename-chart",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
@@ -14837,6 +14854,16 @@ impl MeridianApp {
                 // New chart is the window's for the same reason.
                 Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::NEW_CHART => {
                     taken = self.new_chart(ctx);
+                }
+                // Rename chart is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == chart_rename_sheet::RENAME_CHART => {
+                    taken = matches!(
+                        self.availability_of(chart_rename_sheet::RENAME_CHART),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.open_rename_chart();
+                    }
                 }
                 // The open places are the window's for the same reason.
                 Request::Verb(verb)
@@ -25346,6 +25373,7 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 // ---------------------------------------------------------------------------
 
 mod chart_choice;
+mod chart_rename_sheet;
 mod draft_chart;
 mod draft_save;
 mod node_move;

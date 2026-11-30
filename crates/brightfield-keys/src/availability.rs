@@ -136,6 +136,10 @@ pub enum Condition {
     /// model nor a Protocol's panel tiles hold the window, or the chart is the
     /// one the window already holds over its table.
     ChartOpens,
+    /// The canvas holds a chart a rename names anew: a new chart not saved
+    /// yet, or a chart or dashboard saved in the Protocol's own folder, other
+    /// than the dashboard of the table the Protocol opened as.
+    ChartToRename,
 }
 
 impl Need {
@@ -232,6 +236,9 @@ impl Need {
             }
             Need::Condition(Condition::PlacesShown) => {
                 "{command} needs the open places above the spine: close the model or the panels first."
+            }
+            Need::Condition(Condition::ChartToRename) => {
+                "{command} needs a new or saved chart on the canvas."
             }
             Need::Condition(Condition::ChartOpens) => {
                 "{command} needs a table of the Protocol's own: the model and the panels open no other chart."

@@ -113,6 +113,7 @@ pub mod chart_files;
 pub mod chart_item;
 pub mod chart_kinds;
 pub mod chart_picture;
+pub mod chart_rename;
 pub mod column_header;
 pub mod column_profiles;
 pub mod column_record;

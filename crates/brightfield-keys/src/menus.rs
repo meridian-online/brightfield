@@ -97,6 +97,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 Separator,
                 acts("save-protocol"),
                 asks("rename-protocol"),
+                asks("rename-chart"),
                 Separator,
                 asks("export-chart-picture"),
             ],

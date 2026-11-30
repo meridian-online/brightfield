@@ -408,12 +408,24 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::LoadedTable
             | Condition::PlacesShown
             | Condition::ChartOpens => true,
+            Condition::ChartToRename => open_a_draft(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
             }
         },
     }
+}
+
+/// Open a new chart over the table or view in focus, as New chart does, so
+/// the canvas holds a chart a rename can name.
+fn open_a_draft(win: &mut Window) -> bool {
+    if win.app.draft().is_some() {
+        return true;
+    }
+    win.app.open_queue().ask_verb("new-chart");
+    win.settle();
+    win.app.draft().is_some()
 }
 
 /// Click the first column row the Outline drew under a table, which puts the

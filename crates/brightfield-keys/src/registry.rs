@@ -396,6 +396,12 @@ const NEEDS_NEW_CHART: &[Requirement] = &[
         "New chart needs a table of the Protocol's own: the model and the panels start no chart.",
     ),
 ];
+// A chart is renamed by its file's name, or a draft's by the name its Save
+// takes: the table's own generated dashboard is named for the table.
+const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
+    Need::Condition(Condition::ChartToRename),
+    "Rename chart needs a new or saved chart on the canvas.",
+)];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
     "Relate needs two sources.",
@@ -1760,6 +1766,24 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Start a new chart over the table or view in focus",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "⌘⌥ and N for a new chart beside ⌘⌥C's Chart; ⌘N alone is New Protocol" }),
         },
+        // Rename the chart on the canvas: a saved chart's file, and the
+        // dashboards that arrange it, or a new chart's name before its Save.
+        // F2 renames the Protocol, so the chart's rename is ⇧F2 beside it;
+        // global, as rename-protocol is, since no text field reads a function
+        // key. A rename writes no step, so View, as rename-protocol is.
+        VerbEntry {
+            longname: "rename-chart",
+            label: "Rename chart",
+            needs: NEEDS_RENAME_CHART,
+            tier: CommandTier::View,
+            binding_specs: vec![global("shift-f2")],
+            scope_applicability: vec![Dashboard, View],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Rename the chart on the canvas, and the dashboards that arrange it follow",
+            scores: Some(Scores { frequency: 1, mnemonic: 2, convention: 3, motor_note: "shift-f2, beside f2's rename of the Protocol" }),
+        },
         VerbEntry {
             longname: "relate",
             label: "Relate",
@@ -2750,6 +2774,7 @@ mod tests {
             "show-grid",
             "show-chart",
             "new-chart",
+            "rename-chart",
             "relate",
             "quick-open",
             "toggle-inspector-rail",
