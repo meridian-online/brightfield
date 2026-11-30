@@ -537,7 +537,7 @@ pub struct StripDrawn {
 /// file's: a line of the rail's own content, the key that opens and closes
 /// the rail, and a verb that changes what that line says.
 /// The navigator and inspector rails draw `Trailing::default()`, a strip with
-/// its summary, keycap and action all unset.
+/// no summary, keycap or action.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Trailing<'a> {
     /// A line of the rail's own content, drawn in muted ink against the
