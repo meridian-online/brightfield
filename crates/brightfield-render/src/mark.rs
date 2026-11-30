@@ -5891,7 +5891,7 @@ impl GeoFeatures {
     }
 
     /// The row of the feature under `px`, a point in the plot's pixels, or
-    /// `None` off every shape. A hole in a shape is not the shape, as its fill
+    /// `None` where no shape is drawn (`a_point_inside_a_drawn_shape_hits_its_row`). A hole in a shape is not the shape, as its fill
     /// leaves it unpainted. Where two shapes overlap the one drawn last, on
     /// top, is the one hit.
     #[must_use]

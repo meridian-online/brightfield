@@ -4281,7 +4281,7 @@ impl ChartDoc {
     }
 
     /// The selection a click at page-local `p` on plot `plot` makes on the
-    /// shape drawn there, or `None` off every shape — see
+    /// shape drawn there, or `None` where no shape is drawn — see
     /// [`LiveDashboard::shape_clause`]. `None` on a document with no live
     /// session.
     pub fn shape_clause_at(

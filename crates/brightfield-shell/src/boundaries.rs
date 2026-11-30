@@ -582,8 +582,8 @@ pub fn source_columns(model: &brightfield_ossie::Model) -> IndexMap<String, Stri
         .collect()
 }
 
-/// [`source_columns`] of the model file in `dir`, or an empty map when it holds none or one
-/// that does not read, as [`geometry_keys_in`] reads it.
+/// [`source_columns`] of the model file in `dir`, or an empty map when there is no model file
+/// or it does not read, as [`geometry_keys_in`] reads it.
 #[must_use]
 pub fn source_columns_in(dir: &Path) -> IndexMap<String, String> {
     std::fs::read_to_string(dir.join(crate::discovery::MODEL_FILE))

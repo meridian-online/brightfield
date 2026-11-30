@@ -908,7 +908,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
 }
 
 /// **What the tip of the shape under `p` says**: its name, and the value its
-/// fill was drawn from, as `count: 12`. `None` off every shape, on a layer that
+/// fill was drawn from, as `count: 12`. `None` where no shape is drawn, on a layer that
 /// asks for no tip, and for a shape with neither a name nor a value to show.
 /// Read off the rows the layer drew, so it costs no query.
 fn shape_tip(
@@ -2468,7 +2468,8 @@ fn surface_rect_corners(r: brightfield_render::canvas_host::SurfaceRect) -> kurb
 ///   band scale places under the pointer.
 /// - A click on a **shape** becomes the clause the caller read for the shape
 ///   under the pointer, offered as `region` on a plot whose binding is
-///   [`BrushKind::Shape`], and a click off every shape publishes nothing. A
+///   [`BrushKind::Shape`], and a click on the sea publishes nothing
+///   (`a_click_selects_every_spelling_of_the_country`). A
 ///   click that would publish the clause already held clears it, as a point
 ///   click does.
 fn resolve_gesture(
