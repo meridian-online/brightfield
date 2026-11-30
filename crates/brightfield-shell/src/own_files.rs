@@ -241,24 +241,10 @@ pub fn still_untitled(dir: &Path) -> bool {
 }
 
 /// The empty Protocol `path` names, when it names one: the folder itself or its `arcform.yaml`,
-/// holding a record of its sources that names none, and no model file.
+/// holding a record of its sources that names none ([`own_kind`]).
 #[must_use]
 pub fn empty_protocol_dir(path: &Path) -> Option<PathBuf> {
-    let dir = if path.is_dir() {
-        path
-    } else if path.file_name().is_some_and(|n| n == "arcform.yaml") {
-        path.parent()?
-    } else {
-        return None;
-    };
-    if !dir.join("arcform.yaml").is_file() || dir.join(MODEL_FILE).exists() {
-        return None;
-    }
-    let sources = read_sources(dir).ok()?;
-    sources
-        .tables
-        .is_empty()
-        .then(|| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+    own_kind(path).and_then(|(dir, kind)| (kind == OwnKind::Empty).then_some(dir))
 }
 
 /// Add what `path` holds (a data file, a folder, a workbook or a database) to the Protocol `p` as
@@ -1422,10 +1408,27 @@ pub(crate) fn relative_to(target_path: &Path, base: &Path) -> Result<String, Str
     Ok(out.to_string_lossy().replace('\\', "/"))
 }
 
-/// The own-files Protocol folder `path` names, when it names one: the folder itself or its
-/// `arcform.yaml`, with a model file beside the manifest.
+/// What shape of own-files Protocol a folder is, by the tables its record of sources names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnKind {
+    /// New Protocol's, with no source yet.
+    Empty,
+    /// Made from one table.
+    OneSource,
+    /// Made from several tables, related in its model.
+    Folder,
+}
+
+/// The own-files Protocol `path` names, the folder itself or its `arcform.yaml`, with its shape:
+/// `None` unless the folder holds a manifest and the record of the sources an open found
+/// ([`SOURCES_FILE`]), which every own-files Protocol is made with and no other Protocol has.
+///
+/// The record decides, never the model file: a join to the bundled countries gives any Protocol a
+/// model file, and an agent's Protocol or a shipped start that has one still opens on its panels,
+/// as a one-source Protocol that has one still opens on its grid
+/// (`a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape`).
 #[must_use]
-pub fn own_protocol_dir(path: &Path) -> Option<PathBuf> {
+pub fn own_kind(path: &Path) -> Option<(PathBuf, OwnKind)> {
     let dir = if path.is_dir() {
         path
     } else if path.file_name().is_some_and(|n| n == "arcform.yaml") {
@@ -1433,28 +1436,32 @@ pub fn own_protocol_dir(path: &Path) -> Option<PathBuf> {
     } else {
         return None;
     };
-    (dir.join("arcform.yaml").is_file() && dir.join(MODEL_FILE).is_file())
-        .then(|| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+    if !dir.join("arcform.yaml").is_file() {
+        return None;
+    }
+    let kind = match read_sources(dir).ok()?.tables.len() {
+        0 => OwnKind::Empty,
+        1 => OwnKind::OneSource,
+        _ => OwnKind::Folder,
+    };
+    Some((
+        std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
+        kind,
+    ))
+}
+
+/// The own-files Protocol of several tables `path` names, when it names one: the folder itself or
+/// its `arcform.yaml` ([`own_kind`]).
+#[must_use]
+pub fn own_protocol_dir(path: &Path) -> Option<PathBuf> {
+    own_kind(path).and_then(|(dir, kind)| (kind == OwnKind::Folder).then_some(dir))
 }
 
 /// The own-files Protocol of one source `path` names, when it names one: the folder itself or its
-/// `arcform.yaml`, holding the record of the tables its open found, that record naming one table,
-/// and no model file, since one table has nothing to relate.
+/// `arcform.yaml` ([`own_kind`]).
 #[must_use]
 pub fn one_source_protocol_dir(path: &Path) -> Option<PathBuf> {
-    let dir = if path.is_dir() {
-        path
-    } else if path.file_name().is_some_and(|n| n == "arcform.yaml") {
-        path.parent()?
-    } else {
-        return None;
-    };
-    if !dir.join("arcform.yaml").is_file() || dir.join(MODEL_FILE).exists() {
-        return None;
-    }
-    let sources = read_sources(dir).ok()?;
-    (sources.tables.len() == 1)
-        .then(|| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+    own_kind(path).and_then(|(dir, kind)| (kind == OwnKind::OneSource).then_some(dir))
 }
 
 /// The names of the steps the own-files Protocol of one source in `dir` was made with, its load

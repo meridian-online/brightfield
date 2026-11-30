@@ -1909,13 +1909,8 @@ impl Boot {
         // An own-files Protocol, or a folder, workbook or database file, opens through the front
         // door's own open once the window exists: it runs its Protocol with the window's runner,
         // and may land in the model pane, which only a window holds.
-        //
-        // A manifest whose folder holds an agent's panels opens as those panels below, though a
-        // join to the bundled countries has given it a model file, as the retail start's has
-        // (`the_retail_start_has_a_choropleth_beside_its_country_bar_over_a_cut_of_its_orders`).
+        let own = crate::own_files::own_protocol_dir(std::path::Path::new(spec));
         let path = std::path::Path::new(spec);
-        let own = crate::own_files::own_protocol_dir(path)
-            .filter(|dir| path.is_dir() || !crate::protocol_panels::agent_panels_in(dir));
         let not_flat = path.is_dir() || !crate::data_file::is_flat_name(path);
         if own.is_some() || (names_a_data_file(spec) && not_flat) {
             if sample.is_some() {

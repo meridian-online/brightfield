@@ -921,6 +921,15 @@ fn old_own_protocols_stay_in_recents() {
         .join("made_before-1");
     protocol_at(&old, "made_before-1");
     std::fs::write(old.join(brightfield_shell::discovery::MODEL_FILE), "{}\n").unwrap();
+    // The record of the sources its open found, which is what makes it an own-files Protocol of
+    // several tables.
+    std::fs::write(
+        old.join(".sources.json"),
+        "{\"dir\": \".\", \"tables\": [\
+         {\"name\": \"a\", \"file\": \"a.csv\", \"reader\": \"csv\"}, \
+         {\"name\": \"b\", \"file\": \"b.csv\", \"reader\": \"csv\"}], \"skipped\": []}\n",
+    )
+    .unwrap();
     let old = std::path::absolute(&old).unwrap();
 
     let mut win = Window::new();

@@ -1632,37 +1632,91 @@ fn retail_cut(rows: usize, countries: &[&str]) -> PathBuf {
 #[test]
 fn the_retail_start_has_a_choropleth_beside_its_country_bar_over_a_cut_of_its_orders() {
     let _config = datasets_into_scratch("retail_choropleth_cut");
-    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
-    let cut = retail_cut(
-        20,
-        &[
-            "EIRE",
-            "RSA",
-            "USA",
-            "France",
-            "Channel Islands",
-            "European Community",
-            "Unspecified",
-            "Singapore",
-            "Hong Kong",
-        ],
-    );
-    let url = shipped_protocol::PROTOCOL_LOAD_COPIES
-        .iter()
-        .find(|(_, step, _)| *step == "retail_lines")
-        .expect("the retail start's load step has a copy")
-        .0;
-    let offline = shipped_protocol::stand_in_with_loads(
-        start.protocol.as_ref().expect("it is a Protocol start"),
-        &[],
-        &[(url, "retail_lines", cut.as_path())],
-    );
+    let offline = retail_over_a_cut();
     assert_retail_choropleth(offline);
     assert_eq!(
         rows_of(&starts::protocol_path(offline), "retail_orders"),
         20,
         "the cut makes twenty orders"
     );
+}
+
+/// **The retail start's folder, opened again, opens on its panels**, by its folder or by its
+/// manifest, through the window's own open, once trusted: the model file its country join holds
+/// does not make it an own-files Protocol, which would open in the model pane.
+#[test]
+fn the_retail_starts_folder_reopens_on_its_panels() {
+    let _config = datasets_into_scratch("retail_reopen");
+    let offline = retail_over_a_cut();
+    let dir = starts::protocol_path(offline);
+    let mut win = Window::open(runner());
+    win.take_and_land(offline);
+    assert!(
+        dir.join("model.ossie.yaml").is_file(),
+        "the join's model is there"
+    );
+    // Trusted, as a reader who trusts the folder has it, so the open takes the route its shape
+    // decides rather than the restricted one every untrusted folder takes.
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("the folder is trusted");
+    for path in [dir.clone(), dir.join("arcform.yaml")] {
+        let ctx = win.ctx.clone();
+        win.app.open_protocol_path(&ctx, &path.to_string_lossy());
+        win.settle();
+        assert!(
+            win.banners().is_empty(),
+            "{}: {:?}",
+            path.display(),
+            win.banners()
+        );
+        assert!(
+            win.app.model_pane().is_none(),
+            "{} opened in the model pane",
+            path.display()
+        );
+        assert!(
+            win.app
+                .panel_tiles()
+                .is_some_and(|t| t.panels().is_some_and(|p| p.dir == dir)),
+            "{} did not open on its panels",
+            path.display()
+        );
+    }
+}
+
+/// The retail start, its `retail_lines` load stood in for by a 20-row cut of its reduced copy:
+/// see [`retail_cut`].
+fn retail_over_a_cut() -> &'static starts::ShippedProtocol {
+    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
+    // Cut once, so tests running side by side do not write the file over each other.
+    static CUT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let cut = CUT.get_or_init(|| {
+        retail_cut(
+            20,
+            &[
+                "EIRE",
+                "RSA",
+                "USA",
+                "France",
+                "Channel Islands",
+                "European Community",
+                "Unspecified",
+                "Singapore",
+                "Hong Kong",
+            ],
+        )
+    });
+    let url = shipped_protocol::PROTOCOL_LOAD_COPIES
+        .iter()
+        .find(|(_, step, _)| *step == "retail_lines")
+        .expect("the retail start's load step has a copy")
+        .0;
+    shipped_protocol::stand_in_with_loads(
+        start.protocol.as_ref().expect("it is a Protocol start"),
+        &[],
+        &[(url, "retail_lines", cut.as_path())],
+    )
 }
 
 /// The same, over UCI's own workbook: every value the note lists is one the
