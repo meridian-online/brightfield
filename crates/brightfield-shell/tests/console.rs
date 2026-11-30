@@ -247,4 +247,39 @@ fn the_latest_entry_is_the_logs_last_line_only_for_a_run_that_wrote_no_record() 
     );
     assert!(recorded.problems().is_empty());
     assert!(recorded.last_run_unrecorded());
+    assert_eq!(recorded.run_heading(), protocol::NO_RECORD_HEADING);
+}
+
+/// The run panes head with the record's run id and outcome while it is the
+/// last run's, and not after a later run wrote no record.
+#[test]
+fn the_run_panes_head_with_the_last_runs_record_and_not_an_older_one() {
+    let mut model = ProtocolModel::new(
+        protocol::load_contract_str(&contract(false)).expect("the record loads"),
+        Flow::Vertical,
+    );
+    let id = model.run().expect("a run").run_id.clone();
+    assert_eq!(model.run_heading(), format!("{id} \u{b7} success"));
+    model.set_unrecorded_run_log("arc: the manifest was refused\n".to_owned());
+    assert!(
+        !model.run_heading().contains(&id),
+        "{}",
+        model.run_heading()
+    );
+}
+
+/// Over a Protocol never run, a run that wrote no record is the last run, and
+/// it has no problems to list: Problems says it wrote no record.
+#[test]
+fn problems_says_a_refused_first_run_wrote_no_record() {
+    let manifest = "name: one\nengine: duckdb\nsteps:\n  - name: read\n    op: http_fetch@1\n    \
+                    with:\n      url: https://example.invalid/a.csv\n      out: build/a.csv\n";
+    let mut model = ProtocolModel::new(
+        protocol::load_protocol_str(manifest, &[]).expect("the manifest loads"),
+        Flow::Vertical,
+    );
+    assert!(model.run().is_none());
+    model.set_unrecorded_run_log("arc: refused\n".to_owned());
+    assert!(model.last_run_unrecorded());
+    assert!(model.problems().is_empty());
 }

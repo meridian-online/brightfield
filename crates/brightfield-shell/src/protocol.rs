@@ -2245,6 +2245,36 @@ impl ProtocolModel {
         self.run_log_unrecorded = true;
     }
 
+    /// **The line the console's run panes head with**: which run, and what it
+    /// came to.
+    ///
+    /// The record's run id and outcome, with a preview named ahead of its id,
+    /// as the strip names it, so the panes never present a preview as the
+    /// Protocol's run. Where the last run taken in this window wrote no
+    /// record, [`NO_RECORD_HEADING`] instead, since any record held is an
+    /// earlier run's. With neither, the not-run word.
+    #[must_use]
+    pub fn run_heading(&self) -> String {
+        if self.last_run_unrecorded() {
+            return NO_RECORD_HEADING.to_owned();
+        }
+        self.run().map_or_else(
+            || self.last_run_word().to_string(),
+            |run| {
+                if self.run_is_preview() {
+                    format!(
+                        "{} \u{b7} {} \u{b7} {}",
+                        self.last_run_label(),
+                        run.run_id,
+                        self.last_run_word()
+                    )
+                } else {
+                    format!("{} \u{b7} {}", run.run_id, self.last_run_word())
+                }
+            },
+        )
+    }
+
     /// Whether the last run taken in this window ended without a record — see
     /// [`Self::set_unrecorded_run_log`].
     #[must_use]
@@ -6882,10 +6912,11 @@ impl Item<ProtocolDoc> for QualityPane {
         QUALITY
     }
 
-    /// [`LogPane::empty_state`]'s twin, over the same predicate: the quality
-    /// output is a product of a run, so no run is no output.
+    /// [`LogPane::empty_state`]'s twin, over the same predicate: with no run
+    /// and no log there is nothing to list, and a run that left a log and no
+    /// record is one to say so of.
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
-        doc.model.run().is_none().then(|| {
+        (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
             EmptyState::new(
                 ICON_QUALITY,
                 not_run_headline(),
@@ -6950,6 +6981,9 @@ pub struct Problem {
 /// A failed step's message where the run record says nothing of it.
 pub const NO_MESSAGE: &str = "The run record gives no reason.";
 
+/// What the run panes head with when the last run wrote no record.
+pub const NO_RECORD_HEADING: &str = "last run \u{b7} no record";
+
 /// What Problems says when the last run wrote no record.
 pub const NO_RECORD: &str = "The last run wrote no record. The run log says why.";
 
@@ -6974,23 +7008,7 @@ fn not_run_headline() -> String {
 /// the rail open and the rail closed report one state.
 fn run_header(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
     let sem = semantic(mode.is_dark());
-    let line = model.run().map_or_else(
-        || model.last_run_word().to_string(),
-        |run| {
-            // A preview says so ahead of its id, as the strip does, so the run panes never
-            // present a preview as the Protocol's run.
-            if model.run_is_preview() {
-                format!(
-                    "{} \u{b7} {} \u{b7} {}",
-                    model.last_run_label(),
-                    run.run_id,
-                    model.last_run_word()
-                )
-            } else {
-                format!("{} \u{b7} {}", run.run_id, model.last_run_word())
-            }
-        },
-    );
+    let line = model.run_heading();
     ui.label(
         egui::RichText::new(line)
             .font(ui_font())
