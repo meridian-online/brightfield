@@ -6913,8 +6913,8 @@ impl Item<ProtocolDoc> for QualityPane {
     }
 
     /// [`LogPane::empty_state`]'s twin, over the same predicate: with no run
-    /// and no log there is nothing to list, and a run that left a log and no
-    /// record is one to say so of.
+    /// and no log it shows the not-run state, and a run that left a log and
+    /// no record is one the body says so of.
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
         (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
             EmptyState::new(
