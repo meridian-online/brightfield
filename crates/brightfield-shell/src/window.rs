@@ -6328,7 +6328,7 @@ impl MeridianApp {
 
     /// Where the keycap of rail `id`'s strip drew in the last frame this
     /// window drew, or `None` on a frame that strip was given no keycap: the
-    /// console's key, drawn only where it acts.
+    /// console's key, drawn where its command is available.
     #[must_use]
     pub fn rail_keycap_rect(&self, id: RegionId) -> Option<egui::Rect> {
         self.strips

@@ -86,7 +86,7 @@ fn the_console_names_run_log_problems_versions_and_editor() {
 /// Collapsed, the console is its one line: the latest entry, then the key
 /// that opens it, then the control it stands for.
 ///
-/// Watched failing: a strip handed no keycap draws none, and the expect on
+/// Watched failing: with the window handing the strip no keycap, the expect on
 /// `rail_keycap_rect` fails.
 #[test]
 fn collapsed_the_console_is_one_line_with_the_latest_entry_and_its_key() {

@@ -2265,8 +2265,8 @@ impl ProtocolModel {
     /// Empty where no run stands behind the document, and where the run had
     /// no failed step. What a step's message is: the issue the graph carries
     /// on each asset the step makes, which says what the failure left
-    /// unmade, or [`NO_MESSAGE`] where the step makes none, since the run
-    /// record carries no error text of its own.
+    /// unmade, or [`NO_MESSAGE`] where the graph carries no issue for it,
+    /// since the run record carries no error text of its own.
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
         if self.run.is_none() {
