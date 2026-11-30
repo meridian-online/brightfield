@@ -533,3 +533,146 @@ fn at_the_narrow_window_the_title_band_keeps_run_and_every_tab_whole() {
         }
     }
 }
+
+/// The sentence `longname` would say here, whether or not the window can act on it.
+fn would_say(win: &Window, longname: &str) -> Option<String> {
+    match win.app.availability_of(longname) {
+        Some(Availability::Missing(sentence)) => Some(sentence),
+        _ => None,
+    }
+}
+
+#[test]
+fn every_model_key_with_nothing_picked_says_its_sentence() {
+    let mut swept = 0;
+    for verb in registry()
+        .iter()
+        .filter(|v| brightfield_shell::model_pane::RESHAPE_VERBS.contains(&v.longname))
+    {
+        for binding in verb
+            .binding_specs
+            .iter()
+            .filter(|b| b.context == BindingContext::Workspace)
+        {
+            let mut win = scenes::scene_for(verb.longname, BindingContext::Workspace);
+            win.app
+                .model_pane_mut()
+                .expect("the model pane is open")
+                .focus
+                .selected = None;
+            win.settle();
+            let sentence = missing(&win, verb.longname);
+            scenes::hold_keys(&mut win, BindingContext::Workspace, verb.longname);
+            win.press(binding.keystrokes);
+            swept += 1;
+            assert!(
+                !win.answered.contains(&verb.longname),
+                "{} performed {} with nothing picked",
+                binding.keystrokes,
+                verb.longname
+            );
+            assert!(
+                on_screen(&win, &sentence),
+                "{} for {} left {sentence:?} off the screen: {}",
+                binding.keystrokes,
+                verb.longname,
+                win.said()
+            );
+        }
+    }
+    assert!(swept > 0, "no model key was pressed");
+}
+
+#[test]
+fn undo_with_nothing_to_take_back_says_its_sentence() {
+    let mut win = scenes::live_chart("crossfilter.yaml");
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "undo");
+    let sentence = missing(&win, "undo");
+    win.press("u");
+    assert!(!win.answered.contains(&"undo"), "u took nothing back");
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}
+
+#[test]
+fn a_canvas_key_over_another_view_says_nothing() {
+    let mut win = scenes::data_file();
+    assert!(win.graph_to_canvas(), "the graph took the canvas");
+    for (key, longname) in [("u", "undo"), ("y", "keep-join")] {
+        let sentence = would_say(&win, longname);
+        win.press(key);
+        assert_eq!(
+            win.app.ribbon_reason().map(|r| r.longname),
+            None,
+            "{key} over the graph opened a reason"
+        );
+        if let Some(sentence) = sentence {
+            assert!(
+                !on_screen(&win, &sentence),
+                "{key} over the graph said {sentence:?}"
+            );
+        }
+    }
+    // `u` is a chart's key: on the model pane it says nothing, though there it
+    // would say Undo needs a chart.
+    let mut win = scenes::scene_for("keep-join", BindingContext::Workspace);
+    let sentence = missing(&win, "undo");
+    win.press("u");
+    assert_eq!(
+        win.app.ribbon_reason().map(|r| r.longname),
+        None,
+        "u on the model pane opened a reason"
+    );
+    assert!(
+        !on_screen(&win, &sentence),
+        "u on the model pane said {sentence:?}"
+    );
+}
+
+#[test]
+fn e_on_a_chart_that_draws_no_shelf_says_its_sentence() {
+    let mut win = scenes::data_file();
+    win.app.set_shelf_band_drawn(true);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    assert!(
+        win.app.shelf_band().is_some(),
+        "the live chart drew its band first"
+    );
+    win.app.set_shelf_band_drawn(false);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    let sentence = missing(&win, "set-channel");
+    win.press("e");
+    assert!(
+        !win.answered.contains(&"set-channel"),
+        "e opened a shelf the chart does not draw"
+    );
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}
+
+#[test]
+fn e_on_a_single_pane_chart_says_its_sentence() {
+    // A live chart drawn as one picture in one pane draws no band, with the
+    // shelf on and the hero's spec to read.
+    let mut win = scenes::live_chart("crossfilter.yaml");
+    win.app.set_shelf_band_drawn(true);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    assert!(win.app.shelf_band().is_none(), "the chart drew a band");
+    let sentence = missing(&win, "set-channel");
+    win.press("e");
+    assert!(!win.answered.contains(&"set-channel"));
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}

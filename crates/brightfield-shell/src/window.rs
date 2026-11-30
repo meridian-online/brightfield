@@ -10865,6 +10865,16 @@ impl MeridianApp {
             return;
         }
         if self.undo_binding.is_some_and(|t| consume_token(ctx, t)) {
+            // On a chart with nothing to take back `u` says why. This handler
+            // also sees `u` on the model pane and a table's view, which are not
+            // its own, so the refusal waits for a chart on the canvas.
+            let on_chart = self
+                .situation()
+                .selected
+                .contains(&brightfield_keys::Selected::Chart);
+            if on_chart && self.refuse_key(ctx, crate::shelf::UNDO) {
+                return;
+            }
             self.answered(crate::shelf::UNDO);
             if self.shelf_undo() {
                 ctx.request_repaint();
@@ -10994,6 +11004,22 @@ impl MeridianApp {
         }
         if graph_on_canvas || last.is_none() || !self.hero_has_focus() {
             self.shelf_release();
+            // A chart that draws no band, such as one with no live spec behind
+            // it, has no shelf for `e` to open, and `e` says so.
+            let on_chart = self
+                .situation()
+                .selected
+                .contains(&brightfield_keys::Selected::Chart);
+            if on_chart
+                && last.is_none()
+                && self.hero_has_focus()
+                && self.overlay.is_none()
+                && !ctx.egui_wants_keyboard_input()
+                && shelf_entry_key()
+                    .is_some_and(|key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)))
+            {
+                self.refuse_key(ctx, "set-channel");
+            }
             return;
         }
         if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
@@ -11749,6 +11775,12 @@ impl MeridianApp {
             }
         }
         for longname in pressed {
+            // A key whose pick is missing says so as a Global key does, and
+            // performs nothing; a refusal that is not a missing need is the
+            // reshape's own, said in its toast.
+            if self.refuse_key(ctx, longname) {
+                continue;
+            }
             self.answered(longname);
             self.perform_model_verb(ctx, longname);
         }
@@ -11988,7 +12020,16 @@ impl MeridianApp {
             self.fetching.is_none() && self.data_file_to_reload().is_some(),
             Condition::FileToReload,
         );
-        when(self.charts.shelf.band.is_some(), Condition::ShelfDrawn);
+        // The band is drawn where `carve_shelf_band` draws it: in the hero's
+        // pane group, with the shelf on and the hero's channels to read. A
+        // chart drawn as one picture in one pane draws none, and the band
+        // itself outlives a chart that draws none, so it is not asked.
+        when(
+            self.charts.shelf.enabled
+                && self.charts.doc.stacked_tiles().is_some()
+                && hero_shelf_channels(&self.charts.doc).is_some(),
+            Condition::ShelfDrawn,
+        );
         // A run of the document open now, which Run would start a second of.
         when(!self.run_in_progress(), Condition::NotRunning);
         when(
@@ -14814,7 +14855,14 @@ impl MeridianApp {
                 // set-channel hands the hero pane's keys to the shelf band, as
                 // `e` does with the pane focused.
                 Request::Verb(verb) if verb.as_str() == "set-channel" => {
-                    taken = !graph_on_canvas && self.charts.shelf.band.is_some();
+                    // Read as `ShelfDrawn` is, not off the band, which stays
+                    // made after the shelf is switched off
+                    // (`e_on_a_chart_that_draws_no_shelf_says_its_sentence`).
+                    taken = !graph_on_canvas
+                        && matches!(
+                            self.availability_of("set-channel"),
+                            Some(brightfield_keys::Availability::Available)
+                        );
                     if taken {
                         self.ws_mut().set_focus(PaneKey::new(CHART));
                         self.charts.shelf.holds = true;
