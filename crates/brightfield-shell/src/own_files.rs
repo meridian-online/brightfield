@@ -241,7 +241,7 @@ pub fn still_untitled(dir: &Path) -> bool {
 }
 
 /// The empty Protocol `path` names, when it names one: the folder itself or its `arcform.yaml`,
-/// holding a record of its sources that names none ([`own_kind`]).
+/// holding a record of its sources that names no table ([`own_kind`]).
 #[must_use]
 pub fn empty_protocol_dir(path: &Path) -> Option<PathBuf> {
     own_kind(path).and_then(|(dir, kind)| (kind == OwnKind::Empty).then_some(dir))
@@ -1421,9 +1421,11 @@ pub enum OwnKind {
 
 /// The own-files Protocol `path` names, the folder itself or its `arcform.yaml`, with its shape:
 /// `None` unless the folder holds a manifest and the record of the sources an open found
-/// ([`SOURCES_FILE`]), which every own-files Protocol is made with and no other Protocol has.
+/// ([`SOURCES_FILE`]), which [`create_empty`] and an open of files write and an agent's Protocol
+/// or a shipped start does not
+/// (`a_model_file_without_a_record_of_sources_is_not_listed`).
 ///
-/// The record decides, never the model file: a join to the bundled countries gives any Protocol a
+/// The record decides, never the model file: a join to the bundled countries gives a Protocol a
 /// model file, and an agent's Protocol or a shipped start that has one still opens on its panels,
 /// as a one-source Protocol that has one still opens on its grid
 /// (`a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape`).
