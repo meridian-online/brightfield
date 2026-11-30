@@ -1897,12 +1897,18 @@ fn collect_brushable_bindings(
 }
 
 /// Inspect the first `Mark` child of a plot's items list and pull its `x:`
-/// and `y:` channel options. Skips non-mark items (interactors, legends).
-/// Returns empty `ChannelColumns` when there is no mark, or when neither
+/// and `y:` channel options. Skips non-mark items (interactors, legends), and
+/// `geo` marks, whose outlines carry no `x` or `y` channel: the countries drawn
+/// behind a map's points leave the brush the points' columns
+/// (`a_brush_over_a_geo_backdrop_reads_the_points_columns`).
+/// Returns empty `ChannelColumns` when there is no such mark, or when neither
 /// positional channel resolves to a column (see [`positional_column`]).
 fn first_mark_channels(items: &[Component]) -> ChannelColumns {
     for item in items {
         if let Component::Mark(m) = item {
+            if m.kind == MarkKind::Geo {
+                continue;
+            }
             return ChannelColumns {
                 x: positional_column(m, "x"),
                 y: positional_column(m, "y"),
@@ -3688,6 +3694,30 @@ plot:
     /// latitude alone. Under a conic or an azimuthal the `BETWEEN` bounds the
     /// brush would build name a region nobody swept — and it would look exactly
     /// like a brush that worked.
+    /// A brush on a plot whose first layer is a `geo` backdrop sweeps the columns of the first
+    /// layer that names them: the countries drawn behind a map's points have no `x` or `y` of
+    /// their own, so the points' longitude and latitude are what the sweep bounds.
+    #[test]
+    fn a_brush_over_a_geo_backdrop_reads_the_points_columns() {
+        let yaml = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                    - mark: geo\n    data: { from: countries }\n  \
+                    - mark: dot\n    data: { from: t }\n    x: longitude\n    y: latitude\n  \
+                    - select: intervalXY\n    as: $sel\n";
+        let bindings =
+            build_brushable_bindings(&parse_spec(yaml, Format::Yaml).expect("parses").spec);
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(
+            (
+                bindings[0].channels.x.clone(),
+                bindings[0].channels.y.clone()
+            ),
+            (
+                Some(ChannelField::Column("longitude".into())),
+                Some(ChannelField::Column("latitude".into()))
+            )
+        );
+    }
+
     #[test]
     fn an_interval_brush_is_not_installed_over_a_curved_projection() {
         let spec_with = |projection: &str| {
