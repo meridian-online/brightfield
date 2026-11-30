@@ -1841,6 +1841,22 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Split the canvas in two, or close the pane without focus",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "cmd-backslash splits an editor in two in VS Code and Zed" }),
         },
+        // The console, the bottom rail: the run log, the problems, the chart's
+        // versions and its editor. Closed, it is one line holding the latest
+        // entry; cmd-j opens it and puts it away again. It writes nothing.
+        VerbEntry {
+            longname: "toggle-console",
+            label: "Console",
+            needs: &[A_PROTOCOL],
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-j")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console, or put it away to its one line",
+            scores: Some(Scores { frequency: 4, mnemonic: 2, convention: 5, motor_note: "cmd-j is the bottom panel in VS Code (workbench.action.togglePanel) and Zed" }),
+        },
         // The open places above the spine. A browser's keys for its tabs: the
         // brackets walk the list, and cmd-w closes the current place, never
         // the window, since the last place is kept.
@@ -1883,55 +1899,48 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Close the current place, keeping the last one open",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "cmd-w, a browser's close tab" }),
         },
-        // The ledger rail's Versions panel: a centre tab in the chart view's item
-        // registry, so it carries a show verb the item audit requires, reserved
-        // and unbound as the Log's and the Quality panel's are; the panel's own
-        // keys are the Versions context's, below the grid's. It sits at Protocol, where the other ledger panes' verbs do, because the
-        // chart file it lists is the Protocol's.
+        // The console's tabs, each opened on its own key. cmd-j opens the
+        // console on the tab it last showed; these open it on theirs. A tab is
+        // a motion, so none is on a menu. They sit at Protocol because each
+        // reports on the Protocol: its run, and the chart file it keeps.
         VerbEntry {
             longname: "open-chart-versions",
-            label: "Chart versions",
-            needs: &[],
+            label: "Versions",
+            needs: &[A_PROTOCOL],
             tier: CommandTier::View,
-            binding_specs: Vec::new(),
+            binding_specs: vec![global("cmd-shift-y")],
             scope_applicability: vec![Protocol],
-            drives: D::Reserved,
-            status: VerbStatus::Reserved,
-            reserved_reason: Some(ReservedReason::NeedsWorkspaceShell),
-            help: "Open the chart's versions — what the store keeps of it, in the ledger rail",
-            scores: None,
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console on the chart's versions, what the store keeps of it",
+            scores: Some(Scores { frequency: 2, mnemonic: 2, convention: 3, motor_note: "cmd-y is history in Safari and Chrome; shift keeps it off redo" }),
         },
-        // The ledger rail's two run panes. Each is a centre tab in its view's
-        // item registry, which requires a show/hide verb the shell may not
-        // invent (the item-registry audit enforces it), and each is unbound
-        // until the workspace shell performs pane toggles — the rail's own
-        // strip is how a reader reaches them today. They sit at Protocol
-        // because they report a run of the Protocol.
         VerbEntry {
             longname: "open-run-log",
             label: "Run log",
-            needs: &[],
+            needs: &[A_PROTOCOL],
             tier: CommandTier::View,
-            binding_specs: Vec::new(),
+            binding_specs: vec![global("cmd-shift-l")],
             scope_applicability: vec![Protocol],
-            drives: D::Reserved,
-            status: VerbStatus::Reserved,
-            reserved_reason: Some(ReservedReason::NeedsWorkspaceShell),
-            help: "Open the run log — the last run's log, in the ledger rail",
-            scores: None,
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console on the last run's log",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 2, motor_note: "l for log" }),
         },
         VerbEntry {
             longname: "open-run-quality",
-            label: "Run quality",
-            needs: &[],
+            label: "Problems",
+            needs: &[A_PROTOCOL],
             tier: CommandTier::View,
-            binding_specs: Vec::new(),
+            binding_specs: vec![global("cmd-shift-m")],
             scope_applicability: vec![Protocol],
-            drives: D::Reserved,
-            status: VerbStatus::Reserved,
-            reserved_reason: Some(ReservedReason::NeedsWorkspaceShell),
-            help: "Open the run quality output, per step, in the ledger rail",
-            scores: None,
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console on the problems of the last run: each failed step and why",
+            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 5, motor_note: "cmd-shift-m is Problems in VS Code (workbench.actions.view.problems)" }),
         },
         // The dev-flagged design gallery tab, on the same terms as the pane
         // toggles above: a centre tab must name its show/hide verb (the
@@ -2507,15 +2516,15 @@ mod tests {
     }
 
     /// `cmd-j` moved the grid between the canvas and the ledger. The grid now lives on the canvas,
-    /// shown and hidden by the split, so the chord is free for a later verb and no verb binds it.
+    /// shown and hidden by the split, and the chord opens and closes the console, and nothing else.
     #[test]
-    fn cmd_j_is_free() {
+    fn cmd_j_is_the_consoles_alone() {
         let bound: Vec<&str> = keymap_bindings(&registry())
             .into_iter()
             .filter(|b| b.keystrokes == "cmd-j")
             .map(|b| b.longname)
             .collect();
-        assert!(bound.is_empty(), "cmd-j is bound to {bound:?}");
+        assert_eq!(bound, ["toggle-console"], "cmd-j is bound to {bound:?}");
         assert!(
             !registry().iter().any(|v| v.longname == "move-grid"),
             "move-grid is still in the registry"
@@ -2591,9 +2600,6 @@ mod tests {
         assert_eq!(
             needs_shell,
             [
-                "open-chart-versions",
-                "open-run-log",
-                "open-run-quality",
                 "reload-spec",
                 "toggle-focus",
                 "toggle-gallery",
@@ -2776,6 +2782,7 @@ mod tests {
             "quick-open",
             "toggle-inspector-rail",
             "split-canvas",
+            "toggle-console",
             "next-place",
             "prev-place",
             "close-place",

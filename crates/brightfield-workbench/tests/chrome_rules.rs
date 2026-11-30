@@ -836,6 +836,7 @@ fn strip_frame(
                 }),
                 chrome::Trailing {
                     summary: Some("not run"),
+                    keycap: None,
                     action: None,
                 },
                 Mode::Light,
@@ -1080,4 +1081,51 @@ fn a_name_that_would_reach_under_the_control_is_dropped() {
         ink_of(&shapes, RAIL_NAMES[2]).is_none(),
         "the dropped name was drawn anyway"
     );
+}
+
+/// **A strip's keycap sits between its summary and the collapse control it
+/// stands for**, with every name left of all three: the key reads as the
+/// control's, and the summary stays the line's own words.
+///
+/// Watched failing: drawing the keycap before the summary puts it left of the
+/// summary, and drawing it without taking its room leaves the summary over it.
+#[test]
+fn a_strips_keycap_sits_between_its_summary_and_its_control() {
+    let ctx = egui::Context::default();
+    meridian_egui::theme::apply(&ctx, Mode::Light);
+    let mut drawn = None;
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(PANE),
+            ..Default::default()
+        },
+        |ui| {
+            drawn = Some(chrome::rail_selector(
+                ui,
+                strip_rect(),
+                &RAIL_NAMES,
+                0,
+                Some(chrome::Collapse {
+                    caret: chrome::Caret::Down,
+                    hint: "Hide the console",
+                }),
+                chrome::Trailing {
+                    summary: Some("last run \u{b7} success"),
+                    keycap: Some("\u{2318}J"),
+                    action: None,
+                },
+                Mode::Light,
+            ));
+        },
+    );
+    let drawn = drawn.expect("the frame body always runs");
+    let summary = drawn.summary.expect("the strip drew its summary");
+    let keycap = drawn.keycap.expect("the strip drew its keycap");
+    let control = drawn.control.expect("the strip drew its control");
+    assert!(
+        summary.right() <= keycap.left() && keycap.right() <= control.left(),
+        "summary {summary:?}, keycap {keycap:?} and control {control:?} are not in that order"
+    );
+    assert_eq!(drawn.names.len(), RAIL_NAMES.len());
+    assert!(drawn.names.iter().all(|n| n.right() <= summary.left()));
 }

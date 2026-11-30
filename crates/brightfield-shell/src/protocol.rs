@@ -2232,6 +2232,79 @@ impl ProtocolModel {
         self.run_log = Some(log);
     }
 
+    /// **The console's latest entry**: the one line its strip carries, open
+    /// or collapsed.
+    ///
+    /// The run's state, `last run · <word>`, read off the run record, which is
+    /// the one typed source for it. Where no record stands behind the
+    /// document but a run taken in this window left a log, which is a run
+    /// that ended before `arc` wrote a record, the log's last line instead:
+    /// the record would say nothing, and the log says why.
+    ///
+    /// `None` for a Protocol with **no steps**, which is what a composed
+    /// dashboard's window holds: a run of no steps has no state worth a line,
+    /// and the strip draws its names alone.
+    #[must_use]
+    pub fn latest_log_entry(&self) -> Option<String> {
+        if self.sheet.is_empty() {
+            return None;
+        }
+        let logged = self
+            .run_log()
+            .filter(|_| self.run.is_none())
+            .and_then(|log| log.lines().map(str::trim).rfind(|line| !line.is_empty()));
+        Some(logged.map_or_else(
+            || format!("{} \u{b7} {}", self.last_run_label(), self.last_run_word()),
+            str::to_owned,
+        ))
+    }
+
+    /// **The last run's problems**: each step the run record marks failed, in
+    /// run order, with what the record says of it.
+    ///
+    /// Empty where no run stands behind the document, and where the run had
+    /// no failed step. What a step's message is: the issue the graph carries
+    /// on each asset the step makes, which says what the failure left
+    /// unmade, or [`NO_MESSAGE`] where the step makes none, since the run
+    /// record carries no error text of its own.
+    #[must_use]
+    pub fn problems(&self) -> Vec<Problem> {
+        if self.run.is_none() {
+            return Vec::new();
+        }
+        let mut failed: Vec<&StepView> = self
+            .steps
+            .values()
+            .filter(|step| step.state == StepState::Failed)
+            .collect();
+        failed.sort_by_key(|step| {
+            self.graph_full
+                .seams
+                .get(&step.name)
+                .map_or(usize::MAX, |seam| seam.index)
+        });
+        failed
+            .into_iter()
+            .map(|step| {
+                let issues: Vec<&str> = self
+                    .graph_full
+                    .nodes
+                    .values()
+                    .filter(|node| node.step.as_ref() == Some(&step.name))
+                    .filter_map(|node| node.issue.as_deref())
+                    .collect();
+                Problem {
+                    step: step.label.clone(),
+                    message: if issues.is_empty() {
+                        NO_MESSAGE.to_owned()
+                    } else {
+                        issues.join("; ")
+                    },
+                }
+            })
+            .collect()
+    }
+
     /// The word the ledger strip's summary reads after *last run*.
     ///
     /// The run record is the one typed source for the run's state. Where
@@ -6711,7 +6784,7 @@ impl Item<ProtocolDoc> for StepsPane {
     }
 }
 
-/// The ledger rail's Log pane: the log of the last run.
+/// The console's Run log pane: the log of the last run.
 ///
 /// A unit struct for [`StepsPane`]'s reason — it holds no view-local state.
 ///
@@ -6753,7 +6826,7 @@ impl Item<ProtocolDoc> for LogPane {
     }
 
     fn describe(&self, _doc: &ProtocolDoc) -> Subject {
-        Subject::new("Log", ICON_LOG, BindingContext::Protocol)
+        Subject::new("Run log", ICON_LOG, BindingContext::Protocol)
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
@@ -6774,13 +6847,13 @@ impl Item<ProtocolDoc> for LogPane {
     }
 }
 
-/// The ledger rail's Quality pane: the quality output of the last run, per
-/// step.
+/// The console's Problems pane: each step the last run failed, with what the
+/// run record says of it.
 ///
-/// [`LogPane`]'s twin, and separate from it for the reason the contract gives
-/// them separate names on the strip: a log is the run's narration and a
-/// quality output is its measurements, and a reader looking for one is not
-/// looking for the other.
+/// [`LogPane`]'s twin, and separate from it: a log is the run's narration and
+/// its problems are what went wrong, and a reader looking for one is not
+/// looking for the other. Its id is the Quality pane's it was, so a layout
+/// that names that pane still loads.
 struct QualityPane;
 
 impl Item<ProtocolDoc> for QualityPane {
@@ -6795,20 +6868,64 @@ impl Item<ProtocolDoc> for QualityPane {
             EmptyState::new(
                 ICON_QUALITY,
                 not_run_headline(),
-                "The last run's quality output appears here, per step, once the \
+                "Each step the last run failed appears here, with why, once the \
                  Protocol runs.",
             )
         })
     }
 
     fn describe(&self, _doc: &ProtocolDoc) -> Subject {
-        Subject::new("Quality", ICON_QUALITY, BindingContext::Protocol)
+        Subject::new("Problems", ICON_QUALITY, BindingContext::Protocol)
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         run_header(ui, &doc.model, cx.mode);
+        let sem = semantic(cx.mode.is_dark());
+        let problems = doc.model.problems();
+        if problems.is_empty() {
+            ui.label(
+                egui::RichText::new(NO_PROBLEMS)
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.secondary)),
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("run-problems")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for problem in &problems {
+                    ui.label(
+                        egui::RichText::new(&problem.step)
+                            .font(ui_font())
+                            .color(status_colour(SeamStatus::Failed, cx.mode)),
+                    );
+                    ui.label(
+                        egui::RichText::new(&problem.message)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.secondary)),
+                    );
+                    ui.add_space(spacing::SPACE_4);
+                }
+            });
     }
 }
+
+/// One failed step of the last run, as the console's Problems pane lists it:
+/// see [`ProtocolModel::problems`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The step's label, as the spine names it.
+    pub step: String,
+    /// What the run record says of the failure.
+    pub message: String,
+}
+
+/// A failed step's message where the run record says nothing of it.
+pub const NO_MESSAGE: &str = "The run record gives no reason.";
+
+/// What Problems says over a run that had none.
+pub const NO_PROBLEMS: &str = "The last run had no problems.";
 
 /// [`NOT_RUN`] as a headline: sentence case, which the item-registry audit
 /// requires of an empty state's headline and which `NOT_RUN` itself is not,

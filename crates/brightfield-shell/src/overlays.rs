@@ -1494,14 +1494,14 @@ mod tests {
 
     #[test]
     fn a_reserved_verb_is_flagged_and_refuses_to_run() {
-        // The run log's show verb: the outline and inspector rails' toggles
-        // are bound and performed now that each rail is a region of the
-        // window, so neither is an example of this. The claim is unchanged
-        // and the bucket is the same one.
-        let mut p = palette_at(Altitude::Protocol);
-        p.update_query("run log");
+        // Presentation mode's toggle: the rails' toggles and the console's
+        // tabs are bound or performed now that each is a region of the window,
+        // so none is an example of this. The claim is unchanged and the bucket
+        // is the same one.
+        let mut p = palette_at(Altitude::View);
+        p.update_query("presentation");
         let i = (0..p.match_count())
-            .find(|&i| p.candidate(i).unwrap().longname == "open-run-log")
+            .find(|&i| p.candidate(i).unwrap().longname == "toggle-presentation")
             .expect("the reserved rail toggle is shown, not hidden");
         let row = p.row(i);
         assert!(
