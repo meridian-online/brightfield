@@ -3331,19 +3331,18 @@ fn is_bare_tab(event: &egui::Event) -> bool {
 }
 
 /// Whether the shelf takes `event` out of the frame's input when it holds the
-/// keys: a bare key press, and the text a keystroke makes. With the query
-/// typing, a shifted key is text too, so a `?` typed in it is not a help sheet.
-/// A key with the command, control or alt held is the window's and is left.
-fn shelf_owns(event: &egui::Event, querying: bool) -> bool {
+/// keys: a bare key press, and the text a keystroke makes. With the query or a
+/// typed row's field typing, a shifted key is text too, so a `?` typed in it is
+/// not a help sheet, and so is a key held with ⌥, which types characters on
+/// macOS: ⌥C typed there opens no ribbon tab. A key with the command or control
+/// held is the window's and is left.
+fn shelf_owns(event: &egui::Event, typing: bool) -> bool {
     match event {
         egui::Event::Key {
             pressed: true,
             modifiers,
             ..
-        } => {
-            modifiers.is_none()
-                || (querying && !modifiers.command && !modifiers.ctrl && !modifiers.alt)
-        }
+        } => modifiers.is_none() || (typing && !modifiers.command && !modifiers.ctrl),
         egui::Event::Text(_) => true,
         _ => false,
     }
@@ -4341,6 +4340,9 @@ pub struct MeridianApp {
     ribbon_tabs_width: Option<(String, f32)>,
     /// Where the last frame drew a greyed command's sentence, when it drew one.
     ribbon_reason_rect: Option<egui::Rect>,
+    /// Whether this frame's ribbon shows each tab's and command's key as a key tip: while ⌥
+    /// alone is held and nothing that takes typing has the keys.
+    key_tips: bool,
     /// The ribbon verbs' keystroke tokens, read off the registry at boot, each
     /// with its verb.
     ribbon_bindings: [(Option<&'static str>, &'static str); 6],
@@ -4934,6 +4936,7 @@ impl MeridianApp {
             ribbon_command_rects: Vec::new(),
             ribbon_dropdown_rect: None,
             ribbon_tabs_width: None,
+            key_tips: false,
             ribbon_reason_rect: None,
             ribbon_bindings: brightfield_keys::ribbon::RIBBON_VERBS.map(|longname| {
                 let key = brightfield_keys::registry()
@@ -7972,6 +7975,14 @@ impl MeridianApp {
         self.run_key(&ctx);
         // The ribbon's tabs and collapse, on the same gate.
         self.ribbon_keys(&ctx);
+        // Their key tips, while ⌥ alone is held, on the same gate and off while an operation's
+        // field in place or the shelf's column list takes the typing, or the mark's menus hold
+        // the keys.
+        self.key_tips = self.overlay.is_none()
+            && !menus_open
+            && !self.field_in_place_takes_typing()
+            && !self.shelf_takes_typing()
+            && crate::ribbon::key_tips_shown(&ctx);
         // The node's activities, on the same gate.
         self.activity_keys(&ctx);
         self.new_chart_key(&ctx);
@@ -8188,7 +8199,7 @@ impl MeridianApp {
                 .resizable(false)
                 .exact_size(band_extent(ribbon_band))
                 .frame(chrome::region_frame(ribbon_band.frame, ui, mode))
-                .show(ui, |ui| row = ribbon_row_ui(ui, &views));
+                .show(ui, |ui| row = ribbon_row_ui(ui, &views, self.key_tips));
             self.regions.push((ribbon_band.id, drawn.response.rect));
             for (longname, label, rect, live) in &row.commands {
                 // A greyed command takes no click, so it is no control a click can name; it
@@ -10254,6 +10265,12 @@ impl MeridianApp {
         moved
     }
 
+    /// Whether the ribbon shows its key tips this frame.
+    #[must_use]
+    pub fn key_tips(&self) -> bool {
+        self.key_tips
+    }
+
     /// The ribbon's selected tab and collapse.
     #[must_use]
     pub fn ribbon(&self) -> crate::ribbon::RibbonState {
@@ -10430,6 +10447,7 @@ impl MeridianApp {
             .reduce(|a, b| a.union(b))
             .unwrap_or(title);
         let width = ctx.content_rect().width() - 2.0;
+        let key_tips = self.key_tips;
         let shown = meridian_egui::Popover::show(
             ctx,
             "ribbon-dropdown",
@@ -10437,7 +10455,7 @@ impl MeridianApp {
             meridian_egui::Anchor::Below,
             |ui| {
                 ui.set_width(width);
-                ribbon_row_ui(ui, &views)
+                ribbon_row_ui(ui, &views, key_tips)
             },
         );
         let row = shown.inner;
@@ -11498,7 +11516,7 @@ impl MeridianApp {
             }
         }
         if owned {
-            let querying = self
+            let typing = self
                 .protocol
                 .doc
                 .model
@@ -11513,7 +11531,7 @@ impl MeridianApp {
             if events.iter().any(is_bare_tab) {
                 ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
-            ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, querying)));
+            ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, typing)));
         }
     }
 
@@ -11948,6 +11966,19 @@ impl MeridianApp {
     #[must_use]
     pub fn shelf_holds_keys(&self) -> bool {
         self.charts.shelf.holds
+    }
+
+    /// Whether the shelf's column list takes the typing: its query, or a typed
+    /// row's field, while the shelf holds the keys. Neither is an egui text
+    /// field.
+    fn shelf_takes_typing(&self) -> bool {
+        self.charts.shelf.holds
+            && self
+                .protocol
+                .doc
+                .model
+                .column_list()
+                .is_some_and(crate::shelf::ColumnList::typing)
     }
 
     /// Draw the shelf band under the hero's header, or draw none.
@@ -14770,6 +14801,15 @@ impl MeridianApp {
             contextual: self
                 .ribbon_context()
                 .map(|(context, node)| contextual_label(context, &node)),
+            keys: [
+                brightfield_keys::ribbon::SHOW_CONNECT_TAB,
+                brightfield_keys::ribbon::SHOW_SHAPE_TAB,
+                brightfield_keys::ribbon::SHOW_MODEL_TAB,
+                brightfield_keys::ribbon::SHOW_PUBLISH_TAB,
+                brightfield_keys::ribbon::SHOW_CONTEXT_TAB,
+            ]
+            .map(|verb| self.keycap_of(verb)),
+            key_tips: self.key_tips,
         });
         // The width the tabs drew at while they said what they say now; for tabs not yet
         // drawn, the room the band has, so they are measured.
@@ -25437,6 +25477,11 @@ struct TitleTabs {
     collapsed: bool,
     /// The contextual tab's name, when the canvas holds something it is named for.
     contextual: Option<String>,
+    /// Each stage tab's key, in [`brightfield_keys::ribbon::Stage::ALL`]'s order, and then the
+    /// contextual tab's, where it fires.
+    keys: [Option<String>; 5],
+    /// Whether each tab's key is shown as a key tip on it.
+    key_tips: bool,
 }
 
 impl TitleTabs {
@@ -25505,7 +25550,13 @@ fn title_tabs_ui(
     use brightfield_keys::ribbon::Stage;
     use meridian_egui::{RibbonTab, RibbonTabs, TabPick};
 
-    let stages = Stage::ALL.map(|stage| RibbonTab::new(stage.label()));
+    let stages: [RibbonTab<'_>; 4] = std::array::from_fn(|i| {
+        let tab = RibbonTab::new(Stage::ALL[i].label());
+        match &tabs.keys[i] {
+            Some(key) => tab.keystroke(key),
+            None => tab,
+        }
+    });
     let selected = match tabs.selected {
         RibbonPick::Stage(stage) => Stage::ALL
             .iter()
@@ -25524,9 +25575,15 @@ fn title_tabs_ui(
             .id_salt("ribbon-tabs")
             .layout(egui::Layout::left_to_right(egui::Align::Min)),
     );
-    let mut strip = RibbonTabs::new(&stages, selected).collapsed(tabs.collapsed);
+    let mut strip = RibbonTabs::new(&stages, selected)
+        .collapsed(tabs.collapsed)
+        .key_tips(tabs.key_tips);
     if let Some(label) = &tabs.contextual {
-        strip = strip.contextual(RibbonTab::new(label));
+        let tab = RibbonTab::new(label);
+        strip = strip.contextual(match &tabs.keys[4] {
+            Some(key) => tab.keystroke(key),
+            None => tab,
+        });
     }
     let response = meridian_egui::ribbon_tabs(&mut child, strip);
     let pick_of = |pick: TabPick| match pick {
@@ -25585,7 +25642,11 @@ impl Default for RibbonRowDrawn {
 
 /// Draw the ribbon's command row: `views`' groups of quiet buttons, a greyed one carrying its
 /// sentence.
-fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -> RibbonRowDrawn {
+fn ribbon_row_ui(
+    ui: &mut egui::Ui,
+    views: &[Vec<crate::ribbon::CommandView>],
+    key_tips: bool,
+) -> RibbonRowDrawn {
     let icons: Vec<Vec<Option<meridian_egui::Icon>>> = views
         .iter()
         .map(|group| {
@@ -25619,7 +25680,10 @@ fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -
         })
         .collect();
     let groups: Vec<&[meridian_egui::Button<'_>]> = buttons.iter().map(Vec::as_slice).collect();
-    let response = meridian_egui::ribbon_row(ui, meridian_egui::RibbonRow::new(&groups));
+    let response = meridian_egui::ribbon_row(
+        ui,
+        meridian_egui::RibbonRow::new(&groups).key_tips(key_tips),
+    );
     let view_at = |at: meridian_egui::CommandAt| &views[at.group][at.index];
     RibbonRowDrawn {
         // What the band shows of each command: one the row clips away at its edge is not

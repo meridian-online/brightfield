@@ -652,3 +652,43 @@ fn a_second_view_taller_than_the_first_does_not_shorten_the_hero() {
         doc.composed.plots[0].rect.height
     );
 }
+
+#[test]
+fn option_typed_into_the_shelf_query_shows_no_key_tips_and_opens_no_tab() {
+    let mut win = Window::housing();
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::X, "x");
+    win.type_letter(egui::Key::Slash, "/");
+    let before = win.app.ribbon();
+    // ⌥C on macOS types ç.
+    let raw = egui::RawInput {
+        screen_rect: Some(win.screen),
+        modifiers: egui::Modifiers::ALT,
+        events: vec![
+            egui::Event::Key {
+                key: egui::Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            },
+            egui::Event::Text("ç".to_owned()),
+        ],
+        ..Default::default()
+    };
+    let _ = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+    assert!(
+        !win.app.key_tips(),
+        "a key tip showed over the shelf's query"
+    );
+    win.settle();
+    assert_eq!(win.app.ribbon(), before, "⌥C moved the ribbon");
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .column_list()
+            .expect("the list is open")
+            .query(),
+        "ç"
+    );
+}

@@ -15,6 +15,12 @@ The ribbon is the window's row of commands for the stage of the work in hand. It
 - **A tab clicked on a collapsed ribbon drops that tab's commands** in a row under the title band, the window's width, in the design system's popover. Another tab moves the row to its commands, and the same tab again puts it away, as a menu title does. Escape or a press outside it puts it away too, and choosing a command puts it away and performs the command as the open row would. A tab's key does the same as its click.
 - **The collapse is remembered** in the layout file (`SavedLayout::ribbon_collapsed`), so the next launch opens the ribbon the way it was left. A file from before the field opens it open. The dropped row is not remembered.
 
+## Key tips while ⌥ is held
+
+- **Holding ⌥ alone puts each key on what it performs.** Each tab shows its key (⌥C, ⌥S, ⌥M, ⌥P, and ⌥X on the contextual tab) as a key tip, and each command on the row shows its keycap as a tip at the end of its label in place of the keycap it draws at rest. Nothing moves when the tips come and go. A collapsed ribbon shows its tabs' tips, and a dropped row its commands'. `brightfield_shell::ribbon::key_tips_shown` reads the modifiers; ⌥ with Shift, Cmd or Ctrl shows none.
+- **⌥ typed into a text field is the field's.** On macOS ⌥ types characters (⌥C types ç), so no tip shows and no tab opens while an egui text field has the keyboard, as the title band's Name and Location fields and the palette's query line do, or while an operation's field in place on a column header, or the shelf's column list (its query, or a typed row's field), takes the typing. Neither of those is an egui text field, so the window says so itself: each takes a key held with ⌥ along with the text it types, and the ribbon's tips stay off while it types. A key held with Cmd or Ctrl is still the window's.
+- A tip, like a keycap, is drawn only for a key that fires where the keys are now, so none shows while the mark's menus hold the keys.
+
 ## How a command reads
 
 `brightfield_shell::ribbon::ribbon_views` reads each command against the window: its label from the key registry, its icon, the keycap of its first binding that fires where the keys are now (`MeridianApp::dispatch_context`), and the sentence its declared needs give when the window does not meet them. A command whose key does not fire where the keys are shows no keycap, because a keycap that does nothing when pressed teaches the wrong key.
