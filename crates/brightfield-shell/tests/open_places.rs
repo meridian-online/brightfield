@@ -1,5 +1,5 @@
 //! **The open places above the spine**: each place the canvas shows is listed
-//! once, a click brings it back, ⌘W closes the current one but never the last,
+//! once, a click brings it back, ⌘W closes the current one but never the last (whose tab offers no close control),
 //! and ⇧⌘] and ⇧⌘[ walk the list.
 
 #[path = "support/scenes.rs"]
@@ -328,4 +328,43 @@ fn the_model_and_the_rows_it_opened_are_walked_as_places() {
     assert_eq!(model_places(&win), Some(vec![ModelPlace::Model]));
     // The Protocol's own list was never opened over the model.
     assert!(win.app.open_places().places().is_empty());
+}
+
+/// The open places drawn on their own, as the navigator's pane draws them.
+fn drawn_places(
+    places: Vec<brightfield_shell::protocol::PlaceTab>,
+) -> egui_kittest::Harness<'static> {
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(280.0, 240.0))
+        .build_ui(move |ui| {
+            let _ = brightfield_shell::protocol::places_ui(ui, &places);
+        });
+    harness.run();
+    harness
+}
+
+fn place(node: &str, current: bool) -> brightfield_shell::protocol::PlaceTab {
+    brightfield_shell::protocol::PlaceTab {
+        node: node.to_owned(),
+        activity: "Grid",
+        current,
+        dirty: false,
+    }
+}
+
+#[test]
+fn a_lone_place_offers_no_close_control() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    // The last place is never closed, so its tab exposes no Close button.
+    let lone = drawn_places(vec![place("trips", true)]);
+    let _ = lone.get_by_role_and_label(Role::Tab, "trips · Grid");
+    assert!(
+        lone.query_by_role_and_label(Role::Button, "Close")
+            .is_none(),
+        "a lone place exposes a Close button"
+    );
+    // With a second place open, the current one can be closed again.
+    let two = drawn_places(vec![place("trips", true), place("zones", false)]);
+    let _ = two.get_by_role_and_label(Role::Button, "Close");
 }
