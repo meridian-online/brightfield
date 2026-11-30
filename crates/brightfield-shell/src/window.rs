@@ -2645,14 +2645,24 @@ pub enum Leaving {
     Reload,
     /// Moving the window to another node of the Protocol's graph, which
     /// replaces the chart document with that node's, and showing it in
-    /// `then`: see [`MeridianApp::move_to_node`]. Refused, for now, while the
-    /// window holds work no file does, which the move would drop.
+    /// `then`: see [`MeridianApp::move_to_node`]. Over work no file holds the
+    /// close question asks first, and Keep editing puts the canvas back.
     Focus {
         /// The node moved to.
         node: AssetId,
         /// The activity it is shown in.
         then: crate::node_activity::NodeActivity,
     },
+    /// Opening another chart of the Protocol's graph over `table`, which
+    /// replaces the chart document, a draft's included.
+    OpenChart {
+        /// The chart opened.
+        chart: AssetId,
+        /// The table it is opened over.
+        table: AssetId,
+    },
+    /// Closing the place of a draft that holds edits, which drops the draft.
+    CloseDraft,
 }
 
 /// Whether a reading of the open Protocol's refusals may ask for the refused folders: an open
@@ -10271,7 +10281,7 @@ impl MeridianApp {
             }
             CLOSE_PLACE => {
                 if let Some(current) = self.places.current() {
-                    self.close_place(current);
+                    self.close_place(ctx, current);
                 }
             }
             _ => return false,
@@ -10291,17 +10301,40 @@ impl MeridianApp {
 
     /// Close the open place at `index`; the canvas shows the place that is
     /// current after it. The last place is kept.
-    fn close_place(&mut self, index: usize) {
-        // A draft's place closes with the draft, and an edited draft stays.
+    fn close_place(&mut self, ctx: &egui::Context, index: usize) {
+        // A draft's place closes with the draft. A draft that holds work no
+        // file does asks first, as any way out of it does.
         let draft = matches!(
             self.places.places().get(index),
             Some(crate::spine::Place::Draft { .. })
         );
-        if draft && self.places.places().len() > 1 && !self.close_draft() {
-            return;
+        if draft && self.places.places().len() > 1 {
+            if self.draft_holds_work() {
+                self.leave(ctx, Leaving::CloseDraft);
+                return;
+            }
+            self.drop_the_draft();
         }
         if self.places.close(index).is_some() {
             self.show_current_place();
+        }
+    }
+
+    /// Close the place of the draft the close question was asked for, once
+    /// the draft is saved or dropped.
+    fn close_the_draft_place(&mut self) {
+        if self.places.places().len() < 2 {
+            return;
+        }
+        let at = self
+            .places
+            .places()
+            .iter()
+            .position(|p| matches!(p, crate::spine::Place::Draft { .. }));
+        if let Some(at) = at {
+            if self.places.close(at).is_some() {
+                self.show_current_place();
+            }
         }
     }
 
@@ -13213,6 +13246,9 @@ impl MeridianApp {
                     self.put_the_canvas_back(&node);
                     self.say_waiting_for_runs(ctx);
                 }
+                Leaving::OpenChart { .. } | Leaving::CloseDraft => {
+                    self.say_waiting_for_runs(ctx);
+                }
                 Leaving::Open(request) => {
                     self.say_not_opened(
                         &request,
@@ -13225,15 +13261,6 @@ impl MeridianApp {
         }
         if matches!(to, Leaving::Home) && self.front_door_is_live() {
             return;
-        }
-        // A move to another node asks nothing yet: over work no file holds it
-        // is refused, so nothing is dropped.
-        if let Leaving::Focus { node, .. } = &to {
-            if self.has_unsaved_work() {
-                let node = node.clone();
-                self.refuse_move(ctx, &node);
-                return;
-            }
         }
         if self.carries_unsaved_mark() {
             self.ask(to);
@@ -13266,6 +13293,9 @@ impl MeridianApp {
                 Leaving::Make(_) => crate::overlays::AskedBefore::Making,
                 Leaving::MoveAll { .. } => crate::overlays::AskedBefore::MovingToNewFolder,
                 Leaving::Reload => crate::overlays::AskedBefore::Reloading,
+                Leaving::Focus { .. } | Leaving::OpenChart { .. } | Leaving::CloseDraft => {
+                    crate::overlays::AskedBefore::MovingNode
+                }
                 _ => crate::overlays::AskedBefore::Leaving,
             };
         }
@@ -13305,7 +13335,20 @@ impl MeridianApp {
             Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
             Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
             Leaving::Reload => self.reload_now(ctx),
-            Leaving::Focus { node, then } => self.focus_now(ctx, &node, then),
+            // A draft not saved is dropped as the window leaves it; the close
+            // question kept it as a version first.
+            Leaving::Focus { node, then } => {
+                self.drop_the_draft();
+                self.focus_now(ctx, &node, then);
+            }
+            Leaving::OpenChart { chart, table } => {
+                self.drop_the_draft();
+                self.open_chart_now(ctx, &chart, &table);
+            }
+            Leaving::CloseDraft => {
+                self.drop_the_draft();
+                self.close_the_draft_place();
+            }
         }
     }
 
@@ -13459,8 +13502,17 @@ impl MeridianApp {
     /// file its chart was read from.
     fn close_question_for_now(&self) -> CloseQuestion {
         let protocol = self.protocol.doc.model.source();
+        // A picked draft's edits are about the file its Save would write, and a
+        // saved chart's about its own file.
+        let picked = self.charts.draft.as_ref().filter(|d| d.picked);
         let target = match protocol {
-            Some(p) => Some(p.chart_file()),
+            Some(p) => Some(match picked {
+                Some(draft) => p
+                    .dir
+                    .join(draft.kind.folder())
+                    .join(format!("{}.yaml", draft.name)),
+                None => self.saved_chart_file().unwrap_or_else(|| p.chart_file()),
+            }),
             None => self.charts.doc.spec_path.clone(),
         };
         let file = match (&target, protocol) {
@@ -13487,7 +13539,12 @@ impl MeridianApp {
             .map_or_else(Vec::new, |file| self.charts.doc.unsaved_changes(file));
         // The chart's edits first, the shelf's and the YAML editor's on the chart's spec, then
         // the Protocol's, so the question can count each kind and call each by its name.
-        let mut edits = crate::versions::change_lines(&changes, &tile_of);
+        // A new chart is one edit, whatever was put on it: no file holds any
+        // of it.
+        let mut edits = match picked {
+            Some(draft) => vec![format!("{} \u{b7} new, not saved yet", draft.name)],
+            None => crate::versions::change_lines(&changes, &tile_of),
+        };
         edits.extend(
             self.editor_unsaved_name()
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),
@@ -13585,9 +13642,15 @@ impl MeridianApp {
                 self.forget_rest_not_opened_for_leaving();
                 self.put_the_question_down();
                 // Keeping editing before the move into a new Protocols folder leaves the open
-                // Protocol where it is, and the rest still move.
-                if let Some(Leaving::MoveAll { from, to }) = self.leaving.take() {
-                    self.move_all_protocols(ctx, &from, &to, true);
+                // Protocol where it is, and the rest still move. Before a move to another node or
+                // another chart, the canvas goes back to what the window holds.
+                match self.leaving.take() {
+                    Some(Leaving::MoveAll { from, to }) => {
+                        self.move_all_protocols(ctx, &from, &to, true);
+                    }
+                    Some(Leaving::Focus { node, .. }) => self.put_the_canvas_back(&node),
+                    Some(Leaving::OpenChart { chart, .. }) => self.put_the_canvas_back(&chart),
+                    _ => {}
                 }
             }
             CloseAnswer::CloseWithoutSaving => {
@@ -14928,7 +14991,7 @@ impl MeridianApp {
         if let Some(ask) = self.protocol.doc.take_place_ask() {
             match ask {
                 crate::protocol::PlaceAsk::Go(index) => self.go_to_place(index),
-                crate::protocol::PlaceAsk::Close(index) => self.close_place(index),
+                crate::protocol::PlaceAsk::Close(index) => self.close_place(ctx, index),
             }
             ctx.request_repaint();
         }

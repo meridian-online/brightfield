@@ -20,7 +20,7 @@ use meridian_egui::{ModalChrome, ModalLayer};
 
 use crate::node_activity::{FocusedNode, NodeActivity};
 
-use super::{chrome, AssetId, CanvasHolds, MeridianApp, Severity, Toast};
+use super::{chrome, AssetId, CanvasHolds, Leaving, MeridianApp, Severity, Toast};
 
 /// The Which chart sheet's last row, which opens a draft over the table on the
 /// suggestion four-square.
@@ -43,11 +43,6 @@ pub(super) struct WhichChartSheet {
 /// What the Which chart sheet was answered with: the table, and the chart
 /// chosen, or `None` for New chart.
 pub(super) type WhichChartAnswer = (AssetId, Option<AssetId>);
-
-/// What a chart that could not be opened over unsaved work says.
-fn open_refused_sentence(label: &str) -> String {
-    format!("Save or discard your changes before opening {label}.")
-}
 
 impl MeridianApp {
     /// Whether the rows of the node in focus can be read: it is the table
@@ -198,9 +193,9 @@ impl MeridianApp {
     /// document holds, brings the table's own page back, or reads the chart's
     /// file. Answers whether the canvas holds it.
     ///
-    /// A draft is left first, as any way out of it is, and an edited one
-    /// refuses; a chart document holding other edits is not replaced, and a
-    /// toast says so.
+    /// An open that would replace work no file holds, a draft's included, is
+    /// a way out of it: the close question asks first ([`Leaving::OpenChart`]),
+    /// and the chart opens once it is answered.
     pub(super) fn open_chart_node(
         &mut self,
         ctx: &egui::Context,
@@ -210,36 +205,48 @@ impl MeridianApp {
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
             return false;
         }
-        // An open the window cannot make over the work it holds changes
-        // nothing: it is refused before a draft is left or the window moves.
         let model = &self.protocol.doc.model;
         let replaces = model.table() != Some(table) || model.held_chart() != Some(chart);
-        let picked = self.charts.draft.as_ref().is_some_and(|d| d.picked);
-        if replaces && !picked && self.has_unsaved_work() {
-            let label = model.label_of(chart).unwrap_or(chart).to_string();
-            self.toasts
-                .push(Toast::new(Severity::Warning, open_refused_sentence(&label)));
+        if replaces && self.has_unsaved_work() {
+            self.leave(
+                ctx,
+                Leaving::OpenChart {
+                    chart: chart.clone(),
+                    table: table.clone(),
+                },
+            );
             ctx.request_repaint();
             return false;
         }
+        self.open_chart_now(ctx, chart, table)
+    }
+
+    /// [`Self::open_chart_node`] with nothing left to ask: a draft nothing
+    /// was done to is left, the window moves to `table` when it holds another
+    /// node, and the chart document's work, which the close question settled,
+    /// is replaced.
+    pub(super) fn open_chart_now(
+        &mut self,
+        ctx: &egui::Context,
+        chart: &AssetId,
+        table: &AssetId,
+    ) -> bool {
         if !self.close_draft() {
             ctx.request_repaint();
             return false;
         }
-        if self.protocol.doc.model.table() != Some(table)
-            && !self.move_to_node(ctx, table, NodeActivity::Chart)
-        {
-            return false;
+        if self.protocol.doc.model.table() != Some(table) {
+            if !self.can_move() {
+                return false;
+            }
+            self.focus_now(ctx, table, NodeActivity::Chart);
+            if self.protocol.doc.model.table() != Some(table) {
+                return false;
+            }
         }
         let model = &self.protocol.doc.model;
         if model.held_chart() != Some(chart) {
             let label = model.label_of(chart).unwrap_or(chart).to_string();
-            if self.charts.doc.has_unsaved_work() {
-                self.toasts
-                    .push(Toast::new(Severity::Warning, open_refused_sentence(&label)));
-                ctx.request_repaint();
-                return false;
-            }
             let page = model.dashboard().filter(|_| !self.holds_a_moved_node());
             let opened = if page == Some(chart) {
                 self.open_the_page_again()

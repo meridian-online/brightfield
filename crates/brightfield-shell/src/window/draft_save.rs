@@ -125,12 +125,18 @@ impl MeridianApp {
             ));
         }
         self.protocol.doc.model.set_held_chart(Some(node.clone()));
-        self.graph_reached_from = None;
-        self.canvas_holds = CanvasHolds::Dashboard {
+        let saved = CanvasHolds::Dashboard {
             node,
             table: draft.table,
         };
-        self.settled_canvas = self.canvas_holds.clone();
+        // The canvas goes to the saved chart from the draft; a canvas already
+        // put on another node, as a Save before a move is, stays there for the
+        // move to follow.
+        if matches!(self.canvas_holds, CanvasHolds::Draft { .. }) {
+            self.graph_reached_from = None;
+            self.canvas_holds = saved.clone();
+        }
+        self.settled_canvas = saved;
         self.toasts
             .push(Toast::new(Severity::Success, format!("Saved {name}")));
         ctx.request_repaint();

@@ -357,7 +357,8 @@ fn the_places_and_the_split_survive_a_move() {
 }
 
 #[test]
-fn a_move_with_unsaved_work_is_refused_and_keeps_the_work() {
+fn a_move_with_unsaved_work_asks_and_keep_editing_keeps_the_work() {
+    use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
     let mut win = open("unsaved", &[]);
     win.app
         .chart_doc_mut()
@@ -368,29 +369,44 @@ fn a_move_with_unsaved_work_is_refused_and_keeps_the_work() {
     assert!(win.app.has_unsaved_work(), "the order is unsaved");
     win.settle();
     let before = win.app.canvas_holds().clone();
-    let toasts = win.app.toasts().len();
 
     click_grid_under(&mut win, "price_bands");
     assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "{}",
+        win.said()
+    );
+    assert_eq!(
+        win.app.close_question().map(|q| q.before),
+        Some(AskedBefore::MovingNode)
+    );
+    assert_eq!(
         win.app.protocol_model().table().map(String::as_str),
         Some(OPENED),
-        "the window moved over unsaved work"
+        "the window moved before the question was answered"
     );
-    assert!(win.app.has_unsaved_work(), "the move dropped the work");
+    let ctx = win.ctx.clone();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
+    win.settle();
+    assert!(
+        win.app.has_unsaved_work(),
+        "keeping editing dropped the work"
+    );
     assert_eq!(
         win.app.canvas_holds(),
         &before,
         "the canvas was not put back"
     );
-    assert_eq!(
-        win.app.toasts().len(),
-        toasts + 1,
-        "the refusal was not said exactly once"
-    );
     // Frames after it ask for the move no more.
     win.settle();
     win.settle();
-    assert_eq!(win.app.toasts().len(), toasts + 1, "the refusal repeats");
+    assert_eq!(win.app.open_overlay(), None, "the question asks again");
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(OPENED)
+    );
 }
 
 #[test]

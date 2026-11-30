@@ -10,8 +10,8 @@
 //!
 //! A pick ([`MeridianApp::pick_suggestion`]) loads the cell's spec as the
 //! draft and names the draft for it. A picked draft, or one a column was put
-//! on, is unsaved work, and leaving it is refused with a sentence, so no edit
-//! is dropped without being asked about.
+//! on, is unsaved work, and every way out of it asks the close question
+//! first, so no edit is dropped without being asked about.
 
 use crate::draft::{
     draft_name, empty_draft, with_node_rows, ChartDraft, DraftKind, DASHBOARD_SUFFIX,
@@ -20,7 +20,9 @@ use crate::draft::{
 use crate::four_square::{suggestions, Cell, FourSquare};
 use crate::node_activity::NodeActivity;
 
-use super::{wire_columns, AssetId, CanvasHolds, MeridianApp, PaneKey, Severity, Toast, CHART};
+use super::{
+    wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, PaneKey, Severity, Toast, CHART,
+};
 
 /// What a refused draft says, when the chart document holds edits.
 fn draft_refused_sentence() -> String {
@@ -360,14 +362,34 @@ impl MeridianApp {
         true
     }
 
+    /// Whether the draft holds work no file does, or stands over work that
+    /// leaving it would drop: a cell was picked or a column put on it, or the
+    /// window holds other unsaved work. Leaving such a draft asks first.
+    pub(super) fn draft_holds_work(&self) -> bool {
+        self.charts.draft.is_some() && self.has_unsaved_work()
+    }
+
+    /// **Drop the draft**, as a way out of it goes once the close question is
+    /// answered: the chart it took the place of comes back, and the draft's
+    /// edits, kept as a version by the question, go. Nothing while there is
+    /// no draft, as after a Save wrote it.
+    pub(super) fn drop_the_draft(&mut self) {
+        if self.charts.draft.is_some() {
+            self.put_back_the_stashed_chart();
+        }
+    }
+
     /// **Keep the draft in line with the canvas**, at the head of each frame,
     /// before a move is made.
     ///
     /// A column kept on the draft's shelf edits it. A cell the last frame's
     /// four-square picked is picked. A canvas that has gone to another chart or
-    /// another node leaves the draft, which an untouched draft does at once and
-    /// an edited one refuses, putting the canvas back on it. The graph, and the
-    /// grid of the draft's own table, keep it: they show the same rows.
+    /// another node leaves the draft: one that holds no work goes at once, and
+    /// otherwise the way out asks first. Another chart over the draft's table
+    /// is opened through [`Leaving::OpenChart`], with the canvas kept on the
+    /// draft until the question is answered; another node is left to the
+    /// move, which asks ([`Leaving::Focus`]). The graph, and the grid of the
+    /// draft's own table, keep the draft: they show the same rows.
     pub(super) fn follow_the_draft(&mut self, ctx: &egui::Context) {
         if let Some(cell) = self.charts.cell_picked.take() {
             self.pick_suggestion(ctx, cell);
@@ -392,9 +414,28 @@ impl MeridianApp {
             return;
         }
         let table = draft.table.clone();
-        if !self.close_draft() {
-            self.canvas_holds = CanvasHolds::Draft { table };
-            ctx.request_repaint();
+        if !self.draft_holds_work() {
+            self.close_draft();
+            return;
+        }
+        match self.canvas_holds.clone() {
+            CanvasHolds::Dashboard { node, table: over } if over == table => {
+                self.canvas_holds = CanvasHolds::Draft { table };
+                self.leave(
+                    ctx,
+                    Leaving::OpenChart {
+                        chart: node,
+                        table: over,
+                    },
+                );
+                ctx.request_repaint();
+            }
+            CanvasHolds::Chart => {
+                self.canvas_holds = CanvasHolds::Draft { table };
+                ctx.request_repaint();
+            }
+            // Another node: the move asks, and the draft goes with it.
+            _ => {}
         }
     }
 

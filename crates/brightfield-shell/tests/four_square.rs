@@ -365,7 +365,8 @@ fn going_back_to_the_charts_place_puts_the_dashboard_back() {
 }
 
 #[test]
-fn a_picked_draft_is_not_left() {
+fn a_picked_draft_asks_before_it_is_left() {
+    use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
     let (mut win, table) = drafted();
     let ctx = win.ctx.clone();
     assert!(win.app.pick_suggestion(&ctx, 0));
@@ -373,31 +374,49 @@ fn a_picked_draft_is_not_left() {
     let dashboard = place_at(&win, "dashboard");
     win.click(dashboard);
     assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "{}",
+        win.said()
+    );
+    assert_eq!(
+        win.app.close_question().map(|q| q.before),
+        Some(AskedBefore::MovingNode)
+    );
+    assert_eq!(
         win.app.canvas_holds(),
         &CanvasHolds::Draft {
             table: table.clone()
         },
-        "the canvas left an edited draft"
+        "the canvas left an edited draft while the question asks"
     );
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
+    win.settle();
     assert!(win.app.draft().is_some_and(|d| d.picked), "the draft went");
-    assert!(
-        win.drawn.iter().any(|(_, t)| t.contains("stays open")),
-        "no sentence said why the draft stayed: {}",
-        win.said()
-    );
+    assert_eq!(win.app.open_overlay(), None, "the question asked again");
+
     win.press("cmd-w");
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "closing the edited draft's place did not ask"
+    );
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
+    win.settle();
     assert!(
         matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }),
-        "closing the edited draft's place left it"
+        "keeping editing left the draft"
     );
     assert!(
         win.app.draft().is_some(),
-        "closing dropped the edited draft"
+        "keeping editing dropped the draft"
     );
 }
 
 #[test]
-fn an_untouched_draft_over_other_unsaved_work_is_not_left() {
+fn an_untouched_draft_over_other_unsaved_work_asks_before_it_is_left() {
     let (mut win, _) = drafted();
     win.app
         .chart_doc_mut()
@@ -408,20 +427,19 @@ fn an_untouched_draft_over_other_unsaved_work_is_not_left() {
     assert!(win.app.chart_doc().grid_view_unrecorded());
     win.settle();
     win.press("cmd-w");
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "{}",
+        win.said()
+    );
     assert!(
         win.app.chart_doc().grid_view_unrecorded(),
         "closing the draft dropped the grid's order"
     );
     assert!(
         win.app.draft().is_some(),
-        "the draft went over unsaved work"
-    );
-    assert!(
-        win.drawn
-            .iter()
-            .any(|(_, t)| t.contains("Save or discard your changes")),
-        "no sentence said why: {}",
-        win.said()
+        "the draft went before the answer"
     );
 }
 

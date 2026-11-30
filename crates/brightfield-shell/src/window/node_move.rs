@@ -68,11 +68,6 @@ const MOVE_BANNER: &str = "move-to-node";
 /// the way back to it.
 const MOVE_CHART_BANNER: &str = "move-chart-unread";
 
-/// What a refused move says.
-fn refused_sentence(label: &str) -> String {
-    format!("Save or discard your changes before moving to {label}.")
-}
-
 impl MeridianApp {
     /// The table the file opened as: the held table, until the window moves
     /// to another node.
@@ -93,7 +88,7 @@ impl MeridianApp {
     /// Whether the window can move between the nodes of its Protocol: it holds
     /// a data file's Protocol, and neither the model pane nor a Protocol's
     /// panel tiles, whose grids are another document's.
-    fn can_move(&self) -> bool {
+    pub(super) fn can_move(&self) -> bool {
         !self.front_door_is_live()
             && self.model.is_none()
             && self.tiles.is_none()
@@ -174,9 +169,9 @@ impl MeridianApp {
     /// its generated dashboard. The spine, the selection, the open places and
     /// the split are kept.
     ///
-    /// It goes as a way out of what the window shows ([`Leaving::Focus`]),
-    /// which is refused while the window holds work no file does: a toast says
-    /// so, the canvas goes back to what it held, and the work stays. A node no
+    /// It goes as a way out of what the window shows ([`Leaving::Focus`]):
+    /// over work no file holds, an edited draft's included, the close question
+    /// asks first, and Keep editing puts the canvas back on what it held. A node no
     /// run reached is previewed ([`MeridianApp::preview_unreached`]), and the
     /// move completes when the preview lands.
     pub fn move_to_node(
@@ -200,22 +195,6 @@ impl MeridianApp {
             },
         );
         self.protocol.doc.model.table() == Some(node)
-    }
-
-    /// A move refused over unsaved work: said in a toast, and the canvas put
-    /// back where it was.
-    pub(super) fn refuse_move(&mut self, ctx: &egui::Context, node: &AssetId) {
-        let label = self
-            .protocol
-            .doc
-            .model
-            .label_of(node)
-            .unwrap_or(node)
-            .to_string();
-        self.toasts
-            .push(Toast::new(Severity::Warning, refused_sentence(&label)));
-        self.put_the_canvas_back(node);
-        ctx.request_repaint();
     }
 
     /// After a move that did not go ahead, put the canvas back on what the
@@ -544,9 +523,36 @@ impl MeridianApp {
             );
             return;
         }
+        // The node is gone from the Protocol, so the window goes back to the
+        // table it opened as. A draft over the node is not dropped unsaid: it
+        // is kept as a version first, and a toast says so.
+        if self.charts.draft.as_ref().is_some_and(|d| d.picked) {
+            self.keep_the_draft_left_behind();
+        }
         if let Err(e) = self.move_back() {
             eprintln!("the window could not hold the table it opened as again: {e}");
         }
+    }
+
+    /// Keep the edited draft over a node the Protocol no longer has as a
+    /// version of the file its Save would write, and say so, before the window
+    /// leaves the node.
+    fn keep_the_draft_left_behind(&mut self) {
+        let Some(name) = self.charts.draft.as_ref().map(|d| d.name.clone()) else {
+            return;
+        };
+        let said = match self.keep_unsaved() {
+            Ok(()) => format!(
+                "The node {name} was drawn over is no longer in the Protocol, so the new \
+                 chart was kept in Versions."
+            ),
+            Err(why) => format!(
+                "The node {name} was drawn over is no longer in the Protocol, and the new \
+                 chart could not be kept: {why}"
+            ),
+        };
+        self.drop_the_draft();
+        self.toasts.push(Toast::new(Severity::Warning, said));
     }
 
     /// **Read the moved-to node's rows again from the Protocol's last run**, as
