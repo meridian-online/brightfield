@@ -77,9 +77,40 @@ fn moving_to_another_node_with_an_edited_draft_asks() {
     assert!(win.app.draft().is_some_and(|d| d.picked));
 }
 
+/// The folder of the two tables as a Save leaves it once a SQL step was
+/// recorded after the load: its manifest names both steps, so a Save's fresh
+/// read of it keeps the second table a node of the Protocol.
+const RECORDED: [(&str, &str); 3] = [
+    (
+        "arcform.yaml",
+        "name: prices\n\
+         engine: duckdb\n\
+         db: local.duckdb\n\
+         steps:\n  \
+         - name: load\n    \
+         sql: models/load.sql\n    \
+         depends_on:\n      \
+         - './prices.csv'\n    \
+         produces:\n      \
+         - prices\n  \
+         - name: price_bands\n    \
+         sql: models/price_bands.sql\n    \
+         produces:\n      \
+         - price_bands\n",
+    ),
+    (
+        "models/load.sql",
+        "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+    ),
+    (
+        "models/price_bands.sql",
+        "CREATE OR REPLACE TABLE \"price_bands\" AS\nSELECT 'low' AS band, 7001 AS total\n",
+    ),
+];
+
 #[test]
 fn save_and_move_writes_the_draft_then_moves() {
-    let (mut win, name) = edited_draft("saveandmove", &[]);
+    let (mut win, name) = edited_draft("saveandmove", &RECORDED);
     let dir = folder(&win);
     move_to_bands(&mut win);
     answer(&mut win, CloseAnswer::SaveAndClose);
@@ -88,12 +119,13 @@ fn save_and_move_writes_the_draft_then_moves() {
         "the draft was not written: {}",
         win.said()
     );
-    // The move goes once the draft is written. This fixture's folder holds a
-    // manifest of the opened table alone, so the Save's fresh read of the
-    // folder lays the Protocol out without the second table, and the move
-    // finds no node to go to: what this test can hold is that the question
-    // is answered, the draft written and nothing left unsaved.
-    assert!(!win.app.protocol_model().is_viewable(&bands()));
+    assert_eq!(
+        win.app.protocol_model().table(),
+        Some(&bands()),
+        "{} | canvas {:?}",
+        win.said(),
+        win.app.canvas_holds()
+    );
     assert!(win.app.draft().is_none(), "the draft stayed");
     assert!(!win.app.has_unsaved_work());
     assert_eq!(win.app.open_overlay(), None);
@@ -179,6 +211,37 @@ fn opening_another_chart_with_an_edited_draft_asks() {
 }
 
 #[test]
+fn opening_the_tables_own_dashboard_over_an_edited_draft_asks() {
+    let (mut win, _) = edited_draft("pageasks", &[("charts/a.yaml", PLOT_OVER_PRICES)]);
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    assert_eq!(
+        win.app
+            .which_chart_choices()
+            .and_then(|rows| rows.first().cloned()),
+        Some("prices · dashboard".to_string())
+    );
+    win.key(egui::Key::Enter);
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some(QUESTION), "{}", win.said());
+    assert!(win.app.draft().is_some_and(|d| d.picked));
+
+    answer(&mut win, CloseAnswer::CloseWithoutSaving);
+    let page = brightfield_protocol::graph::generated_dashboard_id(&opened());
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: page,
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win.app.draft().is_none());
+}
+
+#[test]
 fn closing_the_window_with_an_edited_draft_asks() {
     let (mut win, _) = edited_draft("closeasks", &[]);
     let ctx = win.ctx.clone();
@@ -205,4 +268,42 @@ fn an_untouched_draft_moves_without_asking() {
         win.said()
     );
     assert!(win.app.draft().is_none());
+}
+
+/// Closing an edited draft's place asks first, and Save writes the draft and
+/// closes the place.
+#[test]
+fn saving_from_a_closed_drafts_place_writes_it_and_closes_the_place() {
+    let (mut win, name) = edited_draft("closeplace", &[]);
+    let dir = folder(&win);
+    win.press("cmd-w");
+    assert_eq!(win.app.open_overlay(), Some(QUESTION), "{}", win.said());
+    answer(&mut win, CloseAnswer::SaveAndClose);
+    assert!(
+        dir.join("charts").join(format!("{name}.yaml")).is_file(),
+        "the draft was not written: {}",
+        win.said()
+    );
+    assert!(win.app.draft().is_none(), "the draft stayed");
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: brightfield_protocol::graph::generated_dashboard_id(&opened()),
+            table: opened(),
+        },
+        "the place before the draft's is not shown"
+    );
+    assert!(
+        !win.app
+            .places_drawn()
+            .iter()
+            .any(|p| p.label.contains("prices_binned")),
+        "the draft's place stayed: {:?}",
+        win.app
+            .places_drawn()
+            .iter()
+            .map(|p| p.label.clone())
+            .collect::<Vec<_>>()
+    );
+    assert!(!win.app.has_unsaved_work());
 }

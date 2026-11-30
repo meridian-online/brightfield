@@ -431,7 +431,16 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
             CanvasHolds::Chart => {
+                // A chart of no node is nothing the close question can open
+                // once answered, so the draft stays and says why.
+                let name = self.charts.draft.as_ref().map(|d| d.name.clone());
                 self.canvas_holds = CanvasHolds::Draft { table };
+                if let Some(name) = name {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Save or close {name} first: it holds edits no file does."),
+                    ));
+                }
                 ctx.request_repaint();
             }
             // Another node: the move asks, and the draft goes with it.

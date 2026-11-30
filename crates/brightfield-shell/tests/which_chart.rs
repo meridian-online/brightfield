@@ -418,3 +418,72 @@ fn an_outside_edit_to_an_open_saved_chart_reads_it_again_over_its_rows() {
         assert_eq!(rows, 3, "the chart read again draws its table's rows");
     }
 }
+
+/// A Protocol whose agent-written panels open as tiles: a folder with a
+/// manifest, a database its run left, and two panels reading its table.
+fn panel_tiles() -> scenes::Window {
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("tiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).expect("a folder");
+    std::fs::create_dir_all(dir.join("panels")).expect("a folder");
+    std::fs::write(dir.join("tiny.csv"), "country,value\nA,1\nB,3\n").expect("the file");
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: tiny\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: load\n    \
+         sql: models/load.sql\n    depends_on:\n      - tiny.csv\n    produces:\n      - tiny\n",
+    )
+    .expect("the manifest");
+    std::fs::write(
+        dir.join("models/load.sql"),
+        "CREATE OR REPLACE TABLE tiny AS SELECT * FROM read_csv('tiny.csv');\n",
+    )
+    .expect("the model");
+    let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+    conn.execute_batch(
+        "CREATE TABLE tiny AS SELECT * FROM (VALUES ('A', 1), ('B', 3)) t(country, value);",
+    )
+    .expect("the run's table");
+    drop(conn);
+    for (file, mark) in [("bars.yaml", "barX"), ("dots.yaml", "dot")] {
+        std::fs::write(
+            dir.join("panels").join(file),
+            format!(
+                "plot:\n  - mark: {mark}\n    data: {{ from: tiny }}\n    x: value\n    y: country\n"
+            ),
+        )
+        .expect("the panel");
+    }
+    let manifest = dir.join("arcform.yaml");
+    let boot = brightfield_shell::window::Boot::open(
+        &manifest.to_string_lossy(),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("the tiles did not open: {e}"));
+    assert!(boot.panels.is_some(), "the Protocol did not open as tiles");
+    scenes::Window::open(boot)
+}
+
+/// Over a Protocol's panel tiles, Chart and New chart open nothing: each is
+/// greyed and its key says why rather than counting as answered.
+#[test]
+fn chart_over_panel_tiles_is_greyed_and_its_key_says_why() {
+    use brightfield_keys::Availability;
+    let mut win = panel_tiles();
+    for verb in [SHOW_CHART, NEW_CHART] {
+        assert!(
+            matches!(
+                win.app.availability_of(verb),
+                Some(Availability::Missing(_))
+            ),
+            "{verb} reads {:?} over the tiles",
+            win.app.availability_of(verb)
+        );
+    }
+    let toasts = win.app.toasts().len();
+    win.press("cmd-alt-c");
+    assert!(!win.answered.contains(&SHOW_CHART), "{:?}", win.answered);
+    assert!(win.app.toasts().len() > toasts, "nothing said why");
+}

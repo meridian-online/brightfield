@@ -68,6 +68,24 @@ impl MeridianApp {
         Some(self.say_chart_saved(saved))
     }
 
+    /// **The file the picked draft's Save writes**: `<name>.yaml` in its
+    /// kind's folder of the Protocol, under the next free number when another
+    /// file took the name. What the close question names, a close without
+    /// saving keeps a version of, and the Save writes, so the three agree.
+    /// `None` while there is no picked draft or no folder.
+    pub(super) fn draft_target(&self) -> Option<PathBuf> {
+        let draft = self.charts.draft.as_ref().filter(|d| d.picked)?;
+        let folder = self
+            .protocol
+            .doc
+            .model
+            .source()?
+            .dir
+            .join(draft.kind.folder());
+        let name = free_name(&folder, &draft.name);
+        Some(folder.join(format!("{name}.yaml")))
+    }
+
     /// **Save the picked draft to its own file** in the Protocol's folder:
     /// `charts/<name>.yaml` for a chart, `dashboards/<name>.yaml` for a
     /// dashboard. Answers `None` while there is no picked draft or no folder,
@@ -79,11 +97,13 @@ impl MeridianApp {
     /// table. A draft that could not be written stays, with a banner saying why.
     pub fn save_draft(&mut self, ctx: &egui::Context) -> Option<Result<PathBuf, String>> {
         let draft = self.charts.draft.clone().filter(|d| d.picked)?;
-        let dir = self.protocol.doc.model.source()?.dir.clone();
+        let target = self.draft_target()?;
         let banner = NotificationId::new(DRAFT_SAVE_BANNER);
-        let folder = dir.join(draft.kind.folder());
-        let name = free_name(&folder, &draft.name);
-        let target = folder.join(format!("{name}.yaml"));
+        let folder = target.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = target
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let written = std::fs::create_dir_all(&folder)
             .map_err(|e| format!("could not make {}: {e}", folder.display()))
             .and_then(|()| {

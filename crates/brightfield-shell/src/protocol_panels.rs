@@ -560,7 +560,14 @@ pub fn shipped_database(dir: &Path, manifest: &arc::spec::Manifest) -> Option<Pa
 pub fn with_protocol_tables(panel: &str, tables_dir: &Path) -> Result<String, String> {
     let mut doc: Value =
         serde_yaml::from_str(panel).map_err(|e| format!("the panel is not valid YAML: {e}"))?;
-    let reads = database_tables(&doc);
+    // A name a query reads is only a guess at a table: one the snapshot holds
+    // no copy of is left to the query, rather than pointed at a missing file.
+    let mut reads = marked_tables(&doc);
+    reads.extend(queried_tables(&doc).into_iter().filter(|table| {
+        tables_dir
+            .join(parquet_name(&table.to_lowercase()))
+            .is_file()
+    }));
     let Some(top) = doc.as_mapping_mut() else {
         return Err("the panel is not a YAML mapping".to_string());
     };
@@ -574,6 +581,9 @@ pub fn with_protocol_tables(panel: &str, tables_dir: &Path) -> Result<String, St
             *data = Value::Mapping(Mapping::new());
         }
         let data = data.as_mapping_mut().expect("made a mapping above");
+        // First, since the entries are made in order and a query among the
+        // panel's own may read one of these tables by name.
+        let mut first = Mapping::new();
         for table in reads {
             let file = tables_dir.join(parquet_name(&table.to_lowercase()));
             let mut source = Mapping::new();
@@ -581,8 +591,10 @@ pub fn with_protocol_tables(panel: &str, tables_dir: &Path) -> Result<String, St
                 Value::from("file"),
                 Value::from(file.to_string_lossy().into_owned()),
             );
-            data.insert(Value::from(table), Value::Mapping(source));
+            first.insert(Value::from(table), Value::Mapping(source));
         }
+        first.extend(std::mem::take(data));
+        *data = first;
     }
     serde_yaml::to_string(&doc).map_err(|e| format!("the panel could not be written back: {e}"))
 }
@@ -803,86 +815,205 @@ pub(crate) fn panel_paths(dir: &Path) -> Vec<PathBuf> {
 
 /// The tables `panel`'s marks read that its own top-level `data:` does not
 /// define, as written, and the tables a query among its `data:` entries reads
-/// by name that it does not define either: a dashboard whose marks read a
-/// query over a table, as one with a derived column does, reads that table.
-/// A `catalog.schema.table` name is left out, as arc's check leaves it.
+/// by name that it does not define either ([`queried_tables`]): a dashboard
+/// whose marks read a query over a table, as one with a derived column does,
+/// reads that table. A `catalog.schema.table` name is left out, as arc's check
+/// leaves it.
 fn database_tables(panel: &Value) -> BTreeSet<String> {
-    let data = panel.get("data").and_then(Value::as_mapping);
-    let inline: BTreeSet<&str> = data
+    let mut tables = marked_tables(panel);
+    tables.extend(queried_tables(panel));
+    tables
+}
+
+/// The names of `panel`'s top-level `data:` entries.
+fn inline_tables(panel: &Value) -> BTreeSet<&str> {
+    panel
+        .get("data")
+        .and_then(Value::as_mapping)
         .map(|m| m.keys().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The tables `panel`'s marks read that its own `data:` does not define.
+fn marked_tables(panel: &Value) -> BTreeSet<String> {
+    let inline = inline_tables(panel);
     let mut marks = Vec::new();
     collect_marks(panel, &mut marks);
-    let queried: Vec<String> = data
+    marks
+        .into_iter()
+        .filter_map(|mark| mark.get("data")?.get("from")?.as_str())
+        .filter(|from| !inline.contains(from) && from.matches('.').count() < 2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The tables a query among `panel`'s `data:` entries reads by name
+/// ([`query_tables`]) that its own `data:` does not define.
+fn queried_tables(panel: &Value) -> BTreeSet<String> {
+    let inline = inline_tables(panel);
+    panel
+        .get("data")
+        .and_then(Value::as_mapping)
         .into_iter()
         .flat_map(|m| m.values())
         .filter_map(Value::as_str)
         .flat_map(query_tables)
-        .collect();
-    marks
-        .into_iter()
-        .filter_map(|mark| mark.get("data")?.get("from")?.as_str())
-        .map(str::to_string)
-        .chain(queried)
-        .filter(|from| !inline.contains(from.as_str()) && from.matches('.').count() < 2)
+        .filter(|name| !inline.contains(name.as_str()) && name.matches('.').count() < 2)
         .collect()
 }
 
-/// The names a SQL query reads after `FROM` or `JOIN`: a quoted identifier
-/// unquoted, or a bare one. A function call or a subquery there names no
-/// table.
-fn query_tables(sql: &str) -> Vec<String> {
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    let lower = sql.to_ascii_lowercase();
-    let bytes = sql.as_bytes();
-    let mut names = Vec::new();
-    for keyword in ["from", "join"] {
-        let mut at = 0;
-        while let Some(found) = lower[at..].find(keyword) {
-            let start = at + found;
-            let end = start + keyword.len();
-            at = end;
-            let bounded = (start == 0 || !word(bytes[start - 1]))
-                && bytes.get(end).is_some_and(u8::is_ascii_whitespace);
-            if !bounded {
-                continue;
-            }
-            let rest = sql[end..].trim_start();
-            let Some((name, after)) = leading_identifier(rest) else {
-                continue;
-            };
-            if !after.trim_start().starts_with('(') {
-                names.push(name);
-            }
-        }
-    }
-    names
+/// One token of a query, as [`query_tables`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    /// A bare word, which may be dotted: a keyword or a name.
+    Word(String),
+    /// A double-quoted identifier, unquoted.
+    Quoted(String),
+    Open,
+    Close,
+    Comma,
+    Other,
 }
 
-/// The identifier `text` starts with, unquoted, and the text after it: a
-/// double-quoted one, with `""` read as a quote, or a bare word, which may be
-/// dotted. `None` when it starts with neither.
-fn leading_identifier(text: &str) -> Option<(String, &str)> {
-    if let Some(quoted) = text.strip_prefix('"') {
-        let mut name = String::new();
-        let mut chars = quoted.char_indices().peekable();
-        while let Some((i, c)) = chars.next() {
-            if c != '"' {
-                name.push(c);
-            } else if chars.peek().is_some_and(|(_, next)| *next == '"') {
-                name.push('"');
-                chars.next();
+impl Token {
+    /// The token's name, when it is one: a bare word or a quoted identifier.
+    fn name(&self) -> Option<&str> {
+        match self {
+            Self::Word(w) | Self::Quoted(w) => Some(w),
+            _ => None,
+        }
+    }
+
+    fn is_keyword(&self, keyword: &str) -> bool {
+        matches!(self, Self::Word(w) if w.eq_ignore_ascii_case(keyword))
+    }
+}
+
+/// `sql` as tokens, with its string literals and comments left out, so a
+/// `from` inside either names nothing.
+fn tokens(sql: &str) -> Vec<Token> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if c.is_whitespace() {
+            at += 1;
+        } else if c == '-' && chars.get(at + 1) == Some(&'-') {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+        } else if c == '/' && chars.get(at + 1) == Some(&'*') {
+            at += 2;
+            while at < chars.len() && !(chars[at] == '*' && chars.get(at + 1) == Some(&'/')) {
+                at += 1;
+            }
+            at += 2;
+        } else if c == '\'' || c == '"' {
+            let mut text = String::new();
+            at += 1;
+            while at < chars.len() {
+                if chars[at] == c {
+                    if chars.get(at + 1) == Some(&c) {
+                        text.push(c);
+                        at += 2;
+                        continue;
+                    }
+                    break;
+                }
+                text.push(chars[at]);
+                at += 1;
+            }
+            at += 1;
+            if c == '"' {
+                out.push(Token::Quoted(text));
             } else {
-                return Some((name, &quoted[i + 1..]));
+                out.push(Token::Other);
+            }
+        } else if c.is_alphanumeric() || c == '_' {
+            let start = at;
+            while at < chars.len()
+                && (chars[at].is_alphanumeric() || chars[at] == '_' || chars[at] == '.')
+            {
+                at += 1;
+            }
+            out.push(Token::Word(chars[start..at].iter().collect()));
+        } else {
+            out.push(match c {
+                '(' => Token::Open,
+                ')' => Token::Close,
+                ',' => Token::Comma,
+                _ => Token::Other,
+            });
+            at += 1;
+        }
+    }
+    out
+}
+
+/// Words that may stand before a parenthesis that opens a subquery or a list
+/// rather than a function call's arguments.
+const NOT_CALLS: [&str; 12] = [
+    "from", "join", "in", "as", "exists", "select", "where", "on", "and", "or", "not", "union",
+];
+
+/// The names a SQL query reads after `FROM` or `JOIN`: a quoted identifier
+/// unquoted, or a bare one, which may be dotted.
+///
+/// String literals and comments are left out first. A `FROM` inside a
+/// function call's parentheses (`EXTRACT(year FROM d)`, `TRIM(… FROM s)`) or
+/// after `DISTINCT` (`a IS DISTINCT FROM b`) names no table, nor does a
+/// function call or a subquery standing after it. A name the query defines
+/// itself with `WITH … AS` is its own, and is left out.
+fn query_tables(sql: &str) -> Vec<String> {
+    let tokens = tokens(sql);
+    // Whether each parenthesis open around a token is a function call's.
+    let mut calls: Vec<bool> = Vec::new();
+    let mut defined: Vec<String> = Vec::new();
+    let mut names = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let before = at.checked_sub(1).and_then(|b| tokens.get(b));
+        match token {
+            Token::Open => {
+                let call = matches!(before, Some(Token::Word(w))
+                    if !NOT_CALLS.iter().any(|k| w.eq_ignore_ascii_case(k)));
+                calls.push(call);
+                continue;
+            }
+            Token::Close => {
+                calls.pop();
+                continue;
+            }
+            _ => {}
+        }
+        // A name the query defines: `WITH name AS (` or `, name AS (`.
+        if token.is_keyword("as")
+            && matches!(tokens.get(at + 1), Some(Token::Open))
+            && at >= 2
+            && (tokens[at - 2].is_keyword("with")
+                || tokens[at - 2].is_keyword("recursive")
+                || tokens[at - 2] == Token::Comma)
+        {
+            if let Some(name) = before.and_then(Token::name) {
+                defined.push(name.to_string());
             }
         }
-        return None;
+        if !(token.is_keyword("from") || token.is_keyword("join")) {
+            continue;
+        }
+        if calls.last() == Some(&true) || before.is_some_and(|b| b.is_keyword("distinct")) {
+            continue;
+        }
+        let Some(name) = tokens.get(at + 1).and_then(Token::name) else {
+            continue;
+        };
+        if matches!(tokens.get(at + 2), Some(Token::Open)) {
+            continue;
+        }
+        names.push(name.to_string());
     }
-    let len = text
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.')
-        .count();
-    (len > 0).then(|| (text[..len].to_string(), &text[len..]))
+    names.retain(|name| !defined.iter().any(|d| d.eq_ignore_ascii_case(name)));
+    names
 }
 
 /// The marks under `plot`, and under the `plot` of each `hconcat`/`vconcat`
@@ -1142,6 +1273,46 @@ mod query_table_tests {
         assert!(query_tables("SELECT * FROM read_csv('x.csv')").is_empty());
         assert!(query_tables("SELECT * FROM (SELECT 1)").is_empty());
         assert!(query_tables("SELECT fromage, 1 AS joined").is_empty());
+    }
+
+    #[test]
+    fn a_from_inside_a_call_a_string_or_after_distinct_names_no_table() {
+        assert_eq!(
+            query_tables("SELECT EXTRACT(year FROM d) AS y FROM t"),
+            ["t"]
+        );
+        assert_eq!(
+            query_tables("SELECT SUBSTRING(x FROM 2), TRIM(' ' FROM c) FROM \"prices\""),
+            ["prices"]
+        );
+        assert_eq!(
+            query_tables("SELECT * FROM t WHERE a IS DISTINCT FROM b AND s = ' from x'"),
+            ["t"]
+        );
+        assert_eq!(
+            query_tables("SELECT 1 FROM t -- from x\n/* join y */"),
+            ["t"]
+        );
+        assert_eq!(
+            query_tables(
+                r#"SELECT *, strftime(CAST("seen" AS TIMESTAMP), '%Y') AS b FROM "prices""#
+            ),
+            ["prices"]
+        );
+    }
+
+    #[test]
+    fn a_name_the_query_defines_with_with_is_its_own() {
+        assert_eq!(
+            query_tables(
+                "WITH c AS (SELECT * FROM prices), d AS (SELECT * FROM c) SELECT * FROM d"
+            ),
+            ["prices"]
+        );
+        assert_eq!(
+            query_tables("SELECT * FROM (SELECT * FROM prices) s JOIN bands ON true"),
+            ["prices", "bands"]
+        );
     }
 
     #[test]

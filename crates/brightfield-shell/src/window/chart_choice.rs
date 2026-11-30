@@ -205,8 +205,12 @@ impl MeridianApp {
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
             return false;
         }
+        // A draft on the canvas is replaced by any chart opened, the one it
+        // took the place of included.
         let model = &self.protocol.doc.model;
-        let replaces = model.table() != Some(table) || model.held_chart() != Some(chart);
+        let replaces = model.table() != Some(table)
+            || model.held_chart() != Some(chart)
+            || self.charts.draft.is_some();
         if replaces && self.has_unsaved_work() {
             self.leave(
                 ctx,
@@ -380,9 +384,17 @@ impl MeridianApp {
             .held_rows()
             .ok_or_else(|| format!("the rows of {held} are not held"))?;
         let reads = crate::protocol_panels::protocol_tables(&resolved.text);
-        let (mine, others): (Vec<String>, Vec<String>) = reads
+        let (mine, mut others): (Vec<String>, Vec<String>) = reads
             .into_iter()
             .partition(|name| name.eq_ignore_ascii_case(&held));
+        // A name a query reads that no table or view of the graph has is the
+        // query's own business, not a table to copy rows of.
+        let known = model.tables();
+        others.retain(|name| {
+            known
+                .iter()
+                .any(|(_, label, _)| label.eq_ignore_ascii_case(name))
+        });
         let drawn = crate::dashboard_file::DrawnOver {
             charts_dir,
             rows: mine

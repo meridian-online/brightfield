@@ -10333,8 +10333,10 @@ impl MeridianApp {
     }
 
     /// Close the place of the draft the close question was asked for, once
-    /// the draft is saved or dropped.
-    fn close_the_draft_place(&mut self) {
+    /// the draft is saved or dropped. The place current after it is shown,
+    /// its chart opened when the chart document holds another, as after a
+    /// Save that made the draft a saved chart of its own.
+    fn close_the_draft_place(&mut self, ctx: &egui::Context) {
         if self.places.places().len() < 2 {
             return;
         }
@@ -10343,11 +10345,21 @@ impl MeridianApp {
             .places()
             .iter()
             .position(|p| matches!(p, crate::spine::Place::Draft { .. }));
-        if let Some(at) = at {
-            if self.places.close(at).is_some() {
-                self.show_current_place();
+        let Some(at) = at else {
+            return;
+        };
+        if self.places.close(at).is_none() {
+            return;
+        }
+        if let Some(CanvasHolds::Dashboard { node, table }) =
+            self.places.current_place().map(crate::spine::Place::holds)
+        {
+            if self.protocol.doc.model.held_chart() != Some(&node) {
+                self.open_chart_now(ctx, &node, &table);
+                return;
             }
         }
+        self.show_current_place();
     }
 
     /// Put the current place on the canvas, as a click on its spine row
@@ -13363,7 +13375,7 @@ impl MeridianApp {
             }
             Leaving::CloseDraft => {
                 self.drop_the_draft();
-                self.close_the_draft_place();
+                self.close_the_draft_place(ctx);
             }
         }
     }
@@ -13522,13 +13534,11 @@ impl MeridianApp {
         // saved chart's about its own file.
         let picked = self.charts.draft.as_ref().filter(|d| d.picked);
         let target = match protocol {
-            Some(p) => Some(match picked {
-                Some(draft) => p
-                    .dir
-                    .join(draft.kind.folder())
-                    .join(format!("{}.yaml", draft.name)),
-                None => self.saved_chart_file().unwrap_or_else(|| p.chart_file()),
-            }),
+            Some(p) => Some(
+                self.draft_target()
+                    .or_else(|| self.saved_chart_file())
+                    .unwrap_or_else(|| p.chart_file()),
+            ),
             None => self.charts.doc.spec_path.clone(),
         };
         let file = match (&target, protocol) {
@@ -13790,15 +13800,10 @@ impl MeridianApp {
         };
         // A draft is kept as a version of the file its Save would write, and a
         // saved chart as one of its own file.
-        let file = match self.charts.draft.as_ref().filter(|d| d.picked) {
-            Some(draft) => source
-                .dir
-                .join(draft.kind.folder())
-                .join(format!("{}.yaml", draft.name)),
-            None => self
-                .saved_chart_file()
-                .unwrap_or_else(|| source.chart_file()),
-        };
+        let file = self
+            .draft_target()
+            .or_else(|| self.saved_chart_file())
+            .unwrap_or_else(|| source.chart_file());
         let kept = self
             .charts
             .doc
