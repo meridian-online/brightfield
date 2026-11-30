@@ -32,7 +32,7 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::live_spec;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
-use brightfield_shell::{chart_kinds, data_file};
+use brightfield_shell::{chart_kinds, data_file, own_files};
 use brightfield_spec::ast::MarkData;
 use brightfield_spec::vocab::SelectionResolution;
 use brightfield_spec::{
@@ -780,6 +780,69 @@ fn an_own_file_with_coordinates_gets_the_countries() {
         .filter(|m| **m == MarkKind::Geo)
         .count();
     assert_eq!(geo_layers, 1, "one plot draws the countries\n{spec}");
+}
+
+/// **A source named like the bundled countries takes another name**: a lookup
+/// table `countries.csv` added beside a file of coordinates, whose Protocol
+/// already holds the bundled `countries` step, is loaded as `countries_2`, so
+/// no table has two steps making it and the map's backdrop still reads the
+/// bundled countries.
+#[test]
+fn a_source_named_like_the_bundled_countries_takes_another_name() {
+    use brightfield_shell::boundaries::{COUNTRIES, COUNTRY_NAMES};
+    let root = protocol_scratch();
+    let input = root.join("input").join("clash");
+    std::fs::create_dir_all(&input).expect("a folder for the inputs");
+    let csv = input.join("stations.csv");
+    let mut text = String::from("longitude,latitude,depth\n");
+    for i in 0..40 {
+        let _ = writeln!(
+            text,
+            "{},{},{}",
+            -170.0 + f64::from(i) * 8.5,
+            -40.0 + f64::from(i % 9) * 10.0,
+            i * 3
+        );
+    }
+    std::fs::write(&csv, text).expect("the CSV writes");
+    let opened = data_file::open_any(&csv, &runner()).expect("the file opens");
+    let data_file::Opened::OneTable(_, mut protocol) = opened else {
+        panic!("one CSV opens as one table");
+    };
+    assert!(step_names(&protocol.dir).iter().any(|s| s == COUNTRIES));
+
+    for (name, header) in [(COUNTRIES, "code,label"), (COUNTRY_NAMES, "alias,code")] {
+        let lookup = input.join(format!("{name}.csv"));
+        std::fs::write(&lookup, format!("{header}\nFRA,France\nDEU,Germany\n"))
+            .expect("the lookup writes");
+        own_files::add_source_with(
+            &mut protocol,
+            &lookup,
+            &[],
+            &runner(),
+            &brightfield_shell::discovery::StandIn,
+        )
+        .unwrap_or_else(|e| panic!("{name}.csv adds: {e}"));
+    }
+    let steps = step_names(&protocol.dir);
+    for bundled in [COUNTRIES, COUNTRY_NAMES] {
+        assert_eq!(
+            steps.iter().filter(|s| *s == bundled).count(),
+            1,
+            "one step makes {bundled}: {steps:?}"
+        );
+    }
+    let tables: Vec<&str> = protocol
+        .sources
+        .tables
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(tables, ["stations", "countries_2", "country_names_2"]);
+    assert!(
+        brightfield_shell::boundaries::backdrop_copy(&protocol.dir).is_some(),
+        "the backdrop still reads the bundled countries"
+    );
 }
 
 /// **A start's Protocol is not written to**: opening one adds no step, so its

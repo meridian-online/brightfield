@@ -288,9 +288,11 @@ pub fn add_source_with(
 /// `p`'s sources are read again from its folder first, so a `p` held since an earlier add is not
 /// added to as it was. The tables `paths` hold are appended to its tables with a load step each,
 /// after its other loads, and the record of its sources is written again. A table whose name one
-/// of `p`'s already has, or would make, takes `_2` and so on. The Protocol is run with `runner` to
-/// load and profile them, and the run is marked a preview, so the door does not say the Protocol
-/// has been run. With two tables or more, `discovery` finds the model again over all of them,
+/// of `p`'s already has, or would make, or that names a step already in its manifest, such as the
+/// bundled `countries` a map added, takes `_2` and so on, so no table has two steps making it
+/// (`a_source_named_like_the_bundled_countries_takes_another_name`). The Protocol is run with
+/// `runner` to load and profile them, and the run is marked a preview, so the door does not say
+/// the Protocol has been run. With two tables or more, `discovery` finds the model again over all of them,
 /// keeping what the analyst decided in the model on disk, `joins` are written into it as the
 /// analyst's, and it is written; one table has nothing to relate and has no model. The silver
 /// steps are written for the model and the Protocol run again.
@@ -346,6 +348,7 @@ pub fn add_sources_with(
         .tables
         .iter()
         .flat_map(|t| derived_names(&t.name))
+        .chain(step_names(&p.dir))
         .collect();
     // The joins name `paths`' tables as they were found, before a clash renamed them, as the
     // sources browser's canvas proposed them: each such name is read as the table the add makes.
@@ -667,6 +670,24 @@ pub(crate) fn is_failed_rows(step: &str, table: &str) -> bool {
         (Some(of_step), Some(of_table)) => !of_step.is_empty() && of_step == of_table,
         _ => false,
     }
+}
+
+/// The name of every step in the manifest of the Protocol in `dir`, each the table it makes. A
+/// manifest that does not read names none here; the add that asks says why when it writes it.
+fn step_names(dir: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(dir.join("arcform.yaml")) else {
+        return Vec::new();
+    };
+    let Ok(manifest) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return Vec::new();
+    };
+    manifest
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("name")?.as_str().map(str::to_string))
+        .collect()
 }
 
 /// The names a source table called `name` gives to what is made of it: the table, its raw and
