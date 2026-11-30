@@ -136,6 +136,9 @@ pub enum Condition {
     /// model nor a Protocol's panel tiles hold the window, or the chart is the
     /// one the window already holds over its table.
     ChartOpens,
+    /// New chart can start a draft over the node in focus: neither the model
+    /// nor a Protocol's panel tiles hold the window.
+    DraftOpens,
     /// The canvas holds a chart a rename names anew: a new chart not saved
     /// yet, or a chart or dashboard saved in the Protocol's own folder, other
     /// than the dashboard of the table the Protocol opened as.
@@ -242,6 +245,9 @@ impl Need {
             }
             Need::Condition(Condition::ChartOpens) => {
                 "{command} needs a table of the Protocol's own: the model and the panels open no other chart."
+            }
+            Need::Condition(Condition::DraftOpens) => {
+                "{command} needs a table of the Protocol's own: the model and the panels start no chart."
             }
         }
     }

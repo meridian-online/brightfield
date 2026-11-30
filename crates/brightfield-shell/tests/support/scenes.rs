@@ -407,7 +407,8 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::ViewRecorded
             | Condition::LoadedTable
             | Condition::PlacesShown
-            | Condition::ChartOpens => true,
+            | Condition::ChartOpens
+            | Condition::DraftOpens => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {

@@ -392,7 +392,7 @@ const NEEDS_NEW_CHART: &[Requirement] = &[
     // A draft is drawn over a Protocol's own table, which neither the model
     // nor the panel tiles hold.
     Requirement::new(
-        Need::Condition(Condition::PlacesShown),
+        Need::Condition(Condition::DraftOpens),
         "New chart needs a table of the Protocol's own: the model and the panels start no chart.",
     ),
 ];

@@ -10761,6 +10761,14 @@ impl MeridianApp {
         !self.front_door_is_live() && self.tiles.is_none()
     }
 
+    /// **Whether the window holds a table of the Protocol's own**: the places
+    /// are shown and the model does not hold the window. The model's places
+    /// are drawn too, but its grid holds another document's rows, which open
+    /// and start no chart of the Protocol's graph.
+    pub(super) fn holds_protocol_tables(&self) -> bool {
+        self.places_shown() && self.model.is_none()
+    }
+
     /// The open places as their tabs name them, top to bottom: the node's
     /// name and its activity, which is current, and whether it holds an
     /// unsaved draft. Empty while the places are not shown
@@ -12315,8 +12323,10 @@ impl MeridianApp {
             Condition::ProtocolFolder,
         );
         when(self.places_shown(), Condition::PlacesShown);
+        let own_table = self.holds_protocol_tables();
+        when(own_table, Condition::DraftOpens);
         when(
-            self.places_shown()
+            own_table
                 || focus
                     .as_ref()
                     .is_some_and(|f| self.chart_held_over(f).is_some()),

@@ -102,7 +102,7 @@ impl MeridianApp {
     /// otherwise
     /// (`chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why`).
     pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
-        if !self.places_shown() {
+        if !self.holds_protocol_tables() {
             let Some((node, table)) = self.chart_held_over(focus) else {
                 return false;
             };
