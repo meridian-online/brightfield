@@ -132,6 +132,10 @@ pub enum Condition {
     /// The open places are drawn above the spine: neither the model pane nor
     /// the Protocol's panel tiles hold the canvas.
     PlacesShown,
+    /// Chart can put the chart of the node in focus on the canvas: neither the
+    /// model nor a Protocol's panel tiles hold the window, or the chart is the
+    /// one the window already holds over its table.
+    ChartOpens,
 }
 
 impl Need {
@@ -228,6 +232,9 @@ impl Need {
             }
             Need::Condition(Condition::PlacesShown) => {
                 "{command} needs the open places above the spine: close the model or the panels first."
+            }
+            Need::Condition(Condition::ChartOpens) => {
+                "{command} needs a table of the Protocol's own: the model and the panels open no other chart."
             }
         }
     }

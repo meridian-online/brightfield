@@ -926,6 +926,7 @@ pub(crate) struct ChartStash {
     stacked_tiles: Option<usize>,
     unread_chart: Option<std::path::PathBuf>,
     protocol_tables: Vec<String>,
+    drawn_over: Option<crate::dashboard_file::DrawnOver>,
 }
 
 /// The chart view's **document**: the composited dashboard, the canvas it
@@ -1294,6 +1295,11 @@ pub struct ChartDoc {
     /// added, which [`Self::save_chart_at`] takes out of what it writes. Empty
     /// for every other document; cleared by [`ChartDoc::open`].
     pub protocol_tables: Vec<String>,
+    /// What this document is drawn over, when it is a chart or dashboard read
+    /// from its own file in a Protocol's `charts/` or `dashboards/` folder:
+    /// what its versions are read with. `None` for every other document;
+    /// cleared by [`ChartDoc::open`].
+    pub drawn_over: Option<crate::dashboard_file::DrawnOver>,
     /// Whether this document is a draft chart a cell was picked on, which no
     /// file holds: work [`Self::has_unsaved_work`] counts. Set by the window
     /// through [`Self::mark_draft_edited`]; cleared by [`ChartDoc::open`].
@@ -1709,6 +1715,7 @@ impl ChartDoc {
             authored: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            drawn_over: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -1798,6 +1805,7 @@ impl ChartDoc {
             authored: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            drawn_over: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -1879,6 +1887,7 @@ impl ChartDoc {
         self.authored = None;
         self.spec_path = None;
         self.protocol_tables.clear();
+        self.drawn_over = None;
         self.draft_edited = false;
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
@@ -1968,6 +1977,7 @@ impl ChartDoc {
             stacked_tiles: self.stacked_tiles.take(),
             unread_chart: self.unread_chart.take(),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
+            drawn_over: self.drawn_over.take(),
         }
     }
 
@@ -1980,6 +1990,7 @@ impl ChartDoc {
         self.stacked_tiles = stash.stacked_tiles;
         self.unread_chart = stash.unread_chart;
         self.protocol_tables = stash.protocol_tables;
+        self.drawn_over = stash.drawn_over;
         self.wire_watch();
     }
 
@@ -4063,7 +4074,7 @@ impl ChartDoc {
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
         }
-        let spec = match version_spec(text, self.spec_path.as_deref()) {
+        let spec = match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
             Ok(spec) => spec,
             Err(e) => {
                 self.refuse_version(format!("the version's text does not read as a chart: {e}"));
@@ -5552,26 +5563,48 @@ fn readable_clause(clause: &brightfield_engine::SqlPredicate) -> String {
 // through the private fields.
 // ---------------------------------------------------------------------------
 
-/// The spec a version's `text` draws. A dashboard's version may name saved
-/// charts, as its file may, so each `chart:` entry is first replaced by the
-/// chart it names in the `charts/` folder of the Protocol that `file`, the
-/// file the version is of, sits in. Text that is not a dashboard naming charts
-/// is read as it is.
+/// The spec a version's `text` draws.
+///
+/// A chart or dashboard read from its own file is drawn over `drawn`, and so
+/// is each of its versions: each `chart:` entry replaced and each table it
+/// reads by name given the rows the file was opened over
+/// ([`DrawnOver::bind`](crate::dashboard_file::DrawnOver::bind)).
+///
+/// Otherwise a dashboard's version may still name saved charts, as a file in
+/// the Protocol's `dashboards/` folder may, so for `file` in that folder each
+/// `chart:` entry is first replaced by the chart it names in the Protocol's
+/// `charts/` folder. Text that names no chart, or that is the version of a
+/// file in no such folder, is read as it is.
 ///
 /// # Errors
 ///
-/// The text does not parse as a chart spec.
+/// The text names charts and cannot be read as a dashboard, or does not parse
+/// as a chart spec.
 fn version_spec(
     text: &str,
     file: Option<&std::path::Path>,
+    drawn: Option<&crate::dashboard_file::DrawnOver>,
 ) -> Result<brightfield_spec::Spec, String> {
-    let charts = file
-        .and_then(std::path::Path::parent)
-        .and_then(std::path::Path::parent)
-        .map(|protocol| protocol.join(brightfield_model::panel_capture::CHARTS_DIR));
-    let resolved = charts
-        .and_then(|charts| crate::dashboard_file::resolve(text, &charts).ok())
-        .map(|resolved| resolved.text);
+    use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+    let resolved = match drawn {
+        Some(drawn) => Some(drawn.bind(text)?.text),
+        None => {
+            let folder = file.and_then(std::path::Path::parent);
+            let in_a_chart_folder = folder
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|name| name == DASHBOARDS_DIR || name == CHARTS_DIR);
+            let charts = folder
+                .filter(|_| in_a_chart_folder)
+                .and_then(std::path::Path::parent)
+                .map(|protocol| protocol.join(CHARTS_DIR));
+            match charts {
+                Some(charts) if !crate::dashboard_file::chart_names(text).is_empty() => {
+                    Some(crate::dashboard_file::resolve(text, &charts)?.text)
+                }
+                _ => None,
+            }
+        }
+    };
     brightfield_spec::parse_spec(
         resolved.as_deref().unwrap_or(text),
         brightfield_spec::Format::Yaml,
@@ -5629,11 +5662,38 @@ plot:
             brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml).is_err(),
             "the parser reads a chart's name on its own"
         );
-        let spec = version_spec(text, Some(&file)).expect("the version reads as a chart");
+        let spec = version_spec(text, Some(&file), None).expect("the version reads as a chart");
         assert!(
             spec.data.contains_key("t"),
             "the named chart's data is merged"
         );
+
+        // A file under `dashboards/tables/` is a table's copy, in no folder
+        // charts are read from: its text is read as it is.
+        let copy = dir.path().join("dashboards").join("tables").join("d.yaml");
+        assert!(
+            version_spec(text, Some(&copy), None).is_err(),
+            "a table copy's version was resolved against a folder it is not in"
+        );
+    }
+
+    /// A saved chart's version reads its tables by name, as its file does:
+    /// it is drawn over the rows its file was opened over.
+    #[test]
+    fn a_saved_charts_version_is_drawn_over_the_rows_its_file_was() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let rows = dir.path().join("prices.csv");
+        std::fs::write(&rows, "price,beds\n10,1\n").expect("the rows");
+        let drawn = crate::dashboard_file::DrawnOver {
+            charts_dir: dir
+                .path()
+                .join(brightfield_model::panel_capture::CHARTS_DIR),
+            rows: vec![("prices".to_string(), rows)],
+        };
+        let file = dir.path().join("charts").join("a.yaml");
+        let text = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
+        let spec = version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
+        assert!(spec.data.contains_key("prices"), "the table has no rows");
     }
 
     fn live_doc() -> ChartDoc {

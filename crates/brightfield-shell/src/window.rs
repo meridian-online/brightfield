@@ -7625,6 +7625,7 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
             ctx.request_repaint_after(crate::watch::WATCH_POLL);
+            self.reread_the_saved_chart(&ctx);
         }
 
         // Which document the canvas draws — content decides it, and content
@@ -11940,6 +11941,13 @@ impl MeridianApp {
             Condition::ProtocolFolder,
         );
         when(self.places_shown(), Condition::PlacesShown);
+        when(
+            self.places_shown()
+                || focus
+                    .as_ref()
+                    .is_some_and(|f| self.chart_held_over(f).is_some()),
+            Condition::ChartOpens,
+        );
 
         // Counted from the model the window holds, on the canvas or waiting
         // behind a table's grid, as `open_organise_joins` reads it.

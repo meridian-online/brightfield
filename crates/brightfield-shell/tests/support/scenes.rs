@@ -406,7 +406,8 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::ProtocolSource
             | Condition::ViewRecorded
             | Condition::LoadedTable
-            | Condition::PlacesShown => true,
+            | Condition::PlacesShown
+            | Condition::ChartOpens => true,
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
@@ -613,7 +614,7 @@ fn hold_a_selection(win: &mut Window) -> bool {
 /// Keep another column on x from the shelf, by its keys, and hand the keys
 /// back to the pane: `e`, `x`, a step of the list's cursor, `Enter`, then
 /// `Esc` until the band lets go.
-fn keep_a_column(win: &mut Window) -> bool {
+pub fn keep_a_column(win: &mut Window) -> bool {
     if win.app.chart_doc().last_shelf_edit().is_some() {
         return true;
     }

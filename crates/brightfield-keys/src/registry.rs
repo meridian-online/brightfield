@@ -372,6 +372,12 @@ const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
         Need::Condition(Condition::RowsReachable),
         "Save the Protocol to chart this node.",
     ),
+    // The model and the panel tiles hold rows of their own, and show the one
+    // chart the window holds over them.
+    Requirement::new(
+        Need::Condition(Condition::ChartOpens),
+        "Chart needs a table of the Protocol's own: the model and the panels open no other chart.",
+    ),
 ];
 // A new chart starts over the rows of the node in focus, as Chart does.
 const NEEDS_NEW_CHART: &[Requirement] = &[
@@ -382,6 +388,12 @@ const NEEDS_NEW_CHART: &[Requirement] = &[
     Requirement::new(
         Need::Condition(Condition::RowsReachable),
         "Save the Protocol to chart this node.",
+    ),
+    // A draft is drawn over a Protocol's own table, which neither the model
+    // nor the panel tiles hold.
+    Requirement::new(
+        Need::Condition(Condition::PlacesShown),
+        "New chart needs a table of the Protocol's own: the model and the panels start no chart.",
     ),
 ];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(

@@ -75,10 +75,47 @@ impl MeridianApp {
         })
     }
 
+    /// The chart Chart over `focus` shows with nothing to open: the chart the
+    /// document holds, over the table the window holds, when that is the
+    /// chart in focus or the one chart that reads the table in focus.
+    pub(super) fn chart_held_over(&self, focus: &FocusedNode) -> Option<(AssetId, AssetId)> {
+        let model = &self.protocol.doc.model;
+        let held = model.held_chart()?;
+        let table = model.table()?;
+        let readers;
+        let chart = match focus {
+            FocusedNode::Chart { node, table: over } if over == table => node,
+            FocusedNode::Table(over) if over == table => {
+                readers = model.charts_reading(over);
+                match readers.as_slice() {
+                    [chart] => chart,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        (chart == held).then(|| (held.clone(), table.clone()))
+    }
+
     /// **Chart over `focus`**: a chart in focus opens; a table opens the one
     /// chart that reads it, a draft when none does, and the Which chart sheet
     /// when several do. Answers whether it was taken.
+    ///
+    /// While the model or a Protocol's panel tiles hold the window, the one
+    /// chart Chart shows is the one held over the held table, put back on the
+    /// canvas as it is: nothing else opens there, and `ChartOpens` greys
+    /// Chart with its sentence otherwise.
     pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
+        if !self.places_shown() {
+            let Some((node, table)) = self.chart_held_over(focus) else {
+                return false;
+            };
+            self.graph_reached_from = None;
+            self.canvas_holds = CanvasHolds::Dashboard { node, table };
+            self.settled_canvas = self.canvas_holds.clone();
+            ctx.request_repaint();
+            return true;
+        }
         match focus {
             FocusedNode::Chart { node, table } => self.open_chart_node(ctx, node, table),
             FocusedNode::Table(table) => {
@@ -170,6 +207,18 @@ impl MeridianApp {
         table: &AssetId,
     ) -> bool {
         if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
+            return false;
+        }
+        // An open the window cannot make over the work it holds changes
+        // nothing: it is refused before a draft is left or the window moves.
+        let model = &self.protocol.doc.model;
+        let replaces = model.table() != Some(table) || model.held_chart() != Some(chart);
+        let picked = self.charts.draft.as_ref().is_some_and(|d| d.picked);
+        if replaces && !picked && self.has_unsaved_work() {
+            let label = model.label_of(chart).unwrap_or(chart).to_string();
+            self.toasts
+                .push(Toast::new(Severity::Warning, open_refused_sentence(&label)));
+            ctx.request_repaint();
             return false;
         }
         if !self.close_draft() {
@@ -266,6 +315,41 @@ impl MeridianApp {
         }
     }
 
+    /// **Read the saved chart the canvas shows again** after its file was
+    /// edited outside Brightfield, over the rows it was drawn over, as it was
+    /// opened. A document holding edits of its own is left as it is, with the
+    /// watcher's notice standing; so is any other chart document, which the
+    /// notice alone describes.
+    pub(super) fn reread_the_saved_chart(&mut self, ctx: &egui::Context) {
+        use crate::watch::WatchRole;
+        let doc = &self.charts.doc;
+        if doc.drawn_over.is_none()
+            || doc.has_unsaved_work()
+            || !doc
+                .watch
+                .changes()
+                .iter()
+                .any(|c| c.role == WatchRole::Spec)
+        {
+            return;
+        }
+        let model = &self.protocol.doc.model;
+        let (Some(chart), Some(table)) = (model.held_chart().cloned(), model.table().cloned())
+        else {
+            return;
+        };
+        let label = model.label_of(&chart).unwrap_or(&chart).to_string();
+        if let Err(e) = self.open_chart_file(&chart, &table) {
+            // Said once: the file is read again at its next change.
+            self.charts.doc.wire_watch();
+            self.toasts.push(Toast::new(
+                Severity::Error,
+                format!("{label} could not be drawn: {e}"),
+            ));
+        }
+        ctx.request_repaint();
+    }
+
     /// The file a saved chart or dashboard node is read from in the
     /// Protocol's folder: `charts/<name>.yaml` or `dashboards/<name>.yaml`.
     fn chart_file_of(&self, chart: &AssetId) -> Option<std::path::PathBuf> {
@@ -295,7 +379,8 @@ impl MeridianApp {
         let held = model.label_of(table).unwrap_or(table).to_string();
         let text = std::fs::read_to_string(&file)
             .map_err(|e| format!("{} could not be read: {e}", file.display()))?;
-        let resolved = crate::dashboard_file::resolve(&text, &dir.join(CHARTS_DIR))?;
+        let charts_dir = dir.join(CHARTS_DIR);
+        let resolved = crate::dashboard_file::resolve(&text, &charts_dir)?;
         let (rows, profiles) = self
             .held_rows()
             .ok_or_else(|| format!("the rows of {held} are not held"))?;
@@ -303,13 +388,16 @@ impl MeridianApp {
         let (mine, others): (Vec<String>, Vec<String>) = reads
             .into_iter()
             .partition(|name| name.eq_ignore_ascii_case(&held));
-        let mut spec = resolved.text.clone();
-        for name in &mine {
-            spec = crate::draft::with_node_rows(&spec, name, &rows)?;
-        }
-        for (name, snapshot) in self.rows_of_other_tables(&dir, &others)? {
-            spec = crate::draft::with_node_rows(&spec, &name, &snapshot)?;
-        }
+        let drawn = crate::dashboard_file::DrawnOver {
+            charts_dir,
+            rows: mine
+                .into_iter()
+                .map(|name| (name, rows.clone()))
+                .chain(self.rows_of_other_tables(&dir, &others)?)
+                .collect(),
+        };
+        let resolved = drawn.bind(&text)?;
+        let spec = resolved.text.clone();
         let mut parsed = brightfield_spec::parse_spec(&spec, brightfield_spec::Format::Yaml)
             .map_err(|e| format!("parse error: {e}"))?;
         parsed.base_dir = file.parent().map(std::path::Path::to_path_buf);
@@ -330,6 +418,7 @@ impl MeridianApp {
         self.open_chart(composed);
         self.charts.doc.attach_live(live);
         self.charts.doc.spec_path = Some(file);
+        self.charts.doc.drawn_over = Some(drawn);
         self.charts.doc.wire_watch();
         // A saved chart draws in the chart pane with its table's rows beside
         // it, as a draft does; its plots are no tiles of the table's dashboard.

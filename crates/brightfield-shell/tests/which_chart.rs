@@ -259,3 +259,187 @@ fn opening_a_chart_that_reads_two_tables_draws_both() {
     assert_eq!(rows(0), 3, "the held table's chart draws its three rows");
     assert_eq!(rows(1), 2, "the second table's chart draws its two rows");
 }
+
+/// Open the saved chart `a` of [`three_readers`] through the sheet.
+fn open_chart_a(win: &mut scenes::Window) -> String {
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart = format!("chart.{proto}.a");
+    win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    key(win, egui::Key::ArrowDown);
+    key(win, egui::Key::Enter);
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart.clone(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    chart
+}
+
+/// A folder's model with one of its tables open in the grid.
+fn model_table_in_the_grid() -> scenes::Window {
+    use brightfield_render::model_scene::Selection;
+    let mut win = scenes::own_files();
+    let dataset = win
+        .app
+        .model_pane_mut()
+        .and_then(|pane| pane.layout().cards.first().map(|card| card.dataset.clone()))
+        .expect("the model lists a table");
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset(dataset)));
+    win.settle();
+    assert!(win.app.is_model_behind_grid(), "the model is not waiting");
+    win
+}
+
+/// Over a folder's model, its tables' rows show no chart node of the graph:
+/// Chart is greyed there, and its key says why rather than doing nothing.
+#[test]
+fn chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why() {
+    use brightfield_keys::Availability;
+    let mut win = model_table_in_the_grid();
+    let Some(Availability::Missing(sentence)) = win.app.availability_of(SHOW_CHART) else {
+        panic!(
+            "Chart reads {:?} over the model's table",
+            win.app.availability_of(SHOW_CHART)
+        );
+    };
+    assert!(sentence.contains("Protocol's own"), "{sentence}");
+    let before = win.app.canvas_holds().clone();
+    let toasts = win.app.toasts().len();
+    win.press("cmd-alt-c");
+    assert!(!win.answered.contains(&SHOW_CHART), "{:?}", win.answered);
+    assert_eq!(win.app.canvas_holds(), &before);
+    assert!(win.app.toasts().len() > toasts, "nothing said why");
+}
+
+#[test]
+fn new_chart_over_a_models_table_is_greyed_and_its_key_says_why() {
+    use brightfield_keys::Availability;
+    let mut win = model_table_in_the_grid();
+    let Some(Availability::Missing(sentence)) = win.app.availability_of(NEW_CHART) else {
+        panic!(
+            "New chart reads {:?} over the model's table",
+            win.app.availability_of(NEW_CHART)
+        );
+    };
+    assert!(sentence.contains("Protocol's own"), "{sentence}");
+    let before = win.app.canvas_holds().clone();
+    let toasts = win.app.toasts().len();
+    win.press("cmd-alt-n");
+    assert!(!win.answered.contains(&NEW_CHART), "{:?}", win.answered);
+    assert_eq!(win.app.canvas_holds(), &before);
+    assert!(win.app.toasts().len() > toasts, "nothing said why");
+}
+
+#[test]
+fn a_saved_charts_edits_are_refused_by_save_and_the_page_saves_again() {
+    let mut win = three_readers("savedsave");
+    open_chart_a(&mut win);
+    let dir = win
+        .app
+        .protocol_model()
+        .source()
+        .map(|s| s.dir.clone())
+        .expect("a folder");
+    let page = dir.join("dashboards").join("prices.yaml");
+    let before = std::fs::read_to_string(&page).ok();
+    assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    let Some(Err(why)) = saved else {
+        panic!("the saved chart's edits were saved: {saved:?}");
+    };
+    assert!(why.contains("read from its own file"), "{why}");
+    assert!(
+        win.said().contains("These edits were not saved"),
+        "{}",
+        win.said()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&page).ok(),
+        before,
+        "the table's page was written"
+    );
+
+    // With the edit taken back, the table's own dashboard opens again through
+    // the sheet, and Save writes its edits to its page.
+    win.press("u");
+    assert!(
+        !win.app.chart_doc().has_unsaved_work(),
+        "the edit was not taken back"
+    );
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    key(&mut win, egui::Key::Enter);
+    win.settle();
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+    assert!(
+        scenes::keep_a_column(&mut win),
+        "no column was kept on the page"
+    );
+    assert!(
+        win.app.chart_doc().has_unsaved_work(),
+        "the page holds no edit to save"
+    );
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
+    assert!(
+        !win.said().contains("These edits were not saved"),
+        "the page's edits were refused as the saved chart's: {}",
+        win.said()
+    );
+    assert!(dir.join("charts").join("a.yaml").is_file());
+}
+
+#[test]
+fn an_outside_edit_to_an_open_saved_chart_reads_it_again_over_its_rows() {
+    let mut win = three_readers("outside");
+    open_chart_a(&mut win);
+    let file = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("the chart names its file");
+    std::fs::write(
+        &file,
+        "vconcat:\n  - plot:\n      - mark: dot\n        data: { from: prices }\n        x: price\n        y: beds\n  \
+         - plot:\n      - mark: dot\n        data: { from: prices }\n        x: beds\n        y: price\n",
+    )
+    .expect("the outside edit");
+    let touched = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(touched))
+        .expect("the edit's time");
+    let read_again = |win: &scenes::Window| win.app.chart_doc().composed.plots.len() == 2;
+    for _ in 0..40 {
+        if read_again(&win) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(read_again(&win), "the edit was not read: {}", win.said());
+    for step in 0..2 {
+        let rows = win
+            .app
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("a live session")
+            .session()
+            .step_rows_count(step, RowsAudience::Reader)
+            .expect("the mark counts its rows");
+        assert_eq!(rows, 3, "the chart read again draws its table's rows");
+    }
+}

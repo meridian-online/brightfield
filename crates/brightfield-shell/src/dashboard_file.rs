@@ -100,6 +100,36 @@ pub fn resolve(text: &str, charts_dir: &Path) -> Result<Resolved, String> {
     })
 }
 
+/// **What a chart or dashboard read from its own file is drawn over**: the
+/// Protocol's `charts/` folder its `chart:` names are read from, and the file
+/// the rows of each table it reads by name were loaded from. The file itself
+/// names its tables only; every reading of it, at open, after an edit made
+/// outside Brightfield, or as one of its versions, binds them the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrawnOver {
+    /// The Protocol's `charts/` folder.
+    pub charts_dir: std::path::PathBuf,
+    /// Each table read by name, and the file its rows were loaded from.
+    pub rows: Vec<(String, std::path::PathBuf)>,
+}
+
+impl DrawnOver {
+    /// `text`, a chart's or dashboard's file, as it is drawn: each `chart:`
+    /// entry replaced by the chart it names ([`resolve`]), then a `data:`
+    /// entry added for each table of [`Self::rows`] the text does not define.
+    ///
+    /// # Errors
+    ///
+    /// `text` is not a YAML mapping.
+    pub fn bind(&self, text: &str) -> Result<Resolved, String> {
+        let mut resolved = resolve(text, &self.charts_dir)?;
+        for (table, file) in &self.rows {
+            resolved.text = crate::draft::with_node_rows(&resolved.text, table, file)?;
+        }
+        Ok(resolved)
+    }
+}
+
 /// The keys whose lists hold a layout's components.
 const LAYOUT_KEYS: [&str; 2] = ["hconcat", "vconcat"];
 
