@@ -393,6 +393,38 @@ fn undo_removes_what_it_wrote() {
     assert!(dir.join("data").join("boundaries").exists());
 }
 
+/// **A choropleth whose join lost its relationship says so.** The join holds each order's code and
+/// no outline, so with the relationship taken out of the model the map has nothing to draw its
+/// countries from, and its fault names the missing relationship rather than a missing column.
+#[test]
+fn a_choropleth_whose_join_lost_its_relationship_says_so() {
+    let (_keep, dir) = orders("lost-relationship");
+    let choice = choose_choropleth(&runner(), Some(&dir), "orders", &order_columns(), None)
+        .expect("the choropleth is chosen");
+    let path = dir.join("model.ossie.yaml");
+    let mut model = brightfield_ossie::read(&std::fs::read_to_string(&path).expect("a model"))
+        .expect("the model reads");
+    model.relationships.clear();
+    std::fs::write(&path, brightfield_ossie::write(&model)).expect("the model writes");
+    assert!(geometry_keys_in(&dir).is_empty(), "fixture check: no key");
+
+    let spec = page(&dir, &choice.block);
+    let mut live =
+        LiveDashboard::load_str(&spec, Some(&dir)).unwrap_or_else(|e| panic!("{e}\n{spec}"));
+    let composed = live.present().expect("the countries behind still draw");
+    let faults: Vec<&str> = composed
+        .mark_faults
+        .iter()
+        .map(|f| f.message.as_str())
+        .collect();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert!(
+        faults[0].contains("orders_countries")
+            && faults[0].contains("records no relationship from orders_countries"),
+        "{faults:?}"
+    );
+}
+
 /// The choropleth of the orders in `dir`, chosen as the Chart editor chooses one, beside a ranked
 /// bar of the same column, live over the Protocol's tables.
 fn live_map(dir: &Path) -> LiveDashboard {

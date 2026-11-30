@@ -967,7 +967,7 @@ const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     ),
     (
         starts::USGS_EARTHQUAKES,
-        2,
+        3,
         "6771e029bf86fccf1cd12bceccdfeaea8974052620d0d08e069f143e5563061e",
     ),
     (
@@ -977,7 +977,7 @@ const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     ),
     (
         starts::ONLINE_RETAIL,
-        2,
+        3,
         "789f16402a91585edf60da882912acfd6f2b6ffabd4670aa281fdb07f5e6a76d",
     ),
     (

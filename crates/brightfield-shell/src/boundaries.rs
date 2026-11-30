@@ -558,8 +558,9 @@ pub fn geometry_keys(model: &brightfield_ossie::Model) -> IndexMap<String, Geome
 }
 
 /// [`geometry_keys`] of the model file in `dir`, or an empty map when it holds no model file. One
-/// that does not read gives an empty map too, said on stderr, and its maps then group by the
-/// outline.
+/// that does not read gives an empty map too, said on stderr. A map over a country join then has
+/// no outlines to draw, since the join holds none of its own, and says so
+/// (`a_choropleth_whose_join_lost_its_relationship_says_so`).
 #[must_use]
 pub fn geometry_keys_in(dir: &Path) -> IndexMap<String, GeometryKey> {
     let path = dir.join(crate::discovery::MODEL_FILE);

@@ -621,7 +621,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: USGS_EARTHQUAKES,
-            revision: 2,
+            revision: 3,
             files: USGS_EARTHQUAKES_FILES,
         }),
     },
@@ -663,7 +663,7 @@ pub const STARTS: &[Start] = &[
         data: None,
         protocol: Some(ShippedProtocol {
             dir_name: ONLINE_RETAIL,
-            revision: 2,
+            revision: 3,
             files: ONLINE_RETAIL_FILES,
         }),
     },

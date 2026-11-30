@@ -980,6 +980,40 @@ pub struct RowCount {
     pub total: u64,
 }
 
+/// **The fault a map says when its table has no outlines and nothing keys it to any**, in place
+/// of DuckDB's missing-column error, or `None` for any other fault.
+///
+/// A country join holds each row's code and no outline: a map over it takes each outline from the
+/// countries through the relationship the Protocol's model records
+/// ([`crate::boundaries::geometry_keys`]). With that relationship gone, or the model unreadable,
+/// the layer would read an outline column the table does not have
+/// (`a_choropleth_whose_join_lost_its_relationship_says_so`).
+fn unkeyed_outline_fault(
+    mark: &brightfield_spec::ast::Mark,
+    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+    error: &str,
+) -> Option<String> {
+    if mark.kind != MarkKind::Geo {
+        return None;
+    }
+    let Some(MarkData::From { source, .. }) = &mark.data else {
+        return None;
+    };
+    if keys.is_some_and(|k| k.contains_key(source)) {
+        return None;
+    }
+    let column = brightfield_spec::layout::resolve_geometry_column(mark);
+    let missing = error.contains(&format!("\"{column}\"")) && error.contains("not found");
+    missing.then(|| {
+        format!(
+            "{source} has no column {column} of outlines, and the Protocol's model records no \
+             relationship from {source} to a table of shapes such as {countries}, so the map has \
+             no outlines to draw; choose the choropleth again to record it",
+            countries = crate::boundaries::COUNTRIES
+        )
+    })
+}
+
 /// One mark the engine would not run, and what it said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkFault {
@@ -2790,9 +2824,11 @@ fn compose_from_results(
                 // rides out on the composition so the window can say which
                 // mark the engine refused and why. See [`Composed::mark_faults`].
                 eprintln!("warning: skipping mark {i}: {e}");
+                let keys = session.map(Session::geometry_keys);
                 mark_faults.push(MarkFault {
                     mark: i,
-                    message: e.to_string(),
+                    message: unkeyed_outline_fault(marks[i], keys, &e.to_string())
+                        .unwrap_or_else(|| e.to_string()),
                 });
                 None
             }

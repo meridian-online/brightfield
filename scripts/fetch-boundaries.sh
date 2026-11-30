@@ -85,7 +85,10 @@ if [ "$bytes" -ge "$MAX_BYTES" ]; then
   exit 1
 fi
 
-for dir in "$OUT" $(for start in $STARTS; do echo "$ROOT/examples/starts/$start/data/boundaries"; done); do
+cp "$countries" "$names" "$OUT/"
+echo "wrote $OUT"
+for start in $STARTS; do
+  dir="$ROOT/examples/starts/$start/data/boundaries"
   mkdir -p "$dir"
   cp "$countries" "$names" "$dir/"
   echo "wrote $dir"

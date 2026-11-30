@@ -703,10 +703,11 @@ fn choropleth() -> ChartKind<String> {
 /// is filled by a count, or by the sum of `measure` when one is given, with a
 /// tip, and a `select: toggle` into [`SELECTION`].
 ///
-/// Plain Mosaic: the layer names the joined table and no attribute of
-/// Brightfield's own. The joined table holds each row's code and not its
-/// outline, which the Protocol's model says comes from the countries through
-/// that code, and Brightfield's lowering reads it there.
+/// The block writes no attribute of Brightfield's own, but only Brightfield
+/// draws it: the joined table holds each row's code and not its outline, which
+/// the Protocol's model says comes from the countries through that code, and
+/// Brightfield's lowering reads it there. A reader without the model has no
+/// outlines to draw.
 #[must_use]
 pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&str>) -> String {
     let mut out = String::from("params:\n");
