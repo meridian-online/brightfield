@@ -1554,6 +1554,9 @@ pub struct ProtocolModel {
     /// What the last run started from this window printed — see
     /// [`ProtocolModel::run_log`].
     run_log: Option<String>,
+    /// Whether [`Self::run_log`] is the log of a run that wrote no record, so
+    /// that any record the model holds is older than it.
+    run_log_unrecorded: bool,
     /// Nav over the collapsed graph (stable ids across a fold).
     nav: ProtocolNav,
     sheet: StepsSheet,
@@ -1742,6 +1745,7 @@ impl ProtocolModel {
             run: inputs.run,
             run_is_preview: inputs.run_is_preview,
             run_log: None,
+            run_log_unrecorded: false,
             columns: inputs.columns,
             tiles: inputs.tiles,
             table: inputs.table,
@@ -2195,6 +2199,7 @@ impl ProtocolModel {
         }) else {
             return false;
         };
+        let held = self.run.as_ref().map(|run| run.run_id.clone());
         self.statuses = view.seam_statuses();
         self.assets.clone_from(&view.assets);
         self.steps.clone_from(&view.steps);
@@ -2210,6 +2215,12 @@ impl ProtocolModel {
         let mut rows = StepsSheet::from_view(&view).rows().to_vec();
         rows.extend(waiting);
         self.sheet = StepsSheet::from_rows(rows);
+        // A record of another run than the one held is newer than the log of
+        // a run that wrote none, so it is the last run's now. The same record
+        // taken on again is not: that run is still the older one.
+        if held.as_deref() != Some(view.run.run_id.as_str()) {
+            self.run_log_unrecorded = false;
+        }
         true
     }
 
@@ -2230,6 +2241,126 @@ impl ProtocolModel {
     /// Keep `log` as what the last run printed — see [`Self::run_log`].
     pub fn set_run_log(&mut self, log: String) {
         self.run_log = Some(log);
+        self.run_log_unrecorded = false;
+    }
+
+    /// Keep `log` as what the last run printed, for a run that ended before
+    /// `arc` wrote a record: any record the model holds is an earlier run's,
+    /// so [`Self::latest_log_entry`] and [`Self::problems`] stop reading it.
+    pub fn set_unrecorded_run_log(&mut self, log: String) {
+        self.run_log = Some(log);
+        self.run_log_unrecorded = true;
+    }
+
+    /// **The line the console's run panes head with**: which run, and what it
+    /// came to.
+    ///
+    /// The record's run id and outcome, with a preview named ahead of its id,
+    /// as the strip names it, so the panes never present a preview as the
+    /// Protocol's run. Where the last run taken in this window wrote no
+    /// record, [`NO_RECORD_HEADING`] instead, since any record held is an
+    /// earlier run's. With neither, the not-run word.
+    #[must_use]
+    pub fn run_heading(&self) -> String {
+        if self.last_run_unrecorded() {
+            return NO_RECORD_HEADING.to_owned();
+        }
+        self.run().map_or_else(
+            || self.last_run_word().to_string(),
+            |run| {
+                if self.run_is_preview() {
+                    format!(
+                        "{} \u{b7} {} \u{b7} {}",
+                        self.last_run_label(),
+                        run.run_id,
+                        self.last_run_word()
+                    )
+                } else {
+                    format!("{} \u{b7} {}", run.run_id, self.last_run_word())
+                }
+            },
+        )
+    }
+
+    /// Whether the last run taken in this window ended without a record — see
+    /// [`Self::set_unrecorded_run_log`].
+    #[must_use]
+    pub fn last_run_unrecorded(&self) -> bool {
+        self.run_log.is_some() && self.run_log_unrecorded
+    }
+
+    /// **The console's latest entry**: the one line its strip carries, open
+    /// or collapsed.
+    ///
+    /// The run's state, `last run · <word>`, read off the run record, which is
+    /// the one typed source for it. Where the last run taken in this window
+    /// ended before `arc` wrote a record, the log's last line instead, even
+    /// over an earlier run's record: that record is not this run's, and the
+    /// log says why this one stopped.
+    ///
+    /// `None` for a Protocol with **no steps**, which is what a composed
+    /// dashboard's window holds: a run of no steps has no state worth a line,
+    /// and the strip draws its names alone.
+    #[must_use]
+    pub fn latest_log_entry(&self) -> Option<String> {
+        if self.sheet.is_empty() {
+            return None;
+        }
+        let logged = self
+            .run_log()
+            .filter(|_| self.run.is_none() || self.run_log_unrecorded)
+            .and_then(|log| log.lines().map(str::trim).rfind(|line| !line.is_empty()));
+        Some(logged.map_or_else(
+            || format!("{} \u{b7} {}", self.last_run_label(), self.last_run_word()),
+            str::to_owned,
+        ))
+    }
+
+    /// **The last run's problems**: each step the run record marks failed, in
+    /// run order, with what the record says of it.
+    ///
+    /// Empty where no run stands behind the document, where the last run in
+    /// this window wrote no record (the record held is an earlier run's), and
+    /// where the run had no failed step. What a step's message is: the issue the graph carries
+    /// on each asset the step makes, which says what the failure left
+    /// unmade, or [`NO_MESSAGE`] where the graph carries no issue for it,
+    /// since the run record carries no error text of its own.
+    #[must_use]
+    pub fn problems(&self) -> Vec<Problem> {
+        if self.run.is_none() || self.last_run_unrecorded() {
+            return Vec::new();
+        }
+        let mut failed: Vec<&StepView> = self
+            .steps
+            .values()
+            .filter(|step| step.state == StepState::Failed)
+            .collect();
+        failed.sort_by_key(|step| {
+            self.graph_full
+                .seams
+                .get(&step.name)
+                .map_or(usize::MAX, |seam| seam.index)
+        });
+        failed
+            .into_iter()
+            .map(|step| {
+                let issues: Vec<&str> = self
+                    .graph_full
+                    .nodes
+                    .values()
+                    .filter(|node| node.step.as_ref() == Some(&step.name))
+                    .filter_map(|node| node.issue.as_deref())
+                    .collect();
+                Problem {
+                    step: step.label.clone(),
+                    message: if issues.is_empty() {
+                        NO_MESSAGE.to_owned()
+                    } else {
+                        issues.join("; ")
+                    },
+                }
+            })
+            .collect()
     }
 
     /// The word the ledger strip's summary reads after *last run*.
@@ -6711,7 +6842,7 @@ impl Item<ProtocolDoc> for StepsPane {
     }
 }
 
-/// The ledger rail's Log pane: the log of the last run.
+/// The console's Run log pane: the log of the last run.
 ///
 /// A unit struct for [`StepsPane`]'s reason — it holds no view-local state.
 ///
@@ -6753,7 +6884,7 @@ impl Item<ProtocolDoc> for LogPane {
     }
 
     fn describe(&self, _doc: &ProtocolDoc) -> Subject {
-        Subject::new("Log", ICON_LOG, BindingContext::Protocol)
+        Subject::new("Run log", ICON_LOG, BindingContext::Protocol)
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
@@ -6774,13 +6905,13 @@ impl Item<ProtocolDoc> for LogPane {
     }
 }
 
-/// The ledger rail's Quality pane: the quality output of the last run, per
-/// step.
+/// The console's Problems pane: each step the last run failed, with what the
+/// run record says of it.
 ///
-/// [`LogPane`]'s twin, and separate from it for the reason the contract gives
-/// them separate names on the strip: a log is the run's narration and a
-/// quality output is its measurements, and a reader looking for one is not
-/// looking for the other.
+/// [`LogPane`]'s twin, and separate from it: a log is the run's narration and
+/// its problems are what went wrong, and a reader looking for one is not
+/// looking for the other. Its id is the Quality pane's it was, so a layout
+/// that names that pane still loads.
 struct QualityPane;
 
 impl Item<ProtocolDoc> for QualityPane {
@@ -6788,27 +6919,83 @@ impl Item<ProtocolDoc> for QualityPane {
         QUALITY
     }
 
-    /// [`LogPane::empty_state`]'s twin, over the same predicate: the quality
-    /// output is a product of a run, so no run is no output.
+    /// [`LogPane::empty_state`]'s twin, over the same predicate: with no run
+    /// and no log it shows the not-run state, and a run that left a log and
+    /// no record is one the body says so of.
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
-        doc.model.run().is_none().then(|| {
+        (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
             EmptyState::new(
                 ICON_QUALITY,
                 not_run_headline(),
-                "The last run's quality output appears here, per step, once the \
+                "Each step the last run failed appears here, with why, once the \
                  Protocol runs.",
             )
         })
     }
 
     fn describe(&self, _doc: &ProtocolDoc) -> Subject {
-        Subject::new("Quality", ICON_QUALITY, BindingContext::Protocol)
+        Subject::new("Problems", ICON_QUALITY, BindingContext::Protocol)
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         run_header(ui, &doc.model, cx.mode);
+        let sem = semantic(cx.mode.is_dark());
+        let problems = doc.model.problems();
+        if problems.is_empty() {
+            let said = if doc.model.last_run_unrecorded() {
+                NO_RECORD
+            } else {
+                NO_PROBLEMS
+            };
+            ui.label(
+                egui::RichText::new(said)
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.secondary)),
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("run-problems")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for problem in &problems {
+                    ui.label(
+                        egui::RichText::new(&problem.step)
+                            .font(ui_font())
+                            .color(status_colour(SeamStatus::Failed, cx.mode)),
+                    );
+                    ui.label(
+                        egui::RichText::new(&problem.message)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.secondary)),
+                    );
+                    ui.add_space(spacing::SPACE_4);
+                }
+            });
     }
 }
+
+/// One failed step of the last run, as the console's Problems pane lists it:
+/// see [`ProtocolModel::problems`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The step's label, as the spine names it.
+    pub step: String,
+    /// What the run record says of the failure.
+    pub message: String,
+}
+
+/// A failed step's message where the run record says nothing of it.
+pub const NO_MESSAGE: &str = "The run record gives no reason.";
+
+/// What the run panes head with when the last run wrote no record.
+pub const NO_RECORD_HEADING: &str = "last run \u{b7} no record";
+
+/// What Problems says when the last run wrote no record.
+pub const NO_RECORD: &str = "The last run wrote no record. The run log says why.";
+
+/// What Problems says over a run that had none.
+pub const NO_PROBLEMS: &str = "The last run had no problems.";
 
 /// [`NOT_RUN`] as a headline: sentence case, which the item-registry audit
 /// requires of an empty state's headline and which `NOT_RUN` itself is not,
@@ -6828,23 +7015,7 @@ fn not_run_headline() -> String {
 /// the rail open and the rail closed report one state.
 fn run_header(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
     let sem = semantic(mode.is_dark());
-    let line = model.run().map_or_else(
-        || model.last_run_word().to_string(),
-        |run| {
-            // A preview says so ahead of its id, as the strip does, so the run panes never
-            // present a preview as the Protocol's run.
-            if model.run_is_preview() {
-                format!(
-                    "{} \u{b7} {} \u{b7} {}",
-                    model.last_run_label(),
-                    run.run_id,
-                    model.last_run_word()
-                )
-            } else {
-                format!("{} \u{b7} {}", run.run_id, model.last_run_word())
-            }
-        },
-    );
+    let line = model.run_heading();
     ui.label(
         egui::RichText::new(line)
             .font(ui_font())

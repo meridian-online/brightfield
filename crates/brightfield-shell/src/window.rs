@@ -3147,6 +3147,16 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "f2" => ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::F2)),
         "shift-f2" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)),
         "cmd-j" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)),
+        // The console's tabs.
+        "cmd-shift-l" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
+        }
+        "cmd-shift-m" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M))
+        }
+        "cmd-shift-y" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y))
+        }
         "cmd-enter" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)),
         // egui-winit 0.35 turns a press of C with the command key held, Shift
         // or not, into `Event::Copy` and drops the key event, so the chord
@@ -4297,6 +4307,12 @@ pub struct MeridianApp {
     /// The `split-canvas` keystroke token, read off the registry at boot as
     /// the navigator's is.
     split_binding: Option<&'static str>,
+    /// The `toggle-console` keystroke token, read off the registry at boot as
+    /// the navigator's is.
+    console_binding: Option<&'static str>,
+    /// The console's tabs' keystroke tokens with their verbs, read off the
+    /// registry at boot as the navigator's is.
+    console_tab_bindings: Vec<(&'static str, &'static str)>,
     /// The `new-chart` keystroke token, read off the registry at boot as the
     /// navigator's is.
     new_chart_binding: Option<&'static str>,
@@ -4877,6 +4893,15 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == SPLIT_CANVAS)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            console_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == TOGGLE_CONSOLE)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            console_tab_bindings: brightfield_keys::registry()
+                .iter()
+                .filter(|v| console_tab_of(v.longname).is_some())
+                .filter_map(|v| v.primary_key().map(|key| (key, v.longname)))
+                .collect(),
             new_chart_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == brightfield_keys::activity::NEW_CHART)
@@ -5965,38 +5990,20 @@ impl MeridianApp {
         items.iter().map(|item| self.pane_title_of(*item)).collect()
     }
 
-    /// **What the ledger rail's strip says at its trailing end**: *last run*,
-    /// or *last preview* for a run Brightfield started itself to preview the
-    /// sources, and the state of the run this Protocol came off.
+    /// **The console's latest entry**: the one line its strip carries at its
+    /// trailing end, open or collapsed, read through
+    /// [`crate::protocol::ProtocolModel::latest_log_entry`].
     ///
-    /// **The run's state, not a step's**, and the two are different facts on
-    /// one screen. The rail is the run record — Log and Quality — so its
-    /// strip reports what a reader would open the rail to read, whatever the
-    /// step count; the navigator spine's step row carries the step's own
-    /// status beside it, from the per-step status map that model carries. One
-    /// typed source under each, so a run and its steps cannot contradict each
-    /// other here.
-    ///
-    /// The word comes from [`crate::protocol::ProtocolModel::last_run_word`],
-    /// which reads the run record and reports [`crate::protocol::NOT_RUN`] for
-    /// a document that has no run — so the line is derived on a fresh file
-    /// rather than written as a literal here.
-    ///
-    /// `None` for a Protocol with **no steps**, which is what a composed
-    /// dashboard's window holds: a run of no steps has no state worth a line,
-    /// and the strip draws its names alone. It is drawn in both the collapsed
-    /// and the open rail, as the two call sites already ask for it: the run's
-    /// state is as true with the rail open as with it shut, and a summary that
-    /// came and went with the caret would read as a property of the caret.
-    fn ledger_summary(&self) -> Option<String> {
-        if self.protocol.doc.model.sheet().is_empty() {
-            return None;
-        }
-        Some(format!(
-            "{} \u{b7} {}",
-            self.protocol.doc.model.last_run_label(),
-            self.protocol.doc.model.last_run_word()
-        ))
+    /// The run's state, not a step's, and the two are different facts on one
+    /// screen: the console is the run record, so its line reports what a
+    /// reader would open it to read, and the navigator spine's step row
+    /// carries the step's own status beside it. It is drawn in both the
+    /// collapsed and the open console: the run's state is as true with the
+    /// console open as with it shut, and a line that came and went with the
+    /// caret would read as a property of the caret.
+    #[must_use]
+    pub fn latest_log_entry(&self) -> Option<String> {
+        self.protocol.doc.model.latest_log_entry()
     }
 
     /// Whether this window's ledger rail **opens closed to its strip**.
@@ -6005,7 +6012,7 @@ impl MeridianApp {
     /// declared 180 points would hold a list of one row, so the rail reads as
     /// ceremony under the data rather than as the spine. Collapsed, it is its
     /// strip — the step named at that strip's trailing end by
-    /// [`Self::ledger_summary`], and the way back in one click.
+    /// [`Self::latest_log_entry`], and the way back in one click.
     ///
     /// A property of the document, so it is re-derived when a document is
     /// adopted rather than decided once at construction: opening a Protocol of
@@ -6317,6 +6324,17 @@ impl MeridianApp {
             .iter()
             .find(|(r, _)| *r == id)
             .and_then(|(_, strip)| strip.summary)
+    }
+
+    /// Where the keycap of rail `id`'s strip drew in the last frame this
+    /// window drew, or `None` on a frame that strip was given no keycap: the
+    /// console's key, drawn where its command is available.
+    #[must_use]
+    pub fn rail_keycap_rect(&self, id: RegionId) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.keycap)
     }
 
     /// Where the trailing action of rail `id`'s strip drew in the last frame
@@ -7960,6 +7978,8 @@ impl MeridianApp {
         self.rename_chart_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
+        // The console, on the same gate.
+        self.console_key(&ctx);
         // The open places' keys, on the same gate.
         self.place_keys(&ctx);
         // The picture verbs, on the same gate, where a chart holds the canvas.
@@ -8566,10 +8586,19 @@ impl MeridianApp {
 
             // Each strip's words are the panes' own `Subject` titles, read
             // before the closures below take their borrows of the documents.
-            let ledger_summary = self.ledger_summary();
-            // Run is the title band's, so the strip carries the summary alone.
+            let ledger_summary = self.latest_log_entry();
+            // The console's key, beside the control it stands for, where the
+            // key acts now. Run is the title band's, so the strip carries no
+            // action.
+            let console_keycap = matches!(
+                self.availability_of(TOGGLE_CONSOLE),
+                Some(brightfield_keys::Availability::Available)
+            )
+            .then(|| self.keycap_of(TOGGLE_CONSOLE))
+            .flatten();
             let ledger_trailing = chrome::Trailing {
                 summary: ledger_summary.as_deref(),
+                keycap: console_keycap.as_deref(),
                 action: None,
             };
             let ledger_labels = self.pane_titles(ledger_panes);
@@ -10103,6 +10132,60 @@ impl MeridianApp {
             self.answered(INSPECTOR_TOGGLE);
             self.toggle_inspector_rail(ctx);
         }
+    }
+
+    /// Open the console, or put it away to its one line, if the registry's
+    /// `toggle-console` keystroke is down this frame, and open it on a tab if
+    /// that tab's keystroke is. Gated exactly as [`Self::home_key`] is.
+    fn console_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.console_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, TOGGLE_CONSOLE)
+        {
+            self.answered(TOGGLE_CONSOLE);
+            self.toggle_console(ctx);
+        }
+        for (token, verb) in self.console_tab_bindings.clone() {
+            if consume_token(ctx, token) && !self.refuse_key(ctx, verb) {
+                self.answered(verb);
+                self.open_console_tab(ctx, verb);
+            }
+        }
+    }
+
+    /// Open the console, or collapse it to its one line, where its verb is
+    /// available, over an open Protocol. Answers whether the console moved.
+    fn toggle_console(&mut self, ctx: &egui::Context) -> bool {
+        if !matches!(
+            self.availability_of(TOGGLE_CONSOLE),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        if !self.collapsed.remove(&arrangement::LEDGER_RAIL) {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+        }
+        ctx.request_repaint();
+        true
+    }
+
+    /// Open the console on the pane `verb` names, one of its tabs' verbs,
+    /// where the verb is available. Answers whether it was opened.
+    fn open_console_tab(&mut self, ctx: &egui::Context, verb: &str) -> bool {
+        let Some(pane) = console_tab_of(verb) else {
+            return false;
+        };
+        if !matches!(
+            self.availability_of(verb),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        self.open_ledger_on(pane);
+        ctx.request_repaint();
+        true
     }
 
     /// Collapse the inspector rail, or open it, where its verb is available,
@@ -15338,6 +15421,14 @@ impl MeridianApp {
                 // The inspector rail is the window's, as the navigator's is.
                 Request::Verb(verb) if verb.as_str() == INSPECTOR_TOGGLE => {
                     taken = self.toggle_inspector_rail(ctx);
+                }
+                // The console is the window's too, and so is each of its tabs:
+                // the panes are both documents', and the rail is the window's.
+                Request::Verb(verb) if verb.as_str() == TOGGLE_CONSOLE => {
+                    taken = self.toggle_console(ctx);
+                }
+                Request::Verb(verb) if console_tab_of(verb.as_str()).is_some() => {
+                    taken = self.open_console_tab(ctx, verb.as_str());
                 }
                 Request::Verb(verb) if verb.as_str() == SPLIT_CANVAS => {
                     taken = self.split_canvas(ctx);
@@ -20670,7 +20761,11 @@ impl MeridianApp {
         // The Protocol was laid out again above, which read its refused models afresh, so the
         // run's own refusal is noted again on top of them.
         self.note_run_refusal(&finished);
-        self.protocol.doc.model.set_run_log(finished.log);
+        if finished.record.is_none() {
+            self.protocol.doc.model.set_unrecorded_run_log(finished.log);
+        } else {
+            self.protocol.doc.model.set_run_log(finished.log);
+        }
         ctx.request_repaint();
     }
 
@@ -22396,6 +22491,21 @@ pub const NAVIGATOR_TOGGLE: &str = "toggle-outline-rail";
 
 /// The verb that hides the inspector rail and brings it back.
 pub const INSPECTOR_TOGGLE: &str = "toggle-inspector-rail";
+
+/// The console's verb: open it, or put it away to its one line.
+pub const TOGGLE_CONSOLE: &str = "toggle-console";
+
+/// The pane of the console a tab's verb opens it on, for each of the console's
+/// tabs that has a verb. The Editor has none: it is the chart's, opened where
+/// the chart is.
+fn console_tab_of(verb: &str) -> Option<ItemId> {
+    match verb {
+        "open-run-log" => Some(crate::protocol::LOG),
+        "open-run-quality" => Some(crate::protocol::QUALITY),
+        "open-chart-versions" => Some(crate::versions::VERSIONS),
+        _ => None,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Reading the arrangement

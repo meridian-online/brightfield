@@ -55,6 +55,10 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `toggle-outline-rail` | `cmd-b` | 4 / 2 / 5 | cmd-b = the left dock (Zed `workspace::ToggleLeftDock`, VS Code `toggleSidebarVisibility`); round-trip focus, never a numeric |
 | `toggle-inspector-rail` | `cmd-alt-b` | 3 / 3 / 4 | cmd-b is the left rail, so ⌘⌥B is the right one, as VS Code's secondary side bar is ⌘⌥B: hides the inspector and brings it back |
 | `split-canvas` | `cmd-\` | 3 / 4 / 5 | ⌘\ splits an editor in two in VS Code and Zed: splits the canvas into the node in focus and its other activity, and closes the pane without focus |
+| `toggle-console` | `cmd-j` | 4 / 2 / 5 | ⌘J is the bottom panel in VS Code and Zed: opens the console and puts it away to its one line |
+| `open-run-log` | `cmd-shift-l` | 3 / 4 / 2 | L for log: opens the console on the run log |
+| `open-run-quality` | `cmd-shift-m` | 3 / 2 / 5 | ⇧⌘M is Problems in VS Code: opens the console on the last run's problems |
+| `open-chart-versions` | `cmd-shift-y` | 2 / 2 / 3 | ⌘Y is history in Safari and Chrome, and Shift keeps it off redo: opens the console on the chart's versions |
 | `show-connect-tab` | `alt-c` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Connect tab |
 | `show-shape-tab` | `alt-s` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Shape tab |
 | `show-model-tab` | `alt-m` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Model tab |

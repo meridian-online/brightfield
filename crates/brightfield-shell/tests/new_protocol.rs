@@ -1142,7 +1142,7 @@ fn adding_over_an_unsaved_yaml_buffer_asks() {
 
     let tab = win
         .app
-        .rail_name_rect(brightfield_workbench::arrangement::LEDGER_RAIL, 2)
+        .rail_name_rect(brightfield_workbench::arrangement::LEDGER_RAIL, 3)
         .expect("the ledger rail drew its editor tab")
         .center();
     win.click(tab);

@@ -54,7 +54,7 @@ const QUESTION: &str = "close-question";
 const QUESTION_AREA: &str = "bf-overlay-close-question";
 
 /// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 3;
+const VERSIONS_AT: usize = 2;
 
 /// The local time the newest version reads under the pinned clock, 14:02:50.
 const NEWEST_READS: i64 = 20_731 * 86_400 + 14 * 3_600 + 2 * 60 + 50;
@@ -496,7 +496,7 @@ impl Session {
         let name = self
             .app
             .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew a fourth name")
+            .expect("the ledger strip drew its Versions name")
             .center();
         self.click(name);
         self.settle();

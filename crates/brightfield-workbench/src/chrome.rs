@@ -501,6 +501,9 @@ pub struct StripDrawn {
     /// so a name that would reach under it is dropped by the rule the control
     /// already imposes.
     pub summary: Option<egui::Rect>,
+    /// Where the trailing keycap drew, on a strip that was given one — see
+    /// [`Trailing::keycap`].
+    pub keycap: Option<egui::Rect>,
     /// Where the trailing action drew, on a strip that was given one — see
     /// [`StripAction`].
     pub action: Option<egui::Rect>,
@@ -530,15 +533,21 @@ pub struct StripDrawn {
 
 /// What a strip carries at its trailing end, left of its collapse control.
 ///
-/// Two things, both optional and both the caller's answer rather than this
-/// file's: a line of the rail's own content, and a verb that changes what that
-/// line says. `Trailing::default()` is a strip with neither, which is what
-/// the navigator and inspector rails draw.
+/// Three things, each optional and each the caller's answer rather than this
+/// file's: a line of the rail's own content, the key that opens and closes
+/// the rail, and a verb that changes what that line says.
+/// The navigator and inspector rails draw `Trailing::default()`, a strip with
+/// no summary, keycap or action.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Trailing<'a> {
     /// A line of the rail's own content, drawn in muted ink against the
     /// trailing end.
     pub summary: Option<&'a str>,
+    /// The key that opens and closes the rail, as its keycap reads, drawn as a
+    /// key chip after [`Self::summary`] and against the collapse control it
+    /// stands for. The caller passes one only where the key acts now, so a
+    /// keycap on the strip is always a key that works.
+    pub keycap: Option<&'a str>,
     /// A verb drawn as a control immediately before [`Self::summary`].
     pub action: Option<StripAction<'a>>,
 }
@@ -701,6 +710,20 @@ fn strip(
         room.max.x = square.left();
     }
 
+    // The keycap, against the control it opens and closes, so the key reads as
+    // the control's and the summary stays the line's last word before it.
+    let keycap = trailing.keycap.map(|key| {
+        let mut chip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("rail-keycap", rect.min.x as i32, rect.min.y as i32))
+                .max_rect(room.shrink2(egui::vec2(spacing::SPACE_4, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let drawn = meridian_egui::key_chip(&mut chip_ui, key).rect;
+        room.max.x = drawn.left() - spacing::SPACE_4;
+        drawn
+    });
+
     // The summary, against the trailing end of what the control left. Muted
     // ink and the same face as the names: it is what the rail is about rather
     // than one of the things it offers, so it must not read as a fourth name
@@ -805,6 +828,7 @@ fn strip(
         names: drawn,
         control,
         summary,
+        keycap,
         action,
         acted,
         picked,
@@ -925,6 +949,7 @@ pub fn rail_stub(
         names: Vec::new(),
         control: Some(square),
         summary: None,
+        keycap: None,
         action: None,
         acted: false,
         picked: None,
