@@ -839,8 +839,13 @@ fn axis_target_under(
 }
 
 /// Whether a mark of `plot` is under `p` (page-local logical pixels): the
-/// category slot a point click would select, or a row the hover reads within
-/// [`HOVER_RADIUS`] of it.
+/// category slot a point click would select, a shape that answers the press
+/// with a tip or a selection, or a row the hover reads within [`HOVER_RADIUS`]
+/// of it.
+///
+/// A shape that does neither, such as the countries drawn behind a map's
+/// points, is not a mark the press is for, so a press on land under an axis
+/// line is the axis's (`a_press_on_a_backdrop_country_under_the_axis_is_the_axis`).
 fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
     let handle = &doc.composed.plots[plot];
     if let Some(binding) = &handle.gesture {
@@ -850,9 +855,14 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
             return true;
         }
     }
+    let shapes_answer = handle
+        .gesture
+        .as_ref()
+        .is_some_and(|b| b.kind == BrushKind::Shape);
     if handle
         .shapes
         .as_ref()
+        .filter(|s| s.tip || shapes_answer)
         .is_some_and(|s| s.row_at(&handle.rect, p).is_some())
     {
         return true;

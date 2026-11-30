@@ -5,8 +5,10 @@
 #   scripts/fetch-boundaries.sh [DUCKDB]
 #       downloads Natural Earth's 1:110m countries (one row per country with
 #       its outline as GeoJSON text) and a table of the names and aliases
-#       people write for them, into crates/brightfield-shell/assets/boundaries/,
-#       and checks the row counts and the size.
+#       people write for them, checks the row counts and the size, and writes
+#       them into every place that bundles a copy: the app's own in
+#       crates/brightfield-shell/assets/boundaries/, and the data/boundaries/
+#       of each shipped start that draws countries.
 #       DUCKDB is the DuckDB shell to check with, `target/duckdb-cli/duckdb`
 #       when omitted (scripts/fetch-duckdb-cli.sh puts the pinned one there).
 #
@@ -15,15 +17,20 @@
 # public domain, which permits shipping it.
 #
 # WHEN TO RUN IT. Once, to make the files; again only when the lake publishes a
-# revised cut. Update EXPECTED_COUNTRIES then, and commit the files.
+# revised cut. Update EXPECTED_COUNTRIES then, bump the revision of each start
+# in STARTS in crates/brightfield-shell/src/starts.rs and record its folder's
+# new hash, and commit the files.
 set -euo pipefail
 
 BASE="https://openlake.meridian.online/naturalearth"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DUCKDB="${1:-$ROOT/target/duckdb-cli/duckdb}"
 OUT="$ROOT/crates/brightfield-shell/assets/boundaries"
+# Each shipped start whose Protocol carries its own copy of the countries.
+STARTS="online-retail-ii usgs-earthquakes-2025"
 EXPECTED_COUNTRIES=177
-# The two files together stay under this, so the app's size barely moves.
+# The two files together stay under this. The app embeds the pair once for
+# itself and once in each start in STARTS, three copies of about 190 KB today.
 MAX_BYTES=400000
 
 if [ ! -x "$DUCKDB" ]; then
@@ -78,5 +85,8 @@ if [ "$bytes" -ge "$MAX_BYTES" ]; then
   exit 1
 fi
 
-cp "$countries" "$names" "$OUT/"
-echo "wrote $OUT"
+for dir in "$OUT" $(for start in $STARTS; do echo "$ROOT/examples/starts/$start/data/boundaries"; done); do
+  mkdir -p "$dir"
+  cp "$countries" "$names" "$dir/"
+  echo "wrote $dir"
+done

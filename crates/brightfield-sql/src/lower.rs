@@ -264,7 +264,7 @@ fn portable_geo_plan(
 /// Grouping the rows by a short key and attaching each shape once is far
 /// cheaper than grouping every row by its own copy of the shape's text; the
 /// engine's `geo_key_timing` test holds it within three times a plain
-/// `GROUP BY` of the key. A filter or a selection narrows the rows inside the
+/// `GROUP BY` of the same rows. A filter or a selection narrows the rows inside the
 /// grouping, under the join, so it moves the values.
 ///
 /// The shapes come first, so a shape with no rows is drawn with a null value

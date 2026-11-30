@@ -249,10 +249,7 @@ fn codes_and_names_both_match() {
     for (table, form, _) in &cases {
         let join = add_country_join(&runner(), &dir, table, "country", *form).expect("the join");
         assert_eq!(join.step, format!("{table}_countries"));
-        assert_eq!(
-            (join.key.as_str(), join.geometry.as_str()),
-            ("iso_a3", "geom")
-        );
+        assert_eq!(join.key, "iso_a3");
     }
     run(&dir);
     for (table, _, _) in &cases {
@@ -376,21 +373,52 @@ fn every_row_survives_the_join() {
         ),
         [serde_json::json!([7, 7, 7])]
     );
-    // Every column of the table is kept, and the two the join adds come after them.
+    // Every column of the table is kept, and the code the join adds comes after them. No row
+    // holds a copy of its country's outline, which a map takes from the countries by the code.
     assert_eq!(
         query(
             &dir,
             "SELECT list(column_name) FROM (DESCRIBE SELECT * FROM orders_countries)"
         ),
-        [serde_json::json!([["id", "country", "iso_a3", "geom"]])]
+        [serde_json::json!([["id", "country", "iso_a3"]])]
     );
-    // The step is a view, so no row holds a copy of its country's outline.
+    // The step is a table, so a query of it reads the codes as stored and does not match
+    // every row again.
     assert_eq!(
         query(
             &dir,
             "SELECT table_type FROM information_schema.tables WHERE table_name = 'orders_countries'"
         ),
-        [serde_json::json!(["VIEW"])]
+        [serde_json::json!(["BASE TABLE"])]
+    );
+}
+
+/// **The join the engine's timing test runs is the statement a Protocol records**, byte for
+/// byte, so the speed it holds is the speed of the step an analyst's map reads.
+#[test]
+fn the_timed_join_is_the_statement_a_protocol_records() {
+    use brightfield_shell::boundaries::{add_country_join, country_join_statement, CountryForm};
+    let statement = format!(
+        "{}\n",
+        country_join_statement("orders", "country", CountryForm::Name)
+    );
+    assert_eq!(
+        statement,
+        include_str!("../../brightfield-engine/tests/data/orders_countries.sql")
+    );
+    let (_keep, dir) = protocol_of("timed", "orders", "country", &[Some("UK")]);
+    add_country_join(&runner(), &dir, "orders", "country", CountryForm::Name).expect("the join");
+    let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
+    let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
+    let model = manifest
+        .steps
+        .iter()
+        .find(|s| s.name == "orders_countries")
+        .and_then(|s| s.sql.clone())
+        .expect("the join step names its model file");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(model)).expect("the model file reads"),
+        statement
     );
 }
 
@@ -427,6 +455,7 @@ fn the_relationship_reaches_the_lowerer() {
         (r.from.as_str(), r.to.as_str()),
         ("orders_countries", COUNTRIES)
     );
+    // The geometry the relationship names is the countries' own column.
     assert_eq!(r.meta.other["geometry"], "geom");
     assert_eq!(r.meta.other["source_column"], "country");
 
@@ -438,7 +467,7 @@ fn the_relationship_reaches_the_lowerer() {
     assert_eq!(step_names(&dir), steps, "the join step is reused");
     assert_eq!(read_model().relationships.len(), 1);
 
-    let spec = "data:\n  orders_countries: [{ iso_a3: GBR, geom: '{}' }]\n  countries: [{ iso_a3: GBR, name: United Kingdom, geom: '{}' }]\nplot:\n  - mark: geo\n    data: { from: orders_countries }\n    fill: { count: }\n";
+    let spec = "data:\n  orders_countries: [{ iso_a3: GBR }]\n  countries: [{ iso_a3: GBR, name: United Kingdom, geom: '{}' }]\nplot:\n  - mark: geo\n    data: { from: orders_countries }\n    fill: { count: }\n";
     let mut live =
         brightfield_shell::pipeline::LiveDashboard::load_str(spec, Some(&dir)).expect("loads");
     let _ = live.present();
@@ -451,8 +480,9 @@ fn the_relationship_reaches_the_lowerer() {
 }
 
 /// **A table with columns of its own named `iso_a3` and `geom` keeps them**, and the join adds the
-/// matched code and the outline under free names, which the model and the lowering then use: the
-/// map groups by the matched code, not by the analyst's raw one.
+/// matched code under a free name, which the model and the lowering then use: the map groups by
+/// the matched code, not by the analyst's raw one, and takes the outlines from the countries, not
+/// from the analyst's `geom`.
 #[test]
 fn a_column_named_like_the_joins_own_keeps_its_name() {
     use brightfield_shell::boundaries::{add_country_join, geometry_keys, CountryForm};
@@ -468,23 +498,18 @@ fn a_column_named_like_the_joins_own_keeps_its_name() {
     let join = add_country_join(&runner(), &dir, "orders", "iso_a3", CountryForm::Alpha3)
         .expect("the join");
     assert_eq!(
-        (
-            join.step.as_str(),
-            join.key.as_str(),
-            join.geometry.as_str()
-        ),
-        ("orders_countries", "iso_a3_matched", "geom_matched")
+        (join.step.as_str(), join.key.as_str()),
+        ("orders_countries", "iso_a3_matched")
     );
     run(&dir);
     assert_eq!(
         query(
             &dir,
-            "SELECT iso_a3, iso_a3_matched, geom, json_valid(geom_matched) \
-             FROM orders_countries ORDER BY id"
+            "SELECT iso_a3, iso_a3_matched, geom FROM orders_countries ORDER BY id"
         ),
         [
-            serde_json::json!(["fra", "FRA", "mine", true]),
-            serde_json::json!([" gbr ", "GBR", "mine", true]),
+            serde_json::json!(["fra", "FRA", "mine"]),
+            serde_json::json!([" gbr ", "GBR", "mine"]),
         ]
     );
 
@@ -492,10 +517,7 @@ fn a_column_named_like_the_joins_own_keeps_its_name() {
     let model = brightfield_ossie::read(&text).expect("the model reads");
     let keys = geometry_keys(&model);
     assert_eq!(keys["orders_countries"].key, "iso_a3_matched");
-    assert_eq!(
-        model.relationships[0].meta.other["geometry"],
-        "geom_matched"
-    );
+    assert_eq!(model.relationships[0].meta.other["geometry"], "geom");
 
     let spec = "data:\n  orders_countries: [{ iso_a3: fra, iso_a3_matched: FRA, geom: mine }]\n  countries: [{ iso_a3: FRA, name: France, geom: '{}' }]\nplot:\n  - mark: geo\n    data: { from: orders_countries }\n    fill: { count: }\n";
     let mut live =
@@ -544,4 +566,32 @@ fn the_keys_of_a_missing_or_unreadable_model_are_none() {
     assert!(geometry_keys_in(dir.path()).is_empty());
     std::fs::write(dir.path().join("model.ossie.yaml"), "just: text\n").unwrap();
     assert!(geometry_keys_in(dir.path()).is_empty());
+}
+
+/// **Every shipped start that carries the countries carries the app's own copy**, byte for byte,
+/// as `scripts/fetch-boundaries.sh` writes them all, so a refreshed cut cannot leave a start on
+/// the old one unnoticed.
+#[test]
+fn every_start_ships_the_bundled_countries_as_they_are() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/boundaries");
+    let mut carried = 0;
+    for start in brightfield_shell::starts::STARTS {
+        let Some(protocol) = start.protocol.as_ref() else {
+            continue;
+        };
+        for (path, bytes) in protocol.files {
+            let Some(file) = path.strip_prefix("data/boundaries/") else {
+                continue;
+            };
+            let bundled = std::fs::read(assets.join(file))
+                .unwrap_or_else(|e| panic!("{}: {file} is not bundled: {e}", start.id));
+            assert!(
+                *bytes == bundled.as_slice(),
+                "{}: {path} differs from the app's own copy",
+                start.id
+            );
+            carried += 1;
+        }
+    }
+    assert_eq!(carried, 4, "two starts carry the pair");
 }

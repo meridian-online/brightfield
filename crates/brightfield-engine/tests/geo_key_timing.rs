@@ -3,18 +3,21 @@
 //! When a table takes its geometry from a table of shapes through a key, the
 //! lowering groups the rows by the key and then attaches each shape, rather
 //! than grouping every row by its own copy of the geometry text. The point of
-//! that shape is speed, so the speed is held here: over a million rows and 177
-//! shapes of about 4.5 KB, the keyed query costs no more than three times a
-//! plain `GROUP BY` of the key over the same rows. The rest of the file checks
-//! that both lowered forms return what a choropleth needs.
+//! that shape is speed, so the speed is held here: over a million rows joined
+//! to the bundled countries by the very step a Protocol records, the keyed
+//! query costs no more than three times a plain `GROUP BY` of the analyst's
+//! own column over the same rows. The rest of the file checks that both
+//! lowered forms return what a choropleth needs.
 //!
 //! The ratio, not an absolute time, is asserted, and both queries are timed in
 //! alternation so a busy machine slows them alike. It runs in the gate's debug
 //! build as well as a release one, rather than skipping itself outside
 //! release. Both queries spend their time in DuckDB, and a debug build slows
 //! the two alike, so the ratio keeps its margin there. Measured on an Apple M5
-//! Max: in a debug build the plain query took 100 to 150 ms and the keyed one
-//! 1.2 to 1.9 times that, and in a release build both took about 8 ms.
+//! Max: in a release build the plain query took 3 to 6 ms and the keyed one 1.1
+//! to 1.4 times that, and in a debug build both took 50 to 100 ms. Over the
+//! join recorded as a view, which matched every row again on each query, the
+//! keyed one took about eight times the plain one in a release build.
 
 use std::time::{Duration, Instant};
 
@@ -107,44 +110,64 @@ fn median(mut v: Vec<Duration>) -> Duration {
     v[v.len() / 2]
 }
 
+/// The statement a Protocol records to join a table `orders` to the countries by its column
+/// `country`, of names, exactly as the step's model file holds it. The shell's
+/// `the_timed_join_is_the_statement_a_protocol_records` holds this file equal to what
+/// `country_join_statement` writes, so the timing below is of the step a Protocol runs.
+const JOIN_STEP: &str = include_str!("data/orders_countries.sql");
+
+/// The bundled countries and their names, as the Protocol's `countries` and `country_names`
+/// steps read them.
+fn bundled_countries(conn: &Connection) {
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../brightfield-shell/assets/boundaries"
+    );
+    conn.execute_batch(&format!(
+        "CREATE TABLE countries AS SELECT * REPLACE (geom::VARCHAR AS geom) \
+             FROM read_parquet('{dir}/countries_110m.parquet');
+         CREATE TABLE country_names AS SELECT * FROM read_parquet('{dir}/country_names.parquet');"
+    ))
+    .expect("the bundled countries read");
+}
+
 #[test]
 fn geo_key_lowering_is_within_three_times_a_plain_group_by() {
     let conn = Connection::open_in_memory().expect("open");
-    // 177 shapes, each about 4.5 KB of GeoJSON text, and a million rows over
-    // 190 keys, so 13 keys match no shape.
-    conn.execute_batch(
-        "CREATE TABLE countries AS
-         SELECT printf('K%03d', i) AS iso_a3,
-                'Country ' || i AS name,
-                '{\"type\":\"Polygon\",\"coordinates\":[[' || repeat('[1.2345,6.7891],', 280) || '[0,0]]]}' AS geom
-         FROM range(177) t(i);
-         CREATE TABLE orders AS
-         SELECT printf('K%03d', (i * 7919) % 190) AS iso_a3,
+    bundled_countries(&conn);
+    // A million orders over ten spellings of countries, one of which matches none, joined by
+    // the step a Protocol records.
+    conn.execute_batch(&format!(
+        "CREATE TABLE orders AS
+         SELECT (['United Kingdom', 'France', 'Germany', 'EIRE', 'USA', 'Spain', 'Unspecified',
+                  'Netherlands', 'Côte d''Ivoire', 'Belgium'])[1 + (i * 7919) % 10] AS country,
                 (i * 2654435761) % 1000 AS v
-         FROM range(1000000) t(i);",
-    )
+         FROM range(1000000) t(i);
+         {JOIN_STEP}"
+    ))
     .expect("seed");
-    let shape_bytes: i64 = conn
-        .query_row("SELECT min(length(geom)) FROM countries", [], |r| r.get(0))
-        .expect("shape size");
-    assert!(
-        shape_bytes >= 4500,
-        "each shape is about 4.5 KB: {shape_bytes}"
-    );
+    let matched: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM orders_countries WHERE iso_a3 IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .expect("matched rows");
+    assert_eq!(matched, 900_000, "nine spellings in ten match a country");
 
     // A brush-like filter narrows the rows in both, as a page's selection would.
     let keyed = lowered(
-        &counted_geo("orders", Some("v < 500")),
-        &one_key("orders", "iso_a3", "countries", "iso_a3"),
+        &counted_geo("orders_countries", Some("v < 500")),
+        &one_key("orders_countries", "iso_a3", "countries", "iso_a3"),
     );
-    let plain = "SELECT \"iso_a3\", count(*) FROM orders WHERE v < 500 GROUP BY 1";
+    let plain = "SELECT country, count(*) FROM orders WHERE v < 500 GROUP BY 1";
 
     // One run of each before timing, so neither pays for a cold cache.
     timed(&conn, &keyed);
     timed(&conn, plain);
     let mut keyed_runs = Vec::new();
     let mut plain_runs = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..9 {
         plain_runs.push(timed(&conn, plain));
         keyed_runs.push(timed(&conn, &keyed));
     }

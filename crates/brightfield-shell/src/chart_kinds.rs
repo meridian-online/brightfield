@@ -689,7 +689,6 @@ fn choropleth() -> ChartKind<String> {
             let join = crate::boundaries::CountryJoin {
                 step: crate::boundaries::join_step(SOURCE),
                 key: "iso_a3".to_string(),
-                geometry: "geom".to_string(),
             };
             choropleth_block(&join, bound.name("measure"))
         },
@@ -704,10 +703,10 @@ fn choropleth() -> ChartKind<String> {
 /// is filled by a count, or by the sum of `measure` when one is given, with a
 /// tip, and a `select: toggle` into [`SELECTION`].
 ///
-/// Plain Mosaic: the layer names the joined table and its outline column, as
-/// any Mosaic reader draws it by grouping the rows on the outline. That the
-/// outlines come from the countries through a key is the Protocol's model's to
-/// say, and Brightfield's lowering reads it there.
+/// Plain Mosaic: the layer names the joined table and no attribute of
+/// Brightfield's own. The joined table holds each row's code and not its
+/// outline, which the Protocol's model says comes from the countries through
+/// that code, and Brightfield's lowering reads it there.
 #[must_use]
 pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&str>) -> String {
     let mut out = String::from("params:\n");
@@ -724,9 +723,6 @@ pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&
         yaml_quoted(&join.step),
         join.key
     );
-    if join.geometry != "geom" {
-        let _ = writeln!(out, "      geometry: {}", yaml_quoted(&join.geometry));
-    }
     match measure {
         Some(measure) => {
             let _ = writeln!(out, "      fill: {{ sum: {} }}", yaml_quoted(measure));

@@ -186,7 +186,8 @@ pub enum CountryForm {
 
 /// The column of [`COUNTRIES`] a join matches on, and the column of a joined table that holds it.
 const KEY: &str = "iso_a3";
-/// The column of [`COUNTRIES`] holding each country's outline, which a join carries over.
+/// The column of [`COUNTRIES`] holding each country's outline. A joined table does not carry it:
+/// a map over the join takes each outline from [`COUNTRIES`] through the key.
 const GEOMETRY: &str = "geom";
 
 /// `name` as a SQL identifier, any `"` in it doubled.
@@ -194,9 +195,15 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// The statement of the step that joins `column` of `table` to the bundled countries: every
-/// column and every row of `table` (`every_row_survives_the_join`), with each row's `iso_a3` and
-/// `geom`, both null for a row whose value matched no country.
+/// The query of the step that joins `column` of `table` to the bundled countries: every column
+/// and every row of `table` (`every_row_survives_the_join`), with each row's `iso_a3`, null for a
+/// row whose value matched no country. A code counts as a match only when [`COUNTRIES`] holds its
+/// outline.
+///
+/// The outline itself is not carried over. A map over the join groups its rows by the code and
+/// takes each outline from [`COUNTRIES`] through the relationship [`add_country_join`] records,
+/// so no row holds a copy of its country's shape. [`add_country_join`] records this query as a
+/// table, so a brush on the page reads the codes as stored rather than matching every row again.
 ///
 /// Codes match the value upper-cased and trimmed; names match it lower-cased, trimmed and with its
 /// accents folded, as [`COUNTRY_NAMES`] folds its spellings. A blank value matches nothing. The
@@ -204,24 +211,16 @@ fn quoted(name: &str) -> String {
 /// (`every_row_survives_the_join`).
 #[must_use]
 pub fn country_join_sql(table: &str, column: &str, form: CountryForm) -> String {
-    country_join_sql_as(table, column, form, KEY, GEOMETRY)
+    country_join_sql_as(table, column, form, KEY)
 }
 
-/// [`country_join_sql`], with the code and the outline added under the names `key` and
-/// `geometry`, for a table that already has a column named like one of them.
-fn country_join_sql_as(
-    table: &str,
-    column: &str,
-    form: CountryForm,
-    key: &str,
-    geometry: &str,
-) -> String {
-    let added = |column: &str, name: &str| {
-        if column == name {
-            format!("k.{column}")
-        } else {
-            format!("k.{column} AS {}", quoted(name))
-        }
+/// [`country_join_sql`], with the code added under the name `key`, for a table that already has
+/// a column named `iso_a3`.
+fn country_join_sql_as(table: &str, column: &str, form: CountryForm, key: &str) -> String {
+    let added = if key == KEY {
+        format!("k.{KEY}")
+    } else {
+        format!("k.{KEY} AS {}", quoted(key))
     };
     let value = format!("t.{}", quoted(column));
     let (matched, keys) = match form {
@@ -234,7 +233,7 @@ fn country_join_sql_as(
             (
                 format!("upper(trim({value}))"),
                 format!(
-                    "SELECT {code} AS match_key, min({KEY}) AS {KEY}, arg_min({GEOMETRY}, {KEY}) AS {GEOMETRY} \
+                    "SELECT {code} AS match_key, min({KEY}) AS {KEY} \
                      FROM {countries} WHERE {code} IS NOT NULL GROUP BY {code}",
                     countries = quoted(COUNTRIES)
                 ),
@@ -243,9 +242,9 @@ fn country_join_sql_as(
         CountryForm::Name => (
             format!("strip_accents(lower(trim({value})))"),
             format!(
-                "SELECT n.name_key AS match_key, c.{KEY}, c.{GEOMETRY} \
+                "SELECT n.name_key AS match_key, n.{KEY} \
                  FROM (SELECT name_key, min({KEY}) AS {KEY} FROM {names} GROUP BY name_key) AS n \
-                 JOIN (SELECT {KEY}, min({GEOMETRY}) AS {GEOMETRY} FROM {countries} GROUP BY {KEY}) AS c \
+                 JOIN (SELECT DISTINCT {KEY} FROM {countries}) AS c \
                  ON c.{KEY} = n.{KEY}",
                 names = quoted(COUNTRY_NAMES),
                 countries = quoted(COUNTRIES)
@@ -253,10 +252,8 @@ fn country_join_sql_as(
         ),
     };
     format!(
-        "SELECT t.*, {}, {} FROM {} AS t LEFT JOIN ({keys}) AS k \
+        "SELECT t.*, {added} FROM {} AS t LEFT JOIN ({keys}) AS k \
          ON k.match_key = NULLIF({matched}, '')",
-        added(KEY, key),
-        added(GEOMETRY, geometry),
         quoted(table)
     )
 }
@@ -266,7 +263,7 @@ pub(crate) fn join_step(table: &str) -> String {
     format!("{table}_{COUNTRIES}")
 }
 
-/// What [`add_country_join`] made: the step, and the names of the two columns it adds.
+/// What [`add_country_join`] made: the step, and the name of the column it adds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CountryJoin {
     /// The step, `<table>_countries`.
@@ -274,20 +271,39 @@ pub struct CountryJoin {
     /// The column holding each row's matched three-letter code: `iso_a3`, unless the table has
     /// a column of that name already.
     pub key: String,
-    /// The column holding each row's country outline: `geom`, unless the table has a column of
-    /// that name already.
-    pub geometry: String,
+}
+
+/// The statement [`add_country_join`] records for `join`: a table of what
+/// [`country_join_sql_as`] states.
+fn join_statement(join: &CountryJoin, table: &str, column: &str, form: CountryForm) -> String {
+    format!(
+        "CREATE OR REPLACE TABLE {} AS\n{}",
+        quoted(&join.step),
+        country_join_sql_as(table, column, form, &join.key)
+    )
+}
+
+/// The statement [`add_country_join`] records to join `column` of `table`, a table with no
+/// column of its own named `iso_a3`, to the countries: what [`country_join_sql`] states, made the
+/// table `<table>_countries`. The step's model file holds it and a newline.
+#[must_use]
+pub fn country_join_statement(table: &str, column: &str, form: CountryForm) -> String {
+    let join = CountryJoin {
+        step: join_step(table),
+        key: KEY.to_string(),
+    };
+    join_statement(&join, table, column, form)
 }
 
 /// Join `column` of `table`, a table of the Protocol in `dir`, to the bundled countries: add the
 /// countries if they are not there ([`add_countries`]), record the step `<table>_countries`, a
-/// view of what [`country_join_sql`] states, and record in the Protocol's model that the step
-/// takes its outlines from [`COUNTRIES`] through the code it adds, so a map over it groups by the
-/// code ([`geometry_keys`]).
+/// table of what [`country_join_sql`] states ([`country_join_statement`]), and record in the
+/// Protocol's model that the step takes its outlines from [`COUNTRIES`] through the code it adds,
+/// so a map over it groups by the code ([`geometry_keys`]).
 ///
 /// The table must have been made, since its columns are read first: a table with a column named
-/// `iso_a3` or `geom` of its own keeps it, and the join adds its column under a free name
-/// instead, `iso_a3_matched` or the next free one
+/// `iso_a3` of its own keeps it, and the join adds its column under a free name instead,
+/// `iso_a3_matched` or the next free one
 /// (`a_column_named_like_the_joins_own_keeps_its_name`).
 ///
 /// A step of that name already in the Protocol is reused when it is the statement this function
@@ -325,13 +341,8 @@ pub fn add_country_join(
     let join = CountryJoin {
         step: join_step(table),
         key: free(KEY),
-        geometry: free(GEOMETRY),
     };
-    let statement = format!(
-        "CREATE OR REPLACE VIEW {} AS\n{}",
-        quoted(&join.step),
-        country_join_sql_as(table, column, form, &join.key, &join.geometry)
-    );
+    let statement = join_statement(&join, table, column, form);
     let steps = existing_steps(dir)?;
     let present = match steps.iter().find(|(name, _)| *name == join.step) {
         None => false,
@@ -410,8 +421,9 @@ fn records(dir: &Path, model: Option<&str>, statement: &str) -> bool {
         .is_some_and(|have| have == format!("{statement}\n"))
 }
 
-/// The key the extras of a relationship's Meridian metadata name the geometry column under,
-/// which marks the relationship as the one a joined table takes its outlines through.
+/// The key the extras of a relationship's Meridian metadata name the geometry column of the
+/// table of shapes under, the relationship's `to`, which marks the relationship as the one a
+/// joined table takes its outlines through.
 const GEOMETRY_EXTRA: &str = "geometry";
 /// The key the extras name the analyst's own column under, the one the join matched.
 const SOURCE_COLUMN_EXTRA: &str = "source_column";
@@ -457,7 +469,7 @@ fn record_relationship(dir: &Path, join: &CountryJoin, column: &str) -> Result<(
         name = format!("{base}_{n}");
     }
     let mut other = serde_json::Map::new();
-    other.insert(GEOMETRY_EXTRA.to_string(), join.geometry.clone().into());
+    other.insert(GEOMETRY_EXTRA.to_string(), GEOMETRY.into());
     other.insert(SOURCE_COLUMN_EXTRA.to_string(), column.into());
     model.relationships.push(Relationship {
         name,

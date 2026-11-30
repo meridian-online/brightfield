@@ -172,11 +172,17 @@ impl Window {
     }
 
     fn frame(&mut self) {
+        self.input(Vec::new());
+    }
+
+    /// One frame that hears `events`.
+    fn input(&mut self, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1280.0, 820.0),
             )),
+            events,
             ..Default::default()
         };
         let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
@@ -972,7 +978,7 @@ const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::ONLINE_RETAIL,
         2,
-        "e043b57801e571015fa66dc99ce85e91faa3dca4d43954ff296bf81e1dd842b0",
+        "789f16402a91585edf60da882912acfd6f2b6ffabd4670aa281fdb07f5e6a76d",
     ),
     (
         starts::EPOCH_AI_MODELS,
@@ -1641,6 +1647,28 @@ fn the_retail_start_has_a_choropleth_beside_its_country_bar_over_a_cut_of_its_or
     );
 }
 
+/// **The retail start's join is the step a choropleth records**: its model file is the statement
+/// `add_country_join` writes for the orders' country names, a table that holds each order's code
+/// and no copy of its country's outline.
+#[test]
+fn the_retail_starts_join_is_the_recorded_step() {
+    use brightfield_shell::boundaries::{country_join_statement, CountryForm};
+    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("a shipped Protocol");
+    let (_, bytes) = protocol
+        .files
+        .iter()
+        .find(|(path, _)| *path == "models/05_retail_orders_countries.sql")
+        .expect("the start ships its join");
+    assert_eq!(
+        std::str::from_utf8(bytes).expect("text"),
+        format!(
+            "{}\n",
+            country_join_statement("retail_orders", "country", CountryForm::Name)
+        )
+    );
+}
+
 /// **The retail start's folder, opened again, opens on its panels**, by its folder or by its
 /// manifest, through the window's own open, once trusted: the model file its country join holds
 /// does not make it an own-files Protocol, which would open in the model pane.
@@ -1730,4 +1758,109 @@ fn the_retail_start_has_a_choropleth_beside_its_country_bar() {
     let _config = datasets_into_scratch("retail_choropleth");
     let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
     assert_retail_choropleth(start.protocol.as_ref().expect("it is a Protocol start"));
+}
+
+/// **A press on a backdrop country under the earthquake map's axis is the axis's.** The countries
+/// drawn behind the points answer no press, with no tip and no selection of their own, so a click
+/// where x's line reaches into the data area over Antarctica, with no earthquake under it, opens
+/// x's `range`, as it does over open sea.
+#[test]
+fn a_press_on_a_backdrop_country_under_the_axis_is_the_axis() {
+    use brightfield_shell::shelf::{ListTab, RANGE_ROW};
+    use brightfield_workbench::channel::ShelfChannel;
+    let _config = datasets_into_scratch("earthquake_axis_press");
+    let start = starts::find(starts::USGS_EARTHQUAKES).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("it is a Protocol start");
+    let mut win = Window::open(runner());
+    win.take_and_land(protocol);
+    let origin = win
+        .app
+        .composed_plot_rects()
+        .first()
+        .expect("the map drew")
+        .min;
+    let (shapes, axis, rect) = {
+        let doc = win.app.chart_doc();
+        assert!(doc.axis_targets_live, "fixture check: the axes are targets");
+        let map = &doc.composed.plots[0];
+        let shapes = map
+            .shapes
+            .clone()
+            .expect("fixture check: the map draws countries");
+        assert!(!shapes.tip, "fixture check: the backdrop has no tip");
+        (shapes, map.axes.x.expect("x drew an axis"), map.rect)
+    };
+    // Along x's line, 3 px inside the data area, a point over a country with no earthquake near.
+    let y = axis.line.y1 - 5.0 - 3.0;
+    let mut on_land = None;
+    let mut x = axis.line.x0 + 2.0;
+    while x < axis.line.x1 && on_land.is_none() {
+        let local = kurbo::Point::new(x, y);
+        if shapes
+            .row_at(&rect, kurbo::Point::new(rect.x + x, rect.y + y))
+            .is_some()
+        {
+            let at = origin + egui::vec2(local.x as f32, local.y as f32);
+            win.input(vec![egui::Event::PointerMoved(at)]);
+            win.settle();
+            if win.app.chart_doc().hover_readout.is_none() {
+                on_land = Some(at);
+            }
+        }
+        x += 4.0;
+    }
+    let at = on_land.expect("fixture check: Antarctica lies under x's line, away from the points");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    win.input(vec![button(true)]);
+    win.input(vec![button(false)]);
+    win.settle();
+    let open = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|list| Some((list.channel(), list.tab(), list.setting_cursor()?.name)));
+    assert_eq!(
+        open,
+        Some((ShelfChannel::X, ListTab::Settings, RANGE_ROW)),
+        "a click on a backdrop country in x's line reach at {at:?}"
+    );
+}
+
+/// **The retail start's two columns end together**: the plots of its right-hand column, the bars
+/// and the map, are declared as tall in all as the hero beside them, so its first screen drawn at
+/// its own size has no column running past the other.
+#[test]
+fn the_retail_starts_two_columns_end_together() {
+    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("a shipped Protocol");
+    let (_, bytes) = protocol
+        .files
+        .iter()
+        .find(|(path, _)| *path == "panels/dashboard.yaml")
+        .expect("the start ships its panel");
+    let panel: serde_yaml::Value = serde_yaml::from_slice(bytes).expect("the panel parses");
+    let heights: Vec<u64> = panel["hconcat"]
+        .as_sequence()
+        .expect("two columns")
+        .iter()
+        .map(|column| {
+            column["vconcat"]
+                .as_sequence()
+                .expect("a column of plots")
+                .iter()
+                .map(|plot| {
+                    plot["height"]
+                        .as_u64()
+                        .expect("each plot declares its height")
+                })
+                .sum()
+        })
+        .collect();
+    assert_eq!(heights.len(), 2, "{heights:?}");
+    assert_eq!(heights[0], heights[1], "the columns' heights: {heights:?}");
 }
