@@ -308,3 +308,149 @@ fn enter_picks_the_cell_the_arrows_moved_to() {
         draft.name
     );
 }
+
+/// The paths of the plots the chart document's page holds, in order.
+fn plot_paths(win: &scenes::Window) -> Vec<String> {
+    win.app
+        .chart_doc()
+        .composed
+        .plots
+        .iter()
+        .map(|p| p.path.clone())
+        .collect()
+}
+
+/// Where the open place shown as `label` was drawn.
+fn place_at(win: &scenes::Window, label: &str) -> egui::Pos2 {
+    win.app
+        .places_drawn()
+        .iter()
+        .find(|p| p.label.starts_with(label))
+        .unwrap_or_else(|| panic!("no place {label:?} is drawn"))
+        .rect
+        .left_center()
+        + egui::vec2(24.0, 0.0)
+}
+
+#[test]
+fn closing_an_untouched_drafts_place_puts_the_dashboard_back() {
+    let mut win = scenes::data_file();
+    let before = win.app.canvas_holds().clone();
+    assert!(matches!(before, CanvasHolds::Dashboard { .. }));
+    let plots = plot_paths(&win);
+    let table = held(&win);
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    win.press("cmd-w");
+    assert_eq!(win.app.canvas_holds(), &before, "the dashboard is not back");
+    assert!(win.app.draft().is_none(), "the draft stayed");
+    assert_eq!(plot_paths(&win), plots, "the dashboard's page is not back");
+}
+
+#[test]
+fn going_back_to_the_charts_place_puts_the_dashboard_back() {
+    let mut win = scenes::data_file();
+    let before = win.app.canvas_holds().clone();
+    let plots = plot_paths(&win);
+    let table = held(&win);
+    let ctx = win.ctx.clone();
+    assert!(win.app.open_draft(&ctx, &table));
+    win.settle();
+    let dashboard = place_at(&win, "dashboard");
+    win.click(dashboard);
+    assert_eq!(win.app.canvas_holds(), &before, "the dashboard is not back");
+    assert!(win.app.draft().is_none(), "the draft stayed");
+    assert_eq!(plot_paths(&win), plots, "the dashboard's page is not back");
+}
+
+#[test]
+fn a_picked_draft_is_not_left() {
+    let (mut win, table) = drafted();
+    let ctx = win.ctx.clone();
+    assert!(win.app.pick_suggestion(&ctx, 0));
+    win.settle();
+    let dashboard = place_at(&win, "dashboard");
+    win.click(dashboard);
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Draft {
+            table: table.clone()
+        },
+        "the canvas left an edited draft"
+    );
+    assert!(win.app.draft().is_some_and(|d| d.picked), "the draft went");
+    assert!(
+        win.drawn.iter().any(|(_, t)| t.contains("stays open")),
+        "no sentence said why the draft stayed: {}",
+        win.said()
+    );
+    win.press("cmd-w");
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }),
+        "closing the edited draft's place left it"
+    );
+    assert!(
+        win.app.draft().is_some(),
+        "closing dropped the edited draft"
+    );
+}
+
+#[test]
+fn an_untouched_draft_over_other_unsaved_work_is_not_left() {
+    let (mut win, _) = drafted();
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: None,
+            order: Some("median_income".into()),
+        });
+    assert!(win.app.chart_doc().grid_view_unrecorded());
+    win.settle();
+    win.press("cmd-w");
+    assert!(
+        win.app.chart_doc().grid_view_unrecorded(),
+        "closing the draft dropped the grid's order"
+    );
+    assert!(
+        win.app.draft().is_some(),
+        "the draft went over unsaved work"
+    );
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, t)| t.contains("Save or discard your changes")),
+        "no sentence said why: {}",
+        win.said()
+    );
+}
+
+#[test]
+fn a_landed_run_keeps_the_four_square_over_its_draft() {
+    let (mut win, _) = drafted();
+    win.app
+        .set_grid_layout(brightfield_shell::app::GridLayout::Columns);
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run did not start");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    while win.app.run_in_progress() {
+        assert!(std::time::Instant::now() < deadline, "the run did not land");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.settle();
+    }
+    win.settle();
+    assert!(
+        win.app.chart_doc().tile_columns().is_empty(),
+        "the landed run gave the chart draft the table's tiles"
+    );
+    assert_eq!(
+        win.app.drawn_grid_layout(),
+        brightfield_shell::app::GridLayout::Rows,
+        "the draft's grid is drawn as transposed rows"
+    );
+    assert!(
+        win.app.four_square_cells().is_some(),
+        "the four-square is gone after the run: {}",
+        win.said()
+    );
+}

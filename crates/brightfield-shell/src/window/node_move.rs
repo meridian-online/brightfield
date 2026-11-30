@@ -21,8 +21,8 @@ use crate::one_step::ColumnFacts;
 use crate::protocol::NodeView;
 
 use super::{
-    wire_columns, AssetId, Boot, CanvasHolds, Leaving, MeridianApp, Notification, NotificationId,
-    Overlay, Severity, Toast,
+    AssetId, Boot, CanvasHolds, Leaving, MeridianApp, Notification, NotificationId, Overlay,
+    Severity, Toast,
 };
 
 /// What the window keeps while it holds a node other than the table the file
@@ -46,6 +46,20 @@ pub(super) struct Moved {
     /// draft chart over the node reads.
     rows: std::path::PathBuf,
     profiles: Vec<brightfield_engine::ColumnProfile>,
+}
+
+/// **The profiles of the held node's columns**: the moved-to node's, while the
+/// window holds one, and the data file's otherwise. What the shelf checks a
+/// column against, since a move changes the held node and leaves the
+/// Protocol's source as it was.
+pub(super) fn held_profiles<'a>(
+    moved: Option<&'a Moved>,
+    model: &'a crate::protocol::ProtocolModel,
+) -> &'a [brightfield_engine::ColumnProfile] {
+    match moved {
+        Some(moved) => &moved.profiles,
+        None => model.source().map_or(&[], |s| s.profiles.as_slice()),
+    }
 }
 
 /// The banner that says a move could not read a node's rows.
@@ -389,11 +403,7 @@ impl MeridianApp {
             rows,
             profiles,
         });
-        wire_columns(
-            &mut self.charts.doc,
-            &self.protocol.doc.model,
-            &self.charts.inspector_table,
-        );
+        self.wire_chart_columns();
         Ok(true)
     }
 
@@ -452,11 +462,7 @@ impl MeridianApp {
         );
         let page = model.dashboard().cloned();
         model.set_held_chart(page);
-        wire_columns(
-            &mut self.charts.doc,
-            &self.protocol.doc.model,
-            &self.charts.inspector_table,
-        );
+        self.wire_chart_columns();
         Ok(())
     }
 

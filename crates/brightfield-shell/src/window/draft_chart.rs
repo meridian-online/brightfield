@@ -32,6 +32,12 @@ fn leave_refused_sentence(name: &str) -> String {
     format!("{name} has edits no file holds, so it stays open.")
 }
 
+/// What leaving an untouched draft says while the document holds other work
+/// no file does: a grid view, a kept statement, a step being removed.
+fn work_refused_sentence(name: &str) -> String {
+    format!("Save or discard your changes before leaving {name}.")
+}
+
 impl MeridianApp {
     /// The draft chart the chart document holds, when it holds one.
     #[must_use]
@@ -295,23 +301,47 @@ impl MeridianApp {
         self.charts.four_square = None;
         if let Some(stash) = self.charts.draft_stash.take() {
             self.charts.doc.unstash(stash);
-            wire_columns(
-                &mut self.charts.doc,
-                &self.protocol.doc.model,
-                &self.charts.inspector_table,
-            );
+            self.wire_chart_columns();
+        }
+    }
+
+    /// **Hand the chart document the held table's columns**, as each document
+    /// swap and each fresh layout of the Protocol does, keeping a chart draft's
+    /// one plot clear of the table's dashboard tiles: a chart draft has no tile
+    /// column, so its grid is never drawn as the transposed rows of one.
+    pub(super) fn wire_chart_columns(&mut self) {
+        wire_columns(
+            &mut self.charts.doc,
+            &self.protocol.doc.model,
+            &self.charts.inspector_table,
+        );
+        if self
+            .charts
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.kind == DraftKind::Chart)
+        {
+            self.charts.doc.set_tile_columns(Vec::new());
         }
     }
 
     /// **Close the draft**, as its place is closed: a draft nothing was done
     /// to goes, and the chart it took the place of comes back. An edited draft
-    /// stays, and a toast says why. Answers whether it went.
+    /// stays, and a toast says why; so does an untouched one while the document
+    /// holds other work no file does, which putting the chart back would drop.
+    /// Answers whether it went.
     pub(super) fn close_draft(&mut self) -> bool {
         let Some(draft) = self.charts.draft.as_ref() else {
             return true;
         };
-        if draft.picked {
-            let sentence = leave_refused_sentence(&draft.name);
+        let refused = if draft.picked {
+            Some(leave_refused_sentence(&draft.name))
+        } else if self.charts.doc.has_unsaved_work() {
+            Some(work_refused_sentence(&draft.name))
+        } else {
+            None
+        };
+        if let Some(sentence) = refused {
             self.toasts.push(Toast::new(Severity::Warning, sentence));
             return false;
         }
@@ -404,10 +434,11 @@ impl MeridianApp {
         vec![label, name]
     }
 
-    /// The sentence that refuses to save over a draft, which has no file of
-    /// its own yet. `None` while the document holds no draft.
+    /// The sentence that refuses to save over an edited draft, which has no
+    /// file of its own yet. `None` while the document holds no draft, or an
+    /// untouched one, so Save writes the Protocol's own pending work.
     pub(super) fn draft_save_refusal(&self) -> Option<String> {
-        let draft = self.charts.draft.as_ref()?;
+        let draft = self.charts.draft.as_ref().filter(|d| d.picked)?;
         Some(format!(
             "{} has no file of its own yet, so this Save does not write it.",
             draft.name

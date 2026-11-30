@@ -8470,6 +8470,9 @@ impl MeridianApp {
                 });
             // The band over the grid or chart of a node whose rows are a
             // sample.
+            // The held node's column profiles, which the shelf's settings read.
+            let held_table: Vec<brightfield_engine::ColumnProfile> =
+                node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).to_vec();
             let sample_note = match &canvas_holds {
                 CanvasHolds::View {
                     node,
@@ -9109,11 +9112,7 @@ impl MeridianApp {
                             if !latched {
                                 canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
                             }
-                            let table: &[brightfield_engine::ColumnProfile] = protocol
-                                .doc
-                                .model
-                                .source()
-                                .map_or(&[], |s| s.profiles.as_slice());
+                            let table: &[brightfield_engine::ColumnProfile] = held_table.as_slice();
                             charts.shelf.list_channel =
                                 protocol.doc.model.column_list().map(|l| l.channel());
                             // A statement's rows on the statement form are of no
@@ -10840,12 +10839,7 @@ impl MeridianApp {
             if let Some(band) = self.charts.shelf.band.as_mut() {
                 band.set_channels(channels.clone());
             }
-            let table = self
-                .protocol
-                .doc
-                .model
-                .source()
-                .map_or(&[][..], |s| s.profiles.as_slice());
+            let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
             if let Some(settings) = hero_axis_settings(&self.charts.doc, &channels, table) {
                 self.protocol.doc.model.set_column_list_settings(settings);
             }
@@ -11088,12 +11082,8 @@ impl MeridianApp {
                         channel,
                         band.channels().clone(),
                     );
-                    let table = self
-                        .protocol
-                        .doc
-                        .model
-                        .source()
-                        .map_or(&[][..], |s| s.profiles.as_slice());
+                    let table =
+                        node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
                     if let Some(settings) =
                         hero_axis_settings(&self.charts.doc, band.channels(), table)
                     {
@@ -11135,12 +11125,8 @@ impl MeridianApp {
         let Some(band) = self.charts.shelf.band.as_mut() else {
             return;
         };
-        let table: &[brightfield_engine::ColumnProfile] = self
-            .protocol
-            .doc
-            .model
-            .source()
-            .map_or(&[], |s| s.profiles.as_slice());
+        let table: &[brightfield_engine::ColumnProfile] =
+            node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
         let mut moved: Option<(ShelfChannel, String)> = None;
         // Whether the batch leaves the list closed — the last report that
         // decides it wins. Closed once the batch is read, because the profile
@@ -11382,12 +11368,8 @@ impl MeridianApp {
         if graph_on_canvas || self.charts.shelf.drawn.is_none() {
             return;
         }
-        let table: &[brightfield_engine::ColumnProfile] = self
-            .protocol
-            .doc
-            .model
-            .source()
-            .map_or(&[], |s| s.profiles.as_slice());
+        let table: &[brightfield_engine::ColumnProfile] =
+            node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
         self.charts.shelf.chip_preview = None;
         self.charts
             .doc
@@ -11414,12 +11396,8 @@ impl MeridianApp {
                 if self.charts.shelf.chip_preview.as_ref() == Some(&(channel, column.clone())) {
                     return;
                 }
-                let table: &[brightfield_engine::ColumnProfile] = self
-                    .protocol
-                    .doc
-                    .model
-                    .source()
-                    .map_or(&[], |s| s.profiles.as_slice());
+                let table: &[brightfield_engine::ColumnProfile] =
+                    node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
                 self.charts
                     .doc
                     .preview_shelf_column(HERO_PLOT, channel, &column, table);
@@ -12991,11 +12969,7 @@ impl MeridianApp {
                 }
                 self.say_folder_refused();
                 self.say_refused(Ask::Not);
-                wire_columns(
-                    &mut self.charts.doc,
-                    &self.protocol.doc.model,
-                    &self.charts.inspector_table,
-                );
+                self.wire_chart_columns();
             }
             Err(e) => eprintln!("the Protocol could not be laid out with its typed steps: {e}"),
         }
@@ -15773,11 +15747,7 @@ impl MeridianApp {
         // later default that read a wired column would want the order
         // reversed, and that is the cost if this placement turns out wrong.
         self.documents_changed();
-        wire_columns(
-            &mut self.charts.doc,
-            &self.protocol.doc.model,
-            &self.charts.inspector_table,
-        );
+        self.wire_chart_columns();
         if let Some(index) = open_panel {
             self.open_panel_with_grid(index);
         }
@@ -18970,11 +18940,7 @@ impl MeridianApp {
                 self.apply_rail_defaults();
                 self.say_folder_refused();
                 self.say_refused(Ask::Not);
-                wire_columns(
-                    &mut self.charts.doc,
-                    &self.protocol.doc.model,
-                    &self.charts.inspector_table,
-                );
+                self.wire_chart_columns();
             }
             Err(e) => eprintln!("the saved Protocol could not be taken on: {e}"),
         }
@@ -20004,11 +19970,7 @@ impl MeridianApp {
                 self.hold_moved_node(true);
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);
-                wire_columns(
-                    &mut self.charts.doc,
-                    &self.protocol.doc.model,
-                    &self.charts.inspector_table,
-                );
+                self.wire_chart_columns();
             }
             Err(e) => eprintln!("the Protocol could not be rebuilt after its run: {e}"),
         }
