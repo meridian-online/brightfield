@@ -471,3 +471,22 @@ fn e_on_a_chart_that_draws_no_shelf_says_its_sentence() {
         win.said()
     );
 }
+
+#[test]
+fn e_on_a_single_pane_chart_says_its_sentence() {
+    // A live chart drawn as one picture in one pane draws no band, with the
+    // shelf on and the hero's spec to read.
+    let mut win = scenes::live_chart("crossfilter.yaml");
+    win.app.set_shelf_band_drawn(true);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    assert!(win.app.shelf_band().is_none(), "the chart drew a band");
+    let sentence = missing(&win, "set-channel");
+    win.press("e");
+    assert!(!win.answered.contains(&"set-channel"));
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}

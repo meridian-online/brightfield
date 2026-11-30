@@ -11708,11 +11708,14 @@ impl MeridianApp {
             self.fetching.is_none() && self.data_file_to_reload().is_some(),
             Condition::FileToReload,
         );
-        // The band is drawn where `carve_shelf_band` draws it: the shelf on and
-        // the hero's channels to read. The band itself outlives a chart that
-        // draws none, so it is not asked.
+        // The band is drawn where `carve_shelf_band` draws it: in the hero's
+        // pane group, with the shelf on and the hero's channels to read. A
+        // chart drawn as one picture in one pane draws none, and the band
+        // itself outlives a chart that draws none, so it is not asked.
         when(
-            self.charts.shelf.enabled && hero_shelf_channels(&self.charts.doc).is_some(),
+            self.charts.shelf.enabled
+                && self.charts.doc.stacked_tiles().is_some()
+                && hero_shelf_channels(&self.charts.doc).is_some(),
             Condition::ShelfDrawn,
         );
         // A run of the document open now, which Run would start a second of.
@@ -14389,7 +14392,13 @@ impl MeridianApp {
                 // set-channel hands the hero pane's keys to the shelf band, as
                 // `e` does with the pane focused.
                 Request::Verb(verb) if verb.as_str() == "set-channel" => {
-                    taken = !graph_on_canvas && self.charts.shelf.band.is_some();
+                    // Read as `ShelfDrawn` is, not off the band, which
+                    // outlives a chart that draws none.
+                    taken = !graph_on_canvas
+                        && matches!(
+                            self.availability_of("set-channel"),
+                            Some(brightfield_keys::Availability::Available)
+                        );
                     if taken {
                         self.ws_mut().set_focus(PaneKey::new(CHART));
                         self.charts.shelf.holds = true;
