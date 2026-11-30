@@ -1297,8 +1297,8 @@ pub struct ChartDoc {
     pub protocol_tables: Vec<String>,
     /// What this document is drawn over, when it is a chart or dashboard read
     /// from its own file in a Protocol's `charts/` or `dashboards/` folder:
-    /// what its versions are read with. `None` for every other document;
-    /// cleared by [`ChartDoc::open`].
+    /// what its versions and an outside edit are read with. Set where such a
+    /// file is opened; cleared by [`ChartDoc::open`].
     pub drawn_over: Option<crate::dashboard_file::DrawnOver>,
     /// Whether this document is a draft chart a cell was picked on, which no
     /// file holds: work [`Self::has_unsaved_work`] counts. Set by the window

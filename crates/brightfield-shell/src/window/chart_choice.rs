@@ -103,8 +103,9 @@ impl MeridianApp {
     ///
     /// While the model or a Protocol's panel tiles hold the window, the one
     /// chart Chart shows is the one held over the held table, put back on the
-    /// canvas as it is: nothing else opens there, and `ChartOpens` greys
-    /// Chart with its sentence otherwise.
+    /// canvas as it is; `ChartOpens` greys Chart there with its sentence
+    /// otherwise
+    /// (`chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why`).
     pub(super) fn show_chart_over(&mut self, ctx: &egui::Context, focus: &FocusedNode) -> bool {
         if !self.places_shown() {
             let Some((node, table)) = self.chart_held_over(focus) else {
