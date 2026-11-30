@@ -66,7 +66,7 @@ pub const LOCKED_RETRY_EVERY: Duration = Duration::from_secs(5);
 
 /// How long a changed cell size has to hold before the tiles are composed at
 /// it, so a window being dragged wider composes once, when the drag rests.
-const RESIZE_SETTLE: Duration = Duration::from_millis(150);
+pub(crate) const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 
 /// The verb a not-run Protocol's Run asks for: the window's own.
 const RUN_VERB: &str = crate::window::RUN_PROTOCOL;

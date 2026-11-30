@@ -916,6 +916,18 @@ fn removal_words(step: &str) -> String {
     format!("Removed step \u{b7} {step}")
 }
 
+/// A chart document's chart, taken out while a draft is drawn in its place:
+/// what [`ChartDoc::unstash`] puts back.
+pub(crate) struct ChartStash {
+    composed: Composed,
+    live: Option<LiveDashboard>,
+    spec_path: Option<std::path::PathBuf>,
+    authored: Option<Authored>,
+    stacked_tiles: Option<usize>,
+    unread_chart: Option<std::path::PathBuf>,
+    protocol_tables: Vec<String>,
+}
+
 /// The chart view's **document**: the composited dashboard, the canvas it
 /// rasters into, and the chart state the panes read.
 ///
@@ -1282,6 +1294,10 @@ pub struct ChartDoc {
     /// added, which [`Self::save_chart_at`] takes out of what it writes. Empty
     /// for every other document; cleared by [`ChartDoc::open`].
     pub protocol_tables: Vec<String>,
+    /// Whether this document is a draft chart a cell was picked on, which no
+    /// file holds: work [`Self::has_unsaved_work`] counts. Set by the window
+    /// through [`Self::mark_draft_edited`]; cleared by [`ChartDoc::open`].
+    draft_edited: bool,
     /// The work this document has in flight — engine queries mark themselves
     /// here, and the shell's one activity indicator reports from it. See
     /// `brightfield_workbench::activity` for why a synchronous query never
@@ -1693,6 +1709,7 @@ impl ChartDoc {
             authored: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
             live: None,
@@ -1781,6 +1798,7 @@ impl ChartDoc {
             authored: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
             live: None,
@@ -1861,6 +1879,7 @@ impl ChartDoc {
         self.authored = None;
         self.spec_path = None;
         self.protocol_tables.clear();
+        self.draft_edited = false;
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
         self.column_facts = std::rc::Rc::default();
@@ -1931,6 +1950,39 @@ impl ChartDoc {
         self.watch.watch(Some(spec), data);
     }
 
+    /// Mark this document a draft chart a cell was picked on: no file holds
+    /// it, so it is unsaved work until a document replaces it.
+    pub fn mark_draft_edited(&mut self) {
+        self.draft_edited = true;
+    }
+
+    /// **Take this document's chart out**, so a draft can be drawn in its place
+    /// and the chart put back as it was by [`Self::unstash`]. The document is
+    /// left empty, for [`ChartDoc::open`] to fill.
+    pub(crate) fn stash(&mut self) -> ChartStash {
+        ChartStash {
+            composed: std::mem::replace(&mut self.composed, Composed::empty()),
+            live: self.live.take(),
+            spec_path: self.spec_path.take(),
+            authored: self.authored.take(),
+            stacked_tiles: self.stacked_tiles.take(),
+            unread_chart: self.unread_chart.take(),
+            protocol_tables: std::mem::take(&mut self.protocol_tables),
+        }
+    }
+
+    /// Put back the chart [`Self::stash`] took out, as a document opened anew.
+    pub(crate) fn unstash(&mut self, stash: ChartStash) {
+        self.open(stash.composed);
+        self.live = stash.live;
+        self.spec_path = stash.spec_path;
+        self.authored = stash.authored;
+        self.stacked_tiles = stash.stacked_tiles;
+        self.unread_chart = stash.unread_chart;
+        self.protocol_tables = stash.protocol_tables;
+        self.wire_watch();
+    }
+
     /// Put a live, session-holding dashboard behind this document — the boot
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
@@ -1968,7 +2020,8 @@ impl ChartDoc {
     }
 
     /// Whether the document holds work no file does: an edit made since the
-    /// last Save ([`Self::has_unsaved_edit`]), an applied grid view not yet
+    /// last Save ([`Self::has_unsaved_edit`]), a draft chart a cell was picked
+    /// on ([`Self::mark_draft_edited`]), an applied grid view not yet
     /// recorded ([`Self::grid_view_unrecorded`]), a statement kept from the
     /// palette ([`Self::typed_steps`]), or a step removed from the spine
     /// ([`Self::removing_steps`]). The one definition every reader of
@@ -1976,6 +2029,7 @@ impl ChartDoc {
     #[must_use]
     pub fn has_unsaved_work(&self) -> bool {
         self.has_unsaved_edit()
+            || self.draft_edited
             || self.grid_view_unrecorded()
             || !self.typed.is_empty()
             || !self.removing.is_empty()

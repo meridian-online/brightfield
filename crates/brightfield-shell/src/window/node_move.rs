@@ -42,6 +42,10 @@ pub(super) struct Moved {
     /// The URLs whose first rows a sample read, when the node's rows came
     /// from a sampled run rather than the whole one.
     sample: Option<Vec<String>>,
+    /// The file the node's rows were copied to, and their profiles: what a
+    /// draft chart over the node reads.
+    rows: std::path::PathBuf,
+    profiles: Vec<brightfield_engine::ColumnProfile>,
 }
 
 /// The banner that says a move could not read a node's rows.
@@ -225,6 +229,7 @@ impl MeridianApp {
             CanvasHolds::Dashboard { node, table } => {
                 model.held_chart() == Some(node) && model.table() == Some(table)
             }
+            CanvasHolds::Draft { table } => model.table() == Some(table),
             CanvasHolds::Graph | CanvasHolds::Chart => true,
         }
     }
@@ -360,6 +365,8 @@ impl MeridianApp {
         opened.protocol.model_grid = None;
         let columns = opened.protocol.columns.clone();
         let tiles = opened.protocol.tiles.clone();
+        let profiles = opened.protocol.profiles.clone();
+        let rows = std::path::absolute(file).unwrap_or_else(|_| file.clone());
         self.adopt_chart_of(Boot::of_opened_file(opened));
         let model = &mut self.protocol.doc.model;
         let (opened_as, opened_columns, opened_tiles) = match self.moved.take() {
@@ -379,6 +386,8 @@ impl MeridianApp {
             columns,
             tiles,
             sample,
+            rows,
+            profiles,
         });
         wire_columns(
             &mut self.charts.doc,
@@ -530,6 +539,15 @@ impl MeridianApp {
     pub(super) fn sample_note(&self) -> Option<String> {
         let urls = self.moved.as_ref()?.sample.as_ref()?;
         Some(crate::node_preview::sample_note(urls))
+    }
+
+    /// The file the moved-to node's rows were copied to, and their profiles,
+    /// while the window holds a node it moved to.
+    pub(super) fn moved_rows(
+        &self,
+    ) -> Option<(&std::path::Path, &[brightfield_engine::ColumnProfile])> {
+        let moved = self.moved.as_ref()?;
+        Some((moved.rows.as_path(), moved.profiles.as_slice()))
     }
 
     /// Whether the window holds a node it moved to. Save writes no chart for

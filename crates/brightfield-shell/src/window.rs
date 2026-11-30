@@ -1214,6 +1214,16 @@ pub enum CanvasHolds {
         /// The table it reads.
         table: AssetId,
     },
+    /// **A draft chart over a table or view**: a chart no file holds yet,
+    /// which the chart document draws, and the node whose table it reads.
+    ///
+    /// A variant of its own because a draft is no node of the graph a spine
+    /// row could name: until it is saved it is the chart document's alone,
+    /// held as [`crate::draft::ChartDraft`] beside it.
+    Draft {
+        /// The node whose table the draft reads.
+        table: AssetId,
+    },
     /// One view of one node: the node's dotted asset id and which view.
     View {
         /// The node the view belongs to.
@@ -1264,7 +1274,8 @@ impl CanvasHolds {
             Self::Dashboard { node, .. } => {
                 row.role == SpineRole::Asset && row.id.as_ref() == Some(node)
             }
-            Self::Graph | Self::Chart => false,
+            // A draft is no node of the graph, so no row of the spine is its.
+            Self::Draft { .. } | Self::Graph | Self::Chart => false,
         }
     }
 
@@ -1273,12 +1284,12 @@ impl CanvasHolds {
     pub const fn view(&self) -> Option<NodeView> {
         match self {
             Self::View { view, .. } => Some(*view),
-            Self::Dashboard { .. } | Self::Graph | Self::Chart => None,
+            Self::Dashboard { .. } | Self::Draft { .. } | Self::Graph | Self::Chart => None,
         }
     }
 
     /// The tabular node whose rows the canvas draws, when one is on it: the
-    /// node a view is of, or the table a dashboard reads.
+    /// node a view is of, or the table a dashboard or a draft reads.
     ///
     /// The fallback subject for a verb that needs one and finds no explicit
     /// selection — `y` is the first: a fresh data-file open selects no asset
@@ -1297,7 +1308,9 @@ impl CanvasHolds {
     /// reader has a use for — the dashboard's is an id nothing can query.
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
-            Self::View { node, .. } | Self::Dashboard { table: node, .. } => Some(node),
+            Self::View { node, .. }
+            | Self::Dashboard { table: node, .. }
+            | Self::Draft { table: node } => Some(node),
             Self::Graph | Self::Chart => None,
         }
     }
@@ -3394,6 +3407,18 @@ struct ChartView {
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
+    /// The draft chart the document holds, when it holds one: a chart no
+    /// file holds yet, over the table [`crate::draft::ChartDraft::table`].
+    draft: Option<crate::draft::ChartDraft>,
+    /// The suggestion four-square the chart pane draws over a draft nothing
+    /// was picked or put on yet.
+    four_square: Option<crate::four_square::FourSquare>,
+    /// The chart the document held before the draft took its place, put back
+    /// when an untouched draft is left.
+    draft_stash: Option<crate::app::ChartStash>,
+    /// The four-square's cell the last frame's click or Enter picked, picked
+    /// at the head of the next.
+    cell_picked: Option<usize>,
 }
 
 /// **The hero pane's shelf, as the window holds it.**
@@ -4596,6 +4621,10 @@ impl MeridianApp {
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
                 shelf: ShelfHold::new(),
+                draft: None,
+                four_square: None,
+                draft_stash: None,
+                cell_picked: None,
             },
             protocol: ProtocolView {
                 doc: protocol_doc,
@@ -5020,6 +5049,11 @@ impl MeridianApp {
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
         self.charts.doc.open(composed);
+        // A draft is the document's, and goes with the document it replaced.
+        self.charts.draft = None;
+        self.charts.four_square = None;
+        self.charts.draft_stash = None;
+        self.charts.cell_picked = None;
         self.say_load_diagnostics();
     }
 
@@ -5109,8 +5143,14 @@ impl MeridianApp {
         };
         let model = &self.protocol.doc.model;
         let previewing = &self.node_preview;
+        let draft = self.charts.draft.as_ref();
         let still_there = |holds: &CanvasHolds| match holds {
             CanvasHolds::View { node, .. } => model.is_viewable(node),
+            // A draft stays while the chart document holds it, over the table
+            // the window holds.
+            CanvasHolds::Draft { table } => {
+                model.table() == Some(table) && draft.is_some_and(|d| &d.table == table)
+            }
             // A chart over a table the window is previewing stays on the
             // canvas, its pane saying so, until the move completes.
             CanvasHolds::Dashboard { node, table } => {
@@ -5984,6 +6024,8 @@ impl MeridianApp {
                 .model
                 .dashboard_crumbs(node)
                 .unwrap_or_else(|| vec![self.subject_title()]),
+            // A draft names the table it reads, then itself.
+            CanvasHolds::Draft { table } => self.draft_crumbs(table),
             CanvasHolds::Chart => vec![self.subject_title()],
         }
     }
@@ -6028,6 +6070,7 @@ impl MeridianApp {
             CanvasHolds::View { node, .. } | CanvasHolds::Dashboard { node, .. } => model
                 .header_crumbs(node)
                 .unwrap_or_else(|| vec![self.subject_title()]),
+            CanvasHolds::Draft { table } => self.draft_crumbs(table),
             CanvasHolds::Chart => vec![self.subject_title()],
         };
         labels.into_iter().map(Crumb::new).collect()
@@ -6074,7 +6117,9 @@ impl MeridianApp {
                     view: NodeView::Grid,
                     ..
                 } => Some(crate::node_activity::NodeActivity::Grid),
-                CanvasHolds::Dashboard { .. } => Some(crate::node_activity::NodeActivity::Chart),
+                CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => {
+                    Some(crate::node_activity::NodeActivity::Chart)
+                }
                 CanvasHolds::Graph | CanvasHolds::Chart => None,
             }
         };
@@ -7602,6 +7647,8 @@ impl MeridianApp {
         // on the graph chip lands that is the frame that drew the other thing.
         // A node the canvas was put on that the window does not hold moves the
         // window to it, before the latch is reconciled against the documents.
+        // A draft is left, or kept, before the canvas moves anywhere.
+        self.follow_the_draft(&ctx);
         self.follow_the_canvas(&ctx);
         self.reconcile_canvas_holds();
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
@@ -7670,6 +7717,9 @@ impl MeridianApp {
         // opener's.
         self.shelf_keys(&ctx, graph_on_canvas);
         self.take_pane_keys_answered();
+        // The four-square's arrows and Enter, after the shelf's: while the band
+        // holds the keys they are its own.
+        self.four_square_keys(&ctx);
         // The Outline's `z` and a channel, on the shelf's side of every other
         // bare key: `x` and `c` after a `z` are the chord's, not the axis
         // lock's or the colour scheme's.
@@ -8426,6 +8476,7 @@ impl MeridianApp {
                     view: NodeView::Grid,
                 }
                 | CanvasHolds::Dashboard { table: node, .. }
+                | CanvasHolds::Draft { table: node }
                     if model.table() == Some(node) =>
                 {
                     self.sample_note()
@@ -9222,10 +9273,16 @@ impl MeridianApp {
                 if let Some(pressed) = pane_pressed {
                     self.split_focus = pressed;
                 }
-            } else if matches!(canvas_holds, CanvasHolds::Dashboard { .. }) {
+            } else if matches!(
+                canvas_holds,
+                CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+            ) {
                 self.split_focus = crate::node_activity::NodeActivity::Chart;
             }
-            if !matches!(self.canvas_holds, CanvasHolds::Dashboard { .. }) {
+            if !matches!(
+                self.canvas_holds,
+                CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+            ) {
                 self.split_focus = crate::node_activity::NodeActivity::Chart;
             }
 
@@ -9965,7 +10022,10 @@ impl MeridianApp {
                 return Some((Context::Graph, node));
             }
             CanvasHolds::View { .. } => Context::Grid,
-            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => Context::Chart,
+            // A draft is a chart, named by the draft's own name.
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } | CanvasHolds::Chart => {
+                Context::Chart
+            }
         };
         let node = self
             .header_crumb_line()
@@ -10218,6 +10278,14 @@ impl MeridianApp {
     /// Close the open place at `index`; the canvas shows the place that is
     /// current after it. The last place is kept.
     fn close_place(&mut self, index: usize) {
+        // A draft's place closes with the draft, and an edited draft stays.
+        let draft = matches!(
+            self.places.places().get(index),
+            Some(crate::spine::Place::Draft { .. })
+        );
+        if draft && self.places.places().len() > 1 && !self.close_draft() {
+            return;
+        }
         if self.places.close(index).is_some() {
             self.show_current_place();
         }
@@ -10238,7 +10306,9 @@ impl MeridianApp {
             CanvasHolds::Graph => {
                 if matches!(
                     self.canvas_holds,
-                    CanvasHolds::View { .. } | CanvasHolds::Dashboard { .. }
+                    CanvasHolds::View { .. }
+                        | CanvasHolds::Dashboard { .. }
+                        | CanvasHolds::Draft { .. }
                 ) {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
@@ -10249,7 +10319,7 @@ impl MeridianApp {
                 }
                 self.graph_reached_from = None;
             }
-            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => {
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } | CanvasHolds::Chart => {
                 self.graph_reached_from = None;
             }
         }
@@ -10269,12 +10339,15 @@ impl MeridianApp {
             return;
         }
         let model = &self.protocol.doc.model;
+        let draft = self.charts.draft.as_ref();
         self.places.retain(|place| match place {
             crate::spine::Place::Graph => model.has_assets(),
             crate::spine::Place::Grid(node) => model.is_viewable(node),
             // A chart's place stays while its node is a chart of the graph, held
             // or not: a click on it moves the window back to it.
             crate::spine::Place::Chart { node, .. } => model.is_chart_node(node),
+            // A draft's stays while the document holds it.
+            crate::spine::Place::Draft { table } => draft.is_some_and(|d| &d.table == table),
         });
         if !self.places_shown() {
             return;
@@ -10305,18 +10378,28 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         let current = self.places.current();
         let unsaved = self.charts.doc.has_unsaved_work();
+        let draft = self.charts.draft.as_ref();
         self.places
             .places()
             .iter()
             .enumerate()
             .map(|(i, place)| crate::protocol::PlaceTab {
-                node: match place.node() {
-                    Some(node) => model.label_of(node).unwrap_or(node.as_str()).to_owned(),
-                    None => "Protocol".to_owned(),
+                node: match (place, place.node()) {
+                    // A draft's tab names the draft, not the table it reads.
+                    (crate::spine::Place::Draft { .. }, _) => {
+                        draft.map_or_else(String::new, |d| d.name.clone())
+                    }
+                    (_, Some(node)) => model.label_of(node).unwrap_or(node.as_str()).to_owned(),
+                    (_, None) => "Protocol".to_owned(),
                 },
                 activity: place.activity(),
                 current: current == Some(i),
-                dirty: unsaved && matches!(place, crate::spine::Place::Chart { .. }),
+                // The edits are the draft's while the document holds one.
+                dirty: match place {
+                    crate::spine::Place::Chart { .. } => unsaved && draft.is_none(),
+                    crate::spine::Place::Draft { .. } => draft.is_some_and(|d| d.picked),
+                    _ => false,
+                },
             })
             .collect()
     }
@@ -10350,7 +10433,10 @@ impl MeridianApp {
         }
         let model = &self.protocol.doc.model;
         match &self.canvas_holds {
-            CanvasHolds::View { node, .. } => Some(FocusedNode::Table(node.clone())),
+            // Over a draft, Grid, Chart and New chart act on the table it reads.
+            CanvasHolds::View { node, .. } | CanvasHolds::Draft { table: node } => {
+                Some(FocusedNode::Table(node.clone()))
+            }
             CanvasHolds::Dashboard { node, table } => Some(FocusedNode::Chart {
                 node: node.clone(),
                 table: table.clone(),
@@ -10505,9 +10591,24 @@ impl MeridianApp {
             return None;
         }
         let model = &self.protocol.doc.model;
+        // The chart the document holds: the held chart, or a draft, over the
+        // held table.
         match &self.canvas_holds {
             CanvasHolds::Dashboard { node, table }
                 if model.held_chart() == Some(node) && model.table() == Some(table) =>
+            {
+                Some(CanvasHolds::View {
+                    node: table.clone(),
+                    view: NodeView::Grid,
+                })
+            }
+            CanvasHolds::Draft { table }
+                if model.table() == Some(table)
+                    && self
+                        .charts
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| &d.table == table) =>
             {
                 Some(CanvasHolds::View {
                     node: table.clone(),
@@ -10532,10 +10633,12 @@ impl MeridianApp {
                 view: NodeView::Grid,
                 ..
             } => Some(NodeActivity::Grid),
-            CanvasHolds::Dashboard { .. } if self.split_partner().is_some() => {
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+                if self.split_partner().is_some() =>
+            {
                 Some(self.split_focus)
             }
-            CanvasHolds::Dashboard { .. } => Some(NodeActivity::Chart),
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => Some(NodeActivity::Chart),
             _ => None,
         }
     }
@@ -11751,14 +11854,15 @@ impl MeridianApp {
         };
         hold(!door, Selected::Protocol);
         hold(!door && self.graph_on_canvas(), Selected::Graph);
+        // A draft is a chart once a cell is picked or a column put on it; the
+        // four-square is no picture to copy or export.
+        let a_chart = match &self.canvas_holds {
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => true,
+            CanvasHolds::Draft { .. } => self.charts.draft.as_ref().is_some_and(|d| d.picked),
+            CanvasHolds::Graph | CanvasHolds::View { .. } => false,
+        };
         hold(
-            !door
-                && matches!(
-                    self.canvas_holds,
-                    CanvasHolds::Dashboard { .. } | CanvasHolds::Chart
-                )
-                && model_pane.is_none()
-                && !self.charts.doc.is_empty(),
+            !door && a_chart && model_pane.is_none() && !self.charts.doc.is_empty(),
             Selected::Chart,
         );
         // The grid draws a Protocol's table, and a live chart's rows where no
@@ -11961,17 +12065,21 @@ impl MeridianApp {
                 node: node.clone(),
                 view: *view,
             }),
-            CanvasHolds::Dashboard { .. } => match self.chart_reading(&node) {
-                Some(chart) => Some(CanvasHolds::Dashboard {
-                    node: chart,
-                    table: node.clone(),
-                }),
-                None if viewable => Some(CanvasHolds::View {
-                    node: node.clone(),
-                    view: NodeView::Grid,
-                }),
-                None => None,
-            },
+            // Over a draft as over a chart: the chart that reads the node, or
+            // its grid, which leave the draft as any other chart does.
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => {
+                match self.chart_reading(&node) {
+                    Some(chart) => Some(CanvasHolds::Dashboard {
+                        node: chart,
+                        table: node.clone(),
+                    }),
+                    None if viewable => Some(CanvasHolds::View {
+                        node: node.clone(),
+                        view: NodeView::Grid,
+                    }),
+                    None => None,
+                }
+            }
             _ => None,
         };
         if let Some(holds) = holds {
@@ -13583,7 +13691,10 @@ impl MeridianApp {
             self.charts.doc.versions_mut().invalidate();
             return kept;
         }
-        if let Some(why) = self.moved_save_refusal() {
+        if let Some(why) = self
+            .draft_save_refusal()
+            .or_else(|| self.moved_save_refusal())
+        {
             return Err(why);
         }
         let Some(source) = self.protocol.doc.model.source() else {
@@ -14810,7 +14921,9 @@ impl MeridianApp {
         // swept into a catch-all.
         if self.protocol.doc.take_graph_pick() {
             match &self.canvas_holds {
-                CanvasHolds::View { .. } | CanvasHolds::Dashboard { .. } => {
+                CanvasHolds::View { .. }
+                | CanvasHolds::Dashboard { .. }
+                | CanvasHolds::Draft { .. } => {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                     self.canvas_holds = CanvasHolds::Graph;
                 }
@@ -18422,9 +18535,13 @@ impl MeridianApp {
         }
         let banner = NotificationId::new("save-protocol");
         // Edits over a node the window moved to would be written as the chart
-        // and steps of the table the Protocol opened as, so they are not saved.
+        // and steps of the table the Protocol opened as, so they are not saved,
+        // nor is a draft, which has no file of its own yet.
         if self.charts.doc.has_unsaved_work() {
-            if let Some(why) = self.moved_save_refusal() {
+            if let Some(why) = self
+                .draft_save_refusal()
+                .or_else(|| self.moved_save_refusal())
+            {
                 self.notifications.raise(
                     Notification::new(banner, Severity::Warning, "These edits were not saved")
                         .body(why.clone()),
@@ -18871,9 +18988,10 @@ impl MeridianApp {
     /// failure's words rather than stacking beside them, and a Save that
     /// writes the chart takes it down.
     fn save_chart_beside_protocol(&mut self, source: &crate::one_step::OneStepProtocol) {
-        // The chart document holds a node the window moved to, whose chart
-        // would be written as the chart of the table the Protocol opened as.
-        if self.holds_a_moved_node() {
+        // The chart document holds a node the window moved to, or a draft,
+        // whose chart would be written as the chart of the table the Protocol
+        // opened as.
+        if self.holds_a_moved_node() || self.charts.draft.is_some() {
             return;
         }
         let saved = self
@@ -21232,9 +21350,13 @@ impl MeridianApp {
         if let Some(tiles) = &self.tiles {
             panes.extend(tiles.raster_keys());
         }
-        // …and so does the model pane's diagram.
+        // …and so does the model pane's diagram, and each of the four-square's
+        // cells.
         if let Some(model) = &self.model {
             panes.insert(model.doc.raster_key());
+        }
+        if let Some(square) = &self.charts.four_square {
+            panes.extend(square.raster_keys());
         }
         self.charts.doc.sweep(&panes);
         self.protocol.doc.sweep(&panes);
@@ -23066,18 +23188,28 @@ fn draw_canvas_pane_group(
         map_body.min,
         egui::vec2(map_body.width() + gutter + tile_width, map_body.height()),
     );
-    draw_chart_body(
-        ui,
-        laid,
-        map_body,
-        charts,
-        ws,
-        item,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
+    // **A draft nothing was picked or put on draws the four-square** under its
+    // shelf, in place of its empty plot. A column the shelf previews draws the
+    // chart instead, so the preview is seen.
+    let previewing = charts.doc.shelf_preview().is_some();
+    match charts.four_square.as_mut().filter(|_| !previewing) {
+        Some(square) => {
+            charts.cell_picked =
+                crate::four_square::draw(ui, map_body, square, charts.doc.canvas_host(), mode);
+        }
+        None => draw_chart_body(
+            ui,
+            laid,
+            map_body,
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            requests,
+            affordances,
+        ),
+    }
 
     let map_pane = CanvasPane {
         name: "map",
@@ -25129,6 +25261,7 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 // through its private entry points.
 // ---------------------------------------------------------------------------
 
+mod draft_chart;
 mod node_move;
 mod operation_host;
 mod preview_run;

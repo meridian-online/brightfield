@@ -4905,11 +4905,14 @@ impl Item<ProtocolDoc> for OutlinePane {
         };
         let outline_caption = doc.model.outline_caption();
         let holds = doc.canvas_holds.clone();
-        // A column's row offers the column verbs only while the dashboard holds
-        // the canvas: the hero they put a column on is drawn there and nowhere
-        // else, and a chip that put a column on a chart nobody can see would be
-        // a control that does nothing visible.
-        let verbs = matches!(holds, crate::window::CanvasHolds::Dashboard { .. });
+        // A column's row offers the column verbs only while the dashboard or a
+        // draft holds the canvas: the hero they put a column on is drawn there
+        // and nowhere else, and a chip that put a column on a chart nobody can
+        // see would be a control that does nothing visible.
+        let verbs = matches!(
+            holds,
+            crate::window::CanvasHolds::Dashboard { .. } | crate::window::CanvasHolds::Draft { .. }
+        );
         let mut outline_chips: Vec<OutlineChipDrawn> = Vec::new();
         let mut put: Option<(String, &'static str)> = None;
         let mut drawn: Vec<SpineRowDrawn> = Vec::new();

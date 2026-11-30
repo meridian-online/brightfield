@@ -124,6 +124,7 @@ pub mod default_app;
 pub mod devtools;
 pub mod discovery;
 pub mod door_tree;
+pub mod draft;
 pub mod edition;
 pub mod editor;
 pub mod export;

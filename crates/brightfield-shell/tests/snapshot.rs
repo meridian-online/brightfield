@@ -117,3 +117,76 @@ fn chrome_dark_snapshot() {
     harness.run();
     harness.snapshot_options("chrome_dark", &gpu_jitter::options(options(), 0));
 }
+
+/// The window the four-square's baselines are drawn in: the split open, so
+/// the draft's chart pane stands beside the table's rows.
+const FOUR_SQUARE_WINDOW: (f32, f32) = (1280.0, 800.0);
+
+/// **A draft chart over the housing sample, its four-square under the
+/// shelf**, captured through the crate's headless path in `mode`.
+///
+/// The draft is opened once the window has settled on the file's dashboard,
+/// as New chart opens it, and the capture is of the frames after it.
+fn capture_four_square(mode: Mode, name: &str) -> image::RgbaImage {
+    let dir = std::env::temp_dir().join(format!("bf-four-square-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder for the data file");
+    let data = dir.join("california_housing_sample.csv");
+    std::fs::copy(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv"),
+        &data,
+    )
+    .expect("the housing fixture copies");
+    let boot = brightfield_shell::window::Boot::data_file(data.to_str().expect("utf-8 path"))
+        .unwrap_or_else(|e| panic!("open {}: {e}", data.display()));
+    let out =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
+    std::fs::create_dir_all(out.parent().expect("a parent")).expect("the capture's folder");
+    let mut cells = None;
+    let (w, h) = brightfield_shell::capture::capture_png_staged(
+        boot,
+        brightfield_shell::startup::default_layout(),
+        mode,
+        1.0,
+        FOUR_SQUARE_WINDOW,
+        &out,
+        Vec::new(),
+        // The shelf band is authoring chrome a capture leaves out, and the
+        // draft is drawn under it.
+        |app| app.set_shelf_band_drawn(true),
+        |app| {
+            let table = app
+                .protocol_model()
+                .table()
+                .cloned()
+                .expect("the file holds a table");
+            assert!(
+                app.open_draft(&egui::Context::default(), &table),
+                "no draft opened over {table}"
+            );
+            assert!(app.split_partner().is_some(), "the draft draws alone");
+            cells = app.four_square_cells();
+        },
+    )
+    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
+    assert!(cells.is_some(), "{name}: the draft shows no four-square");
+    assert!(w > 0 && h > 0, "{name}: empty capture");
+    let image = image::open(&out)
+        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
+        .to_rgba8();
+    let _ = std::fs::remove_dir_all(&dir);
+    image
+}
+
+#[test]
+fn four_square_light_snapshot() {
+    let image = capture_four_square(Mode::Light, "four_square_light");
+    egui_kittest::image_snapshot(&image, "four_square_light");
+}
+
+#[test]
+fn four_square_dark_snapshot() {
+    let image = capture_four_square(Mode::Dark, "four_square_dark");
+    egui_kittest::image_snapshot(&image, "four_square_dark");
+}
