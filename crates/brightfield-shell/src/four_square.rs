@@ -692,6 +692,35 @@ mod tests {
         assert!(sql.contains(&bucket), "{sql}");
     }
 
+    /// The derived dashboard a timestamp node suggests loads over the node's
+    /// rows: the query reads the table by name, and the table's rows are given
+    /// it under that name, as a pick loads them.
+    #[test]
+    fn a_timestamp_nodes_dashboard_loads_over_its_rows() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let csv = dir.path().join("events.csv");
+        let mut text = String::from("seen,price\n");
+        for day in 1..=28 {
+            text.push_str(&format!("2024-02-{day:02} 10:00:00,{}\n", day * 3));
+        }
+        std::fs::write(&csv, text).expect("the rows");
+        let columns = vec![
+            column("seen", "TIMESTAMP", 28),
+            column("price", "BIGINT", 28),
+        ];
+        let square = FourSquare::new(
+            "asset.events.events",
+            suggestions(&columns, "events", &csv),
+            "events",
+            &csv,
+        );
+        let source = square.source(3).expect("the dashboard cell has a source");
+        let mut live = crate::pipeline::LiveDashboard::load_str(source, None)
+            .unwrap_or_else(|e| panic!("the dashboard does not load: {e}\n{source}"));
+        live.present()
+            .unwrap_or_else(|e| panic!("the dashboard does not draw: {e}\n{source}"));
+    }
+
     #[test]
     fn two_plain_measures_offer_no_map() {
         let columns = vec![

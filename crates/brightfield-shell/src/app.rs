@@ -1300,6 +1300,10 @@ pub struct ChartDoc {
     /// what its versions and an outside edit are read with. Set where such a
     /// file is opened; cleared by [`ChartDoc::open`].
     pub drawn_over: Option<crate::dashboard_file::DrawnOver>,
+    /// The text a draft chart was loaded from, which no file holds yet: what
+    /// the first Save of it places its edits into. Set by the window as it
+    /// loads a draft; cleared by [`ChartDoc::open`].
+    pub draft_text: Option<String>,
     /// Whether this document is a draft chart a cell was picked on, which no
     /// file holds: work [`Self::has_unsaved_work`] counts. Set by the window
     /// through [`Self::mark_draft_edited`]; cleared by [`ChartDoc::open`].
@@ -1716,6 +1720,7 @@ impl ChartDoc {
             spec_path: None,
             protocol_tables: Vec::new(),
             drawn_over: None,
+            draft_text: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -1806,6 +1811,7 @@ impl ChartDoc {
             spec_path: None,
             protocol_tables: Vec::new(),
             drawn_over: None,
+            draft_text: None,
             draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
@@ -1888,6 +1894,7 @@ impl ChartDoc {
         self.spec_path = None;
         self.protocol_tables.clear();
         self.drawn_over = None;
+        self.draft_text = None;
         self.draft_edited = false;
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
@@ -2044,6 +2051,14 @@ impl ChartDoc {
             || self.grid_view_unrecorded()
             || !self.typed.is_empty()
             || !self.removing.is_empty()
+    }
+
+    /// Whether this document holds work a Save records into the Protocol's
+    /// manifest rather than into a chart's file: a grid view not recorded, a
+    /// kept statement, or a step being removed.
+    #[must_use]
+    pub fn has_protocol_work(&self) -> bool {
+        self.grid_view_unrecorded() || !self.typed.is_empty() || !self.removing.is_empty()
     }
 
     /// The SQL of the step in front, as its name and its text, when the
@@ -2626,6 +2641,9 @@ impl ChartDoc {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(stepped) = &self.stepped_back {
                     (stepped.text.clone(), false)
+                } else if let Some(draft) = &self.draft_text {
+                    // A draft's first Save writes the text it was loaded from.
+                    (draft.clone(), false)
                 } else {
                     let Some(from) = self.spec_path.clone() else {
                         // Nothing to write when nothing was edited; an edit

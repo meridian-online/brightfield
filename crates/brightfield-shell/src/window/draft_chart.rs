@@ -275,6 +275,15 @@ impl MeridianApp {
         self.charts.four_square = square;
         self.charts.draft_stash = stash;
         self.charts.doc.attach_live(live);
+        // A Save writes the text the draft was loaded from, without the entry
+        // that gave it the node's rows: the file reads the table by name.
+        self.charts.doc.draft_text = Some(text.to_string());
+        let model = &self.protocol.doc.model;
+        self.charts.doc.protocol_tables = model
+            .table()
+            .map(|table| model.label_of(table).unwrap_or(table).to_string())
+            .into_iter()
+            .collect();
         // A chart draws in the chart pane with the node's rows beside it; a
         // dashboard draws as the page its generator lays out.
         let stacked = match kind {
@@ -434,16 +443,5 @@ impl MeridianApp {
             .as_ref()
             .map_or_else(String::new, |d| d.name.clone());
         vec![label, name]
-    }
-
-    /// The sentence that refuses to save over an edited draft, which has no
-    /// file of its own yet. `None` while the document holds no draft, or an
-    /// untouched one, so Save writes the Protocol's own pending work.
-    pub(super) fn draft_save_refusal(&self) -> Option<String> {
-        let draft = self.charts.draft.as_ref().filter(|d| d.picked)?;
-        Some(format!(
-            "{} has no file of its own yet, so this Save does not write it.",
-            draft.name
-        ))
     }
 }

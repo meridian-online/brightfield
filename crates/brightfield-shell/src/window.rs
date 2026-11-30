@@ -13700,20 +13700,30 @@ impl MeridianApp {
             self.charts.doc.versions_mut().invalidate();
             return kept;
         }
-        if let Some(why) = self
-            .draft_save_refusal()
-            .or_else(|| self.moved_save_refusal())
-            .or_else(|| self.saved_chart_save_refusal())
-        {
-            return Err(why);
+        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
+        if !own_file_alone {
+            if let Some(why) = self.moved_save_refusal() {
+                return Err(why);
+            }
         }
         let Some(source) = self.protocol.doc.model.source() else {
             return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
         };
+        // A draft is kept as a version of the file its Save would write, and a
+        // saved chart as one of its own file.
+        let file = match self.charts.draft.as_ref().filter(|d| d.picked) {
+            Some(draft) => source
+                .dir
+                .join(draft.kind.folder())
+                .join(format!("{}.yaml", draft.name)),
+            None => self
+                .saved_chart_file()
+                .unwrap_or_else(|| source.chart_file()),
+        };
         let kept = self
             .charts
             .doc
-            .keep_unsaved_at(&source.chart_file(), self.history.as_ref());
+            .keep_unsaved_at(&file, self.history.as_ref());
         // A version may have been recorded; the panel reads the store again.
         self.charts.doc.versions_mut().invalidate();
         kept
@@ -18546,14 +18556,12 @@ impl MeridianApp {
         }
         let banner = NotificationId::new("save-protocol");
         // Edits over a node the window moved to would be written as the chart
-        // and steps of the table the Protocol opened as, so they are not saved,
-        // nor is a draft, which has no file of its own yet.
-        if self.charts.doc.has_unsaved_work() {
-            if let Some(why) = self
-                .draft_save_refusal()
-                .or_else(|| self.moved_save_refusal())
-                .or_else(|| self.saved_chart_save_refusal())
-            {
+        // and steps of the table the Protocol opened as, so they are not
+        // saved. A draft's or a saved chart's edits go into a file of its own,
+        // so they are saved over a moved node too, while nothing else is held.
+        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
+        if self.charts.doc.has_unsaved_work() && !own_file_alone {
+            if let Some(why) = self.moved_save_refusal() {
                 self.notifications.raise(
                     Notification::new(banner, Severity::Warning, "These edits were not saved")
                         .body(why.clone()),
@@ -18605,7 +18613,12 @@ impl MeridianApp {
                 let name = self.protocol.doc.model.protocol.clone();
                 self.toasts
                     .push(Toast::new(Severity::Success, format!("Saved {name}")));
-                Ok(path)
+                // A picked draft goes to its own file once the Protocol it is a
+                // chart of is on disk.
+                match self.save_draft(ctx) {
+                    Some(Err(why)) => Err(why),
+                    _ => Ok(path),
+                }
             }
             Err(refused) => {
                 let (title, why) = match refused {
@@ -18996,13 +19009,14 @@ impl MeridianApp {
     /// failure's words rather than stacking beside them, and a Save that
     /// writes the chart takes it down.
     fn save_chart_beside_protocol(&mut self, source: &crate::one_step::OneStepProtocol) {
-        // The chart document holds a node the window moved to, a draft, or a
-        // saved chart read from its own file, whose chart would be written as
-        // the chart of the table the Protocol opened as.
-        if self.holds_a_moved_node()
-            || self.charts.draft.is_some()
-            || self.saved_chart_save_refusal().is_some()
-        {
+        // A saved chart read from its own file is saved into that file.
+        if self.save_the_saved_chart().is_some() {
+            return;
+        }
+        // The chart document holds a node the window moved to or a draft,
+        // whose chart would be written as the chart of the table the Protocol
+        // opened as: a draft is written to its own file after the Protocol.
+        if self.holds_a_moved_node() || self.charts.draft.is_some() {
             return;
         }
         let saved = self
@@ -25270,6 +25284,7 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 
 mod chart_choice;
 mod draft_chart;
+mod draft_save;
 mod node_move;
 mod operation_host;
 mod preview_run;

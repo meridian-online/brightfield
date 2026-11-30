@@ -267,23 +267,6 @@ impl MeridianApp {
         true
     }
 
-    /// The sentence that refuses to save the chart document's edits while it
-    /// holds a saved chart or dashboard read from its own file, other than
-    /// the page of the table the file opened as: Save writes that page's file,
-    /// and the edits are not the page's. `None` otherwise.
-    pub(super) fn saved_chart_save_refusal(&self) -> Option<String> {
-        let model = &self.protocol.doc.model;
-        let held = model.held_chart()?;
-        if self.holds_a_moved_node() || model.dashboard() == Some(held) {
-            return None;
-        }
-        let label = model.label_of(held).unwrap_or(held);
-        Some(format!(
-            "{label} is read from its own file, which this Save does not write, so its \
-             edits stay unsaved."
-        ))
-    }
-
     /// **Hold the saved chart the chart document shows again** after the
     /// Protocol was laid out afresh, which holds the page of its table: the
     /// chart read from a file of the Protocol's `charts/` or `dashboards/`
@@ -368,7 +351,11 @@ impl MeridianApp {
 
     /// **Read `chart`'s file into the chart document**, over the rows of each
     /// table it reads, drawn in the chart pane beside `table`'s rows.
-    fn open_chart_file(&mut self, chart: &AssetId, table: &AssetId) -> Result<(), String> {
+    pub(super) fn open_chart_file(
+        &mut self,
+        chart: &AssetId,
+        table: &AssetId,
+    ) -> Result<(), String> {
         let file = self
             .chart_file_of(chart)
             .ok_or_else(|| "it has no file in the Protocol's folder".to_string())?;

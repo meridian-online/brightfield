@@ -1,0 +1,153 @@
+//! **Save writes a new chart to its own file.** A picked draft chart is
+//! written to `charts/<name>.yaml` in the Protocol's folder, and a draft
+//! dashboard to `dashboards/<name>.yaml`, after the Protocol's own Save, so
+//! one press over a data file not yet saved writes its manifest first. Each
+//! reads the Protocol's tables by name: the `data:` entry that gave the draft
+//! its node's rows is taken out of what is written, so no saved file holds a
+//! path to a copy of them. The folder is read again, so the chart is a node of
+//! the graph and a row of the spine, and the chart is read back from its file
+//! and holds the canvas over its table.
+//!
+//! **A saved chart's edits go into its own file.** A chart or dashboard read
+//! from the Protocol's `charts/` or `dashboards/` folder is saved into that
+//! file, never into the page of the table the Protocol opened as. No Save
+//! writes to `panels/`.
+
+use std::path::{Path, PathBuf};
+
+use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+
+use crate::draft::DraftKind;
+
+use super::{CanvasHolds, MeridianApp, Notification, NotificationId, Severity, Toast};
+
+/// The banner that says a new chart could not be saved.
+const DRAFT_SAVE_BANNER: &str = "save-draft";
+
+/// `name`, or the first of `name_2`, `name_3` and so on that no file of
+/// `folder` holds: a name another file took since the draft was named is not
+/// written over.
+fn free_name(folder: &Path, name: &str) -> String {
+    let taken = |n: &str| folder.join(format!("{n}.yaml")).exists();
+    if !taken(name) {
+        return name.to_string();
+    }
+    (2_u32..)
+        .map(|n| format!("{name}_{n}"))
+        .find(|n| !taken(n))
+        .expect("some number is free")
+}
+
+impl MeridianApp {
+    /// The file the chart document's saved chart or dashboard is read from,
+    /// while it holds one of the Protocol's `charts/` or `dashboards/` files
+    /// other than the page of the table the file opened as: what a Save of its
+    /// edits writes. `None` otherwise.
+    pub(super) fn saved_chart_file(&self) -> Option<PathBuf> {
+        let doc = &self.charts.doc;
+        doc.drawn_over.as_ref()?;
+        let file = doc.spec_path.clone()?;
+        let folder = file.parent()?.file_name()?.to_str()?;
+        (folder == CHARTS_DIR || folder == DASHBOARDS_DIR).then_some(file)
+    }
+
+    /// Whether the chart document's chart is written to a file of its own, a
+    /// picked draft's or a saved chart's, rather than as the page of the table
+    /// the Protocol opened as.
+    pub(super) fn chart_has_its_own_file(&self) -> bool {
+        self.charts.draft.as_ref().is_some_and(|d| d.picked) || self.saved_chart_file().is_some()
+    }
+
+    /// **Save the saved chart's edits into its own file**, through
+    /// [`crate::app::ChartDoc::save_chart_at`], with a version recorded as for
+    /// any chart file. Answers `None` while the document holds no saved
+    /// chart, and what [`Self::say_chart_saved`] made of the Save otherwise.
+    pub(super) fn save_the_saved_chart(&mut self) -> Option<Result<(), String>> {
+        let file = self.saved_chart_file()?;
+        let saved = self.charts.doc.save_chart_at(&file, self.history.as_ref());
+        Some(self.say_chart_saved(saved))
+    }
+
+    /// **Save the picked draft to its own file** in the Protocol's folder:
+    /// `charts/<name>.yaml` for a chart, `dashboards/<name>.yaml` for a
+    /// dashboard. Answers `None` while there is no picked draft or no folder,
+    /// and the file written otherwise.
+    ///
+    /// The Protocol's folder is read again ([`Self::adopt_saved_protocol`]), so
+    /// the chart is a node of its graph; the chart is read back from its file
+    /// over the rows it was drawn over, held, and put on the canvas over its
+    /// table. A draft that could not be written stays, with a banner saying why.
+    pub fn save_draft(&mut self, ctx: &egui::Context) -> Option<Result<PathBuf, String>> {
+        let draft = self.charts.draft.clone().filter(|d| d.picked)?;
+        let dir = self.protocol.doc.model.source()?.dir.clone();
+        let banner = NotificationId::new(DRAFT_SAVE_BANNER);
+        let folder = dir.join(draft.kind.folder());
+        let name = free_name(&folder, &draft.name);
+        let target = folder.join(format!("{name}.yaml"));
+        let written = std::fs::create_dir_all(&folder)
+            .map_err(|e| format!("could not make {}: {e}", folder.display()))
+            .and_then(|()| {
+                self.charts
+                    .doc
+                    .save_chart_at(&target, self.history.as_ref())
+                    .map_err(|e| e.to_string())
+            });
+        let not_recorded = match written {
+            Ok(not_recorded) => not_recorded,
+            Err(why) => {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Error, format!("Could not save {name}"))
+                        .body(why.clone()),
+                );
+                ctx.request_repaint();
+                return Some(Err(why));
+            }
+        };
+        self.notifications.dismiss(banner);
+        let _ = self.say_chart_saved(Ok(not_recorded));
+        // The draft is a chart of the Protocol's now: the chart it took the
+        // place of is not put back.
+        self.charts.draft = None;
+        self.charts.four_square = None;
+        self.charts.draft_stash = None;
+        self.adopt_saved_protocol();
+        let proto = self.protocol.doc.model.protocol.clone();
+        let node = match draft.kind {
+            DraftKind::Chart => brightfield_protocol::chart_file::chart_node_id(&proto, &name),
+            DraftKind::Dashboard => {
+                brightfield_protocol::chart_file::saved_dashboard_id(&proto, &name)
+            }
+        };
+        if let Err(e) = self.open_chart_file(&node, &draft.table) {
+            self.toasts.push(Toast::new(
+                Severity::Error,
+                format!("{name} was saved, but could not be drawn from its file: {e}"),
+            ));
+        }
+        self.protocol.doc.model.set_held_chart(Some(node.clone()));
+        self.graph_reached_from = None;
+        self.canvas_holds = CanvasHolds::Dashboard {
+            node,
+            table: draft.table,
+        };
+        self.settled_canvas = self.canvas_holds.clone();
+        self.toasts
+            .push(Toast::new(Severity::Success, format!("Saved {name}")));
+        ctx.request_repaint();
+        Some(Ok(std::path::absolute(&target).unwrap_or(target)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_name;
+
+    #[test]
+    fn a_name_another_file_took_takes_the_next_number() {
+        let dir = tempfile::tempdir().expect("a folder");
+        assert_eq!(free_name(dir.path(), "a"), "a");
+        std::fs::write(dir.path().join("a.yaml"), "").expect("a file");
+        std::fs::write(dir.path().join("a_2.yaml"), "").expect("a file");
+        assert_eq!(free_name(dir.path(), "a"), "a_3");
+    }
+}

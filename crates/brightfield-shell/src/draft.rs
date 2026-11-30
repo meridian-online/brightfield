@@ -107,7 +107,9 @@ pub fn draft_name(
 
 /// `spec` with a top-level `data:` entry naming `table` and reading `file`,
 /// so the spec's reads of the table by name load the rows the window holds.
-/// An entry the spec defines for the name itself is left as it is.
+/// The entry goes first, before any query of the spec's that reads the table
+/// (`a_timestamp_nodes_dashboard_loads_over_its_rows`). An entry the spec
+/// defines for the name itself is left as it is.
 ///
 /// # Errors
 ///
@@ -131,7 +133,12 @@ pub fn with_node_rows(spec: &str, table: &str, file: &Path) -> Result<String, St
             Value::from("file"),
             Value::from(file.to_string_lossy().into_owned()),
         );
-        data.insert(Value::from(table), Value::Mapping(source));
+        // First, since the entries are made in order and a query among them
+        // may read the table by name.
+        let mut first = Mapping::new();
+        first.insert(Value::from(table), Value::Mapping(source));
+        first.extend(std::mem::take(data));
+        *data = first;
     }
     serde_yaml::to_string(&doc).map_err(|e| format!("the spec could not be written back: {e}"))
 }

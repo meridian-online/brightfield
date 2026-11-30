@@ -601,9 +601,11 @@ pub fn protocol_tables(panel: &str) -> Vec<String> {
 /// tables named in `injected` taken out again, so a panel opened against the
 /// snapshot is saved as the panel it was.
 ///
-/// An entry is taken out when it is one [`with_protocol_tables`] writes:
-/// a table named in `injected` whose source is a mapping holding a `file:`
-/// naming a `.parquet` file as its one key. A `data:` left empty by that is
+/// An entry is taken out when it is one [`with_protocol_tables`] writes, or
+/// one a draft is given its node's rows by
+/// ([`with_node_rows`](crate::draft::with_node_rows)): a table named in
+/// `injected` whose source is a mapping holding a `file:` naming a `.parquet`
+/// file or an absolute path as its one key. A `data:` left empty by that is
 /// taken out too, since the panel read those tables from the database and
 /// declared no `data:` of its own. A text holding no such entry is handed back
 /// byte for byte; one that does is written back through YAML, as
@@ -624,7 +626,7 @@ pub fn strip_protocol_tables(text: &str, injected: &[String]) -> String {
             m.len() == 1
                 && m.get("file")
                     .and_then(Value::as_str)
-                    .is_some_and(|f| f.ends_with(".parquet"))
+                    .is_some_and(|f| f.ends_with(".parquet") || Path::new(f).is_absolute())
         })
     };
     let before = data.len();
@@ -800,22 +802,87 @@ pub(crate) fn panel_paths(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The tables `panel`'s marks read that its own top-level `data:` does not
-/// define, as written. A `catalog.schema.table` name is left out, as arc's
-/// check leaves it.
+/// define, as written, and the tables a query among its `data:` entries reads
+/// by name that it does not define either: a dashboard whose marks read a
+/// query over a table, as one with a derived column does, reads that table.
+/// A `catalog.schema.table` name is left out, as arc's check leaves it.
 fn database_tables(panel: &Value) -> BTreeSet<String> {
-    let inline: BTreeSet<&str> = panel
-        .get("data")
-        .and_then(Value::as_mapping)
+    let data = panel.get("data").and_then(Value::as_mapping);
+    let inline: BTreeSet<&str> = data
         .map(|m| m.keys().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let mut marks = Vec::new();
     collect_marks(panel, &mut marks);
+    let queried: Vec<String> = data
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter_map(Value::as_str)
+        .flat_map(query_tables)
+        .collect();
     marks
         .into_iter()
         .filter_map(|mark| mark.get("data")?.get("from")?.as_str())
-        .filter(|from| !inline.contains(from) && from.matches('.').count() < 2)
         .map(str::to_string)
+        .chain(queried)
+        .filter(|from| !inline.contains(from.as_str()) && from.matches('.').count() < 2)
         .collect()
+}
+
+/// The names a SQL query reads after `FROM` or `JOIN`: a quoted identifier
+/// unquoted, or a bare one. A function call or a subquery there names no
+/// table.
+fn query_tables(sql: &str) -> Vec<String> {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let lower = sql.to_ascii_lowercase();
+    let bytes = sql.as_bytes();
+    let mut names = Vec::new();
+    for keyword in ["from", "join"] {
+        let mut at = 0;
+        while let Some(found) = lower[at..].find(keyword) {
+            let start = at + found;
+            let end = start + keyword.len();
+            at = end;
+            let bounded = (start == 0 || !word(bytes[start - 1]))
+                && bytes.get(end).is_some_and(u8::is_ascii_whitespace);
+            if !bounded {
+                continue;
+            }
+            let rest = sql[end..].trim_start();
+            let Some((name, after)) = leading_identifier(rest) else {
+                continue;
+            };
+            if !after.trim_start().starts_with('(') {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The identifier `text` starts with, unquoted, and the text after it: a
+/// double-quoted one, with `""` read as a quote, or a bare word, which may be
+/// dotted. `None` when it starts with neither.
+fn leading_identifier(text: &str) -> Option<(String, &str)> {
+    if let Some(quoted) = text.strip_prefix('"') {
+        let mut name = String::new();
+        let mut chars = quoted.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if c != '"' {
+                name.push(c);
+            } else if chars.peek().is_some_and(|(_, next)| *next == '"') {
+                name.push('"');
+                chars.next();
+            } else {
+                return Some((name, &quoted[i + 1..]));
+            }
+        }
+        return None;
+    }
+    let len = text
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.')
+        .count();
+    (len > 0).then(|| (text[..len].to_string(), &text[len..]))
 }
 
 /// The marks under `plot`, and under the `plot` of each `hconcat`/`vconcat`
@@ -1060,6 +1127,29 @@ fn storage_versions(error: &str) -> Option<(String, String)> {
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
+}
+
+#[cfg(test)]
+mod query_table_tests {
+    use super::{protocol_tables, query_tables};
+
+    #[test]
+    fn a_query_reads_the_tables_it_names_after_from_and_join() {
+        assert_eq!(
+            query_tables(r#"SELECT *, 1 AS b FROM "price bands" JOIN beds ON true"#),
+            ["price bands", "beds"]
+        );
+        assert!(query_tables("SELECT * FROM read_csv('x.csv')").is_empty());
+        assert!(query_tables("SELECT * FROM (SELECT 1)").is_empty());
+        assert!(query_tables("SELECT fromage, 1 AS joined").is_empty());
+    }
+
+    #[test]
+    fn a_dashboard_whose_marks_read_a_query_reads_the_table_the_query_does() {
+        let text = "data:\n  prices_derived: 'SELECT *, 1 AS x FROM \"prices\"'\n\
+                    plot:\n  - mark: dot\n    data: { from: prices_derived }\n";
+        assert_eq!(protocol_tables(text), ["prices"]);
+    }
 }
 
 #[cfg(test)]

@@ -339,8 +339,10 @@ fn new_chart_over_a_models_table_is_greyed_and_its_key_says_why() {
     assert!(win.app.toasts().len() > toasts, "nothing said why");
 }
 
+/// A saved chart's edits are saved into its own file, which still reads its
+/// table by name, and never into the page of the table the Protocol opened as.
 #[test]
-fn a_saved_charts_edits_are_refused_by_save_and_the_page_saves_again() {
+fn a_saved_charts_edits_are_saved_to_its_own_file_and_not_the_page() {
     let mut win = three_readers("savedsave");
     open_chart_a(&mut win);
     let dir = win
@@ -350,54 +352,27 @@ fn a_saved_charts_edits_are_refused_by_save_and_the_page_saves_again() {
         .map(|s| s.dir.clone())
         .expect("a folder");
     let page = dir.join("dashboards").join("prices.yaml");
+    let chart = dir.join("charts").join("a.yaml");
     let before = std::fs::read_to_string(&page).ok();
     assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
     let ctx = win.ctx.clone();
     let saved = win.app.save_protocol(&ctx);
-    let Some(Err(why)) = saved else {
-        panic!("the saved chart's edits were saved: {saved:?}");
-    };
-    assert!(why.contains("read from its own file"), "{why}");
+    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
     assert!(
-        win.said().contains("These edits were not saved"),
-        "{}",
+        !win.app.chart_doc().has_unsaved_work(),
+        "the saved chart's edits are still unsaved: {}",
         win.said()
     );
+    let text = std::fs::read_to_string(&chart).expect("the chart reads");
+    assert_ne!(text, PLOT_OVER_PRICES, "the chart's file was not written");
+    assert!(!text.contains("file:"), "the chart names a file:\n{text}");
+    assert!(text.contains("from: prices"), "{text}");
     assert_eq!(
         std::fs::read_to_string(&page).ok(),
         before,
         "the table's page was written"
     );
-
-    // With the edit taken back, the table's own dashboard opens again through
-    // the sheet, and Save writes its edits to its page.
-    win.press("u");
-    assert!(
-        !win.app.chart_doc().has_unsaved_work(),
-        "the edit was not taken back"
-    );
-    win.press("cmd-alt-g");
-    win.press("cmd-alt-c");
-    assert_eq!(win.app.open_overlay(), Some("which-chart"));
-    key(&mut win, egui::Key::Enter);
-    win.settle();
-    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
-    assert!(
-        scenes::keep_a_column(&mut win),
-        "no column was kept on the page"
-    );
-    assert!(
-        win.app.chart_doc().has_unsaved_work(),
-        "the page holds no edit to save"
-    );
-    let saved = win.app.save_protocol(&ctx);
-    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
-    assert!(
-        !win.said().contains("These edits were not saved"),
-        "the page's edits were refused as the saved chart's: {}",
-        win.said()
-    );
-    assert!(dir.join("charts").join("a.yaml").is_file());
+    assert!(!dir.join("panels").exists(), "a Save wrote under panels/");
 }
 
 #[test]
