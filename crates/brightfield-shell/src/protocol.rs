@@ -5302,10 +5302,14 @@ pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Op
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            // The last place is never closed, so a lone place has no close
+            // control to offer.
+            let closable = places.len() > 1;
             for (index, place) in places.iter().enumerate() {
                 let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
                     .current(place.current)
-                    .dirty(place.dirty);
+                    .dirty(place.dirty)
+                    .closable(closable);
                 let drawn = meridian_egui::vertical_tab(ui, tab);
                 if place.current && moved {
                     drawn.response.scroll_to_me(None);
