@@ -176,3 +176,38 @@ fn rename_chart_is_greyed_over_the_tables_own_dashboard() {
     assert_eq!(win.app.open_overlay(), None);
     assert!(win.app.toasts().len() > toasts, "nothing said why");
 }
+
+/// A dashboard that cannot be written does not keep the window on the chart's
+/// old file: the window follows the renamed file and says which dashboard did
+/// not follow.
+#[test]
+fn a_dashboard_that_cannot_follow_leaves_the_window_on_the_renamed_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut win = chart_a_open("renamestuck", &[]);
+    let dir = folder(&win);
+    let d = dir.join("dashboards/d.yaml");
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o444)).expect("read-only");
+    let ctx = win.ctx.clone();
+    let toasts = win.app.toasts().len();
+    let renamed = win.app.rename_chart(&ctx, "spread");
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o644)).expect("writable");
+    assert_eq!(renamed.as_deref(), Ok("spread"));
+    win.settle();
+    assert!(dir.join("charts/spread.yaml").is_file());
+    let spec = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("the chart names its file");
+    assert!(spec.ends_with("charts/spread.yaml"), "{}", spec.display());
+    let proto = win.app.protocol_model().protocol.clone();
+    assert_eq!(
+        win.app.protocol_model().held_chart(),
+        Some(&format!("chart.{proto}.spread"))
+    );
+    assert!(
+        win.app.toasts().len() > toasts,
+        "nothing said d.yaml did not follow"
+    );
+}

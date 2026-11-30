@@ -41,12 +41,20 @@ pub fn checked_name(
     }
     let name = filename_slug(to);
     let folder = kind.folder();
-    if name != from && dir.join(folder).join(format!("{name}.yaml")).exists() {
+    // A name that changes only its case is the same file to a file system
+    // that folds case, as the Mac's does: that is no clash.
+    if !name.eq_ignore_ascii_case(from) && dir.join(folder).join(format!("{name}.yaml")).exists() {
         return Err(format!(
             "{folder}/ already holds {name}.yaml: choose another name."
         ));
     }
-    if kind == DraftKind::Dashboard && tables.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+    // A table's own dashboard is saved under its name made a file name, so
+    // that is the name compared.
+    if kind == DraftKind::Dashboard
+        && tables
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(&name) || filename_slug(t).eq_ignore_ascii_case(&name))
+    {
         return Err(format!(
             "{name} is the name of a table, whose own dashboard it would be read as: choose \
              another name."
@@ -55,27 +63,41 @@ pub fn checked_name(
     Ok(name)
 }
 
+/// What a rename did: the file the chart is kept in now, and a sentence for
+/// each dashboard that still names it by its old name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    /// The chart's file under its new name.
+    pub file: PathBuf,
+    /// A sentence for each dashboard that could not be made to follow: one
+    /// that could not be read or written, or that still names the old name
+    /// in a form the rewrite does not reach.
+    pub unfollowed: Vec<String>,
+}
+
 /// **Rename the chart or dashboard `from`, of `kind`, in the Protocol folder
-/// `dir` to `to`**, and answer the file it is kept in now. `tables` are the
-/// labels of the Protocol's tabular nodes.
+/// `dir` to `to`**, and answer what it did. `tables` are the labels of the
+/// Protocol's tabular nodes.
 ///
 /// The file is moved to the new name ([`checked_name`]). For a chart, each
 /// `chart: <from>` entry of the folder's `dashboards/*.yaml` is rewritten to
 /// the new name, a line at a time, so the rest of each dashboard's text is
-/// left as it was; a dashboard naming no such chart is not written.
+/// left as it was; a dashboard naming no such chart is not written. Each
+/// dashboard is then read again, and one that still names the old chart, or
+/// cannot be read or written, is named in [`Renamed::unfollowed`]: the chart
+/// is renamed all the same.
 ///
 /// # Errors
 ///
 /// [`checked_name`]'s sentence, a file `from` names that is not there, and a
-/// move or a write that fails. A dashboard that could not be rewritten is
-/// named, with the chart already renamed.
+/// move that fails, each with nothing changed.
 pub fn rename_chart(
     dir: &Path,
     tables: &[&str],
     kind: DraftKind,
     from: &str,
     to: &str,
-) -> Result<PathBuf, String> {
+) -> Result<Renamed, String> {
     let name = checked_name(dir, tables, kind, from, to)?;
     let folder = dir.join(kind.folder());
     let old = folder.join(format!("{from}.yaml"));
@@ -84,21 +106,30 @@ pub fn rename_chart(
         return Err(format!("{} is not there to rename.", old.display()));
     }
     if name == from {
-        return Ok(new);
+        return Ok(Renamed {
+            file: new,
+            unfollowed: Vec::new(),
+        });
     }
     std::fs::rename(&old, &new)
         .map_err(|e| format!("{} could not be renamed: {e}", old.display()))?;
-    if kind == DraftKind::Chart {
-        rewrite_dashboards(&dir.join(DASHBOARDS_DIR), from, &name)?;
-    }
-    Ok(new)
+    let unfollowed = if kind == DraftKind::Chart {
+        rewrite_dashboards(&dir.join(DASHBOARDS_DIR), from, &name)
+    } else {
+        Vec::new()
+    };
+    Ok(Renamed {
+        file: new,
+        unfollowed,
+    })
 }
 
 /// Rewrite each `chart: <from>` entry of the dashboards in `dashboards` to
-/// `chart: <to>`.
-fn rewrite_dashboards(dashboards: &Path, from: &str, to: &str) -> Result<(), String> {
+/// `chart: <to>`, and answer a sentence for each dashboard that does not
+/// follow.
+fn rewrite_dashboards(dashboards: &Path, from: &str, to: &str) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dashboards) else {
-        return Ok(());
+        return Vec::new();
     };
     let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
@@ -106,20 +137,47 @@ fn rewrite_dashboards(dashboards: &Path, from: &str, to: &str) -> Result<(), Str
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "yaml"))
         .collect();
     files.sort();
+    let mut unfollowed = Vec::new();
     for file in files {
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
+        let shown = file.file_name().map_or_else(
+            || file.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) => {
+                unfollowed.push(format!(
+                    "{shown} could not be read, so it may still name {from}: {e}"
+                ));
+                continue;
+            }
         };
-        if let Some(renamed) = renamed_entries(&text, from, to) {
-            std::fs::write(&file, renamed).map_err(|e| {
-                format!(
-                    "the chart was renamed, but {} could not be written: {e}",
-                    file.display()
-                )
-            })?;
+        let text = match renamed_entries(&text, from, to) {
+            Some(renamed) => match std::fs::write(&file, &renamed) {
+                Ok(()) => renamed,
+                Err(e) => {
+                    unfollowed.push(format!(
+                        "{shown} could not be written, so it still names {from}: {e}"
+                    ));
+                    continue;
+                }
+            },
+            None => text,
+        };
+        if serde_yaml::from_str::<serde_yaml::Value>(&text).is_err() {
+            unfollowed.push(format!(
+                "{shown} does not read as YAML, so it may still name {from}."
+            ));
+        } else if crate::dashboard_file::chart_names(&text)
+            .iter()
+            .any(|n| n == from)
+        {
+            unfollowed.push(format!(
+                "{shown} still names {from}: change it to {to} by hand."
+            ));
         }
     }
-    Ok(())
+    unfollowed
 }
 
 /// `text` with each line whose entry is `chart: <from>`, the name bare or
@@ -141,6 +199,14 @@ fn renamed_entries(text: &str, from: &str, to: &str) -> Option<String> {
             let Some(value) = entry.strip_prefix("chart:") else {
                 return line.to_string();
             };
+            // A comment after the name stays where it was.
+            let (value, comment) = match value.find(" #") {
+                Some(at) => {
+                    let name = value[..at].trim_end();
+                    (name, &value[name.len()..])
+                }
+                None => (value, ""),
+            };
             let value = value.trim();
             let named = [from.to_string(), format!("'{from}'"), format!("\"{from}\"")];
             if !named.iter().any(|n| n == value) {
@@ -149,7 +215,7 @@ fn renamed_entries(text: &str, from: &str, to: &str) -> Option<String> {
             changed = true;
             let quoted = serde_yaml::to_string(&serde_yaml::Value::from(to))
                 .map_or_else(|_| to.to_string(), |s| s.trim_end().to_string());
-            format!("{}{item}chart: {quoted}{ending}", &body[..indent])
+            format!("{}{item}chart: {quoted}{comment}{ending}", &body[..indent])
         })
         .collect();
     changed.then(|| lines.concat())
@@ -183,7 +249,7 @@ mod tests {
         let other = std::fs::metadata(dir.path().join("dashboards/other.yaml"))
             .and_then(|m| m.modified())
             .expect("a time");
-        let file = rename_chart(
+        let renamed = rename_chart(
             dir.path(),
             &["prices"],
             DraftKind::Chart,
@@ -191,6 +257,8 @@ mod tests {
             "Price spread",
         )
         .expect("the rename");
+        assert!(renamed.unfollowed.is_empty(), "{:?}", renamed.unfollowed);
+        let file = renamed.file;
         assert_eq!(file, dir.path().join("charts/Price_spread.yaml"));
         assert!(file.is_file());
         assert!(!dir.path().join("charts/a.yaml").exists());
@@ -239,6 +307,60 @@ mod tests {
         assert!(dir.path().join("dashboards/page.yaml").is_file());
         // A chart may share a table's name: it is not read as the table's page.
         assert!(checked_name(dir.path(), &["prices"], DraftKind::Chart, "a", "prices").is_ok());
+    }
+
+    #[test]
+    fn a_name_changed_only_in_case_is_no_clash() {
+        let dir = folder();
+        assert_eq!(
+            checked_name(dir.path(), &[], DraftKind::Chart, "a", "A"),
+            Ok("A".to_string())
+        );
+    }
+
+    #[test]
+    fn a_dashboard_named_as_a_tables_file_name_is_refused() {
+        let dir = folder();
+        let refused = checked_name(
+            dir.path(),
+            &["price bands"],
+            DraftKind::Dashboard,
+            "page",
+            "price_bands",
+        )
+        .expect_err("the table's own dashboard is saved as price_bands");
+        assert!(refused.contains("name of a table"), "{refused}");
+    }
+
+    #[test]
+    fn an_entry_with_a_comment_follows_and_a_flow_entry_is_named() {
+        let dir = folder();
+        std::fs::write(
+            dir.path().join("dashboards/page.yaml"),
+            "vconcat:\n  - chart: a  # the spread\n",
+        )
+        .expect("page");
+        std::fs::write(
+            dir.path().join("dashboards/flow.yaml"),
+            "vconcat: [{chart: a}]\n",
+        )
+        .expect("flow");
+        let renamed =
+            rename_chart(dir.path(), &[], DraftKind::Chart, "a", "c").expect("the rename");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("dashboards/page.yaml")).expect("page"),
+            "vconcat:\n  - chart: c  # the spread\n"
+        );
+        assert_eq!(renamed.unfollowed.len(), 1, "{:?}", renamed.unfollowed);
+        assert!(
+            renamed.unfollowed[0].starts_with("flow.yaml still names a"),
+            "{:?}",
+            renamed.unfollowed
+        );
+        assert!(
+            dir.path().join("charts/c.yaml").is_file(),
+            "the chart was not renamed"
+        );
     }
 
     #[test]

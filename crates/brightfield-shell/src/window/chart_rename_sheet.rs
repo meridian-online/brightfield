@@ -92,13 +92,26 @@ impl MeridianApp {
                 name
             }
             Renamed::File(kind, from) => {
-                let file = crate::chart_rename::rename_chart(&dir, &labels, kind, &from, to)?;
-                let name = file
+                let renamed = crate::chart_rename::rename_chart(&dir, &labels, kind, &from, to)?;
+                let name = renamed
+                    .file
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or_default()
                     .to_string();
-                self.follow_the_renamed_file(kind, &name, file);
+                // The file has moved: the window follows it whatever a
+                // dashboard made of the rename, and then says what did not
+                // follow.
+                self.follow_the_renamed_file(kind, &name, renamed.file);
+                if !renamed.unfollowed.is_empty() {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!(
+                            "{name} was renamed, but not every dashboard follows: {}",
+                            renamed.unfollowed.join(" ")
+                        ),
+                    ));
+                }
                 name
             }
         };
