@@ -980,8 +980,9 @@ pub struct RowCount {
     pub total: u64,
 }
 
-/// **The fault a map says when its table has no outlines and nothing keys it to any**, in place
-/// of DuckDB's missing-column error, or `None` for any other fault.
+/// **The fault a map says when its table has no outlines and no key to a table of them**, in
+/// place of DuckDB's missing-column error, or `None` for any other fault
+/// (`a_choropleth_whose_join_lost_its_relationship_says_so`).
 ///
 /// A country join holds each row's code and no outline: a map over it takes each outline from the
 /// countries through the relationship the Protocol's model records
