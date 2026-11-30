@@ -648,6 +648,21 @@ pub struct RegionsSwitchDrawn {
     pub hover: String,
 }
 
+/// **The note under a keyed map, as the last frame wrote it**: how many of
+/// its table's rows matched no shape, and the values they hold
+/// ([`crate::pipeline::ShapeLayer::unmatched_note`]). The rect is in
+/// window-space logical points, as the switches' are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnmatchedNoteDrawn {
+    /// Which plot on the page the note is under — an index into
+    /// [`Composed::plots`].
+    pub plot: usize,
+    /// The box the words were laid out in.
+    pub rect: egui::Rect,
+    /// The words, verbatim.
+    pub text: String,
+}
+
 impl RegionsSwitchDrawn {
     /// Each state with the part of its rect a pointer can land in, as
     /// [`NormaliseSwitchDrawn::hits`] gives them.
@@ -1210,6 +1225,9 @@ pub struct ChartDoc {
     /// **Each regions switch, as the last frame drew it**: one on every plot
     /// whose regions can be drawn, written by the chart pane as it draws.
     pub regions_switches: Vec<RegionsSwitchDrawn>,
+    /// **Each note under a keyed map, as the last frame wrote it** — see
+    /// [`UnmatchedNoteDrawn`]. Rewritten on every frame the chart pane draws.
+    pub unmatched_notes: Vec<UnmatchedNoteDrawn>,
     /// **The controls the chart pane drew this frame, each with its name** —
     /// the toolbar's buttons by their labels, and each tile's scale and
     /// normalise states by their words, at what the pane's clip leaves of
@@ -1677,6 +1695,7 @@ impl ChartDoc {
             scale_switches: Vec::new(),
             normalise_switches: Vec::new(),
             regions_switches: Vec::new(),
+            unmatched_notes: Vec::new(),
             controls: Vec::new(),
             column_bar: None,
             interval_slider_rects: Vec::new(),
@@ -1765,6 +1784,7 @@ impl ChartDoc {
             scale_switches: Vec::new(),
             normalise_switches: Vec::new(),
             regions_switches: Vec::new(),
+            unmatched_notes: Vec::new(),
             controls: Vec::new(),
             column_bar: None,
             interval_slider_rects: Vec::new(),

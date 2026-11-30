@@ -63,15 +63,43 @@ pub fn order_columns() -> Vec<ColumnProfile> {
 /// A Protocol holding the step `orders`, recorded and not yet run: an id, a country by name, and
 /// an amount on each row, one row's country (`Unspecified`) matching no country.
 pub fn orders(name: &str) -> (TempDir, PathBuf) {
+    orders_from(
+        name,
+        &[
+            "France",
+            "UK",
+            "United Kingdom",
+            "Spain",
+            "Unspecified",
+            "France",
+        ],
+    )
+}
+
+/// A Protocol holding the step `orders`, recorded and not yet run, with one row for each of
+/// `countries` in turn: its id counting from 1, the country, and an amount, the same amounts
+/// [`orders`] gives its six rows and 1 on any row past them.
+pub fn orders_from(name: &str, countries: &[&str]) -> (TempDir, PathBuf) {
     let keep = TempDir::new(name);
     let out = arc_with_args(&runner(), &keep.0, &["init", "shop"]);
     assert!(out.succeeded, "arc init: {}", out.stderr);
     let dir = keep.0.join("shop");
+    let amounts = [10.0, 5.0, 2.5, 1.0, 4.0, 3.0];
+    let rows: Vec<String> = countries
+        .iter()
+        .enumerate()
+        .map(|(i, country)| {
+            let amount = amounts.get(i).copied().unwrap_or(1.0);
+            format!("({}, '{}', {amount:?})", i + 1, country.replace('\'', "''"))
+        })
+        .collect();
     record_sql(
         &runner(),
         &dir,
-        "SELECT * FROM (VALUES (1, 'France', 10.0), (2, 'UK', 5.0), (3, 'United Kingdom', 2.5), \
-         (4, 'Spain', 1.0), (5, 'Unspecified', 4.0), (6, 'France', 3.0)) AS v(id, country, amount)",
+        &format!(
+            "SELECT * FROM (VALUES {}) AS v(id, country, amount)",
+            rows.join(", ")
+        ),
         "orders",
     )
     .expect("the orders step");
@@ -87,4 +115,45 @@ pub fn query(dir: &Path, sql: &str) -> Vec<serde_json::Value> {
         .as_array()
         .expect("rows")
         .clone()
+}
+
+/// A ranked bar of the orders by country, beside the map in its `hconcat`, which
+/// filters by the map and toggles a country of its own into the same selection.
+const BAR_PLOT: &str = "  - plot:
+    - mark: barX
+      data: { from: orders, filterBy: $sel }
+      x: { count: }
+      y: country
+    - select: toggleY
+      as: $sel
+";
+
+/// The page: each step of the Protocol in `dir` as a source of the spec, then
+/// the choropleth's block with the bar after it. A step's own statement is its
+/// source, with the bundled files it reads named from the Protocol's folder,
+/// so the window reads the tables the Protocol made, as they were made.
+pub fn page(dir: &Path, block: &str) -> String {
+    let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
+    let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
+    let mut out = String::from("data:\n");
+    for step in manifest.steps {
+        let file = step.sql.expect("every step of this Protocol is SQL");
+        let sql = std::fs::read_to_string(dir.join(&file)).expect("the step's statement reads");
+        let sql = match sql.find(" AS\n") {
+            Some(at) if sql.starts_with("CREATE") => sql[at + 4..].to_string(),
+            _ => sql,
+        };
+        let sql = sql.replace(
+            "'data/boundaries/",
+            &format!("'{}/data/boundaries/", dir.display()),
+        );
+        out.push_str(&format!(
+            "  {}: {}\n",
+            step.name,
+            serde_json::to_string(sql.trim()).expect("a statement quotes")
+        ));
+    }
+    out.push_str(block);
+    out.push_str(BAR_PLOT);
+    out
 }

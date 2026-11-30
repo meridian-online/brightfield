@@ -21,52 +21,11 @@ use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_sql::ir::ScalarValue;
-use orders_protocol::{order_columns, orders, runner};
+use orders_protocol::{order_columns, orders, page, runner};
 
 /// The map's plot, and the bar's.
 const MAP: usize = 0;
 const BAR: usize = 1;
-
-/// A ranked bar of the orders by country, beside the map in its `hconcat`, which
-/// filters by the map and toggles a country of its own into the same selection.
-const BAR_PLOT: &str = "  - plot:
-    - mark: barX
-      data: { from: orders, filterBy: $sel }
-      x: { count: }
-      y: country
-    - select: toggleY
-      as: $sel
-";
-
-/// The page: each step of the Protocol in `dir` as a source of the spec, then
-/// the choropleth's block with the bar after it. A step's own statement is its
-/// source, with the bundled files it reads named from the Protocol's folder,
-/// so the window reads the tables the Protocol made, as they were made.
-fn page(dir: &Path, block: &str) -> String {
-    let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
-    let manifest = brightfield_protocol::parse_manifest_str(&text).expect("the manifest parses");
-    let mut out = String::from("data:\n");
-    for step in manifest.steps {
-        let file = step.sql.expect("every step of this Protocol is SQL");
-        let sql = std::fs::read_to_string(dir.join(&file)).expect("the step's statement reads");
-        let sql = match sql.find(" AS\n") {
-            Some(at) if sql.starts_with("CREATE") => sql[at + 4..].to_string(),
-            _ => sql,
-        };
-        let sql = sql.replace(
-            "'data/boundaries/",
-            &format!("'{}/data/boundaries/", dir.display()),
-        );
-        out.push_str(&format!(
-            "  {}: {}\n",
-            step.name,
-            serde_json::to_string(sql.trim()).expect("a statement quotes")
-        ));
-    }
-    out.push_str(block);
-    out.push_str(BAR_PLOT);
-    out
-}
 
 /// A window over a choropleth of the orders by country and its bar, with a
 /// single `egui::Context` for its whole life, as `start_interaction.rs` keeps

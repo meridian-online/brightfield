@@ -11,15 +11,21 @@ mod orders_protocol;
 
 use std::path::{Path, PathBuf};
 
-use brightfield_engine::SemanticType;
+use brightfield_engine::coordinator::Interaction;
+use brightfield_engine::{SemanticType, SqlPredicate, Unmatched};
 use brightfield_shell::boundaries::{
     add_countries, geometry_keys_in, undo, Added, CountryForm, COUNTRIES, COUNTRY_NAMES,
 };
 use brightfield_shell::chart_kinds::{self, choose_choropleth, choropleth_offer};
+use brightfield_shell::design::Mode;
 use brightfield_shell::operation::record_sql;
+use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::run::arc_with_args;
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::{parse_spec, Format};
-use orders_protocol::{column, order_columns, orders, query, runner, TempDir};
+use brightfield_sql::ir::ScalarValue;
+use orders_protocol::{column, order_columns, orders, orders_from, page, query, runner, TempDir};
 
 fn step_names(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("arcform.yaml")).expect("the manifest reads");
@@ -385,4 +391,175 @@ fn undo_removes_what_it_wrote() {
     undo(&runner(), &dir, &third.written).expect("the third is taken back");
     assert_eq!(step_names(&dir), with_countries);
     assert!(dir.join("data").join("boundaries").exists());
+}
+
+/// The choropleth of the orders in `dir`, chosen as the Chart editor chooses one, beside a ranked
+/// bar of the same column, live over the Protocol's tables.
+fn live_map(dir: &Path) -> LiveDashboard {
+    let choice = choose_choropleth(&runner(), Some(dir), "orders", &order_columns(), None)
+        .expect("the choropleth is chosen");
+    let spec = page(dir, &choice.block);
+    LiveDashboard::load_str(&spec, Some(dir)).unwrap_or_else(|e| panic!("{e}\n{spec}"))
+}
+
+/// The map's plot on the page [`live_map`] builds, and the bar's.
+const MAP: usize = 0;
+const BAR: usize = 1;
+
+/// The note under the map, as the window draws it over `live` on a frame of its own: its words,
+/// and where it sits, beside the map's tile and the data area the map is drawn in.
+fn drawn_note(live: LiveDashboard) -> (Option<String>, Option<[egui::Rect; 3]>) {
+    let mut live = live;
+    let composed = live.present().expect("the page composes");
+    let mut boot = Boot::charts(composed);
+    boot.live = Some(live);
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0));
+    for _ in 0..2 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    }
+    let doc = app.chart_doc();
+    let notes = &doc.unmatched_notes;
+    assert!(notes.len() <= 1, "one map, at most one note: {notes:?}");
+    let Some(note) = notes.first() else {
+        return (None, None);
+    };
+    assert_eq!(note.plot, MAP, "the note is the map's");
+    let raster = doc
+        .raster_rect
+        .expect("a settled frame presented the raster");
+    let plot = &doc.composed.plots[MAP];
+    #[allow(clippy::cast_possible_truncation)]
+    let placed = |r: brightfield_spec::layout::Rect| {
+        egui::Rect::from_min_size(
+            raster.min + egui::vec2(r.x as f32, r.y as f32),
+            egui::vec2(r.width as f32, r.height as f32),
+        )
+    };
+    (
+        Some(note.text.clone()),
+        Some([note.rect, placed(plot.rect), placed(plot.data_area())]),
+    )
+}
+
+/// **The note under a choropleth counts the rows that matched no country and names the values
+/// they hold**, most rows first: "EIRE" matches Ireland through the bundled aliases, so only
+/// "Unspecified" and "European Community" are left, and the window writes them below the map.
+#[test]
+fn the_note_counts_and_names_unmatched_values() {
+    let (_keep, dir) = orders_from(
+        "note",
+        &[
+            "France",
+            "EIRE",
+            "EIRE",
+            "EIRE",
+            "Unspecified",
+            "Unspecified",
+            "European Community",
+        ],
+    );
+    let mut live = live_map(&dir);
+    let composed = live.present().expect("the page composes");
+    let shapes = composed.plots[MAP]
+        .shapes
+        .as_ref()
+        .expect("the map's shapes");
+    assert_eq!(
+        shapes.unmatched,
+        Some(Unmatched {
+            rows: 3,
+            top: vec![
+                ("Unspecified".to_string(), 2),
+                ("European Community".to_string(), 1)
+            ],
+        })
+    );
+    let expected = "3 rows not drawn: Unspecified 2, European Community 1";
+    assert_eq!(shapes.unmatched_note().as_deref(), Some(expected));
+
+    let (text, placed) = drawn_note(live);
+    assert_eq!(text.as_deref(), Some(expected), "the window writes it");
+    let [note, tile, area] = placed.expect("placed");
+    assert!(
+        note.top() >= area.bottom() && note.bottom() <= tile.bottom() + 0.5,
+        "below the map's data area, inside its tile: note {note:?}, area {area:?}, tile {tile:?}"
+    );
+    assert!(
+        note.left() >= tile.left() && note.right() <= tile.right() + 0.5,
+        "within the tile's width: note {note:?}, tile {tile:?}"
+    );
+}
+
+/// **A table every row of which matched a country has no note.**
+#[test]
+fn no_note_when_every_row_matched() {
+    let (_keep, dir) = orders_from("matched", &["France", "UK", "United Kingdom", "EIRE"]);
+    let mut live = live_map(&dir);
+    let composed = live.present().expect("the page composes");
+    let shapes = composed.plots[MAP]
+        .shapes
+        .as_ref()
+        .expect("the map's shapes");
+    assert_eq!(
+        shapes.unmatched,
+        Some(Unmatched {
+            rows: 0,
+            top: Vec::new()
+        })
+    );
+    assert_eq!(shapes.unmatched_note(), None);
+    assert_eq!(drawn_note(live), (None, None), "the window writes none");
+}
+
+/// **The note counts the whole table, whatever the page has selected**: it says how much of the
+/// table the join covers, so a country toggled on the bar, which narrows the map, leaves it as
+/// it was.
+#[test]
+fn the_note_ignores_a_brush() {
+    let (_keep, dir) = orders_from(
+        "brush",
+        &[
+            "France",
+            "EIRE",
+            "EIRE",
+            "EIRE",
+            "Unspecified",
+            "Unspecified",
+            "European Community",
+        ],
+    );
+    let mut live = live_map(&dir);
+    let before = live.present().expect("the page composes");
+    let note = before.plots[MAP]
+        .shapes
+        .as_ref()
+        .and_then(|s| s.unmatched_note());
+    assert!(note.is_some(), "a note before the toggle");
+    let gesture = before.plots[BAR].gesture.clone().expect("the bar toggles");
+
+    let after = live
+        .apply(Interaction::Select {
+            name: gesture.selection,
+            contributor: gesture.contributor,
+            predicate: SqlPredicate::Point {
+                column: "\"country\"".to_string(),
+                values: vec![ScalarValue::Text("France".to_string())],
+                meta: None,
+            },
+        })
+        .expect("the toggle re-composes");
+    let shapes = after.plots[MAP].shapes.as_ref().expect("the map's shapes");
+    let ireland = shapes
+        .keys
+        .iter()
+        .position(|k| k.as_deref() == Some("IRL"))
+        .expect("Ireland is drawn");
+    assert_eq!(shapes.values[ireland], None, "the toggle narrowed the map");
+    assert_eq!(shapes.unmatched_note(), note, "and left the note as it was");
 }

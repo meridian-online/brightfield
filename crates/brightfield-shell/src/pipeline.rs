@@ -418,9 +418,35 @@ pub struct ShapeLayer {
     pub value_label: Option<String>,
     /// Whether the mark asks for a tip (`tip: true`).
     pub tip: bool,
+    /// **The rows of the layer's table that matched no shape**, counted over
+    /// the whole table whatever the page selects, when the layer is keyed and
+    /// the model names the analyst's column it was matched from. Filled in by
+    /// [`LiveDashboard::present`]; `None` from a composition with no live
+    /// session behind it, and for a layer the count does not apply to.
+    pub unmatched: Option<brightfield_engine::Unmatched>,
 }
 
 impl ShapeLayer {
+    /// **The note written under the map** for [`Self::unmatched`]: how many
+    /// rows were not drawn, and the values they hold, most rows first
+    /// ("3 rows not drawn: Unspecified 2, European Community 1"). `None` when
+    /// every row matched, or the count does not apply.
+    #[must_use]
+    pub fn unmatched_note(&self) -> Option<String> {
+        let unmatched = self.unmatched.as_ref().filter(|u| u.rows > 0)?;
+        let rows = if unmatched.rows == 1 { "row" } else { "rows" };
+        let values: Vec<String> = unmatched
+            .top
+            .iter()
+            .map(|(value, n)| format!("{value} {n}"))
+            .collect();
+        Some(format!(
+            "{} {rows} not drawn: {}",
+            unmatched.rows,
+            values.join(", ")
+        ))
+    }
+
     /// The row of the shape under `p`, a point in page-local logical pixels,
     /// on a plot placed at `rect`.
     #[must_use]
@@ -578,6 +604,7 @@ fn shape_layer(
         values,
         value_label: fill_label(marks[mark]),
         tip,
+        unmatched: None,
     })
 }
 
@@ -1435,6 +1462,12 @@ pub struct LiveDashboard {
     /// ([`crate::boundaries::source_columns_in`]): the column a click on one of
     /// its shapes selects rows by. Empty with no model.
     source_columns: indexmap::IndexMap<String, String>,
+    /// The rows of each keyed table that matched no shape, as
+    /// [`brightfield_engine::Session::unmatched`] counted them, keyed by the
+    /// table. Counted once and kept, since a selection does not move the count
+    /// and a whole-table read on every gesture would slow the page; emptied
+    /// when the spec is reloaded, as the tables may have been made again.
+    unmatched: HashMap<String, Option<brightfield_engine::Unmatched>>,
 }
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -1488,6 +1521,7 @@ impl LiveDashboard {
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
+                unmatched: HashMap::new(),
             }),
         )))
     }
@@ -1566,6 +1600,7 @@ impl LiveDashboard {
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
+                unmatched: HashMap::new(),
             }),
         )))
     }
@@ -1773,6 +1808,7 @@ impl LiveDashboard {
         )?
         .with_diagnostics(self.diagnostics.clone())
         .with_row_count(rows);
+        self.count_unmatched(&mut composed.plots);
         let dead = dead_shape_toggles(&composed.plots, &self.source_columns);
         if !dead.is_empty() {
             composed = composed.with_diagnostics(LoadDiagnostics::from_composition(&dead));
@@ -1830,6 +1866,7 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
+        self.unmatched.clear();
         self.hide_raw_columns();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
@@ -2117,6 +2154,29 @@ impl LiveDashboard {
         probe: &NearestProbe,
     ) -> Result<NearestRead, brightfield_engine::error::EngineError> {
         self.coordinator.session_mut().nearest_row(mark, probe)
+    }
+
+    /// Put on each keyed map in `plots` the rows of its table that matched no
+    /// shape ([`ShapeLayer::unmatched`]), read once per table and kept. A
+    /// count that cannot be read is said on stderr and leaves the map with
+    /// none, so it draws no note.
+    fn count_unmatched(&mut self, plots: &mut [PlotHandle]) {
+        for shapes in plots.iter_mut().filter_map(|p| p.shapes.as_mut()) {
+            let (Some(table), Some(key)) = (&shapes.table, &shapes.key) else {
+                continue;
+            };
+            let Some(column) = self.source_columns.get(table) else {
+                continue;
+            };
+            let session = self.coordinator.session();
+            let counted = self.unmatched.entry(table.clone()).or_insert_with(|| {
+                session
+                    .unmatched(table, &key.key, column)
+                    .map_err(|e| eprintln!("warning: {e}"))
+                    .ok()
+            });
+            shapes.unmatched.clone_from(counted);
+        }
     }
 
     /// **The clause a click on row `row` of `shapes` selects**: every row of

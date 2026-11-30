@@ -146,6 +146,25 @@ pub struct DistinctValues {
     pub truncated: bool,
 }
 
+/// The rows of a table that matched no shape through its key, as
+/// [`Session::unmatched`] counts them: how many, and the values of the
+/// analyst's own column they hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Unmatched {
+    /// Every row whose key is null, over the whole table.
+    pub rows: u64,
+    /// Up to five of the values those rows hold, each with its count of rows,
+    /// most rows first and ties in the order of the value. A null or blank
+    /// value is named [`UNMATCHED_BLANK`].
+    pub top: Vec<(String, u64)>,
+}
+
+/// How [`Unmatched::top`] names a value that is null, or nothing but spaces.
+pub const UNMATCHED_BLANK: &str = "(blank)";
+
+/// How many values [`Unmatched::top`] holds at most.
+const UNMATCHED_TOP: usize = 5;
+
 /// Read one cell of an Arrow array as its native [`SpecValue`] variant —
 /// the typed bridge for [`Session::distinct_values`]. `None` for an Arrow
 /// type with no `SpecValue` mapping (the caller surfaces an honest error
@@ -2432,6 +2451,73 @@ impl Session {
             self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
         })?;
         Ok(read_nearest(&batches, probe))
+    }
+
+    /// **The rows of `table` that matched no shape**: those whose `key` is
+    /// null, counted over the whole table, with up to five of the values of
+    /// `source_column`, the analyst's own column, that they hold. See
+    /// [`Unmatched`] for the order.
+    ///
+    /// No selection, filter or sample applies: this says how much of the
+    /// table its join covers, not what the page has picked. Read from DuckDB
+    /// directly, as [`Self::distinct_values`] is, bypassing every cache.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::UnmatchedFailed`] when DuckDB refuses the read, such as
+    /// for a table or column that is not there. The session stays usable.
+    pub fn unmatched(
+        &self,
+        table: &str,
+        key: &str,
+        source_column: &str,
+    ) -> Result<Unmatched, EngineError> {
+        use duckdb::arrow::array::{Array, Int64Array, StringArray};
+        use duckdb::arrow::compute::cast;
+        use duckdb::arrow::datatypes::DataType;
+        let fail = |reason: String| EngineError::UnmatchedFailed {
+            table: table.to_string(),
+            reason,
+        };
+        let col = format!("CAST(\"{}\" AS VARCHAR)", escape_ident(source_column));
+        let sql = format!(
+            "SELECT value, n, CAST(sum(n) OVER () AS BIGINT) AS total FROM ( \
+             SELECT CASE WHEN trim({col}) = '' THEN NULL ELSE {col} END AS value, \
+             count(*) AS n FROM \"{table}\" WHERE \"{key}\" IS NULL GROUP BY 1 \
+             ) ORDER BY n DESC, value NULLS LAST LIMIT {UNMATCHED_TOP}",
+            table = escape_ident(table),
+            key = escape_ident(key),
+        );
+        let batches = self
+            .query_arrow_raw(&sql)
+            .map_err(|e| fail(e.to_string()))?;
+        let mut out = Unmatched::default();
+        for batch in &batches {
+            let column = |i: usize, to: &DataType| {
+                cast(batch.column(i), to).map_err(|e| fail(e.to_string()))
+            };
+            let values = column(0, &DataType::Utf8)?;
+            let counts = column(1, &DataType::Int64)?;
+            let totals = column(2, &DataType::Int64)?;
+            let (Some(values), Some(counts), Some(totals)) = (
+                values.as_any().downcast_ref::<StringArray>(),
+                counts.as_any().downcast_ref::<Int64Array>(),
+                totals.as_any().downcast_ref::<Int64Array>(),
+            ) else {
+                return Err(fail("the counts did not read as numbers".to_string()));
+            };
+            for row in 0..batch.num_rows() {
+                let value = if values.is_null(row) {
+                    UNMATCHED_BLANK.to_string()
+                } else {
+                    values.value(row).to_string()
+                };
+                let n = u64::try_from(counts.value(row)).unwrap_or(0);
+                out.rows = u64::try_from(totals.value(row)).unwrap_or(0);
+                out.top.push((value, n));
+            }
+        }
+        Ok(out)
     }
 
     /// Execute `sql` and return its Arrow batches **without touching either

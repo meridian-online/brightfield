@@ -71,7 +71,8 @@ use meridian_design::semantic::{semantic, Role};
 use meridian_design::{control, radius, spacing, typography, Elevation};
 
 use crate::app::{
-    ChartDoc, HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn, CHART,
+    ChartDoc, HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn,
+    UnmatchedNoteDrawn, CHART,
 };
 use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
@@ -1474,6 +1475,9 @@ impl Item<ChartDoc> for ChartItem {
             doc.scale_switches = switches;
             doc.normalise_switches = normalise;
             doc.regions_switches = regions;
+            // The note under each keyed map, at the left of the row the
+            // regions switch takes the right of.
+            doc.unmatched_notes = draw_unmatched_notes(doc, ui, rect, mode);
 
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
@@ -2275,6 +2279,63 @@ fn draw_regions_switches(
         drawn.push(record);
     }
     (drawn, pick)
+}
+
+/// **The note under each keyed map on this page**, written and recorded: how
+/// many of its table's rows matched no shape, and the values they hold
+/// ([`crate::pipeline::ShapeLayer::unmatched_note`]). A map whose rows all
+/// matched has none.
+///
+/// Written in the tile's foot, below the map, in the chart's label type and
+/// the muted ink, at the left, where it never meets the regions switch at the
+/// right. Cut short with an ellipsis where the tile is narrower than the
+/// words.
+fn draw_unmatched_notes(
+    doc: &ChartDoc,
+    ui: &egui::Ui,
+    page: egui::Rect,
+    mode: Mode,
+) -> Vec<UnmatchedNoteDrawn> {
+    let sem = semantic(mode.is_dark());
+    let font = egui::FontId::proportional(typography::CHART_LABEL_SIZE);
+    let views = doc.pane_views;
+    let laid = ui.clip_rect();
+    let inset = spacing::SPACE_2;
+    let mut drawn = Vec::new();
+    for (i, plot) in doc.composed.plots.iter().enumerate() {
+        let Some(text) = plot.shapes.as_ref().and_then(|s| s.unmatched_note()) else {
+            continue;
+        };
+        let tile = crate::app::plot_window_rect(page, views, plot);
+        #[allow(clippy::cast_possible_truncation)]
+        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+        let clip = match views {
+            Some(view) if view.second_draws(centre) => view.second,
+            Some(view) => view.first,
+            None => laid,
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.clone(),
+            font.clone(),
+            chrome::colour(sem.text.muted),
+        );
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((tile.width() - inset * 2.0).max(0.0));
+        let painter = ui.painter().with_clip_rect(clip);
+        let galley = painter.layout_job(job);
+        let at = egui::pos2(
+            tile.left() + inset,
+            tile.bottom() - spacing::SPACE_1 - galley.size().y,
+        );
+        let rect = egui::Rect::from_min_size(at, galley.size());
+        painter.galley(at, galley, chrome::colour(sem.text.muted));
+        drawn.push(UnmatchedNoteDrawn {
+            plot: i,
+            rect,
+            text,
+        });
+    }
+    drawn
 }
 
 /// **Every histogram tile's switch on this page**, drawn and recorded, with
