@@ -11708,7 +11708,13 @@ impl MeridianApp {
             self.fetching.is_none() && self.data_file_to_reload().is_some(),
             Condition::FileToReload,
         );
-        when(self.charts.shelf.band.is_some(), Condition::ShelfDrawn);
+        // The band is drawn where `carve_shelf_band` draws it: the shelf on and
+        // the hero's channels to read. The band itself outlives a chart that
+        // draws none, so it is not asked.
+        when(
+            self.charts.shelf.enabled && hero_shelf_channels(&self.charts.doc).is_some(),
+            Condition::ShelfDrawn,
+        );
         // A run of the document open now, which Run would start a second of.
         when(!self.run_in_progress(), Condition::NotRunning);
         when(

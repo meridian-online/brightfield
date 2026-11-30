@@ -445,3 +445,29 @@ fn a_canvas_key_over_another_view_says_nothing() {
         "u on the model pane said {sentence:?}"
     );
 }
+
+#[test]
+fn e_on_a_chart_that_draws_no_shelf_says_its_sentence() {
+    let mut win = scenes::data_file();
+    win.app.set_shelf_band_drawn(true);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    assert!(
+        win.app.shelf_band().is_some(),
+        "the live chart drew its band first"
+    );
+    win.app.set_shelf_band_drawn(false);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    let sentence = missing(&win, "set-channel");
+    win.press("e");
+    assert!(
+        !win.answered.contains(&"set-channel"),
+        "e opened a shelf the chart does not draw"
+    );
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}
