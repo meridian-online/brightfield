@@ -211,9 +211,10 @@ fn the_palette_opens_the_console_on_a_tab() {
 }
 
 /// A run that ended before `arc` wrote a record leaves its log as the latest
-/// entry, since the record says nothing; with a record, the run's state is.
+/// entry, even over an earlier run's record; a run that wrote one leaves the
+/// run's state.
 #[test]
-fn the_latest_entry_is_the_logs_last_line_only_where_no_record_stands() {
+fn the_latest_entry_is_the_logs_last_line_only_for_a_run_that_wrote_no_record() {
     let manifest = "name: one\nengine: duckdb\nsteps:\n  - name: read\n    op: http_fetch@1\n    \
                     with:\n      url: https://example.invalid/a.csv\n      out: build/a.csv\n";
     let mut model = ProtocolModel::new(
@@ -235,4 +236,15 @@ fn the_latest_entry_is_the_logs_last_line_only_where_no_record_stands() {
         recorded.latest_log_entry().as_deref(),
         Some("last run \u{b7} failed")
     );
+
+    // A later run that wrote no record, over the same folder: the record held
+    // is the earlier run's, so the log's line is the latest entry, and
+    // Problems reads nothing off the earlier record.
+    recorded.set_unrecorded_run_log("arc: the manifest was refused\n".to_owned());
+    assert_eq!(
+        recorded.latest_log_entry().as_deref(),
+        Some("arc: the manifest was refused")
+    );
+    assert!(recorded.problems().is_empty());
+    assert!(recorded.last_run_unrecorded());
 }

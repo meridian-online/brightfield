@@ -1554,6 +1554,9 @@ pub struct ProtocolModel {
     /// What the last run started from this window printed — see
     /// [`ProtocolModel::run_log`].
     run_log: Option<String>,
+    /// Whether [`Self::run_log`] is the log of a run that wrote no record, so
+    /// that any record the model holds is older than it.
+    run_log_unrecorded: bool,
     /// Nav over the collapsed graph (stable ids across a fold).
     nav: ProtocolNav,
     sheet: StepsSheet,
@@ -1742,6 +1745,7 @@ impl ProtocolModel {
             run: inputs.run,
             run_is_preview: inputs.run_is_preview,
             run_log: None,
+            run_log_unrecorded: false,
             columns: inputs.columns,
             tiles: inputs.tiles,
             table: inputs.table,
@@ -2230,16 +2234,32 @@ impl ProtocolModel {
     /// Keep `log` as what the last run printed — see [`Self::run_log`].
     pub fn set_run_log(&mut self, log: String) {
         self.run_log = Some(log);
+        self.run_log_unrecorded = false;
+    }
+
+    /// Keep `log` as what the last run printed, for a run that ended before
+    /// `arc` wrote a record: any record the model holds is an earlier run's,
+    /// so [`Self::latest_log_entry`] and [`Self::problems`] stop reading it.
+    pub fn set_unrecorded_run_log(&mut self, log: String) {
+        self.run_log = Some(log);
+        self.run_log_unrecorded = true;
+    }
+
+    /// Whether the last run taken in this window ended without a record — see
+    /// [`Self::set_unrecorded_run_log`].
+    #[must_use]
+    pub fn last_run_unrecorded(&self) -> bool {
+        self.run_log.is_some() && self.run_log_unrecorded
     }
 
     /// **The console's latest entry**: the one line its strip carries, open
     /// or collapsed.
     ///
     /// The run's state, `last run · <word>`, read off the run record, which is
-    /// the one typed source for it. Where no record stands behind the
-    /// document but a run taken in this window left a log, which is a run
-    /// that ended before `arc` wrote a record, the log's last line instead:
-    /// the record would say nothing, and the log says why.
+    /// the one typed source for it. Where the last run taken in this window
+    /// ended before `arc` wrote a record, the log's last line instead, even
+    /// over an earlier run's record: that record is not this run's, and the
+    /// log says why this one stopped.
     ///
     /// `None` for a Protocol with **no steps**, which is what a composed
     /// dashboard's window holds: a run of no steps has no state worth a line,
@@ -2251,7 +2271,7 @@ impl ProtocolModel {
         }
         let logged = self
             .run_log()
-            .filter(|_| self.run.is_none())
+            .filter(|_| self.run.is_none() || self.run_log_unrecorded)
             .and_then(|log| log.lines().map(str::trim).rfind(|line| !line.is_empty()));
         Some(logged.map_or_else(
             || format!("{} \u{b7} {}", self.last_run_label(), self.last_run_word()),
@@ -2262,14 +2282,15 @@ impl ProtocolModel {
     /// **The last run's problems**: each step the run record marks failed, in
     /// run order, with what the record says of it.
     ///
-    /// Empty where no run stands behind the document, and where the run had
-    /// no failed step. What a step's message is: the issue the graph carries
+    /// Empty where no run stands behind the document, where the last run in
+    /// this window wrote no record (the record held is an earlier run's), and
+    /// where the run had no failed step. What a step's message is: the issue the graph carries
     /// on each asset the step makes, which says what the failure left
     /// unmade, or [`NO_MESSAGE`] where the graph carries no issue for it,
     /// since the run record carries no error text of its own.
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
-        if self.run.is_none() {
+        if self.run.is_none() || self.last_run_unrecorded() {
             return Vec::new();
         }
         let mut failed: Vec<&StepView> = self
@@ -6883,8 +6904,13 @@ impl Item<ProtocolDoc> for QualityPane {
         let sem = semantic(cx.mode.is_dark());
         let problems = doc.model.problems();
         if problems.is_empty() {
+            let said = if doc.model.last_run_unrecorded() {
+                NO_RECORD
+            } else {
+                NO_PROBLEMS
+            };
             ui.label(
-                egui::RichText::new(NO_PROBLEMS)
+                egui::RichText::new(said)
                     .font(ui_font())
                     .color(chrome::colour(sem.text.secondary)),
             );
@@ -6923,6 +6949,9 @@ pub struct Problem {
 
 /// A failed step's message where the run record says nothing of it.
 pub const NO_MESSAGE: &str = "The run record gives no reason.";
+
+/// What Problems says when the last run wrote no record.
+pub const NO_RECORD: &str = "The last run wrote no record. The run log says why.";
 
 /// What Problems says over a run that had none.
 pub const NO_PROBLEMS: &str = "The last run had no problems.";

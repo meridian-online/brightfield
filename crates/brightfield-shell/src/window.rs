@@ -20761,7 +20761,11 @@ impl MeridianApp {
         // The Protocol was laid out again above, which read its refused models afresh, so the
         // run's own refusal is noted again on top of them.
         self.note_run_refusal(&finished);
-        self.protocol.doc.model.set_run_log(finished.log);
+        if finished.record.is_none() {
+            self.protocol.doc.model.set_unrecorded_run_log(finished.log);
+        } else {
+            self.protocol.doc.model.set_run_log(finished.log);
+        }
         ctx.request_repaint();
     }
 
