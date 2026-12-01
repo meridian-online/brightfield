@@ -1,5 +1,5 @@
 //! Bringing a Protocol's small outside files into `data/` keeps the originals untouched,
-//! rewrites every reference and `__source_file` lineage to relative paths, resolves name clashes
+//! rewrites source references and `__source_file` lineage to relative paths, resolves name clashes
 //! with `-2`/`-3`, and records a restorable version of each changed file in arc's per-file
 //! history.
 
@@ -302,12 +302,35 @@ fn each_file_bringing_in_changes_restores_from_history() {
     ];
     tracked_files.extend(packages);
 
+    #[cfg(unix)]
+    let before_modes: Vec<u32> = {
+        use std::os::unix::fs::PermissionsExt as _;
+        tracked_files
+            .iter()
+            .map(|path| std::fs::metadata(path).unwrap().permissions().mode())
+            .collect()
+    };
+
     let before_texts: Vec<(PathBuf, String)> = tracked_files
         .iter()
         .map(|path| (path.clone(), std::fs::read_to_string(path).unwrap()))
         .collect();
 
     bring_in(&p.dir, std::slice::from_ref(&orders_csv)).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (path, before_mode) in tracked_files.iter().zip(before_modes) {
+            let after_mode = std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(
+                after_mode,
+                before_mode,
+                "rewriting {} must preserve its file mode",
+                path.display()
+            );
+        }
+    }
 
     let history = LocalHistory::at_root(root.join("history"));
     for (path, before_text) in &before_texts {

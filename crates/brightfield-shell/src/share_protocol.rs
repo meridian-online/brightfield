@@ -14,7 +14,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
-use arc::spec::{HistoryWay, LocalHistory, MANIFEST_FILENAME};
+use arc::spec::MANIFEST_FILENAME;
+use brightfield_protocol::HistoryStore;
 
 use crate::discovery::MODEL_FILE;
 use crate::own_files::{relative_to, SOURCES_FILE};
@@ -616,7 +617,7 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let history = if edits.is_empty() {
         None
     } else {
-        let history = open_arc_history()?;
+        let history = HistoryStore::Arcform.open().map_err(|e| e.to_string())?;
         for edit in &edits {
             history
                 .record_checkpoint_for_file(&edit.path, &edit.before)
@@ -641,23 +642,6 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     }
 
     Ok(result_paths)
-}
-
-/// Open arc's per-file local history store (`$ARCFORM_HISTORY_DIR` or `~/.arcform/history`) tagged
-/// with Brightfield as the way.
-fn open_arc_history() -> Result<LocalHistory, String> {
-    let way = HistoryWay::new(brightfield_protocol::chart_history::WAY)
-        .map_err(|e| format!("the history cannot name brightfield: {e}"))?;
-    let history = LocalHistory::open_default()
-        .map_err(|e| format!("the history folder cannot be opened: {e}"))?
-        .reached_by(way);
-    std::fs::create_dir_all(history.root()).map_err(|e| {
-        format!(
-            "the history folder {} cannot be opened: {e}",
-            history.root().display()
-        )
-    })?;
-    Ok(history)
 }
 
 /// Claim a free filename inside `data_dir` for `source`, adding `-2`, `-3`, and so on before the
@@ -698,9 +682,9 @@ fn claim_data_name(
     }
 }
 
-/// Copy each `(source, dest)` into `data_dir`, leaving originals unchanged. If any copy fails,
-/// remove everything created in this call (and `data_dir` itself if we created it and it is empty)
-/// before returning the error.
+/// Copy each `(source, dest)` into `data_dir`, leaving originals unchanged. If a copy fails,
+/// remove the files created in this call (and `data_dir` itself if created here and empty) before
+/// returning the error.
 fn copy_brought_in_files(data_dir: &Path, copies: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     let created_data_dir = !data_dir.exists();
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
@@ -764,9 +748,11 @@ fn copy_dir_deref(src: &Path, dest: &Path, visited: &mut HashSet<PathBuf>) -> Re
     Ok(())
 }
 
-/// Atomically replace `path` with `content` via a sibling temporary file.
+/// Atomically replace `path` with `content` via a sibling temporary file, preserving existing
+/// file permissions when `path` is already present.
 fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let existing_perms = std::fs::metadata(path).ok().map(|m| m.permissions());
     let mut temp = tempfile::Builder::new()
         .prefix(".bring-in-")
         .tempfile_in(parent)
@@ -775,13 +761,16 @@ fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))?;
     temp.flush()
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(perms) = existing_perms {
+        let _ = std::fs::set_permissions(temp.path(), perms);
+    }
     temp.persist(path)
         .map_err(|e| format!("{}: {}", path.display(), e.error))?;
     Ok(())
 }
 
-/// Compute all Protocol file edits needed to point brought-in sources and absolute/escaping inside
-/// sources at their clean relative paths inside `canonical_dir`.
+/// Compute the Protocol file edits needed to point brought-in sources and absolute or escaping
+/// inside sources at their clean relative paths inside `canonical_dir`.
 fn plan_bring_in_edits(
     canonical_dir: &Path,
     manifest: &arc::spec::Manifest,
