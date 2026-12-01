@@ -1,0 +1,11 @@
+name: explicit-empty
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: check_environment
+    command: "true"
+    depends_on: []
+    description: Verify the environment before loading data
+  - name: load_orders
+    sql: models/load_orders.sql
+    description: Load the raw orders CSV

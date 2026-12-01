@@ -1,0 +1,24 @@
+name: op-fetch-and-export
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: extract_orders
+    op: archive_extract@1
+    with:
+      archive: data/orders.zip
+      members:
+        - orders.csv
+      dest: build/extracted
+    description: Extract the orders CSV from the bundled archive
+  - name: load_orders
+    sql: models/load_orders.sql
+    description: Load the extracted orders CSV into DuckDB
+  - name: export_orders
+    sql: models/export_orders.sql
+    description: Export the ordered rows to a CSV file with COPY TO
+  - name: export_parquet
+    op: parquet_export@1
+    with:
+      input: orders
+      dest: build/orders.parquet
+    description: Export the orders table to Parquet

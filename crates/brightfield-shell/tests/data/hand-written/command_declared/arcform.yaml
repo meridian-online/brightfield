@@ -1,0 +1,14 @@
+name: command-declared
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: prepare_orders
+    command: mkdir -p build && cp data/orders.csv build/prepared_orders.csv
+    depends_on:
+      - data/orders.csv
+    produces:
+      - build/prepared_orders.csv
+    description: Stage the raw orders CSV into build
+  - name: load_orders
+    sql: models/load_orders.sql
+    description: Load the staged orders CSV into DuckDB
