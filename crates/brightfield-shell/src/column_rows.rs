@@ -2,7 +2,7 @@
 //! rows that carry each column's compact receipt, histogram tile area,
 //! scale-mapped value strip, quartile ladder, and optional scale note.
 
-use brightfield_engine::{ColumnMoments, ColumnProfile};
+use brightfield_engine::{ColumnMoments, ColumnProfile, Distribution};
 use brightfield_render::scale::Scale;
 use brightfield_spec::layout::{ScaleType, DEFAULT_MARGIN_LEFT};
 use brightfield_workbench::chrome;
@@ -314,6 +314,9 @@ pub struct ChartRowContext<'a> {
     /// Generator omission reason when this column has no tile (`None` when a
     /// tile is drawn).
     pub omission: Option<&'a str>,
+    /// Whether to draw static preview histogram bars from [`Self::column`]
+    /// when no live crossfilter tile backs the row.
+    pub static_bars: bool,
 }
 
 /// Draw the sortable heading strip across `rect` and return any clicked field.
@@ -503,6 +506,7 @@ pub fn draw_chart_row(
         plot_x_start: None,
         divisor: 1.0,
         omission: None,
+        static_bars: false,
     };
     draw_chart_row_with(ui, rect, &ctx, tile_rect_out, mode)
 }
@@ -571,6 +575,15 @@ pub fn draw_chart_row_with(
             )
             .on_hover_text(reason);
         }
+    } else if ctx.static_bars {
+        draw_static_tile_preview(
+            painter,
+            slots.tile,
+            ctx.column.moments.as_ref(),
+            ctx.resolved,
+            &frame,
+            mode,
+        );
     }
 
     // 3. Value strip and quartile ladder under the tile area for numeric columns.
@@ -898,6 +911,147 @@ fn draw_quartile_ladder(
     })
 }
 
+/// Draw static preview histogram bars inside `plot` directly from `moments`
+/// under `resolved`, without a live crossfilter tile.
+pub(crate) fn draw_static_histogram_bars(
+    painter: &egui::Painter,
+    plot: egui::Rect,
+    moments: &ColumnMoments,
+    resolved: &Resolved,
+    frame: &ColumnHeaderFrame,
+) -> Vec<egui::Rect> {
+    if plot.width() <= 1.0
+        || plot.height() <= 1.0
+        || !moments.min.is_finite()
+        || !moments.max.is_finite()
+        || moments.span() <= 0.0
+    {
+        return Vec::new();
+    }
+
+    let mapper = ScaleMapper::new(plot, moments, resolved, None, 1.0);
+    let x_span = (mapper.x_max - mapper.x_min).max(1.0);
+    let mut out = Vec::new();
+
+    match &moments.distribution {
+        Distribution::Values(values) => {
+            if values.is_empty() {
+                return out;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let peak = values.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1) as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let slot_w = (plot.width() / values.len().max(1) as f32).max(1.0);
+            let bar_w = (slot_w - 0.5).max(1.0).min(plot.width());
+            for &(v, n) in values {
+                if n == 0 {
+                    continue;
+                }
+                let Some(mapped_x) = mapper.map(v) else {
+                    continue;
+                };
+                let t = ((mapped_x - mapper.x_min) / x_span).clamp(0.0, 1.0);
+                let left = t.mul_add(plot.width() - bar_w, plot.left());
+                #[allow(clippy::cast_precision_loss)]
+                let h = (plot.height() * (n as f32 / peak)).max(1.0);
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(left, (plot.bottom() - h).max(plot.top())),
+                    egui::pos2((left + bar_w).min(plot.right()), plot.bottom()),
+                );
+                painter.rect_filled(rect, 0.0, frame.bar);
+                out.push(rect);
+            }
+        }
+        Distribution::Bins(bins) => {
+            let bin_count = brightfield_engine::profile::DISPLAY_BINS;
+            let mut counts = vec![0u64; bin_count];
+            let span = moments.span();
+            let total_src = bins.len().max(1);
+            for (k, &n) in bins.iter().enumerate() {
+                if n == 0 {
+                    continue;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let vm = moments.min + span * ((k as f64 + 0.5) / total_src as f64);
+                let Some(mapped_x) = mapper.map(vm) else {
+                    continue;
+                };
+                let t = ((mapped_x - mapper.x_min) / x_span).clamp(0.0, 1.0);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_precision_loss
+                )]
+                let at = ((t * bin_count as f32) as usize).min(bin_count - 1);
+                counts[at] = counts[at].saturating_add(n);
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let peak = counts.iter().copied().max().unwrap_or(1).max(1) as f32;
+            #[allow(clippy::cast_precision_loss)]
+            let width = plot.width() / bin_count as f32;
+            for (b, &n) in counts.iter().enumerate() {
+                if n == 0 {
+                    continue;
+                }
+                #[allow(clippy::cast_precision_loss)]
+                let h = (plot.height() * (n as f32 / peak)).max(1.0);
+                #[allow(clippy::cast_precision_loss)]
+                let left = (b as f32).mul_add(width, plot.left());
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(left + 0.5, (plot.bottom() - h).max(plot.top())),
+                    egui::pos2((left + width - 0.5).max(left + 0.5), plot.bottom()),
+                );
+                painter.rect_filled(rect, 0.0, frame.bar);
+                out.push(rect);
+            }
+        }
+    }
+
+    out
+}
+
+/// Paint static preview histogram bars (or a subtle empty box for non-numeric
+/// columns) inside a chart row's tile region.
+fn draw_static_tile_preview(
+    painter: &egui::Painter,
+    tile: egui::Rect,
+    moments: Option<&ColumnMoments>,
+    resolved: &Resolved,
+    frame: &ColumnHeaderFrame,
+    mode: Mode,
+) {
+    if tile.width() <= 2.0 || tile.height() <= 2.0 {
+        return;
+    }
+    if let Some(moments) = moments {
+        let top_pad = if resolved.note.is_some() {
+            typography::CHART_LABEL_SIZE + spacing::SPACE_2
+        } else {
+            spacing::SPACE_2
+        };
+        let plot = egui::Rect::from_min_max(
+            egui::pos2(tile.left(), (tile.top() + top_pad).min(tile.bottom())),
+            egui::pos2(tile.right(), (tile.bottom() - 1.0).max(tile.top())),
+        );
+        draw_static_histogram_bars(painter, plot, moments, resolved, frame);
+        painter.line_segment(
+            [tile.left_bottom(), tile.right_bottom()],
+            egui::Stroke::new(1.0, frame.rule),
+        );
+    } else {
+        let sem = semantic(mode.is_dark());
+        let box_rect = tile.shrink(spacing::SPACE_2);
+        if box_rect.width() > 2.0 && box_rect.height() > 2.0 {
+            painter.rect_stroke(
+                box_rect,
+                meridian_design::radius::CONTROL,
+                egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1167,6 +1321,7 @@ mod tests {
                     plot_x_start: None,
                     divisor: 1.0,
                     omission: Some("no tile — no values at all"),
+                    static_bars: false,
                 };
                 drawn = Some(draw_chart_row_with(
                     ui,

@@ -16,8 +16,9 @@ use meridian_design::{radius, semantic, spacing, typography};
 
 use crate::column_header::{column_header_frame, GridDensity};
 use crate::column_rows::{
-    draw_chart_row_with, draw_heading_strip_recorded, row_height_for_width, row_slots,
-    ChartRowContext, ChartRowDrawn, HeadingStripDrawn, HEADING_HEIGHT, SORT_FIELDS,
+    draw_chart_row_with, draw_heading_strip_recorded, draw_static_histogram_bars,
+    row_height_for_width, row_slots, ChartRowContext, ChartRowDrawn, HeadingStripDrawn,
+    HEADING_HEIGHT, SORT_FIELDS,
 };
 use crate::design::Mode;
 use crate::grid_scale::{resolve, Resolved};
@@ -52,6 +53,9 @@ pub struct TileEntry<'a> {
     pub divisor: f64,
     /// Generator omission reason when this column has no tile.
     pub omission: Option<&'a str>,
+    /// Whether to draw static preview histogram bars when no live tile backs
+    /// this column.
+    pub static_bars: bool,
 }
 
 impl Default for TileEntry<'_> {
@@ -66,6 +70,7 @@ impl Default for TileEntry<'_> {
             plot_x_start: None,
             divisor: 1.0,
             omission: None,
+            static_bars: false,
         }
     }
 }
@@ -606,6 +611,16 @@ pub(crate) fn draw_column_list_planned(
         let entry = tiles.get(&profile.name);
         let omission = entry.and_then(|e| e.omission);
         let has_tile = entry.and_then(|e| e.plot_index).is_some() && omission.is_none();
+        let static_bars = entry.is_some_and(|e| e.static_bars) && omission.is_none() && !has_tile;
+        let is_histogram = entry.is_some_and(|e| e.is_histogram);
+        let resolved = if (has_tile || static_bars) && is_histogram {
+            resolve(scale, profile.moments.as_ref())
+        } else {
+            Resolved {
+                scale: ScaleType::Linear,
+                note: None,
+            }
+        };
         let glyph = entry.map_or("", |e| e.glyph);
         let heading_label = entry.and_then(|e| e.heading).unwrap_or(&profile.name);
 
@@ -723,7 +738,7 @@ pub(crate) fn draw_column_list_planned(
             if item.open {
                 draw_open_spark_indicator(&line_painter, item.slots.spark, mode);
             } else if omission.is_none()
-                && has_tile
+                && (has_tile || static_bars)
                 && item.slots.spark.width() > 2.0
                 && item.slots.spark.height() > 2.0
             {
@@ -733,6 +748,18 @@ pub(crate) fn draw_column_list_planned(
                     egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
                     egui::StrokeKind::Inside,
                 );
+                if static_bars {
+                    if let Some(moments) = profile.moments.as_ref() {
+                        let spark_plot = item.slots.spark.shrink2(egui::vec2(1.0, 2.0));
+                        draw_static_histogram_bars(
+                            &line_painter,
+                            spark_plot,
+                            moments,
+                            &resolved,
+                            &frame,
+                        );
+                    }
+                }
             }
 
             paint_fitted_text(
@@ -785,15 +812,6 @@ pub(crate) fn draw_column_list_planned(
 
         if item.open && item.open_row_visible {
             if let Some(open_row_rect) = item.open_row_rect {
-                let is_histogram = entry.is_some_and(|e| e.is_histogram);
-                let resolved = if has_tile && is_histogram {
-                    resolve(scale, profile.moments.as_ref())
-                } else {
-                    Resolved {
-                        scale: ScaleType::Linear,
-                        note: None,
-                    }
-                };
                 let mut tile_rect_out = egui::Rect::NOTHING;
                 let row_ctx = ChartRowContext {
                     column: profile,
@@ -801,9 +819,14 @@ pub(crate) fn draw_column_list_planned(
                     glyph,
                     resolved: &resolved,
                     plot_x_scale: entry.and_then(|e| e.plot_x_scale),
-                    plot_x_start: entry.and_then(|e| e.plot_x_start),
+                    plot_x_start: if static_bars {
+                        Some(spacing::SPACE_2)
+                    } else {
+                        entry.and_then(|e| e.plot_x_start)
+                    },
                     divisor: entry.map_or(1.0, |e| e.divisor),
                     omission,
+                    static_bars,
                 };
                 let row_drawn = draw_chart_row_with(
                     &mut rows_ui,

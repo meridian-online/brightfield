@@ -733,6 +733,19 @@ pub fn format_bound(storage: &str, text: &str) -> String {
     text.to_string()
 }
 
+/// Select the column glyph from whether a column is a coordinate or carries
+/// numeric moments.
+#[must_use]
+pub(crate) const fn glyph_for_kind(coordinate: bool, has_moments: bool) -> &'static str {
+    if coordinate {
+        GLYPH_COORDINATE
+    } else if has_moments {
+        GLYPH_NUMBER
+    } else {
+        ""
+    }
+}
+
 /// The glyph a column carries: a degree sign for one half of a coordinate
 /// pair, a hash for any other numeric column, and nothing at all for a column
 /// the contract declares no glyph for — a VARCHAR, say, where drawing a hash
@@ -748,13 +761,7 @@ pub fn format_bound(storage: &str, text: &str) -> String {
 /// reads back as the degree sign whichever tile the generator lists first.
 #[must_use]
 pub fn glyph_for(facts: &ColumnFacts) -> &'static str {
-    if facts.coordinate {
-        GLYPH_COORDINATE
-    } else if facts.moments.is_some() {
-        GLYPH_NUMBER
-    } else {
-        ""
-    }
+    glyph_for_kind(facts.coordinate, facts.moments.is_some())
 }
 
 /// The three segments of the validity band, left to right: valid, invalid,

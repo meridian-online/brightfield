@@ -90,7 +90,9 @@ use crate::app::{chart_registry, ChartDoc, ChartFault, CHART, CONTROLS};
 use crate::canvas::EguiCanvasHost;
 use crate::chart_item::PREDICATE_READOUT;
 use crate::column_header::GridDensity;
-use crate::column_profiles::{ColumnProfiles, ProfileRead};
+use crate::column_profiles::{
+    ColumnProfiles, PreviewProfilesRead, PreviewTableProfile, ProfileKey, ProfileRead,
+};
 use crate::data_grid::DATA;
 use crate::design::Mode;
 use crate::editor::EDITOR;
@@ -6636,6 +6638,19 @@ impl MeridianApp {
 
     /// The layout the grid would be drawn in were `layout` chosen.
     fn drawn_as(&self, layout: crate::app::GridLayout) -> crate::app::GridLayout {
+        if self.making_grid_step().is_some()
+            || matches!(self.overlay, Some(Overlay::Statement(_)))
+            || self
+                .charts
+                .doc
+                .grid_preview()
+                .is_some_and(crate::data_grid::GridPreview::is_typed)
+        {
+            return crate::app::GridLayout::Rows;
+        }
+        if self.preview_request().is_some() {
+            return layout;
+        }
         if self.charts.doc.tile_columns().is_empty() {
             crate::app::GridLayout::Rows
         } else {
@@ -8794,6 +8809,15 @@ impl MeridianApp {
             } else {
                 self.preview_request()
             };
+            let has_preview = preview.is_some();
+            let preview_source = preview.as_ref().and_then(|req| {
+                let source = self.typed_source(None)?;
+                let model = &self.protocol.doc.model;
+                let node = model.node_of_step_table(&req.step);
+                let table_name = node.and_then(|n| model.label_of(n)).unwrap_or(&req.step);
+                let hash = node.and_then(|n| model.content_hash_of(n));
+                Some((ColumnProfiles::key(table_name, hash, &source), source))
+            });
             let grid_title = match (&typed, &preview) {
                 (Some(step), _) => format!("Grid \u{b7} {step}"),
                 (None, Some(request)) => format!("Grid \u{b7} {}", request.step),
@@ -9385,17 +9409,13 @@ impl MeridianApp {
                                     &order,
                                     open_columns,
                                 );
-                                let over_grid = ui.rect_contains_pointer(rows_body);
-                                charts.doc.wheel_taken = over_grid;
-                                let latched = charts.doc.gesture_latched;
-                                let wheel = if reach > 0.0 && over_grid && !latched {
-                                    ui.input(|i| i.smooth_scroll_delta.y)
-                                } else {
-                                    0.0
-                                };
-                                if !latched {
-                                    canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
-                                }
+                                advance_pane_scroll(
+                                    ui,
+                                    rows_body,
+                                    reach,
+                                    &mut charts.doc,
+                                    &mut canvas_scroll,
+                                );
                                 let plan = crate::column_list::plan_list_layout(
                                     rows_body,
                                     &columns.profiles,
@@ -9465,17 +9485,13 @@ impl MeridianApp {
                                     rows_body.height(),
                                     row_count,
                                 );
-                                let over_grid = ui.rect_contains_pointer(rows_body);
-                                charts.doc.wheel_taken = over_grid;
-                                let latched = charts.doc.gesture_latched;
-                                let wheel = if reach > 0.0 && over_grid && !latched {
-                                    ui.input(|i| i.smooth_scroll_delta.y)
-                                } else {
-                                    0.0
-                                };
-                                if !latched {
-                                    canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
-                                }
+                                advance_pane_scroll(
+                                    ui,
+                                    rows_body,
+                                    reach,
+                                    &mut charts.doc,
+                                    &mut canvas_scroll,
+                                );
                                 let columns = columns_pane_profiles(&charts.doc, skip, &held_table);
                                 let order =
                                     crate::column_order::ordered(&columns.profiles, grid_sort);
@@ -9553,6 +9569,42 @@ impl MeridianApp {
                                 page: charts.doc.raster_rect,
                                 ..CanvasPanes::default()
                             };
+                        } else if has_preview && drawn_layout.is_columns() {
+                            let node_key = match &canvas_holds {
+                                CanvasHolds::View { node, .. } => node.clone(),
+                                _ => String::new(),
+                            };
+                            let open_columns = node_grid_open_columns.entry(node_key).or_default();
+                            let (panes, picked, picked_scale, picked_sort) =
+                                draw_preview_columns_pane(
+                                    ui,
+                                    body,
+                                    charts,
+                                    mode,
+                                    &grid_title,
+                                    drawn_layout,
+                                    grid_scale,
+                                    grid_sort,
+                                    &mut canvas_scroll,
+                                    open_columns,
+                                    preview_source.as_ref(),
+                                    (!grid_typed).then_some(&mut head),
+                                    &mut requests,
+                                );
+                            canvas_panes = panes;
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
                         } else {
                             charts.doc.set_column_tile_height(None);
                             charts.doc.set_min_page_height(0.0);
@@ -9560,8 +9612,8 @@ impl MeridianApp {
                             // room for everything the contract gives it.
                             charts.doc.grid_density = Some(GridDensity::Full);
                             canvas_scroll = 0.0;
-                            let offer_switches =
-                                !previewed && !charts.doc.tile_columns().is_empty();
+                            let offer_switches = has_preview
+                                || (!previewed && !charts.doc.tile_columns().is_empty());
                             let node_key = match &canvas_holds {
                                 CanvasHolds::View { node, .. } => node.clone(),
                                 _ => String::new(),
@@ -9572,6 +9624,7 @@ impl MeridianApp {
                                 body,
                                 charts,
                                 &held_table,
+                                preview_source.as_ref(),
                                 ws,
                                 mode,
                                 focused,
@@ -24340,6 +24393,104 @@ fn draw_hero_pane_body(
     }
 }
 
+/// Notice shown over an unrun step's column list and chart rows explaining
+/// that column brushing waits until the step has run.
+const UNRUN_BRUSH_NOTICE: &str = "Run the step to brush its columns";
+
+/// Reserve a one-band notice strip at the top of `rect` and hand back `(band, rest)`.
+fn split_unrun_notice_band(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
+    let band_h = crate::panel_tiles::back_band_height().min(rect.height().max(0.0));
+    let band = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width().max(0.0), band_h));
+    let rest = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), band.bottom()),
+        egui::pos2(
+            rect.right().max(rect.left()),
+            rect.bottom().max(band.bottom()),
+        ),
+    );
+    (band, rest)
+}
+
+/// Paint [`UNRUN_BRUSH_NOTICE`] cleanly inside `band`, truncating rather than
+/// spilling past the pane edge.
+fn draw_unrun_brush_notice(ui: &egui::Ui, band: egui::Rect, mode: Mode) {
+    if band.width() <= 0.0 || band.height() <= 0.0 {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let painter = ui.painter().with_clip_rect(band);
+    painter.rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    painter.line_segment(
+        [band.left_bottom(), band.right_bottom()],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+    );
+    let inner = band.shrink2(egui::vec2(spacing::SPACE_4, 0.0));
+    if inner.width() <= 1.0 || inner.height() <= 1.0 {
+        return;
+    }
+    let ink = chrome::colour(sem.text.secondary);
+    let font = egui::FontId::proportional(meridian_design::typography::UI_SIZE - 1.0);
+    let galley = crate::text_ink::fit(&painter, UNRUN_BRUSH_NOTICE, font, inner.width(), ink);
+    let pos = egui::pos2(inner.left(), inner.center().y - galley.size().y * 0.5);
+    painter.galley(pos, galley, ink);
+}
+
+/// Draw a wrapped muted status message inside an empty preview columns area.
+fn draw_preview_pane_message(ui: &mut egui::Ui, area: egui::Rect, text: &str, mode: Mode) {
+    if area.width() <= spacing::SPACE_4 * 2.0 || area.height() <= spacing::SPACE_4 * 2.0 {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let inner = area.shrink(spacing::SPACE_4);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.shrink_clip_rect(inner);
+    child.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.muted)),
+        )
+        .wrap(),
+    );
+}
+
+/// Apply pointer-wheel scroll over `area` within `[0.0, reach]` and mark
+/// whether the scroll wheel belongs to the columns pane.
+fn advance_pane_scroll(
+    ui: &egui::Ui,
+    area: egui::Rect,
+    reach: f32,
+    doc: &mut ChartDoc,
+    scroll: &mut f32,
+) {
+    let over = ui.rect_contains_pointer(area);
+    doc.wheel_taken = over;
+    let latched = doc.gesture_latched;
+    let wheel = if reach > 0.0 && over && !latched {
+        ui.input(|i| i.smooth_scroll_delta.y)
+    } else {
+        0.0
+    };
+    if !latched {
+        *scroll = (*scroll - wheel).clamp(0.0, reach);
+    }
+}
+
+/// Clear transient chart-raster geometry on `doc` when drawing an unrun step's
+/// preview so nothing from any background opening dashboard leaks into hit tests
+/// or overlays.
+fn clear_live_chart_surface(doc: &mut ChartDoc) {
+    doc.raster_rect = None;
+    doc.gesture_ink = None;
+    doc.pane_views = None;
+    doc.transposed_rows.clear();
+    doc.rehomed_plots.clear();
+}
+
 /// Split a wide grid body into its leading rows rect, trailing side-list rect,
 /// and 1pt divider x-coordinate.
 fn split_rows_and_side_list(body: egui::Rect) -> (egui::Rect, egui::Rect, f32) {
@@ -24421,17 +24572,7 @@ fn draw_side_list_in_rows_pane(
         &order,
         open_columns,
     );
-    let over_side = ui.rect_contains_pointer(config.side_rect);
-    charts.doc.wheel_taken = over_side;
-    let latched = charts.doc.gesture_latched;
-    let wheel = if reach > 0.0 && over_side && !latched {
-        ui.input(|i| i.smooth_scroll_delta.y)
-    } else {
-        0.0
-    };
-    if !latched {
-        *side_scroll = (*side_scroll - wheel).clamp(0.0, reach);
-    }
+    advance_pane_scroll(ui, config.side_rect, reach, &mut charts.doc, side_scroll);
     let plan = crate::column_list::plan_list_layout(
         list_area,
         &columns.profiles,
@@ -25107,6 +25248,7 @@ fn draw_list_columns_pane(
                 plot_x_start,
                 divisor: meta.divisor,
                 omission: meta.omission,
+                static_bars: false,
             },
         );
     }
@@ -25123,10 +25265,40 @@ fn draw_list_columns_pane(
         brush_enabled,
         mode,
     );
-    if *open_columns != open_before {
+    let glyphs: Vec<&'static str> = prepared.iter().map(|m| m.glyph).collect();
+    record_column_list_draw(
+        ui,
+        &mut charts.doc,
+        profiles,
+        tile_indices,
+        &glyphs,
+        plan.list_area,
+        sort,
+        open_columns,
+        &open_before,
+        list_draw,
+        mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Record painted list geometry, heading strip, open rows, and bands on `doc`.
+fn record_column_list_draw(
+    ui: &egui::Ui,
+    doc: &mut ChartDoc,
+    profiles: &[brightfield_engine::ColumnProfile],
+    tile_indices: &[Option<usize>],
+    glyphs: &[&'static str],
+    list_area: egui::Rect,
+    sort: crate::app::GridSort,
+    open_columns: &std::collections::BTreeSet<String>,
+    open_before: &std::collections::BTreeSet<String>,
+    list_draw: crate::column_list::ListDraw,
+    mode: Mode,
+) -> Option<crate::app::GridSort> {
+    if *open_columns != *open_before {
         ui.ctx().request_repaint();
     }
-
     let profile_idx_by_name: std::collections::HashMap<&str, usize> = profiles
         .iter()
         .enumerate()
@@ -25140,34 +25312,221 @@ fn draw_list_columns_pane(
             continue;
         };
         let profile = &profiles[idx];
-        let tile_idx = tile_indices[idx].unwrap_or(idx);
-        let glyph = prepared[idx].glyph;
+        let tile_idx = tile_indices.get(idx).copied().flatten().unwrap_or(idx);
+        let glyph = glyphs.get(idx).copied().unwrap_or("");
         drawn_bands.push(band_drawn_of_list_line(
-            tile_idx,
-            profile,
-            glyph,
-            plan.list_area,
-            &frame,
-            line,
+            tile_idx, profile, glyph, list_area, &frame, line,
         ));
     }
-
-    charts.doc.column_heading_strip = Some(list_draw.drawn.heading.clone());
-    charts.doc.transposed_rows = drawn_bands;
-    charts
-        .doc
-        .column_rows_drawn
-        .clone_from(&list_draw.drawn.open_rows);
-    charts.doc.column_list_drawn = Some(list_draw.drawn);
+    doc.column_heading_strip = Some(list_draw.drawn.heading.clone());
+    doc.transposed_rows = drawn_bands;
+    doc.column_rows_drawn.clone_from(&list_draw.drawn.open_rows);
+    doc.column_list_drawn = Some(list_draw.drawn);
     list_draw
         .outcome
         .clicked_sort
         .map(|field| crate::column_order::clicked(sort, field))
 }
 
+#[allow(clippy::too_many_arguments)]
+/// Paint a non-brushing column list backed by static preview bars from `table`.
+fn draw_preview_column_list(
+    ui: &mut egui::Ui,
+    scroll_hit_rect: egui::Rect,
+    list_rect: egui::Rect,
+    table: &PreviewTableProfile,
+    doc: &mut ChartDoc,
+    scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    mode: Mode,
+) -> Option<crate::app::GridSort> {
+    let profiles = &table.profiles;
+    let meta = &table.meta;
+    let order = crate::column_order::ordered(profiles, sort);
+    let reach =
+        crate::column_list::list_scroll_reach(list_rect.size(), profiles, &order, open_columns);
+    advance_pane_scroll(ui, scroll_hit_rect, reach, doc, scroll);
+    let plan =
+        crate::column_list::plan_list_layout(list_rect, profiles, &order, open_columns, *scroll);
+    let mut tile_index = crate::column_list::TileIndex::new();
+    let mut glyphs = Vec::with_capacity(profiles.len());
+    let mut tile_indices = Vec::with_capacity(profiles.len());
+    for (idx, (profile, col_meta)) in profiles.iter().zip(meta.iter()).enumerate() {
+        tile_indices.push(None);
+        glyphs.push(col_meta.glyph);
+        tile_index.insert(
+            profile.name.as_str(),
+            crate::column_list::TileEntry {
+                source_index: Some(idx + 1),
+                plot_index: None,
+                heading: None,
+                glyph: col_meta.glyph,
+                is_histogram: col_meta.is_histogram,
+                plot_x_scale: None,
+                plot_x_start: Some(spacing::SPACE_2),
+                divisor: 1.0,
+                omission: col_meta.omission.as_deref(),
+                static_bars: true,
+            },
+        );
+    }
+    let open_before = open_columns.clone();
+    let list_draw = crate::column_list::draw_column_list_planned(
+        ui,
+        &plan,
+        profiles,
+        &tile_index,
+        open_columns,
+        sort,
+        scale,
+        false,
+        mode,
+    );
+    record_column_list_draw(
+        ui,
+        doc,
+        profiles,
+        &tile_indices,
+        &glyphs,
+        plan.list_area,
+        sort,
+        open_columns,
+        &open_before,
+        list_draw,
+        mode,
+    )
+}
+
+/// Carve and paint the chart rows' sortable heading strip, returning `(rows_area, picked_sort, effective_sort)`.
+fn prepare_chart_rows_heading(
+    ui: &mut egui::Ui,
+    pane_area: egui::Rect,
+    sort: crate::app::GridSort,
+    mode: Mode,
+    doc: &mut ChartDoc,
+) -> (
+    egui::Rect,
+    Option<crate::app::GridSort>,
+    crate::app::GridSort,
+) {
+    let heading_h = crate::column_rows::HEADING_HEIGHT.min(pane_area.height().max(0.0));
+    let heading_rect = egui::Rect::from_min_size(
+        pane_area.min,
+        egui::vec2(pane_area.width().max(0.0), heading_h),
+    );
+    let rows_area = egui::Rect::from_min_max(
+        egui::pos2(pane_area.left(), heading_rect.bottom()),
+        egui::pos2(
+            pane_area.right().max(pane_area.left()),
+            pane_area.bottom().max(heading_rect.bottom()),
+        ),
+    );
+    let (heading_drawn, clicked_field) = crate::column_rows::draw_heading_strip_recorded(
+        ui,
+        heading_rect,
+        &crate::column_rows::SORT_FIELDS,
+        sort,
+        mode,
+    );
+    doc.column_heading_strip = Some(heading_drawn);
+    let picked_sort = clicked_field.map(|field| crate::column_order::clicked(sort, field));
+    let effective_sort = picked_sort.unwrap_or(sort);
+    (rows_area, picked_sort, effective_sort)
+}
+
+/// Per-column inputs for painting a chart row in [`paint_chart_rows_list`].
+struct ChartRowSpec<'a> {
+    column_band_index: usize,
+    profile: &'a brightfield_engine::ColumnProfile,
+    heading: Option<String>,
+    glyph: &'static str,
+    is_histogram: bool,
+    has_tile_or_bars: bool,
+    plot_x_scale: Option<&'a brightfield_render::scale::Scale>,
+    plot_x_start: Option<f32>,
+    divisor: f64,
+    omission: Option<&'a str>,
+    static_bars: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Paint visible chart rows in `order` and return `(transposed_rows, column_rows_drawn)`.
+fn paint_chart_rows_list<'a>(
+    ui: &mut egui::Ui,
+    rows_area: egui::Rect,
+    order: &[usize],
+    row_rects: &[egui::Rect],
+    cull_offscreen: bool,
+    scale: crate::app::GridScale,
+    mode: Mode,
+    spec_of: impl Fn(usize) -> ChartRowSpec<'a>,
+) -> (
+    Vec<crate::column_header::ColumnBandDrawn>,
+    Vec<crate::column_rows::ChartRowDrawn>,
+) {
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    let mut drawn_bands = Vec::with_capacity(order.len());
+    let mut drawn_rows = Vec::with_capacity(order.len());
+    let mut rows_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rows_area)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    rows_ui.shrink_clip_rect(rows_area);
+    let row_clip = rows_ui.clip_rect();
+    for (&col_idx, &row_rect) in order.iter().zip(row_rects) {
+        if cull_offscreen && !row_rect.intersects(rows_area) {
+            continue;
+        }
+        let spec = spec_of(col_idx);
+        let resolved = if spec.has_tile_or_bars && spec.is_histogram {
+            crate::grid_scale::resolve(scale, spec.profile.moments.as_ref())
+        } else {
+            crate::grid_scale::Resolved {
+                scale: brightfield_spec::layout::ScaleType::Linear,
+                note: None,
+            }
+        };
+        let mut tile_rect_out = egui::Rect::NOTHING;
+        let row_ctx = crate::column_rows::ChartRowContext {
+            column: spec.profile,
+            heading: spec.heading.as_deref(),
+            glyph: spec.glyph,
+            resolved: &resolved,
+            plot_x_scale: spec.plot_x_scale,
+            plot_x_start: spec.plot_x_start,
+            divisor: spec.divisor,
+            omission: spec.omission,
+            static_bars: spec.static_bars,
+        };
+        let row_drawn = crate::column_rows::draw_chart_row_with(
+            &mut rows_ui,
+            row_rect,
+            &row_ctx,
+            &mut tile_rect_out,
+            mode,
+        );
+        drawn_bands.push(band_drawn_of_receipt(
+            spec.column_band_index,
+            &spec.profile.name,
+            spec.profile,
+            spec.glyph,
+            row_drawn.receipt_rect,
+            row_clip,
+            &frame,
+            &row_drawn.receipt,
+        ));
+        drawn_rows.push(row_drawn);
+    }
+    (drawn_bands, drawn_rows)
+}
+
 /// Shared columns-view chart-row painter for both the split dashboard's grid
 /// pane and the navigator spine's grid view.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 fn draw_charts_columns_pane(
     ui: &mut egui::Ui,
     first_body: egui::Rect,
@@ -25188,24 +25547,8 @@ fn draw_charts_columns_pane(
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> Option<crate::app::GridSort> {
-    let heading_h = crate::column_rows::HEADING_HEIGHT.min(pane_area.height());
-    let heading_rect =
-        egui::Rect::from_min_size(pane_area.min, egui::vec2(pane_area.width(), heading_h));
-    let rows_area = egui::Rect::from_min_max(
-        egui::pos2(pane_area.left(), heading_rect.bottom()),
-        pane_area.max,
-    );
-
-    let (heading_drawn, clicked_field) = crate::column_rows::draw_heading_strip_recorded(
-        ui,
-        heading_rect,
-        &crate::column_rows::SORT_FIELDS,
-        sort,
-        mode,
-    );
-    charts.doc.column_heading_strip = Some(heading_drawn);
-    let picked_sort = clicked_field.map(|field| crate::column_order::clicked(sort, field));
-    let effective_sort = picked_sort.unwrap_or(sort);
+    let (rows_area, picked_sort, effective_sort) =
+        prepare_chart_rows_heading(ui, pane_area, sort, mode, &mut charts.doc);
 
     let profiles = &columns.profiles;
     let tile_indices = &columns.tile_indices;
@@ -25275,70 +25618,268 @@ fn draw_charts_columns_pane(
         affordances,
     );
 
-    let facts_map = charts.doc.column_facts();
-    let frame =
-        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
-    let mut drawn_bands = Vec::with_capacity(order.len());
-    let mut drawn_rows = Vec::with_capacity(order.len());
-    let mut rows_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rows_area)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    rows_ui.shrink_clip_rect(rows_area);
-    let row_clip = rows_ui.clip_rect();
-    for (&col_idx, &row_rect) in order.iter().zip(&row_rects) {
-        if wide_table && !row_rect.intersects(rows_area) {
-            continue;
-        }
-        let profile = &profiles[col_idx];
-        let tile_idx = tile_indices[col_idx];
-        let meta = prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name));
-        let resolved = if tile_idx.is_some() && meta.is_histogram {
-            crate::grid_scale::resolve(scale, profile.moments.as_ref())
-        } else {
-            crate::grid_scale::Resolved {
-                scale: brightfield_spec::layout::ScaleType::Linear,
-                note: None,
-            }
-        };
-        let plot = tile_idx.and_then(|idx| charts.doc.composed.plots.get(idx));
-        let plot_x_scale = plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X));
-        #[allow(clippy::cast_possible_truncation)]
-        let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
-        let mut tile_rect_out = egui::Rect::NOTHING;
-        let row_ctx = crate::column_rows::ChartRowContext {
-            column: profile,
-            heading: meta.heading.as_deref(),
-            glyph: meta.glyph,
-            resolved: &resolved,
-            plot_x_scale,
-            plot_x_start,
-            divisor: meta.divisor,
-            omission: meta.omission,
-        };
-        let row_drawn = crate::column_rows::draw_chart_row_with(
-            &mut rows_ui,
-            row_rect,
-            &row_ctx,
-            &mut tile_rect_out,
+    let (drawn_bands, drawn_rows) = {
+        let facts_map = charts.doc.column_facts();
+        let plots = &charts.doc.composed.plots;
+        paint_chart_rows_list(
+            ui,
+            rows_area,
+            &order,
+            &row_rects,
+            wide_table,
+            scale,
             mode,
-        );
-        drawn_bands.push(band_drawn_of_receipt(
-            tile_idx.unwrap_or(0),
-            &profile.name,
-            profile,
-            meta.glyph,
-            row_drawn.receipt_rect,
-            row_clip,
-            &frame,
-            &row_drawn.receipt,
-        ));
-        drawn_rows.push(row_drawn);
-    }
+            |col_idx| {
+                let profile = &profiles[col_idx];
+                let tile_idx = tile_indices[col_idx];
+                let meta = prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name));
+                let plot = tile_idx.and_then(|idx| plots.get(idx));
+                let plot_x_scale =
+                    plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X));
+                #[allow(clippy::cast_possible_truncation)]
+                let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
+                ChartRowSpec {
+                    column_band_index: tile_idx.unwrap_or(0),
+                    profile,
+                    heading: meta.heading,
+                    glyph: meta.glyph,
+                    is_histogram: meta.is_histogram,
+                    has_tile_or_bars: tile_idx.is_some(),
+                    plot_x_scale,
+                    plot_x_start,
+                    divisor: meta.divisor,
+                    omission: meta.omission,
+                    static_bars: false,
+                }
+            },
+        )
+    };
     charts.doc.transposed_rows = drawn_bands;
     charts.doc.column_rows_drawn = drawn_rows;
     picked_sort
+}
+
+/// Draw an unrun step's column list or chart rows from its preview profile
+/// without crossfilter brushing, alongside [`UNRUN_BRUSH_NOTICE`].
+#[allow(clippy::too_many_arguments)]
+fn draw_preview_columns_pane(
+    ui: &mut egui::Ui,
+    body: egui::Rect,
+    charts: &mut ChartView,
+    mode: Mode,
+    title: &str,
+    layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    scroll: &mut f32,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
+    head: Option<&mut CanvasHeader<'_>>,
+    requests: &mut Vec<Request>,
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+    Option<crate::app::GridSort>,
+) {
+    let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), true);
+    let subject = Subject::new(
+        title.to_string(),
+        brightfield_workbench::subject::Icon("table"),
+        brightfield_keys::BindingContext::Workspace,
+    )
+    .with_trailing_reserve(reserve_pts);
+    let (grid_body, grid_right, grid_size_note) =
+        grid_pane_body(ui, body, subject, head, requests, mode);
+
+    charts.doc.grid_density = None;
+    charts.doc.set_min_page_height(0.0);
+    charts.doc.set_column_tile_height(None);
+    clear_live_chart_surface(&mut charts.doc);
+
+    let (notice_band, pane_area) = split_unrun_notice_band(grid_body);
+    draw_unrun_brush_notice(ui, notice_band, mode);
+
+    let read = match preview_source {
+        Some((key, source)) => charts.column_profiles.read_profiles(
+            key.clone(),
+            source,
+            &charts.doc.preview_hooks().beside_the_grid(),
+            true,
+            Some(ui.ctx().clone()),
+        ),
+        None => PreviewProfilesRead::Failed(
+            "Brightfield reads the columns of a step's table in a Protocol made from a              data file."
+                .to_string(),
+        ),
+    };
+
+    let picked_sort = match read {
+        PreviewProfilesRead::Reading => {
+            draw_preview_pane_message(ui, pane_area, crate::data_grid::PREVIEW_READING, mode);
+            charts.doc.wheel_taken = false;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+            None
+        }
+        PreviewProfilesRead::Failed(why) => {
+            charts.doc.wheel_taken = false;
+            let mut inside = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(pane_area)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            inside.shrink_clip_rect(pane_area);
+            let empty = brightfield_workbench::subject::EmptyState::new(
+                brightfield_workbench::subject::Icon("table"),
+                "Preview columns unavailable",
+                why,
+            );
+            chrome::empty_state(&mut inside, &empty, mode);
+            None
+        }
+        PreviewProfilesRead::Read(table) => {
+            if layout == crate::app::GridLayout::List {
+                draw_preview_column_list(
+                    ui,
+                    pane_area,
+                    pane_area,
+                    &table,
+                    &mut charts.doc,
+                    scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                    mode,
+                )
+            } else {
+                let reach = crate::column_rows::scroll_reach(
+                    pane_area.width(),
+                    pane_area.height(),
+                    table.profiles.len(),
+                );
+                advance_pane_scroll(ui, pane_area, reach, &mut charts.doc, scroll);
+                let (rows_area, picked_sort, effective_sort) =
+                    prepare_chart_rows_heading(ui, pane_area, sort, mode, &mut charts.doc);
+                let order = crate::column_order::ordered(&table.profiles, effective_sort);
+                let row_w = rows_area.width();
+                let row_h = crate::column_rows::row_height_for_width(row_w);
+                let row_rects: Vec<egui::Rect> = (0..order.len())
+                    .map(|pos| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let row_top = rows_area.top() + pos as f32 * row_h - *scroll;
+                        egui::Rect::from_min_size(
+                            egui::pos2(rows_area.left(), row_top),
+                            egui::vec2(row_w, row_h),
+                        )
+                    })
+                    .collect();
+                let wide_table = table.profiles.len() > crate::pipeline::WIDE_GRID_TILE_LIMIT;
+                let (drawn_bands, drawn_rows) = paint_chart_rows_list(
+                    ui,
+                    rows_area,
+                    &order,
+                    &row_rects,
+                    wide_table,
+                    scale,
+                    mode,
+                    |col_idx| {
+                        let profile = &table.profiles[col_idx];
+                        let meta = &table.meta[col_idx];
+                        ChartRowSpec {
+                            column_band_index: col_idx,
+                            profile,
+                            heading: None,
+                            glyph: meta.glyph,
+                            is_histogram: meta.is_histogram,
+                            has_tile_or_bars: meta.omission.is_none(),
+                            plot_x_scale: None,
+                            plot_x_start: Some(spacing::SPACE_2),
+                            divisor: 1.0,
+                            omission: meta.omission.as_deref(),
+                            static_bars: meta.omission.is_none(),
+                        }
+                    },
+                );
+                charts.doc.transposed_rows = drawn_bands;
+                charts.doc.column_rows_drawn = drawn_rows;
+                picked_sort
+            }
+        }
+    };
+
+    let header = pane_header_of(body, grid_body);
+    let room = grid_trailing_room(header, grid_right, grid_size_note);
+    let (picked_layout, picked_scale) =
+        draw_grid_header_switches(ui, charts, room, layout, Some(scale), mode);
+    (
+        CanvasPanes {
+            panes: vec![CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect: body,
+                header,
+                body: grid_body,
+            }],
+            page: None,
+            ..CanvasPanes::default()
+        },
+        picked_layout,
+        picked_scale,
+        picked_sort,
+    )
+}
+
+/// Draw the non-brushing preview column list along the trailing edge of a wide
+/// unrun-step `Rows` grid pane.
+#[allow(clippy::too_many_arguments)]
+fn draw_preview_side_list_in_rows_pane(
+    ui: &mut egui::Ui,
+    side_rect: egui::Rect,
+    key: &ProfileKey,
+    source: &crate::typed_sql::TypedSource,
+    charts: &mut ChartView,
+    mode: Mode,
+    side_scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+) -> Option<crate::app::GridSort> {
+    let (notice_band, list_area) = split_unrun_notice_band(side_rect);
+    draw_unrun_brush_notice(ui, notice_band, mode);
+
+    match charts.column_profiles.read_profiles(
+        key.clone(),
+        source,
+        &charts.doc.preview_hooks().beside_the_grid(),
+        true,
+        Some(ui.ctx().clone()),
+    ) {
+        PreviewProfilesRead::Reading => {
+            draw_preview_pane_message(ui, list_area, crate::data_grid::PREVIEW_READING, mode);
+            charts.doc.wheel_taken = false;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+            None
+        }
+        PreviewProfilesRead::Failed(why) => {
+            draw_preview_pane_message(ui, list_area, &why, mode);
+            charts.doc.wheel_taken = false;
+            None
+        }
+        PreviewProfilesRead::Read(table) => draw_preview_column_list(
+            ui,
+            side_rect,
+            list_area,
+            &table,
+            &mut charts.doc,
+            side_scroll,
+            scale,
+            sort,
+            open_columns,
+            mode,
+        ),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -26027,6 +26568,7 @@ fn draw_canvas_grid_pane(
     rect: egui::Rect,
     charts: &mut ChartView,
     table: &[brightfield_engine::ColumnProfile],
+    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
     ws: &Workspace,
     mode: Mode,
     focused: Option<PaneKey>,
@@ -26057,46 +26599,69 @@ fn draw_canvas_grid_pane(
     }
     let (body, header_drawn_right, size_note) =
         grid_pane_body(ui, rect, subject, head, requests, mode);
-    let show_side_list = offer_switches && body.width() >= SIDE_LIST_FROM;
+    let preview_ready = charts
+        .doc
+        .grid_preview()
+        .is_some_and(|p| p.page().is_some());
+    let show_side_list = offer_switches
+        && body.width() >= SIDE_LIST_FROM
+        && (preview_source.is_none() || preview_ready);
     let picked_sort = if show_side_list {
         *side_list_drawn = true;
         let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(body);
-        let has_map_hero = charts
-            .doc
-            .tile_columns()
-            .first()
-            .is_some_and(|c| c.paired.is_some());
-        let skip = usize::from(has_map_hero);
-        let hero_w = f32::from(u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX));
-        let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-        let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
-        let picked_sort = draw_side_list_in_rows_pane(
-            ui,
-            SideListConfig {
-                first_body: egui::Rect::NOTHING,
-                laid_min: side_rect.min,
-                laid_clip: side_rect,
+        let picked_sort = if let Some((key, source)) = preview_source {
+            clear_live_chart_surface(&mut charts.doc);
+            draw_preview_side_list_in_rows_pane(
+                ui,
                 side_rect,
-                hero_w,
-                from_x,
-                has_hero: false,
-                skip,
-                stack_columns: !has_map_hero,
-                carve_toolbar: true,
-                table,
-            },
-            charts,
-            ws,
-            CHART,
-            mode,
-            focused,
-            side_scroll,
-            scale,
-            sort,
-            open_columns,
-            requests,
-            affordances,
-        );
+                key,
+                source,
+                charts,
+                mode,
+                side_scroll,
+                scale,
+                sort,
+                open_columns,
+            )
+        } else {
+            let has_map_hero = charts
+                .doc
+                .tile_columns()
+                .first()
+                .is_some_and(|c| c.paired.is_some());
+            let skip = usize::from(has_map_hero);
+            let hero_w = f32::from(u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX));
+            let gutter =
+                f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+            let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
+            draw_side_list_in_rows_pane(
+                ui,
+                SideListConfig {
+                    first_body: egui::Rect::NOTHING,
+                    laid_min: side_rect.min,
+                    laid_clip: side_rect,
+                    side_rect,
+                    hero_w,
+                    from_x,
+                    has_hero: false,
+                    skip,
+                    stack_columns: !has_map_hero,
+                    carve_toolbar: true,
+                    table,
+                },
+                charts,
+                ws,
+                CHART,
+                mode,
+                focused,
+                side_scroll,
+                scale,
+                sort,
+                open_columns,
+                requests,
+                affordances,
+            )
+        };
         draw_side_list_divider(ui, body, divider_x, mode);
         draw_chart_body(
             ui,
@@ -26112,15 +26677,16 @@ fn draw_canvas_grid_pane(
         );
         picked_sort
     } else {
-        charts
-            .doc
-            .set_plot_placements(wide_hero_placements_for(&charts.doc, false));
-        if charts.doc.set_column_stack(false) {
-            ui.ctx().request_repaint();
+        if preview_source.is_none() {
+            charts
+                .doc
+                .set_plot_placements(wide_hero_placements_for(&charts.doc, false));
+            if charts.doc.set_column_stack(false) {
+                ui.ctx().request_repaint();
+            }
+            charts.doc.sync_grid_scales(None);
         }
-        charts.doc.sync_grid_scales(None);
-        charts.doc.transposed_rows.clear();
-        charts.doc.pane_views = None;
+        clear_live_chart_surface(&mut charts.doc);
         charts.doc.wheel_taken = false;
         draw_chart_body(
             ui,
@@ -26166,7 +26732,9 @@ fn draw_canvas_grid_pane(
                 body,
             }],
             rows_note,
-            page: show_side_list.then_some(charts.doc.raster_rect).flatten(),
+            page: (show_side_list && preview_source.is_none())
+                .then_some(charts.doc.raster_rect)
+                .flatten(),
             ..CanvasPanes::default()
         },
         picked,
