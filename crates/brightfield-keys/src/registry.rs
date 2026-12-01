@@ -2502,7 +2502,8 @@ pub struct HelpRow {
 
 /// The help sheet: each built, bound verb with its keys, help and scope.
 /// Reserved verbs and built commands with no key binding have no key to show,
-/// so the sheet leaves them out; [`palette_corpus`] still carries every verb.
+/// so the sheet leaves them out; [`palette_corpus`] still carries them
+/// (`producers_take_only_the_registry`).
 #[must_use]
 pub fn help_sheet(reg: &[VerbEntry]) -> Vec<HelpRow> {
     reg.iter()

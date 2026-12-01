@@ -55,7 +55,7 @@ impl Want {
     }
 }
 
-/// The registered verb longnames for every paid door row, in [`Want::ALL`] order.
+/// The registered verb longnames for the four paid door rows, in [`Want::ALL`] order.
 pub const VERBS: [&str; 4] = [
     Want::Publish.verb(),
     Want::Schedule.verb(),

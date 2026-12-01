@@ -1,6 +1,6 @@
 //! End-to-end checks for Share's paid door verbs: each verb opens the exact
-//! early-access URL in a new browser tab through `egui::OutputCommand::OpenUrl`,
-//! sends nothing itself, and refuses when its declared input is missing.
+//! early-access URL in a new browser tab through `egui::OutputCommand::OpenUrl`
+//! and refuses when its declared input is missing.
 
 use std::path::PathBuf;
 
