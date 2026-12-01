@@ -8,6 +8,8 @@
 //! in-memory cache keyed by [`ProfileKey`] and keeps its temporary Parquet
 //! snapshots inside a per-process scratch directory outside Protocol folders.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -17,6 +19,7 @@ use std::time::SystemTime;
 
 use brightfield_engine::semantic::TypeSourceSpec;
 use brightfield_engine::{ColumnProfile, LoadOptions};
+use brightfield_spec::analysis::ComponentPath;
 
 use crate::app::Authored;
 use crate::column_profiles::ProfileKey;
@@ -24,7 +27,6 @@ use crate::data_file::{columns_of, dashboard_for, OpenOptions, MATERIALISE_BUDGE
 use crate::node_rows::NodeRows;
 use crate::one_step::{facts, tiles_in_plot_order, ColumnFacts};
 use crate::pipeline::{Composed, LiveDashboard};
-use crate::protocol_panels::parquet_name;
 
 /// The most table sessions kept in memory at once. Matches the 8-profile
 /// ceiling on [`crate::column_profiles::ColumnProfiles`] so switching between
@@ -32,19 +34,29 @@ use crate::protocol_panels::parquet_name;
 pub const MAX_SESSIONS: usize = 8;
 
 static NEXT_DIR_ID: AtomicUsize = AtomicUsize::new(1);
+static NEXT_GEN_ID: AtomicUsize = AtomicUsize::new(1);
 
 type FileStamp = (Option<SystemTime>, u64);
+
+/// Outcome of probing whether a Protocol's last run produced a table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProbeOutcome {
+    Ready(PathBuf),
+    NotReached(Option<String>),
+    Error(String),
+}
 
 /// Cached result of checking whether a Protocol's last run produced a table.
 #[derive(Clone, Debug)]
 struct RunProbe {
     manifest: Option<FileStamp>,
+    db_path: Option<PathBuf>,
     db: Option<FileStamp>,
-    snapshot: Option<PathBuf>,
+    outcome: ProbeOutcome,
 }
 
 /// One cached table session: its live engine dashboard, first composition,
-/// chosen per-column tiles and column metadata.
+/// chosen per-column tiles, column metadata and committed selection handles.
 pub(crate) struct SessionEntry {
     key: ProfileKey,
     spec: String,
@@ -56,6 +68,7 @@ pub(crate) struct SessionEntry {
     stacked_tiles: Option<usize>,
     composed: Option<Composed>,
     live: Option<LiveDashboard>,
+    active_selections: Vec<(String, ComponentPath)>,
 }
 
 /// Everything the window checks out when moving the canvas onto a ran step's
@@ -68,6 +81,14 @@ pub(crate) struct CheckedOutSession {
     pub(crate) tiles: Vec<ColumnFacts>,
     pub(crate) authored: Option<Authored>,
     pub(crate) stacked_tiles: Option<usize>,
+    pub(crate) active_selections: Vec<(String, ComponentPath)>,
+}
+
+/// Session state taken back out of cache to roll back an aborted transition.
+pub(crate) struct ParkedSession {
+    pub(crate) live: LiveDashboard,
+    pub(crate) composed: Option<Composed>,
+    pub(crate) active_selections: Vec<(String, ComponentPath)>,
 }
 
 /// Cached [`LiveDashboard`] sessions for ran step tables, plus the temporary
@@ -79,6 +100,10 @@ pub struct TableSessions {
     extension_directory: Option<PathBuf>,
     snapshot_root: RefCell<Option<PathBuf>>,
     run_probes: RefCell<BTreeMap<(PathBuf, String, bool), RunProbe>>,
+    #[cfg(test)]
+    manifest_loads: Cell<usize>,
+    #[cfg(test)]
+    export_calls: Cell<usize>,
 }
 
 impl Default for TableSessions {
@@ -103,6 +128,10 @@ impl TableSessions {
             extension_directory: None,
             snapshot_root: RefCell::new(None),
             run_probes: RefCell::new(BTreeMap::new()),
+            #[cfg(test)]
+            manifest_loads: Cell::new(0),
+            #[cfg(test)]
+            export_calls: Cell::new(0),
         }
     }
 
@@ -138,9 +167,53 @@ impl TableSessions {
 
     /// Drop every cached session, run probe and temporary Parquet snapshot.
     pub fn drop_all(&mut self) {
+        self.drop_except(None);
+    }
+
+    /// Drop cached sessions and run probes and delete temporary snapshots under
+    /// the scratch root except `keep_snapshot` when it points inside that root.
+    pub(crate) fn drop_except(&mut self, keep_snapshot: Option<&Path>) {
         self.entries.clear();
         self.run_probes.borrow_mut().clear();
-        self.clear_temp_snapshots();
+        let Some(keep_path) = keep_snapshot else {
+            self.clear_temp_snapshots();
+            return;
+        };
+        let keep = std::fs::canonicalize(keep_path).unwrap_or_else(|_| keep_path.to_path_buf());
+        let root_opt = self.snapshot_root.borrow().clone();
+        let Some(root) = root_opt else {
+            return;
+        };
+        let canon_root = std::fs::canonicalize(&root).unwrap_or(root);
+        if !keep.starts_with(&canon_root) {
+            self.clear_temp_snapshots();
+            return;
+        }
+        prune_dir_except(&canon_root, &keep);
+    }
+
+    /// Remove `snapshot`'s generation folder when it belongs to this cache's
+    /// scratch root and nothing live references it anymore.
+    pub(crate) fn remove_snapshot_if_managed(&self, snapshot: &Path) {
+        let Some(root) = self.snapshot_root.borrow().clone() else {
+            return;
+        };
+        let canon_root = std::fs::canonicalize(&root).unwrap_or(root);
+        let canon_snap = std::fs::canonicalize(snapshot).unwrap_or_else(|_| snapshot.to_path_buf());
+        if !canon_snap.starts_with(&canon_root) {
+            return;
+        }
+        if let Some(parent) = canon_snap.parent() {
+            let is_gen = parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("gen-"));
+            if is_gen && parent.starts_with(&canon_root) && parent != canon_root {
+                let _ = std::fs::remove_dir_all(parent);
+                return;
+            }
+        }
+        let _ = std::fs::remove_file(canon_snap);
     }
 
     /// Update the type source and DuckDB extension directory inherited from the
@@ -183,6 +256,7 @@ impl TableSessions {
                 &entry.columns,
             )?,
         };
+        let active_selections = std::mem::take(&mut entry.active_selections);
         Ok(CheckedOutSession {
             live,
             composed,
@@ -191,57 +265,96 @@ impl TableSessions {
             tiles: entry.tiles.clone(),
             authored: entry.authored.clone(),
             stacked_tiles: entry.stacked_tiles,
+            active_selections,
         })
     }
 
     /// Return a checked-out [`LiveDashboard`] to the cache entry matching `key`
-    /// if that entry has not been evicted.
+    /// if that entry has not been evicted, promoting it to most recently used.
     pub(crate) fn park_live(
         &mut self,
         key: &ProfileKey,
         live: LiveDashboard,
         composed: Option<Composed>,
+        active_selections: Vec<(String, ComponentPath)>,
     ) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == *key) {
+        if let Some(pos) = self.entries.iter().position(|entry| entry.key == *key) {
+            let mut entry = self.entries.remove(pos);
             entry.live = Some(live);
             entry.composed = composed;
+            entry.active_selections = active_selections;
+            self.entries.push(entry);
         }
+    }
+
+    /// Take back a session that was just parked via [`Self::park_live`] (e.g.
+    /// to roll back if the incoming checkout fails).
+    pub(crate) fn restore_parked(&mut self, key: &ProfileKey) -> Option<ParkedSession> {
+        let entry = self.entries.iter_mut().find(|entry| entry.key == *key)?;
+        let live = entry.live.take()?;
+        let composed = entry.composed.take();
+        let active_selections = std::mem::take(&mut entry.active_selections);
+        Some(ParkedSession {
+            live,
+            composed,
+            active_selections,
+        })
     }
 
     /// Whether the Protocol's last run produced `table` in its database.
     ///
     /// Cached per `(dir, table, confined)` against the manifest and run database
-    /// metadata so per-frame preview checks do not reopen DuckDB unless the
-    /// Protocol or its database changed or [`Self::drop_all`] cleared the cache.
-    pub(crate) fn has_run_table(&self, dir: &Path, table: &str, confined: bool) -> bool {
-        matches!(self.probe_run_table(dir, table, confined), Ok(Some(_)))
+    /// metadata so steady-state frames avoid manifest parsing and DuckDB reads.
+    /// While a run is in progress (`run_in_flight`), only already-cached ready
+    /// snapshots are consulted so nothing probes or exports mid-run.
+    pub(crate) fn has_run_table(
+        &self,
+        dir: &Path,
+        table: &str,
+        confined: bool,
+        run_in_flight: bool,
+    ) -> bool {
+        if run_in_flight {
+            let lower = table.to_lowercase();
+            return matches!(
+                self.run_probes
+                    .borrow()
+                    .get(&(dir.to_path_buf(), lower, confined))
+                    .map(|probe| &probe.outcome),
+                Some(ProbeOutcome::Ready(path)) if path.is_file()
+            );
+        }
+        matches!(
+            self.probe_run_table_full(dir, table, confined),
+            ProbeOutcome::Ready(_)
+        )
     }
 
-    /// Export `table` from the Protocol's last run in `dir` into the temp
-    /// snapshot folder, reusing an up-to-date snapshot when one was already
-    /// taken by an earlier probe of the same run database.
+    /// Export `table` from the Protocol's last run in `dir` into a fresh temp
+    /// generation folder, reusing an up-to-date cached outcome when unchanged.
     pub(crate) fn snapshot_for(
         &self,
         dir: &Path,
         table: &str,
         confined: bool,
     ) -> Result<NodeRows, String> {
-        if let Some(cached) = self.probe_run_table(dir, table, confined)? {
-            return Ok(NodeRows::Ready {
-                tables: vec![(table.to_string(), cached)],
+        match self.probe_run_table_full(dir, table, confined) {
+            ProbeOutcome::Ready(path) => Ok(NodeRows::Ready {
+                tables: vec![(table.to_string(), path)],
                 sample: false,
-            });
+            }),
+            ProbeOutcome::NotReached(reason) => {
+                let mut reasons = BTreeMap::new();
+                if let Some(reason) = reason {
+                    reasons.insert(table.to_string(), reason);
+                }
+                Ok(NodeRows::NotReached {
+                    tables: vec![table.to_string()],
+                    reasons,
+                })
+            }
+            ProbeOutcome::Error(err) => Err(err),
         }
-        let into = self.temp_dir_for(dir)?;
-        let _ = std::fs::remove_file(into.join(parquet_name(&table.to_lowercase())));
-        let rows = crate::node_rows::rows_from_run(
-            dir,
-            std::slice::from_ref(&table.to_string()),
-            &into,
-            confined,
-        )?;
-        self.record_probe(dir, table, confined, &rows);
-        Ok(rows)
     }
 
     #[cfg(test)]
@@ -266,83 +379,116 @@ impl TableSessions {
         Ok(self.entries.len() - 1)
     }
 
-    fn probe_run_table(
-        &self,
-        dir: &Path,
-        table: &str,
-        confined: bool,
-    ) -> Result<Option<PathBuf>, String> {
+    fn probe_run_table_full(&self, dir: &Path, table: &str, confined: bool) -> ProbeOutcome {
         let lower = table.to_lowercase();
         let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
         let manifest_stamp = stamp_of(&manifest_path);
-        if manifest_stamp.is_none() {
-            return Ok(None);
-        }
-        let Ok(manifest) = arc::spec::Manifest::load(dir) else {
-            return Ok(None);
-        };
-        let db_path = run_database_path(dir, &manifest);
-        let db_stamp = db_path.as_deref().and_then(stamp_of);
-        if db_stamp.is_none() {
-            return Ok(None);
-        }
-
         let probe_key = (dir.to_path_buf(), lower.clone(), confined);
+
         if let Some(probe) = self.run_probes.borrow().get(&probe_key) {
-            if probe.manifest == manifest_stamp
-                && probe.db == db_stamp
-                && probe.snapshot.as_ref().is_none_or(|path| path.is_file())
-            {
-                return Ok(probe.snapshot.clone());
+            if probe.manifest == manifest_stamp {
+                let db_stamp = probe.db_path.as_deref().and_then(stamp_of);
+                if probe.db == db_stamp {
+                    let stale_ready = matches!(
+                        &probe.outcome,
+                        ProbeOutcome::Ready(path) if !path.is_file()
+                    );
+                    if !stale_ready {
+                        return probe.outcome.clone();
+                    }
+                }
             }
         }
 
-        let into = self.temp_dir_for(dir)?;
-        let _ = std::fs::remove_file(into.join(parquet_name(&lower)));
-        let rows = crate::node_rows::rows_from_run(
+        if manifest_stamp.is_none() {
+            let outcome = ProbeOutcome::NotReached(None);
+            self.run_probes.borrow_mut().insert(
+                probe_key,
+                RunProbe {
+                    manifest: None,
+                    db_path: None,
+                    db: None,
+                    outcome: outcome.clone(),
+                },
+            );
+            return outcome;
+        }
+
+        #[cfg(test)]
+        self.manifest_loads.set(self.manifest_loads.get() + 1);
+        let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+            let outcome = ProbeOutcome::NotReached(None);
+            self.run_probes.borrow_mut().insert(
+                probe_key,
+                RunProbe {
+                    manifest: manifest_stamp,
+                    db_path: None,
+                    db: None,
+                    outcome: outcome.clone(),
+                },
+            );
+            return outcome;
+        };
+
+        let (db_path, db_usable) = resolve_database(dir, &manifest);
+        let db_stamp = db_path.as_deref().and_then(stamp_of);
+        if !db_usable || db_stamp.is_none() {
+            let outcome = ProbeOutcome::NotReached(None);
+            self.run_probes.borrow_mut().insert(
+                probe_key,
+                RunProbe {
+                    manifest: manifest_stamp,
+                    db_path,
+                    db: db_stamp,
+                    outcome: outcome.clone(),
+                },
+            );
+            return outcome;
+        }
+
+        let gen_dir = match self.new_export_dir(dir) {
+            Ok(dir) => dir,
+            Err(err) => return ProbeOutcome::Error(err),
+        };
+        #[cfg(test)]
+        self.export_calls.set(self.export_calls.get() + 1);
+        let outcome = match crate::node_rows::rows_from_run(
             dir,
             std::slice::from_ref(&table.to_string()),
-            &into,
+            &gen_dir,
             confined,
-        )?;
-        let snapshot = match &rows {
-            NodeRows::Ready { tables, .. } => tables.first().map(|(_, path)| path.clone()),
-            NodeRows::NotReached { .. } => None,
+        ) {
+            Ok(NodeRows::Ready { tables, .. }) => {
+                if let Some((_, path)) = tables.first().filter(|(_, p)| p.is_file()) {
+                    ProbeOutcome::Ready(path.clone())
+                } else {
+                    let _ = std::fs::remove_dir_all(&gen_dir);
+                    ProbeOutcome::NotReached(None)
+                }
+            }
+            Ok(NodeRows::NotReached { reasons, .. }) => {
+                let _ = std::fs::remove_dir_all(&gen_dir);
+                ProbeOutcome::NotReached(reasons.into_values().next())
+            }
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&gen_dir);
+                ProbeOutcome::Error(err)
+            }
         };
+
         self.run_probes.borrow_mut().insert(
             probe_key,
             RunProbe {
                 manifest: manifest_stamp,
+                db_path,
                 db: db_stamp,
-                snapshot: snapshot.clone(),
+                outcome: outcome.clone(),
             },
         );
-        Ok(snapshot)
+        outcome
     }
 
-    fn record_probe(&self, dir: &Path, table: &str, confined: bool, rows: &NodeRows) {
-        let Ok(manifest) = arc::spec::Manifest::load(dir) else {
-            return;
-        };
-        let manifest_stamp = stamp_of(&dir.join(arc::spec::MANIFEST_FILENAME));
-        let db_stamp = run_database_path(dir, &manifest)
-            .as_deref()
-            .and_then(stamp_of);
-        let snapshot = match rows {
-            NodeRows::Ready { tables, .. } => tables.first().map(|(_, path)| path.clone()),
-            NodeRows::NotReached { .. } => None,
-        };
-        self.run_probes.borrow_mut().insert(
-            (dir.to_path_buf(), table.to_lowercase(), confined),
-            RunProbe {
-                manifest: manifest_stamp,
-                db: db_stamp,
-                snapshot,
-            },
-        );
-    }
-
-    fn temp_dir_for(&self, dir: &Path) -> Result<PathBuf, String> {
+    fn new_export_dir(&self, dir: &Path) -> Result<PathBuf, String> {
         let mut root_slot = self.snapshot_root.borrow_mut();
         let root = match root_slot.as_ref() {
             Some(path) => path.clone(),
@@ -360,7 +506,10 @@ impl TableSessions {
         let resolved = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let mut hasher = DefaultHasher::new();
         resolved.hash(&mut hasher);
-        let folder = root.join(format!("{:016x}", hasher.finish()));
+        let gen_id = NEXT_GEN_ID.fetch_add(1, Ordering::Relaxed);
+        let folder = root
+            .join(format!("{:016x}", hasher.finish()))
+            .join(format!("gen-{gen_id}"));
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("could not make {}: {e}", folder.display()))?;
         Ok(folder)
@@ -373,17 +522,50 @@ impl TableSessions {
     }
 }
 
+fn prune_dir_except(dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        if keep.starts_with(&path) && path.is_dir() {
+            prune_dir_except(&path, keep);
+        } else if path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn stamp_of(path: &Path) -> Option<FileStamp> {
     std::fs::metadata(path)
         .ok()
         .map(|meta| (meta.modified().ok(), meta.len()))
 }
 
-fn run_database_path(dir: &Path, manifest: &arc::spec::Manifest) -> Option<PathBuf> {
-    if manifest.db.is_some() {
-        return crate::protocol_panels::shipped_database(dir, manifest);
+fn resolve_database(dir: &Path, manifest: &arc::spec::Manifest) -> (Option<PathBuf>, bool) {
+    if let Some(named) = manifest.db.as_deref() {
+        if let Some(existing) = crate::protocol_panels::shipped_database(dir, manifest) {
+            return (Some(existing), true);
+        }
+        let path = Path::new(named);
+        if !path.is_absolute()
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return (Some(dir.join(path)), false);
+        }
+        return (None, false);
     }
-    manifest.db_path(dir).ok().filter(|db| db.is_file())
+    match manifest.db_path(dir) {
+        Ok(path) => (Some(path), true),
+        Err(_) => (None, false),
+    }
 }
 
 fn build_entry(
@@ -432,6 +614,7 @@ fn build_entry(
         stacked_tiles,
         composed: Some(composed),
         live: Some(live),
+        active_selections: Vec::new(),
     })
 }
 
@@ -637,7 +820,7 @@ mod tests {
         std::fs::create_dir_all(&cold).unwrap();
         sessions.set_type_source(None, Some(cold));
 
-        assert!(sessions.has_run_table(&protocol, "out_tbl", false));
+        assert!(sessions.has_run_table(&protocol, "out_tbl", false, false));
         assert!(!protocol.join(".grid").exists());
 
         let snapshot_dir = sessions
@@ -647,14 +830,13 @@ mod tests {
             .expect("temp root created");
         assert!(snapshot_dir.exists());
 
-        let snap = snapshot_dir
-            .read_dir()
-            .unwrap()
-            .flatten()
-            .next()
-            .unwrap()
-            .path()
-            .join("out_tbl.parquet");
+        let NodeRows::Ready { tables, .. } =
+            sessions.snapshot_for(&protocol, "out_tbl", false).unwrap()
+        else {
+            panic!("expected cached Ready snapshot");
+        };
+        let snap = tables[0].1.clone();
+        assert!(snap.is_file());
         let key = test_key("out_tbl", &snap);
         sessions.session_for(&key, &snap).expect("load snapshot");
         assert_eq!(sessions.entries_len(), 1);
@@ -693,5 +875,180 @@ mod tests {
         assert_eq!(reply.label.as_deref(), Some("identity.person.email"));
         assert_eq!(reply.leaf, "email");
         assert_eq!(reply.storage, "VARCHAR");
+    }
+
+    #[test]
+    fn steady_frames_and_errors_hit_run_probe_cache_without_reloading_manifest() {
+        let tmp = TempDir::new("probe-cache");
+        let protocol = tmp.path().join("proto");
+        std::fs::create_dir_all(&protocol).unwrap();
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: []\n",
+        )
+        .unwrap();
+
+        let sessions = TableSessions::new();
+
+        // Missing DB still caches after one manifest parse.
+        assert!(!sessions.has_run_table(&protocol, "missing", false, false));
+        assert_eq!(sessions.manifest_loads.get(), 1);
+        assert_eq!(sessions.export_calls.get(), 0);
+        assert!(!sessions.has_run_table(&protocol, "missing", false, false));
+        assert_eq!(sessions.manifest_loads.get(), 1);
+        assert_eq!(sessions.export_calls.get(), 0);
+
+        // Creating a corrupt DB caches the resulting Err against (manifest, db) stamps.
+        std::fs::write(protocol.join("local.duckdb"), b"not a duckdb database").unwrap();
+        assert!(sessions.snapshot_for(&protocol, "broken", false).is_err());
+        assert_eq!(sessions.manifest_loads.get(), 2);
+        assert_eq!(sessions.export_calls.get(), 1);
+        assert!(sessions.snapshot_for(&protocol, "broken", false).is_err());
+        assert_eq!(sessions.manifest_loads.get(), 2);
+        assert_eq!(sessions.export_calls.get(), 1);
+
+        // A valid DB with a broken view caches NotReached + its reason on one export call.
+        std::fs::remove_file(protocol.join("local.duckdb")).unwrap();
+        let conn = duckdb::Connection::open(protocol.join("local.duckdb")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE base AS SELECT 1 AS x; \
+             CREATE VIEW uncopyable AS SELECT * FROM base; \
+             DROP TABLE base;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let first = sessions
+            .snapshot_for(&protocol, "uncopyable", false)
+            .expect("not reached cleanly");
+        let NodeRows::NotReached { reasons, .. } = &first else {
+            panic!("expected NotReached, got {first:?}");
+        };
+        assert!(reasons.contains_key("uncopyable"), "{reasons:?}");
+        assert_eq!(sessions.export_calls.get(), 2);
+
+        let second = sessions
+            .snapshot_for(&protocol, "uncopyable", false)
+            .expect("cached not reached");
+        assert_eq!(second, first);
+        assert_eq!(sessions.manifest_loads.get(), 3);
+        assert_eq!(sessions.export_calls.get(), 2);
+    }
+
+    #[test]
+    fn has_run_table_skips_probing_while_a_run_is_in_flight() {
+        let tmp = TempDir::new("run-in-flight");
+        let protocol = tmp.path().join("proto");
+        std::fs::create_dir_all(&protocol).unwrap();
+        let conn = duckdb::Connection::open(protocol.join("local.duckdb")).unwrap();
+        conn.execute_batch("CREATE TABLE out_tbl AS SELECT 1 AS a, 2 AS b;")
+            .unwrap();
+        drop(conn);
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: []\n",
+        )
+        .unwrap();
+
+        let sessions = TableSessions::new();
+        assert!(!sessions.has_run_table(&protocol, "out_tbl", false, true));
+        assert_eq!(sessions.manifest_loads.get(), 0);
+        assert_eq!(sessions.export_calls.get(), 0);
+
+        assert!(sessions.has_run_table(&protocol, "out_tbl", false, false));
+        assert_eq!(sessions.export_calls.get(), 1);
+        assert!(sessions.has_run_table(&protocol, "out_tbl", false, true));
+        assert_eq!(sessions.export_calls.get(), 1);
+    }
+
+    #[test]
+    fn drop_except_preserves_referenced_snapshot_and_fresh_generation_dirs_do_not_overwrite() {
+        let tmp = TempDir::new("drop-except");
+        let protocol = tmp.path().join("proto");
+        std::fs::create_dir_all(&protocol).unwrap();
+        let conn = duckdb::Connection::open(protocol.join("local.duckdb")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE out_a AS SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(a, b); \
+             CREATE TABLE out_b AS SELECT * FROM (VALUES (3, 30), (4, 40)) AS t(a, b);",
+        )
+        .unwrap();
+        drop(conn);
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: []\n",
+        )
+        .unwrap();
+
+        let mut sessions = TableSessions::new();
+        let NodeRows::Ready { tables: t_a, .. } =
+            sessions.snapshot_for(&protocol, "out_a", false).unwrap()
+        else {
+            panic!("expected out_a Ready");
+        };
+        let snap_a_gen1 = t_a[0].1.clone();
+        let NodeRows::Ready { tables: t_b, .. } =
+            sessions.snapshot_for(&protocol, "out_b", false).unwrap()
+        else {
+            panic!("expected out_b Ready");
+        };
+        let snap_b = t_b[0].1.clone();
+
+        // Landing a run drops cached entries and unreferenced snapshots while keeping `snap_a_gen1`.
+        sessions.drop_except(Some(&snap_a_gen1));
+        assert!(
+            snap_a_gen1.is_file(),
+            "held chart snapshot must survive drop_except"
+        );
+        assert!(!snap_b.exists(), "unreferenced snapshot should be deleted");
+
+        // Next export writes to a fresh generation path rather than overwriting `snap_a_gen1`.
+        let NodeRows::Ready { tables: t_a2, .. } =
+            sessions.snapshot_for(&protocol, "out_a", false).unwrap()
+        else {
+            panic!("expected second out_a Ready");
+        };
+        let snap_a_gen2 = t_a2[0].1.clone();
+        assert_ne!(snap_a_gen2, snap_a_gen1);
+        assert!(snap_a_gen1.is_file());
+        assert!(snap_a_gen2.is_file());
+    }
+
+    #[test]
+    fn park_live_promotes_to_mru_before_checkout_evicts() {
+        let tmp = TempDir::new("park-mru");
+        let snapshot = tmp.path().join("housing.parquet");
+        write_housing(&snapshot);
+
+        let mut sessions = TableSessions::new();
+        let cold = tmp.path().join("cold_ext");
+        std::fs::create_dir_all(&cold).unwrap();
+        sessions.set_type_source(None, Some(cold));
+
+        let k0 = test_key("step_0", &snapshot);
+        let active = sessions.checkout_for(&k0, &snapshot).expect("checkout k0");
+
+        // Fill remaining cache slots while `k0` stays checked out so `k0` sits at index 0.
+        for i in 1..MAX_SESSIONS {
+            let k = test_key(&format!("step_{i}"), &snapshot);
+            let checked = sessions.checkout_for(&k, &snapshot).unwrap();
+            sessions.park_live(&k, checked.live, Some(checked.composed), Vec::new());
+        }
+        assert_eq!(sessions.entries_len(), MAX_SESSIONS);
+        assert_eq!(sessions.entries[0].key, k0);
+
+        // Parking `k0` before checking out a new entry promotes `k0` so `step_1` is evicted instead.
+        sessions.park_live(&k0, active.live, Some(active.composed), Vec::new());
+        let k_extra = test_key("step_extra", &snapshot);
+        let _extra = sessions
+            .checkout_for(&k_extra, &snapshot)
+            .expect("checkout extra");
+        assert!(
+            sessions.entries.iter().any(|e| e.key == k0),
+            "parking must promote outgoing entry so checkout does not evict it"
+        );
+        assert!(!sessions
+            .entries
+            .iter()
+            .any(|e| e.key == test_key("step_1", &snapshot)));
     }
 }

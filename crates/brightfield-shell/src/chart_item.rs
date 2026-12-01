@@ -441,6 +441,29 @@ impl ChartItem {
         }
         vec![entry, reset]
     }
+
+    /// The vertical height consumed by the chart toolbar row and run-state pill
+    /// before [`ChartItem::ui`] lays out the dashboard raster beneath them.
+    pub(crate) fn header_height(doc: &ChartDoc, ui: &mut egui::Ui, width: f32, mode: Mode) -> f32 {
+        let entries = Self::toolbar_entries(doc);
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("chart-toolbar-sizing")
+                .max_rect(egui::Rect::from_min_size(
+                    ui.max_rect().min,
+                    egui::vec2(width.max(1.0), ui.max_rect().height().max(1.0)),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .sizing_pass()
+                .invisible(),
+        );
+        let start_y = probe.cursor().min.y;
+        let _ = chrome::Toolbar::new(&entries).show(&mut probe, mode);
+        if let Some(state) = doc.composed.run_state {
+            run_state_pill(&mut probe, state);
+        }
+        (probe.cursor().min.y - start_y).max(0.0)
+    }
     /// The pointer gesture machine: the brush drag, the pan, the wheel zoom
     /// and the settled navigation's one re-query.
     ///

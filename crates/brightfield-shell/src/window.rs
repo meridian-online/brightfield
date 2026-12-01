@@ -9218,11 +9218,20 @@ impl MeridianApp {
                             run_in_full |= draw_sample_band(ui, band, note, mode);
                             body.min.y = band.max.y;
                         }
-                        if let Some(tiles) = (!previewed
-                            && drawn_layout == crate::app::GridLayout::Columns)
-                            .then(|| charts.doc.stacked_tiles())
-                            .flatten()
+                        if !previewed
+                            && drawn_layout == crate::app::GridLayout::Columns
+                            && !charts.doc.tile_columns().is_empty()
                         {
+                            let has_map_hero = charts
+                                .doc
+                                .tile_columns()
+                                .first()
+                                .is_some_and(|c| c.paired.is_some());
+                            let skip = usize::from(has_map_hero);
+                            let row_count = charts.doc.tile_columns().len().saturating_sub(skip);
+                            if charts.doc.set_column_stack(!has_map_hero) {
+                                ui.ctx().request_repaint();
+                            }
                             let grid_subject = Subject::new(
                                 grid_title.clone(),
                                 brightfield_workbench::subject::Icon("table"),
@@ -9236,11 +9245,35 @@ impl MeridianApp {
                                 &mut requests,
                                 mode,
                             );
+                            let hero_w = f32::from(
+                                u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX),
+                            );
+                            let gutter = f32::from(
+                                u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX),
+                            );
+                            let summaries =
+                                (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
+                            let tile_width = (grid_body.width() - summaries).max(1.0);
+                            let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
+                            let laid_width = from_x + tile_width;
+                            let toolbar_h = crate::chart_item::ChartItem::header_height(
+                                &charts.doc,
+                                ui,
+                                laid_width,
+                                mode,
+                            );
+                            let rows_body = egui::Rect::from_min_max(
+                                egui::pos2(
+                                    grid_body.left(),
+                                    (grid_body.top() + toolbar_h).min(grid_body.bottom()),
+                                ),
+                                grid_body.max,
+                            );
                             let floor =
-                                crate::dashboard::row_stack_extent(grid_body.height(), tiles);
+                                crate::dashboard::row_stack_extent(rows_body.height(), row_count);
                             charts.doc.set_min_page_height(floor);
-                            let reach = (floor - grid_body.height()).max(0.0);
-                            let over_grid = ui.rect_contains_pointer(grid_body);
+                            let reach = (floor - rows_body.height()).max(0.0);
+                            let over_grid = ui.rect_contains_pointer(rows_body);
                             charts.doc.wheel_taken = over_grid;
                             let latched = charts.doc.gesture_latched;
                             let wheel = if reach > 0.0 && over_grid && !latched {
@@ -9251,27 +9284,17 @@ impl MeridianApp {
                             if !latched {
                                 canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
                             }
-                            let hero_w = f32::from(
-                                u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX),
-                            );
-                            let gutter = f32::from(
-                                u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX),
-                            );
-                            let summaries =
-                                (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
-                            let tile_width = (grid_body.width() - summaries).max(1.0);
-                            let from_x = hero_w + gutter;
                             charts.doc.set_page_widths(hero_w, tile_width);
                             charts.doc.pane_views = Some(crate::app::PaneViews {
                                 first: egui::Rect::NOTHING,
-                                second: grid_body,
+                                second: rows_body,
                                 by: canvas_scroll,
                                 from_x,
                                 split: crate::app::PaneSplit::Rehomed { lead: summaries },
                             });
                             let laid = egui::Rect::from_min_size(
                                 grid_body.min,
-                                egui::vec2(from_x + tile_width, grid_body.height()),
+                                egui::vec2(laid_width, grid_body.height()),
                             );
                             charts.doc.grid_density = None;
                             draw_chart_body(
@@ -9287,7 +9310,7 @@ impl MeridianApp {
                                 affordances,
                             );
                             charts.doc.transposed_rows =
-                                draw_row_summaries(ui, charts, grid_body, mode);
+                                draw_row_summaries(ui, charts, rows_body, skip, mode);
                             let header = pane_header_of(body, grid_body);
                             canvas_panes = CanvasPanes {
                                 panes: vec![CanvasPane {
@@ -9301,6 +9324,9 @@ impl MeridianApp {
                                 ..CanvasPanes::default()
                             };
                         } else {
+                            if charts.doc.set_column_stack(false) {
+                                ui.ctx().request_repaint();
+                            }
                             charts.doc.transposed_rows.clear();
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
@@ -9323,6 +9349,9 @@ impl MeridianApp {
                             );
                         }
                     } else {
+                        if charts.doc.set_column_stack(false) {
+                            ui.ctx().request_repaint();
+                        }
                         let mut body = ui.max_rect();
                         // A tile open as the chart: the way back to every tile,
                         // in a band above it, and the chart in what is left.
@@ -19775,10 +19804,12 @@ impl MeridianApp {
         if !model.is_typed(&step.name) {
             if let Some(source) = model.source() {
                 let confined = self.restricted.is_some() || self.held_untrusted().is_some();
-                if self
-                    .table_sessions
-                    .has_run_table(&source.dir, &step.name, confined)
-                {
+                if self.table_sessions.has_run_table(
+                    &source.dir,
+                    &step.name,
+                    confined,
+                    self.run_in_progress(),
+                ) {
                     return None;
                 }
             }
@@ -20886,7 +20917,8 @@ impl MeridianApp {
                 // What the folder holds has changed, so a node whose preview
                 // failed or made no rows is asked for again.
                 self.node_preview.run_landed();
-                self.table_sessions.drop_all();
+                let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
+                self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
                 self.hold_moved_node(true);
                 self.say_folder_refused();
@@ -24167,7 +24199,7 @@ fn draw_transposed_pane_group(
         requests,
         affordances,
     );
-    charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, mode);
+    charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, 1, mode);
 
     let grid_header = pane_header_of(grid_rect, grid_body);
     let picked = record_layout_switch(
@@ -24227,6 +24259,7 @@ fn draw_row_summaries(
     ui: &egui::Ui,
     charts: &ChartView,
     rows_body: egui::Rect,
+    skip: usize,
     mode: Mode,
 ) -> Vec<crate::column_header::ColumnBandDrawn> {
     let Some(page) = charts.doc.raster_rect else {
@@ -24238,7 +24271,7 @@ fn draw_row_summaries(
     let facts = charts.doc.column_facts();
     let painter = ui.painter().with_clip_rect(rows_body);
     let mut drawn = Vec::new();
-    for (i, column) in charts.doc.tile_columns().iter().enumerate().skip(1) {
+    for (i, column) in charts.doc.tile_columns().iter().enumerate().skip(skip) {
         let Some(plot) = charts.doc.composed.plots.get(i) else {
             continue;
         };

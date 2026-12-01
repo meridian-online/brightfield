@@ -220,6 +220,28 @@ impl Window {
             Vec::new(),
         ]);
     }
+
+    fn press_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+        self.run(vec![
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            Vec::new(),
+        ]);
+        self.settle();
+    }
+
+    fn click_at(&mut self, at: egui::Pos2) {
+        self.run(vec![
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(at, true), button(at, false)],
+        ]);
+        self.settle();
+    }
 }
 
 fn housing_path() -> PathBuf {
@@ -731,4 +753,368 @@ fn a_ran_step_behind_an_upstream_edit_carries_its_spine_state_in_the_header() {
             .filter(|(pos, _)| band_rect.contains(*pos))
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_step_table_without_coordinates_draws_all_tiles_including_the_first() {
+    let root = TempDir::new("non-coord-columns");
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let data = folder.join("metrics.csv");
+    let mut csv = String::from("house_age,median_income,population\n");
+    for i in 0..120 {
+        let age = 20 + (i % 30);
+        let inc = 2.0 + f64::from(i % 40) * 0.25;
+        let pop = 400 + i * 15;
+        csv.push_str(&format!("{age},{inc:.2},{pop}\n"));
+    }
+    std::fs::write(&data, csv).expect("csv writes");
+
+    let boot = Boot::data_file(&data.to_string_lossy()).expect("metrics opens");
+    let mut win = Window::over_at(boot, TRANSPOSED_SCREEN);
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some(FILTER_CONDITION.to_string()),
+        order: None,
+    });
+    win.settle();
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("has protocol")
+        .expect("saved");
+
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    let step = "metrics_filtered_by_house_age";
+    win.click_grid_under(step);
+    win.app.set_grid_layout(GridLayout::Columns);
+    win.settle();
+
+    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Columns);
+    let rows = win.app.chart_doc().transposed_rows.clone();
+    let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(
+        row_names,
+        vec!["house_age", "median_income", "population"],
+        "columns mode without coordinates must include tile 0 (`house_age`): {row_names:?}"
+    );
+
+    let rects = win.app.composed_plot_rects();
+    assert_eq!(rects.len(), 3, "expected 3 tiles: {rects:?}");
+    for (i, cell) in rows.iter().enumerate() {
+        assert!(
+            rects.iter().any(|rect| {
+                (rect.left() - cell.cell.right()).abs() < 1.0
+                    && (rect.top() - cell.cell.top()).abs() < 1.0
+                    && (rect.bottom() - cell.cell.bottom()).abs() < 1.0
+            }),
+            "row {i} ({:?}) at {:?} had no matching tile in {rects:?}",
+            cell.name,
+            cell.cell
+        );
+    }
+
+    // Brushing tile 0 (`house_age`) also narrows the step table rows.
+    let tile0_rect = rects[0];
+    win.brush_tile(tile0_rect, 0.25, 0.65);
+    assert!(win.app.chart_doc().selection_active());
+    let counts = win.app.chart_doc().composed.rows.expect("row count");
+    assert!(counts.selected > 0 && counts.selected < counts.total);
+}
+
+#[test]
+fn a_one_column_step_table_stays_in_columns_layout_with_its_tile() {
+    let root = TempDir::new("one-tile-columns");
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let data = folder.join("single.csv");
+    let mut csv = String::from("tag,house_age\n");
+    for i in 0..80 {
+        let age = 20 + (i % 30);
+        csv.push_str(&format!("only,{age}\n"));
+    }
+    std::fs::write(&data, csv).expect("csv writes");
+
+    let boot = Boot::data_file(&data.to_string_lossy()).expect("single opens");
+    let mut win = Window::over_at(boot, TRANSPOSED_SCREEN);
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some(FILTER_CONDITION.to_string()),
+        order: None,
+    });
+    win.settle();
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("has protocol")
+        .expect("saved");
+
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    let step = "single_filtered_by_house_age";
+    win.click_grid_under(step);
+    win.app.set_grid_layout(GridLayout::Columns);
+    win.settle();
+
+    assert_eq!(
+        win.app.drawn_grid_layout(),
+        GridLayout::Columns,
+        "1-tile table must draw in Columns mode rather than falling back to Rows"
+    );
+    let rows = win.app.chart_doc().transposed_rows.clone();
+    let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(row_names, vec!["house_age"]);
+
+    let rects = win.app.composed_plot_rects();
+    assert_eq!(rects.len(), 1);
+    assert!(
+        (rects[0].left() - rows[0].cell.right()).abs() < 1.0
+            && (rects[0].top() - rows[0].cell.top()).abs() < 1.0
+            && (rects[0].bottom() - rows[0].cell.bottom()).abs() < 1.0,
+        "single tile {:?} does not align with row 0 {:?}",
+        rects[0],
+        rows[0].cell
+    );
+}
+
+#[test]
+fn clear_selection_toolbar_sits_above_row_zero_without_overlap() {
+    let root = TempDir::new("toolbar-clearance");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    win.click_grid_under(FILTER_STEP);
+    win.app.set_grid_layout(GridLayout::Columns);
+    win.settle();
+
+    let row0_before = win.app.chart_doc().transposed_rows[0].clone();
+    let plot0_before = win
+        .app
+        .composed_plot_rects()
+        .into_iter()
+        .find(|rect| {
+            (rect.left() - row0_before.cell.right()).abs() < 1.0
+                && (rect.top() - row0_before.cell.top()).abs() < 1.0
+        })
+        .expect("tile beside row 0");
+
+    let clear_ctrl = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == "Clear selection")
+        .expect("Clear selection toolbar control")
+        .rect;
+    assert!(
+        clear_ctrl.bottom() <= row0_before.cell.top() + 0.5,
+        "Clear selection {:?} overlaps row 0 {:?}",
+        clear_ctrl,
+        row0_before.cell
+    );
+    assert!(
+        clear_ctrl.bottom() <= plot0_before.top() + 0.5,
+        "Clear selection {:?} overlaps plot 0 {:?}",
+        clear_ctrl,
+        plot0_before
+    );
+
+    win.brush_tile(plot0_before, 0.25, 0.60);
+    assert!(win.app.chart_doc().selection_active());
+
+    let clear_after_brush = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == "Clear selection")
+        .expect("Clear selection toolbar control after brush")
+        .rect;
+    let row0_after = win.app.chart_doc().transposed_rows[0].clone();
+    assert!(
+        clear_after_brush.bottom() <= row0_after.cell.top() + 0.5,
+        "Clear selection {:?} overlaps row 0 {:?} after brushing",
+        clear_after_brush,
+        row0_after.cell
+    );
+
+    win.click_at(clear_after_brush.center());
+    assert!(
+        !win.app.chart_doc().selection_active(),
+        "clicking Clear selection toolbar button did not clear active selection"
+    );
+}
+
+#[test]
+fn returning_after_a_saved_chart_over_a_step_restores_its_generated_session() {
+    let root = TempDir::new("saved-chart-over-step");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
+    let charts_dir = folder.join("charts");
+    std::fs::create_dir_all(&charts_dir).expect("charts dir");
+    std::fs::write(
+        charts_dir.join("filter_plot.yaml"),
+        format!(
+            "plot:\n  - mark: dot\n    data: {{ from: {FILTER_STEP} }}\n    x: house_age\n    y: median_income\n"
+        ),
+    )
+    .expect("write saved chart");
+
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    win.click_grid_under(FILTER_STEP);
+    win.app.set_grid_layout(GridLayout::Columns);
+    win.settle();
+    let expected_cols = housing_columns();
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .transposed_rows
+            .iter()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>(),
+        expected_cols
+    );
+
+    // Open saved chart over step A.
+    win.press_key(
+        egui::Key::C,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/filter_plot.yaml")),
+        "expected saved chart open over step A"
+    );
+    assert!(win.app.chart_doc().drawn_over.is_some());
+
+    // Move to step B while step A displays the saved chart, then return to step A's grid.
+    win.click_grid_under(SORT_STEP);
+    win.click_grid_under(FILTER_STEP);
+
+    assert!(
+        win.app.chart_doc().drawn_over.is_none(),
+        "returning to step A grid must restore its generated session rather than saved chart"
+    );
+    assert!(win.app.chart_doc().spec_path.is_none());
+    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Columns);
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .transposed_rows
+            .iter()
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>(),
+        expected_cols
+    );
+}
+
+#[test]
+fn brushing_a_step_and_switching_nodes_preserves_selection_active_and_escape() {
+    let root = TempDir::new("roundtrip-brush");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    win.click_grid_under(FILTER_STEP);
+    win.app.set_grid_layout(GridLayout::Columns);
+    win.settle();
+
+    let total = housing_filtered_count(None);
+    let cell = win
+        .app
+        .chart_doc()
+        .transposed_rows
+        .iter()
+        .find(|r| r.name == "median_income")
+        .expect("median_income row")
+        .clone();
+    let plot_rect = win
+        .app
+        .composed_plot_rects()
+        .into_iter()
+        .find(|rect| {
+            (rect.left() - cell.cell.right()).abs() < 1.0
+                && (rect.top() - cell.cell.top()).abs() < 1.0
+        })
+        .expect("median_income tile");
+    win.brush_tile(plot_rect, 0.30, 0.62);
+
+    assert!(win.app.chart_doc().selection_active());
+    let narrowed = win.app.chart_doc().composed.rows.expect("row count");
+    assert!(narrowed.selected > 0 && narrowed.selected < total);
+
+    // Visit another step and return to step A.
+    win.click_grid_under(SORT_STEP);
+    assert!(!win.app.chart_doc().selection_active());
+
+    win.click_grid_under(FILTER_STEP);
+    assert!(
+        win.app.chart_doc().selection_active(),
+        "selection_active() dropped across park/checkout round-trip"
+    );
+    assert_eq!(win.app.chart_doc().composed.rows, Some(narrowed));
+
+    // Esc / Clear selection must retract the restored selection.
+    win.press_key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(
+        !win.app.chart_doc().selection_active(),
+        "Esc did not clear restored brush after node round-trip"
+    );
+    assert_eq!(
+        win.app.chart_doc().composed.rows.map(|r| r.selected),
+        Some(total)
+    );
+}
+
+#[test]
+fn a_snapshot_held_by_an_open_saved_chart_survives_a_run_landing() {
+    let root = TempDir::new("snapshot-survives-run");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let charts_dir = folder.join("charts");
+    std::fs::create_dir_all(&charts_dir).expect("charts dir");
+    std::fs::write(
+        charts_dir.join("filter_plot.yaml"),
+        format!(
+            "plot:\n  - mark: dot\n    data: {{ from: {FILTER_STEP} }}\n    x: house_age\n    y: median_income\n"
+        ),
+    )
+    .expect("write saved chart");
+
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.run_to_completion();
+
+    win.click_grid_under(FILTER_STEP);
+    win.press_key(
+        egui::Key::C,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+    );
+    let snap_path = win
+        .app
+        .chart_doc()
+        .drawn_over
+        .as_ref()
+        .expect("saved chart drawn over step")
+        .rows[0]
+        .1
+        .clone();
+    assert!(snap_path.is_file(), "snapshot must exist before run lands");
+
+    win.run_to_completion();
+
+    assert!(
+        snap_path.is_file(),
+        "landing a run deleted snapshot {} still held by open saved chart",
+        snap_path.display()
+    );
+    assert!(
+        win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/filter_plot.yaml")),
+        "open saved chart must stay loaded when run lands"
+    );
+    assert!(!win.app.chart_doc().composed.plots.is_empty());
 }

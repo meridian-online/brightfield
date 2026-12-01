@@ -328,20 +328,41 @@ impl MeridianApp {
         }
     }
 
-    fn park_moved_session(&mut self) {
-        let Some(key) = self
+    pub(super) fn park_moved_session(&mut self) -> Option<crate::column_profiles::ProfileKey> {
+        if self.charts.doc.drawn_over.is_some()
+            || self.charts.draft.is_some()
+            || self.charts.doc.spec_path.is_some()
+        {
+            return None;
+        }
+        let key = self
             .moved
             .as_ref()
-            .and_then(|moved| moved.session_key.as_ref())
-        else {
+            .and_then(|moved| moved.session_key.as_ref())?
+            .clone();
+        let live = self.charts.doc.take_live()?;
+        let composed = std::mem::replace(
+            &mut self.charts.doc.composed,
+            crate::pipeline::Composed::empty(),
+        );
+        let active_selections = self.charts.doc.take_active_selections();
+        self.table_sessions
+            .park_live(&key, live, Some(composed), active_selections);
+        Some(key)
+    }
+
+    fn restore_parked_session(&mut self, key: Option<crate::column_profiles::ProfileKey>) {
+        let Some(key) = key else {
             return;
         };
-        if let Some(live) = self.charts.doc.take_live() {
-            let composed = std::mem::replace(
-                &mut self.charts.doc.composed,
-                crate::pipeline::Composed::empty(),
-            );
-            self.table_sessions.park_live(key, live, Some(composed));
+        if let Some(parked) = self.table_sessions.restore_parked(&key) {
+            if let Some(composed) = parked.composed {
+                self.charts.doc.composed = composed;
+            }
+            self.charts.doc.attach_live(parked.live);
+            self.charts
+                .doc
+                .restore_active_selections(parked.active_selections);
         }
     }
 
@@ -400,7 +421,7 @@ impl MeridianApp {
             return Ok(false);
         };
         let rows = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-        let (columns, tiles, profiles, session_key, boot) = if sample.is_some() {
+        let (columns, tiles, profiles, session_key, boot, active_selections) = if sample.is_some() {
             let (type_source, extension_directory) = self.table_sessions.load_options();
             let options = crate::data_file::OpenOptions {
                 type_source,
@@ -413,10 +434,25 @@ impl MeridianApp {
             let columns = opened.protocol.columns.clone();
             let tiles = opened.protocol.tiles.clone();
             let profiles = opened.protocol.profiles.clone();
-            (columns, tiles, profiles, None, Boot::of_opened_file(opened))
+            self.park_moved_session();
+            (
+                columns,
+                tiles,
+                profiles,
+                None,
+                Boot::of_opened_file(opened),
+                Vec::new(),
+            )
         } else {
             let key = self.step_profile_key(node, &label, file);
-            let checked = self.table_sessions.checkout_for(&key, file)?;
+            let parked = self.park_moved_session();
+            let checked = match self.table_sessions.checkout_for(&key, file) {
+                Ok(checked) => checked,
+                Err(e) => {
+                    self.restore_parked_session(parked);
+                    return Err(e);
+                }
+            };
             let boot = Boot {
                 live: Some(checked.live),
                 authored: checked.authored,
@@ -429,10 +465,10 @@ impl MeridianApp {
                 checked.profiles,
                 Some(key),
                 boot,
+                checked.active_selections,
             )
         };
-        self.park_moved_session();
-        self.adopt_chart_of(boot);
+        self.adopt_chart_of(boot, active_selections);
         let model = &mut self.protocol.doc.model;
         let (opened_as, opened_columns, opened_tiles) = match self.moved.take() {
             Some(moved) => (moved.opened_as, moved.opened_columns, moved.opened_tiles),
@@ -478,7 +514,7 @@ impl MeridianApp {
             Ok(page) => {
                 self.park_moved_session();
                 let moved = self.moved.take().expect("moved set above");
-                self.adopt_chart_of(page.boot);
+                self.adopt_chart_of(page.boot, Vec::new());
                 self.finish_page_again_banners(page.unread, page.chart);
                 let model = &mut self.protocol.doc.model;
                 model.hold_node(
@@ -551,7 +587,7 @@ impl MeridianApp {
     pub(super) fn open_the_page_again(&mut self) -> Result<(), String> {
         let page = self.prepare_the_page_again()?;
         self.park_moved_session();
-        self.adopt_chart_of(page.boot);
+        self.adopt_chart_of(page.boot, Vec::new());
         self.finish_page_again_banners(page.unread, page.chart);
         Ok(())
     }
@@ -559,11 +595,16 @@ impl MeridianApp {
     /// Take the chart half of `boot` into the chart document, and nothing
     /// else: the places, the split, the rails and the Protocol document stay
     /// as they are, which is what keeps a move from reading as a new document.
-    fn adopt_chart_of(&mut self, boot: Boot) {
+    fn adopt_chart_of(
+        &mut self,
+        boot: Boot,
+        active_selections: Vec<(String, brightfield_spec::analysis::ComponentPath)>,
+    ) {
         self.open_chart(boot.composed);
         if let Some(live) = boot.live {
             self.charts.doc.attach_live(live);
         }
+        self.charts.doc.restore_active_selections(active_selections);
         self.charts.doc.spec_path = boot.spec_path;
         self.charts.doc.wire_watch();
         if let Some(authored) = boot.authored {
@@ -600,6 +641,7 @@ impl MeridianApp {
             moved.opened_tiles = model.tiles().to_vec();
         }
         let node = moved.node.clone();
+        let old_rows = moved.rows.clone();
         // Rows read again replace the chart document, so they are read again
         // only while it is the node's own grid copy: a saved chart or a draft
         // shown over the node is kept, and the node held again under it, as
@@ -608,15 +650,21 @@ impl MeridianApp {
         let reread = reread && own_copy && !self.charts.doc.has_unsaved_work();
         let model = &self.protocol.doc.model;
         if reread && model.is_viewable(&node) {
-            self.table_sessions.drop_all();
+            self.table_sessions.drop_except(Some(old_rows.as_path()));
             match self.move_away(&node) {
-                Ok(true) => return,
+                Ok(true) => {
+                    if self.moved.as_ref().is_some_and(|m| m.rows != old_rows) {
+                        self.table_sessions.remove_snapshot_if_managed(&old_rows);
+                    }
+                    return;
+                }
                 Ok(false) => {}
                 Err(e) => eprintln!("the rows of {node} could not be read again: {e}"),
             }
             if let Err(e) = self.move_back() {
                 eprintln!("the window could not hold the table it opened as again: {e}");
             }
+            self.table_sessions.remove_snapshot_if_managed(&old_rows);
             return;
         }
         let Some(moved) = self.moved.as_ref() else {

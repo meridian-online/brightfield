@@ -908,6 +908,7 @@ pub(crate) struct ChartStash {
     unread_chart: Option<std::path::PathBuf>,
     protocol_tables: Vec<String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
+    active_selections: Vec<(String, ComponentPath)>,
 }
 
 /// The chart view's **document**: the composited dashboard, the canvas it
@@ -1957,6 +1958,7 @@ impl ChartDoc {
             unread_chart: self.unread_chart.take(),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             drawn_over: self.drawn_over.take(),
+            active_selections: std::mem::take(&mut self.active_selections),
         }
     }
 
@@ -1970,6 +1972,7 @@ impl ChartDoc {
         self.unread_chart = stash.unread_chart;
         self.protocol_tables = stash.protocol_tables;
         self.drawn_over = stash.drawn_over;
+        self.active_selections = stash.active_selections;
         self.wire_watch();
     }
 
@@ -1983,6 +1986,17 @@ impl ChartDoc {
     /// the session cache when moving between nodes.
     pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
         self.live.take()
+    }
+
+    /// Take the document's active selection handles out for session parking.
+    pub(crate) fn take_active_selections(&mut self) -> Vec<(String, ComponentPath)> {
+        std::mem::take(&mut self.active_selections)
+    }
+
+    /// Restore previously parked active selection handles after attaching the
+    /// session.
+    pub(crate) fn restore_active_selections(&mut self, selections: Vec<(String, ComponentPath)>) {
+        self.active_selections = selections;
     }
 
     /// Whether a live session is behind this document — whether gestures can
@@ -4983,6 +4997,46 @@ impl ChartDoc {
     /// a hero at the wrong share of the page.
     pub fn set_page_widths(&mut self, hero: f32, tile: f32) {
         self.page_widths = (hero, tile);
+    }
+
+    /// Switch between stacking the tiles of a generated multi-tile dashboard
+    /// vertically (including plot 0) and placing plot 0 beside the column,
+    /// returning whether the composition changed.
+    pub fn set_column_stack(&mut self, stack: bool) -> bool {
+        if self.drawn_over.is_some() || self.tile_columns.is_empty() {
+            return false;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        let Some(remap) = live.set_column_stack(stack) else {
+            return false;
+        };
+        for (_, contrib) in &mut self.active_selections {
+            if let Some(next) = remap.get(&contrib.0) {
+                contrib.0.clone_from(next);
+            }
+        }
+        for edit in &mut self.pending_edits {
+            let path = edit.plot_path_mut();
+            if let Some(next) = remap.get(&path.0) {
+                path.0.clone_from(next);
+            }
+        }
+        self.activity.begin(Activity::EngineQuery);
+        let presented = live.present();
+        self.activity.end(Activity::EngineQuery);
+        match presented {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                eprintln!("warning: column stack reshape re-composite failed: {e}");
+                false
+            }
+        }
     }
 
     pub fn set_tile_columns(&mut self, columns: Vec<ColumnFacts>) {

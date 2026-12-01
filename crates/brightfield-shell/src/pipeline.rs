@@ -73,7 +73,9 @@ use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
     analyse_spec, build_brushable_bindings, BrushKind, ChannelField, ComponentPath,
 };
-use brightfield_spec::ast::{Component, MarkData, ParamNode, PlotNode, SpaceNode, SpecValue};
+use brightfield_spec::ast::{
+    Component, ConcatNode, MarkData, ParamNode, PlotNode, SpaceNode, SpecValue,
+};
 use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
 use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
@@ -1505,6 +1507,103 @@ impl LiveDashboard {
         news
     }
 
+    /// Reshape a multi-plot generated dashboard between its hero-plus-column
+    /// `hconcat` layout and a uniform single `vconcat` of the plots (including
+    /// plot 0) so columns mode over tables without a separate hero pane shows
+    /// tile 0 alongside the remaining tiles.
+    ///
+    /// Returns `Some(remap)` mapping old plot paths to new plot paths when the
+    /// root tree changed, or `None` when the tree already matched `stack` or
+    /// did not have the generated shape.
+    pub(crate) fn set_column_stack(&mut self, stack: bool) -> Option<HashMap<String, String>> {
+        let new_root = reshape_column_stack_root(self.spec.root.as_ref()?, stack)?;
+        let mut new_spec = self.spec.clone();
+        new_spec.root = Some(new_root);
+        let old_paths: Vec<String> = collect_plot_nodes(&self.spec)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        let new_paths: Vec<String> = collect_plot_nodes(&new_spec)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        if old_paths.len() != new_paths.len() {
+            return None;
+        }
+        let analysis = analyse_spec(&new_spec).ok()?;
+        let remap: HashMap<String, String> = old_paths
+            .iter()
+            .cloned()
+            .zip(new_paths.iter().cloned())
+            .collect();
+
+        self.view_extents = std::mem::take(&mut self.view_extents)
+            .into_iter()
+            .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
+            .collect();
+        self.pins = std::mem::take(&mut self.pins)
+            .into_iter()
+            .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
+            .collect();
+        if let Some(legends) = &mut self.right_legends {
+            for path in legends {
+                if let Some(next) = remap.get(path) {
+                    *path = next.clone();
+                }
+            }
+        }
+        self.regions.stop_all();
+        for path in &old_paths {
+            self.regions.forget(path);
+        }
+
+        let saved_nav: Vec<(String, NavigationExtent)> = self
+            .coordinator
+            .session()
+            .navigation_extents()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut saved_selections: Vec<(String, ComponentPath, Predicate)> = Vec::new();
+        for (name, contribs) in self.coordinator.session().current_selections() {
+            for (contrib, pred) in contribs {
+                saved_selections.push((name.clone(), contrib.clone(), pred.clone()));
+            }
+        }
+        for (old_k, _) in &saved_nav {
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(old_k, NavigationExtent::default());
+        }
+        for (name, contrib, _) in &saved_selections {
+            self.coordinator
+                .session_mut()
+                .clear_selection(name, contrib.clone());
+        }
+        self.coordinator
+            .session_mut()
+            .reload_spec(new_spec.clone(), analysis);
+        for (old_k, extent) in saved_nav {
+            let next_k = remap.get(&old_k).cloned().unwrap_or(old_k);
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(&next_k, extent);
+        }
+        for (name, contrib, pred) in saved_selections {
+            let next_contrib = remap
+                .get(&contrib.0)
+                .map_or(contrib, |next| ComponentPath(next.clone()));
+            let _ = self
+                .coordinator
+                .session_mut()
+                .propagate_selection(&name, next_contrib, pred);
+        }
+
+        self.spec = new_spec;
+        self.hide_raw_columns();
+        Some(remap)
+    }
+
     /// Composite the CURRENT materialisation into a dashboard scene — the first
     /// paint and every post-interaction re-paint go through here.
     ///
@@ -2095,6 +2194,106 @@ fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
     plot.attributes
         .insert("width".to_string(), SpecValue::Float(points));
     true
+}
+
+fn set_declared_size(plot: &mut PlotNode, width: u32, height: u32) {
+    plot.attributes
+        .insert("width".to_string(), SpecValue::Float(f64::from(width)));
+    plot.attributes
+        .insert("height".to_string(), SpecValue::Float(f64::from(height)));
+}
+
+fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component> {
+    if stack {
+        let Component::HConcat(row) = root else {
+            return None;
+        };
+        let [Component::VConcat(left), Component::HSpace(_), Component::VConcat(right)] =
+            row.items.as_slice()
+        else {
+            return None;
+        };
+        let [Component::Plot(hero), Component::VSpace(_)] = left.items.as_slice() else {
+            return None;
+        };
+        if right.items.is_empty()
+            || !right
+                .items
+                .iter()
+                .all(|item| matches!(item, Component::Plot(_)))
+        {
+            return None;
+        }
+        let mut stacked = Vec::with_capacity(1 + right.items.len());
+        let mut first = hero.clone();
+        set_declared_size(
+            &mut first,
+            crate::dashboard::COLUMN_TILE_WIDTH,
+            crate::dashboard::COLUMN_TILE_HEIGHT,
+        );
+        stacked.push(Component::Plot(first));
+        for item in &right.items {
+            if let Component::Plot(plot) = item {
+                let mut resized = plot.clone();
+                set_declared_size(
+                    &mut resized,
+                    crate::dashboard::COLUMN_TILE_WIDTH,
+                    crate::dashboard::COLUMN_TILE_HEIGHT,
+                );
+                stacked.push(Component::Plot(resized));
+            }
+        }
+        Some(Component::VConcat(ConcatNode { items: stacked }))
+    } else {
+        let Component::VConcat(col) = root else {
+            return None;
+        };
+        if col.items.len() < 2
+            || !col
+                .items
+                .iter()
+                .all(|item| matches!(item, Component::Plot(_)))
+        {
+            return None;
+        }
+        let Component::Plot(first) = &col.items[0] else {
+            return None;
+        };
+        let mut hero = first.clone();
+        set_declared_size(
+            &mut hero,
+            crate::dashboard::HERO_WIDTH,
+            crate::dashboard::HERO_HEIGHT,
+        );
+        let mut rest = Vec::with_capacity(col.items.len() - 1);
+        for item in &col.items[1..] {
+            if let Component::Plot(plot) = item {
+                let mut resized = plot.clone();
+                set_declared_size(
+                    &mut resized,
+                    crate::dashboard::COLUMN_TILE_WIDTH,
+                    crate::dashboard::COLUMN_TILE_HEIGHT,
+                );
+                rest.push(Component::Plot(resized));
+            }
+        }
+        Some(Component::HConcat(ConcatNode {
+            items: vec![
+                Component::VConcat(ConcatNode {
+                    items: vec![
+                        Component::Plot(hero),
+                        Component::VSpace(SpaceNode {
+                            value: SpecValue::Float(f64::from(crate::dashboard::HERO_BOUND)),
+                        }),
+                    ],
+                }),
+                Component::HSpace(SpaceNode {
+                    value: SpecValue::Float(f64::from(crate::dashboard::HERO_GUTTER)),
+                }),
+                Component::VConcat(ConcatNode { items: rest }),
+            ],
+        }))
+    }
 }
 
 /// The spacer that holds the hero short of the page's height, in a spec shaped
