@@ -1,0 +1,13 @@
+name: umap-step
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: write_input
+    sql: models/write_input.sql
+  - name: project
+    op: umap_project@1
+    with:
+      input: build/in.parquet
+      columns: [x, y]
+      out: build/out.parquet
+      metric: cosine
