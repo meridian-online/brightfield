@@ -188,7 +188,7 @@ fn preferences_sheet_renders_usage_section_and_reflects_state() {
     assert!(texts.contains("Usage"), "got:\n{texts}");
     assert!(texts.contains("Not sending usage."), "got:\n{texts}");
 
-    h.app.telemetry().opt_in();
+    h.app.telemetry().opt_in().unwrap();
     let _ = h.frame(Vec::new());
     let out2 = h.frame(Vec::new());
     let texts2 = rendered_text(&out2);

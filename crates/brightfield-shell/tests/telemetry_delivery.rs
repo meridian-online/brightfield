@@ -200,7 +200,7 @@ fn undecided_and_declined_send_zero_requests_and_write_no_log() {
     assert_eq!(server.request_count(), 0);
     assert!(!t.has_log());
 
-    t.decline();
+    t.decline().unwrap();
     assert_eq!(t.consent_state(), ConsentState::Disabled);
     assert!(!t.shows_front_door_card());
     t.record(UsageEvent::ChartExported);
@@ -215,7 +215,7 @@ fn opt_in_sends_allowlisted_events_matching_log_line_for_line() {
     let server = CaptureServer::start();
     let dir = tempfile::tempdir().unwrap();
     let t = Telemetry::open(test_config(dir.path(), server.url(), false));
-    t.opt_in();
+    t.opt_in().unwrap();
     let install_id = t.install_id().expect("install id created at opt_in");
     assert_eq!(t.consent_state(), ConsentState::Enabled);
     assert!(!t.shows_front_door_card());
@@ -303,7 +303,7 @@ fn offline_events_survive_quit_and_deliver_on_relaunch() {
         l.local_addr().unwrap()
     };
     let t1 = Telemetry::open(test_config(dir.path(), format!("http://{unused}"), false));
-    t1.opt_in();
+    t1.opt_in().unwrap();
     let install_id = t1.install_id().unwrap();
     t1.record(UsageEvent::ChartMade { mark_type: "dot" });
     t1.flush();
@@ -333,13 +333,13 @@ fn opt_out_deletes_unsent_events_writes_marker_after_sent_and_rotates_id() {
     let server = CaptureServer::start();
     let dir = tempfile::tempdir().unwrap();
     let t = Telemetry::open(test_config(dir.path(), server.url(), false));
-    t.opt_in();
+    t.opt_in().unwrap();
     let first_id = t.install_id().unwrap();
     t.record(UsageEvent::ChartExported);
     t.flush();
     assert_eq!(server.captured_events().len(), 1);
 
-    t.opt_out();
+    t.opt_out().unwrap();
     assert_eq!(t.consent_state(), ConsentState::Disabled);
     assert_eq!(t.install_id(), None);
     assert!(!dir.path().join(TELEMETRY_DIR_NAME).join("queue").exists());
@@ -364,7 +364,7 @@ fn opt_out_deletes_unsent_events_writes_marker_after_sent_and_rotates_id() {
     );
 
     // Re-enabling creates a brand-new random install ID.
-    t.opt_in();
+    t.opt_in().unwrap();
     let second_id = t.install_id().unwrap();
     assert_ne!(first_id, second_id);
     t.shutdown();
@@ -389,7 +389,7 @@ fn managed_preference_overrides_saved_enabled_state_and_sends_nothing() {
     assert_eq!(t.install_id(), None);
 
     t.start_after_first_frame();
-    t.opt_in();
+    t.opt_in().unwrap();
     t.record(UsageEvent::ChartExported);
     t.flush();
     assert_eq!(server.request_count(), 0);
@@ -402,7 +402,7 @@ fn command_refused_burst_cap_collapses_held_key_but_keeps_distinct_commands() {
     let server = CaptureServer::start();
     let dir = tempfile::tempdir().unwrap();
     let t = Telemetry::open(test_config(dir.path(), server.url(), false));
-    t.opt_in();
+    t.opt_in().unwrap();
 
     for _ in 0..5 {
         t.record_command_refused(
@@ -479,7 +479,7 @@ fn concurrent_windows_share_folder_without_false_crash_and_honor_sibling_opt_out
     let server = CaptureServer::start();
     let dir = tempfile::tempdir().unwrap();
     let w1 = Telemetry::open(test_config(dir.path(), server.url(), false));
-    w1.opt_in();
+    w1.opt_in().unwrap();
     w1.start_after_first_frame();
 
     let w2 = Telemetry::open(test_config(dir.path(), server.url(), false));
@@ -495,7 +495,7 @@ fn concurrent_windows_share_folder_without_false_crash_and_honor_sibling_opt_out
     );
 
     // Turning sending off in w1 immediately stops w2 from recording or sending.
-    w1.opt_out();
+    w1.opt_out().unwrap();
     let count_at_opt_out = server.captured_events().len();
     w2.record(UsageEvent::ChartExported);
     w2.flush();
@@ -510,7 +510,7 @@ fn unkeyed_dev_build_sends_nothing_even_when_enabled() {
     let mut cfg = test_config(dir.path(), server.url(), false);
     cfg.api_key = None;
     let dev = Telemetry::open(cfg);
-    dev.opt_in();
+    dev.opt_in().unwrap();
     dev.start_after_first_frame();
     dev.record(UsageEvent::ChartExported);
     dev.flush();
@@ -549,13 +549,13 @@ fn opt_out_does_not_block_ui_thread_while_request_is_stalled() {
     let mut cfg = test_config(dir.path(), format!("http://{addr}"), false);
     cfg.request_timeout_secs = 5;
     let t = Telemetry::open(cfg);
-    t.opt_in();
+    t.opt_in().unwrap();
     t.record(UsageEvent::ChartExported);
     // Give the worker a moment to enter the stalled HTTP POST.
     thread::sleep(Duration::from_millis(50));
 
     let start = std::time::Instant::now();
-    t.opt_out();
+    t.opt_out().unwrap();
     let elapsed = start.elapsed();
     assert!(
         elapsed < Duration::from_millis(500),
@@ -566,4 +566,26 @@ fn opt_out_does_not_block_ui_thread_while_request_is_stalled() {
 
     stop.store(true, Ordering::Relaxed);
     let _ = held.join();
+}
+
+#[test]
+fn unreadable_preferences_keeps_consent_unchanged_and_returns_error() {
+    let server = CaptureServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let prefs_path = dir.path().join("preferences.json");
+    std::fs::write(&prefs_path, "{ not valid json").unwrap();
+
+    let t = Telemetry::open(test_config(dir.path(), server.url(), false));
+    assert_eq!(t.cached_consent_state(), ConsentState::Undecided);
+    assert!(t.opt_in().is_err());
+    assert_eq!(t.cached_consent_state(), ConsentState::Undecided);
+    assert!(!t.is_recording());
+
+    assert!(t.decline().is_err());
+    assert_eq!(t.cached_consent_state(), ConsentState::Undecided);
+    assert_eq!(
+        std::fs::read_to_string(&prefs_path).unwrap(),
+        "{ not valid json"
+    );
+    t.shutdown();
 }

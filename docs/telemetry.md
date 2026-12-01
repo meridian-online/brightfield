@@ -21,7 +21,7 @@ Because events are sent without person profiles using a write-only capture key, 
 
 ### Enterprise managed preference
 
-Organisations managing Macs with MDM can force usage sending off using the macOS managed preference key `DisableTelemetry` (boolean `true`) on Brightfield's app domain. Brightfield checks `NSUserDefaults.standardUserDefaults().objectIsForcedForKey("DisableTelemetry")` and `boolForKey("DisableTelemetry")`. When forced off, usage capture never starts, the front-door card is hidden, and Preferences shows **Off (managed by your organisation)** with the toggle controls disabled.
+Organisations managing Macs with MDM can force usage sending off using the macOS managed preference key `DisableTelemetry` (boolean `true`) on Brightfield's app domain. Brightfield checks `NSUserDefaults.standardUserDefaults().objectIsForcedForKey("DisableTelemetry")` and `boolForKey("DisableTelemetry")`. When forced off, usage capture never starts, the front-door card is hidden, and Preferences shows **Managed by your organisation: usage sending is kept off.** with the toggle controls disabled.
 
 ## Transparency log and offline queue
 
@@ -66,7 +66,7 @@ Brightfield ships 12 typed, allowlisted events. Every event name and property va
 | `start_taken` | When the explorer opens one of Brightfield's bundled starts. | `start_id` (published start catalogue ID) |
 | `stage_opened` | When the explorer switches to a ribbon stage tab. | `stage` (`connect`, `shape`, `model`, `publish`) |
 | `chart_made` | When a chart is drawn or created. | `mark_type` (Mosaic mark wire name, for example `barY`, `lineY`, `dot`) |
-| `protocol_run` | When a Protocol Run finishes. | `outcome` (`succeeded`, `failed`, `stopped`), optional `failing_operator` (closed allowlist of arc operator/step kinds such as `sql`, `command`, `http_fetch`, `filter_rows`, or `other`), optional `failure_kind` (`step_failed`, `sandbox_refused`, `edition_refused`, `untrusted`, `manifest_invalid`, `runner_error`, `other`), `reads_remote` (bool), `reads_open_lake` (bool), `rerun` (bool, true when an earlier whole-run record in the Protocol's run history has an earlier UTC calendar date) |
+| `protocol_run` | When a Protocol Run finishes. | `outcome` (`succeeded` or `failed`; `stopped` is reserved until Brightfield supports cancelling a run), optional `failing_operator` (closed allowlist of arc operator/step kinds such as `sql`, `command`, `http_fetch`, `filter_rows`, or `other`), optional `failure_kind` (`step_failed`, `sandbox_refused`, `edition_refused`, `untrusted`, `manifest_invalid`, `runner_error`, `other`), `reads_remote` (bool), `reads_open_lake` (bool), `rerun` (bool, true when an earlier whole-run record in the Protocol's run history has an earlier UTC calendar date) |
 | `file_open_failed` | When opening a file fails. | `format` (same closed set as `file_opened`), `failure_kind` (`unreadable`, `unsupported`, `too_large`, `sandbox_refused`, `other`) |
 | `last_session_crashed` | On launch when an unlocked session sentinel from a prior crashed window is found. | `previous_version` (Brightfield version string from the crashed session) |
 | `command_refused` | When a command invoked by key or menu is refused because its preconditions are unmet (burst-capped to at most 1 event per second per `(command_id, context)`). | `command_id` (key-registry command ID), `stage` (`connect`, `shape`, `model`, `publish`, `none`), `context` (active pane or dispatch context) |

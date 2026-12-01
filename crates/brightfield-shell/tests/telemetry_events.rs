@@ -259,7 +259,7 @@ fn enabled_window_emits_expected_events_and_leaks_no_private_sentinels() {
 
     let cfg_dir = dir.path().join("cfg");
     let t = telemetry_for(&cfg_dir, server.url());
-    t.opt_in();
+    t.opt_in().unwrap();
     let mut win = WindowHarness::new(t, dir.path());
 
     // 1. Trigger a refused menu command on the front door (Export chart picture requires a chart).
@@ -274,7 +274,11 @@ fn enabled_window_emits_expected_events_and_leaks_no_private_sentinels() {
     win.queue.push(OpenRequest::Path(secret_csv));
     win.step();
 
-    // 4. Switch stages via ribbon verbs and export the generated chart as a PNG.
+    // 4. Reloading the already-open data file must not emit a duplicate file_opened or chart_made.
+    win.queue.ask_verb("reload-data");
+    win.step();
+
+    // 5. Switch stages via ribbon verbs and export the generated chart as a PNG.
     win.queue
         .ask_verb(brightfield_keys::ribbon::Stage::Publish.tab_verb());
     win.step();
@@ -297,13 +301,35 @@ fn enabled_window_emits_expected_events_and_leaks_no_private_sentinels() {
         event_names.contains(&"file_open_failed"),
         "expected file_open_failed in {event_names:?}"
     );
-    assert!(
-        event_names.contains(&"file_opened"),
-        "expected file_opened in {event_names:?}"
+    let file_opened_events: Vec<&Value> = captured
+        .iter()
+        .filter(|e| e["event"].as_str() == Some("file_opened"))
+        .collect();
+    assert_eq!(
+        file_opened_events.len(),
+        1,
+        "expected exactly one file_opened (reload must not duplicate), got {file_opened_events:#?}"
     );
-    assert!(
-        event_names.contains(&"chart_made"),
-        "expected chart_made in {event_names:?}"
+    assert_eq!(
+        file_opened_events[0]["properties"]["format"].as_str(),
+        Some("csv"),
+        "file_opened must report the explorer's CSV, not the internal .grid/*.parquet copy"
+    );
+    assert_eq!(
+        file_opened_events[0]["properties"]["how"].as_str(),
+        Some("finder"),
+    );
+    assert_eq!(
+        file_opened_events[0]["properties"]["size_band"].as_str(),
+        Some("<1mb"),
+    );
+    let chart_made_count = captured
+        .iter()
+        .filter(|e| e["event"].as_str() == Some("chart_made"))
+        .count();
+    assert_eq!(
+        chart_made_count, 1,
+        "expected exactly one chart_made (reload must not duplicate), got {captured:#?}"
     );
     assert!(
         event_names.contains(&"stage_opened"),

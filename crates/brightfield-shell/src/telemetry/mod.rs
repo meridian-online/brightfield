@@ -347,13 +347,15 @@ impl Telemetry {
 
     /// Explorer chose **Send usage**: generate a fresh random UUID v4 install
     /// ID, persist consent, acquire this session's crash sentinel, and start
-    /// the background sender. Ignored under `ManagedOff`.
-    pub fn opt_in(&self) {
+    /// the background sender. Ignored under `ManagedOff`. Returns an error and
+    /// leaves cached consent unchanged if `preferences.json` cannot be written
+    /// (`unreadable_preferences_keeps_consent_unchanged_and_returns_error`).
+    pub fn opt_in(&self) -> Result<(), String> {
         let Some(cfg) = &self.inner.config else {
-            return;
+            return Ok(());
         };
         if cfg.managed_off {
-            return;
+            return Ok(());
         }
         let existing = load_state(&cfg.config_dir);
         let install_id = if existing.consent == ConsentChoice::Enabled {
@@ -361,13 +363,13 @@ impl Telemetry {
         } else {
             new_install_id()
         };
-        let _ = save_state(
+        save_state(
             &cfg.config_dir,
             &PersistedTelemetry {
                 consent: ConsentChoice::Enabled,
                 install_id: Some(install_id),
             },
-        );
+        )?;
         let telemetry_dir = cfg.config_dir.join(TELEMETRY_DIR_NAME);
         let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         rt.started = true;
@@ -376,35 +378,41 @@ impl Telemetry {
             rt.sentinel = ActiveSessionSentinel::acquire(&telemetry_dir, &cfg.app_version);
         }
         self.ensure_worker_locked(&mut rt);
+        Ok(())
     }
 
     /// Explorer chose **Don't send** on the front-door card: record `Disabled`
     /// with no install ID, keeping capture off and closing the card for good.
-    pub fn decline(&self) {
+    /// Leaves cached consent unchanged if `preferences.json` cannot be written
+    /// (`unreadable_preferences_keeps_consent_unchanged_and_returns_error`).
+    pub fn decline(&self) -> Result<(), String> {
         let Some(cfg) = &self.inner.config else {
-            return;
+            return Ok(());
         };
         if cfg.managed_off {
-            return;
+            return Ok(());
         }
-        let _ = clear_install_id_and_disable(&cfg.config_dir);
+        clear_install_id_and_disable(&cfg.config_dir)?;
         let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         rt.cached_consent = Some(ConsentState::Disabled);
+        Ok(())
     }
 
     /// Explorer turned usage sending off: persist `Disabled` (clearing the
     /// install ID), stop the sender worker without blocking the UI thread on
     /// an in-flight request, delete unsent queued events and crash sentinels,
     /// and append the timestamped opt-out line to `telemetry.log`.
-    pub fn opt_out(&self) {
+    pub fn opt_out(&self) -> Result<(), String> {
         let Some(cfg) = &self.inner.config else {
-            return;
+            return Ok(());
         };
-        let _ = clear_install_id_and_disable(&cfg.config_dir);
+        let save_result = clear_install_id_and_disable(&cfg.config_dir);
 
         let worker = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            rt.cached_consent = Some(ConsentState::Disabled);
+            if save_result.is_ok() {
+                rt.cached_consent = Some(ConsentState::Disabled);
+            }
             if let Some(sentinel) = rt.sentinel.take() {
                 sentinel.clean_exit();
             }
@@ -425,6 +433,7 @@ impl Telemetry {
                 rt.cached_has_log = true;
             }
         }
+        save_result
     }
 
     /// Record one allowlisted usage event if consent is currently `Enabled` and

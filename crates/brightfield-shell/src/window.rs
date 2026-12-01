@@ -2774,6 +2774,17 @@ struct GrantAsk {
     waiting: Option<crate::ask_grant::PanelAnswer>,
 }
 
+/// Why [`MeridianApp::adopt_one_source`] is loading a single-table own-files Protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OneSourceOpenKind {
+    /// First-time open of a data file: records both `file_opened` and `chart_made`.
+    New,
+    /// Reopening an existing own-files Protocol or updating sources: records `file_opened` only.
+    Reopen,
+    /// Reloading the already-open file in place: records neither `file_opened` nor `chart_made`.
+    Reload,
+}
+
 /// What a [`GrantAsk`] carries out once its folders are granted.
 enum GrantThen {
     /// A request off the open queue, taken again as it was first taken.
@@ -13300,16 +13311,27 @@ impl MeridianApp {
             }
             Some(crate::preferences::PreferencesAction::MakeDefault) => self.make_default_app(ctx),
             Some(crate::preferences::PreferencesAction::EnableTelemetry) => {
-                self.telemetry.opt_in();
+                if let Err(why) = self.telemetry.opt_in() {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
+                }
                 ctx.request_repaint();
             }
             Some(crate::preferences::PreferencesAction::DisableTelemetry) => {
-                if self.telemetry.cached_consent_state()
+                let res = if self.telemetry.cached_consent_state()
                     == crate::telemetry::ConsentState::Undecided
                 {
-                    self.telemetry.decline();
+                    self.telemetry.decline()
                 } else {
-                    self.telemetry.opt_out();
+                    self.telemetry.opt_out()
+                };
+                if let Err(why) = res {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
                 }
                 ctx.request_repaint();
             }
@@ -16969,9 +16991,7 @@ impl MeridianApp {
 
     /// Take a flat file that opened into the window and say so.
     fn adopt_opened_file(&mut self, ctx: &egui::Context, opened: crate::data_file::OpenedFile) {
-        let source_path = opened.protocol.data.clone();
         self.adopt_opened_boot(ctx, Boot::of_opened_file(opened));
-        self.record_telemetry_file_opened(&source_path);
     }
 
     /// Take the one table of the own-files Protocol `protocol` into the window, `opened` being its
@@ -16982,18 +17002,30 @@ impl MeridianApp {
         ctx: &egui::Context,
         opened: crate::data_file::OpenedFile,
         protocol: crate::own_files::OwnProtocol,
-        is_new: bool,
+        kind: OneSourceOpenKind,
     ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
-        let source_path = opened.protocol.data.clone();
+        // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
+        let source_path = protocol
+            .sources
+            .tables
+            .first()
+            .map(|t| t.file.clone())
+            .unwrap_or_else(|| opened.protocol.data.clone());
         match Boot::with_saved_chart(opened) {
             Ok(boot) => {
                 self.adopt_opened_boot(ctx, boot);
                 self.remember_own_protocol(&protocol.dir, true);
                 self.own_protocol = Some(protocol);
-                self.record_telemetry_file_opened(&source_path);
-                if is_new {
-                    self.record_telemetry_chart_made_current();
+                match kind {
+                    OneSourceOpenKind::New => {
+                        self.record_telemetry_file_opened(&source_path);
+                        self.record_telemetry_chart_made_current();
+                    }
+                    OneSourceOpenKind::Reopen => {
+                        self.record_telemetry_file_opened(&source_path);
+                    }
+                    OneSourceOpenKind::Reload => {}
                 }
             }
             Err(e) => self.say_open_failed(ctx, &dir, e),
@@ -17013,7 +17045,9 @@ impl MeridianApp {
             crate::data_file::open_one_table(&protocol).map(|opened| (opened, protocol))
         });
         match opened {
-            Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol, false),
+            Ok((opened, protocol)) => {
+                self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reopen)
+            }
             Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
         }
     }
@@ -17181,7 +17215,7 @@ impl MeridianApp {
                 // The model pane names what an open passed over; one table has no pane, so a
                 // banner says it instead, or a file handed over with the table would go unmentioned.
                 let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                self.adopt_one_source(ctx, opened, protocol, true);
+                self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::New);
                 if let Some(line) = skipped {
                     self.notifications.raise(
                         Notification::new(
@@ -17437,7 +17471,7 @@ impl MeridianApp {
                 };
                 match crate::data_file::open_any(&path, &runner) {
                     Ok(crate::data_file::Opened::OneTable(opened, protocol)) => {
-                        self.adopt_one_source(ctx, opened, protocol, true);
+                        self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::New);
                     }
                     Ok(crate::data_file::Opened::Model(protocol)) => {
                         self.open_model_pane(ctx, protocol, runner, true);
@@ -18168,7 +18202,9 @@ impl MeridianApp {
             self.open_model_pane(ctx, protocol, runner, true);
         } else {
             match crate::data_file::open_one_table(&protocol) {
-                Ok(opened) => self.adopt_one_source(ctx, opened, protocol, false),
+                Ok(opened) => {
+                    self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reopen)
+                }
                 Err(e) => {
                     self.say_open_failed(ctx, &chosen, e);
                     return;
@@ -19563,7 +19599,9 @@ impl MeridianApp {
         if let Some(dir) = self.own_protocol.as_ref().map(|p| p.dir.clone()) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
                 Some(runner) => match crate::data_file::reload_one_table(&dir, &runner) {
-                    Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol, false),
+                    Ok((opened, protocol)) => {
+                        self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
+                    }
                     Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
                 },
                 None => self.say_open_failed(
@@ -21904,11 +21942,21 @@ impl MeridianApp {
                             self.door_telemetry_rects = Some((card.send_rect, card.dont_send_rect));
                             match card.action {
                                 Some(crate::telemetry::ui::TelemetryCardAction::SendUsage) => {
-                                    self.telemetry.opt_in();
+                                    if let Err(why) = self.telemetry.opt_in() {
+                                        self.toasts.push(Toast::new(
+                                            Severity::Warning,
+                                            format!("Could not save usage setting: {why}"),
+                                        ));
+                                    }
                                     ui.ctx().request_repaint();
                                 }
                                 Some(crate::telemetry::ui::TelemetryCardAction::DontSend) => {
-                                    self.telemetry.decline();
+                                    if let Err(why) = self.telemetry.decline() {
+                                        self.toasts.push(Toast::new(
+                                            Severity::Warning,
+                                            format!("Could not save usage setting: {why}"),
+                                        ));
+                                    }
                                     ui.ctx().request_repaint();
                                 }
                                 Some(crate::telemetry::ui::TelemetryCardAction::SeeWhatsSent) => {
