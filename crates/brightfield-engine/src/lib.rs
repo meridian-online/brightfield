@@ -359,10 +359,12 @@ pub struct LoadOptions {
     ///
     /// With [`Extensions::BuiltIn`] the engine issues no `INSTALL`, whatever
     /// [`LoadOptions::network`] says; automatic install and load are off; the
-    /// extension repository cannot resolve; and a source whose SQL installs an
-    /// extension, updates extensions, or loads a file or an extension that is
-    /// not built in is refused before it runs ([`EngineError::ExtensionRefused`]),
-    /// as `managed_refuses_install_and_load_of_anything_else` holds.
+    /// extension repository cannot resolve; standalone `INSTALL <name>` and
+    /// `INSTALL <name> FROM core` of a built-in extension are skipped; and any
+    /// other install, `UPDATE EXTENSIONS`, or `LOAD` of a file or an extension
+    /// that is not built in is refused before it runs
+    /// ([`EngineError::ExtensionRefused`]), as
+    /// `managed_refuses_install_and_load_of_anything_else` holds.
     pub extensions: Extensions,
     /// Override DuckDB's extension cache directory (its default is
     /// `~/.duckdb`). This is where `LOAD` looks for already-installed
@@ -924,21 +926,26 @@ impl Engine {
                     },
                 });
             }
-            if options.extensions == Extensions::BuiltIn {
+            let sql_to_run = if options.extensions == Extensions::BuiltIn {
                 if let Some(statement) = extensions::refused_when_built_in(&ddl.sql) {
                     return Err(EngineError::ExtensionRefused {
                         source_name: ddl.view_name.clone(),
                         refusal: statement.refusal(),
                     });
                 }
+                let sql = extensions::skip_built_in_installs(&ddl.sql);
                 // Each source's DDL is emitted as one statement, a `CREATE
                 // VIEW` or an `ATTACH`, so a second one is the spec's text
                 // reaching past it: SQL after a query source's query, or a
                 // source name holding a quote. It could turn automatic install
                 // back on with a `SET` before a reader that is not built in.
+                // Built-in core `INSTALL` statements were blanked out above, so
+                // a source carrying one still reads as one statement here and
+                // is not sent to DuckDB's disabled installer
+                // (`managed_refuses_install_and_load_of_anything_else`).
                 // DuckDB's own parser counts them, so no quoting hides one; a
                 // text that does not parse fails below, in DuckDB's words.
-                if let Ok(count) = probe_statement_count(&ddl.sql, "source") {
+                if let Ok(count) = probe_statement_count(&sql, "source") {
                     if count > 1 {
                         return Err(EngineError::ExtensionRefused {
                             source_name: ddl.view_name.clone(),
@@ -946,8 +953,11 @@ impl Engine {
                         });
                     }
                 }
-            }
-            if let Err(e) = conn.execute_batch(&ddl.sql) {
+                sql
+            } else {
+                std::borrow::Cow::Borrowed(ddl.sql.as_str())
+            };
+            if let Err(e) = conn.execute_batch(&sql_to_run) {
                 return Err(match &ddl.remote_location {
                     // The DDL that failed reaches over the network: say so,
                     // by name, rather than leaving a bare SQL error that

@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "arcform"
 version = "0.2.0"
-source = "git+https://github.com/meridian-online/arcform?rev=e43c677546764401ccab7537e998751f3cbc80b4#e43c677546764401ccab7537e998751f3cbc80b4"
+source = "git+https://github.com/meridian-online/arcform?rev=41ff70d8626d96cc89667f9143d344f60d58bf25#41ff70d8626d96cc89667f9143d344f60d58bf25"
 dependencies = [
  "arcform-sqlparser",
  "clap",
@@ -281,7 +281,7 @@ dependencies = [
 [[package]]
 name = "arcform-sqlparser"
 version = "0.55.0"
-source = "git+https://github.com/meridian-online/arcform?rev=e43c677546764401ccab7537e998751f3cbc80b4#e43c677546764401ccab7537e998751f3cbc80b4"
+source = "git+https://github.com/meridian-online/arcform?rev=41ff70d8626d96cc89667f9143d344f60d58bf25#41ff70d8626d96cc89667f9143d344f60d58bf25"
 dependencies = [
  "log",
  "recursive",
