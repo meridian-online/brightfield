@@ -9310,16 +9310,19 @@ impl MeridianApp {
                             {
                                 ui.ctx().request_repaint();
                             }
+                            let mut grid_head = (!grid_typed).then_some(&mut head);
+                            let reserve_pts = grid_trailing_reserve(ui, grid_head.as_deref(), true);
                             let grid_subject = Subject::new(
                                 grid_title.clone(),
                                 brightfield_workbench::subject::Icon("table"),
                                 brightfield_keys::BindingContext::Workspace,
-                            );
-                            let (grid_body, _) = grid_pane_body(
+                            )
+                            .with_trailing_reserve(reserve_pts);
+                            let (grid_body, grid_right, grid_size_note) = grid_pane_body(
                                 ui,
                                 body,
                                 grid_subject,
-                                (!grid_typed).then_some(&mut head),
+                                grid_head.take(),
                                 &mut requests,
                                 mode,
                             );
@@ -9390,6 +9393,24 @@ impl MeridianApp {
                             charts.doc.transposed_rows =
                                 draw_row_summaries(ui, charts, rows_body, skip, mode, &held_table);
                             let header = pane_header_of(body, grid_body);
+                            let room = grid_trailing_room(header, grid_right, grid_size_note);
+                            let (picked, picked_scale) = draw_grid_header_switches(
+                                ui,
+                                charts,
+                                room,
+                                drawn_layout,
+                                Some(grid_scale),
+                                mode,
+                            );
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
                             canvas_panes = CanvasPanes {
                                 panes: vec![CanvasPane {
                                     name: "grid",
@@ -9414,7 +9435,9 @@ impl MeridianApp {
                             // room for everything the contract gives it.
                             charts.doc.grid_density = Some(GridDensity::Full);
                             canvas_scroll = 0.0;
-                            canvas_panes = draw_canvas_grid_pane(
+                            let offer_switches =
+                                !previewed && !charts.doc.tile_columns().is_empty();
+                            let (panes, picked) = draw_canvas_grid_pane(
                                 ui,
                                 body,
                                 charts,
@@ -9422,10 +9445,18 @@ impl MeridianApp {
                                 mode,
                                 focused,
                                 &grid_title,
+                                drawn_layout,
+                                offer_switches,
                                 (!grid_typed).then_some(&mut head),
                                 &mut requests,
                                 affordances,
                             );
+                            canvas_panes = panes;
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
                         }
                     } else {
                         if charts.doc.set_column_stack(false) {
@@ -24215,7 +24246,7 @@ fn draw_canvas_pane_group(
     // The grid: the same session read as rows rather than as marks, in the
     // pane beside the hero, under its own node header when the canvas is
     // split.
-    let (grid_body, grid_right) =
+    let (grid_body, grid_right, grid_size_note) =
         grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
     draw_chart_body(
         ui,
@@ -24231,35 +24262,27 @@ fn draw_canvas_pane_group(
     );
     // The layout switch, at the trailing end of that pane's own band…
     let grid_header = pane_header_of(grid_rect, grid_body);
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
     // A document with no tile column has no other layout to switch to, so
     // the switch is not drawn (see `MeridianApp::drawn_grid_layout`).
     let picked = if charts.doc.tile_columns().is_empty() {
         None
     } else {
-        record_layout_switch(ui, charts, grid_header, layout, mode)
+        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
     };
     // …and what the grid could not fit, inside what that control leaves of
     // the band. Read off the cells the table drew — this frame's — rather than
     // off the widths it was handed.
+    let rows_band = band_less_switch(room, charts.doc.grid_layout_switch.as_ref().map(|s| s.rect));
     let rows_note = charts
         .doc
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
-        .map(|text| {
-            let mut band = band_less_switch(
-                grid_header,
-                charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-            );
-            if let Some(right) = grid_right {
-                band.min.x = (right + spacing::SPACE_4).min(band.max.x);
-            }
-            (band, text)
-        })
         // Left out, as the lone grid's is, rather than drawn over its own
         // header's title, crumbs or switcher.
-        .filter(|(band, text)| grid_right.is_none() || band_note_fits(ui, *band, text))
-        .map(|(band, text)| (band_note(ui, band, &text, mode), text));
+        .filter(|text| grid_right.is_none() || band_note_fits(ui, rows_band, text))
+        .map(|text| (band_note(ui, rows_band, &text, mode), text));
     let panes = CanvasPanes {
         panes: vec![
             map_pane,
@@ -24341,20 +24364,7 @@ fn draw_transposed_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
-    let layout_words: Vec<&str> = crate::app::GridLayout::ALL
-        .iter()
-        .map(|l| l.word())
-        .collect();
-    let scale_words: Vec<&str> = crate::app::GridScale::ALL
-        .iter()
-        .map(|s| s.word())
-        .collect();
-    let switches_reserve = word_switch_width(ui, &layout_words)
-        + spacing::SPACE_3
-        + word_switch_width(ui, &scale_words)
-        + 3.0 * spacing::SPACE_4;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let reserve_pts = switches_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
+    let reserve_pts = grid_trailing_reserve(ui, grid_head.as_deref(), true);
     let grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
@@ -24369,7 +24379,7 @@ fn draw_transposed_pane_group(
     // the untransposed layout's order and for the same reason: this pane draws
     // part of the page, so its fill and its header band have to be down before
     // the texture lands on them.
-    let (grid_body, grid_right) =
+    let (grid_body, grid_right, grid_size_note) =
         grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
 
     if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
@@ -24406,19 +24416,9 @@ fn draw_transposed_pane_group(
     charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, 1, mode, table);
 
     let grid_header = pane_header_of(grid_rect, grid_body);
-    let mut layout_band = grid_header;
-    if let Some(right) = grid_right {
-        layout_band.min.x = (right + spacing::SPACE_4).min(layout_band.max.x);
-    }
-    let picked = record_layout_switch(ui, charts, layout_band, layout, mode);
-    let mut scale_band = band_less_switch(
-        grid_header,
-        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-    );
-    if let Some(right) = grid_right {
-        scale_band.min.x = (right + spacing::SPACE_4).min(scale_band.max.x);
-    }
-    let picked_scale = record_grid_scale_switch(ui, charts, scale_band, scale, mode);
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
+    let (picked, picked_scale) =
+        draw_grid_header_switches(ui, charts, room, layout, Some(scale), mode);
     let panes = CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -24656,16 +24656,17 @@ fn grid_pane_body(
     head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     mode: Mode,
-) -> (egui::Rect, Option<f32>) {
+) -> (egui::Rect, Option<f32>, Option<egui::Rect>) {
     let Some(head) = head else {
         let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-        return (body, drawn.leading_end());
+        return (body, drawn.leading_end(), drawn.size_note);
     };
     let subject = head.apply(subject);
     let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
     let right = drawn.leading_end();
+    let size_note = drawn.size_note;
     head.keep(drawn, requests);
-    (body, right)
+    (body, right, size_note)
 }
 
 /// **One pane's frame, the content rect it leaves, and what its header did** —
@@ -24842,6 +24843,83 @@ fn record_grid_scale_switch(
     picked
 }
 
+/// Trailing header width (in logical points) reserved for the grid pane's
+/// header switches and the node `size_note` when present, so breadcrumbs and
+/// state notes truncate before running into them.
+fn grid_trailing_reserve(
+    ui: &egui::Ui,
+    head: Option<&CanvasHeader<'_>>,
+    include_scale: bool,
+) -> u16 {
+    let layout_words: Vec<&str> = crate::app::GridLayout::ALL
+        .iter()
+        .map(|l| l.word())
+        .collect();
+    let mut reserve = word_switch_width(ui, &layout_words) + 2.0 * spacing::SPACE_4;
+    if include_scale {
+        let scale_words: Vec<&str> = crate::app::GridScale::ALL
+            .iter()
+            .map(|s| s.word())
+            .collect();
+        reserve += word_switch_width(ui, &scale_words) + spacing::SPACE_3 + spacing::SPACE_4;
+    }
+    if let Some(note) = head.and_then(|h| h.header.size_note.as_deref()) {
+        reserve += ui
+            .painter()
+            .layout_no_wrap(
+                note.to_owned(),
+                egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16
+    }
+}
+
+/// Span of `header` between the leading header content and the trailing
+/// `size_note` when drawn, clamped so `min.x <= max.x`.
+fn grid_trailing_room(
+    header: egui::Rect,
+    leading_end: Option<f32>,
+    size_note: Option<egui::Rect>,
+) -> egui::Rect {
+    let mut room = header;
+    if let Some(note) = size_note {
+        room.max.x = note.left().max(room.min.x);
+    }
+    if let Some(right) = leading_end {
+        room.min.x = (right + spacing::SPACE_4).min(room.max.x);
+    }
+    room
+}
+
+/// Draw the grid pane's layout switch (`rows · list · charts`) and, when
+/// `scale` is `Some`, its scale switch (`auto · linear · log · symlog`) at the
+/// trailing end of `room`, returning whichever choices a click picked.
+fn draw_grid_header_switches(
+    ui: &mut egui::Ui,
+    charts: &mut ChartView,
+    room: egui::Rect,
+    layout: crate::app::GridLayout,
+    scale: Option<crate::app::GridScale>,
+    mode: Mode,
+) -> (
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+) {
+    let picked_layout = record_layout_switch(ui, charts, room, layout, mode);
+    let picked_scale = scale.and_then(|active| {
+        let layout_rect = charts.doc.grid_layout_switch.as_ref()?.rect;
+        let scale_band = band_less_switch(room, Some(layout_rect));
+        record_grid_scale_switch(ui, charts, scale_band, active, mode)
+    });
+    (picked_layout, picked_scale)
+}
+
 /// What is left of a header band once the layout switch has taken its trailing
 /// end — the box [`band_note`] paints its readout into.
 ///
@@ -24897,6 +24975,17 @@ fn pane_header_of(rect: egui::Rect, body: egui::Rect) -> egui::Rect {
 /// window does not clear once the rails and the pane inset are taken out.
 /// Where the columns do fit, the note is not reached:
 /// `TableDrawn::some_column_is_off_screen` gates it.
+///
+/// **And the grid's header switches**: when the held table has tiled columns
+/// and is not a preview, [`draw_grid_header_switches`] draws the layout switch
+/// (`rows · list · charts`, via [`record_layout_switch`]) left of the
+/// header's `size_note` (`the_grid_view_header_offers_the_same_switches_as_the_dashboards_grid`).
+/// In `Rows`, column histograms are absent, so [`record_grid_scale_switch`] is
+/// omitted here and drawn beside [`record_layout_switch`] in the
+/// `List`/`Charts` branch of [`MeridianApp::draw`]. [`grid_trailing_reserve`]
+/// and [`grid_trailing_room`] keep the switches clear of breadcrumbs, state
+/// notes and `size_note`, while [`band_less_switch`] bounds `rows_note` to the
+/// space remaining left of the layout switch.
 #[allow(clippy::too_many_arguments)]
 fn draw_canvas_grid_pane(
     ui: &mut egui::Ui,
@@ -24906,24 +24995,23 @@ fn draw_canvas_grid_pane(
     mode: Mode,
     focused: Option<PaneKey>,
     title: &str,
+    layout: crate::app::GridLayout,
+    offer_switches: bool,
     head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> CanvasPanes {
+) -> (CanvasPanes, Option<crate::app::GridLayout>) {
     let mut subject = Subject::new(
         title.to_string(),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    if let Some(head) = head.as_ref() {
-        subject = head.apply(subject);
+    if offer_switches {
+        let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), false);
+        subject = subject.with_trailing_reserve(reserve_pts);
     }
-    let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-    let size_note = drawn.size_note;
-    let header_drawn_right = drawn.leading_end();
-    if let Some(head) = head {
-        head.keep(drawn, requests);
-    }
+    let (body, header_drawn_right, size_note) =
+        grid_pane_body(ui, rect, subject, head, requests, mode);
     draw_chart_body(
         ui,
         body,
@@ -24937,34 +25025,39 @@ fn draw_canvas_grid_pane(
         affordances,
     );
     let header = pane_header_of(rect, body);
-    // …and what the grid could not fit, at the trailing end of its own band,
-    // left of the node's size when the header drew one. Read off the cells
-    // the table drew this frame, exactly as the group's grid pane reads it.
-    let mut room = header;
-    if let Some(note) = size_note {
-        room.max.x = note.left();
-    }
-    room.min.x = header_drawn_right.map_or(room.min.x, |right| right + spacing::SPACE_4);
+    let room = grid_trailing_room(header, header_drawn_right, size_note);
+    let picked = if offer_switches {
+        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
+    } else {
+        None
+    };
+    // …and what the grid could not fit, inside what the layout switch and the
+    // node's size note leave of the band. Read off the cells the table drew
+    // this frame, matching the dashboard's grid pane.
+    let rows_band = band_less_switch(room, charts.doc.grid_layout_switch.as_ref().map(|s| s.rect));
     let rows_note = charts
         .doc
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
         // Left out, as the header leaves out its size note, rather than
-        // drawn over the title, the crumbs or the switcher.
-        .filter(|text| band_note_fits(ui, room, text))
-        .map(|text| (band_note(ui, room, &text, mode), text));
-    CanvasPanes {
-        panes: vec![CanvasPane {
-            name: "grid",
-            activity: crate::node_activity::NodeActivity::Grid,
-            rect,
-            header,
-            body,
-        }],
-        rows_note,
-        ..CanvasPanes::default()
-    }
+        // drawn over the title, the crumbs, the switcher or the layout switch.
+        .filter(|text| band_note_fits(ui, rows_band, text))
+        .map(|text| (band_note(ui, rows_band, &text, mode), text));
+    (
+        CanvasPanes {
+            panes: vec![CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect,
+                header,
+                body,
+            }],
+            rows_note,
+            ..CanvasPanes::default()
+        },
+        picked,
+    )
 }
 
 /// **The grid or chart of a node the engine does not hold**, as the canvas:
