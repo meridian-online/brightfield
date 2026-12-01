@@ -65,7 +65,7 @@ fn the_bring_in_command_opens_the_sources_browser() {
     let table = win.table();
     win.show_grid_of(&table);
     win.focus_grid();
-    win.palette("read-file");
+    win.palette("open-sources-browser");
     assert_eq!(win.app.open_overlay(), Some("sources-browser"));
     assert!(win.making().is_none(), "the browser begins no draft");
     assert!(win.kept().is_empty());

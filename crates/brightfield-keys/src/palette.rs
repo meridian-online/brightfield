@@ -249,7 +249,9 @@ fn subsequence(query: &[char], text: &str) -> Option<i32> {
 ///
 /// Returns `None` for an empty/whitespace query or when neither `longname` nor
 /// `help` matches. Tiers 3 and 4 belong to operation aliases, which plain verbs
-/// do not have.
+/// do not have. `brightfield-keys` keeps its own copy of arc's tier matcher so
+/// this crate stays free of the `arc` dependency; `palette_words`'s parity test
+/// holds it to the same tiers.
 #[must_use]
 pub fn rank_verb(query: &str, longname: &str, help: &str) -> Option<(u8, i32)> {
     let query = normalise(query);
@@ -328,10 +330,10 @@ fn shown_key(verb: &VerbEntry, altitude: Altitude) -> Option<&'static str> {
 /// Filter and rank the registry for the palette at `altitude` with `query`.
 ///
 /// Candidate set = verbs applicable at the altitude that [`rank_verb`] matches
-/// (an empty query matches all). Reserved verbs are included, flagged.
-/// Non-empty query ranks by tier, score, `frecency` as of `now_secs`, frequency
-/// and name; an empty query ranks by frequency tier then `frecency` as of
-/// `now_secs`.
+/// (an empty or whitespace query keeps the altitude's verbs). Reserved verbs
+/// are included, flagged. Non-empty query ranks by tier, score, `frecency` as
+/// of `now_secs`, frequency and name; an empty or whitespace query ranks by
+/// frequency tier then `frecency` as of `now_secs`.
 ///
 /// With a `situation`, each candidate's declared needs are read against it and
 /// one with a need missing is disabled and carries its sentence. With `None`,
@@ -345,11 +347,12 @@ pub fn palette_filter(
     now_secs: u64,
     situation: Option<&Situation>,
 ) -> Vec<PaletteCandidate> {
+    let empty_query = query.trim().is_empty();
     let mut candidates: Vec<PaletteCandidate> = reg
         .iter()
         .filter(|v| v.applies_at(altitude))
         .filter_map(|v| {
-            let (tier, score) = if query.is_empty() {
+            let (tier, score) = if empty_query {
                 (0, 0)
             } else {
                 rank_verb(query, v.longname, v.help)?
@@ -373,7 +376,7 @@ pub fn palette_filter(
         })
         .collect();
 
-    if query.is_empty() {
+    if empty_query {
         // Frequency tier, then frecency, then name — stable and deterministic.
         let weights = frecency.weights(now_secs);
         let weight = |longname: &str| weights.get(longname).copied().unwrap_or(0);

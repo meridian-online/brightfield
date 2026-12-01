@@ -207,6 +207,83 @@ fn operation_detail_formats_every_match_kind() {
         ),
         "also known as \u{201c}Keep Only\u{201d}"
     );
+
+    // Stay in lockstep with arc's own Hit::detail wording across all match kinds.
+    for query in [
+        "Filter rows",
+        "derive",
+        "fill_null",
+        "keep only",
+        "expression",
+    ] {
+        for hit in arc::words::search(query) {
+            assert_eq!(
+                operation_detail(&hit.rank.matched, hit.long_name, hit.sentence),
+                hit.detail(),
+                "detail drifted from arc::words::Hit::detail for query {query:?} / {}",
+                hit.long_name
+            );
+        }
+    }
+}
+
+#[test]
+fn add_sources_and_key_verbs_still_find_their_operation_rows() {
+    let mut p = chart_palette();
+
+    // "Add sources" and "sources" (menu/ribbon wording for open-sources-browser)
+    // still find the read-file row, alongside arc's own "read-file".
+    for query in [
+        "add sources",
+        "sources",
+        "open-sources-browser",
+        "read-file",
+    ] {
+        p.update_query(query);
+        let first = p
+            .candidate(0)
+            .unwrap_or_else(|| panic!("{query:?} returned no candidate"));
+        assert_eq!(
+            first.longname, "open-sources-browser",
+            "{query:?} did not rank open-sources-browser first"
+        );
+        assert_eq!(p.row(0).label, "Read a file");
+    }
+
+    // Both arc's long names and the registry's -at-cursor verbs find filter and sort.
+    for (query, expected_verb, expected_title) in [
+        ("filter-rows", "filter-rows-at-cursor", "Filter rows"),
+        (
+            "filter-rows-at-cursor",
+            "filter-rows-at-cursor",
+            "Filter rows",
+        ),
+        ("sort-rows", "sort-rows-at-cursor", "Sort rows"),
+        ("sort-rows-at-cursor", "sort-rows-at-cursor", "Sort rows"),
+    ] {
+        p.update_query(query);
+        let first = p
+            .candidate(0)
+            .unwrap_or_else(|| panic!("{query:?} returned no candidate"));
+        assert_eq!(first.longname, expected_verb, "{query:?}");
+        assert_eq!(p.row(0).label, expected_title, "{query:?}");
+    }
+}
+
+#[test]
+fn a_whitespace_query_shows_the_full_grouped_palette() {
+    let mut empty = chart_palette();
+    empty.update_query("");
+    let mut spaces = chart_palette();
+    spaces.update_query("   ");
+    assert_eq!(spaces.match_count(), empty.match_count());
+    assert!(spaces.header_before(0).is_some());
+    for i in 0..empty.match_count() {
+        assert_eq!(
+            spaces.candidate(i).unwrap().longname,
+            empty.candidate(i).unwrap().longname
+        );
+    }
 }
 
 #[test]

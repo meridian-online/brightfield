@@ -149,7 +149,7 @@ fn start(win: &mut OpWindow, spec: &'static OperationUi, column: &str) -> bool {
 fn the_palette_opens_filter_rows_in_the_where_field() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.cursor_on("house_age");
-    win.palette("filter-rows");
+    win.palette("filter-rows-at-cursor");
     let asking = win.app.chart_doc().foot_asking().map(|(field, _)| field);
     assert_eq!(asking, Some(FootField::Where), "{:?}", win.said());
 }
@@ -158,7 +158,7 @@ fn the_palette_opens_filter_rows_in_the_where_field() {
 fn the_palette_opens_sort_rows_in_the_order_by_field() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.cursor_on("house_age");
-    win.palette("sort-rows");
+    win.palette("sort-rows-at-cursor");
     let asking = win
         .app
         .chart_doc()
