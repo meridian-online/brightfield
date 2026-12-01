@@ -1625,6 +1625,7 @@ fn sql_file_refs(sql: &str) -> Vec<SqlFileRef> {
     let mut out = Vec::new();
     let mut calls: Vec<CallFrame> = Vec::new();
     let mut words: Vec<String> = Vec::new();
+    let mut stmt_first_word: Option<String> = None;
     let mut in_word = false;
     let mut i = 0;
 
@@ -1640,6 +1641,9 @@ fn sql_file_refs(sql: &str) -> Vec<SqlFileRef> {
             in_word = true;
             i += 1;
             continue;
+        }
+        if in_word && stmt_first_word.is_none() {
+            stmt_first_word = words.last().cloned();
         }
         in_word = false;
         let last = words.last().map_or("", String::as_str);
@@ -1686,9 +1690,19 @@ fn sql_file_refs(sql: &str) -> Vec<SqlFileRef> {
                     if in_first_file_arg {
                         out.push(SqlFileRef::Source(text));
                     } else if !in_expression_from && !compares(&words) {
-                        classify_keyword_literal(&words, text, &chars, i + 1, &mut out);
+                        classify_keyword_literal(
+                            stmt_first_word.as_deref(),
+                            &words,
+                            text,
+                            &chars,
+                            i + 1,
+                            &mut out,
+                        );
                     }
                 }
+            }
+            ';' => {
+                stmt_first_word = None;
             }
             '(' => {
                 calls.push(CallFrame {
@@ -1730,6 +1744,7 @@ fn sql_file_refs(sql: &str) -> Vec<SqlFileRef> {
 
 /// Classify a single-quoted literal appearing straight after `words` outside a file function call.
 fn classify_keyword_literal(
+    stmt_first_word: Option<&str>,
     words: &[String],
     text: String,
     chars: &[char],
@@ -1776,7 +1791,7 @@ fn classify_keyword_literal(
                 out.push(SqlFileRef::Source(text));
             }
         }
-        "to" => out.push(SqlFileRef::Output(text)),
+        "to" if stmt_first_word == Some("copy") => out.push(SqlFileRef::Output(text)),
         _ => {}
     }
 }
@@ -2881,6 +2896,28 @@ mod tests {
         assert_eq!(
             result.blocker(),
             Some("data/*.csv matches no files.".to_string())
+        );
+    }
+
+    #[test]
+    fn set_to_does_not_mark_a_folder_as_produced() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("set_to_proto");
+        write_sized_file(&dir.join("data/big.parquet"), SEED_LIMIT + 1);
+        make_protocol(
+            &dir,
+            "set_to_proto",
+            "",
+            &[(
+                "models/01_load.sql",
+                "SET file_search_path TO 'data';\nSELECT * FROM read_parquet('data/big.parquet');",
+            )],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(
+            result.blocker(),
+            Some("data/big.parquet can't travel.".to_string())
         );
     }
 
