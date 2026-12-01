@@ -193,12 +193,12 @@ fn a_key_off_a_cell_says_why_instead_of_nothing() {
 }
 
 #[test]
-#[ignore = "a chart opened with no Protocol behind it has no grid to read since the ledger's \
-            Rows spot was retired: the split pairs a generated dashboard with its table, and the \
-            chart is neither; whether such a chart gets a grid again is an open product question"]
 fn a_window_with_no_protocol_still_opens_the_where_field() {
     let mut win = OpWindow::on_live_chart("scatter.yaml");
     assert!(!win.app.has_protocol_to_save());
+    if win.app.chart_doc().grid_drawn().is_none() {
+        win.palette("split-canvas");
+    }
     win.focus_grid();
     win.app.chart_doc_mut().grid_cursor =
         Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 0 });
@@ -211,6 +211,36 @@ fn a_window_with_no_protocol_still_opens_the_where_field() {
         "{:?}",
         win.app.operation_said()
     );
+    assert_eq!(win.app.operation_said(), None);
+}
+
+#[test]
+fn a_window_with_no_protocol_filters_rows_from_the_where_field() {
+    let mut win = OpWindow::on_live_chart("scatter.yaml");
+    assert!(!win.app.has_protocol_to_save());
+    win.palette("split-canvas");
+    let before = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("Split draws the standalone chart's rows")
+        .rows;
+    assert_eq!(before, 16);
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("weight > 70".to_string()),
+            order: None,
+        });
+    win.settle();
+    let after = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the filtered rows draw in the split")
+        .rows;
+    assert_eq!(after, 9);
     assert_eq!(win.app.operation_said(), None);
 }
 
