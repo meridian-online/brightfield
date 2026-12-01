@@ -1127,7 +1127,7 @@ impl InspectorPane {
                 Some(command) if command.operation => {
                     doc.choose_column_operation(&column.column, command.verb);
                 }
-                Some(command) => cx.request(Verb::new(command.verb)),
+                Some(command) => cx.request_by_pointer(Verb::new(command.verb)),
                 None => {}
             }
         } else if let Some(inspected) = self.inspected.get() {
@@ -1244,7 +1244,7 @@ impl InspectorPane {
             let subject = self.selection.get();
             let activated = render_selection(ui, subject.as_ref(), cx.mode);
             for verb in activated {
-                cx.request(verb);
+                cx.request_by_pointer(verb);
             }
             ui.add_space(spacing::SECTION_GAP);
         }

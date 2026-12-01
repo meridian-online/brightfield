@@ -2058,6 +2058,13 @@ pub fn status_band(
     out
 }
 
+#[derive(Clone, Default)]
+struct TeachingWidthCache {
+    last: Option<(String, String, f32)>,
+}
+
+const TEACHING_WIDTH_CACHE_ID: &str = "workbench-status-teaching-width";
+
 fn draw_status_centre(
     ui: &mut egui::Ui,
     band: egui::Rect,
@@ -2074,11 +2081,10 @@ fn draw_status_centre(
             egui::TextStyle::Small.resolve(ui.style()),
             colour(sem.text.muted),
         ),
-        StatusCentre::Teaching { command, keystroke } => (
-            format!("{command} \u{b7} next time, press {keystroke}"),
-            ui_font(),
-            colour(sem.text.secondary),
-        ),
+        StatusCentre::Teaching { command, keystroke } => {
+            draw_status_teaching(ui, band, avail_left, avail_right, command, keystroke);
+            return;
+        }
     };
     let galley = ui
         .painter()
@@ -2106,6 +2112,75 @@ fn draw_status_centre(
     );
     child.shrink_clip_rect(clip);
     child.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).truncate());
+}
+
+/// Draw [`meridian_egui::teaching_message`] centred on `band` within
+/// `[avail_left, avail_right]`, caching the measured width so subsequent passes
+/// place it at the exact centre without duplicating its width math.
+fn draw_status_teaching(
+    ui: &mut egui::Ui,
+    band: egui::Rect,
+    avail_left: f32,
+    avail_right: f32,
+    command: &str,
+    keystroke: &str,
+) {
+    let avail_width = avail_right - avail_left;
+    let clip = egui::Rect::from_min_max(
+        egui::pos2(avail_left, band.top()),
+        egui::pos2(avail_right, band.bottom()),
+    );
+    let top = band.center().y - spacing::ROW_GRID * 0.5;
+    let cached = ui.ctx().data(|data| {
+        data.get_temp::<TeachingWidthCache>(egui::Id::new(TEACHING_WIDTH_CACHE_ID))
+            .and_then(|c| c.last)
+            .filter(|(c, k, _)| c == command && k == keystroke)
+            .map(|(_, _, w)| w)
+    });
+    let (slot, layout) = if let Some(width) = cached {
+        let left = if width <= avail_width {
+            let ideal = band.center().x - width * 0.5;
+            ideal.clamp(avail_left, avail_right - width)
+        } else {
+            avail_left
+        };
+        (
+            egui::Rect::from_min_max(
+                egui::pos2(left, top),
+                egui::pos2((left + width).min(avail_right), top + spacing::ROW_GRID),
+            ),
+            egui::Layout::left_to_right(egui::Align::Center),
+        )
+    } else {
+        (
+            egui::Rect::from_min_max(
+                egui::pos2(avail_left, top),
+                egui::pos2(avail_right, top + spacing::ROW_GRID),
+            ),
+            egui::Layout::top_down(egui::Align::Center),
+        )
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(layout));
+    child.shrink_clip_rect(clip);
+    let response = meridian_egui::teaching_message(&mut child, command, keystroke);
+    let width = response.rect.width();
+    if cached.is_none_or(|w| (w - width).abs() > 0.5) {
+        ui.ctx().data_mut(|data| {
+            let cache = data.get_temp_mut_or_default::<TeachingWidthCache>(egui::Id::new(
+                TEACHING_WIDTH_CACHE_ID,
+            ));
+            cache.last = Some((command.to_string(), keystroke.to_string(), width));
+        });
+        let ideal_left = if width <= avail_width {
+            (band.center().x - width * 0.5).clamp(avail_left, avail_right - width)
+        } else {
+            avail_left
+        };
+        if (response.rect.left() - ideal_left).abs() > 0.5 {
+            ui.ctx().request_discard("centre teaching message");
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 /// The registry's verb a status entry can carry to take back what it names.

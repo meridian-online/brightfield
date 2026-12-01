@@ -1271,7 +1271,7 @@ impl Item<ChartDoc> for ChartItem {
         let entries = Self::toolbar_entries(doc);
         let drawn = chrome::Toolbar::new(&entries).show(ui, mode);
         for verb in drawn.activated {
-            cx.request(verb);
+            cx.request_by_pointer(verb);
         }
         doc.controls.extend(drawn.controls);
 

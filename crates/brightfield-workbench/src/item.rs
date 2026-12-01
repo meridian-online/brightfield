@@ -220,6 +220,9 @@ impl std::fmt::Display for PaneKey {
 pub enum Request {
     /// Run a command.
     Verb(Verb),
+    /// Run a command chosen with the pointer (chrome, a button, or a menu),
+    /// rather than by its keystroke.
+    VerbByPointer(Verb),
     /// Open the shipped starting point with this id — see
     /// [`Action::Open`](crate::subject::Action::Open). The id is opaque here;
     /// a shell that does not recognise it does nothing.
@@ -300,6 +303,12 @@ impl ItemCtx<'_> {
     /// Ask the workspace to run `verb` once this frame's panes have drawn.
     pub fn request(&mut self, verb: Verb) {
         self.requests.push(Request::Verb(verb));
+    }
+
+    /// Ask the workspace to run `verb` on behalf of a pointer click once this
+    /// frame's panes have drawn.
+    pub fn request_by_pointer(&mut self, verb: Verb) {
+        self.requests.push(Request::VerbByPointer(verb));
     }
 
     /// Ask for focus.
