@@ -1018,7 +1018,21 @@ fn add_inside_file(
     if excluded.contains(&folded) || excluded.contains(&canonical) {
         return Ok(());
     }
-    entries.entry(rel.to_path_buf()).or_insert(canonical);
+    let rel_lower = display_forward_slash(rel).to_lowercase();
+    if let Some((existing_rel, existing_canon)) = entries
+        .iter()
+        .find(|(k, _)| display_forward_slash(k).to_lowercase() == rel_lower)
+    {
+        if *existing_canon == canonical {
+            return Ok(());
+        }
+        return Err(format!(
+            "{} and {} differ only in letter case, so both cannot be archived together.",
+            existing_rel.display(),
+            rel.display()
+        ));
+    }
+    entries.insert(rel.to_path_buf(), canonical);
     Ok(())
 }
 
@@ -1225,7 +1239,10 @@ fn collect_results_entries(
                 .prefix("brightfield-share-results-")
                 .tempdir()
                 .map_err(|e| format!("could not make a scratch folder for results: {e}"))?;
-            let skipped = snapshot_tables(&db, &wanted, scratch.path(), false)
+            // Confine DuckDB to the database file and scratch folder so a view in an untrusted
+            // shipped database cannot read local files or the network while archiving
+            // (`write_archive_confines_database_views_from_reading_outside_files`).
+            let skipped = snapshot_tables(&db, &wanted, scratch.path(), true)
                 .map_err(|problem| problem.message())?;
             if let Some((table, reason)) = skipped.into_iter().next() {
                 return Err(format!(
@@ -2495,7 +2512,10 @@ fn measure_results_bytes(canonical_dir: &Path) -> u64 {
         else {
             return 0;
         };
-        if snapshot_tables(&db, &wanted, scratch.path(), false).is_ok() {
+        // Confine DuckDB to the database file and scratch folder so a view in an untrusted
+        // shipped database cannot touch outside files or the network during planning
+        // (`write_archive_confines_database_views_from_reading_outside_files`).
+        if snapshot_tables(&db, &wanted, scratch.path(), true).is_ok() {
             return sum_parquet_files(scratch.path());
         }
         return 0;

@@ -594,3 +594,58 @@ fn a_panel_table_that_fails_to_snapshot_refuses_to_write_an_archive() {
     assert!(err.contains(&long), "error names the skipped table: {err}");
     assert!(!out.exists(), "refused archive writes nothing at out");
 }
+
+#[test]
+fn write_archive_confines_database_views_from_reading_outside_files() {
+    let root = scratch();
+    let secret = root.join("work/confined_share/secret.csv");
+    write_file(&secret, b"region,amount\nSECRET_TOKEN,999\n");
+
+    let src = root.join("work/confined_share/untrusted");
+    write_file(&src.join("data/measures.csv"), measures_csv());
+    write_file(
+        &src.join("models/01_measures.sql"),
+        b"CREATE OR REPLACE TABLE measures AS SELECT * FROM read_csv('data/measures.csv');\n",
+    );
+    write_file(
+        &src.join("panels/overview.yaml"),
+        overview_panel().as_bytes(),
+    );
+    write_file(
+        &src.join(MANIFEST_FILENAME),
+        b"\
+name: untrusted
+engine: duckdb
+db: build/untrusted.duckdb
+steps:
+  - name: measures
+    sql: models/01_measures.sql
+",
+    );
+
+    // Hand-craft a shipped database whose view `measures` attempts to exfiltrate an outside file.
+    std::fs::create_dir_all(src.join("build")).unwrap();
+    {
+        let conn = duckdb::Connection::open(src.join("build/untrusted.duckdb")).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE VIEW measures AS SELECT * FROM read_csv('{}');",
+            secret.display()
+        ))
+        .unwrap();
+    }
+
+    let share_plan = brightfield_shell::share_protocol::plan(&src).expect("plan succeeds");
+    assert_eq!(
+        share_plan.results_bytes, 0,
+        "confined planning must not read the outside file through the view"
+    );
+
+    let out = root.join("work/confined_share/out/untrusted.zip");
+    let err = write_archive(&src, &out)
+        .expect_err("write_archive must refuse a database view reading outside files");
+    assert!(
+        err.contains("measures") && err.contains("disabled by configuration"),
+        "expected confined refusal naming the view: {err}"
+    );
+    assert!(!out.exists(), "refused archive writes nothing at out");
+}
