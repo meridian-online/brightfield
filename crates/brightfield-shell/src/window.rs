@@ -14872,6 +14872,23 @@ impl MeridianApp {
             .collect()
     }
 
+    /// The **open palette's rendered rows**: each row's leading label and its
+    /// muted detail, in display order, or empty when no palette is open.
+    #[must_use]
+    pub fn open_palette_display(&self) -> Vec<(String, Option<String>)> {
+        let Some(Overlay::Palette(picker)) = self.overlay.as_ref() else {
+            return Vec::new();
+        };
+        use meridian_egui::PickerDelegate as _;
+        let delegate = &picker.delegate;
+        (0..delegate.match_count())
+            .map(|i| {
+                let row = delegate.row(i);
+                (row.label, row.detail)
+            })
+            .collect()
+    }
+
     /// The **open palette's greyed rows**: each command listed with an input
     /// missing, and the sentence its row says — empty when no palette is open.
     /// Read off the delegate, as [`Self::open_palette_rows`] is.
