@@ -651,6 +651,17 @@ pub struct DrawnPlot {
     pub blank: Vec<usize>,
 }
 
+/// Whether a plot draws its full axes, gridlines, titles, and notices or
+/// renders bare marks as a compact sparkline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlotAppearance {
+    /// Standard full-frame chart with axes, gridlines, titles, and notices.
+    #[default]
+    Full,
+    /// Bare mark-only rendering for compact column list sparklines.
+    Sparkline,
+}
+
 /// [`build_multi_mark_scene_pinned`], keeping which layers laid down no ink.
 ///
 /// A layer's ink is counted as the draw commands it added to the scene, so
@@ -670,6 +681,44 @@ pub fn draw_plot(
     colour_override: &ColourOverride,
     colour_reverse: bool,
     ink: ChartInk,
+) -> DrawnPlot {
+    draw_plot_with_appearance(
+        entries,
+        draw_inline_legend,
+        titles,
+        domains,
+        pins,
+        tick_counts,
+        tick_formats,
+        grid,
+        axis_ends,
+        axis_reverse,
+        colour_override,
+        colour_reverse,
+        ink,
+        PlotAppearance::Full,
+    )
+}
+
+/// Draw a plot with explicit [`PlotAppearance`], sharing scale inference,
+/// pinned domains, axis ends, and mark drawing identically between full rows
+/// and bare sparklines.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_plot_with_appearance(
+    entries: &[&ChartData<'_>],
+    draw_inline_legend: bool,
+    titles: &ResolvedTitles,
+    domains: &UnsampledDomains,
+    pins: &PinnedDomains,
+    tick_counts: TickCounts,
+    tick_formats: TickFormats,
+    grid: GridLines,
+    axis_ends: AxisEnds,
+    axis_reverse: AxisReverse,
+    colour_override: &ColourOverride,
+    colour_reverse: bool,
+    ink: ChartInk,
+    appearance: PlotAppearance,
 ) -> DrawnPlot {
     if entries.is_empty() {
         return DrawnPlot {
@@ -699,7 +748,7 @@ pub fn draw_plot(
     apply_colour_pin(&mut scales, &pins);
     apply_colour_override(&mut scales, colour_override);
     apply_colour_reverse(&mut scales, colour_reverse);
-    let (scene, blank) = draw_multi_mark_scene(
+    let (scene, blank) = draw_multi_mark_scene_with_appearance(
         entries,
         draw_inline_legend,
         titles,
@@ -707,6 +756,7 @@ pub fn draw_plot(
         tick_formats,
         grid,
         &scales,
+        appearance,
     );
     DrawnPlot {
         scene,
@@ -1427,6 +1477,7 @@ pub fn plot_axis_targets(
 /// plot's `grid`/`xGrid`/`yGrid`: it decides whether an axis draws the gridlines
 /// behind the marks, and leaves the axis line, its tick marks and its labels
 /// where they were. Callers guarantee `entries` is non-empty.
+#[allow(clippy::too_many_arguments)]
 fn draw_multi_mark_scene(
     entries: &[&ChartData<'_>],
     draw_inline_legend: bool,
@@ -1436,6 +1487,29 @@ fn draw_multi_mark_scene(
     grid: GridLines,
     scales: &ScaleSet,
 ) -> (Scene, Vec<usize>) {
+    draw_multi_mark_scene_with_appearance(
+        entries,
+        draw_inline_legend,
+        titles,
+        tick_counts,
+        tick_formats,
+        grid,
+        scales,
+        PlotAppearance::Full,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_multi_mark_scene_with_appearance(
+    entries: &[&ChartData<'_>],
+    draw_inline_legend: bool,
+    titles: &ResolvedTitles,
+    tick_counts: TickCounts,
+    tick_formats: TickFormats,
+    grid: GridLines,
+    scales: &ScaleSet,
+    appearance: PlotAppearance,
+) -> (Scene, Vec<usize>) {
     let layout = &entries[0].layout;
     // One canvas per plot, read off the scale set the marks will draw against —
     // so the frame's chrome and the ink inside it cannot disagree about the mode.
@@ -1443,6 +1517,7 @@ fn draw_multi_mark_scene(
     let mut scene = Scene::new();
     render_background(&mut scene, layout, ink);
 
+    let full = appearance == PlotAppearance::Full;
     // A frame-suppressing mark (geo — it projects its own coordinate space and
     // reads as a map) drops the grid + axes for the whole plot (geo).
     let suppress_frame = entries
@@ -1450,7 +1525,7 @@ fn draw_multi_mark_scene(
         .any(|e| e.renderer.suppresses_frame(e.channel_map));
 
     // Grid lines (behind marks), on each axis the plot did not switch off.
-    if !suppress_frame {
+    if full && !suppress_frame {
         if let Some(x_scale) = scales.get(Channel::X).filter(|_| grid.x) {
             let x_ticks =
                 compute_ticks_formatted(x_scale, tick_counts.x_target(), tick_formats.x.as_ref());
@@ -1465,7 +1540,11 @@ fn draw_multi_mark_scene(
 
     // A projected plot's graticule: ONE per plot, stroked before any layer so
     // every layer's marks sit on it, and labelled below where the axes would be.
-    let graticule = crate::mark::PlotGraticule::of(scales);
+    let graticule = if full {
+        crate::mark::PlotGraticule::of(scales)
+    } else {
+        None
+    };
 
     // Render each mark layer, clipped to the plot area.
     let plot_clip = plot_area_rect(layout);
@@ -1487,6 +1566,10 @@ fn draw_multi_mark_scene(
         }
     }
     scene.pop_layer();
+
+    if !full {
+        return (scene, blank);
+    }
 
     // Axes (on top of marks), each carrying its resolved title (Derive already
     // resolved to a field name upstream; None = suppressed / underivable).

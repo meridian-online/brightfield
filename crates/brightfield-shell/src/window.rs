@@ -90,7 +90,9 @@ use crate::app::{chart_registry, ChartDoc, ChartFault, CHART, CONTROLS};
 use crate::canvas::EguiCanvasHost;
 use crate::chart_item::PREDICATE_READOUT;
 use crate::column_header::GridDensity;
-use crate::column_profiles::{ColumnProfiles, ProfileRead};
+use crate::column_profiles::{
+    ColumnProfiles, PreviewProfilesRead, PreviewTableProfile, ProfileKey, ProfileRead,
+};
 use crate::data_grid::DATA;
 use crate::design::Mode;
 use crate::editor::EDITOR;
@@ -691,12 +693,40 @@ pub const COPY_CHART_PICTURE: &str = "copy-chart-picture";
 /// [`COPY_CHART_PICTURE`] is.
 pub const EXPORT_CHART_PICTURE: &str = "export-chart-picture";
 
+/// The `save-rows-excel` verb's longname, spelled once for the window's
+/// dispatch and the palette.
+pub const SAVE_ROWS_EXCEL: &str = "save-rows-excel";
+
+/// The `save-rows-csv` verb's longname, spelled once as [`SAVE_ROWS_EXCEL`] is.
+pub const SAVE_ROWS_CSV: &str = "save-rows-csv";
+
 /// A picture the export verb drew, held for the save dialog that runs after
 /// the frame: the pixels, the folder the dialog opens in and the name it offers.
 struct PictureToSave {
     image: image::RgbaImage,
     dir: Option<PathBuf>,
     stem: String,
+}
+
+/// A table's rows a save verb asked for, held for the save dialog that runs
+/// after the frame: the last run's database, the table name, the format, the
+/// folder the dialog opens in and the file name it offers.
+struct RowsToSave {
+    db: PathBuf,
+    table: String,
+    format: crate::export::DataFormat,
+    dir: Option<PathBuf>,
+    file_name: String,
+}
+
+/// The default file name offered when saving `table`'s rows in `format`: the
+/// node's table name with the format's extension, with any path separator
+/// replaced so the name stays inside the chosen folder.
+fn rows_file_name(table: &str, format: crate::export::DataFormat) -> String {
+    let cleaned = table.trim().replace(['/', '\\'], "-");
+    let stem = cleaned.trim_start_matches('.');
+    let stem = if stem.is_empty() { "table" } else { stem };
+    format!("{stem}.{}", format.extension())
 }
 
 /// One gallery card's outer width.
@@ -3894,6 +3924,9 @@ pub struct MeridianApp {
     /// [`crate::dashboard::row_stack_extent`]. Untransposed there is nothing
     /// to scroll: the page is the hero and the hero is bounded to its pane.
     canvas_scroll: f32,
+    /// Vertical scroll offset (in logical points) of the side column list drawn
+    /// beside a wide `Rows` grid pane.
+    side_list_scroll: f32,
     /// **Where the edge between the hero pane and the grid pane stands**, as
     /// the hero's share of the room the pane gap leaves.
     ///
@@ -3918,14 +3951,30 @@ pub struct MeridianApp {
     /// pane moves it, and a frame on the chart's page that draws no split, or
     /// any frame off that page, puts it back on the chart.
     split_focus: crate::node_activity::NodeActivity,
-    /// **Which way the grid pane draws the file** — its rows, or its columns
-    /// as rows. See [`crate::app::GridLayout`].
+    /// **Which way the grid pane draws the file** — its rows, its column
+    /// list, or its columns as chart rows. See [`crate::app::GridLayout`].
     ///
     /// Latched here rather than on the document for the reason
     /// [`Self::canvas_holds`] is: it is a reader's choice, thrown by a control
     /// on the pane's own header band, and no document records it. A file opens
     /// on its rows.
     grid_layout: crate::app::GridLayout,
+    /// **How the columns view orders its columns**, shared across the list,
+    /// the chart rows, and the side list, and remembered per document.
+    grid_sort: crate::app::GridSort,
+    /// **Which x scale the columns view applies**, shared across the columns
+    /// view and the side list, and remembered per document.
+    grid_scale: crate::app::GridScale,
+    /// The remembered-layout id of the currently open document, when the
+    /// route that opened or saved it has one, so view changes update its
+    /// [`Recent`] entry as well.
+    open_doc_id: Option<String>,
+    /// Columns expanded into full chart rows in the dashboard's list pane
+    /// (ephemeral per-pane session state, never saved to the layout file).
+    dashboard_open_columns: BTreeSet<String>,
+    /// Columns expanded into full chart rows in each spine node's grid pane
+    /// (ephemeral per-pane session state, never saved to the layout file).
+    node_grid_open_columns: std::collections::BTreeMap<String, BTreeSet<String>>,
     /// **What the canvas holds** — the graph, one view of one node, or a chart
     /// that is nobody's view.
     ///
@@ -3966,6 +4015,8 @@ pub struct MeridianApp {
     /// The preview run of a node no run reached, and what its pane says: see
     /// [`MeridianApp::preview_unreached`].
     node_preview: preview_run::NodePreview,
+    /// Cached per-table sessions for ran step tables and their temp snapshots.
+    table_sessions: crate::table_session::TableSessions,
     /// Where focus was before the navigator rail's toggle took it, so pressing
     /// that toggle again puts it back. `None` when the rail does not hold
     /// focus — see [`MeridianApp::toggle_navigator_focus`].
@@ -4424,13 +4475,17 @@ pub struct MeridianApp {
     /// frame: the dialog blocks, so it may not run inside the layout pass. Raised
     /// where [`Self::dialogs_allowed`] says a person is there to answer it.
     picture_to_save: Option<PictureToSave>,
+    /// A table's rows a save verb asked for, waiting for the save dialog after
+    /// the frame on the same terms as [`Self::picture_to_save`].
+    rows_to_save: Option<RowsToSave>,
     /// The plot the pointer was on the last frame no overlay was open: what a
     /// picture verb is about, so one confirmed in the palette is about the plot
     /// the pointer was on before the palette opened over it.
     hovered_plot: Option<usize>,
-    /// Where the export verb saves without asking, when a suite set it with
-    /// [`Self::exporting_pictures_to`]: a folder no dialog is raised over.
-    pictures_dir: Option<PathBuf>,
+    /// Where export verbs save without asking, when a suite set it with
+    /// [`Self::exporting_files_to`]: one folder for pictures, rows and archives,
+    /// with no dialog raised over it.
+    exports_dir: Option<PathBuf>,
     /// The `undo` keystroke token, read off the registry at boot — same rule as
     /// [`Self::home_binding`]. The Workspace's: the shelf's own `u` and `⌘Z`
     /// are resolved by [`crate::shelf::undoes`] and the list.
@@ -4729,10 +4784,9 @@ impl MeridianApp {
         // front door itself, a shipped fixture, a headless capture — opens on
         // the default; a document this file has no row for does the same,
         // because `grid_layout_of` answers `None` for one.
-        let grid_layout = opened_id
+        let (grid_layout, grid_sort, grid_scale) = opened_id
             .as_deref()
-            .and_then(|id| layout.live().grid_layout_of(id))
-            .unwrap_or_default();
+            .map_or_else(Default::default, |id| read_grid_view(layout.live(), id));
 
         // The restored tab strip is the authority over the model's default,
         // not the other way round. `ProtocolModel` boots with its sheet shut,
@@ -4819,8 +4873,14 @@ impl MeridianApp {
             split_open: true,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_scroll: 0.0,
+            side_list_scroll: 0.0,
             canvas_split,
             grid_layout,
+            grid_sort,
+            grid_scale,
+            open_doc_id: opened_id,
+            dashboard_open_columns: BTreeSet::new(),
+            node_grid_open_columns: std::collections::BTreeMap::new(),
             // Reconciled from the documents on the next line, so the latch is
             // right before the first frame — a test that asks what a fresh
             // window holds should not have to draw one first.
@@ -4831,6 +4891,7 @@ impl MeridianApp {
             unreached: None,
             move_refused: None,
             node_preview: preview_run::NodePreview::default(),
+            table_sessions: crate::table_session::TableSessions::new(),
             focus_return: None,
             home_button: None,
             controls: Vec::new(),
@@ -5038,8 +5099,9 @@ impl MeridianApp {
             }),
             places: crate::spine::OpenPlaces::default(),
             picture_to_save: None,
+            rows_to_save: None,
             hovered_plot: None,
-            pictures_dir: None,
+            exports_dir: None,
             nav_bindings: navigation_bindings(),
             grid_bindings: grid_bindings(),
             versions_hold: false,
@@ -5077,6 +5139,7 @@ impl MeridianApp {
                 .find(|v| v.longname == RELOAD_DATA)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
         };
+        app.sync_table_sessions_type_source();
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
@@ -5242,6 +5305,9 @@ impl MeridianApp {
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
         self.charts.doc.open(composed);
+        self.charts
+            .doc
+            .set_catalogue(self.table_sessions.catalogue_arc());
         // A draft is the document's, and goes with the document it replaced.
         self.charts.draft = None;
         self.charts.four_square = None;
@@ -5383,6 +5449,18 @@ impl MeridianApp {
     /// `graph_on_canvas` being a latch rests on it: **the latch is reconciled
     /// where the documents change**, and the head of a frame is one such moment
     /// rather than the whole set of them.
+    fn sync_table_sessions_type_source(&mut self) {
+        if let Some(source) = self.protocol.doc.model.source() {
+            self.table_sessions.set_type_source(
+                source.type_source.clone(),
+                source.extension_directory.clone(),
+            );
+        }
+        let catalogue = self.table_sessions.catalogue_arc();
+        self.charts.doc.set_catalogue(catalogue.clone());
+        self.charts.column_profiles.set_catalogue(catalogue);
+    }
+
     fn documents_changed(&mut self) {
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
@@ -5429,6 +5507,8 @@ impl MeridianApp {
         self.unreached = None;
         self.move_refused = None;
         self.node_preview.document_changed();
+        self.table_sessions.drop_all();
+        self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
         // Each document opens on its own page: a Protocol starts split, and a
         // standalone chart starts as one pane until Split is asked for.
@@ -5896,11 +5976,7 @@ impl MeridianApp {
     /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
     fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
         let Some(source) = self.typed_source(None) else {
-            return ProfileRead::Failed(
-                "Brightfield reads the columns of a step's table in a Protocol made from a \
-                 data file."
-                    .to_string(),
-            );
+            return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
         };
         let model = &self.protocol.doc.model;
         let hash = model
@@ -6318,10 +6394,23 @@ impl MeridianApp {
             }
             _ => None,
         };
+        let state_note = match holds {
+            CanvasHolds::View { node, .. }
+            | CanvasHolds::Dashboard { table: node, .. }
+            | CanvasHolds::Draft { table: node }
+                if self.tiles.is_none() && !self.model_behind_grid() =>
+            {
+                model
+                    .node_stale_state(node)
+                    .map(|state| (state.label().to_string(), state.tone()))
+            }
+            _ => None,
+        };
         NodeHeader {
             breadcrumb,
             activities,
             size_note,
+            state_note,
             titled: matches!(holds, CanvasHolds::Dashboard { .. }),
         }
     }
@@ -6527,13 +6616,13 @@ impl MeridianApp {
         let Some(page) = self.charts.doc.raster_rect else {
             return Vec::new();
         };
-        let view = self.charts.doc.pane_views;
         self.charts
             .doc
             .composed
             .plots
             .iter()
-            .map(|plot| crate::app::plot_window_rect(page, view, plot))
+            .enumerate()
+            .map(|(i, plot)| self.charts.doc.plot_window_rect_at(page, i, plot))
             .collect()
     }
 
@@ -6586,7 +6675,72 @@ impl MeridianApp {
             }
             self.restore_rail_after_ask();
         }
+        if self.grid_layout != layout {
+            self.grid_layout = layout;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    /// How the columns view orders its columns for the open document.
+    #[must_use]
+    pub const fn grid_sort(&self) -> crate::app::GridSort {
+        self.grid_sort
+    }
+
+    /// Set the columns view sort for the open document and record it on its
+    /// remembered entry when one exists.
+    pub fn set_grid_sort(&mut self, sort: crate::app::GridSort) {
+        if self.grid_sort != sort {
+            self.grid_sort = sort;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    /// Which x scale the columns view applies for the open document.
+    #[must_use]
+    pub const fn grid_scale(&self) -> crate::app::GridScale {
+        self.grid_scale
+    }
+
+    /// Set the columns view x scale for the open document and record it on its
+    /// remembered entry when one exists.
+    pub fn set_grid_scale(&mut self, scale: crate::app::GridScale) {
+        if self.grid_scale != scale {
+            self.grid_scale = scale;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    fn sync_open_doc_grid_view(&mut self) {
+        if let Some(id) = self.open_doc_id.as_deref() {
+            self.layout.live_mut().record_grid_view(
+                id,
+                self.grid_layout,
+                self.grid_sort,
+                self.grid_scale,
+            );
+        }
+    }
+
+    fn restore_grid_view(&mut self, id: &str) {
+        let (layout, sort, scale) = read_grid_view(self.layout.live(), id);
         self.grid_layout = layout;
+        self.grid_sort = sort;
+        self.grid_scale = scale;
+        self.open_doc_id = Some(id.to_string());
+        self.dashboard_open_columns.clear();
+        self.node_grid_open_columns.clear();
+        self.side_list_scroll = 0.0;
+    }
+
+    fn reset_grid_view(&mut self) {
+        self.grid_layout = Default::default();
+        self.grid_sort = Default::default();
+        self.grid_scale = Default::default();
+        self.open_doc_id = None;
+        self.dashboard_open_columns.clear();
+        self.node_grid_open_columns.clear();
+        self.side_list_scroll = 0.0;
     }
 
     /// **The layout the grid is drawn in**, which can differ from the one
@@ -6600,8 +6754,31 @@ impl MeridianApp {
         self.drawn_as(self.grid_layout)
     }
 
+    /// Whether the grid is currently showing rows for a draft operation or a
+    /// live SQL statement rather than the held table or an unrun step preview.
+    fn has_typed_grid_rows(&self) -> bool {
+        self.making_grid_step().is_some()
+            || self
+                .charts
+                .doc
+                .grid_preview()
+                .is_some_and(crate::data_grid::GridPreview::is_typed)
+            || (matches!(self.overlay, Some(Overlay::Statement(_)))
+                && self
+                    .typed
+                    .as_ref()
+                    .and_then(|typed| typed.shown())
+                    .is_some_and(|answer| self.typed_where(answer).is_none()))
+    }
+
     /// The layout the grid would be drawn in were `layout` chosen.
     fn drawn_as(&self, layout: crate::app::GridLayout) -> crate::app::GridLayout {
+        if self.has_typed_grid_rows() {
+            return crate::app::GridLayout::Rows;
+        }
+        if self.preview_request().is_some() {
+            return layout;
+        }
         if self.charts.doc.tile_columns().is_empty() {
             crate::app::GridLayout::Rows
         } else {
@@ -6849,13 +7026,21 @@ impl MeridianApp {
         self
     }
 
+    /// Save each exported file — picture, table rows or Protocol archive — into
+    /// `dir` under the name the save dialog would offer, without raising the
+    /// dialog: a suite's way to read back what an export verb wrote.
+    #[must_use]
+    pub fn exporting_files_to(mut self, dir: PathBuf) -> Self {
+        self.exports_dir = Some(dir);
+        self
+    }
+
     /// Save each exported picture into `dir` under the name the dialog would
     /// offer, without raising the dialog: a suite's way to read back what the
     /// export verb wrote.
     #[must_use]
-    pub fn exporting_pictures_to(mut self, dir: PathBuf) -> Self {
-        self.pictures_dir = Some(dir);
-        self
+    pub fn exporting_pictures_to(self, dir: PathBuf) -> Self {
+        self.exporting_files_to(dir)
     }
 
     /// Give this window the program its Run control hands a run to.
@@ -8849,6 +9034,15 @@ impl MeridianApp {
             } else {
                 self.preview_request()
             };
+            let has_preview = preview.is_some();
+            let preview_source = preview.as_ref().and_then(|req| {
+                let source = self.typed_source(None)?;
+                let model = &self.protocol.doc.model;
+                let node = model.node_of_step_table(&req.step);
+                let table_name = node.and_then(|n| model.label_of(n)).unwrap_or(&req.step);
+                let hash = node.and_then(|n| model.content_hash_of(n));
+                Some((ColumnProfiles::key(table_name, hash, &source), source))
+            });
             let grid_title = match (&typed, &preview) {
                 (Some(step), _) => format!("Grid \u{b7} {step}"),
                 (None, Some(request)) => format!("Grid \u{b7} {}", request.step),
@@ -8943,6 +9137,8 @@ impl MeridianApp {
 
             let mut regions = std::mem::take(&mut self.regions);
             let mut strips = std::mem::take(&mut self.strips);
+            let mut dashboard_open_columns = std::mem::take(&mut self.dashboard_open_columns);
+            let mut node_grid_open_columns = std::mem::take(&mut self.node_grid_open_columns);
             let mut canvas_panes = CanvasPanes::default();
             let mut head = CanvasHeader {
                 header: &node_header,
@@ -8969,7 +9165,11 @@ impl MeridianApp {
             let grid_focused = self.split_focus == crate::node_activity::NodeActivity::Grid;
             let mut pane_pressed: Option<crate::node_activity::NodeActivity> = None;
             let mut canvas_scroll = self.canvas_scroll;
+            let mut side_list_scroll = self.side_list_scroll;
+            let mut side_list_drawn = false;
             let mut grid_layout = self.grid_layout;
+            let mut grid_sort = self.grid_sort;
+            let mut grid_scale = self.grid_scale;
             // Any document with no tile column draws its grid as a table
             // whichever layout is chosen (see `drawn_grid_layout`).
             let drawn_layout = self.drawn_grid_layout();
@@ -9296,6 +9496,7 @@ impl MeridianApp {
                         // the whole canvas. Both documents are empty, so no
                         // grid and no page stands here.
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         canvas_scroll = 0.0;
                         let area = ui.max_rect();
                         tile_action = tiles.ui(
@@ -9310,6 +9511,7 @@ impl MeridianApp {
                         // standing from a previous frame is what a stale one
                         // looks like.
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         let (head, body) = chrome::rail_split(ui.max_rect());
                         canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
                         draw_protocol_pane(
@@ -9326,6 +9528,7 @@ impl MeridianApp {
                         );
                     } else if let Some((label, activity, says)) = &unheld {
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         canvas_scroll = 0.0;
                         let (panes, asked) = draw_unheld_pane(
                             ui,
@@ -9340,16 +9543,11 @@ impl MeridianApp {
                         canvas_panes = panes;
                         run_in_full |= asked;
                     } else if canvas_holds.view() == Some(NodeView::Grid) {
-                        // **The table's grid, as the canvas.** One pane filling
-                        // the canvas body, drawn through the same `pane_frame`
-                        // the group's two panes are drawn through — so this
-                        // is the same object the grid pane is, given the whole
-                        // room instead of half of it.
-                        //
-                        // Everything the pane group sets up for a composed page
-                        // is unset here, because there is no page: no views to
-                        // clip it across, no height floor to grow it to, and no
-                        // wheel of the column's to take.
+                        // **The table's grid, as the canvas.** Either its rows
+                        // or, when toggled to Columns over a table with tiles,
+                        // the stacked column tiles and row summaries filling the
+                        // grid pane cleanly without writing anything into the
+                        // Protocol folder.
                         let mut body = ui.max_rect();
                         // Rows of a sampled run say so over the grid, with
                         // the run that reads the whole of them.
@@ -9361,26 +9559,322 @@ impl MeridianApp {
                             run_in_full |= draw_sample_band(ui, band, note, mode);
                             body.min.y = band.max.y;
                         }
-                        charts.doc.set_min_page_height(0.0);
-                        charts.doc.pane_views = None;
-                        charts.doc.wheel_taken = false;
-                        // The grid has the whole canvas here, so the band has
-                        // room for everything the contract gives it.
-                        charts.doc.grid_density = Some(GridDensity::Full);
-                        canvas_scroll = 0.0;
-                        canvas_panes = draw_canvas_grid_pane(
-                            ui,
-                            body,
-                            charts,
-                            ws,
-                            mode,
-                            focused,
-                            &grid_title,
-                            (!grid_typed).then_some(&mut head),
-                            &mut requests,
-                            affordances,
-                        );
+                        if !previewed
+                            && drawn_layout.is_columns()
+                            && !charts.doc.tile_columns().is_empty()
+                        {
+                            let has_map_hero = charts
+                                .doc
+                                .tile_columns()
+                                .first()
+                                .is_some_and(|c| c.paired.is_some());
+                            let skip = usize::from(has_map_hero);
+                            let mut grid_head = (!grid_typed).then_some(&mut head);
+                            let reserve_pts = grid_trailing_reserve(ui, grid_head.as_deref(), true);
+                            let grid_subject = Subject::new(
+                                grid_title.clone(),
+                                brightfield_workbench::subject::Icon("table"),
+                                brightfield_keys::BindingContext::Workspace,
+                            )
+                            .with_trailing_reserve(reserve_pts);
+                            let (grid_body, grid_right, grid_size_note) = grid_pane_body(
+                                ui,
+                                body,
+                                grid_subject,
+                                grid_head.take(),
+                                &mut requests,
+                                mode,
+                            );
+                            let hero_w = f32::from(
+                                u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX),
+                            );
+                            let gutter = f32::from(
+                                u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX),
+                            );
+                            let tile_width =
+                                crate::column_rows::tile_width_for_width(grid_body.width());
+                            let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
+                            let laid_width = from_x + tile_width;
+                            let toolbar_h = crate::chart_item::ChartItem::header_height(
+                                &charts.doc,
+                                ui,
+                                laid_width,
+                                mode,
+                            );
+                            let rows_body = egui::Rect::from_min_max(
+                                egui::pos2(
+                                    grid_body.left(),
+                                    (grid_body.top() + toolbar_h).min(grid_body.bottom()),
+                                ),
+                                grid_body.max,
+                            );
+                            charts.doc.grid_density = None;
+
+                            let picked_sort = if drawn_layout == crate::app::GridLayout::List {
+                                charts.doc.set_min_page_height(0.0);
+                                charts.doc.set_column_tile_height(None);
+                                let node_key = match &canvas_holds {
+                                    CanvasHolds::View { node, .. } => node.clone(),
+                                    _ => String::new(),
+                                };
+                                let open_columns =
+                                    node_grid_open_columns.entry(node_key).or_default();
+                                let columns = columns_pane_profiles(&charts.doc, skip, &held_table);
+                                let order =
+                                    crate::column_order::ordered(&columns.profiles, grid_sort);
+                                let reach = crate::column_list::list_scroll_reach(
+                                    rows_body.size(),
+                                    &columns.profiles,
+                                    &order,
+                                    open_columns,
+                                );
+                                advance_pane_scroll(
+                                    ui,
+                                    rows_body,
+                                    reach,
+                                    &mut charts.doc,
+                                    &mut canvas_scroll,
+                                );
+                                let plan = crate::column_list::plan_list_layout(
+                                    rows_body,
+                                    &columns.profiles,
+                                    &order,
+                                    open_columns,
+                                    canvas_scroll,
+                                );
+                                let (rehomed, placements) = list_rehomed_and_placements(
+                                    &charts.doc,
+                                    false,
+                                    &columns.tile_indices,
+                                    &plan,
+                                );
+                                charts.doc.set_plot_placements(placements);
+                                if charts.doc.set_column_stack(!has_map_hero) {
+                                    ui.ctx().request_repaint();
+                                }
+                                if charts.doc.sync_grid_scales(Some((
+                                    grid_scale,
+                                    skip,
+                                    &held_table,
+                                ))) {
+                                    ui.ctx().request_repaint();
+                                }
+                                draw_list_columns_pane(
+                                    ui,
+                                    egui::Rect::NOTHING,
+                                    grid_body.min,
+                                    grid_body,
+                                    rows_body,
+                                    from_x,
+                                    hero_w,
+                                    charts,
+                                    ws,
+                                    CHART,
+                                    mode,
+                                    focused,
+                                    canvas_scroll,
+                                    grid_scale,
+                                    grid_sort,
+                                    PreparedList {
+                                        columns: &columns,
+                                        plan: &plan,
+                                        rehomed,
+                                    },
+                                    open_columns,
+                                    true,
+                                    &mut requests,
+                                    affordances,
+                                )
+                            } else {
+                                let tiled_count =
+                                    charts.doc.tile_columns().len().saturating_sub(skip);
+                                let row_count = transposed_row_count(
+                                    charts.doc.tile_columns(),
+                                    &held_table,
+                                    skip,
+                                );
+                                let tile_h =
+                                    crate::column_rows::tile_height_for_width(rows_body.width());
+                                #[allow(clippy::cast_precision_loss)]
+                                let min_page = (tiled_count as f32 * tile_h).ceil();
+                                charts.doc.set_min_page_height(min_page);
+                                charts.doc.set_column_tile_height(Some(tile_h));
+                                let reach = crate::column_rows::scroll_reach(
+                                    rows_body.width(),
+                                    rows_body.height(),
+                                    row_count,
+                                );
+                                advance_pane_scroll(
+                                    ui,
+                                    rows_body,
+                                    reach,
+                                    &mut charts.doc,
+                                    &mut canvas_scroll,
+                                );
+                                let columns = columns_pane_profiles(&charts.doc, skip, &held_table);
+                                let order =
+                                    crate::column_order::ordered(&columns.profiles, grid_sort);
+                                let charts_placements = build_charts_placements(
+                                    &charts.doc,
+                                    false,
+                                    &columns.tile_indices,
+                                    &order,
+                                    rows_body,
+                                    canvas_scroll,
+                                );
+                                charts.doc.set_plot_placements(charts_placements);
+                                if charts.doc.set_column_stack(!has_map_hero) {
+                                    ui.ctx().request_repaint();
+                                }
+                                if charts.doc.sync_grid_scales(Some((
+                                    grid_scale,
+                                    skip,
+                                    &held_table,
+                                ))) {
+                                    ui.ctx().request_repaint();
+                                }
+                                draw_charts_columns_pane(
+                                    ui,
+                                    egui::Rect::NOTHING,
+                                    grid_body.min,
+                                    grid_body,
+                                    rows_body,
+                                    from_x,
+                                    hero_w,
+                                    charts,
+                                    ws,
+                                    CHART,
+                                    mode,
+                                    focused,
+                                    canvas_scroll,
+                                    grid_scale,
+                                    grid_sort,
+                                    &columns,
+                                    &mut requests,
+                                    affordances,
+                                )
+                            };
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
+                            let header = pane_header_of(body, grid_body);
+                            let room = grid_trailing_room(header, grid_right, grid_size_note);
+                            let (picked, picked_scale) = draw_grid_header_switches(
+                                ui,
+                                charts,
+                                room,
+                                drawn_layout,
+                                Some(grid_scale),
+                                mode,
+                            );
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
+                            canvas_panes = CanvasPanes {
+                                panes: vec![CanvasPane {
+                                    name: "grid",
+                                    activity: crate::node_activity::NodeActivity::Grid,
+                                    rect: body,
+                                    header,
+                                    body: grid_body,
+                                }],
+                                page: charts.doc.raster_rect,
+                                ..CanvasPanes::default()
+                            };
+                        } else if has_preview && drawn_layout.is_columns() {
+                            let node_key = match &canvas_holds {
+                                CanvasHolds::View { node, .. } => node.clone(),
+                                _ => String::new(),
+                            };
+                            let open_columns = node_grid_open_columns.entry(node_key).or_default();
+                            let (panes, picked, picked_scale, picked_sort) =
+                                draw_preview_columns_pane(
+                                    ui,
+                                    body,
+                                    charts,
+                                    mode,
+                                    &grid_title,
+                                    drawn_layout,
+                                    grid_scale,
+                                    grid_sort,
+                                    &mut canvas_scroll,
+                                    open_columns,
+                                    preview_source.as_ref(),
+                                    (!grid_typed).then_some(&mut head),
+                                    &mut requests,
+                                );
+                            canvas_panes = panes;
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
+                        } else {
+                            charts.doc.set_column_tile_height(None);
+                            charts.doc.set_min_page_height(0.0);
+                            // The grid has the whole canvas here, so the band has
+                            // room for everything the contract gives it.
+                            charts.doc.grid_density = Some(GridDensity::Full);
+                            canvas_scroll = 0.0;
+                            let offer_switches = has_preview
+                                || (!previewed && !charts.doc.tile_columns().is_empty());
+                            let node_key = match &canvas_holds {
+                                CanvasHolds::View { node, .. } => node.clone(),
+                                _ => String::new(),
+                            };
+                            let open_columns = node_grid_open_columns.entry(node_key).or_default();
+                            let (panes, picked, picked_sort) = draw_canvas_grid_pane(
+                                ui,
+                                body,
+                                charts,
+                                &held_table,
+                                has_preview,
+                                preview_source.as_ref(),
+                                ws,
+                                mode,
+                                focused,
+                                &grid_title,
+                                drawn_layout,
+                                grid_scale,
+                                grid_sort,
+                                &mut side_list_scroll,
+                                &mut side_list_drawn,
+                                open_columns,
+                                offer_switches,
+                                (!grid_typed).then_some(&mut head),
+                                &mut requests,
+                                affordances,
+                            );
+                            canvas_panes = panes;
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
+                        }
                     } else {
+                        if charts.doc.set_column_stack(false) {
+                            ui.ctx().request_repaint();
+                        }
                         let mut body = ui.max_rect();
                         // A tile open as the chart: the way back to every tile,
                         // in a band above it, and the chart in what is left.
@@ -9446,8 +9940,7 @@ impl MeridianApp {
                         // And with the split closed, the hero has the canvas
                         // to itself, whichever way the grid reads.
                         let grid_here = canvas_draws_grid;
-                        let transposed =
-                            grid_here && drawn_layout == crate::app::GridLayout::Columns;
+                        let transposed = grid_here && drawn_layout.is_columns();
                         if grid_here {
                             charts.doc.grid_density =
                                 (stacked.is_some() && !transposed).then_some(GridDensity::Compact);
@@ -9458,39 +9951,50 @@ impl MeridianApp {
                             // standing they would report a layout the reader
                             // has already switched away from.
                             charts.doc.transposed_rows.clear();
+                            charts.doc.set_column_tile_height(None);
                         }
                         if let Some(tiles) = stacked {
                             let split = canvas_split;
                             let rects = canvas_pane_rects(body, split);
-                            // **The page's height floor, and the scroll that
-                            // buys it, which the transposed layout has and
-                            // the other does not.** The rows do not
-                            // compress past `MIN_ROW_HEIGHT`, so a grid pane
-                            // too short for them composes a taller page and
-                            // moves it; the page is the taller of that stack
-                            // and the room the hero is composed in, which are
-                            // the two terms `reflow_to` takes a maximum of,
-                            // and the pane that scrolls it is the grid.
-                            //
-                            // Untransposed there is nothing to scroll: the
-                            // page is the hero and the hero is bounded to the
-                            // pane it is drawn in, so the floor is zero, the
-                            // reach is zero and the wheel stays the chart's.
                             let inset =
                                 chrome::header_band_height() + 2.0 * chrome::pane_content_inset();
-                            let toolbar = chart_toolbar_band(&charts.doc.composed);
-                            let (floor, content_h) = if transposed {
-                                let rows_room = rects.grid.height() - inset;
-                                (
-                                    crate::dashboard::row_stack_extent(rows_room, tiles)
-                                        .max(rects.hero.height() - inset - toolbar),
-                                    rows_room,
-                                )
+                            let ((floor, reach), prepared_list) = if transposed {
+                                let pane_w = (rects.grid.width()
+                                    - 2.0 * chrome::pane_content_inset())
+                                .max(1.0);
+                                let rows_room = (rects.grid.height() - inset).max(0.0);
+                                if drawn_layout == crate::app::GridLayout::List {
+                                    charts.doc.set_column_tile_height(None);
+                                    let columns =
+                                        columns_pane_profiles(&charts.doc, 1, &held_table);
+                                    let order =
+                                        crate::column_order::ordered(&columns.profiles, grid_sort);
+                                    let reach = crate::column_list::list_scroll_reach(
+                                        egui::vec2(pane_w, rows_room),
+                                        &columns.profiles,
+                                        &order,
+                                        &dashboard_open_columns,
+                                    );
+                                    ((0.0, reach), Some((columns, order)))
+                                } else {
+                                    let row_count = transposed_row_count(
+                                        charts.doc.tile_columns(),
+                                        &held_table,
+                                        1,
+                                    );
+                                    let tile_h = crate::column_rows::tile_height_for_width(pane_w);
+                                    charts.doc.set_column_tile_height(Some(tile_h));
+                                    #[allow(clippy::cast_precision_loss)]
+                                    let min_page = (tiles as f32 * tile_h).ceil();
+                                    let reach = crate::column_rows::scroll_reach(
+                                        pane_w, rows_room, row_count,
+                                    );
+                                    ((min_page, reach), None)
+                                }
                             } else {
-                                (0.0, 0.0)
+                                ((0.0, 0.0), None)
                             };
                             charts.doc.set_min_page_height(floor);
-                            let reach = (floor - content_h).max(0.0);
                             // **The wheel belongs to the pane under the
                             // pointer, and to one of them.** Over the rows it
                             // scrolls them, and the chart's own wheel zoom
@@ -9543,7 +10047,7 @@ impl MeridianApp {
                                 Some((chart, grid)) => (chart, Some(grid)),
                                 None => (&mut head, None),
                             };
-                            let (mut drawn, picked) = if transposed {
+                            let (mut drawn, picked, picked_scale, picked_sort) = if transposed {
                                 draw_transposed_pane_group(
                                     ui,
                                     body,
@@ -9555,13 +10059,18 @@ impl MeridianApp {
                                     focused,
                                     canvas_scroll,
                                     split,
+                                    drawn_layout,
+                                    grid_scale,
+                                    grid_sort,
+                                    prepared_list,
+                                    &mut dashboard_open_columns,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
                                     affordances,
                                 )
                             } else {
-                                draw_canvas_pane_group(
+                                let (panes, picked, picked_sort) = draw_canvas_pane_group(
                                     ui,
                                     body,
                                     charts,
@@ -9572,12 +10081,18 @@ impl MeridianApp {
                                     focused,
                                     split,
                                     drawn_layout,
+                                    grid_scale,
+                                    grid_sort,
+                                    &mut side_list_scroll,
+                                    &mut side_list_drawn,
+                                    &mut dashboard_open_columns,
                                     grid_here,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
                                     affordances,
-                                )
+                                );
+                                (panes, picked, None, picked_sort)
                             };
                             if let Some((chart, grid)) = split_heads {
                                 drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
@@ -9630,6 +10145,15 @@ impl MeridianApp {
                             if let Some(next) = picked.filter(|next| *next != grid_layout) {
                                 grid_layout = next;
                                 canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
                             }
                         } else if standalone_split && item == CHART {
                             charts.doc.set_min_page_height(0.0);
@@ -9654,6 +10178,13 @@ impl MeridianApp {
                             );
                             canvas_split = drag_canvas_split(ui, body, split);
                         } else {
+                            charts
+                                .doc
+                                .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
+                            if charts.doc.sync_grid_scales(None) {
+                                ui.ctx().request_repaint();
+                            }
+                            charts.doc.set_column_tile_height(None);
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
                             charts.doc.wheel_taken = false;
@@ -9717,9 +10248,18 @@ impl MeridianApp {
 
             self.regions = regions;
             self.strips = strips;
+            self.dashboard_open_columns = dashboard_open_columns;
+            self.node_grid_open_columns = node_grid_open_columns;
             self.canvas_panes = canvas_panes;
             self.canvas_scroll = canvas_scroll;
+            self.side_list_scroll = if side_list_drawn {
+                side_list_scroll
+            } else {
+                0.0
+            };
             self.take_grid_layout(grid_layout, Some(ui.ctx()));
+            self.set_grid_sort(grid_sort);
+            self.set_grid_scale(grid_scale);
             self.canvas_split = canvas_split;
             // …and into the arrangement the shell saves, in the same
             // sentence. A drag that moved the edge and stopped there would be
@@ -9901,6 +10441,32 @@ impl MeridianApp {
                     &format!("{}.png", picture.stem),
                 ) {
                     self.save_picture(&ctx, &picture.image, &path);
+                }
+            }
+        }
+        if let Some(rows) = self.rows_to_save.take() {
+            if self.dialogs_allowed {
+                let (title, filter, ext) = match rows.format {
+                    crate::export::DataFormat::Xlsx => {
+                        ("Save table as Excel", "Excel workbook", ["xlsx"].as_slice())
+                    }
+                    crate::export::DataFormat::Csv => {
+                        ("Save table as CSV", "CSV file", ["csv"].as_slice())
+                    }
+                    crate::export::DataFormat::Parquet => (
+                        "Save table as Parquet",
+                        "Parquet file",
+                        ["parquet"].as_slice(),
+                    ),
+                };
+                if let Some(path) = crate::chart_picture::ask_save_file(
+                    rows.dir.as_deref(),
+                    &rows.file_name,
+                    title,
+                    filter,
+                    ext,
+                ) {
+                    self.save_rows(&ctx, &rows.db, &rows.table, rows.format, &path);
                 }
             }
         }
@@ -12731,6 +13297,24 @@ impl MeridianApp {
             Condition::ChartOpens,
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
+        let focused_table = focus.as_ref().and_then(|f| f.table());
+        let node_run = focused_table
+            .is_some_and(|node| self.held_protocol_dir().is_some() && protocol.node_has_run(node));
+        let table_rows = focused_table.and_then(|node| protocol.node_row_count(node));
+        let fits_sheet = table_rows.is_none_or(crate::export::fits_a_sheet);
+        when(node_run, Condition::NodeRun);
+        when(fits_sheet, Condition::RowsFitASheet);
+        let mut instead = Vec::new();
+        if let (Some(node), Some(rows)) = (
+            focused_table,
+            table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),
+        ) {
+            let table = protocol.node_label(node);
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::RowsFitASheet),
+                format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+            ));
+        }
 
         // Counted from the model the window holds, on the canvas or waiting
         // behind a table's grid, as `open_organise_joins` reads it.
@@ -12750,7 +13334,7 @@ impl MeridianApp {
                 Vec::new()
             },
             conditions,
-            instead: Vec::new(),
+            instead,
         }
     }
 
@@ -15837,6 +16421,19 @@ impl MeridianApp {
                     .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
             );
         }
+        if let Some(switch) = &doc.grid_scale_switch {
+            controls.extend(
+                switch
+                    .states
+                    .iter()
+                    .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
+            );
+        }
+        if let Some(strip) = &doc.column_heading_strip {
+            controls.extend(strip.headings.iter().map(|(field, rect)| {
+                chrome::NamedControl::labelled(*rect, crate::column_rows::heading_label(*field))
+            }));
+        }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
         if let Some(band) = &self.charts.shelf.drawn {
@@ -16106,6 +16703,17 @@ impl MeridianApp {
                     } else {
                         self.chart_picture(ctx, verb.as_str());
                     }
+                }
+                // The row-save verbs are the window's: they copy the focused
+                // table's whole output out of the last run's database as Excel
+                // or CSV, and where the file goes is the window's to say.
+                Request::Verb(verb) if matches!(verb.as_str(), SAVE_ROWS_EXCEL | SAVE_ROWS_CSV) => {
+                    let format = if verb.as_str() == SAVE_ROWS_EXCEL {
+                        crate::export::DataFormat::Xlsx
+                    } else {
+                        crate::export::DataFormat::Csv
+                    };
+                    self.save_node_rows(ctx, verb.as_str(), format);
                 }
                 // Early-access door commands open meridian.online's early-access
                 // page in the default browser tagged with what the analyst asked
@@ -16471,6 +17079,7 @@ impl MeridianApp {
         // folder's Protocols does not open the last one again from the door.
         self.own_protocol = None;
         self.browser_requested = false;
+        self.reset_grid_view();
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
         // Going Home is a document swap, so the fetched files go with the
@@ -16851,6 +17460,7 @@ impl MeridianApp {
                 flow,
                 ..Boot::empty()
             });
+            self.restore_grid_view(id);
             self.landing = Some(PendingLanding {
                 id,
                 dir: dir.to_path_buf(),
@@ -16871,6 +17481,7 @@ impl MeridianApp {
             }
         };
         self.adopt_boot(boot);
+        self.restore_grid_view(id);
         let Some(tiles) = self.tiles.as_ref() else {
             self.back_to_the_door();
             self.refuse_start(
@@ -16920,6 +17531,7 @@ impl MeridianApp {
         self.tiles = None;
         self.model = None;
         self.landing = None;
+        self.reset_grid_view();
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
         self.remote_files = None;
@@ -16950,9 +17562,16 @@ impl MeridianApp {
         // row for the Protocol the window is.
         let name = self.subject_name();
         let run = self.recorded_run_state();
-        self.layout
-            .live_mut()
-            .remember(id, &name, run, self.grid_layout, now_secs());
+        self.restore_grid_view(id);
+        self.layout.live_mut().remember(
+            id,
+            &name,
+            run,
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            now_secs(),
+        );
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),
@@ -17053,6 +17672,11 @@ impl MeridianApp {
         self.landing = None;
         // What arrives is not the restricted Protocol; `open_restricted` marks it again after.
         self.restricted = None;
+        if let Some(id) = boot.opened_id.clone() {
+            self.restore_grid_view(&id);
+        } else {
+            self.reset_grid_view();
+        }
         let open_panel = boot.open_panel;
         self.queue_open_later(boot.open_later.take());
         self.own_protocol = None;
@@ -19573,21 +20197,32 @@ impl MeridianApp {
     ///
     /// Its entry keeps the way its grid was reading and where it sat, which the window that held
     /// another document before this one has no say in. With `restore`, for a Protocol that opens
-    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does; the
-    /// model pane, which shows no grid, leaves the window's own alone.
+    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does;
+    /// without `restore` (for an empty Protocol or the model pane, which shows no grid),
+    /// [`Self::adopt_boot`] has already reset the window's grid view state to defaults when
+    /// `opened_id` is `None`, leaving the defaults in place.
     fn remember_own_protocol(&mut self, dir: &std::path::Path, restore: bool) {
         let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
-        let grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
+        let (grid_layout, grid_sort, grid_scale) = read_grid_view(self.layout.live(), &id);
         if restore {
             self.grid_layout = grid_layout;
+            self.grid_sort = grid_sort;
+            self.grid_scale = grid_scale;
+            self.open_doc_id = Some(id.clone());
             self.split_open = true;
         }
         let run = crate::door_tree::run_state(dir);
         // And what the next launch reopens, as it was last saved.
         self.layout.live_mut().reopen_protocol_at(dir);
-        self.layout
-            .live_mut()
-            .remember(&id, &display_name(dir), run, grid_layout, now_secs());
+        self.layout.live_mut().remember(
+            &id,
+            &display_name(dir),
+            run,
+            grid_layout,
+            grid_sort,
+            grid_scale,
+            now_secs(),
+        );
     }
 
     /// Raise the banner that names what did not follow `to`, done, when anything did not: the
@@ -19928,6 +20563,15 @@ impl MeridianApp {
                 let chart = opened.protocol.chart_file();
                 let unread = Boot::read_saved_chart_tried(&mut opened).err();
                 self.adopt_boot(Boot::of_opened_file(opened));
+                let id = remembered_id(
+                    &model
+                        .doc
+                        .protocol
+                        .dir
+                        .join(arc::spec::MANIFEST_FILENAME)
+                        .to_string_lossy(),
+                );
+                self.restore_grid_view(&id);
                 let unread_banner = NotificationId::new("model-grid-chart-unread");
                 match unread {
                     Some((tried, e)) => {
@@ -20112,7 +20756,17 @@ impl MeridianApp {
             }
             return;
         }
+        let preserved = (
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            self.open_doc_id.clone(),
+        );
         self.open_data_file(ctx, &path.to_string_lossy());
+        self.grid_layout = preserved.0;
+        self.grid_sort = preserved.1;
+        self.grid_scale = preserved.2;
+        self.open_doc_id = preserved.3;
     }
 
     /// Write `source`'s declaration where Save and Run write it, and answer its manifest's path.
@@ -20213,11 +20867,15 @@ impl MeridianApp {
                 // `path` is spelled against this process's working
                 // directory — relative when the data file was opened by a
                 // relative path — and the next launch starts in another.
+                let id = remembered_id(&path.to_string_lossy());
+                self.open_doc_id = Some(id.clone());
                 self.layout.live_mut().remember(
-                    &remembered_id(&path.to_string_lossy()),
+                    &id,
                     &name,
                     run,
                     self.grid_layout,
+                    self.grid_sort,
+                    self.grid_scale,
                     now_secs(),
                 );
                 self.save_chart_beside_protocol(&source);
@@ -20552,6 +21210,21 @@ impl MeridianApp {
             .steps
             .iter()
             .find(|s| s.name.to_lowercase() == label)?;
+        if !model.is_typed(&step.name) {
+            if let Some(source) = model.source() {
+                let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+                let keep = self.moved_rows().map(|(path, _)| path);
+                if self.table_sessions.has_run_table(
+                    &source.dir,
+                    &step.name,
+                    confined,
+                    self.run_in_progress(),
+                    keep,
+                ) {
+                    return None;
+                }
+            }
+        }
         // The steps the step reads, and theirs, back to the load, in the
         // order the manifest makes them.
         let chain = self.chain_over_model_tables(
@@ -20735,9 +21408,9 @@ impl MeridianApp {
     fn plot_under(&self, at: egui::Pos2) -> Option<usize> {
         let doc = &self.charts.doc;
         let page = doc.raster_rect?;
-        let by = crate::app::page_offset(doc.pane_views, page, None, Some(at))?;
+        let by = doc.page_offset_at(page, None, Some(at))?;
         let moved = page.translate(by);
-        if !moved.contains(at) {
+        if !moved.expand(0.5).contains(at) {
             return None;
         }
         let local = at - moved.min;
@@ -20815,12 +21488,131 @@ impl MeridianApp {
             ));
         } else {
             let (dir, stem) = self.picture_destination(plot);
-            if let Some(into) = self.pictures_dir.clone() {
+            if let Some(into) = self.exports_dir.clone() {
                 self.save_picture(ctx, &image, &into.join(format!("{stem}.png")));
             } else {
                 self.picture_to_save = Some(PictureToSave { image, dir, stem });
             }
         }
+        ctx.request_repaint();
+    }
+
+    /// Save the focused table's whole output from the last run's database as
+    /// Excel or CSV, raising the save panel in the Protocol's `exports/`
+    /// folder (or writing straight into [`Self::exports_dir`] in headless
+    /// tests). Refuses with the verb's declared sentence when no table is in
+    /// focus, the node has not run, or an Excel export exceeds the sheet limit.
+    fn save_node_rows(
+        &mut self,
+        ctx: &egui::Context,
+        longname: &str,
+        format: crate::export::DataFormat,
+    ) {
+        let focus = self.node_in_focus();
+        let Some(table_node) = focus.as_ref().and_then(|f| f.table()).cloned() else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Selected(brightfield_keys::Selected::NodeRows),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        // Exporting runs `COPY (SELECT * FROM <table>)` in DuckDB (and may
+        // load the `excel` extension), so an untrusted or restricted Protocol
+        // is refused before touching its database.
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        }
+        let target = self
+            .held_protocol_dir()
+            .filter(|_| self.protocol.doc.model.node_has_run(&table_node))
+            .and_then(|dir| {
+                let manifest = arc::spec::Manifest::load(&dir).ok()?;
+                let db = crate::node_rows::run_database(&dir, &manifest)?;
+                Some((dir, db))
+            });
+        let Some((dir, db)) = target else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::NodeRun),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        let table = self.protocol.doc.model.node_label(&table_node).to_string();
+        if format == crate::export::DataFormat::Xlsx {
+            if let Some(rows) = self
+                .protocol
+                .doc
+                .model
+                .node_row_count(&table_node)
+                .filter(|&rows| !crate::export::fits_a_sheet(rows))
+            {
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!(
+                        "{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."
+                    ),
+                ));
+                ctx.request_repaint();
+                return;
+            }
+        }
+        let file_name = rows_file_name(&table, format);
+        if let Some(into) = self.exports_dir.clone() {
+            self.save_rows(ctx, &db, &table, format, &into.join(&file_name));
+        } else {
+            self.rows_to_save = Some(RowsToSave {
+                db,
+                table,
+                format,
+                dir: Some(crate::chart_picture::exports_dir(&dir)),
+                file_name,
+            });
+        }
+        ctx.request_repaint();
+    }
+
+    /// Write `table` from `db` to `path` in `format` and say where it went, or
+    /// why not.
+    fn save_rows(
+        &mut self,
+        ctx: &egui::Context,
+        db: &Path,
+        table: &str,
+        format: crate::export::DataFormat,
+        path: &Path,
+    ) {
+        if self
+            .gone_protocol_dir()
+            .is_some_and(|gone| path.starts_with(&gone))
+        {
+            self.say_if_the_folder_is_gone(ctx);
+            return;
+        }
+        let written = crate::export::export_table(db, table, format, path);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.toasts.push(match written {
+            Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
+            Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
+        });
         ctx.request_repaint();
     }
 
@@ -21692,6 +22484,9 @@ impl MeridianApp {
                 // What the folder holds has changed, so a node whose preview
                 // failed or made no rows is asked for again.
                 self.node_preview.run_landed();
+                let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
+                self.table_sessions.drop_except(keep.as_deref());
+                self.sync_table_sessions_type_source();
                 self.hold_moved_node(true);
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);
@@ -21888,9 +22683,16 @@ impl MeridianApp {
         let name = self.protocol.doc.model.protocol.clone();
         let run = self.recorded_run_state();
         let id = remembered_id(&spec);
-        self.layout
-            .live_mut()
-            .remember(&id, &name, run, self.grid_layout, now_secs());
+        self.restore_grid_view(&id);
+        self.layout.live_mut().remember(
+            &id,
+            &name,
+            run,
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            now_secs(),
+        );
         let opened = if beyond.is_some() {
             format!(
                 "Opened {}, restricted: this edition can't run it",
@@ -22247,12 +23049,18 @@ impl MeridianApp {
         // it. A document this file has no row for opens on its rows, which is
         // what `GridLayout::default()` is.
         let id = remembered_id(path);
-        self.grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
+        self.restore_grid_view(&id);
         // A Protocol opens split; a standalone chart opens as one pane.
         self.split_open = !self.is_standalone_chart();
-        self.layout
-            .live_mut()
-            .remember(&id, &name, run, self.grid_layout, now_secs());
+        self.layout.live_mut().remember(
+            &id,
+            &name,
+            run,
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            now_secs(),
+        );
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),
@@ -22640,6 +23448,8 @@ impl MeridianApp {
                         name: display_name(dir),
                         run: *run,
                         grid_layout: Default::default(),
+                        grid_sort: Default::default(),
+                        grid_scale: Default::default(),
                         opened_at: 0,
                     };
                     self.door_row(ui, width, &recent, now, Some(*depth), sem, requests);
@@ -23758,8 +24568,25 @@ fn own_protocol_recent(dir: &std::path::Path, id: String) -> Recent {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         run: RunState::NeverRun,
         grid_layout: Default::default(),
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
         opened_at,
     }
+}
+
+fn read_grid_view(
+    layout: &brightfield_workbench::persist::SavedLayout,
+    id: &str,
+) -> (
+    crate::app::GridLayout,
+    crate::app::GridSort,
+    crate::app::GridScale,
+) {
+    (
+        layout.grid_layout_of(id).unwrap_or_default(),
+        layout.grid_sort_of(id).unwrap_or_default(),
+        layout.grid_scale_of(id).unwrap_or_default(),
+    )
 }
 
 /// The words over the door's Recents, drawn when the tree is drawn beneath them.
@@ -24248,6 +25075,12 @@ fn draw_canvas_chart_pane(
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    charts
+        .doc
+        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
+    if charts.doc.sync_grid_scales(None) {
+        ui.ctx().request_repaint();
+    }
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;
@@ -24523,6 +25356,14 @@ pub const EVEN_CANVAS_SPLIT: f32 = brightfield_workbench::persist::EVEN_CANVAS_S
 /// stays uncovered.
 pub const TYPED_CARD_SHARE: f32 = 0.4;
 
+/// **Minimum width of a grid pane in `Rows` layout (in logical points)** at
+/// which the column list sits along the pane's trailing edge beside the rows.
+pub const SIDE_LIST_FROM: f32 = 900.0;
+
+/// **Width (in logical points) of the side column list** drawn along the
+/// trailing edge of a wide `Rows` grid pane.
+pub const SIDE_LIST_WIDTH: f32 = 340.0;
+
 /// **The narrowest either canvas pane is dragged to**, in logical points.
 ///
 /// Stated as the pane's own chrome plus a content width rather than as a round
@@ -24737,6 +25578,293 @@ fn off_the_pair<'a>(
     (!on_pair).then(|| (named(&mapping.y), named(&mapping.x)))
 }
 
+/// Draw the hero pane's chart or draft four-square inside `map_body`.
+#[allow(clippy::too_many_arguments)]
+fn draw_hero_pane_body(
+    ui: &mut egui::Ui,
+    map_body: egui::Rect,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) {
+    charts
+        .doc
+        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
+    if charts.doc.set_column_stack(false) {
+        ui.ctx().request_repaint();
+    }
+    if charts.doc.sync_grid_scales(None) {
+        ui.ctx().request_repaint();
+    }
+    let tile_width =
+        f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
+    let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+    charts.doc.set_page_widths(map_body.width(), tile_width);
+    charts.doc.pane_views = Some(crate::app::PaneViews::sole(map_body));
+    let laid = egui::Rect::from_min_size(
+        map_body.min,
+        egui::vec2(map_body.width() + gutter + tile_width, map_body.height()),
+    );
+    // **A draft nothing was picked or put on draws the four-square** under its
+    // shelf, in place of its empty plot. A column the shelf previews draws the
+    // chart instead, so the preview is seen.
+    let previewing = charts.doc.shelf_preview().is_some();
+    match charts.four_square.as_mut().filter(|_| !previewing) {
+        Some(square) => {
+            charts.cell_picked =
+                crate::four_square::draw(ui, map_body, square, charts.doc.canvas_host(), mode);
+        }
+        None => draw_chart_body(
+            ui,
+            laid,
+            map_body,
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            requests,
+            affordances,
+        ),
+    }
+}
+
+/// Notice shown over an unrun step's column list and chart rows explaining
+/// that column brushing waits until the step has run.
+const UNRUN_BRUSH_NOTICE: &str = "Run the step to brush its columns";
+
+/// Message shown when preview column profiling is requested outside a
+/// data-file Protocol.
+const PREVIEW_REQUIRES_DATA_FILE: &str =
+    "Brightfield reads the columns of a step's table in a Protocol made from a data file.";
+
+/// Reserve a one-band notice strip at the top of `rect` and hand back `(band, rest)`.
+fn split_unrun_notice_band(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
+    let band_h = crate::panel_tiles::back_band_height().min(rect.height().max(0.0));
+    let band = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width().max(0.0), band_h));
+    let rest = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), band.bottom()),
+        egui::pos2(
+            rect.right().max(rect.left()),
+            rect.bottom().max(band.bottom()),
+        ),
+    );
+    (band, rest)
+}
+
+/// Paint [`UNRUN_BRUSH_NOTICE`] cleanly inside `band`, truncating rather than
+/// spilling past the pane edge.
+fn draw_unrun_brush_notice(ui: &egui::Ui, band: egui::Rect, mode: Mode) {
+    if band.width() <= 0.0 || band.height() <= 0.0 {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let painter = ui.painter().with_clip_rect(band);
+    painter.rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    painter.line_segment(
+        [band.left_bottom(), band.right_bottom()],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+    );
+    let inner = band.shrink2(egui::vec2(spacing::SPACE_4, 0.0));
+    if inner.width() <= 1.0 || inner.height() <= 1.0 {
+        return;
+    }
+    let ink = chrome::colour(sem.text.secondary);
+    let font = egui::FontId::proportional(meridian_design::typography::UI_SIZE - 1.0);
+    let galley = crate::text_ink::fit(&painter, UNRUN_BRUSH_NOTICE, font, inner.width(), ink);
+    let pos = egui::pos2(inner.left(), inner.center().y - galley.size().y * 0.5);
+    painter.galley(pos, galley, ink);
+}
+
+/// Draw a wrapped muted status message inside an empty preview columns area.
+fn draw_preview_pane_message(ui: &mut egui::Ui, area: egui::Rect, text: &str, mode: Mode) {
+    if area.width() <= spacing::SPACE_4 * 2.0 || area.height() <= spacing::SPACE_4 * 2.0 {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let inner = area.shrink(spacing::SPACE_4);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.shrink_clip_rect(inner);
+    child.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.muted)),
+        )
+        .wrap(),
+    );
+}
+
+/// Apply pointer-wheel scroll over `area` within `[0.0, reach]` and mark
+/// whether the scroll wheel belongs to the columns pane.
+fn advance_pane_scroll(
+    ui: &egui::Ui,
+    area: egui::Rect,
+    reach: f32,
+    doc: &mut ChartDoc,
+    scroll: &mut f32,
+) {
+    let over = ui.rect_contains_pointer(area);
+    doc.wheel_taken = over;
+    let latched = doc.gesture_latched;
+    let wheel = if reach > 0.0 && over && !latched {
+        ui.input(|i| i.smooth_scroll_delta.y)
+    } else {
+        0.0
+    };
+    if !latched {
+        *scroll = (*scroll - wheel).clamp(0.0, reach);
+    }
+}
+
+/// Clear transient chart-raster geometry on `doc` when drawing an unrun step's
+/// preview so nothing from any background opening dashboard leaks into hit tests
+/// or overlays.
+fn clear_live_chart_surface(doc: &mut ChartDoc) {
+    doc.raster_rect = None;
+    doc.gesture_ink = None;
+    doc.pane_views = None;
+    doc.transposed_rows.clear();
+    doc.rehomed_plots.clear();
+}
+
+/// Split a wide grid body into its leading rows rect, trailing side-list rect,
+/// and 1pt divider x-coordinate.
+fn split_rows_and_side_list(body: egui::Rect) -> (egui::Rect, egui::Rect, f32) {
+    let side_rect = egui::Rect::from_min_max(
+        egui::pos2(body.right() - SIDE_LIST_WIDTH, body.top()),
+        body.max,
+    );
+    let divider_x = side_rect.left() - 0.5;
+    let rows_rect = egui::Rect::from_min_max(
+        body.min,
+        egui::pos2((side_rect.left() - 1.0).max(body.left()), body.bottom()),
+    );
+    (rows_rect, side_rect, divider_x)
+}
+
+/// Paint the hairline separator between the rows table and the side column list.
+fn draw_side_list_divider(ui: &egui::Ui, body: egui::Rect, divider_x: f32, mode: Mode) {
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    ui.painter().line_segment(
+        [
+            egui::pos2(divider_x, body.top()),
+            egui::pos2(divider_x, body.bottom()),
+        ],
+        egui::Stroke::new(1.0, frame.rule),
+    );
+}
+
+/// Layout and pane inputs for [`draw_side_list_in_rows_pane`].
+struct SideListConfig<'a> {
+    first_body: egui::Rect,
+    laid_min: egui::Pos2,
+    laid_clip: egui::Rect,
+    side_rect: egui::Rect,
+    hero_w: f32,
+    from_x: f32,
+    has_hero: bool,
+    skip: usize,
+    stack_columns: bool,
+    carve_toolbar: bool,
+    table: &'a [brightfield_engine::ColumnProfile],
+}
+
+/// Draw the brushable column list along the trailing edge of a wide `Rows` grid pane.
+#[allow(clippy::too_many_arguments)]
+fn draw_side_list_in_rows_pane(
+    ui: &mut egui::Ui,
+    config: SideListConfig<'_>,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    side_scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::app::GridSort> {
+    let tile_w = crate::column_rows::tile_width_for_width(config.side_rect.width());
+    let toolbar_h = if config.carve_toolbar {
+        crate::chart_item::ChartItem::header_height(&charts.doc, ui, config.from_x + tile_w, mode)
+    } else {
+        0.0
+    };
+    let list_area = egui::Rect::from_min_max(
+        egui::pos2(
+            config.side_rect.left(),
+            (config.side_rect.top() + toolbar_h).min(config.side_rect.bottom()),
+        ),
+        config.side_rect.max,
+    );
+    let columns = columns_pane_profiles(&charts.doc, config.skip, config.table);
+    let order = crate::column_order::ordered(&columns.profiles, sort);
+    let reach = crate::column_list::list_scroll_reach(
+        list_area.size(),
+        &columns.profiles,
+        &order,
+        open_columns,
+    );
+    advance_pane_scroll(ui, config.side_rect, reach, &mut charts.doc, side_scroll);
+    let plan = crate::column_list::plan_list_layout(
+        list_area,
+        &columns.profiles,
+        &order,
+        open_columns,
+        *side_scroll,
+    );
+    let (rehomed, placements) =
+        list_rehomed_and_placements(&charts.doc, config.has_hero, &columns.tile_indices, &plan);
+    charts.doc.set_plot_placements(placements);
+    if charts.doc.set_column_stack(config.stack_columns) {
+        ui.ctx().request_repaint();
+    }
+    if charts
+        .doc
+        .sync_grid_scales(Some((scale, config.skip, config.table)))
+    {
+        ui.ctx().request_repaint();
+    }
+    draw_list_columns_pane(
+        ui,
+        config.first_body,
+        config.laid_min,
+        config.laid_clip,
+        list_area,
+        config.from_x,
+        config.hero_w,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        *side_scroll,
+        scale,
+        sort,
+        PreparedList {
+            columns: &columns,
+            plan: &plan,
+            rehomed,
+        },
+        open_columns,
+        true,
+        requests,
+        affordances,
+    )
+}
+
 /// Draw the canvas as a **pane group**: the hero pane, and the grid pane
 /// beside it drawing the table.
 ///
@@ -24795,12 +25923,21 @@ fn draw_canvas_pane_group(
     focused: Option<PaneKey>,
     split: f32,
     layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    side_scroll: &mut f32,
+    side_list_drawn: &mut bool,
+    open_columns: &mut std::collections::BTreeSet<String>,
     grid_here: bool,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> (CanvasPanes, Option<crate::app::GridLayout>) {
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridSort>,
+) {
     // With the split closed the hero pane is the whole canvas — the grid
     // view's one pane, in reverse.
     let rects = if grid_here {
@@ -24818,55 +25955,23 @@ fn draw_canvas_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
-    let grid_subject = Subject::new(
+    let mut grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
+    if grid_here && !charts.doc.tile_columns().is_empty() {
+        grid_subject = grid_subject.with_trailing_reserve(grid_trailing_reserve(
+            ui,
+            grid_head.as_deref(),
+            false,
+        ));
+    }
 
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     head.keep(hero_head, requests);
     let map_body = carve_shelf_band(ui, hero_body, charts, table, &map_subject.title, mode);
-    // The grid pane's frame comes after the page below, so its own fill and
-    // header band are not painted over by anything the composition overruns
-    // its clip with.
-
-    // The page: the hero at the pane's own content width, the spec's tile
-    // column past the gutter, and the clip at the hero pane so only the first
-    // of those reaches the screen.
-    let tile_width =
-        f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
-    let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-    charts.doc.set_page_widths(map_body.width(), tile_width);
-    charts.doc.pane_views = Some(crate::app::PaneViews::sole(map_body));
-    let laid = egui::Rect::from_min_size(
-        map_body.min,
-        egui::vec2(map_body.width() + gutter + tile_width, map_body.height()),
-    );
-    // **A draft nothing was picked or put on draws the four-square** under its
-    // shelf, in place of its empty plot. A column the shelf previews draws the
-    // chart instead, so the preview is seen.
-    let previewing = charts.doc.shelf_preview().is_some();
-    match charts.four_square.as_mut().filter(|_| !previewing) {
-        Some(square) => {
-            charts.cell_picked =
-                crate::four_square::draw(ui, map_body, square, charts.doc.canvas_host(), mode);
-        }
-        None => draw_chart_body(
-            ui,
-            laid,
-            map_body,
-            charts,
-            ws,
-            item,
-            mode,
-            focused,
-            requests,
-            affordances,
-        ),
-    }
-
     let map_pane = CanvasPane {
         name: "map",
         activity: crate::node_activity::NodeActivity::Chart,
@@ -24875,45 +25980,131 @@ fn draw_canvas_pane_group(
         body: map_body,
     };
     if !grid_here {
+        draw_hero_pane_body(
+            ui,
+            map_body,
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
         let panes = CanvasPanes {
             panes: vec![map_pane],
             rows_note: None,
             page: charts.doc.raster_rect,
             headers: Vec::new(),
         };
-        return (panes, None);
+        return (panes, None, None);
     }
 
     // The grid: the same session read as rows rather than as marks, in the
     // pane beside the hero, under its own node header when the canvas is
-    // split.
-    let (grid_body, grid_right) =
+    // split. Framed ahead of a wide side list so its background fill lands
+    // beneath any re-homed sparklines.
+    let (grid_body, grid_right, grid_size_note) =
         grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
-    draw_chart_body(
-        ui,
-        grid_body,
-        grid_body,
-        charts,
-        ws,
-        DATA,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
+    let previewing = charts.doc.shelf_preview().is_some();
+    let show_four_square = charts.four_square.is_some() && !previewing;
+    let show_side_list = !show_four_square
+        && !charts.doc.tile_columns().is_empty()
+        && grid_body.width() >= SIDE_LIST_FROM;
+
+    let picked_sort = if show_side_list {
+        *side_list_drawn = true;
+        let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(grid_body);
+        let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+        let picked_sort = draw_side_list_in_rows_pane(
+            ui,
+            SideListConfig {
+                first_body: map_body,
+                laid_min: map_body.min,
+                laid_clip: map_body.union(side_rect),
+                side_rect,
+                hero_w: map_body.width(),
+                from_x: map_body.width() + gutter,
+                has_hero: true,
+                skip: 1,
+                stack_columns: false,
+                carve_toolbar: false,
+                table,
+            },
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            side_scroll,
+            scale,
+            sort,
+            open_columns,
+            requests,
+            affordances,
+        );
+        draw_side_list_divider(ui, grid_body, divider_x, mode);
+        draw_chart_body(
+            ui,
+            rows_rect,
+            rows_rect,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        picked_sort
+    } else {
+        draw_hero_pane_body(
+            ui,
+            map_body,
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        draw_chart_body(
+            ui,
+            grid_body,
+            grid_body,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        None
+    };
+
     // The layout switch, at the trailing end of that pane's own band…
     let grid_header = pane_header_of(grid_rect, grid_body);
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
     // A document with no tile column has no other layout to switch to, so
     // the switch is not drawn (see `MeridianApp::drawn_grid_layout`).
     let picked = if charts.doc.tile_columns().is_empty() {
         None
     } else {
-        record_layout_switch(ui, charts, grid_header, layout, mode)
+        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
     };
     // …and what the grid could not fit, inside what that control leaves of
     // the band. Read off the cells the table drew — this frame's — rather than
     // off the widths it was handed.
-    let rows_note = grid_rows_note(ui, charts, grid_header, grid_right, mode);
+    let rows_note = grid_rows_note(
+        ui,
+        charts,
+        room,
+        grid_right,
+        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
+        mode,
+    );
     let panes = CanvasPanes {
         panes: vec![
             map_pane,
@@ -24929,7 +26120,7 @@ fn draw_canvas_pane_group(
         page: charts.doc.raster_rect,
         headers: Vec::new(),
     };
-    (panes, picked)
+    (panes, picked, picked_sort)
 }
 
 /// Paint the trailing off-screen column count in the grid pane's header band
@@ -24937,29 +26128,21 @@ fn draw_canvas_pane_group(
 fn grid_rows_note(
     ui: &egui::Ui,
     charts: &ChartView,
-    grid_header: egui::Rect,
+    room: egui::Rect,
     grid_right: Option<f32>,
+    switch: Option<egui::Rect>,
     mode: Mode,
 ) -> Option<(egui::Rect, String)> {
+    let rows_band = band_less_switch(room, switch);
     charts
         .doc
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
-        .map(|text| {
-            let mut band = band_less_switch(
-                grid_header,
-                charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-            );
-            if let Some(right) = grid_right {
-                band.min.x = (right + spacing::SPACE_4).min(band.max.x);
-            }
-            (band, text)
-        })
         // Left out, as the lone grid's is, rather than drawn over its own
         // header's title, crumbs or switcher.
-        .filter(|(band, text)| grid_right.is_none() || band_note_fits(ui, *band, text))
-        .map(|(band, text)| (band_note(ui, band, &text, mode), text))
+        .filter(|text| grid_right.is_none() || band_note_fits(ui, rows_band, text))
+        .map(|text| (band_note(ui, rows_band, &text, mode), text))
 }
 
 /// Draw a live standalone chart split beside its rows: the chart pane in the
@@ -25008,7 +26191,7 @@ fn draw_canvas_standalone_split(
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    let (grid_body, grid_right) =
+    let (grid_body, grid_right, grid_size_note) =
         grid_pane_body(ui, rects.grid, grid_subject, None, requests, mode);
     draw_chart_body(
         ui,
@@ -25023,7 +26206,8 @@ fn draw_canvas_standalone_split(
         affordances,
     );
     let grid_header = pane_header_of(rects.grid, grid_body);
-    let rows_note = grid_rows_note(ui, charts, grid_header, grid_right, mode);
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
+    let rows_note = grid_rows_note(ui, charts, room, grid_right, None, mode);
     CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -25044,6 +26228,1018 @@ fn draw_canvas_standalone_split(
         rows_note,
         page: charts.doc.raster_rect,
         headers: Vec::new(),
+    }
+}
+
+/// Number of rows shown in the transposed grid for `table` (or `tile_columns`
+/// when unprofiled), excluding an unpaired hero column when `skip == 1`.
+fn transposed_row_count(
+    tile_columns: &[crate::one_step::ColumnFacts],
+    table: &[brightfield_engine::ColumnProfile],
+    skip: usize,
+) -> usize {
+    if table.is_empty() {
+        return tile_columns.len().saturating_sub(skip);
+    }
+    let hero_col = (skip == 1)
+        .then(|| {
+            tile_columns
+                .first()
+                .filter(|c| c.paired.is_none())
+                .map(|c| c.column.as_str())
+        })
+        .flatten();
+    match hero_col {
+        Some(hero) => table.iter().filter(|p| p.name != hero).count(),
+        None => table.len(),
+    }
+}
+
+struct PaneColumns {
+    profiles: Vec<brightfield_engine::ColumnProfile>,
+    tile_indices: Vec<Option<usize>>,
+    /// 1-based sequence index in the source table for each profile.
+    source_indices: Vec<usize>,
+}
+
+struct PreparedList<'a> {
+    columns: &'a PaneColumns,
+    plan: &'a crate::column_list::ListPlan,
+    rehomed: Vec<Option<egui::Rect>>,
+}
+
+fn wide_hero_placements_for(
+    doc: &ChartDoc,
+    has_hero: bool,
+) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+    if !doc.supports_plot_placements() {
+        return None;
+    }
+    crate::pipeline::wide_hero_placements(doc.tile_columns().len(), has_hero)
+}
+
+fn columns_pane_profiles(
+    doc: &ChartDoc,
+    skip: usize,
+    table: &[brightfield_engine::ColumnProfile],
+) -> PaneColumns {
+    let tiles = doc.tile_columns();
+    if table.is_empty() {
+        let paired_hero = tiles.first().is_some_and(|c| c.paired.is_some());
+        let cap = tiles.len().saturating_sub(skip);
+        let mut profiles = Vec::with_capacity(cap);
+        let mut tile_indices = Vec::with_capacity(cap);
+        let mut source_indices = Vec::with_capacity(cap);
+        for (i, col) in tiles.iter().enumerate().skip(skip) {
+            profiles.push(fallback_profile(col));
+            tile_indices.push(Some(i));
+            // A paired hero at plot 0 shares source columns with following tiles;
+            // an unpaired hero consumes its own source slot ahead of later tiles.
+            let seq = if skip == 1 && paired_hero { i } else { i + 1 };
+            source_indices.push(seq);
+        }
+        return PaneColumns {
+            profiles,
+            tile_indices,
+            source_indices,
+        };
+    }
+
+    let hero_col = (skip == 1)
+        .then(|| {
+            tiles
+                .first()
+                .filter(|c| c.paired.is_none())
+                .map(|c| c.column.as_str())
+        })
+        .flatten();
+    let mut tile_by_col: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(tiles.len().saturating_sub(skip));
+    for (i, c) in tiles.iter().enumerate().skip(skip) {
+        tile_by_col.entry(c.column.as_str()).or_insert(i);
+    }
+    let mut profiles = Vec::with_capacity(table.len());
+    let mut tile_indices = Vec::with_capacity(table.len());
+    let mut source_indices = Vec::with_capacity(table.len());
+    for (source_pos, profile) in table.iter().enumerate() {
+        if hero_col.is_some_and(|h| h == profile.name) {
+            continue;
+        }
+        profiles.push(profile.clone());
+        tile_indices.push(tile_by_col.get(profile.name.as_str()).copied());
+        source_indices.push(source_pos + 1);
+    }
+    PaneColumns {
+        profiles,
+        tile_indices,
+        source_indices,
+    }
+}
+
+struct PreparedColumnMeta<'a> {
+    heading: Option<String>,
+    glyph: crate::type_glyph::Glyph,
+    is_histogram: bool,
+    divisor: f64,
+    omission: Option<&'a str>,
+}
+
+fn histogram_x_scale(
+    plot: Option<&crate::pipeline::PlotHandle>,
+    is_histogram: bool,
+) -> Option<&brightfield_render::scale::Scale> {
+    is_histogram
+        .then(|| plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X)))
+        .flatten()
+}
+
+fn column_meta_facts<'a>(
+    tile_idx: Option<usize>,
+    tile_columns: &'a [crate::one_step::ColumnFacts],
+    facts_map: &'a crate::column_header::ColumnBandFacts,
+    name: &str,
+) -> Option<&'a crate::one_step::ColumnFacts> {
+    tile_idx
+        .and_then(|idx| tile_columns.get(idx))
+        .or_else(|| facts_map.get(name))
+}
+
+fn prepare_column_meta<'a>(
+    profile: &brightfield_engine::ColumnProfile,
+    tile_idx: Option<usize>,
+    facts: Option<&'a crate::one_step::ColumnFacts>,
+    catalogue: Option<&brightfield_engine::semantic::SchemaCatalogue>,
+) -> PreparedColumnMeta<'a> {
+    let coordinate = facts.is_some_and(|f| f.coordinate);
+    let glyph = match catalogue {
+        Some(_) => crate::type_glyph::glyph_for(
+            &profile.semantic,
+            &profile.type_name,
+            catalogue,
+            coordinate,
+        ),
+        None => {
+            let label = match &profile.semantic {
+                brightfield_engine::SemanticType::Labelled { label, .. } => Some(label.as_str()),
+                _ => None,
+            };
+            crate::type_glyph::glyph_for_resolved(
+                label,
+                facts.and_then(|f| f.icon.as_deref()),
+                &profile.type_name,
+                coordinate,
+            )
+        }
+    };
+    PreparedColumnMeta {
+        heading: facts.map(crate::one_step::ColumnFacts::header_name),
+        glyph,
+        is_histogram: facts
+            .and_then(|f| f.tile.as_deref())
+            .is_some_and(|t| t == crate::chart_kinds::BINNED_HISTOGRAM.as_str()),
+        divisor: facts
+            .and_then(|f| f.representation.scale.as_ref())
+            .map_or(1.0, |s| s.divisor),
+        omission: if tile_idx.is_none() {
+            Some(facts.map_or("no tile", |f| f.because.as_str()))
+        } else {
+            None
+        },
+    }
+}
+
+fn build_list_placements(
+    plot_len: usize,
+    has_hero: bool,
+    tile_indices: &[Option<usize>],
+    plan: &crate::column_list::ListPlan,
+) -> (Vec<Option<egui::Rect>>, Vec<crate::pipeline::PlotPlacement>) {
+    let mut rehomed = vec![None; plot_len];
+    let mut placements = vec![crate::pipeline::PlotPlacement::Skip; plot_len];
+    if has_hero && plot_len > 0 {
+        placements[0] = crate::pipeline::PlotPlacement::Hero;
+    }
+    for item in &plan.items {
+        let Some(Some(plot_idx)) = tile_indices.get(item.column_index).copied() else {
+            continue;
+        };
+        if plot_idx >= plot_len {
+            continue;
+        }
+        let target = if item.open {
+            item.open_row_visible
+                .then_some(item.open_tile_rect)
+                .flatten()
+                .map(|r| (r, crate::pipeline::PlotAppearance::Full))
+        } else {
+            item.line_visible
+                .then_some((item.slots.spark, crate::pipeline::PlotAppearance::Sparkline))
+        };
+        if let Some((target_rect, appearance)) =
+            target.filter(|(r, _)| r.width() >= 1.0 && r.height() >= 1.0)
+        {
+            rehomed[plot_idx] = Some(target_rect);
+            placements[plot_idx] = crate::pipeline::PlotPlacement::Tile {
+                width: target_rect.width(),
+                height: target_rect.height(),
+                appearance,
+            };
+        }
+    }
+    (rehomed, placements)
+}
+
+fn list_rehomed_and_placements(
+    doc: &ChartDoc,
+    has_hero: bool,
+    tile_indices: &[Option<usize>],
+    plan: &crate::column_list::ListPlan,
+) -> (
+    Vec<Option<egui::Rect>>,
+    Option<Vec<crate::pipeline::PlotPlacement>>,
+) {
+    let plot_len = doc.composed.plots.len().max(doc.tile_columns().len());
+    let (rehomed, placements) = build_list_placements(plot_len, has_hero, tile_indices, plan);
+    (
+        rehomed,
+        doc.supports_plot_placements().then_some(placements),
+    )
+}
+
+fn build_charts_placements(
+    doc: &ChartDoc,
+    has_hero: bool,
+    tile_indices: &[Option<usize>],
+    order: &[usize],
+    rows_area: egui::Rect,
+    scroll: f32,
+) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+    if !doc.supports_plot_placements() {
+        return None;
+    }
+    let plot_len = doc.tile_columns().len();
+    if plot_len <= crate::pipeline::WIDE_GRID_TILE_LIMIT {
+        return None;
+    }
+    let row_w = rows_area.width();
+    let row_h = crate::column_rows::row_height_for_width(row_w);
+    let mut placements = vec![crate::pipeline::PlotPlacement::Skip; plot_len];
+    if has_hero && plot_len > 0 {
+        placements[0] = crate::pipeline::PlotPlacement::Hero;
+    }
+    for (pos, &col_idx) in order.iter().enumerate() {
+        let Some(Some(plot_idx)) = tile_indices.get(col_idx).copied() else {
+            continue;
+        };
+        if plot_idx >= plot_len {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let row_top = rows_area.top() + pos as f32 * row_h - scroll;
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(rows_area.left(), row_top),
+            egui::vec2(row_w, row_h),
+        );
+        if row_rect.intersects(rows_area) {
+            let tile = crate::column_rows::row_slots(row_rect).tile;
+            if tile.width() >= 1.0 && tile.height() >= 1.0 {
+                placements[plot_idx] = crate::pipeline::PlotPlacement::Tile {
+                    width: tile.width(),
+                    height: tile.height(),
+                    appearance: crate::pipeline::PlotAppearance::Full,
+                };
+            }
+        }
+    }
+    Some(placements)
+}
+
+/// Shared columns-view list painter for both the split dashboard's grid pane and
+/// the navigator spine's grid view.
+#[allow(clippy::too_many_arguments)]
+fn draw_list_columns_pane(
+    ui: &mut egui::Ui,
+    first_body: egui::Rect,
+    laid_min: egui::Pos2,
+    laid_clip: egui::Rect,
+    pane_area: egui::Rect,
+    from_x: f32,
+    hero_w: f32,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    scroll: f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    prepared_list: PreparedList<'_>,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    brush_enabled: bool,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::app::GridSort> {
+    let PreparedList {
+        columns,
+        plan,
+        rehomed,
+    } = prepared_list;
+    let profiles = &columns.profiles;
+    let tile_indices = &columns.tile_indices;
+    let source_indices = &columns.source_indices;
+
+    let tile_w = crate::column_rows::tile_width_for_width(plan.list_area.width());
+    charts.doc.set_page_widths(hero_w, tile_w);
+    charts.doc.rehomed_plots = rehomed;
+    charts.doc.pane_views = Some(crate::app::PaneViews {
+        first: first_body,
+        second: plan.list_area,
+        by: scroll,
+        from_x,
+        split: crate::app::PaneSplit::Rehomed { lead: 0.0 },
+    });
+    let laid_h = if !first_body.is_positive() {
+        (pane_area.max.y - laid_min.y).max(1.0)
+    } else {
+        first_body.height()
+    };
+    let laid = egui::Rect::from_min_size(laid_min, egui::vec2(from_x + tile_w, laid_h));
+    draw_chart_body(
+        ui,
+        laid,
+        laid_clip,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        requests,
+        affordances,
+    );
+
+    let facts_map = charts.doc.column_facts();
+    let tile_columns = charts.doc.tile_columns();
+    let catalogue = charts.doc.catalogue();
+    let prepared: Vec<PreparedColumnMeta<'_>> = profiles
+        .iter()
+        .zip(tile_indices)
+        .map(|(profile, &tile_idx)| {
+            let facts = column_meta_facts(tile_idx, tile_columns, &facts_map, &profile.name);
+            prepare_column_meta(profile, tile_idx, facts, catalogue)
+        })
+        .collect();
+    let mut tile_index = crate::column_list::TileIndex::new();
+    for (((profile, &tile_idx), &source_idx), meta) in profiles
+        .iter()
+        .zip(tile_indices)
+        .zip(source_indices)
+        .zip(&prepared)
+    {
+        let plot = tile_idx.and_then(|idx| charts.doc.composed.plots.get(idx));
+        #[allow(clippy::cast_possible_truncation)]
+        let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
+        tile_index.insert(
+            profile.name.as_str(),
+            crate::column_list::TileEntry {
+                source_index: Some(source_idx),
+                plot_index: tile_idx,
+                heading: meta.heading.as_deref(),
+                glyph: Some(meta.glyph),
+                is_histogram: meta.is_histogram,
+                plot_x_scale: histogram_x_scale(plot, meta.is_histogram),
+                plot_x_start,
+                divisor: meta.divisor,
+                omission: meta.omission,
+                static_bars: false,
+            },
+        );
+    }
+
+    let open_before = open_columns.clone();
+    let list_draw = crate::column_list::draw_column_list_planned(
+        ui,
+        plan,
+        profiles,
+        &tile_index,
+        open_columns,
+        sort,
+        scale,
+        brush_enabled,
+        mode,
+    );
+    let glyphs: Vec<crate::type_glyph::Glyph> = prepared.iter().map(|m| m.glyph).collect();
+    record_column_list_draw(
+        ui,
+        &mut charts.doc,
+        profiles,
+        tile_indices,
+        &glyphs,
+        plan.list_area,
+        sort,
+        open_columns,
+        &open_before,
+        list_draw,
+        mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Record painted list geometry, heading strip, open rows, and bands on `doc`.
+fn record_column_list_draw(
+    ui: &egui::Ui,
+    doc: &mut ChartDoc,
+    profiles: &[brightfield_engine::ColumnProfile],
+    tile_indices: &[Option<usize>],
+    glyphs: &[crate::type_glyph::Glyph],
+    list_area: egui::Rect,
+    sort: crate::app::GridSort,
+    open_columns: &std::collections::BTreeSet<String>,
+    open_before: &std::collections::BTreeSet<String>,
+    list_draw: crate::column_list::ListDraw,
+    mode: Mode,
+) -> Option<crate::app::GridSort> {
+    if *open_columns != *open_before {
+        ui.ctx().request_repaint();
+    }
+    let profile_idx_by_name: std::collections::HashMap<&str, usize> = profiles
+        .iter()
+        .enumerate()
+        .map(|(idx, p)| (p.name.as_str(), idx))
+        .collect();
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    let mut drawn_bands = Vec::with_capacity(list_draw.drawn.lines.len());
+    for line in &list_draw.drawn.lines {
+        let Some(&idx) = profile_idx_by_name.get(line.column.as_str()) else {
+            continue;
+        };
+        let profile = &profiles[idx];
+        let tile_idx = tile_indices.get(idx).copied().flatten().unwrap_or(idx);
+        let glyph = glyphs.get(idx).copied().unwrap_or(line.glyph);
+        drawn_bands.push(band_drawn_of_list_line(
+            tile_idx, profile, glyph, list_area, &frame, line,
+        ));
+    }
+    doc.column_heading_strip = Some(list_draw.drawn.heading.clone());
+    doc.transposed_rows = drawn_bands;
+    doc.column_rows_drawn.clone_from(&list_draw.drawn.open_rows);
+    doc.column_list_drawn = Some(list_draw.drawn);
+    list_draw
+        .outcome
+        .clicked_sort
+        .map(|field| crate::column_order::clicked(sort, field))
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Paint a non-brushing column list backed by static preview bars from `table`.
+fn draw_preview_column_list(
+    ui: &mut egui::Ui,
+    scroll_hit_rect: egui::Rect,
+    list_rect: egui::Rect,
+    table: &PreviewTableProfile,
+    doc: &mut ChartDoc,
+    scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    mode: Mode,
+) -> Option<crate::app::GridSort> {
+    let profiles = &table.profiles;
+    let meta = &table.meta;
+    let order = crate::column_order::ordered(profiles, sort);
+    let reach =
+        crate::column_list::list_scroll_reach(list_rect.size(), profiles, &order, open_columns);
+    advance_pane_scroll(ui, scroll_hit_rect, reach, doc, scroll);
+    let plan =
+        crate::column_list::plan_list_layout(list_rect, profiles, &order, open_columns, *scroll);
+    let mut tile_index = crate::column_list::TileIndex::new();
+    let mut glyphs = Vec::with_capacity(profiles.len());
+    let mut tile_indices = Vec::with_capacity(profiles.len());
+    for (idx, (profile, col_meta)) in profiles.iter().zip(meta.iter()).enumerate() {
+        tile_indices.push(None);
+        glyphs.push(col_meta.glyph);
+        tile_index.insert(
+            profile.name.as_str(),
+            crate::column_list::TileEntry {
+                source_index: Some(idx + 1),
+                plot_index: None,
+                heading: None,
+                glyph: Some(col_meta.glyph),
+                is_histogram: col_meta.is_histogram,
+                plot_x_scale: None,
+                plot_x_start: Some(spacing::SPACE_2),
+                divisor: 1.0,
+                omission: col_meta.omission.as_deref(),
+                static_bars: true,
+            },
+        );
+    }
+    let open_before = open_columns.clone();
+    let list_draw = crate::column_list::draw_column_list_planned(
+        ui,
+        &plan,
+        profiles,
+        &tile_index,
+        open_columns,
+        sort,
+        scale,
+        false,
+        mode,
+    );
+    record_column_list_draw(
+        ui,
+        doc,
+        profiles,
+        &tile_indices,
+        &glyphs,
+        plan.list_area,
+        sort,
+        open_columns,
+        &open_before,
+        list_draw,
+        mode,
+    )
+}
+
+/// Carve and paint the chart rows' sortable heading strip, returning `(rows_area, picked_sort, effective_sort)`.
+fn prepare_chart_rows_heading(
+    ui: &mut egui::Ui,
+    pane_area: egui::Rect,
+    sort: crate::app::GridSort,
+    mode: Mode,
+    doc: &mut ChartDoc,
+) -> (
+    egui::Rect,
+    Option<crate::app::GridSort>,
+    crate::app::GridSort,
+) {
+    let heading_h = crate::column_rows::HEADING_HEIGHT.min(pane_area.height().max(0.0));
+    let heading_rect = egui::Rect::from_min_size(
+        pane_area.min,
+        egui::vec2(pane_area.width().max(0.0), heading_h),
+    );
+    let rows_area = egui::Rect::from_min_max(
+        egui::pos2(pane_area.left(), heading_rect.bottom()),
+        egui::pos2(
+            pane_area.right().max(pane_area.left()),
+            pane_area.bottom().max(heading_rect.bottom()),
+        ),
+    );
+    let (heading_drawn, clicked_field) = crate::column_rows::draw_heading_strip_recorded(
+        ui,
+        heading_rect,
+        &crate::column_rows::SORT_FIELDS,
+        sort,
+        mode,
+    );
+    doc.column_heading_strip = Some(heading_drawn);
+    let picked_sort = clicked_field.map(|field| crate::column_order::clicked(sort, field));
+    let effective_sort = picked_sort.unwrap_or(sort);
+    (rows_area, picked_sort, effective_sort)
+}
+
+/// Per-column inputs for painting a chart row in [`paint_chart_rows_list`].
+struct ChartRowSpec<'a> {
+    column_band_index: usize,
+    profile: &'a brightfield_engine::ColumnProfile,
+    heading: Option<String>,
+    glyph: crate::type_glyph::Glyph,
+    is_histogram: bool,
+    has_tile_or_bars: bool,
+    plot_x_scale: Option<&'a brightfield_render::scale::Scale>,
+    plot_x_start: Option<f32>,
+    divisor: f64,
+    omission: Option<&'a str>,
+    static_bars: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Paint visible chart rows in `order` and return `(transposed_rows, column_rows_drawn)`.
+fn paint_chart_rows_list<'a>(
+    ui: &mut egui::Ui,
+    rows_area: egui::Rect,
+    order: &[usize],
+    row_rects: &[egui::Rect],
+    cull_offscreen: bool,
+    scale: crate::app::GridScale,
+    mode: Mode,
+    spec_of: impl Fn(usize) -> ChartRowSpec<'a>,
+) -> (
+    Vec<crate::column_header::ColumnBandDrawn>,
+    Vec<crate::column_rows::ChartRowDrawn>,
+) {
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    let mut drawn_bands = Vec::with_capacity(order.len());
+    let mut drawn_rows = Vec::with_capacity(order.len());
+    let mut rows_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rows_area)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    rows_ui.shrink_clip_rect(rows_area);
+    let row_clip = rows_ui.clip_rect();
+    for (&col_idx, &row_rect) in order.iter().zip(row_rects) {
+        if cull_offscreen && !row_rect.intersects(rows_area) {
+            continue;
+        }
+        let spec = spec_of(col_idx);
+        let resolved = if spec.has_tile_or_bars && spec.is_histogram {
+            crate::grid_scale::resolve(scale, spec.profile.moments.as_ref())
+        } else {
+            crate::grid_scale::Resolved {
+                scale: brightfield_spec::layout::ScaleType::Linear,
+                note: None,
+            }
+        };
+        let mut tile_rect_out = egui::Rect::NOTHING;
+        let row_ctx = crate::column_rows::ChartRowContext {
+            column: spec.profile,
+            heading: spec.heading.as_deref(),
+            glyph: spec.glyph,
+            resolved: &resolved,
+            plot_x_scale: spec.plot_x_scale,
+            plot_x_start: spec.plot_x_start,
+            divisor: spec.divisor,
+            omission: spec.omission,
+            static_bars: spec.static_bars,
+        };
+        let row_drawn = crate::column_rows::draw_chart_row_with(
+            &mut rows_ui,
+            row_rect,
+            &row_ctx,
+            &mut tile_rect_out,
+            mode,
+        );
+        drawn_bands.push(band_drawn_of_receipt(
+            spec.column_band_index,
+            &spec.profile.name,
+            spec.profile,
+            spec.glyph,
+            row_drawn.receipt_rect,
+            row_clip,
+            &frame,
+            &row_drawn.receipt,
+        ));
+        drawn_rows.push(row_drawn);
+    }
+    (drawn_bands, drawn_rows)
+}
+
+/// Shared columns-view chart-row painter for both the split dashboard's grid
+/// pane and the navigator spine's grid view.
+#[allow(clippy::too_many_arguments)]
+fn draw_charts_columns_pane(
+    ui: &mut egui::Ui,
+    first_body: egui::Rect,
+    laid_min: egui::Pos2,
+    laid_clip: egui::Rect,
+    pane_area: egui::Rect,
+    from_x: f32,
+    hero_w: f32,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    scroll: f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    columns: &PaneColumns,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::app::GridSort> {
+    let (rows_area, picked_sort, effective_sort) =
+        prepare_chart_rows_heading(ui, pane_area, sort, mode, &mut charts.doc);
+
+    let profiles = &columns.profiles;
+    let tile_indices = &columns.tile_indices;
+    let order = crate::column_order::ordered(profiles, effective_sort);
+    let row_w = rows_area.width();
+    let row_h = crate::column_rows::row_height_for_width(row_w);
+    let tile_w = crate::column_rows::tile_width_for_width(row_w);
+    let lead_w = if row_w < crate::receipt::RECEIPT_WIDTH + crate::column_rows::MIN_TILE_WIDTH {
+        0.0
+    } else {
+        crate::receipt::RECEIPT_WIDTH
+    };
+
+    let plot_len = charts
+        .doc
+        .composed
+        .plots
+        .len()
+        .max(charts.doc.tile_columns().len());
+    let wide_table = charts.doc.supports_plot_placements()
+        && charts.doc.tile_columns().len() > crate::pipeline::WIDE_GRID_TILE_LIMIT;
+    let mut rehomed = vec![None; plot_len];
+    let mut row_rects = Vec::with_capacity(order.len());
+    for (pos, &col_idx) in order.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let row_top = rows_area.top() + pos as f32 * row_h - scroll;
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(rows_area.left(), row_top),
+            egui::vec2(row_w, row_h),
+        );
+        if !wide_table || row_rect.intersects(rows_area) {
+            let slots = crate::column_rows::row_slots(row_rect);
+            if let Some(plot_idx) = tile_indices[col_idx] {
+                if plot_idx < rehomed.len() {
+                    rehomed[plot_idx] = Some(slots.tile);
+                }
+            }
+        }
+        row_rects.push(row_rect);
+    }
+
+    charts.doc.set_page_widths(hero_w, tile_w);
+    charts.doc.rehomed_plots = rehomed;
+    charts.doc.pane_views = Some(crate::app::PaneViews {
+        first: first_body,
+        second: rows_area,
+        by: scroll,
+        from_x,
+        split: crate::app::PaneSplit::Rehomed { lead: lead_w },
+    });
+    let laid_h = if !first_body.is_positive() {
+        (pane_area.max.y - laid_min.y).max(1.0)
+    } else {
+        first_body.height()
+    };
+    let laid = egui::Rect::from_min_size(laid_min, egui::vec2(from_x + tile_w, laid_h));
+    draw_chart_body(
+        ui,
+        laid,
+        laid_clip,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        requests,
+        affordances,
+    );
+
+    let (drawn_bands, drawn_rows) = {
+        let facts_map = charts.doc.column_facts();
+        let tile_columns = charts.doc.tile_columns();
+        let catalogue = charts.doc.catalogue();
+        let plots = &charts.doc.composed.plots;
+        paint_chart_rows_list(
+            ui,
+            rows_area,
+            &order,
+            &row_rects,
+            wide_table,
+            scale,
+            mode,
+            |col_idx| {
+                let profile = &profiles[col_idx];
+                let tile_idx = tile_indices[col_idx];
+                let facts = column_meta_facts(tile_idx, tile_columns, &facts_map, &profile.name);
+                let meta = prepare_column_meta(profile, tile_idx, facts, catalogue);
+                let plot = tile_idx.and_then(|idx| plots.get(idx));
+                let plot_x_scale = histogram_x_scale(plot, meta.is_histogram);
+                #[allow(clippy::cast_possible_truncation)]
+                let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
+                ChartRowSpec {
+                    column_band_index: tile_idx.unwrap_or(0),
+                    profile,
+                    heading: meta.heading,
+                    glyph: meta.glyph,
+                    is_histogram: meta.is_histogram,
+                    has_tile_or_bars: tile_idx.is_some(),
+                    plot_x_scale,
+                    plot_x_start,
+                    divisor: meta.divisor,
+                    omission: meta.omission,
+                    static_bars: false,
+                }
+            },
+        )
+    };
+    charts.doc.transposed_rows = drawn_bands;
+    charts.doc.column_rows_drawn = drawn_rows;
+    picked_sort
+}
+
+/// Draw an unrun step's column list or chart rows from its preview profile
+/// without crossfilter brushing, alongside [`UNRUN_BRUSH_NOTICE`].
+#[allow(clippy::too_many_arguments)]
+fn draw_preview_columns_pane(
+    ui: &mut egui::Ui,
+    body: egui::Rect,
+    charts: &mut ChartView,
+    mode: Mode,
+    title: &str,
+    layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    scroll: &mut f32,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
+    head: Option<&mut CanvasHeader<'_>>,
+    requests: &mut Vec<Request>,
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+    Option<crate::app::GridSort>,
+) {
+    let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), true);
+    let subject = Subject::new(
+        title.to_string(),
+        brightfield_workbench::subject::Icon("table"),
+        brightfield_keys::BindingContext::Workspace,
+    )
+    .with_trailing_reserve(reserve_pts);
+    let (grid_body, grid_right, grid_size_note) =
+        grid_pane_body(ui, body, subject, head, requests, mode);
+
+    charts.doc.grid_density = None;
+    charts.doc.set_min_page_height(0.0);
+    charts.doc.set_column_tile_height(None);
+    clear_live_chart_surface(&mut charts.doc);
+
+    let (notice_band, pane_area) = split_unrun_notice_band(grid_body);
+    draw_unrun_brush_notice(ui, notice_band, mode);
+
+    let read = match preview_source {
+        Some((key, source)) => charts.column_profiles.read_profiles(
+            key.clone(),
+            source,
+            &charts.doc.preview_hooks().beside_the_grid(),
+            true,
+            Some(ui.ctx().clone()),
+        ),
+        None => PreviewProfilesRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string()),
+    };
+
+    let picked_sort = match read {
+        PreviewProfilesRead::Reading => {
+            draw_preview_pane_message(ui, pane_area, crate::data_grid::PREVIEW_READING, mode);
+            charts.doc.wheel_taken = false;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+            None
+        }
+        PreviewProfilesRead::Failed(why) => {
+            charts.doc.wheel_taken = false;
+            let mut inside = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(pane_area)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            inside.shrink_clip_rect(pane_area);
+            let empty = brightfield_workbench::subject::EmptyState::new(
+                brightfield_workbench::subject::Icon("table"),
+                "Preview columns unavailable",
+                why,
+            );
+            chrome::empty_state(&mut inside, &empty, mode);
+            None
+        }
+        PreviewProfilesRead::Read(table) => {
+            if layout == crate::app::GridLayout::List {
+                draw_preview_column_list(
+                    ui,
+                    pane_area,
+                    pane_area,
+                    &table,
+                    &mut charts.doc,
+                    scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                    mode,
+                )
+            } else {
+                let reach = crate::column_rows::scroll_reach(
+                    pane_area.width(),
+                    pane_area.height(),
+                    table.profiles.len(),
+                );
+                advance_pane_scroll(ui, pane_area, reach, &mut charts.doc, scroll);
+                let (rows_area, picked_sort, effective_sort) =
+                    prepare_chart_rows_heading(ui, pane_area, sort, mode, &mut charts.doc);
+                let order = crate::column_order::ordered(&table.profiles, effective_sort);
+                let row_w = rows_area.width();
+                let row_h = crate::column_rows::row_height_for_width(row_w);
+                let row_rects: Vec<egui::Rect> = (0..order.len())
+                    .map(|pos| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let row_top = rows_area.top() + pos as f32 * row_h - *scroll;
+                        egui::Rect::from_min_size(
+                            egui::pos2(rows_area.left(), row_top),
+                            egui::vec2(row_w, row_h),
+                        )
+                    })
+                    .collect();
+                let wide_table = table.profiles.len() > crate::pipeline::WIDE_GRID_TILE_LIMIT;
+                let (drawn_bands, drawn_rows) = paint_chart_rows_list(
+                    ui,
+                    rows_area,
+                    &order,
+                    &row_rects,
+                    wide_table,
+                    scale,
+                    mode,
+                    |col_idx| {
+                        let profile = &table.profiles[col_idx];
+                        let meta = &table.meta[col_idx];
+                        ChartRowSpec {
+                            column_band_index: col_idx,
+                            profile,
+                            heading: None,
+                            glyph: meta.glyph,
+                            is_histogram: meta.is_histogram,
+                            has_tile_or_bars: meta.omission.is_none(),
+                            plot_x_scale: None,
+                            plot_x_start: Some(spacing::SPACE_2),
+                            divisor: 1.0,
+                            omission: meta.omission.as_deref(),
+                            static_bars: meta.omission.is_none(),
+                        }
+                    },
+                );
+                charts.doc.transposed_rows = drawn_bands;
+                charts.doc.column_rows_drawn = drawn_rows;
+                picked_sort
+            }
+        }
+    };
+
+    let header = pane_header_of(body, grid_body);
+    let room = grid_trailing_room(header, grid_right, grid_size_note);
+    let (picked_layout, picked_scale) =
+        draw_grid_header_switches(ui, charts, room, layout, Some(scale), mode);
+    (
+        CanvasPanes {
+            panes: vec![CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect: body,
+                header,
+                body: grid_body,
+            }],
+            page: None,
+            ..CanvasPanes::default()
+        },
+        picked_layout,
+        picked_scale,
+        picked_sort,
+    )
+}
+
+/// Draw the non-brushing preview column list along the trailing edge of a wide
+/// unrun-step `Rows` grid pane.
+#[allow(clippy::too_many_arguments)]
+fn draw_preview_side_list_in_rows_pane(
+    ui: &mut egui::Ui,
+    side_rect: egui::Rect,
+    key: &ProfileKey,
+    source: &crate::typed_sql::TypedSource,
+    charts: &mut ChartView,
+    mode: Mode,
+    side_scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+) -> Option<crate::app::GridSort> {
+    let (notice_band, list_area) = split_unrun_notice_band(side_rect);
+    draw_unrun_brush_notice(ui, notice_band, mode);
+
+    match charts.column_profiles.read_profiles(
+        key.clone(),
+        source,
+        &charts.doc.preview_hooks().beside_the_grid(),
+        true,
+        Some(ui.ctx().clone()),
+    ) {
+        PreviewProfilesRead::Reading => {
+            draw_preview_pane_message(ui, list_area, crate::data_grid::PREVIEW_READING, mode);
+            charts.doc.wheel_taken = false;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+            None
+        }
+        PreviewProfilesRead::Failed(why) => {
+            draw_preview_pane_message(ui, list_area, &why, mode);
+            charts.doc.wheel_taken = false;
+            None
+        }
+        PreviewProfilesRead::Read(table) => draw_preview_column_list(
+            ui,
+            side_rect,
+            list_area,
+            &table,
+            &mut charts.doc,
+            side_scroll,
+            scale,
+            sort,
+            open_columns,
+            mode,
+        ),
     }
 }
 
@@ -25070,10 +27266,10 @@ fn draw_canvas_standalone_split(
 ///
 /// Two numbers, both written before the body is drawn because
 /// [`crate::app::ChartDoc::reflow_to`] reads them on its way past. The hero is
-/// declared as wide as the hero pane; each tile is declared as wide as a row's
-/// summaries leave it ([`crate::dashboard::ROW_SUMMARY_SHARE`]). The box
-/// offered is the two and the gutter together, so the constrained `hconcat`
-/// shares its residual out at exactly that split.
+/// declared as wide as the hero pane; each tile is declared as wide as
+/// [`crate::column_rows::tile_width_for_width`] leaves beside
+/// [`crate::receipt::RECEIPT_WIDTH`] (or the full row width when narrow). The
+/// box offered is the hero, the gutter, and that tile width together.
 ///
 /// The box is **wider than the hero pane**, and the clip is not: the page
 /// reaches past the hero pane's right edge by a row's worth of histogram,
@@ -25091,11 +27287,21 @@ fn draw_transposed_pane_group(
     focused: Option<PaneKey>,
     scroll: f32,
     split: f32,
+    layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    prepared_list: Option<(PaneColumns, Vec<usize>)>,
+    open_columns: &mut std::collections::BTreeSet<String>,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> (CanvasPanes, Option<crate::app::GridLayout>) {
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+    Option<crate::app::GridSort>,
+) {
     let rects = canvas_pane_rects(body, split);
     let (map_rect, grid_rect) = (rects.hero, rects.grid);
     let hero = charts.doc.tile_columns().first().cloned();
@@ -25104,11 +27310,13 @@ fn draw_transposed_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
+    let reserve_pts = grid_trailing_reserve(ui, grid_head.as_deref(), true);
     let grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
-    );
+    )
+    .with_trailing_reserve(reserve_pts);
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     head.keep(hero_head, requests);
@@ -25117,46 +27325,102 @@ fn draw_transposed_pane_group(
     // the untransposed layout's order and for the same reason: this pane draws
     // part of the page, so its fill and its header band have to be down before
     // the texture lands on them.
-    let (grid_body, _) = grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
+    let (grid_body, grid_right, grid_size_note) =
+        grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
 
-    let summaries = (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
-    let tile_width = (grid_body.width() - summaries).max(1.0);
-    charts.doc.set_page_widths(map_body.width(), tile_width);
     let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
     let from_x = map_body.width() + gutter;
-    charts.doc.pane_views = Some(crate::app::PaneViews {
-        first: map_body,
-        second: grid_body,
-        by: scroll,
-        from_x,
-        split: crate::app::PaneSplit::Rehomed { lead: summaries },
-    });
-    let laid = egui::Rect::from_min_size(
-        map_body.min,
-        egui::vec2(from_x + tile_width, map_body.height()),
-    );
-    draw_chart_body(
-        ui,
-        laid,
-        map_body.union(grid_body),
-        charts,
-        ws,
-        item,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
-    charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, mode);
+    let picked_sort = if layout == crate::app::GridLayout::List {
+        let (columns, order) = prepared_list.unwrap_or_else(|| {
+            let columns = columns_pane_profiles(&charts.doc, 1, table);
+            let order = crate::column_order::ordered(&columns.profiles, sort);
+            (columns, order)
+        });
+        let plan = crate::column_list::plan_list_layout(
+            grid_body,
+            &columns.profiles,
+            &order,
+            open_columns,
+            scroll,
+        );
+        let (rehomed, placements) =
+            list_rehomed_and_placements(&charts.doc, true, &columns.tile_indices, &plan);
+        charts.doc.set_plot_placements(placements);
+        if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
+            ui.ctx().request_repaint();
+        }
+        draw_list_columns_pane(
+            ui,
+            map_body,
+            map_body.min,
+            map_body.union(grid_body),
+            grid_body,
+            from_x,
+            map_body.width(),
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            scroll,
+            scale,
+            sort,
+            PreparedList {
+                columns: &columns,
+                plan: &plan,
+                rehomed,
+            },
+            open_columns,
+            true,
+            requests,
+            affordances,
+        )
+    } else {
+        let heading_h = crate::column_rows::HEADING_HEIGHT.min(grid_body.height());
+        let rows_area = egui::Rect::from_min_max(
+            egui::pos2(grid_body.left(), grid_body.top() + heading_h),
+            grid_body.max,
+        );
+        let columns = columns_pane_profiles(&charts.doc, 1, table);
+        let order = crate::column_order::ordered(&columns.profiles, sort);
+        let charts_placements = build_charts_placements(
+            &charts.doc,
+            true,
+            &columns.tile_indices,
+            &order,
+            rows_area,
+            scroll,
+        );
+        charts.doc.set_plot_placements(charts_placements);
+        if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
+            ui.ctx().request_repaint();
+        }
+        draw_charts_columns_pane(
+            ui,
+            map_body,
+            map_body.min,
+            map_body.union(grid_body),
+            grid_body,
+            from_x,
+            map_body.width(),
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            scroll,
+            scale,
+            sort,
+            &columns,
+            requests,
+            affordances,
+        )
+    };
 
     let grid_header = pane_header_of(grid_rect, grid_body);
-    let picked = record_layout_switch(
-        ui,
-        charts,
-        grid_header,
-        crate::app::GridLayout::Columns,
-        mode,
-    );
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
+    let (picked, picked_scale) =
+        draw_grid_header_switches(ui, charts, room, layout, Some(scale), mode);
     let panes = CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -25181,65 +27445,174 @@ fn draw_transposed_pane_group(
         page: charts.doc.raster_rect,
         headers: Vec::new(),
     };
-    (panes, picked)
+    (panes, picked, picked_scale, picked_sort)
 }
 
-/// **The numbers beside each transposed row**, drawn and reported in tile
-/// order — one cell per tile column, the map's pair excluded as it is from the
-/// column beside the hero.
-///
-/// Each cell is the band's own painter at
-/// [`crate::column_header::GridDensity::Row`], so the leaf,
-/// the storage type, the validity counts, the range and the statistics are the
-/// ones the full band states and no second formatting of them exists. The box
-/// it paints into is derived from the tile's **drawn** rect — the pane's
-/// leading edge across to where the histogram starts, at the histogram's own
-/// top and bottom — so the numbers move with the picture under a scroll
-/// instead of being laid out twice.
-///
-/// One cell per tiled column, whether or not the scroll has carried it past
-/// the pane's foot: the painter is clipped to the pane, so a row below the
-/// fold paints outside no frame, and the record reads as *where each column
-/// is* with the clip [`crate::column_header::ColumnBandDrawn`] carries
-/// beside it saying how much of it reaches the reader — the standing the
-/// band's own cells are recorded on.
-fn draw_row_summaries(
-    ui: &egui::Ui,
-    charts: &ChartView,
-    rows_body: egui::Rect,
-    mode: Mode,
-) -> Vec<crate::column_header::ColumnBandDrawn> {
-    let Some(page) = charts.doc.raster_rect else {
-        return Vec::new();
-    };
-    let views = charts.doc.pane_views;
-    let frame =
-        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
-    let facts = charts.doc.column_facts();
-    let painter = ui.painter().with_clip_rect(rows_body);
-    let mut drawn = Vec::new();
-    for (i, column) in charts.doc.tile_columns().iter().enumerate().skip(1) {
-        let Some(plot) = charts.doc.composed.plots.get(i) else {
-            continue;
-        };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        let cell = egui::Rect::from_min_max(
-            egui::pos2(rows_body.left(), tile.top()),
-            egui::pos2(tile.left(), tile.bottom()),
-        );
-        if cell.width() <= 0.0 {
-            continue;
-        }
-        drawn.push(crate::column_header::draw_column_band(
-            &painter,
-            cell,
-            i,
-            column,
-            facts.tint_index(column),
-            &frame,
-        ));
+fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine::ColumnProfile {
+    brightfield_engine::ColumnProfile {
+        name: column.column.clone(),
+        type_name: column.storage.clone(),
+        non_null: column.rows.saturating_sub(column.nulls),
+        nulls: column.nulls,
+        distinct: column.moments.as_ref().map_or(0, |m| m.distinct),
+        min: column.min.clone(),
+        max: column.max.clone(),
+        semantic: match &column.label {
+            Some(label) => brightfield_engine::SemanticType::Labelled {
+                label: label.clone(),
+                confidence: 1.0,
+                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+            },
+            None => brightfield_engine::SemanticType::NotAsked,
+        },
+        moments: column.moments.clone(),
+        temporal: None,
+        top: None,
     }
-    drawn
+}
+
+type BandRangeAndStats = (
+    Option<(String, String)>,
+    Option<crate::column_header::BandStats>,
+    String,
+    bool,
+);
+
+fn band_stats_and_range(profile: &brightfield_engine::ColumnProfile) -> BandRangeAndStats {
+    let lines = crate::receipt::receipt_lines(profile);
+    let val = |label: &str| -> String {
+        lines
+            .iter()
+            .find(|(k, _)| *k == label)
+            .map_or_else(String::new, |(_, v)| v.clone())
+    };
+    let (lo, hi) = crate::receipt::range_text(profile);
+    let range = (!lo.is_empty() || !hi.is_empty()).then_some((lo, hi));
+    let stats = profile
+        .moments
+        .as_ref()
+        .map(|moments| crate::column_header::BandStats {
+            mean: moments.mean,
+            mean_text: format!("mean {}", val("mean")),
+            nulls: profile.nulls,
+            nulls_text: String::new(),
+            median: moments.median,
+            median_text: format!("median {}", val("median")),
+            sd: moments.sd,
+            sd_text: format!("sd {}", val("sd")),
+            distinct: moments.distinct,
+            distinct_text: format!("{} distinct", val("distinct")),
+        });
+    let type_text = crate::receipt::type_label(profile).to_owned();
+    let is_labelled = matches!(
+        profile.semantic,
+        brightfield_engine::SemanticType::Labelled { .. }
+    );
+    (range, stats, type_text, is_labelled)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn band_drawn_of_receipt(
+    column_index: usize,
+    name: &str,
+    profile: &brightfield_engine::ColumnProfile,
+    glyph: crate::type_glyph::Glyph,
+    cell: egui::Rect,
+    clip: egui::Rect,
+    frame: &crate::column_header::ColumnHeaderFrame,
+    drawn: &crate::receipt::ReceiptDrawn,
+) -> crate::column_header::ColumnBandDrawn {
+    let valid_rect = drawn
+        .entries
+        .iter()
+        .find(|(label, ..)| *label == "valid")
+        .map_or(egui::Rect::NOTHING, |(_, _, lrect, vrect)| {
+            lrect.union(*vrect)
+        });
+    let (range, stats, type_text, is_labelled) = band_stats_and_range(profile);
+    crate::column_header::ColumnBandDrawn {
+        column: column_index,
+        parts: crate::column_header::BandParts {
+            name: drawn.name_rect.unwrap_or(egui::Rect::NOTHING),
+            kind: drawn.type_rect,
+            missing: valid_rect,
+        },
+        name: name.to_owned(),
+        glyph: glyph.name().to_string(),
+        density: frame.density,
+        title: None,
+        title_rect: None,
+        icon: None,
+        cell,
+        clip,
+        extent: crate::receipt::receipt_extent(),
+        valid: profile.non_null,
+        invalid: 0,
+        missing: profile.nulls,
+        validity: valid_rect,
+        segments: [egui::Rect::NOTHING; 3],
+        count_text: format!("{} valid", crate::receipt::valid_share_text(profile)),
+        rug: None,
+        rug_alphas: Vec::new(),
+        range,
+        range_rects: drawn.range_rects,
+        leaf: Some(type_text.clone()),
+        storage: (!is_labelled).then_some(type_text),
+        type_rects: None,
+        bars: Vec::new(),
+        stats,
+        stacked: drawn.stacked,
+        distinct: None,
+        distinct_text: None,
+        distinct_rect: None,
+    }
+}
+
+fn band_drawn_of_list_line(
+    column_index: usize,
+    profile: &brightfield_engine::ColumnProfile,
+    glyph: crate::type_glyph::Glyph,
+    clip: egui::Rect,
+    frame: &crate::column_header::ColumnHeaderFrame,
+    line: &crate::column_list::ListLineDrawn,
+) -> crate::column_header::ColumnBandDrawn {
+    let (range, stats, type_text, is_labelled) = band_stats_and_range(profile);
+    crate::column_header::ColumnBandDrawn {
+        column: column_index,
+        parts: crate::column_header::BandParts {
+            name: line.name_rect,
+            kind: Some(line.glyph_rect),
+            missing: line.valid_rect,
+        },
+        name: profile.name.clone(),
+        glyph: glyph.name().to_string(),
+        density: frame.density,
+        title: None,
+        title_rect: None,
+        icon: None,
+        cell: line.line_rect,
+        clip,
+        extent: line.line_rect.height(),
+        valid: profile.non_null,
+        invalid: 0,
+        missing: profile.nulls,
+        validity: line.valid_rect,
+        segments: [egui::Rect::NOTHING; 3],
+        count_text: format!("{} valid", line.valid_text),
+        rug: None,
+        rug_alphas: Vec::new(),
+        range,
+        range_rects: None,
+        leaf: Some(type_text.clone()),
+        storage: (!is_labelled).then_some(type_text),
+        type_rects: None,
+        bars: Vec::new(),
+        stats,
+        stacked: line.line_rect.height(),
+        distinct: None,
+        distinct_text: None,
+        distinct_rect: None,
+    }
 }
 
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is
@@ -25252,16 +27625,17 @@ fn grid_pane_body(
     head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     mode: Mode,
-) -> (egui::Rect, Option<f32>) {
+) -> (egui::Rect, Option<f32>, Option<egui::Rect>) {
     let Some(head) = head else {
         let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-        return (body, drawn.leading_end());
+        return (body, drawn.leading_end(), drawn.size_note);
     };
     let subject = head.apply(subject);
     let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
     let right = drawn.leading_end();
+    let size_note = drawn.size_note;
     head.keep(drawn, requests);
-    (body, right)
+    (body, right, size_note)
 }
 
 /// **One pane's frame, the content rect it leaves, and what its header did** —
@@ -25423,6 +27797,98 @@ fn record_layout_switch(
     picked
 }
 
+/// Draw the grid pane's scale switch (`auto · linear · log · symlog`) on
+/// `band`, record it on the document, and return any choice clicked this frame.
+fn record_grid_scale_switch(
+    ui: &mut egui::Ui,
+    charts: &mut ChartView,
+    band: egui::Rect,
+    scale: crate::app::GridScale,
+    mode: Mode,
+) -> Option<crate::app::GridScale> {
+    let drawn = draw_grid_scale_switch(ui, band, scale, mode);
+    let picked = drawn.as_ref().and_then(|(_, picked)| *picked);
+    charts.doc.grid_scale_switch = drawn.map(|(record, _)| record);
+    picked
+}
+
+/// Trailing header width (in logical points) reserved for the grid pane's
+/// header switches and the node `size_note` when present, so breadcrumbs and
+/// state notes truncate before running into them.
+fn grid_trailing_reserve(
+    ui: &egui::Ui,
+    head: Option<&CanvasHeader<'_>>,
+    include_scale: bool,
+) -> u16 {
+    let layout_words: Vec<&str> = crate::app::GridLayout::ALL
+        .iter()
+        .map(|l| l.word())
+        .collect();
+    let mut reserve = word_switch_width(ui, &layout_words) + 2.0 * spacing::SPACE_4;
+    if include_scale {
+        let scale_words: Vec<&str> = crate::app::GridScale::ALL
+            .iter()
+            .map(|s| s.word())
+            .collect();
+        reserve += word_switch_width(ui, &scale_words) + spacing::SPACE_3 + spacing::SPACE_4;
+    }
+    if let Some(note) = head.and_then(|h| h.header.size_note.as_deref()) {
+        reserve += ui
+            .painter()
+            .layout_no_wrap(
+                note.to_owned(),
+                egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16
+    }
+}
+
+/// Span of `header` between the leading header content and the trailing
+/// `size_note` when drawn, clamped so `min.x <= max.x`.
+fn grid_trailing_room(
+    header: egui::Rect,
+    leading_end: Option<f32>,
+    size_note: Option<egui::Rect>,
+) -> egui::Rect {
+    let mut room = header;
+    if let Some(note) = size_note {
+        room.max.x = note.left().max(room.min.x);
+    }
+    if let Some(right) = leading_end {
+        room.min.x = (right + spacing::SPACE_4).min(room.max.x);
+    }
+    room
+}
+
+/// Draw the grid pane's layout switch (`rows · list · charts`) and, when
+/// `scale` is `Some`, its scale switch (`auto · linear · log · symlog`) at the
+/// trailing end of `room`, returning whichever choices a click picked.
+fn draw_grid_header_switches(
+    ui: &mut egui::Ui,
+    charts: &mut ChartView,
+    room: egui::Rect,
+    layout: crate::app::GridLayout,
+    scale: Option<crate::app::GridScale>,
+    mode: Mode,
+) -> (
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+) {
+    let picked_layout = record_layout_switch(ui, charts, room, layout, mode);
+    let picked_scale = scale.and_then(|active| {
+        let layout_rect = charts.doc.grid_layout_switch.as_ref()?.rect;
+        let scale_band = band_less_switch(room, Some(layout_rect));
+        record_grid_scale_switch(ui, charts, scale_band, active, mode)
+    });
+    (picked_layout, picked_scale)
+}
+
 /// What is left of a header band once the layout switch has taken its trailing
 /// end — the box [`band_note`] paints its readout into.
 ///
@@ -25478,74 +27944,204 @@ fn pane_header_of(rect: egui::Rect, body: egui::Rect) -> egui::Rect {
 /// window does not clear once the rails and the pane inset are taken out.
 /// Where the columns do fit, the note is not reached:
 /// `TableDrawn::some_column_is_off_screen` gates it.
+///
+/// **And the grid's header switches**: when the held table has tiled columns
+/// and is not a preview, [`draw_grid_header_switches`] draws the layout switch
+/// (`rows · list · charts`, via [`record_layout_switch`]) left of the
+/// header's `size_note` (`the_grid_view_header_offers_the_same_switches_as_the_dashboards_grid`).
+/// In `Rows`, column histograms are absent, so [`record_grid_scale_switch`] is
+/// omitted here and drawn beside [`record_layout_switch`] in the
+/// `List`/`Charts` branch of [`MeridianApp::draw`]. [`grid_trailing_reserve`]
+/// and [`grid_trailing_room`] keep the switches clear of breadcrumbs, state
+/// notes and `size_note`, while [`band_less_switch`] bounds `rows_note` to the
+/// space remaining left of the layout switch.
 #[allow(clippy::too_many_arguments)]
 fn draw_canvas_grid_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     charts: &mut ChartView,
+    table: &[brightfield_engine::ColumnProfile],
+    has_preview: bool,
+    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
     ws: &Workspace,
     mode: Mode,
     focused: Option<PaneKey>,
     title: &str,
+    layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    side_scroll: &mut f32,
+    side_list_drawn: &mut bool,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    offer_switches: bool,
     head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> CanvasPanes {
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridSort>,
+) {
     let mut subject = Subject::new(
         title.to_string(),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    if let Some(head) = head.as_ref() {
-        subject = head.apply(subject);
+    if offer_switches {
+        let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), false);
+        subject = subject.with_trailing_reserve(reserve_pts);
     }
-    let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-    let size_note = drawn.size_note;
-    let header_drawn_right = drawn.leading_end();
-    if let Some(head) = head {
-        head.keep(drawn, requests);
-    }
-    draw_chart_body(
-        ui,
-        body,
-        body,
-        charts,
-        ws,
-        DATA,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
+    let (body, header_drawn_right, size_note) =
+        grid_pane_body(ui, rect, subject, head, requests, mode);
+    let preview_ready = charts
+        .doc
+        .grid_preview()
+        .is_some_and(|p| p.page().is_some());
+    let show_side_list = offer_switches
+        && body.width() >= SIDE_LIST_FROM
+        && (!has_preview || (preview_source.is_some() && preview_ready));
+    let picked_sort = if show_side_list {
+        *side_list_drawn = true;
+        let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(body);
+        let picked_sort = match (has_preview, preview_source) {
+            (true, Some((key, source))) => {
+                clear_live_chart_surface(&mut charts.doc);
+                draw_preview_side_list_in_rows_pane(
+                    ui,
+                    side_rect,
+                    key,
+                    source,
+                    charts,
+                    mode,
+                    side_scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                )
+            }
+            // Preview grids without `preview_source` stay off the live side list (`preview_grid_pane_without_preview_source_does_not_draw_live_side_list`).
+            (true, None) => None,
+            (false, _) => {
+                let has_map_hero = charts
+                    .doc
+                    .tile_columns()
+                    .first()
+                    .is_some_and(|c| c.paired.is_some());
+                let skip = usize::from(has_map_hero);
+                let hero_w =
+                    f32::from(u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX));
+                let gutter =
+                    f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+                let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
+                draw_side_list_in_rows_pane(
+                    ui,
+                    SideListConfig {
+                        first_body: egui::Rect::NOTHING,
+                        laid_min: side_rect.min,
+                        laid_clip: side_rect,
+                        side_rect,
+                        hero_w,
+                        from_x,
+                        has_hero: false,
+                        skip,
+                        stack_columns: !has_map_hero,
+                        carve_toolbar: true,
+                        table,
+                    },
+                    charts,
+                    ws,
+                    CHART,
+                    mode,
+                    focused,
+                    side_scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                    requests,
+                    affordances,
+                )
+            }
+        };
+        draw_side_list_divider(ui, body, divider_x, mode);
+        draw_chart_body(
+            ui,
+            rows_rect,
+            rows_rect,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        picked_sort
+    } else {
+        if !has_preview {
+            charts
+                .doc
+                .set_plot_placements(wide_hero_placements_for(&charts.doc, false));
+            if charts.doc.set_column_stack(false) {
+                ui.ctx().request_repaint();
+            }
+            if charts.doc.sync_grid_scales(None) {
+                ui.ctx().request_repaint();
+            }
+        }
+        clear_live_chart_surface(&mut charts.doc);
+        charts.doc.wheel_taken = false;
+        draw_chart_body(
+            ui,
+            body,
+            body,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        None
+    };
     let header = pane_header_of(rect, body);
-    // …and what the grid could not fit, at the trailing end of its own band,
-    // left of the node's size when the header drew one. Read off the cells
-    // the table drew this frame, exactly as the group's grid pane reads it.
-    let mut room = header;
-    if let Some(note) = size_note {
-        room.max.x = note.left();
-    }
-    room.min.x = header_drawn_right.map_or(room.min.x, |right| right + spacing::SPACE_4);
+    let room = grid_trailing_room(header, header_drawn_right, size_note);
+    let picked = if offer_switches {
+        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
+    } else {
+        None
+    };
+    // …and what the grid could not fit, inside what the layout switch and the
+    // node's size note leave of the band. Read off the cells the table drew
+    // this frame, matching the dashboard's grid pane.
+    let rows_band = band_less_switch(room, charts.doc.grid_layout_switch.as_ref().map(|s| s.rect));
     let rows_note = charts
         .doc
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
         // Left out, as the header leaves out its size note, rather than
-        // drawn over the title, the crumbs or the switcher.
-        .filter(|text| band_note_fits(ui, room, text))
-        .map(|text| (band_note(ui, room, &text, mode), text));
-    CanvasPanes {
-        panes: vec![CanvasPane {
-            name: "grid",
-            activity: crate::node_activity::NodeActivity::Grid,
-            rect,
-            header,
-            body,
-        }],
-        rows_note,
-        ..CanvasPanes::default()
-    }
+        // drawn over the title, the crumbs, the switcher or the layout switch.
+        .filter(|text| band_note_fits(ui, rows_band, text))
+        .map(|text| (band_note(ui, rows_band, &text, mode), text));
+    (
+        CanvasPanes {
+            panes: vec![CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect,
+                header,
+                body,
+            }],
+            rows_note,
+            page: (show_side_list && !has_preview)
+                .then_some(charts.doc.raster_rect)
+                .flatten(),
+            ..CanvasPanes::default()
+        },
+        picked,
+        picked_sort,
+    )
 }
 
 /// **The grid or chart of a node the engine does not hold**, as the canvas:
@@ -25752,24 +28348,13 @@ fn band_note(ui: &egui::Ui, band: egui::Rect, text: &str, mode: Mode) -> egui::R
     egui::Rect::from_min_size(at, size)
 }
 
-/// The two states the grid pane's layout switch offers, in the order they are
-/// drawn — the one a file opens on first.
-const GRID_LAYOUTS: [crate::app::GridLayout; 2] = [
-    crate::app::GridLayout::Rows,
-    crate::app::GridLayout::Columns,
-];
-
-/// What stands between the two words. The scale switch's own separator, so two
+/// What stands between the words. The scale switch's own separator, so two
 /// controls a reader meets on one screen read as one kind of control.
 const LAYOUT_STATE_SEPARATOR: &str = "\u{b7}";
 
-/// The words the switch offers on hover: what the pane draws either way.
-///
-/// It says what the control does rather than what it is, because *rows* and
-/// *columns* are the words on the band and a tooltip repeating them tells a
-/// stranger nothing they can act on.
+/// The words the switch offers on hover: what the pane draws.
 fn layout_switch_hover() -> String {
-    "grid: the file's rows, or its columns as rows".to_string()
+    "grid: rows, the column list, or chart rows".to_string()
 }
 
 /// **Draw the grid pane's layout switch on its header band and return what it
@@ -25795,7 +28380,10 @@ fn draw_layout_switch(
     Option<crate::app::GridLayout>,
 )> {
     let hover = layout_switch_hover();
-    let states: Vec<_> = GRID_LAYOUTS.iter().map(|l| (*l, l.word())).collect();
+    let states: Vec<_> = crate::app::GridLayout::ALL
+        .iter()
+        .map(|l| (*l, l.word()))
+        .collect();
     let (rect, states, picked) = draw_word_switch(
         ui,
         band,
@@ -25824,6 +28412,58 @@ fn draw_layout_switch(
 /// short or too narrow to hold it.
 /// What [`draw_word_switch`] drew: the control's rect, each state's rect, and
 /// the state a click picked this frame.
+fn grid_scale_switch_hover() -> String {
+    "x scale for columns: auto, linear, log, or symlog".to_string()
+}
+
+fn draw_grid_scale_switch(
+    ui: &mut egui::Ui,
+    band: egui::Rect,
+    active: crate::app::GridScale,
+    mode: Mode,
+) -> Option<(
+    crate::app::GridScaleSwitchDrawn,
+    Option<crate::app::GridScale>,
+)> {
+    let hover = grid_scale_switch_hover();
+    let states: Vec<_> = crate::app::GridScale::ALL
+        .iter()
+        .map(|s| (*s, s.word()))
+        .collect();
+    let (rect, states, picked) =
+        draw_word_switch(ui, band, &states, active, "grid-scale-switch", &hover, mode)?;
+    Some((
+        crate::app::GridScaleSwitchDrawn {
+            rect,
+            states,
+            active,
+            hover,
+        },
+        picked,
+    ))
+}
+
+fn word_switch_layout(painter: &egui::Painter, labels: &[&str]) -> (f32, Vec<f32>, f32) {
+    let font = ui_font();
+    let gap = spacing::SPACE_1;
+    let width_of = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let separator = width_of(LAYOUT_STATE_SEPARATOR);
+    let widths: Vec<f32> = labels.iter().map(|l| width_of(l)).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let states_less_one = labels.len().saturating_sub(1) as f32;
+    let total = widths.iter().sum::<f32>() + (separator + gap * 2.0) * states_less_one;
+    (total, widths, separator)
+}
+
+fn word_switch_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    word_switch_layout(ui.painter(), labels).0
+}
+
 type WordSwitch<T> = (egui::Rect, Vec<(T, egui::Rect)>, Option<T>);
 
 #[allow(clippy::too_many_arguments)]
@@ -25842,18 +28482,8 @@ fn draw_word_switch<T: Copy + PartialEq>(
     let font = ui_font();
     let gap = spacing::SPACE_1;
     let painter = ui.painter().clone();
-    let width_of = |text: &str| {
-        painter
-            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
     let labels: Vec<&str> = offered.iter().map(|(_, word)| *word).collect();
-    let separator = width_of(LAYOUT_STATE_SEPARATOR);
-    let widths: Vec<f32> = labels.iter().map(|l| width_of(l)).collect();
-    #[allow(clippy::cast_precision_loss)]
-    let states_less_one = (labels.len() - 1) as f32;
-    let total = widths.iter().sum::<f32>() + (separator + gap * 2.0) * states_less_one;
+    let (total, widths, separator) = word_switch_layout(&painter, &labels);
     let height = control::HEIGHT_XS.min(band.height());
     if total + spacing::SPACE_4 > band.width() || band.height() <= 0.0 {
         return None;
@@ -26999,6 +29629,13 @@ mod tests {
             (crate::protocol::ORGANISE_JOINS, Need::Sources(2)),
             (COPY_CHART_PICTURE, Need::Selected(Selected::Chart)),
             (EXPORT_CHART_PICTURE, Need::Selected(Selected::Chart)),
+            (SAVE_ROWS_CSV, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_CSV, Need::Condition(Condition::Trusted)),
+            (SAVE_ROWS_CSV, Need::Condition(Condition::NodeRun)),
+            (SAVE_ROWS_EXCEL, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::Trusted)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::NodeRun)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::RowsFitASheet)),
             (
                 crate::share_door::Want::Publish.verb(),
                 Need::Selected(Selected::Chart),
@@ -27488,6 +30125,301 @@ plot:
             root.join("other").join("x.yaml").to_string_lossy(),
             "a `..` after a link is the parent of the link's target"
         );
+    }
+
+    #[test]
+    fn receipt_fallback_and_drawn_record_reflect_what_was_painted() {
+        let col = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 50,
+            nulls: 5,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let fallback = fallback_profile(&col);
+        assert_eq!(
+            crate::receipt::receipt_lines(&fallback),
+            vec![
+                ("distinct", "\u{2014}".to_owned()),
+                ("top", "\u{2014}".to_owned()),
+                ("valid", "90%".to_owned()),
+            ]
+        );
+
+        let frame = crate::column_header::column_header_frame(
+            crate::column_header::GridDensity::Row,
+            Mode::Light,
+        );
+        let cell = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                crate::receipt::RECEIPT_WIDTH,
+                crate::receipt::receipt_extent(),
+            ),
+        );
+        let type_rect = egui::Rect::from_min_size(egui::pos2(8.0, 20.0), egui::vec2(40.0, 12.0));
+        let drawn = crate::receipt::ReceiptDrawn {
+            glyph_rect: None,
+            name_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(8.0, 4.0),
+                egui::vec2(60.0, 14.0),
+            )),
+            type_rect: Some(type_rect),
+            range_rects: None,
+            entries: Vec::new(),
+            stacked: 75.0,
+        };
+
+        let glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::USER);
+        let labelled_band =
+            band_drawn_of_receipt(0, &col.column, &fallback, glyph, cell, cell, &frame, &drawn);
+        assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
+        assert_eq!(labelled_band.storage, None);
+        assert_eq!(labelled_band.type_rects, None);
+        assert_eq!(labelled_band.parts.kind, Some(type_rect));
+        assert_eq!(labelled_band.extent, crate::receipt::receipt_extent());
+        assert_eq!(labelled_band.stacked, 75.0);
+
+        let mut unlabelled = fallback;
+        unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
+        let fallback_glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE);
+        let unlabelled_band = band_drawn_of_receipt(
+            0,
+            &col.column,
+            &unlabelled,
+            fallback_glyph,
+            cell,
+            cell,
+            &frame,
+            &drawn,
+        );
+        assert_eq!(unlabelled_band.leaf.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.type_rects, None);
+        assert_eq!(unlabelled_band.parts.kind, Some(type_rect));
+    }
+
+    #[test]
+    fn prepare_column_meta_uses_catalogue_coordinate_and_unusable_fallback() {
+        let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
+            r#"[
+              {"x-finetype-label": "identity.person.email", "pattern": "^.+@.+$", "x-finetype-icon": "mail"}
+            ]"#,
+        )
+        .expect("catalogue parses");
+        let email_profile = brightfield_engine::ColumnProfile {
+            name: "email".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 10,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::Labelled {
+                label: "identity.person.email".to_owned(),
+                confidence: 0.99,
+                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+            },
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            normal.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::MAIL)
+        );
+
+        let coord_facts = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: Some("other".to_owned()),
+            coordinate: true,
+            rows: 10,
+            nulls: 0,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let coord = prepare_column_meta(&email_profile, None, Some(&coord_facts), Some(&catalogue));
+        assert_eq!(
+            coord.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::CURRENT_LOCATION)
+        );
+
+        let mut unusable_profile = email_profile;
+        unusable_profile.semantic = brightfield_engine::SemanticType::Unusable {
+            label: "identity.person.email".to_owned(),
+            confidence: 0.99,
+            checked: 10,
+            failed: 8,
+            first_failure: None,
+        };
+        let fallback = prepare_column_meta(&unusable_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            fallback.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
+        );
+    }
+
+    #[test]
+    fn preview_grid_pane_without_preview_source_does_not_draw_live_side_list() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+        assert!(
+            !app.charts.doc.tile_columns().is_empty(),
+            "opening fixture needs tile columns so live fallback would be visible"
+        );
+        app.charts
+            .doc
+            .show_typed_preview(crate::data_grid::GridPreview::of_typed(
+                "preview_step".to_owned(),
+                crate::data_grid::GridPage {
+                    window: 0..0,
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+            ));
+        let stale_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 60.0));
+        app.charts.doc.raster_rect = Some(stale_rect);
+        app.charts.doc.rehomed_plots = vec![Some(stale_rect)];
+
+        let table = node_move::held_profiles(app.moved.as_ref(), &app.protocol.doc.model).to_vec();
+        let ws = app.layout.live().workspace.clone();
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut side_scroll = 0.0;
+        let mut side_list_drawn = false;
+        let mut open_columns = BTreeSet::new();
+        let mut requests = Vec::new();
+        let mut affordances = Vec::new();
+        let mut panes_out = None;
+
+        let _ = ctx.run_ui(raw, |ui| {
+            let (panes, _, _) = draw_canvas_grid_pane(
+                ui,
+                ui.max_rect(),
+                &mut app.charts,
+                &table,
+                true,
+                None,
+                &ws,
+                Mode::Light,
+                None,
+                "Grid \u{b7} preview_step",
+                crate::app::GridLayout::Rows,
+                crate::app::GridScale::Auto,
+                crate::app::GridSort::default(),
+                &mut side_scroll,
+                &mut side_list_drawn,
+                &mut open_columns,
+                true,
+                None,
+                &mut requests,
+                &mut affordances,
+            );
+            panes_out = Some(panes);
+        });
+
+        let panes = panes_out.expect("pane drawn");
+        assert!(!side_list_drawn);
+        assert!(panes.page.is_none());
+        assert!(app.charts.doc.rehomed_plots.is_empty());
+        assert!(app.charts.doc.column_list_drawn.is_none());
+        assert!(app.charts.doc.raster_rect.is_none());
+    }
+
+    #[test]
+    fn drawn_as_keeps_columns_layout_when_statement_overlay_has_no_typed_rows() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+        app.set_grid_layout(crate::app::GridLayout::List);
+        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::List);
+
+        app.overlay = Some(Overlay::Statement(StatementCard::new(String::new(), None)));
+        assert_eq!(
+            app.drawn_grid_layout(),
+            crate::app::GridLayout::List,
+            "opening the statement overlay before typed rows land must preserve List"
+        );
+
+        app.charts
+            .doc
+            .show_typed_preview(crate::data_grid::GridPreview::of_typed(
+                "query_step".to_owned(),
+                crate::data_grid::GridPage {
+                    window: 0..0,
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+            ));
+        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::Rows);
+    }
+
+    #[test]
+    fn histogram_x_scale_gates_on_histogram_and_prefers_tile_facts() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let app = MeridianApp::headless(boot, Mode::Light);
+
+        let facts_map = app.charts.doc.column_facts();
+        let tile_columns = app.charts.doc.tile_columns();
+        let catalogue = app.charts.doc.catalogue();
+        let lon_idx = tile_columns
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, f)| f.column == "longitude")
+            .map(|(i, _)| i)
+            .expect("longitude has a histogram tile past the hero");
+        let lon_profile = app
+            .protocol
+            .doc
+            .model
+            .source()
+            .expect("source")
+            .profiles
+            .iter()
+            .find(|p| p.name == "longitude")
+            .expect("longitude profile");
+        let lon_facts = column_meta_facts(Some(lon_idx), tile_columns, &facts_map, "longitude");
+        let lon_meta = prepare_column_meta(lon_profile, Some(lon_idx), lon_facts, catalogue);
+        assert!(
+            lon_meta.is_histogram,
+            "tile_columns must supply longitude's binned-histogram tile instead of point-map"
+        );
+        let lon_plot = app.charts.doc.composed.plots.get(lon_idx);
+        assert!(histogram_x_scale(lon_plot, lon_meta.is_histogram).is_some());
+        assert!(histogram_x_scale(lon_plot, false).is_none());
     }
 
     #[test]

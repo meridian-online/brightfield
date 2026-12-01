@@ -444,6 +444,29 @@ impl ChartItem {
         }
         vec![entry, reset]
     }
+
+    /// The vertical height consumed by the chart toolbar row and run-state pill
+    /// before [`ChartItem::ui`] lays out the dashboard raster beneath them.
+    pub(crate) fn header_height(doc: &ChartDoc, ui: &mut egui::Ui, width: f32, mode: Mode) -> f32 {
+        let entries = Self::toolbar_entries(doc);
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("chart-toolbar-sizing")
+                .max_rect(egui::Rect::from_min_size(
+                    ui.max_rect().min,
+                    egui::vec2(width.max(1.0), ui.max_rect().height().max(1.0)),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .sizing_pass()
+                .invisible(),
+        );
+        let start_y = probe.cursor().min.y;
+        let _ = chrome::Toolbar::new(&entries).show(&mut probe, mode);
+        if let Some(state) = doc.composed.run_state {
+            run_state_pill(&mut probe, state);
+        }
+        (probe.cursor().min.y - start_y).max(0.0)
+    }
     /// The pointer gesture machine: the brush drag, the pan, the wheel zoom
     /// and the settled navigation's one re-query.
     ///
@@ -469,11 +492,11 @@ impl ChartItem {
         // the offset, and takes a gesture's latched origin when there is one —
         // read its docs for why a frame and a gesture answer differently.
         let at = ctx.input(|i| i.pointer.hover_pos());
-        let views = doc.pane_views;
         let page_of = |latched: Option<egui::Vec2>| {
-            crate::app::page_offset(views, raster, latched, at).map(|by| page_at(raster, by))
+            doc.page_offset_at(raster, latched, at)
+                .map(|by| page_at(raster, by))
         };
-        let frame_by = crate::app::page_offset(views, raster, None, at);
+        let frame_by = doc.page_offset_at(raster, None, at);
         let frame_page = page_of(None);
         let drag_page = page_of(self.drag.map(|d| d.by));
         let pan_page = page_of(self.pan.map(|p| p.by));
@@ -1438,12 +1461,37 @@ impl Item<ChartDoc> for ChartItem {
             // reach rather than a second copy of pixels already there.
             if let Some(view) = doc.pane_views {
                 if let Some(texture) = doc.canvas_texture() {
-                    ui.painter().with_clip_rect(view.second).image(
-                        texture,
-                        rect.translate(view.moved(rect)),
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
+                    let painter = ui.painter().with_clip_rect(view.second);
+                    if !doc.rehomed_plots.is_empty() {
+                        #[allow(clippy::cast_precision_loss)]
+                        let w = (doc.composed.width as f32).max(1.0);
+                        #[allow(clippy::cast_precision_loss)]
+                        let h = (doc.composed.height as f32).max(1.0);
+                        for (i, plot) in doc.composed.plots.iter().enumerate() {
+                            let Some(Some(target_rect)) = doc.rehomed_plots.get(i) else {
+                                continue;
+                            };
+                            if !target_rect.intersects(view.second) {
+                                continue;
+                            }
+                            #[allow(clippy::cast_possible_truncation)]
+                            let uv = egui::Rect::from_min_max(
+                                egui::pos2(plot.rect.x as f32 / w, plot.rect.y as f32 / h),
+                                egui::pos2(
+                                    (plot.rect.x + plot.rect.width) as f32 / w,
+                                    (plot.rect.y + plot.rect.height) as f32 / h,
+                                ),
+                            );
+                            painter.image(texture, *target_rect, uv, egui::Color32::WHITE);
+                        }
+                    } else {
+                        painter.image(
+                            texture,
+                            rect.translate(view.moved(rect)),
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    }
                 }
             }
             // **Each histogram tile's own scale switch**, drawn over the page
@@ -1545,9 +1593,39 @@ impl Item<ChartDoc> for ChartItem {
             if textured {
                 if let Some((page, r)) = ink {
                     let tokens = overlay_tokens(mode);
-                    let mut painter = EguiOverlay::new(ui, page);
-                    painter.fill_rect(r, Color::from_token(tokens.brush_fill));
-                    painter.stroke_rect(r, Color::from_token(tokens.brush_border), 1.0);
+                    let overlay_clip = doc.pane_views.map(|views| {
+                        let drag_plot = self.drag.map(|d| d.plot);
+                        let is_second = drag_plot.is_some_and(|idx| {
+                            if !doc.rehomed_plots.is_empty() {
+                                doc.rehomed_plots.get(idx).and_then(|rect| *rect).is_some()
+                            } else {
+                                #[allow(clippy::cast_possible_truncation)]
+                                let cx = doc
+                                    .composed
+                                    .plots
+                                    .get(idx)
+                                    .map_or(0.0, |p| (p.rect.x + p.rect.width / 2.0) as f32);
+                                views.second_draws(cx)
+                            }
+                        });
+                        if is_second {
+                            views.second
+                        } else {
+                            views.first
+                        }
+                    });
+                    if let Some(clip) = overlay_clip {
+                        ui.scope(|ui| {
+                            ui.shrink_clip_rect(clip);
+                            let mut painter = EguiOverlay::new(ui, page);
+                            painter.fill_rect(r, Color::from_token(tokens.brush_fill));
+                            painter.stroke_rect(r, Color::from_token(tokens.brush_border), 1.0);
+                        });
+                    } else {
+                        let mut painter = EguiOverlay::new(ui, page);
+                        painter.fill_rect(r, Color::from_token(tokens.brush_fill));
+                        painter.stroke_rect(r, Color::from_token(tokens.brush_border), 1.0);
+                    }
                 } else if hovered {
                     // The hover crosshair — the chart's own ink layer, matched
                     // to the raster's palette rather than the chrome's, and
@@ -1566,11 +1644,37 @@ impl Item<ChartDoc> for ChartItem {
                                 Mode::Dark => INK_DARK.focus,
                             };
                             let stroke = Color::from_token_alpha(focus, 0.9);
-                            let mut painter = EguiOverlay::new(ui, page);
-                            for (a, b) in segments {
-                                painter.line(a, b, stroke, 1.0);
+                            let paint_crosshair = |ui: &mut egui::Ui| {
+                                let mut painter = EguiOverlay::new(ui, page);
+                                for (a, b) in segments {
+                                    painter.line(a, b, stroke, 1.0);
+                                }
+                                painter.fill_circle(p, 3.0, stroke);
+                            };
+                            let crosshair_clip = doc.pane_views.and_then(|views| {
+                                (!doc.rehomed_plots.is_empty()).then(|| {
+                                    let is_second =
+                                        plot_at(&doc.composed.plots, p).is_some_and(|idx| {
+                                            doc.rehomed_plots
+                                                .get(idx)
+                                                .and_then(|rect| *rect)
+                                                .is_some()
+                                        });
+                                    if is_second {
+                                        views.second
+                                    } else {
+                                        views.first
+                                    }
+                                })
+                            });
+                            if let Some(clip) = crosshair_clip {
+                                ui.scope(|ui| {
+                                    ui.shrink_clip_rect(clip);
+                                    paint_crosshair(ui);
+                                });
+                            } else {
+                                paint_crosshair(ui);
                             }
-                            painter.fill_circle(p, 3.0, stroke);
                         }
                     }
                     set_surface_cursor(ui.ctx(), SurfaceCursor::Grab);
@@ -1710,7 +1814,7 @@ fn composed_scale_type(plot: &PlotHandle, axis: PlotAxis) -> ScaleType {
 /// columns rather than from the tile's declared shape, so a generator that
 /// emitted the device transposed puts the switch on the transposed axis
 /// instead of writing `xScale` at a `y` axis's bins.
-fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
+pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
     if plot.x_column.as_deref() == Some(column) {
         Some(PlotAxis::X)
     } else if plot.y_column.as_deref() == Some(column) {
@@ -2008,6 +2112,44 @@ fn draw_normalise_switch(
     ))
 }
 
+/// Resolve whether plot `i`'s overlay switch belongs in the second view (vs
+/// the first/unsplit view) and the pane clip rect it should paint into. Returns
+/// `None` when a re-homed plot is off-screen or its view pane is empty.
+fn plot_switch_clip(
+    doc: &ChartDoc,
+    i: usize,
+    plot: &PlotHandle,
+    laid: egui::Rect,
+) -> Option<(bool, egui::Rect)> {
+    let Some(views) = doc.pane_views else {
+        return Some((false, laid));
+    };
+    if !doc.rehomed_plots.is_empty() {
+        return match doc.rehomed_plots.get(i).and_then(|r| *r) {
+            Some(target) => target
+                .intersects(views.second)
+                .then_some((true, views.second)),
+            None => {
+                #[allow(clippy::cast_possible_truncation)]
+                let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+                (!views.second_draws(centre) && views.first.is_positive())
+                    .then_some((false, views.first))
+            }
+        };
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+    let is_second = views.second_draws(centre);
+    Some((
+        is_second,
+        if is_second { views.second } else { views.first },
+    ))
+}
+
+fn is_bare_sparkline(plot: &PlotHandle) -> bool {
+    plot.axes.x.is_none() && plot.rect.height <= f64::from(crate::column_list::LINE_HEIGHT)
+}
+
 /// **Every grouped histogram's normalise control on this page**, drawn and
 /// recorded, with the pick the pointer made on this frame.
 ///
@@ -2028,22 +2170,20 @@ fn draw_normalise_switches(
     mode: Mode,
     switches: &[ScaleSwitchDrawn],
 ) -> (Vec<NormaliseSwitchDrawn>, Option<(usize, StackOffset)>) {
-    let views = doc.pane_views;
     let laid = ui.clip_rect();
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
+        if is_bare_sparkline(plot) {
+            continue;
+        }
         let Some(group) = plot.group_column.as_deref() else {
             continue;
         };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
+        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
+            continue;
         };
+        let tile = doc.plot_window_rect_at(page, i, plot);
         let right = switches
             .iter()
             .find(|s| s.plot == i)
@@ -2225,22 +2365,20 @@ fn draw_regions_switches(
     let Some(live) = doc.live_dashboard() else {
         return (Vec::new(), None);
     };
-    let views = doc.pane_views;
     let laid = ui.clip_rect();
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
+        if is_bare_sparkline(plot) {
+            continue;
+        }
         if !live.offers_regions_switch(plot) {
             continue;
         }
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
+        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
+            continue;
         };
+        let tile = doc.plot_window_rect_at(page, i, plot);
         // A count of rows past the end of x drawn at the right is written at
         // the right of this row, where the switch would sit; one at the left
         // leaves the corner free. The low end is at the right on an axis that
@@ -2378,14 +2516,15 @@ fn draw_scale_switches(
         let Some(axis) = binned_axis(plot, &facts.column) else {
             continue;
         };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
+        let Some((is_second, clip)) = plot_switch_clip(doc, i, plot, laid) else {
+            continue;
         };
+        if is_second
+            && views.is_some_and(|view| matches!(view.split, crate::app::PaneSplit::Rehomed { .. }))
+        {
+            continue;
+        }
+        let tile = doc.plot_window_rect_at(page, i, plot);
         let subject = SwitchSubject {
             plot: i,
             column: &facts.column,
@@ -2411,7 +2550,9 @@ fn draw_scale_switches(
 /// logical pixels), if any.
 pub(crate) fn plot_at(plots: &[PlotHandle], p: kurbo::Point) -> Option<usize> {
     plots.iter().position(|plot| {
-        p.x >= plot.rect.x
+        plot.rect.width > 0.0
+            && plot.rect.height > 0.0
+            && p.x >= plot.rect.x
             && p.x <= plot.rect.x + plot.rect.width
             && p.y >= plot.rect.y
             && p.y <= plot.rect.y + plot.rect.height

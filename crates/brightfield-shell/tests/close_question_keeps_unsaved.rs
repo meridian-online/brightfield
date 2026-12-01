@@ -396,47 +396,23 @@ impl Session {
         );
     }
 
-    /// Put the grid in its columns layout, where each histogram tile is on
-    /// screen with its scale switch.
-    fn transpose(&mut self) {
-        use brightfield_shell::app::GridLayout;
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by a click.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self
             .app
             .chart_doc()
             .scale_switches
             .iter()
             .find(|s| s.column == column)
             .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
         self.settle();
-        assert!(self.marked(), "the throw on {column}'s tile left no mark");
+        assert!(self.marked(), "setting {column}'s x scale left no mark");
     }
 
     /// Save through the chart palette, as a person does.
@@ -909,7 +885,6 @@ fn more_edits_than_the_card_lists_end_in_a_count_and_the_card_is_no_taller() {
     let mut many = Session::open("ac6-many");
     many.put("median_income", ShelfChannel::X);
     many.put("median_house_value", ShelfChannel::Colour);
-    many.transpose();
     many.throw("population", ScaleType::Log);
     many.throw("avg_occupancy", ScaleType::Log);
     many.request_close();

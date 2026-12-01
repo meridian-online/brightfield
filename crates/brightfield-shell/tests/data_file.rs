@@ -157,7 +157,7 @@ impl Window {
             .expect("the grid pane's header band drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Columns)
+            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
             .expect("the switch offers a columns state")
             .1
             .center();
@@ -168,7 +168,7 @@ impl Window {
         self.settle();
         assert_eq!(
             self.app.grid_layout(),
-            brightfield_shell::app::GridLayout::Columns,
+            brightfield_shell::app::GridLayout::Charts,
             "the click at {at:?} did not throw the switch, so no tile past the \
              hero is on screen"
         );

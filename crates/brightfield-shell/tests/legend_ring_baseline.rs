@@ -367,7 +367,7 @@ fn the_ring_at_the_right_on_columns_light_baseline() {
     right_baseline(
         "legend_ring_right_columns_light",
         Mode::Light,
-        GridLayout::Columns,
+        GridLayout::Charts,
     );
 }
 
@@ -377,7 +377,7 @@ fn the_ring_at_the_right_on_columns_dark_baseline() {
     right_baseline(
         "legend_ring_right_columns_dark",
         Mode::Dark,
-        GridLayout::Columns,
+        GridLayout::Charts,
     );
 }
 

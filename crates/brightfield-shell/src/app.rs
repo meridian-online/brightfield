@@ -54,7 +54,7 @@
 //! declare one now, and [`brightfield_workbench::audit`] is what makes that true
 //! rather than remembered.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_engine::coordinator::{Coordinator, Interaction};
 use brightfield_engine::nearest::{NearestProbe, NearestRead};
@@ -476,7 +476,7 @@ pub struct HoverReadout {
 /// cannot be typed by a crate that does not exist from where it is written.
 /// One enum, one serialised spelling, and the canvas goes on reading it under
 /// the name it always used.
-pub use brightfield_workbench::persist::GridLayout;
+pub use brightfield_workbench::persist::{GridLayout, GridScale, GridSort, SortField};
 
 /// **The grid pane's layout switch, as the last frame drew it.**
 ///
@@ -496,6 +496,19 @@ pub struct LayoutSwitchDrawn {
     pub active: GridLayout,
     /// The words the control offers on hover, verbatim. The same `String` is
     /// handed to the tooltip, so the two cannot drift.
+    pub hover: String,
+}
+
+/// **The grid pane's scale switch, as the last frame drew it.**
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridScaleSwitchDrawn {
+    /// The control's outer rect — the box the hover text is offered over.
+    pub rect: egui::Rect,
+    /// One entry per offered state, in draw order, each paired with its hit rect.
+    pub states: Vec<(GridScale, egui::Rect)>,
+    /// The choice active in the columns view this frame.
+    pub active: GridScale,
+    /// Hover tooltip text matching what was registered for the control.
     pub hover: String,
 }
 
@@ -694,6 +707,9 @@ struct KeptShelfEdit {
     /// How many of [`ChartDoc::pending_edits`] keeping it added, which undo
     /// takes off the end again.
     added: usize,
+    /// Whether the spec snapshot in `before` was stacked by
+    /// [`LiveDashboard::set_column_stack`].
+    stacked: bool,
     /// For a step back, the unsaved change it went over, which undo puts back
     /// whole; `None` for a column kept.
     unstep: Option<Unstep>,
@@ -923,6 +939,7 @@ pub(crate) struct ChartStash {
     unread_chart: Option<std::path::PathBuf>,
     protocol_tables: Vec<String>,
     drawn_over: Option<crate::dashboard_file::DrawnOver>,
+    active_selections: Vec<(String, ComponentPath)>,
 }
 
 /// The chart view's **document**: the composited dashboard, the canvas it
@@ -1002,6 +1019,13 @@ pub struct ChartDoc {
     /// control that is no longer there, and names one in
     /// [`MeridianApp::named_controls`](crate::window::MeridianApp::named_controls).
     pub grid_layout_switch: Option<LayoutSwitchDrawn>,
+    /// The grid pane header's scale switch (`auto · linear · log · symlog`),
+    /// drawn in columns views (`List` and `Charts`) and cleared at the head of
+    /// each frame in [`Self::begin_controls_frame`].
+    pub grid_scale_switch: Option<GridScaleSwitchDrawn>,
+    /// **Sortable heading strip** drawn above the column list or chart rows on
+    /// the last frame, in window-space logical points.
+    pub column_heading_strip: Option<crate::column_rows::HeadingStripDrawn>,
     /// **What the transposed layout's rows stated**, in tile order, one entry
     /// per row the last frame drew.
     ///
@@ -1011,6 +1035,17 @@ pub struct ChartDoc {
     /// numbers. Empty on a frame that drew the file's rows instead, and
     /// emptied rather than left standing for the reason above.
     pub transposed_rows: Vec<crate::column_header::ColumnBandDrawn>,
+    /// **Full chart-row geometry** recorded by `column_rows` on the last frame,
+    /// in the active sort order.
+    pub column_rows_drawn: Vec<crate::column_rows::ChartRowDrawn>,
+    /// **Column list geometry** recorded by `column_list` on the last frame
+    /// when in List layout.
+    pub column_list_drawn: Option<crate::column_list::ColumnListDrawn>,
+    /// **Per-plot re-homed target rects** in window coordinates for plots drawn
+    /// inside `pane_views.second` in sorted or custom row layouts. Indexed
+    /// identically to `composed.plots`. When empty, `PaneViews::moved` applies
+    /// uniformly as before.
+    pub rehomed_plots: Vec<Option<egui::Rect>>,
     /// **Which density the grid pane's column header band draws at**, or
     /// `None` for the plain header this module drew before the band existed.
     ///
@@ -1276,6 +1311,8 @@ pub struct ChartDoc {
     /// have a height floor: the page grows past the pane and the canvas
     /// scrolls it. See [`crate::dashboard::row_stack_extent`].
     min_page_height: f32,
+    column_tile_height: Option<f32>,
+    plot_placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     /// How this document's picture was chosen, when a chart kind chose it —
     /// see [`Authored`]. Written by the open-a-data-file path, cleared by
     /// [`ChartDoc::open`] with the rest of the outgoing document's state.
@@ -1413,6 +1450,8 @@ pub struct ChartDoc {
     /// window cannot move one without the other and the band cannot describe
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    /// Cached FineType schema catalogue for the open document's bundle.
+    catalogue: Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>>,
     /// Which of them the inspector is showing, by index into
     /// [`Self::tile_columns`]. Set by a click on a tile, cleared with the
     /// document.
@@ -1691,7 +1730,12 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
+            grid_scale_switch: None,
+            column_heading_strip: None,
             transposed_rows: Vec::new(),
+            column_rows_drawn: Vec::new(),
+            column_list_drawn: None,
+            rehomed_plots: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
             wheel_taken: false,
@@ -1709,6 +1753,8 @@ impl ChartDoc {
             interval_slider_rects: Vec::new(),
             stacked_tiles: None,
             min_page_height: 0.0,
+            column_tile_height: None,
+            plot_placements: None,
             page_widths: (
                 crate::dashboard::HERO_WIDTH as f32,
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1739,6 +1785,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            catalogue: None,
             selected_tile: None,
             selected_untiled: None,
             canvas: CanvasSlot::new(host),
@@ -1783,7 +1830,12 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
+            grid_scale_switch: None,
+            column_heading_strip: None,
             transposed_rows: Vec::new(),
+            column_rows_drawn: Vec::new(),
+            column_list_drawn: None,
+            rehomed_plots: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
             wheel_taken: false,
@@ -1801,6 +1853,8 @@ impl ChartDoc {
             interval_slider_rects: Vec::new(),
             stacked_tiles: None,
             min_page_height: 0.0,
+            column_tile_height: None,
+            plot_placements: None,
             page_widths: (
                 crate::dashboard::HERO_WIDTH as f32,
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1831,6 +1885,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            catalogue: None,
             selected_tile: None,
             selected_untiled: None,
             canvas: CanvasSlot::headless(),
@@ -1904,6 +1959,8 @@ impl ChartDoc {
         // outgoing dashboard's two panes.
         self.stacked_tiles = None;
         self.min_page_height = 0.0;
+        self.column_tile_height = None;
+        self.plot_placements = None;
         self.page_widths = (
             crate::dashboard::HERO_WIDTH as f32,
             crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1925,7 +1982,12 @@ impl ChartDoc {
         self.grid_foot = crate::grid_foot::FootState::default();
         self.grid_preview = None;
         self.grid_layout_switch = None;
+        self.grid_scale_switch = None;
+        self.column_heading_strip = None;
         self.transposed_rows = Vec::new();
+        self.column_rows_drawn = Vec::new();
+        self.column_list_drawn = None;
+        self.rehomed_plots = Vec::new();
         self.gesture_latched = false;
         self.gesture_ink = None;
         // …and the readout named a row of the replaced document's table. Left
@@ -1982,6 +2044,7 @@ impl ChartDoc {
             unread_chart: self.unread_chart.take(),
             protocol_tables: std::mem::take(&mut self.protocol_tables),
             drawn_over: self.drawn_over.take(),
+            active_selections: std::mem::take(&mut self.active_selections),
         }
     }
 
@@ -1995,13 +2058,32 @@ impl ChartDoc {
         self.unread_chart = stash.unread_chart;
         self.protocol_tables = stash.protocol_tables;
         self.drawn_over = stash.drawn_over;
+        self.active_selections = stash.active_selections;
         self.wire_watch();
     }
 
     /// Put a live, session-holding dashboard behind this document — the boot
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
+        self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
+    }
+
+    /// Take the live dashboard out of this document so it can be parked back in
+    /// the session cache when moving between nodes.
+    pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
+        self.live.take()
+    }
+
+    /// Take the document's active selection handles out for session parking.
+    pub(crate) fn take_active_selections(&mut self) -> Vec<(String, ComponentPath)> {
+        std::mem::take(&mut self.active_selections)
+    }
+
+    /// Restore previously parked active selection handles after attaching the
+    /// session.
+    pub(crate) fn restore_active_selections(&mut self, selections: Vec<(String, ComponentPath)>) {
+        self.active_selections = selections;
     }
 
     /// Whether a live session is behind this document — whether gestures can
@@ -2887,7 +2969,7 @@ impl ChartDoc {
                 } else {
                     facts.column.clone()
                 };
-                Some((plot.path.clone(), name))
+                Some((self.canonical_plot_path(&plot.path), name))
             })
             .collect()
     }
@@ -2929,7 +3011,7 @@ impl ChartDoc {
     /// follow: the edit and the tile it was made on, by the column the tile
     /// draws, or by the plot's path for a plot no tile is recorded for.
     fn describe_edit(&self, edit: &ChartEdit) -> String {
-        let plot = edit.plot_path();
+        let plot = self.live_plot_path(edit.plot_path());
         let tile = self
             .composed
             .plots
@@ -2940,6 +3022,48 @@ impl ChartDoc {
             Some(facts) => format!("{} on the {} tile", edit.summary(), facts.column),
             None => format!("{} on the plot at {plot}", edit.summary()),
         }
+    }
+
+    fn is_column_stacked(&self) -> bool {
+        self.drawn_over.is_none()
+            && !self.tile_columns.is_empty()
+            && self
+                .live
+                .as_ref()
+                .is_some_and(LiveDashboard::is_column_stacked)
+    }
+
+    fn canonical_plot_path(&self, path: &str) -> String {
+        if self.is_column_stacked() {
+            crate::pipeline::canonical_path_for_stacked(path)
+        } else {
+            path.to_string()
+        }
+    }
+
+    fn live_plot_path(&self, path: &str) -> String {
+        if self.is_column_stacked() {
+            crate::pipeline::stacked_path_for_canonical(path)
+        } else {
+            path.to_string()
+        }
+    }
+
+    fn canonicalize_edit(&self, edit: ChartEdit) -> ChartEdit {
+        self.canonicalize_edit_for(
+            edit,
+            self.live
+                .as_ref()
+                .is_some_and(LiveDashboard::is_column_stacked),
+        )
+    }
+
+    fn canonicalize_edit_for(&self, mut edit: ChartEdit, stacked: bool) -> ChartEdit {
+        if self.drawn_over.is_none() && !self.tile_columns.is_empty() && stacked {
+            let next = crate::pipeline::canonical_path_for_stacked(edit.plot_path());
+            edit.plot_path_mut().0 = next;
+        }
+        edit
     }
 
     /// Lay the dashboard out into a box of `size` logical points and re-present
@@ -2992,7 +3116,9 @@ impl ChartDoc {
         let bound = live.set_hero_bound(f64::from((page - room).max(0.0)));
         let widths =
             live.set_page_widths(f64::from(self.page_widths.0), f64::from(self.page_widths.1));
-        if !live.set_viewport(box_) && !bound && !widths {
+        let tile_height = live.set_column_tile_height(self.column_tile_height.map(f64::from));
+        let placements = live.set_plot_placements(self.plot_placements.clone());
+        if !live.set_viewport(box_) && !bound && !widths && !tile_height && !placements {
             return false;
         }
         self.activity.begin(Activity::EngineQuery);
@@ -3145,7 +3271,9 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return false;
         };
-        let mut spec = live.spec().clone();
+        let stacked = live.is_column_stacked();
+        let mut spec = live.spec_without_grid_scales();
+        let clean_before = spec.clone();
         let edit = edit(path);
         if let Err(reason) = edit::apply(&mut spec, &edit) {
             self.interaction_fault = Some(ChartFault {
@@ -3157,15 +3285,16 @@ impl ChartDoc {
         // A pick of the state already showing writes the value the spec holds,
         // and that is not an edit: it rebuilds the page and leaves the file
         // exactly as it was.
-        let changed = spec != *live.spec();
-        match self.rebuild(spec) {
+        let changed = spec != clean_before;
+        match self.rebuild(spec, stacked) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
                 self.forget_gestures();
                 self.publish_grid_condition();
                 if changed {
-                    self.pending_edits.push(edit);
+                    let canonical = self.canonicalize_edit(edit);
+                    self.pending_edits.push(canonical);
                     // The shelf's snapshots are whole specs, so one older than
                     // this switch would take the switch back with it.
                     self.shelf_undo.seal();
@@ -3194,14 +3323,16 @@ impl ChartDoc {
     }
 
     /// **Load the page again from `spec`**, with what the window decided about
-    /// the page it replaces put back onto it: the viewport, the ink mode, and
-    /// the table's profiled columns the region names read.
+    /// the page it replaces put back onto it: the viewport, the ink mode, the
+    /// table's profiled columns the region names read, and `stacked` for
+    /// whether `spec` is currently stacked in columns layout.
     /// The engine session is the new load's, so a committed selection is not
     /// carried. `Err` with the engine's words for a spec it would not load or
     /// present. The one rebuild the tile switches and the shelf both take.
     fn rebuild(
         &mut self,
         spec: brightfield_spec::ast::Spec,
+        stacked: bool,
     ) -> Result<(LiveDashboard, Composed), String> {
         let Some(live) = self.live.as_ref() else {
             return Err("no live session is behind this chart".to_string());
@@ -3224,6 +3355,7 @@ impl ChartDoc {
             live.set_viewport(viewport);
             live.set_mode(mode);
             live.set_region_columns(region_columns);
+            live.set_column_stacked_flag(stacked);
             live.present().map(|composed| (live, composed))
         });
         self.activity.end(Activity::EngineQuery);
@@ -3268,20 +3400,9 @@ impl ChartDoc {
         {
             return false;
         }
-        let Some(path) = self
-            .composed
-            .plots
-            .get(plot)
-            .map(|h| ComponentPath(h.path.clone()))
-        else {
+        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
             return false;
         };
-        let kept_spec = match (&self.shelf_preview, &self.live) {
-            (Some(preview), _) => preview.kept.0.spec().clone(),
-            (None, Some(live)) => live.spec().clone(),
-            (None, None) => return false,
-        };
-        let mut spec = kept_spec;
         let put = match channel {
             ShelfChannel::X | ShelfChannel::Y => {
                 let axis = if channel == ShelfChannel::X {
@@ -3310,7 +3431,33 @@ impl ChartDoc {
             // The kept spec already has the column there.
             return self.drop_shelf_preview();
         }
-        self.install_shelf_preview(spec, channel, column.to_string(), None, edits)
+        self.install_shelf_preview(spec, channel, column.to_string(), None, edits, stacked)
+    }
+
+    /// Plot path, kept spec, and column-stack state for the page a shelf
+    /// preview edits: `preview.kept` when a preview is already up, or
+    /// `self.live` otherwise.
+    fn shelf_kept_target(
+        &self,
+        plot: usize,
+    ) -> Option<(ComponentPath, brightfield_spec::ast::Spec, bool)> {
+        match (&self.shelf_preview, &self.live) {
+            (Some(preview), _) => preview.kept.1.plots.get(plot).map(|h| {
+                (
+                    ComponentPath(h.path.clone()),
+                    preview.kept.0.spec_without_grid_scales(),
+                    preview.kept.0.is_column_stacked(),
+                )
+            }),
+            (None, Some(live)) => self.composed.plots.get(plot).map(|h| {
+                (
+                    ComponentPath(h.path.clone()),
+                    live.spec_without_grid_scales(),
+                    live.is_column_stacked(),
+                )
+            }),
+            (None, None) => None,
+        }
     }
 
     /// **Draw the page loaded from `spec` as the shelf's preview**, keeping the
@@ -3324,8 +3471,9 @@ impl ChartDoc {
         column: String,
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
+        stacked: bool,
     ) -> bool {
-        match self.rebuild(spec) {
+        match self.rebuild(spec, stacked) {
             Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
@@ -3387,21 +3535,28 @@ impl ChartDoc {
             self.drop_shelf_preview();
             return false;
         }
-        let before = preview.kept.0.spec();
+        let before = preview.kept.0.spec_without_grid_scales();
+        let stacked = preview.kept.0.is_column_stacked();
         let words = format!(
             "{}{}",
-            self.shelf_words(plot, channel, before, column),
-            self.range_note(plot, channel, before, &preview.edits)
+            Self::shelf_words(plot, channel, &preview.kept.1, &before, column),
+            self.range_note(plot, channel, &preview.kept.1, &before, &preview.edits)
         );
         self.shelf_undo.push(
-            before.clone(),
+            before,
             KeptShelfEdit {
                 words,
                 added: preview.edits.len(),
+                stacked,
                 unstep: None,
             },
         );
-        self.pending_edits.extend(preview.edits);
+        let canonical: Vec<ChartEdit> = preview
+            .edits
+            .into_iter()
+            .map(|e| self.canonicalize_edit_for(e, stacked))
+            .collect();
+        self.pending_edits.extend(canonical);
         // The preview's page, drawn from a fresh session, is now the kept one.
         self.forget_gestures();
         true
@@ -3434,7 +3589,8 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return false;
         };
-        let before = live.spec().clone();
+        let stacked = live.is_column_stacked();
+        let before = live.spec_without_grid_scales();
         let (spec, applied) = match Self::axis_row_written(&before, &path, edit) {
             Ok(Some(written)) => written,
             Ok(None) => return false,
@@ -3459,7 +3615,7 @@ impl ChartDoc {
             String::new()
         };
         let added = applied.len();
-        match self.rebuild(spec) {
+        match self.rebuild(spec, stacked) {
             Ok((live, composed)) => {
                 // The plot is read where the rebuilt page holds it: a legend
                 // moved below wraps the plot in a `vconcat`, and one moved from
@@ -3482,10 +3638,15 @@ impl ChartDoc {
                             edit.row
                         ),
                         added,
+                        stacked,
                         unstep: None,
                     },
                 );
-                self.pending_edits.extend(applied);
+                let canonical: Vec<ChartEdit> = applied
+                    .into_iter()
+                    .map(|e| self.canonicalize_edit(e))
+                    .collect();
+                self.pending_edits.extend(canonical);
                 self.canvas.invalidate();
                 true
             }
@@ -3512,18 +3673,8 @@ impl ChartDoc {
     /// has draws the chart as it was. Returns whether the page drawn changed.
     pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
         self.return_to_now();
-        let Some(path) = self
-            .composed
-            .plots
-            .get(plot)
-            .map(|h| ComponentPath(h.path.clone()))
-        else {
+        let Some((path, kept_spec, stacked)) = self.shelf_kept_target(plot) else {
             return false;
-        };
-        let kept_spec = match (&self.shelf_preview, &self.live) {
-            (Some(preview), _) => preview.kept.0.spec().clone(),
-            (None, Some(live)) => live.spec().clone(),
-            (None, None) => return false,
         };
         match Self::axis_row_written(&kept_spec, &path, edit) {
             Ok(Some((spec, applied))) => self.install_shelf_preview(
@@ -3532,6 +3683,7 @@ impl ChartDoc {
                 String::new(),
                 Some(edit.row),
                 applied,
+                stacked,
             ),
             Ok(None) => self.drop_shelf_preview(),
             Err(refusal) => {
@@ -3756,6 +3908,7 @@ impl ChartDoc {
         &self,
         plot: usize,
         channel: ShelfChannel,
+        composed: &Composed,
         before: &brightfield_spec::ast::Spec,
         edits: &[ChartEdit],
     ) -> String {
@@ -3764,7 +3917,7 @@ impl ChartDoc {
             | ChartEdit::SetPlotAttribute { key, .. } => key.ends_with("Domain"),
             _ => false,
         });
-        let Some(handle) = self.composed.plots.get(plot) else {
+        let Some(handle) = composed.plots.get(plot) else {
             return String::new();
         };
         // Only an axis has a range: a column put on colour takes the old
@@ -3910,14 +4063,13 @@ impl ChartDoc {
     /// held no column reads `none` and one that held an expression reads
     /// [`crate::shelf::AN_EXPRESSION`].
     fn shelf_words(
-        &self,
         plot: usize,
         channel: ShelfChannel,
+        composed: &Composed,
         before: &brightfield_spec::ast::Spec,
         column: &str,
     ) -> String {
-        let held = self
-            .composed
+        let held = composed
             .plots
             .get(plot)
             .and_then(|h| edit::plot_at_path(before, &h.path))
@@ -3952,7 +4104,7 @@ impl ChartDoc {
         self.drop_shelf_preview();
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
-        match self.rebuild(before.clone()) {
+        match self.rebuild(before.clone(), edit.stacked) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
@@ -3961,6 +4113,7 @@ impl ChartDoc {
                 let KeptShelfEdit {
                     words,
                     added,
+                    stacked: _,
                     unstep,
                 } = edit;
                 if let Some(unstep) = unstep {
@@ -4107,7 +4260,7 @@ impl ChartDoc {
                 return false;
             }
         };
-        match self.rebuild(spec) {
+        match self.rebuild(spec, false) {
             Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
@@ -4194,7 +4347,8 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
-        let before = shown.kept.0.spec().clone();
+        let before = shown.kept.0.spec_without_grid_scales();
+        let stacked = shown.kept.0.is_column_stacked();
         let words = format!(
             "stepped back to the version {} at {}",
             crate::versions::as_words(kind),
@@ -4209,6 +4363,7 @@ impl ChartDoc {
             KeptShelfEdit {
                 words,
                 added: 0,
+                stacked,
                 unstep: Some(unstep),
             },
         );
@@ -4243,6 +4398,9 @@ impl ChartDoc {
     pub fn begin_grid_frame(&mut self) {
         self.table_drawn = None;
         self.tables_filed = 0;
+        self.column_rows_drawn.clear();
+        self.column_list_drawn = None;
+        self.rehomed_plots.clear();
     }
 
     /// Where the inspector's Column section drew the selected column's
@@ -4268,6 +4426,8 @@ impl ChartDoc {
         self.controls.clear();
         self.column_bar = None;
         self.grid_layout_switch = None;
+        self.grid_scale_switch = None;
+        self.column_heading_strip = None;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {
@@ -5018,6 +5178,86 @@ impl ChartDoc {
         self.min_page_height = height;
     }
 
+    /// Hold each column tile at `height` during layout when `Some`, or restore
+    /// proportional stretching when `None`.
+    pub fn set_column_tile_height(&mut self, height: Option<f32>) {
+        self.column_tile_height = height;
+    }
+
+    /// Whether this document is a live generated tile grid rather than a
+    /// non-tile, saved `drawn_over`, or historical `version_shown` view.
+    #[must_use]
+    pub(crate) fn supports_plot_placements(&self) -> bool {
+        !self.tile_columns.is_empty() && self.drawn_over.is_none() && self.version_shown.is_none()
+    }
+
+    /// Set partial/re-homed per-plot placements for scoped list/wide-grid
+    /// compositions (`None` restores standard full composition).
+    pub(crate) fn set_plot_placements(
+        &mut self,
+        placements: Option<Vec<crate::pipeline::PlotPlacement>>,
+    ) {
+        self.plot_placements = if self.supports_plot_placements() {
+            placements
+        } else {
+            None
+        };
+    }
+
+    /// Window-space rect where plot `index` is drawn, respecting per-plot
+    /// re-homing in [`Self::rehomed_plots`] when active.
+    #[must_use]
+    pub fn plot_window_rect_at(
+        &self,
+        page: egui::Rect,
+        index: usize,
+        plot: &crate::pipeline::PlotHandle,
+    ) -> egui::Rect {
+        if let Some(Some(rect)) = self.rehomed_plots.get(index) {
+            return *rect;
+        }
+        if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
+            return egui::Rect::NOTHING;
+        }
+        plot_window_rect(page, self.pane_views, plot)
+    }
+
+    /// Page-to-window translation for pointer position `at`, accounting for
+    /// per-plot re-homing in [`Self::rehomed_plots`] when active.
+    #[must_use]
+    pub fn page_offset_at(
+        &self,
+        page: egui::Rect,
+        latched: Option<egui::Vec2>,
+        at: Option<egui::Pos2>,
+    ) -> Option<egui::Vec2> {
+        if let Some(by) = latched {
+            return Some(by);
+        }
+        if !self.rehomed_plots.is_empty() {
+            if let Some(views) = self.pane_views {
+                let at = at?;
+                if views.second.contains(at) {
+                    for (i, target) in self.rehomed_plots.iter().enumerate() {
+                        let Some(target_rect) = target else {
+                            continue;
+                        };
+                        if target_rect.contains(at) {
+                            let plot = self.composed.plots.get(i)?;
+                            #[allow(clippy::cast_possible_truncation)]
+                            let raster_plot_min =
+                                page.min + egui::vec2(plot.rect.x as f32, plot.rect.y as f32);
+                            return Some(target_rect.min - raster_plot_min);
+                        }
+                    }
+                    return None;
+                }
+                return views.first.contains(at).then_some(egui::Vec2::ZERO);
+            }
+        }
+        page_offset(self.pane_views, page, latched, at)
+    }
+
     /// Lay the page's hero out `hero` points wide and its tiles `tile` points
     /// wide, as declared widths a constrained `hconcat` shares its residual by
     /// — the pair [`Self::reflow_to`] writes on the live spec.
@@ -5028,6 +5268,122 @@ impl ChartDoc {
     /// a hero at the wrong share of the page.
     pub fn set_page_widths(&mut self, hero: f32, tile: f32) {
         self.page_widths = (hero, tile);
+    }
+
+    /// Switch between stacking the tiles of a generated multi-tile dashboard
+    /// vertically (including plot 0) and placing plot 0 beside the column,
+    /// returning whether the composition changed.
+    pub fn set_column_stack(&mut self, stack: bool) -> bool {
+        if self.drawn_over.is_some() || self.tile_columns.is_empty() {
+            return false;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        let Some(remap) = live.set_column_stack(stack) else {
+            return false;
+        };
+        for (_, contrib) in &mut self.active_selections {
+            if let Some(next) = remap.get(&contrib.0) {
+                contrib.0.clone_from(next);
+            }
+        }
+        let _ = live.set_plot_placements(self.plot_placements.clone());
+        self.activity.begin(Activity::EngineQuery);
+        let presented = live.present();
+        self.activity.end(Activity::EngineQuery);
+        match presented {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                eprintln!("warning: column stack reshape re-composite failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// Synchronise ephemeral x-scale overrides and x-axis title suppression on
+    /// column tiles drawn in the grid's columns view. Passing `None` restores
+    /// any prior transient overrides without mutating saved specs or pending edits.
+    pub fn sync_grid_scales(&mut self, view: Option<(GridScale, usize, &[ColumnProfile])>) -> bool {
+        if self.drawn_over.is_some() || self.version_shown.is_some() {
+            self.plot_placements = None;
+            return false;
+        }
+        if view.is_none() && self.tile_columns.len() <= crate::pipeline::WIDE_GRID_TILE_LIMIT {
+            self.plot_placements = None;
+        } else if view.is_some() && self.tile_columns.is_empty() {
+            self.plot_placements = None;
+            return false;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if live.names_charts() {
+            return false;
+        }
+        let mut targets = BTreeMap::new();
+        if let Some((chosen, skip, table)) = view {
+            let moments_by_col: std::collections::HashMap<
+                &str,
+                Option<&brightfield_engine::ColumnMoments>,
+            > = table
+                .iter()
+                .map(|p| (p.name.as_str(), p.moments.as_ref()))
+                .collect();
+            for (i, facts) in self.tile_columns.iter().enumerate().skip(skip) {
+                let Some(plot) = self.composed.plots.get(i) else {
+                    continue;
+                };
+                targets.insert(
+                    (plot.path.clone(), "xLabel".to_string()),
+                    crate::pipeline::GridAttrTarget::Value(Some(
+                        brightfield_spec::ast::SpecValue::Null,
+                    )),
+                );
+                if facts.tile.as_deref() != Some(crate::chart_kinds::BINNED_HISTOGRAM.as_str()) {
+                    continue;
+                }
+                let Some(axis) = crate::chart_item::binned_axis(plot, &facts.column) else {
+                    continue;
+                };
+                let Some(key) = plot_scale_key(axis) else {
+                    continue;
+                };
+                let moments = moments_by_col
+                    .get(facts.column.as_str())
+                    .copied()
+                    .flatten()
+                    .or(facts.moments.as_ref());
+                let resolved = crate::grid_scale::resolve(chosen, moments);
+                targets.insert(
+                    (plot.path.clone(), key.to_string()),
+                    crate::pipeline::GridAttrTarget::Scale(resolved.scale),
+                );
+            }
+        }
+        let scales_changed = live.apply_grid_scales(&targets);
+        let placements_changed = live.set_plot_placements(self.plot_placements.clone());
+        if !scales_changed && !placements_changed {
+            return false;
+        }
+        self.activity.begin(Activity::EngineQuery);
+        let presented = live.present();
+        self.activity.end(Activity::EngineQuery);
+        match presented {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                eprintln!("warning: grid scale re-composite failed: {e}");
+                false
+            }
+        }
     }
 
     pub fn set_tile_columns(&mut self, columns: Vec<ColumnFacts>) {
@@ -5053,6 +5409,20 @@ impl ChartDoc {
     #[must_use]
     pub fn column_facts(&self) -> std::rc::Rc<crate::column_header::ColumnBandFacts> {
         std::rc::Rc::clone(&self.column_facts)
+    }
+
+    /// Cache the FineType schema catalogue for the open document's bundle.
+    pub fn set_catalogue(
+        &mut self,
+        catalogue: Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>>,
+    ) {
+        self.catalogue = catalogue;
+    }
+
+    /// The FineType schema catalogue for the open document's bundle, if loaded.
+    #[must_use]
+    pub fn catalogue(&self) -> Option<&brightfield_engine::semantic::SchemaCatalogue> {
+        self.catalogue.as_deref()
     }
 
     /// What each tile is of, in plot order.
@@ -5911,5 +6281,446 @@ vconcat:
             ["rev"],
             "an unclosed quote ends the text"
         );
+    }
+
+    #[test]
+    fn pending_edits_stay_canonical_across_column_stack_and_save_on_the_right_plot() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("metrics.csv");
+        let mut body = String::from("age,income\n");
+        for i in 1..=60 {
+            body.push_str(&format!("{},{}.0\n", 10 + i, i * 10));
+        }
+        std::fs::write(&csv, body).expect("csv writes");
+
+        let profiles = crate::data_file::columns_of(
+            &csv,
+            &crate::data_file::OpenOptions {
+                extension_directory: Some(dir.path().join("cold-ext")),
+                ..crate::data_file::OpenOptions::default()
+            },
+        )
+        .expect("profiles");
+        let dash = crate::dashboard::Dashboard::of(&csv, &profiles);
+        assert!(dash
+            .tiles()
+            .first()
+            .is_some_and(|t| t.paired_column().is_none()));
+        let spec_text = dash.to_spec();
+        let chart_path = dir.path().join("chart.yaml");
+        std::fs::write(&chart_path, &spec_text).expect("chart writes");
+
+        let mut live = LiveDashboard::load_str(&spec_text, None).expect("live loads");
+        let composed = live.present().expect("first paint");
+        let tiles = crate::one_step::tiles_in_plot_order(&profiles, &dash);
+
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_path.clone());
+        doc.set_tile_columns(tiles);
+
+        // (a) Edit tile 1 while unstacked, then switch to Columns stacking.
+        assert!(doc.set_plot_scale(1, PlotAxis::X, ScaleType::Log));
+        assert_eq!(doc.unsaved_edits().len(), 1);
+        assert_eq!(
+            doc.unsaved_edits()[0].plot_path(),
+            "root/hconcat[2]/vconcat[0]"
+        );
+
+        assert!(doc.set_column_stack(true));
+        assert!(doc.is_column_stacked());
+        assert_eq!(
+            doc.unsaved_edits()[0].plot_path(),
+            "root/hconcat[2]/vconcat[0]",
+            "set_column_stack must keep pending_edits in canonical unstacked paths"
+        );
+        assert!(
+            !doc.unsaved_changes(&chart_path).is_empty(),
+            "unsaved_changes must remain populated while stacked"
+        );
+        let save = doc
+            .save_text(&chart_path)
+            .expect("save_text while stacked succeeds")
+            .expect("save_text yields text");
+        let saved_spec = brightfield_spec::parse_spec(&save.text, brightfield_spec::Format::Yaml)
+            .expect("saved YAML parses")
+            .spec;
+        assert_eq!(
+            edit::plot_at_path(&saved_spec, "root/hconcat[2]/vconcat[0]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+        assert!(
+            edit::plot_at_path(&saved_spec, "root/hconcat[0]/vconcat[0]")
+                .and_then(|p| p.attributes.get("xScale"))
+                .is_none()
+        );
+
+        // (b) Make an additional edit on tile 0 while in Columns stacked mode.
+        assert!(doc.set_plot_scale(0, PlotAxis::X, ScaleType::Log));
+        assert_eq!(doc.unsaved_edits().len(), 2);
+        assert_eq!(
+            doc.unsaved_edits()[1].plot_path(),
+            "root/hconcat[0]/vconcat[0]",
+            "edits recorded while stacked must canonicalize to the unstacked path"
+        );
+        assert!(
+            !doc.unsaved_changes(&chart_path).is_empty(),
+            "unsaved_changes must reflect edits made while stacked"
+        );
+        let save_both = doc
+            .save_text(&chart_path)
+            .expect("save_text after stacked edit succeeds")
+            .expect("save_text yields text");
+        let saved_both =
+            brightfield_spec::parse_spec(&save_both.text, brightfield_spec::Format::Yaml)
+                .expect("saved YAML parses")
+                .spec;
+        assert_eq!(
+            edit::plot_at_path(&saved_both, "root/hconcat[0]/vconcat[0]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+        assert_eq!(
+            edit::plot_at_path(&saved_both, "root/hconcat[2]/vconcat[0]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+
+        // `save_text_over_unread` and `keep_unsaved_at` also succeed while stacked.
+        let history = brightfield_protocol::HistoryStore::At(dir.path().join("versions"));
+        doc.keep_unsaved_at(&chart_path, Some(&history))
+            .expect("keep_unsaved_at while stacked succeeds");
+
+        let unread = dir.path().join("unread.yaml");
+        std::fs::write(&unread, "plot:\n  - mark: dot\n").expect("unread chart writes");
+        doc.set_unread_chart(unread.clone());
+        let save_unread = doc
+            .save_text(&unread)
+            .expect("save_text_over_unread while stacked succeeds")
+            .expect("save_text_over_unread yields text");
+        let saved_unread =
+            brightfield_spec::parse_spec(&save_unread.text, brightfield_spec::Format::Yaml)
+                .expect("unread override YAML parses")
+                .spec;
+        assert_eq!(
+            edit::plot_at_path(&saved_unread, "root/hconcat[0]/vconcat[0]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+    }
+
+    #[test]
+    fn below_colour_legend_in_column_stack_saves_canonically_and_unstacks() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("metrics.csv");
+        let mut body = String::from("age,income\n");
+        for i in 1..=60 {
+            body.push_str(&format!("{},{}.0\n", 10 + i, i * 10));
+        }
+        std::fs::write(&csv, body).expect("csv writes");
+
+        let profiles = crate::data_file::columns_of(
+            &csv,
+            &crate::data_file::OpenOptions {
+                extension_directory: Some(dir.path().join("cold-ext")),
+                ..crate::data_file::OpenOptions::default()
+            },
+        )
+        .expect("profiles");
+        let dash = crate::dashboard::Dashboard::of(&csv, &profiles);
+        let spec_text = dash.to_spec();
+        let chart_path = dir.path().join("chart.yaml");
+        std::fs::write(&chart_path, &spec_text).expect("chart writes");
+
+        let mut live = LiveDashboard::load_str(&spec_text, None).expect("live loads");
+        let composed = live.present().expect("first paint");
+        let tiles = crate::one_step::tiles_in_plot_order(&profiles, &dash);
+
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_path.clone());
+        doc.set_tile_columns(tiles);
+
+        assert!(doc.set_column_stack(true));
+        assert!(doc.is_column_stacked());
+
+        // Put colour on tile 1, then move its colour legend below while stacked.
+        assert!(doc.keep_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(doc.set_axis_row(
+            1,
+            &RowEdit {
+                channel: ShelfChannel::Colour,
+                row: crate::shelf::LEGEND_ROW,
+                value: crate::shelf::SettingValue::Word("below".to_string()),
+            },
+        ));
+        assert!(
+            doc.is_column_stacked(),
+            "wrapping a tile in a vconcat for a below legend must keep column_stacked true"
+        );
+        assert!(
+            matches!(
+                doc.unsaved_edits().last(),
+                Some(ChartEdit::PlaceColourLegend {
+                    plot,
+                    at: edit::LegendPlacement::Below,
+                }) if plot.0 == "root/hconcat[2]/vconcat[0]"
+            ),
+            "PlaceColourLegend must be stored on the canonical unstacked path: {:?}",
+            doc.unsaved_edits()
+        );
+        assert_eq!(doc.composed.plots[1].path, "root/vconcat[1]/vconcat[0]");
+
+        // A follow-up edit targets the nested path inside the stacked wrapper
+        // and must also canonicalize to the matching nested unstacked path.
+        assert!(doc.set_plot_scale(1, PlotAxis::X, ScaleType::Log));
+        assert_eq!(
+            doc.unsaved_edits().last().map(ChartEdit::plot_path),
+            Some("root/hconcat[2]/vconcat[0]/vconcat[0]")
+        );
+
+        assert!(
+            !doc.unsaved_changes(&chart_path).is_empty(),
+            "unsaved_changes must remain populated with legend and nested edits"
+        );
+        let save = doc
+            .save_text(&chart_path)
+            .expect("save_text while stacked with below legend succeeds")
+            .expect("save_text yields text");
+        let saved_spec = brightfield_spec::parse_spec(&save.text, brightfield_spec::Format::Yaml)
+            .expect("saved YAML parses")
+            .spec;
+        assert_eq!(
+            edit::colour_legend_placement(&saved_spec, "root/hconcat[2]/vconcat[0]/vconcat[0]"),
+            edit::LegendPlacement::Below
+        );
+        assert_eq!(
+            edit::plot_at_path(&saved_spec, "root/hconcat[2]/vconcat[0]/vconcat[0]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+
+        // Switching back to Rows cleanly unstacks the legend-wrapped tile.
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+        assert_eq!(
+            doc.composed.plots[1].path,
+            "root/hconcat[2]/vconcat[0]/vconcat[0]"
+        );
+        let save_unstacked = doc
+            .save_text(&chart_path)
+            .expect("save_text after unstacking succeeds")
+            .expect("save_text yields text");
+        let saved_unstacked =
+            brightfield_spec::parse_spec(&save_unstacked.text, brightfield_spec::Format::Yaml)
+                .expect("saved YAML after unstacking parses")
+                .spec;
+        assert_eq!(
+            edit::colour_legend_placement(
+                &saved_unstacked,
+                "root/hconcat[2]/vconcat[0]/vconcat[0]"
+            ),
+            edit::LegendPlacement::Below
+        );
+    }
+
+    #[test]
+    fn authored_vconcat_chart_keeps_edit_paths_when_not_stacked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chart_path = dir.path().join("vconcat_chart.yaml");
+        let spec_text = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+    - { a: 4, b: 40 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+    width: 300
+    height: 180
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: b
+        y: a
+    width: 300
+    height: 180
+";
+        std::fs::write(&chart_path, spec_text).expect("chart writes");
+
+        let mut live = LiveDashboard::load_str(spec_text, None).expect("live loads");
+        let composed = live.present().expect("first paint");
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_path.clone());
+
+        assert!(
+            doc.live_dashboard().is_some_and(|l| !l.is_column_stacked()),
+            "an authored vconcat chart must not report column_stacked"
+        );
+        assert!(!doc.is_column_stacked());
+        assert!(!doc.set_column_stack(false));
+        assert!(!doc.set_column_stack(true));
+
+        // Edits on an unstacked chart whose root is its own `vconcat` keep
+        // their `root/vconcat[...]` paths unchanged.
+        assert!(doc.set_plot_scale(1, PlotAxis::X, ScaleType::Log));
+        assert_eq!(doc.unsaved_edits().len(), 1);
+        assert_eq!(doc.unsaved_edits()[0].plot_path(), "root/vconcat[1]");
+
+        let save = doc
+            .save_text(&chart_path)
+            .expect("save_text on authored vconcat succeeds")
+            .expect("save_text yields text");
+        let saved_spec = brightfield_spec::parse_spec(&save.text, brightfield_spec::Format::Yaml)
+            .expect("saved YAML parses")
+            .spec;
+        assert_eq!(
+            edit::plot_at_path(&saved_spec, "root/vconcat[1]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+        assert!(edit::plot_at_path(&saved_spec, "root/vconcat[0]")
+            .and_then(|p| p.attributes.get("xScale"))
+            .is_none());
+    }
+
+    #[test]
+    fn moving_shelf_preview_after_switching_to_rows_keeps_stack_flag_and_saves_canonically() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("metrics.csv");
+        let mut body = String::from("age,income,score\n");
+        for i in 1..=60 {
+            body.push_str(&format!("{},{}.0,{}\n", 10 + i, i * 10, i * 3));
+        }
+        std::fs::write(&csv, body).expect("csv writes");
+
+        let profiles = crate::data_file::columns_of(
+            &csv,
+            &crate::data_file::OpenOptions {
+                extension_directory: Some(dir.path().join("cold-ext")),
+                ..crate::data_file::OpenOptions::default()
+            },
+        )
+        .expect("profiles");
+        let dash = crate::dashboard::Dashboard::of(&csv, &profiles);
+        let spec_text = dash.to_spec();
+        let chart_path = dir.path().join("chart.yaml");
+        std::fs::write(&chart_path, &spec_text).expect("chart writes");
+
+        let mut live = LiveDashboard::load_str(&spec_text, None).expect("live loads");
+        let composed = live.present().expect("first paint");
+        let tiles = crate::one_step::tiles_in_plot_order(&profiles, &dash);
+
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_path.clone());
+        doc.set_tile_columns(tiles);
+
+        // Start in Columns, preview a shelf column, then switch the grid to Rows.
+        assert!(doc.set_column_stack(true));
+        assert!(doc.is_column_stacked());
+        assert!(doc.preview_shelf_column(1, ShelfChannel::Colour, "age", &profiles));
+        assert!(doc.is_column_stacked());
+
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+
+        // Moving the preview to another column rebuilds `preview.kept` (still
+        // stacked), so the rebuilt live dashboard must keep `column_stacked`
+        // true rather than copying `false` from the unstacked preview.
+        assert!(doc.preview_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(doc.is_column_stacked());
+
+        // Also check `preview_axis_row` against the stacked `preview.kept`
+        // after switching to Rows, then move back to the column preview.
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+        assert!(doc.preview_axis_row(
+            1,
+            &RowEdit {
+                channel: ShelfChannel::X,
+                row: crate::shelf::TITLE_ROW,
+                value: crate::shelf::SettingValue::Word("Preview X".to_string()),
+            },
+        ));
+        assert!(doc.is_column_stacked());
+        assert!(doc.preview_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(doc.is_column_stacked());
+
+        // Switching back to Rows must unstack cleanly, and keeping the previewed
+        // edit must store a canonical `root/hconcat[...]` path that saves.
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+        assert_eq!(doc.composed.plots[1].path, "root/hconcat[2]/vconcat[0]");
+
+        assert!(doc.keep_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(!doc.unsaved_edits().is_empty());
+        assert!(
+            doc.unsaved_edits()
+                .iter()
+                .all(|e| e.plot_path() == "root/hconcat[2]/vconcat[0]"),
+            "all kept edits must store canonical unstacked paths: {:?}",
+            doc.unsaved_edits()
+        );
+        assert_eq!(doc.last_shelf_edit(), Some("colour: none \u{2192} income"));
+
+        let save = doc
+            .save_text(&chart_path)
+            .expect("save_text after unstacked keep succeeds")
+            .expect("save_text yields text");
+        let saved_spec = brightfield_spec::parse_spec(&save.text, brightfield_spec::Format::Yaml)
+            .expect("saved YAML parses")
+            .spec;
+        let saved_plot = edit::plot_at_path(&saved_spec, "root/hconcat[2]/vconcat[0]")
+            .expect("canonical plot exists in saved spec");
+        assert_eq!(
+            ShelfChannels::of_plot(saved_plot).map(|c| c.colour),
+            Some(Binding::Column("income".to_string()))
+        );
+    }
+
+    #[test]
+    fn sync_grid_scales_clears_plot_placements_when_drawn_over_version_or_tiles_disallow() {
+        let mut doc = ChartDoc::empty();
+        doc.plot_placements = Some(vec![crate::pipeline::PlotPlacement::Hero]);
+        assert!(!doc.supports_plot_placements());
+        assert!(!doc.sync_grid_scales(None));
+        assert!(doc.plot_placements.is_none());
+
+        doc.tile_columns = vec![crate::one_step::facts_of_column(
+            &brightfield_engine::ColumnProfile {
+                name: "x".to_string(),
+                type_name: "DOUBLE".to_string(),
+                non_null: 10,
+                nulls: 0,
+                distinct: 5,
+                min: None,
+                max: None,
+                semantic: brightfield_engine::SemanticType::NotAsked,
+                temporal: None,
+                top: None,
+                moments: None,
+            },
+        )];
+        assert!(doc.supports_plot_placements());
+        doc.set_plot_placements(Some(vec![crate::pipeline::PlotPlacement::Hero]));
+        assert!(doc.plot_placements.is_some());
+
+        doc.drawn_over = Some(crate::dashboard_file::DrawnOver {
+            charts_dir: std::path::PathBuf::new(),
+            rows: Vec::new(),
+        });
+        assert!(!doc.supports_plot_placements());
+        assert!(!doc.sync_grid_scales(None));
+        assert!(doc.plot_placements.is_none());
+
+        doc.set_plot_placements(Some(vec![crate::pipeline::PlotPlacement::Hero]));
+        assert!(doc.plot_placements.is_none());
     }
 }

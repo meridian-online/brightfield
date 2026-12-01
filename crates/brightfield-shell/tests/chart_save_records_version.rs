@@ -188,67 +188,25 @@ impl Session {
         self.run(Vec::new());
     }
 
-    /// Press and release the primary button over `pos`, as five frames.
-    fn click(&mut self, pos: egui::Pos2) {
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        };
-        for events in [
-            vec![egui::Event::PointerMoved(pos)],
-            vec![egui::Event::PointerMoved(pos), button(true)],
-            vec![egui::Event::PointerMoved(pos), button(false)],
-            Vec::new(),
-            Vec::new(),
-        ] {
-            self.run(events);
-        }
-    }
-
-    /// Put the grid in its columns layout, the one where each histogram tile is
-    /// on screen with its switch.
-    fn transpose(&mut self) {
-        use brightfield_shell::app::GridLayout;
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self
             .app
             .chart_doc()
             .scale_switches
             .iter()
             .find(|s| s.column == column)
             .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
+        self.settle();
         assert!(
             self.marked(),
-            "the click at {at:?} did not throw {column}'s switch: the title is {:?}",
+            "setting {column}'s x scale left the title unmarked: {:?}",
             self.app.title()
         );
     }
@@ -301,7 +259,6 @@ impl Session {
 #[test]
 fn after_two_saves_the_chart_files_history_lists_the_text_the_second_save_replaced() {
     let mut session = Session::open("ac1");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     let before_second = session.chart_text();
@@ -339,7 +296,6 @@ fn after_two_saves_the_chart_files_history_lists_the_text_the_second_save_replac
 #[test]
 fn two_saves_inside_the_merge_window_are_two_saves_and_two_lines_in_the_log() {
     let mut session = Session::open("unmerged");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     let first = session.chart_text();
@@ -389,7 +345,6 @@ fn two_saves_inside_the_merge_window_are_two_saves_and_two_lines_in_the_log() {
 #[test]
 fn a_chart_file_changed_by_hand_between_two_saves_is_kept_as_a_checkpoint() {
     let mut session = Session::open("by-hand");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
 
@@ -437,7 +392,6 @@ fn the_protocols_own_history_lists_what_it_listed_before_two_saves() {
         .expect("the Protocol's history lists");
     assert_eq!(before, vec![recorded]);
 
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     session.throw("house_age", ScaleType::Log);
@@ -471,7 +425,6 @@ fn two_saves_leave_the_data_folder_with_the_protocol_the_chart_and_nothing_else(
     let before = session.folder_entries();
     assert_eq!(before, vec![HOUSING_FILE.to_string()]);
 
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     session.throw("house_age", ScaleType::Log);
@@ -514,7 +467,6 @@ fn a_store_that_cannot_be_opened_leaves_the_chart_written_and_the_window_says_so
         std::fs::write(&blocker, "not a folder").expect("a file where the store's root belongs");
         HistoryStore::At(blocker.join("history"))
     });
-    session.transpose();
     session.throw("population", ScaleType::Log);
 
     session.save();

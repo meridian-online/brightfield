@@ -83,7 +83,9 @@ impl Window {
             chosen,
             "Housing",
             RunState::NeverRun,
-            brightfield_workbench::GridLayout::Columns,
+            brightfield_workbench::GridLayout::Charts,
+            Default::default(),
+            Default::default(),
             1_000,
         );
         let boot =
@@ -154,7 +156,7 @@ impl Window {
             .expect("the grid pane drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == brightfield_workbench::GridLayout::Columns)
+            .find(|(state, _)| *state == brightfield_workbench::GridLayout::Charts)
             .expect("the switch offers a columns state")
             .1
             .center();
@@ -164,7 +166,7 @@ impl Window {
         self.settle();
         assert_eq!(
             self.app.grid_layout(),
-            brightfield_workbench::GridLayout::Columns,
+            brightfield_workbench::GridLayout::Charts,
             "the click did not throw the switch"
         );
     }

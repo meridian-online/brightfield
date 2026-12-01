@@ -1248,6 +1248,8 @@ fn a_door_row_of_a_protocol_the_window_would_not_rename_offers_no_rename() {
         "agent_written",
         brightfield_workbench::RunState::NeverRun,
         brightfield_workbench::GridLayout::Rows,
+        Default::default(),
+        Default::default(),
         1_000,
     );
     scratch();

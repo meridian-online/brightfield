@@ -27,7 +27,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
 use brightfield_spec::layout::ScaleType;
@@ -159,44 +158,6 @@ impl Window {
         self.run(Vec::new());
     }
 
-    fn click(&mut self, pos: egui::Pos2) {
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        };
-        for events in [
-            vec![egui::Event::PointerMoved(pos)],
-            vec![egui::Event::PointerMoved(pos), button(true)],
-            vec![egui::Event::PointerMoved(pos), button(false)],
-            Vec::new(),
-            Vec::new(),
-        ] {
-            self.run(events);
-        }
-    }
-
-    /// Put the grid in its columns layout, where each histogram tile is on
-    /// screen with its switch.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
     fn switch_of(&self, column: &str) -> &brightfield_shell::app::ScaleSwitchDrawn {
         self.app
             .chart_doc()
@@ -211,20 +172,18 @@ impl Window {
         self.switch_of(column).active
     }
 
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let at = self
-            .switch_of(column)
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+        let plot = self.switch_of(column).plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
+        self.settle();
         assert!(
             self.app.title().contains(UNSAVED_MARK),
-            "the click at {at:?} did not throw {column}'s switch"
+            "setting {column}'s x scale to {kind:?} left the title unmarked"
         );
     }
 
@@ -278,7 +237,6 @@ fn housing_in(folder: &Path) -> PathBuf {
 fn open_and_save(data: &str) -> String {
     let boot = Boot::data_file(data).unwrap_or_else(|e| panic!("open {data}: {e}"));
     let mut window = Window::new(boot);
-    window.transpose();
     window.throw("population", ScaleType::Log);
     window.save();
     // The chart sits under `dashboards/` beside the Protocol, which is beside the
@@ -296,8 +254,7 @@ fn open_and_save(data: &str) -> String {
 fn assert_reopens_over(manifest: &str, expected: &Path) {
     let boot = Boot::open_sampled(manifest, Flow::Vertical, None, None)
         .unwrap_or_else(|e| panic!("reopen {manifest}: {e}"));
-    let mut window = Window::new(boot);
-    window.transpose();
+    let window = Window::new(boot);
 
     assert_eq!(
         window.active("population"),

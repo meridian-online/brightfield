@@ -649,6 +649,8 @@ fn the_recents_list_is_capped_and_most_recent_first() {
             &format!("protocol {i}"),
             RunState::NeverRun,
             GridLayout::Rows,
+            Default::default(),
+            Default::default(),
             1_000 + i as u64,
         );
     }
@@ -689,7 +691,9 @@ fn the_recents_list_is_capped_and_most_recent_first() {
         &middle,
         "renamed",
         RunState::Fresh,
-        GridLayout::Columns,
+        GridLayout::Charts,
+        Default::default(),
+        Default::default(),
         9_000,
     );
     assert_eq!(
@@ -700,7 +704,7 @@ fn the_recents_list_is_capped_and_most_recent_first() {
     assert_eq!(layout.recents[0].id, middle);
     assert_eq!(
         layout.recents[0].grid_layout,
-        GridLayout::Columns,
+        GridLayout::Charts,
         "reopening one kept the grid layout the older row carried, so a \
          document saved transposed comes back on rows"
     );
@@ -1077,13 +1081,17 @@ fn a_renamed_protocols_row_and_restore_follow_it() {
         "other",
         RunState::NeverRun,
         GridLayout::Rows,
+        Default::default(),
+        Default::default(),
         1_000,
     );
     layout.remember(
         "/p/sales/arcform.yaml",
         "sales",
         RunState::Fresh,
-        GridLayout::Columns,
+        GridLayout::Charts,
+        Default::default(),
+        Default::default(),
         2_000,
     );
     layout.opened = Some("/p/sales/arcform.yaml".to_string());
@@ -1095,7 +1103,7 @@ fn a_renamed_protocols_row_and_restore_follow_it() {
 
     assert_eq!(count, 2, "the row and the restored document");
     assert_eq!(layout.recents[0].id, "/q/revenue/arcform.yaml");
-    assert_eq!(layout.recents[0].grid_layout, GridLayout::Columns);
+    assert_eq!(layout.recents[0].grid_layout, GridLayout::Charts);
     assert_eq!(layout.recents[0].run, RunState::Fresh);
     assert_eq!(layout.recents[1].id, "/p/other/arcform.yaml");
     assert_eq!(layout.opened.as_deref(), Some("/q/revenue/arcform.yaml"));

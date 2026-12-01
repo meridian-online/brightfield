@@ -672,6 +672,9 @@ pub struct Subject {
     /// What the pane's node is and how big, at the header's right end, such as
     /// "table · 19,028 rows".
     pub size_note: Option<String>,
+    /// Spine state words drawn beside the table name when the node's run
+    /// state warrants a warning (for example, stale after an upstream edit).
+    pub state_note: Option<(String, Tone)>,
     /// Whether the pane has unsaved edits.
     pub dirty: Dirty,
     /// Which keyboard context this pane resolves bindings in. The keyboard
@@ -682,6 +685,10 @@ pub struct Subject {
     pub toolbar: Vec<ToolbarEntry>,
     /// The status lines this pane raises.
     pub status: Vec<StatusEntry>,
+    /// Width at the header's trailing end (in logical points) reserved for
+    /// pane-level switches so leading breadcrumbs truncate cleanly before
+    /// colliding with them.
+    pub trailing_reserve: u16,
     /// `Some` means there is nothing to show: the shell paints it and does
     /// **not** call [`crate::Item::ui`] — an empty state that is not a branch
     /// inside the pane's draw code, and so not one anybody can forget to
@@ -706,12 +713,21 @@ impl Subject {
             breadcrumb: Vec::new(),
             activities: None,
             size_note: None,
+            state_note: None,
             dirty: Dirty::Clean,
             key_context,
             toolbar: Vec::new(),
             status: Vec::new(),
+            trailing_reserve: 0,
             empty_state: None,
         }
+    }
+
+    /// Reserve `width` logical points at the header's trailing end when laying out breadcrumbs.
+    #[must_use]
+    pub const fn with_trailing_reserve(mut self, width: u16) -> Self {
+        self.trailing_reserve = width;
+        self
     }
 
     /// Add a toolbar control.

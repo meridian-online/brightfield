@@ -38,7 +38,7 @@
 //! after those frames were drawn. See [`GridDensity::Compact`].
 
 use meridian_design::colour::Rgba;
-use meridian_design::{semantic, spacing, typography, viz};
+use meridian_design::{control, semantic, spacing, typography, viz};
 
 use brightfield_engine::{Bars, ColumnMoments};
 use brightfield_workbench::chrome;
@@ -197,12 +197,6 @@ const VALID_ALPHA: u8 = 0x99;
 /// The floor a rug column's alpha is clamped up to, so a bucket holding one
 /// row still shows.
 const RUG_ALPHA_FLOOR: f32 = 0.12;
-
-/// The glyph a coordinate column carries.
-const GLYPH_COORDINATE: &str = "\u{b0}";
-
-/// The glyph a numeric column carries.
-const GLYPH_NUMBER: &str = "#";
 
 // ---------------------------------------------------------------------------
 // The style function.
@@ -392,12 +386,6 @@ impl ColumnHeaderFrame {
 // The faces.
 // ---------------------------------------------------------------------------
 
-/// The glyph's face: the mono family two steps under the UI size, so a `#`
-/// sits beside the name without competing with it.
-fn glyph_font() -> egui::FontId {
-    egui::FontId::monospace(typography::UI_SIZE - 2.0)
-}
-
 /// The column name's face: the UI sans at the UI size — the same face the
 /// cells beneath it draw in.
 fn name_font() -> egui::FontId {
@@ -547,8 +535,7 @@ pub struct ColumnBandDrawn {
     pub parts: BandParts,
     /// The column's name, as drawn.
     pub name: String,
-    /// The finetype glyph before it — empty for a column the contract declares
-    /// no glyph for.
+    /// The Tabler icon name of the FineType glyph painted before the column name.
     pub glyph: String,
     /// The density this cell drew at.
     pub density: GridDensity,
@@ -557,7 +544,8 @@ pub struct ColumnBandDrawn {
     pub title: Option<String>,
     /// Where [`Self::title`] was painted.
     pub title_rect: Option<egui::Rect>,
-    /// The catalogue's icon drawn before the title, when the entry names one.
+    /// Legacy field kept empty because the catalogue icon is now drawn as the
+    /// leading [`Self::glyph`] rather than separately before [`Self::title`].
     pub icon: Option<String>,
     /// The cell's own box.
     pub cell: egui::Rect,
@@ -733,28 +721,27 @@ pub fn format_bound(storage: &str, text: &str) -> String {
     text.to_string()
 }
 
-/// The glyph a column carries: a degree sign for one half of a coordinate
-/// pair, a hash for any other numeric column, and nothing at all for a column
-/// the contract declares no glyph for — a VARCHAR, say, where drawing a hash
-/// would say the column is a number.
+/// The FineType glyph a column carries: the coordinate icon for one half of a
+/// coordinate pair, else the catalogue entry's icon override, else the
+/// FineType family icon, else the storage type fallback.
 ///
 /// Off [`ColumnFacts::coordinate`], not [`ColumnFacts::paired`]: `paired`
 /// carries a name on the joint map's own entry and stays empty on a
 /// coordinate column's own histogram entry, which
 /// `a_coordinate_columns_own_histogram_reports_its_own_reason_and_no_pair`
 /// reads back — so a coordinate column's own histogram row would draw the
-/// plain-number hash if this read that field instead. `coordinate` stays true
-/// on that row too, which `the_glyph_and_the_map_title_do_not_depend_on_tile_order`
-/// reads back as the degree sign whichever tile the generator lists first.
+/// plain-number glyph if this read that field instead. `coordinate` stays
+/// true on that row too, which
+/// `the_glyph_and_the_map_title_do_not_depend_on_tile_order` reads back as
+/// the coordinate glyph whichever tile the generator lists first.
 #[must_use]
-pub fn glyph_for(facts: &ColumnFacts) -> &'static str {
-    if facts.coordinate {
-        GLYPH_COORDINATE
-    } else if facts.moments.is_some() {
-        GLYPH_NUMBER
-    } else {
-        ""
-    }
+pub fn glyph_for(facts: &ColumnFacts) -> crate::type_glyph::Glyph {
+    crate::type_glyph::glyph_for_resolved(
+        facts.label.as_deref(),
+        facts.icon.as_deref(),
+        &facts.storage,
+        facts.coordinate,
+    )
 }
 
 /// The three segments of the validity band, left to right: valid, invalid,
@@ -828,11 +815,7 @@ pub fn band_content_width(
                 .x
         }
     };
-    let glyph = glyph_for(facts);
-    let mut name = width_of(glyph, glyph_font()) + width_of(&facts.header_name(), name_font());
-    if !glyph.is_empty() {
-        name += spacing::SPACE_3;
-    }
+    let name = control::ICON_XS + spacing::SPACE_3 + width_of(&facts.header_name(), name_font());
     let types = if frame.density.is_full() {
         width_of(&facts.leaf, detail_font())
             + spacing::SPACE_4
@@ -886,18 +869,17 @@ pub fn draw_column_band(
 
     // 1. The glyph and the name.
     let glyph = glyph_for(facts);
+    let icon_size = control::ICON_XS.min(inner.width().max(0.0));
     let mut text_left = inner.left();
     let mut glyph_rect = None;
-    if !glyph.is_empty() {
-        let at = painter.text(
-            egui::pos2(inner.left(), y + NAME_ROW / 2.0),
-            egui::Align2::LEFT_CENTER,
-            glyph,
-            glyph_font(),
-            frame.glyph,
+    if icon_size > 0.0 {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(inner.left(), y + (NAME_ROW - icon_size) / 2.0),
+            egui::vec2(icon_size, icon_size),
         );
-        text_left = at.right() + spacing::SPACE_3;
-        glyph_rect = Some(at);
+        glyph.paint(painter, rect, frame.glyph);
+        text_left = rect.right() + spacing::SPACE_3;
+        glyph_rect = Some(rect);
     }
     let name_rect = painter.text(
         egui::pos2(text_left, y + NAME_ROW / 2.0),
@@ -908,27 +890,18 @@ pub fn draw_column_band(
     );
     let name_right = name_rect.right();
 
-    // The type's catalogue title at the trailing end of the name row, with the
-    // catalogue's icon before it when it names one. Compact density only, and
-    // only when it fits beside the name: the title is a gloss on the name, so
-    // it gives way rather than pushing the name or the column wider. A column
-    // with no title, such as one opened with no catalogue, draws nothing here
-    // and reserves nothing.
-    let (mut title, mut icon, mut title_rect) = (None, None, None);
+    // The type's catalogue title at the trailing end of the name row. Compact
+    // density only, and when it fits beside the name: the title is a gloss on
+    // the name, so it gives way rather than pushing the name or the column
+    // wider. A column with no title, such as one opened with no catalogue,
+    // draws nothing here and reserves nothing.
+    let (mut title, icon, mut title_rect) = (None, None, None);
     if !frame.density.is_full() {
         if let Some(text) = facts.title.as_deref() {
-            let mark = facts.icon.as_deref();
             let at = egui::pos2(inner.right(), y + NAME_ROW / 2.0);
             let galley =
                 painter.layout_no_wrap(text.to_owned(), detail_font(), egui::Color32::PLACEHOLDER);
-            let mark_width = mark.map_or(0.0, |m| {
-                painter
-                    .layout_no_wrap(m.to_owned(), detail_font(), egui::Color32::PLACEHOLDER)
-                    .size()
-                    .x
-                    + spacing::SPACE_3
-            });
-            if name_right + RANGE_GAP + mark_width + galley.size().x <= inner.right() {
+            if name_right + RANGE_GAP + galley.size().x <= inner.right() {
                 let rect = painter.text(
                     at,
                     egui::Align2::RIGHT_CENTER,
@@ -936,16 +909,6 @@ pub fn draw_column_band(
                     detail_font(),
                     frame.caption,
                 );
-                if let Some(mark) = mark {
-                    painter.text(
-                        egui::pos2(rect.left() - spacing::SPACE_3, at.y),
-                        egui::Align2::RIGHT_CENTER,
-                        mark,
-                        detail_font(),
-                        frame.caption,
-                    );
-                    icon = Some(mark.to_owned());
-                }
                 title = Some(text.to_owned());
                 title_rect = Some(rect);
             }
@@ -1202,7 +1165,7 @@ pub fn draw_column_band(
             missing: missing_row,
         },
         name: facts.column.clone(),
-        glyph: glyph.to_string(),
+        glyph: glyph.name().to_string(),
         density: frame.density,
         title,
         title_rect,
@@ -1664,5 +1627,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn band_paints_finetype_glyph_from_catalogue_coordinate_and_storage() {
+        let painter = painter();
+        let frame = column_header_frame(GridDensity::Compact, Mode::Light);
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, frame.extent()));
+
+        let mut email = facts(12);
+        email.column = "email".to_owned();
+        email.label = Some("identity.person.email".to_owned());
+        email.leaf = "email".to_owned();
+        email.storage = "VARCHAR".to_owned();
+        email.title = Some("Email Address".to_owned());
+        email.icon = Some("mail".to_owned());
+        email.moments = None;
+
+        let drawn_email = draw_column_band(&painter, cell, 0, &email, 0, &frame);
+        assert_eq!(drawn_email.glyph, "mail");
+        assert_eq!(drawn_email.icon, None);
+        assert!(
+            drawn_email.parts.name.left() >= INSET_X + control::ICON_XS + spacing::SPACE_3 - 0.5
+        );
+
+        let mut paired_email = email.clone();
+        paired_email.coordinate = true;
+        let drawn_coord = draw_column_band(&painter, cell, 1, &paired_email, 0, &frame);
+        assert_eq!(drawn_coord.glyph, "current-location");
+
+        let mut unlabelled = facts(5);
+        unlabelled.column = "note".to_owned();
+        unlabelled.storage = "VARCHAR".to_owned();
+        unlabelled.moments = None;
+        let drawn_text = draw_column_band(&painter, cell, 2, &unlabelled, 0, &frame);
+        assert_eq!(drawn_text.glyph, "letter-case");
     }
 }

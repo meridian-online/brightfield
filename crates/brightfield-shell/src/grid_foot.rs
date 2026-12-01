@@ -917,10 +917,13 @@ pub fn foot_band(
                 .unwrap_or_default()
                 .to_owned(),
         };
+        let mut focus_requested = false;
+        let mut wants_select = false;
         if let Some(asking) = state.asking.as_mut().filter(|_| editing) {
+            wants_select = asking.select_value;
             if asking.focus {
                 child.memory_mut(|m| m.request_focus(field.id()));
-                asking.focus = false;
+                focus_requested = true;
             } else if child.memory(|m| m.has_focus(field.id())) && swap_signs(&child, asking) {
                 outcome.repaint = true;
             }
@@ -954,6 +957,17 @@ pub fn foot_band(
             let Some(asking) = state.asking.as_mut() else {
                 continue;
             };
+            if focused {
+                asking.focus = false;
+            } else if focus_requested {
+                // Closing a modal overlay such as the command palette leaves
+                // egui's previous modal layer active through the next frame's
+                // draw, so a focus request on that frame does not take. Keep
+                // asking for focus and its initial value selection until the
+                // field holds the keyboard.
+                asking.select_value |= wants_select;
+                outcome.repaint = true;
+            }
             if asking.had_focus && !focused {
                 // The keyboard went elsewhere: back to the applied text.
                 state.asking = None;

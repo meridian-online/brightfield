@@ -249,19 +249,6 @@ pub const HERO_BOUND: u32 = 0;
 /// quietly overprinting a row.
 pub const MIN_ROW_HEIGHT: f32 = 128.0;
 
-/// The share of a transposed row's width the **numbers** take, the histogram
-/// taking the rest.
-///
-/// The summaries are two-ended rows — `mean 3.87` at the leading edge and
-/// `nulls 0` at the trailing one — and they elide when the box narrows, so
-/// the failure this share prevents is not a collision but an unreadable
-/// pair. At the 1440-point window the grid pane leaves about 1080 points of
-/// content, which puts the numbers at 450 and the picture at 630: enough for
-/// `median 261,100` and `sd 115,396` to stand at opposite ends of one row
-/// without meeting. A share rather than a fixed width, because a fixed width
-/// takes the whole row at a narrow window and leaves the picture nothing.
-pub const ROW_SUMMARY_SHARE: f32 = 0.42;
-
 /// The height the composed page needs for `tiles` drawn as **rows**, given
 /// the `offered` height of the grid pane they stand in.
 ///

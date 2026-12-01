@@ -422,6 +422,7 @@ impl MeridianApp {
                 .collect(),
         );
         let composed = live.present()?;
+        self.park_moved_session();
         self.open_chart(composed);
         self.charts.doc.attach_live(live);
         self.charts.doc.spec_path = Some(file);

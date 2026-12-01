@@ -769,6 +769,72 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert!(picture.width() > 0 && picture.height() > 0);
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            "save-rows-csv" | "save-rows-excel" => {
+                // Run a fixture Protocol so the node has rows in the last run's
+                // database, then confirm the save verb from the palette and
+                // check that the file is written (or, when DuckDB's excel
+                // extension cannot load offline, that the verb reached
+                // export_table and raised its toast).
+                let dir = save_fixture_dir();
+                let exports = dir.join("out");
+                let csv = dir.join("harbour.csv");
+                std::fs::write(
+                    &csv,
+                    "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
+                )
+                .expect("the fixture writes");
+                let boot = Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens");
+                let mut win = Window {
+                    app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                        .running_with(Some(brightfield_shell::run::Runner::at(env!(
+                            "CARGO_BIN_EXE_brightfield-shell"
+                        ))))
+                        .exporting_files_to(exports.clone()),
+                    ..Window::open(Boot::empty())
+                };
+                win.settle();
+                confirm_chart_verb(&mut win, "run-protocol");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+                while win.app.run_in_progress() {
+                    assert!(std::time::Instant::now() < deadline, "the run hung");
+                    win.settle();
+                }
+                win.settle();
+                confirm_chart_verb(&mut win, longname);
+                let ext = if longname == "save-rows-excel" {
+                    "xlsx"
+                } else {
+                    "csv"
+                };
+                let written = exports.join(format!("harbour.{ext}"));
+                if longname == "save-rows-csv" {
+                    let text = std::fs::read_to_string(&written).unwrap_or_else(|e| {
+                        panic!("save-rows-csv wrote no {}: {e}", written.display())
+                    });
+                    assert_eq!(text.lines().count(), 5, "header + 4 rows: {text}");
+                } else if written.is_file() {
+                    assert!(
+                        std::fs::metadata(&written).expect("xlsx metadata").len() > 0,
+                        "save-rows-excel wrote an empty file"
+                    );
+                } else {
+                    // When the excel extension is neither bundled nor cached,
+                    // the verb still dispatched and toasted the error rather
+                    // than silently doing nothing.
+                    let conn = duckdb::Connection::open_in_memory().expect("DuckDB");
+                    let sql = if brightfield_engine::Extensions::linked().installs() {
+                        "INSTALL excel; LOAD excel;"
+                    } else {
+                        "LOAD excel;"
+                    };
+                    assert!(
+                        conn.execute_batch(sql).is_err(),
+                        "excel extension is available but save-rows-excel wrote no {}",
+                        written.display()
+                    );
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             // read-file's verb is the sources browser's, over a Protocol
             // Brightfield made of a data file: what is read back is the browser
             // over the window, which a verb that reached no handler does not open.

@@ -576,7 +576,7 @@ fn w_on_a_generated_step_offers_run() {
 }
 
 #[test]
-fn after_a_run_the_step_reads_as_run_and_still_shows_the_labelled_preview() {
+fn after_a_run_the_step_reads_as_run_and_opens_its_own_table() {
     let root = TempDir::new("ran");
     let folder = saved_folder(&root, Some("house_age > 28"), None);
     let mut win = reopen(&folder);
@@ -593,11 +593,17 @@ fn after_a_run_the_step_reads_as_run_and_still_shows_the_labelled_preview() {
     assert_eq!(win.app.protocol_model().sheet().len(), 2);
     assert_eq!(win.status_of(FILTER_STEP), "ok");
     win.click_grid_under(FILTER_STEP);
-    assert!(win.drew(PREVIEW_LABEL), "the preview label was not drawn");
-    win.press_cell(0, 1);
-    win.key(egui::Key::W, "w");
-    let said = win.foot_status().expect("the status band says why");
-    assert!(said.contains("later version"), "{said}");
+    assert!(win.app.chart_doc().grid_preview().is_none());
+    assert!(
+        !win.drew(PREVIEW_LABEL),
+        "a ran step's grid showed a preview"
+    );
+    let drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the ran step's grid drew its table");
+    assert!(drawn.rows > PREVIEW_ROWS, "got {} rows", drawn.rows);
 }
 
 #[test]

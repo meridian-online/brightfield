@@ -28,7 +28,7 @@
 //! single ~2048-row chunk draws all its rows, and an assembly that cannot
 //! proceed fails loudly by name rather than silently drawing the first chunk.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use arrow::record_batch::RecordBatch;
@@ -62,19 +62,24 @@ use brightfield_render::scale::{
 };
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, compose_dashboard, draw_plot, plot_axis_targets,
+    colour_reverse_applies, compose_dashboard, draw_plot_with_appearance, plot_axis_targets,
     unrestorable_under_sampling, why_drew_nothing, written_ends_held, ChartData, DrawnPlot,
     UnsampledDomains,
 };
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
+pub use brightfield_render::PlotAppearance;
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
-    analyse_spec, build_brushable_bindings, BrushKind, ChannelField, ComponentPath,
+    analyse_spec, build_brushable_bindings, BrushKind, ChannelField, ComponentPath, SpecAnalysis,
 };
-use brightfield_spec::ast::{Component, MarkData, ParamNode, PlotNode, SpaceNode, SpecValue};
-use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
+use brightfield_spec::ast::{
+    Component, ConcatNode, MarkData, ParamNode, PlotNode, SpaceNode, SpecValue,
+};
+use brightfield_spec::edit::{
+    colour_legend_placement, plot_at_path, plot_at_path_mut, LegendPlacement,
+};
 use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
     param_held_colour_warnings, placed_plots, plot_label, read_domains_in, resolve_axis_ends_in,
@@ -83,7 +88,7 @@ use brightfield_spec::layout::{
     resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in,
     resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
     resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
-    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS,
+    PlotAxis, Rect, ScaleType, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, ParseWarning, Spec};
@@ -1506,7 +1511,79 @@ pub struct LiveDashboard {
     unmatched: HashMap<String, Option<brightfield_engine::Unmatched>>,
     /// Whether the dashboard names saved charts, whose plots it does not edit.
     names_charts: bool,
+    /// Whether this dashboard's live spec is currently stacked by [`Self::set_column_stack`].
+    column_stacked: bool,
+    /// Optional uniform pixel height for column tiles when the grid's columns
+    /// view draws fixed chart rows.
+    column_tile_height: Option<f64>,
+    /// Ephemeral per-tile attributes (`xScale`, `yScale`, `xLabel`) before the
+    /// grid's columns view overrode them, keyed by `(plot_path, attr_key)`.
+    /// `None` records that no attribute stood there.
+    grid_scale_saved: BTreeMap<(String, String), Option<SpecValue>>,
+    /// Per-plot placement override for scoped partial composition in list/wide
+    /// grid modes (`None` uses the full spec layout).
+    plot_placements: Option<Vec<PlotPlacement>>,
+    /// Uncapped per-mark SQL-keyed result cache used during scoped composition
+    /// so unchanged ghost/contributor marks and previously queried visible marks
+    /// avoid redundant DuckDB execution.
+    mark_cache: Vec<Option<(String, Vec<RecordBatch>)>>,
+    /// Session sample rate last held when `mark_cache` was populated.
+    mark_cache_sample: Option<SampleRate>,
 }
+
+/// Per-plot placement instruction for partial/re-homed compositions such as
+/// column lists: draw the hero at its spec rect, draw an on-screen tile at an
+/// explicit size and appearance, or skip composing and querying an off-screen
+/// plot while keeping `Composed::plots` indices aligned with tile columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlotPlacement {
+    /// Compose at the spec's hero rect with full appearance.
+    Hero,
+    /// Re-home into the grid pane at exact logical `(width, height)` with the
+    /// chosen appearance.
+    Tile {
+        width: f32,
+        height: f32,
+        appearance: PlotAppearance,
+    },
+    /// Off screen: skip query and composition, emitting a zero-sized stub
+    /// [`PlotHandle`].
+    Skip,
+}
+
+/// Maximum tile count above which wide tables switch to viewport-scoped
+/// plot composition even in `Rows` and `Charts` modes.
+pub const WIDE_GRID_TILE_LIMIT: usize = 24;
+
+/// Build hero-only placements for wide generated dashboards when no tile list
+/// or chart grid is on screen (`None` for ordinary tables up to
+/// [`WIDE_GRID_TILE_LIMIT`]).
+#[must_use]
+pub(crate) fn wide_hero_placements(plot_len: usize, has_hero: bool) -> Option<Vec<PlotPlacement>> {
+    if plot_len <= WIDE_GRID_TILE_LIMIT {
+        return None;
+    }
+    let mut placements = vec![PlotPlacement::Skip; plot_len];
+    if has_hero && plot_len > 0 {
+        placements[0] = PlotPlacement::Hero;
+    }
+    Some(placements)
+}
+
+/// Target value for an ephemeral grid columns-view attribute override.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GridAttrTarget {
+    /// Override `xScale`/`yScale` to `ScaleType`, preserving absent baseline
+    /// when `Linear`.
+    Scale(ScaleType),
+    /// Override a plot attribute (such as `xLabel: null`) explicitly.
+    Value(Option<SpecValue>),
+}
+
+type ExecutedMarks = (
+    Vec<Result<Vec<RecordBatch>, EngineError>>,
+    Vec<Option<MarkFacts>>,
+);
 
 /// What each plot's axes are drawn at, keyed by plot node path.
 pub type ViewExtents = HashMap<String, ViewExtent>;
@@ -1561,6 +1638,12 @@ impl LiveDashboard {
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
                 names_charts: false,
+                column_stacked: false,
+                column_tile_height: None,
+                grid_scale_saved: BTreeMap::new(),
+                plot_placements: None,
+                mark_cache: Vec::new(),
+                mark_cache_sample: None,
             }),
         )))
     }
@@ -1641,6 +1724,12 @@ impl LiveDashboard {
                 source_columns: indexmap::IndexMap::new(),
                 unmatched: HashMap::new(),
                 names_charts: false,
+                column_stacked: false,
+                column_tile_height: None,
+                grid_scale_saved: BTreeMap::new(),
+                plot_placements: None,
+                mark_cache: Vec::new(),
+                mark_cache_sample: None,
             }),
         )))
     }
@@ -1800,6 +1889,362 @@ impl LiveDashboard {
         news
     }
 
+    /// Whether this dashboard's live spec is currently stacked in the uniform
+    /// single-column `vconcat` layout created by [`Self::set_column_stack`].
+    #[must_use]
+    pub(crate) const fn is_column_stacked(&self) -> bool {
+        self.column_stacked
+    }
+
+    /// Restore [`Self::is_column_stacked`] across an in-place reload of the
+    /// live spec.
+    pub(crate) fn set_column_stacked_flag(&mut self, stacked: bool) {
+        self.column_stacked = stacked;
+    }
+
+    /// Hold each column tile at `height` in logical points during layout when
+    /// `Some`, or restore proportional stretching when `None`.
+    pub(crate) fn set_column_tile_height(&mut self, height: Option<f64>) -> bool {
+        let normalized = height.filter(|h| h.is_finite() && *h > 0.0);
+        if self.column_tile_height == normalized {
+            return false;
+        }
+        self.column_tile_height = normalized;
+        true
+    }
+
+    /// Clear cached per-mark query results when underlying session tables,
+    /// sample rates, or specs change.
+    pub(crate) fn invalidate_mark_cache(&mut self) {
+        self.mark_cache.clear();
+        self.mark_cache_sample = self.coordinator.session().sample();
+    }
+
+    /// Current partial/re-homed per-plot placement instructions, when active.
+    #[must_use]
+    pub(crate) fn plot_placements(&self) -> Option<&[PlotPlacement]> {
+        self.plot_placements.as_deref()
+    }
+
+    /// Set partial/re-homed per-plot placement instructions, returning whether
+    /// any active placement changed enough to require re-composing.
+    pub(crate) fn set_plot_placements(&mut self, next: Option<Vec<PlotPlacement>>) -> bool {
+        let same = match (&self.plot_placements, &next) {
+            (None, None) => true,
+            (Some(a), Some(b)) if a.len() == b.len() => {
+                a.iter().zip(b).all(|(x, y)| match (x, y) {
+                    (PlotPlacement::Hero, PlotPlacement::Hero)
+                    | (PlotPlacement::Skip, PlotPlacement::Skip) => true,
+                    (
+                        PlotPlacement::Tile {
+                            width: w1,
+                            height: h1,
+                            appearance: a1,
+                        },
+                        PlotPlacement::Tile {
+                            width: w2,
+                            height: h2,
+                            appearance: a2,
+                        },
+                    ) => a1 == a2 && (*w1 - *w2).abs() < 0.25 && (*h1 - *h2).abs() < 0.25,
+                    _ => false,
+                })
+            }
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        if next.is_none() {
+            self.invalidate_mark_cache();
+        }
+        self.plot_placements = next;
+        true
+    }
+
+    /// Reshape a multi-plot generated dashboard between its hero-plus-column
+    /// `hconcat` layout and a uniform single `vconcat` of the plots (including
+    /// plot 0) so columns mode over tables without a separate hero pane shows
+    /// tile 0 alongside the remaining tiles.
+    ///
+    /// Returns `Some(remap)` mapping old plot paths to new plot paths when the
+    /// root tree changed, or `None` when the tree already matched `stack` or
+    /// did not have the generated shape.
+    pub(crate) fn set_column_stack(&mut self, stack: bool) -> Option<HashMap<String, String>> {
+        if self.column_stacked == stack {
+            return None;
+        }
+        let new_root = reshape_column_stack_root(self.spec.root.as_ref()?, stack)?;
+        let mut new_spec = self.spec.clone();
+        new_spec.root = Some(new_root);
+        let old_paths: Vec<String> = collect_plot_nodes(&self.spec)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        let new_paths: Vec<String> = collect_plot_nodes(&new_spec)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        if old_paths.len() != new_paths.len() {
+            return None;
+        }
+        let analysis = analyse_spec(&new_spec).ok()?;
+        let remap: HashMap<String, String> = old_paths
+            .iter()
+            .cloned()
+            .zip(new_paths.iter().cloned())
+            .collect();
+
+        self.view_extents = std::mem::take(&mut self.view_extents)
+            .into_iter()
+            .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
+            .collect();
+        self.pins = std::mem::take(&mut self.pins)
+            .into_iter()
+            .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
+            .collect();
+        if let Some(legends) = &mut self.right_legends {
+            for path in legends {
+                if let Some(next) = remap.get(path) {
+                    *path = next.clone();
+                }
+            }
+        }
+        self.grid_scale_saved = std::mem::take(&mut self.grid_scale_saved)
+            .into_iter()
+            .map(|((path, key), prev)| ((remap.get(&path).cloned().unwrap_or(path), key), prev))
+            .collect();
+        self.regions.stop_all();
+        for path in &old_paths {
+            self.regions.forget(path);
+        }
+
+        self.reload_preserving_state(new_spec, analysis, Some(&remap));
+        self.column_stacked = stack;
+        Some(remap)
+    }
+
+    /// A clone of the live spec with transient columns-view scale overrides
+    /// restored so persistent chart edits remain independent of ephemeral grid state.
+    pub(crate) fn spec_without_grid_scales(&self) -> Spec {
+        let mut spec = self.spec.clone();
+        for ((path, key), prev) in &self.grid_scale_saved {
+            if let Some(plot) = plot_at_path_mut(&mut spec, path) {
+                restore_plot_attr(plot, key, prev.clone());
+            }
+        }
+        spec
+    }
+
+    /// Apply or restore ephemeral scale and label overrides for column tiles in
+    /// memory without recording document edits or writing any file.
+    pub(crate) fn apply_grid_scales(
+        &mut self,
+        targets: &BTreeMap<(String, String), GridAttrTarget>,
+    ) -> bool {
+        if targets.is_empty() && self.grid_scale_saved.is_empty() {
+            return false;
+        }
+        let stale_changes_spec = self.grid_scale_saved.iter().any(|(key, prev)| {
+            !targets.contains_key(key)
+                && plot_at_path(&self.spec, &key.0)
+                    .is_some_and(|plot| plot.attributes.get(&key.1) != prev.as_ref())
+        });
+        let target_changes_spec = !stale_changes_spec
+            && targets.iter().any(|((path, key), target)| {
+                let Some(plot) = plot_at_path(&self.spec, path) else {
+                    return false;
+                };
+                let current = plot.attributes.get(key);
+                let baseline = if self.grid_scale_saved.is_empty() {
+                    current
+                } else {
+                    self.grid_scale_saved
+                        .get(&(path.clone(), key.clone()))
+                        .map_or(current, Option::as_ref)
+                };
+                current != desired_grid_attr(target, baseline).as_ref()
+            });
+        if !stale_changes_spec && !target_changes_spec {
+            if !self.grid_scale_saved.is_empty() {
+                self.grid_scale_saved.retain(|key, prev| {
+                    let Some(target) = targets.get(key) else {
+                        return false;
+                    };
+                    let Some(plot) = plot_at_path(&self.spec, &key.0) else {
+                        return true;
+                    };
+                    let desired = desired_grid_attr(target, prev.as_ref());
+                    desired.as_ref() != prev.as_ref()
+                        && plot.attributes.get(&key.1) == desired.as_ref()
+                });
+            }
+            return false;
+        }
+        let mut new_spec = self.spec.clone();
+        let mut next_saved = self.grid_scale_saved.clone();
+        let mut changed = false;
+
+        let stale: Vec<(String, String)> = next_saved
+            .keys()
+            .filter(|k| !targets.contains_key(*k))
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(prev) = next_saved.remove(&key) {
+                if let Some(plot) = plot_at_path_mut(&mut new_spec, &key.0) {
+                    changed |= restore_plot_attr(plot, &key.1, prev);
+                }
+            }
+        }
+
+        for ((path, key), target) in targets {
+            let Some(plot) = plot_at_path_mut(&mut new_spec, path) else {
+                continue;
+            };
+            let current = plot.attributes.get(key).cloned();
+            let baseline = next_saved
+                .entry((path.clone(), key.clone()))
+                .or_insert_with(|| current.clone())
+                .clone();
+            let desired = desired_grid_attr(target, baseline.as_ref());
+            if current != desired {
+                changed |= restore_plot_attr(plot, key, desired.clone());
+            }
+            if desired == baseline {
+                next_saved.remove(&(path.clone(), key.clone()));
+            }
+        }
+
+        if !changed {
+            self.grid_scale_saved = next_saved;
+            return false;
+        }
+        let Ok(analysis) = analyse_spec(&new_spec) else {
+            return false;
+        };
+        self.grid_scale_saved = next_saved;
+        self.reload_preserving_state(new_spec, analysis, None);
+        true
+    }
+
+    fn reload_preserving_state(
+        &mut self,
+        new_spec: Spec,
+        analysis: SpecAnalysis,
+        remap: Option<&HashMap<String, String>>,
+    ) {
+        let saved_nav: Vec<(String, NavigationExtent)> = self
+            .coordinator
+            .session()
+            .navigation_extents()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut saved_selections: Vec<(String, ComponentPath, Predicate)> = Vec::new();
+        for (name, contribs) in self.coordinator.session().current_selections() {
+            for (contrib, pred) in contribs {
+                saved_selections.push((name.clone(), contrib.clone(), pred.clone()));
+            }
+        }
+        for (old_k, _) in &saved_nav {
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(old_k, NavigationExtent::default());
+        }
+        // Swap selection state without executing subscriber marks: the reload
+        // immediately retires derived state and the caller re-presents, so
+        // `present()` executes only the active marks on screen
+        // (`a_wide_table_scale_and_layout_switch_with_brush_queries_only_visible_tiles`).
+        for (name, contrib, _) in &saved_selections {
+            self.coordinator
+                .session_mut()
+                .clear_selection_state(name, contrib.clone());
+        }
+        self.coordinator
+            .session_mut()
+            .reload_spec(new_spec.clone(), analysis);
+        for (old_k, extent) in saved_nav {
+            let next_k = remap
+                .and_then(|map| map.get(&old_k).cloned())
+                .unwrap_or(old_k);
+            self.coordinator
+                .session_mut()
+                .set_navigation_extent(&next_k, extent);
+        }
+        for (name, contrib, pred) in saved_selections {
+            let next_contrib = remap
+                .and_then(|map| map.get(&contrib.0))
+                .map_or(contrib, |next| ComponentPath(next.clone()));
+            self.coordinator
+                .session_mut()
+                .set_selection_state(&name, next_contrib, pred);
+        }
+
+        self.spec = new_spec;
+        self.hide_raw_columns();
+        self.invalidate_mark_cache();
+    }
+
+    fn execute_for_present(&mut self) -> ExecutedMarks {
+        let mark_count = collect_marks(&self.spec).len();
+        let Some(placements) = self.plot_placements.as_deref() else {
+            let results = self.coordinator.session_mut().execute_all();
+            let facts = unsampled_facts(self.coordinator.session_mut(), results.len());
+            return (results, facts);
+        };
+
+        let active_marks = active_marks_for_placements(&self.spec, placements);
+        let current_sample = self.coordinator.session().sample();
+        if self.mark_cache_sample != current_sample || self.mark_cache.len() != mark_count {
+            self.mark_cache.clear();
+            self.mark_cache.resize(mark_count, None);
+            self.mark_cache_sample = current_sample;
+        }
+
+        let mut results = Vec::with_capacity(mark_count);
+        let mut facts = Vec::with_capacity(mark_count);
+        for mi in 0..mark_count {
+            if !active_marks.contains(&mi) {
+                results.push(Ok(Vec::new()));
+                facts.push(None);
+                continue;
+            }
+            let sql = self.coordinator.session().emitted_sql_for_mark(mi).ok();
+            let cached = sql.as_deref().and_then(|s| {
+                self.mark_cache[mi]
+                    .as_ref()
+                    .filter(|(cached_sql, _)| cached_sql == s)
+                    .map(|(_, batches)| batches.clone())
+            });
+            let result = match cached {
+                Some(hit) => Ok(hit),
+                None => {
+                    let fresh = self.coordinator.session_mut().execute_mark(mi);
+                    match (&fresh, sql) {
+                        (Ok(batches), Some(s)) => {
+                            self.mark_cache[mi] = Some((s, batches.clone()));
+                        }
+                        (Err(_), _) => self.mark_cache[mi] = None,
+                        _ => {}
+                    }
+                    fresh
+                }
+            };
+            results.push(result);
+            let fact = match self.coordinator.session_mut().unsampled_mark_facts(mi) {
+                None => None,
+                Some(Ok(f)) => Some(f),
+                Some(Err(e)) => {
+                    eprintln!("warning: unsampled facts for mark {mi}: {e}");
+                    None
+                }
+            };
+            facts.push(fact);
+        }
+        (results, facts)
+    }
+
     /// Composite the CURRENT materialisation into a dashboard scene — the first
     /// paint and every post-interaction re-paint go through here.
     ///
@@ -1817,12 +2262,7 @@ impl LiveDashboard {
     ///
     /// As [`compose_spec`] (returns `Err` when nothing renders).
     pub fn present(&mut self) -> Result<Composed, String> {
-        let results = self.coordinator.session_mut().execute_all();
-        // Gathered on the SAME path as the first paint, not only there: a
-        // re-present after a brush that dropped the facts would erase the
-        // notice on the first gesture and leave a sampled picture looking
-        // complete.
-        let facts = unsampled_facts(self.coordinator.session_mut(), results.len());
+        let (results, facts) = self.execute_for_present();
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -1834,8 +2274,23 @@ impl LiveDashboard {
         // drives a brush through exactly this second call and reads a moved
         // count back.
         let rows = compute_row_count(self.coordinator.session(), &self.spec);
-        let mut composed = compose_from_results(
+        let layout_spec = if self.plot_placements.is_none() {
+            self.column_tile_height.and_then(|tile_h| {
+                (self.viewport.height > 0.0).then(|| {
+                    spec_with_column_tile_height(
+                        &self.spec,
+                        self.column_stacked,
+                        tile_h,
+                        self.viewport.height,
+                    )
+                })
+            })
+        } else {
+            None
+        };
+        let mut composed = compose_from_results_with_layout(
             &self.spec,
+            layout_spec.as_ref(),
             results,
             &facts,
             &self.view_extents,
@@ -1845,6 +2300,7 @@ impl LiveDashboard {
             self.viewport,
             self.mode,
             Some(self.coordinator.session()),
+            self.plot_placements.as_deref(),
         )?
         .with_diagnostics(self.diagnostics.clone())
         .with_row_count(rows);
@@ -1879,10 +2335,15 @@ impl LiveDashboard {
         // caller today materialises during an open, before a document is
         // attached and so before any region run has started.
         self.regions.stop_all();
-        self.coordinator
+        let res = self
+            .coordinator
             .session_mut()
             .materialise_source(name, budget_bytes)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        if res.is_ok() {
+            self.invalidate_mark_cache();
+        }
+        res
     }
 
     /// Compose `source` from here on, over this dashboard's session and the
@@ -1906,12 +2367,17 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
+        self.column_stacked = false;
+        self.column_tile_height = None;
+        self.grid_scale_saved.clear();
+        self.plot_placements = None;
         self.unmatched.clear();
         self.hide_raw_columns();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
         }
+        self.invalidate_mark_cache();
         Ok(())
     }
 
@@ -1988,7 +2454,12 @@ impl LiveDashboard {
             }
             _ => None,
         };
-        self.coordinator.apply(interaction);
+        if let Some(placements) = &self.plot_placements {
+            let active = active_marks_for_placements(&self.spec, placements);
+            self.coordinator.apply_state_for(interaction, &active);
+        } else {
+            self.coordinator.apply(interaction);
+        }
         // The ceiling policy is asked again HERE, after the extent has landed
         // on the session but before the re-query it governs: a settled
         // navigation is the gesture that changes what is inside the frame,
@@ -2037,6 +2508,7 @@ impl LiveDashboard {
                 .session_mut()
                 .set_navigation_extent(&key, previous);
             self.coordinator.session_mut().set_sample(previous_sample);
+            self.invalidate_mark_cache();
         }
         composed
     }
@@ -2096,6 +2568,7 @@ impl LiveDashboard {
     pub fn set_sample(&mut self, sample: Option<SampleRate>) {
         self.sample_is_automatic = false;
         self.coordinator.session_mut().set_sample(sample);
+        self.invalidate_mark_cache();
     }
 
     /// The live coordinator, for surfaces that read the session directly (a grid
@@ -2447,15 +2920,16 @@ impl LiveDashboard {
     }
 }
 
-/// Write `points` as a plot's declared width, and say whether the value moved
-/// — the numeric comparison [`LiveDashboard::set_page_widths`] needs.
+/// Write `points` as a plot's declared `key` (`"width"` or `"height"`), and
+/// say whether the value moved — the numeric comparison
+/// [`LiveDashboard::set_page_widths`] needs.
 ///
 /// The two arms are the layout's own: `brightfield_spec::layout` reads a
-/// declared width as an integer or as a float and defaults where it is
+/// declared dimension as an integer or as a float and defaults where it is
 /// neither, so a comparison that tested the `SpecValue` for equality would
 /// call an unchanged 620 news on the frame after the first write.
-fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
-    let current = match plot.attributes.get("width") {
+fn set_declared_dimension(plot: &mut PlotNode, key: &str, points: f64) -> bool {
+    let current = match plot.attributes.get(key) {
         #[allow(clippy::cast_precision_loss)]
         Some(SpecValue::Integer(n)) => Some(*n as f64),
         Some(SpecValue::Float(f)) => Some(*f),
@@ -2465,8 +2939,274 @@ fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
         return false;
     }
     plot.attributes
-        .insert("width".to_string(), SpecValue::Float(points));
+        .insert(key.to_string(), SpecValue::Float(points));
     true
+}
+
+fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
+    set_declared_dimension(plot, "width", points)
+}
+
+fn set_column_item_height(item: &mut Component, height: f64) {
+    match item {
+        Component::Plot(plot) => {
+            set_declared_dimension(plot, "height", height);
+        }
+        Component::VConcat(concat) => {
+            for child in &mut concat.items {
+                set_column_item_height(child, height);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_tile_height_to_vconcat(col: &mut ConcatNode, tile_h: f64, viewport_h: f64) {
+    let mut count = 0usize;
+    for item in &mut col.items {
+        if is_column_plot_item(item) {
+            set_column_item_height(item, tile_h);
+            count += 1;
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let excess = (viewport_h - count as f64 * tile_h).max(0.0);
+    if excess > 0.0 {
+        col.items.push(Component::VSpace(SpaceNode {
+            value: SpecValue::Float(excess),
+        }));
+    }
+}
+
+/// Clone `spec` for tile-height placement, holding each column tile at
+/// `tile_h` and padding the column container with a trailing `vspace` if
+/// `viewport_h` exceeds the stack so tiles do not stretch taller than
+/// `tile_h`.
+fn spec_with_column_tile_height(
+    spec: &Spec,
+    column_stacked: bool,
+    tile_h: f64,
+    viewport_h: f64,
+) -> Spec {
+    let mut cloned = spec.clone();
+    match cloned.root.as_mut() {
+        Some(Component::HConcat(row)) if !column_stacked => {
+            if let Some(Component::VConcat(col)) = row.items.last_mut() {
+                apply_tile_height_to_vconcat(col, tile_h, viewport_h);
+            }
+        }
+        Some(Component::VConcat(col)) if column_stacked => {
+            apply_tile_height_to_vconcat(col, tile_h, viewport_h);
+        }
+        Some(Component::VConcat(col)) if col.items.len() == 1 => {
+            if let Some(Component::HConcat(row)) = col.items.first_mut() {
+                if !row.items.is_empty() && row.items.iter().all(is_column_plot_item) {
+                    for item in &mut row.items {
+                        set_column_item_height(item, tile_h);
+                    }
+                    let excess = (viewport_h - tile_h).max(0.0);
+                    if excess > 0.0 {
+                        col.items.push(Component::VSpace(SpaceNode {
+                            value: SpecValue::Float(excess),
+                        }));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    cloned
+}
+
+fn desired_grid_attr(target: &GridAttrTarget, baseline: Option<&SpecValue>) -> Option<SpecValue> {
+    match target {
+        GridAttrTarget::Scale(scale) => match scale {
+            ScaleType::Log => Some(SpecValue::String("log".to_string())),
+            ScaleType::Symlog => Some(SpecValue::String("symlog".to_string())),
+            ScaleType::Linear => match baseline {
+                None => None,
+                Some(SpecValue::String(s)) if s == "linear" => baseline.cloned(),
+                Some(_) => Some(SpecValue::String("linear".to_string())),
+            },
+        },
+        GridAttrTarget::Value(val) => val.clone(),
+    }
+}
+
+fn restore_plot_attr(plot: &mut PlotNode, key: &str, value: Option<SpecValue>) -> bool {
+    match value {
+        Some(val) => {
+            if plot.attributes.get(key) == Some(&val) {
+                return false;
+            }
+            plot.attributes.insert(key.to_string(), val);
+            true
+        }
+        None => plot.attributes.shift_remove(key).is_some(),
+    }
+}
+
+fn set_declared_size(plot: &mut PlotNode, width: u32, height: u32) {
+    plot.attributes
+        .insert("width".to_string(), SpecValue::Float(f64::from(width)));
+    plot.attributes
+        .insert("height".to_string(), SpecValue::Float(f64::from(height)));
+}
+
+fn is_column_plot_item(item: &Component) -> bool {
+    match item {
+        Component::Plot(_) => true,
+        Component::VConcat(concat) => {
+            concat
+                .items
+                .first()
+                .is_some_and(|first| matches!(first, Component::Plot(_)))
+                && concat
+                    .items
+                    .iter()
+                    .skip(1)
+                    .all(|rest| matches!(rest, Component::Legend(_)))
+        }
+        _ => false,
+    }
+}
+
+fn resize_column_item(item: &Component, width: u32, height: u32) -> Component {
+    match item {
+        Component::Plot(plot) => {
+            let mut resized = plot.clone();
+            set_declared_size(&mut resized, width, height);
+            Component::Plot(resized)
+        }
+        Component::VConcat(concat) => Component::VConcat(ConcatNode {
+            items: concat
+                .items
+                .iter()
+                .map(|child| resize_column_item(child, width, height))
+                .collect(),
+        }),
+        other => other.clone(),
+    }
+}
+
+fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component> {
+    if stack {
+        let Component::HConcat(row) = root else {
+            return None;
+        };
+        let [Component::VConcat(left), Component::HSpace(_), Component::VConcat(right)] =
+            row.items.as_slice()
+        else {
+            return None;
+        };
+        let [hero, Component::VSpace(_)] = left.items.as_slice() else {
+            return None;
+        };
+        if !is_column_plot_item(hero)
+            || right.items.is_empty()
+            || !right.items.iter().all(is_column_plot_item)
+        {
+            return None;
+        }
+        let mut stacked = Vec::with_capacity(1 + right.items.len());
+        stacked.push(resize_column_item(
+            hero,
+            crate::dashboard::COLUMN_TILE_WIDTH,
+            crate::dashboard::COLUMN_TILE_HEIGHT,
+        ));
+        for item in &right.items {
+            stacked.push(resize_column_item(
+                item,
+                crate::dashboard::COLUMN_TILE_WIDTH,
+                crate::dashboard::COLUMN_TILE_HEIGHT,
+            ));
+        }
+        Some(Component::VConcat(ConcatNode { items: stacked }))
+    } else {
+        let Component::VConcat(col) = root else {
+            return None;
+        };
+        if col.items.len() < 2 {
+            return None;
+        }
+        let hero = resize_column_item(
+            &col.items[0],
+            crate::dashboard::HERO_WIDTH,
+            crate::dashboard::HERO_HEIGHT,
+        );
+        let rest = col.items[1..]
+            .iter()
+            .map(|item| {
+                resize_column_item(
+                    item,
+                    crate::dashboard::COLUMN_TILE_WIDTH,
+                    crate::dashboard::COLUMN_TILE_HEIGHT,
+                )
+            })
+            .collect();
+        Some(Component::HConcat(ConcatNode {
+            items: vec![
+                Component::VConcat(ConcatNode {
+                    items: vec![
+                        hero,
+                        Component::VSpace(SpaceNode {
+                            value: SpecValue::Float(f64::from(crate::dashboard::HERO_BOUND)),
+                        }),
+                    ],
+                }),
+                Component::HSpace(SpaceNode {
+                    value: SpecValue::Float(f64::from(crate::dashboard::HERO_GUTTER)),
+                }),
+                Component::VConcat(ConcatNode { items: rest }),
+            ],
+        }))
+    }
+}
+
+fn parse_indexed_tail(rest: &str) -> Option<(usize, &str)> {
+    let (idx_str, tail) = rest.split_once(']')?;
+    if !tail.is_empty() && !tail.starts_with('/') {
+        return None;
+    }
+    let index = idx_str.parse::<usize>().ok()?;
+    Some((index, tail))
+}
+
+/// Map a plot path or nested node prefix from the stacked `vconcat` column
+/// form back to its canonical unstacked `hconcat` plot path.
+#[must_use]
+pub(crate) fn canonical_path_for_stacked(path: &str) -> String {
+    let Some((index, tail)) = path
+        .strip_prefix("root/vconcat[")
+        .and_then(parse_indexed_tail)
+    else {
+        return path.to_string();
+    };
+    if index == 0 {
+        format!("root/hconcat[0]/vconcat[0]{tail}")
+    } else {
+        format!("root/hconcat[2]/vconcat[{}]{tail}", index - 1)
+    }
+}
+
+/// Map a plot path or nested node prefix from the canonical unstacked
+/// `hconcat` form to the live stacked `vconcat` plot path when
+/// [`LiveDashboard::is_column_stacked`] holds.
+#[must_use]
+pub(crate) fn stacked_path_for_canonical(path: &str) -> String {
+    if let Some(tail) = path.strip_prefix("root/hconcat[0]/vconcat[0]") {
+        if tail.is_empty() || tail.starts_with('/') {
+            return format!("root/vconcat[0]{tail}");
+        }
+        return path.to_string();
+    }
+    let Some((index, tail)) = path
+        .strip_prefix("root/hconcat[2]/vconcat[")
+        .and_then(parse_indexed_tail)
+    else {
+        return path.to_string();
+    };
+    format!("root/vconcat[{}]{tail}", index + 1)
 }
 
 /// The spacer that holds the hero short of the page's height, in a spec shaped
@@ -2506,6 +3246,9 @@ fn hero_bound_spacer(spec: &mut Spec) -> Option<&mut SpaceNode> {
 /// scales the gesture inverted through.
 fn ink_committed_selections(composed: &mut Composed, session: &Session) {
     for plot in &mut composed.plots {
+        if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
+            continue;
+        }
         let held = plot_selection(session, plot);
         // Raster-local, so the shell's press-inside-the-committed-rectangle
         // test — `chart_item::drive_gestures` — can compare it directly
@@ -2778,6 +3521,62 @@ fn marks_beyond_frame(session: &Session, spec: &Spec, marks: usize) -> Vec<bool>
     out
 }
 
+fn active_marks_for_placements(spec: &Spec, placements: &[PlotPlacement]) -> HashSet<usize> {
+    let groups = collect_plot_groups(spec);
+    let plot_nodes = collect_plot_nodes(spec);
+    let mut active = HashSet::new();
+    for (pi, (path, _)) in plot_nodes.iter().enumerate() {
+        if placements.get(pi).copied() == Some(PlotPlacement::Skip) {
+            continue;
+        }
+        if let Some(group) = groups.iter().find(|g| g.plot_path == *path) {
+            active.extend(group.mark_indices.iter().copied());
+        }
+    }
+    active
+}
+
+fn skipped_plot_handle(
+    plot_path: &str,
+    mark_indices: &[usize],
+    kinds: &[MarkKind],
+    channel_maps: &[ChannelMap],
+    ink: ChartInk,
+) -> PlotHandle {
+    let plot_marks: Vec<MarkKind> = mark_indices.iter().map(|&mi| kinds[mi]).collect();
+    let x_column = mark_indices
+        .iter()
+        .find_map(|&mi| channel_maps.get(mi).and_then(|c| c.get(Channel::X)))
+        .map(str::to_string);
+    let y_column = mark_indices
+        .iter()
+        .find_map(|&mi| channel_maps.get(mi).and_then(|c| c.get(Channel::Y)))
+        .map(str::to_string);
+    PlotHandle {
+        path: plot_path.to_string(),
+        rect: Rect::new(-1.0, -1.0, 0.0, 0.0),
+        scales: ScaleSet::in_ink(ink),
+        layout: ChartLayout::new(0.0, 0.0),
+        marks: plot_marks,
+        gesture: None,
+        committed_rect: None,
+        x_column,
+        y_column,
+        group_column: None,
+        stack_offset: StackOffset::default(),
+        sample: None,
+        rows_past: PastEnds::default(),
+        hover: None,
+        navigated_empty: false,
+        fill_column: None,
+        legend_declared: false,
+        legend_below: None,
+        legend_right: None,
+        axes: PlotAxes::default(),
+        shapes: None,
+    }
+}
+
 /// Build the composited dashboard from a spec and its per-mark execution
 /// results. Shared by the one-shot [`compose`] path and the live
 /// [`LiveDashboard`] re-query seam, so a re-composite after an interaction takes
@@ -2797,6 +3596,36 @@ fn compose_from_results(
     extents: &ViewExtents,
     beyond_frame: &[bool],
     pins: &mut PlotPins,
+    right_legends: &mut Option<Vec<String>>,
+    viewport: Rect,
+    mode: Mode,
+    session: Option<&Session>,
+) -> Result<Composed, String> {
+    compose_from_results_with_layout(
+        spec,
+        None,
+        results,
+        facts,
+        extents,
+        beyond_frame,
+        pins,
+        right_legends,
+        viewport,
+        mode,
+        session,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_from_results_with_layout(
+    spec: &Spec,
+    layout_spec: Option<&Spec>,
+    results: Vec<Result<Vec<RecordBatch>, EngineError>>,
+    facts: &[Option<MarkFacts>],
+    extents: &ViewExtents,
+    beyond_frame: &[bool],
+    pins: &mut PlotPins,
     // The plots the last composition drew a legend at the right of, read as
     // this one's first guess and written with its answer; `None` guesses from
     // the file. See `LiveDashboard::right_legends`.
@@ -2809,6 +3638,7 @@ fn compose_from_results(
     // — every unit test below — which simply leaves the empty-under-navigation
     // fallback unreachable, same as today.
     session: Option<&Session>,
+    plot_placements: Option<&[PlotPlacement]>,
 ) -> Result<Composed, String> {
     // One canvas for the whole composition, resolved once here: every plot's
     // scene and the page they are placed on take the same answer, so a plot
@@ -2869,7 +3699,7 @@ fn compose_from_results(
     // staying placed, empty, keeps `plots`/`groups` at one index apiece.
     let any_real_batch = batches.iter().any(Option::is_some);
 
-    let placed = placed_plots(spec, viewport);
+    let placed = placed_plots(layout_spec.unwrap_or(spec), viewport);
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let brushable = build_brushable_bindings(spec);
@@ -2894,21 +3724,61 @@ fn compose_from_results(
             .map(|p| p.path.clone())
             .collect()
     });
+    let tile_atlas_x = plot_placements.map_or(0.0, |ps| {
+        let hero_right = placed
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| matches!(ps.get(*i), Some(PlotPlacement::Hero)))
+            .map(|(_, p)| p.rect.x + p.rect.width)
+            .fold(0.0_f64, f64::max);
+        if hero_right > 0.0 {
+            hero_right + 8.0
+        } else {
+            0.0
+        }
+    });
     let mut passes = 0;
     let (placements, plots) = loop {
         passes += 1;
         // Own each plot's scene; place them below.
         let mut placements: Vec<(f64, f64, Scene)> = Vec::new();
         let mut plots: Vec<PlotHandle> = Vec::new();
-        for plot in &placed {
-            let (rect, legend_right) = if carved.contains(&plot.path) {
-                let (rect, band) = crate::legend::carve_right(plot.rect);
-                (rect, Some(band))
-            } else {
-                (plot.rect, None)
-            };
+        let mut tile_atlas_y = 0.0_f64;
+        for (plot_idx, plot) in placed.iter().enumerate() {
+            let placement = plot_placements.and_then(|ps| ps.get(plot_idx).copied());
             let Some(group) = groups.iter().find(|g| g.plot_path == plot.path) else {
                 continue;
+            };
+            if placement == Some(PlotPlacement::Skip) {
+                plots.push(skipped_plot_handle(
+                    &plot.path,
+                    &group.mark_indices,
+                    &kinds,
+                    &channel_maps,
+                    ink,
+                ));
+                continue;
+            }
+            let appearance = match placement {
+                Some(PlotPlacement::Tile { appearance, .. }) => appearance,
+                _ => PlotAppearance::Full,
+            };
+            let (rect, legend_right) = match placement {
+                Some(PlotPlacement::Tile { width, height, .. }) => {
+                    let r = Rect::new(
+                        tile_atlas_x,
+                        tile_atlas_y,
+                        f64::from(width.max(1.0)),
+                        f64::from(height.max(1.0)),
+                    );
+                    tile_atlas_y += r.height + 2.0;
+                    (r, None)
+                }
+                _ if carved.contains(&plot.path) => {
+                    let (rect, band) = crate::legend::carve_right(plot.rect);
+                    (rect, Some(band))
+                }
+                _ => (plot.rect, None),
             };
 
             // The extent this plot is navigated to, if any — read from the ONE
@@ -3226,19 +4096,36 @@ fn compose_from_results(
                 FixedEnds::default()
             };
 
-            let plot_sample = chart_data.iter().find_map(|d| d.sample);
-            let margins = rows_past_band_margins(
-                sample_band_margins(
-                    grow_margins_at(
-                        Margins::default().with_declared(declared_margins),
-                        &titles,
-                        rect.width,
+            let sparkline = appearance == PlotAppearance::Sparkline;
+            let titles = if sparkline {
+                brightfield_render::title::ResolvedTitles::default()
+            } else {
+                titles
+            };
+            let plot_sample = (!sparkline)
+                .then(|| chart_data.iter().find_map(|d| d.sample))
+                .flatten();
+            let margins = if sparkline {
+                Margins {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                }
+            } else {
+                rows_past_band_margins(
+                    sample_band_margins(
+                        grow_margins_at(
+                            Margins::default().with_declared(declared_margins),
+                            &titles,
+                            rect.width,
+                        ),
+                        plot_sample.is_some(),
                     ),
-                    plot_sample.is_some(),
-                ),
-                &titles,
-                counted_axes,
-            );
+                    &titles,
+                    counted_axes,
+                )
+            };
             let layout =
                 ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
             for d in &mut chart_data {
@@ -3350,7 +4237,7 @@ fn compose_from_results(
                 mut scene,
                 scales,
                 blank,
-            } = draw_plot(
+            } = draw_plot_with_appearance(
                 &refs,
                 false,
                 &titles,
@@ -3364,6 +4251,7 @@ fn compose_from_results(
                 &colour_override,
                 colour_reverse,
                 ink,
+                appearance,
             );
             // A layer that had rows and put no ink down leaves a plot with axes
             // and nothing in them unless it is named; the note says which mark
@@ -3379,25 +4267,29 @@ fn compose_from_results(
             // A line over a `DATE` axis draws its days one band apart; when the
             // days are not evenly spaced the note says the gaps are not to scale.
             let uneven = uneven_days(&refs, &plot_marks, &scales);
-            // Where the axes just drawn put their title, labels and line, taken
-            // from the routine that drew them and kept on the plot's handle.
-            let axes = plot_axis_targets(&refs, &titles, tick_counts, &tick_formats, &scales);
-            // The rows past each end the draw held at the file's numbers, counted
-            // over the marks that draw rows and drawn at that end. Taken here, on
-            // every composition, so a re-present after a brush counts the rows the
-            // brush left.
-            let counted: Vec<&ChartData<'_>> = refs
-                .iter()
-                .zip(&counts_rows)
-                .filter_map(|(entry, &counts)| counts.then_some(*entry))
-                .collect();
-            let rows_past = count_rows_past(
-                &counted,
-                &scales,
-                written_ends_held(&plot_pins, &refs, &scales),
-            );
-            render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
-            drop(counted);
+            let (axes, rows_past) = if sparkline {
+                (PlotAxes::default(), PastEnds::default())
+            } else {
+                // Where the axes just drawn put their title, labels and line, taken
+                // from the routine that drew them and kept on the plot's handle.
+                let axes = plot_axis_targets(&refs, &titles, tick_counts, &tick_formats, &scales);
+                // The rows past each end the draw held at the file's numbers, counted
+                // over the marks that draw rows and drawn at that end. Taken here, on
+                // every composition, so a re-present after a brush counts the rows the
+                // brush left.
+                let counted: Vec<&ChartData<'_>> = refs
+                    .iter()
+                    .zip(&counts_rows)
+                    .filter_map(|(entry, &counts)| counts.then_some(*entry))
+                    .collect();
+                let rows_past = count_rows_past(
+                    &counted,
+                    &scales,
+                    written_ends_held(&plot_pins, &refs, &scales),
+                );
+                render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
+                (axes, rows_past)
+            };
             drop(refs);
             drop(chart_data);
 
@@ -3537,7 +4429,8 @@ fn compose_from_results(
         carved = drawn;
     };
 
-    if placements.is_empty() {
+    let any_active = plot_placements.is_none_or(|ps| ps.iter().any(|p| *p != PlotPlacement::Skip));
+    if placements.is_empty() && any_active {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
         // this is exactly the case where the reasons matter most — a bare "no
@@ -3557,16 +4450,33 @@ fn compose_from_results(
         });
     }
 
-    let width = placed
-        .iter()
-        .map(|p| p.rect.x + p.rect.width)
-        .fold(0.0_f64, f64::max)
-        .ceil() as u32;
-    let height = placed
-        .iter()
-        .map(|p| p.rect.y + p.rect.height)
-        .fold(0.0_f64, f64::max)
-        .ceil() as u32;
+    let (width, height) = if plot_placements.is_some() {
+        let w = plots
+            .iter()
+            .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
+            .map(|p| p.rect.x + p.rect.width)
+            .fold(1.0_f64, f64::max)
+            .ceil() as u32;
+        let h = plots
+            .iter()
+            .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
+            .map(|p| p.rect.y + p.rect.height)
+            .fold(1.0_f64, f64::max)
+            .ceil() as u32;
+        (w, h)
+    } else {
+        let w = placed
+            .iter()
+            .map(|p| p.rect.x + p.rect.width)
+            .fold(0.0_f64, f64::max)
+            .ceil() as u32;
+        let h = placed
+            .iter()
+            .map(|p| p.rect.y + p.rect.height)
+            .fold(0.0_f64, f64::max)
+            .ceil() as u32;
+        (w, h)
+    };
 
     let refs2: Vec<(f64, f64, &Scene)> = placements.iter().map(|(x, y, s)| (*x, *y, s)).collect();
     let scene = compose_dashboard(f64::from(width), f64::from(height), &refs2, ink);
@@ -4666,5 +5576,148 @@ plot:
             "the row count must ride the raw count(*) path — a materialised \
              fetch of any of the 207,099 rows would show up here"
         );
+    }
+
+    #[test]
+    fn stacked_path_helpers_preserve_nested_suffixes() {
+        for (stacked, canonical) in [
+            ("root/vconcat[0]", "root/hconcat[0]/vconcat[0]"),
+            (
+                "root/vconcat[0]/vconcat[0]",
+                "root/hconcat[0]/vconcat[0]/vconcat[0]",
+            ),
+            ("root/vconcat[1]", "root/hconcat[2]/vconcat[0]"),
+            (
+                "root/vconcat[2]/vconcat[0]",
+                "root/hconcat[2]/vconcat[1]/vconcat[0]",
+            ),
+            (
+                "root/vconcat[12]/vconcat[0]/legend[0]",
+                "root/hconcat[2]/vconcat[11]/vconcat[0]/legend[0]",
+            ),
+        ] {
+            assert_eq!(canonical_path_for_stacked(stacked), canonical);
+            assert_eq!(stacked_path_for_canonical(canonical), stacked);
+        }
+
+        for unchanged in [
+            "root",
+            "root/vconcat[0]extra",
+            "root/hconcat[0]/vconcat[0]extra",
+            "root/hconcat[2]/vconcat[1]extra",
+            "root/hconcat[1]/vconcat[0]",
+            "root/vconcat[bad]/vconcat[0]",
+        ] {
+            assert_eq!(canonical_path_for_stacked(unchanged), unchanged);
+            assert_eq!(stacked_path_for_canonical(unchanged), unchanged);
+        }
+
+        let vconcat_spec = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: b
+        y: a
+";
+        let mut dash = LiveDashboard::load_str(vconcat_spec, None).expect("vconcat loads");
+        assert!(!dash.is_column_stacked());
+        assert!(dash.set_column_stack(false).is_none());
+        assert!(dash.set_column_stack(true).is_none());
+    }
+
+    #[test]
+    fn reload_str_resets_column_stacked_flag() {
+        let hconcat_spec = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+hconcat:
+  - vconcat:
+      - plot:
+          - mark: dot
+            data: { from: t }
+            x: a
+            y: b
+        width: 500
+        height: 300
+      - vspace: 10
+  - hspace: 10
+  - vconcat:
+      - plot:
+          - mark: dot
+            data: { from: t }
+            x: b
+            y: a
+        width: 300
+        height: 180
+";
+        let mut dash = LiveDashboard::load_str(hconcat_spec, None).expect("hconcat loads");
+        assert!(!dash.is_column_stacked());
+        assert!(dash.set_column_stack(true).is_some());
+        assert!(dash.is_column_stacked());
+
+        dash.reload_str(hconcat_spec).expect("reload succeeds");
+        assert!(!dash.is_column_stacked());
+    }
+
+    #[test]
+    fn apply_grid_scales_skips_unchanged_repaints_and_reload_str_clears_saved() {
+        let spec = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 100, b: 20 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+";
+        let mut dash = LiveDashboard::load_str(spec, None).expect("spec loads");
+        let path = dash.present().expect("presents").plots[0].path.clone();
+
+        let mut linear = BTreeMap::new();
+        linear.insert(
+            (path.clone(), "xScale".to_owned()),
+            GridAttrTarget::Scale(ScaleType::Linear),
+        );
+        assert!(
+            !dash.apply_grid_scales(&linear),
+            "default linear scale matches un-overridden plot"
+        );
+        assert!(dash.grid_scale_saved.is_empty());
+
+        let mut log = BTreeMap::new();
+        log.insert(
+            (path.clone(), "xScale".to_owned()),
+            GridAttrTarget::Scale(ScaleType::Log),
+        );
+        assert!(dash.apply_grid_scales(&log));
+        assert_eq!(dash.grid_scale_saved.len(), 1);
+        assert!(
+            !dash.apply_grid_scales(&log),
+            "repeating the active override is a no-op"
+        );
+        assert_eq!(dash.grid_scale_saved.len(), 1);
+
+        assert!(dash.apply_grid_scales(&linear));
+        assert!(dash.grid_scale_saved.is_empty());
+
+        assert!(dash.apply_grid_scales(&log));
+        assert_eq!(dash.grid_scale_saved.len(), 1);
+        dash.reload_str(spec).expect("reload succeeds");
+        assert!(dash.grid_scale_saved.is_empty());
     }
 }

@@ -95,7 +95,8 @@ pub use behavior::PaneChrome;
 pub use chrome::StatusCentre;
 pub use item::{Handled, Item, ItemCtx, ItemId, ItemMap, PaneKey, Request};
 pub use persist::{
-    DirtyTracker, GridLayout, LoadOutcome, Recent, SavedLayout, WindowGeometry, RECENTS_KEPT,
+    DirtyTracker, GridLayout, GridScale, GridSort, LoadOutcome, Recent, SavedLayout, SortField,
+    WindowGeometry, RECENTS_KEPT,
 };
 pub use registry::{audit, window_tree, DockSide, ItemRegistry, ItemSpec, Slot};
 pub use shell::{ModalOutcome, ModalView, StatusItem, ToolbarItem, WorkspaceCtx, WorkspaceView};
