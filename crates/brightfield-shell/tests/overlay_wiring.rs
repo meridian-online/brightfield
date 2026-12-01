@@ -567,6 +567,29 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "clear-selection did not clear the held selection"
                 );
             }
+            "split-canvas" => {
+                let mut win = Window::live_chart("scatter.yaml");
+                assert!(
+                    win.app.canvas_panes().panes.is_empty(),
+                    "standalone chart opens as one pane before split-canvas"
+                );
+                confirm_chart_verb(&mut win, longname);
+                assert_eq!(
+                    win.app
+                        .canvas_panes()
+                        .panes
+                        .iter()
+                        .map(|p| p.name)
+                        .collect::<Vec<_>>(),
+                    vec!["map", "grid"],
+                    "split-canvas from the chart palette did not open the rows grid"
+                );
+                confirm_chart_verb(&mut win, longname);
+                assert!(
+                    win.app.canvas_panes().panes.is_empty(),
+                    "a second split-canvas from the chart palette did not close the split"
+                );
+            }
             "pan-left" | "pan-right" | "pan-up" | "pan-down" => {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(
@@ -631,16 +654,6 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert!(
                     !win.app.chart_doc().navigated(),
                     "reset-extent did not clear the navigated frame"
-                );
-            }
-            "move-grid" => {
-                let mut win = Window::live_chart("scatter.yaml");
-                let before = win.app.grid_spot();
-                confirm_chart_verb(&mut win, longname);
-                assert_eq!(
-                    win.app.grid_spot(),
-                    before.other(),
-                    "move-grid did not move the grid"
                 );
             }
             "open-home" => {

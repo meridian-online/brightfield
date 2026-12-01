@@ -178,12 +178,12 @@ impl Window {
             .expect("the window holds the Protocol's panels")
     }
 
-    /// Open the ledger rail on its Versions panel, the strip's fifth name.
+    /// Open the console on its Versions panel, the strip's third name.
     fn show_versions(&mut self) {
         let at = self
             .app
-            .rail_name_rect(LEDGER_RAIL, 4)
-            .expect("the ledger strip drew a fifth name")
+            .rail_name_rect(LEDGER_RAIL, 2)
+            .expect("the ledger strip drew a third name")
             .center();
         self.click(at);
         assert_eq!(
@@ -547,7 +547,8 @@ fn a_one_step_protocol_with_agent_panels_opens_by_the_new_route() {
 
 /// A folder made the way an analyst makes one: a window over the housing file
 /// applies a view and Saves, which records it through arc and writes the chart
-/// file beside it. Its `panels/` holds Brightfield's own file and nothing else.
+/// file beside it. Its `dashboards/` holds Brightfield's own file, and it has no `panels/`
+/// for the tile window to open.
 #[test]
 fn a_brightfield_protocol_opens_as_before() {
     let tmp = tempfile::tempdir().unwrap();
@@ -570,13 +571,13 @@ fn a_brightfield_protocol_opens_as_before() {
             .expect("the window has a Protocol to save")
             .expect("the Save records");
     }
-    let panels_dir: Vec<PathBuf> = std::fs::read_dir(folder.join("panels"))
+    let saved: Vec<PathBuf> = std::fs::read_dir(folder.join("dashboards"))
         .map(|entries| entries.map(|e| e.unwrap().path()).collect())
         .unwrap_or_default();
-    assert_eq!(
-        panels_dir.len(),
-        1,
-        "Save wrote its own chart file: {panels_dir:?}"
+    assert_eq!(saved.len(), 1, "Save wrote its own chart file: {saved:?}");
+    assert!(
+        !folder.join("panels").exists(),
+        "Save wrote nothing under panels/"
     );
 
     let boot = open(&folder);
@@ -1065,6 +1066,37 @@ fn escape_goes_back_to_the_tiles() {
     win.open_bar_tile();
     win.key(egui::Key::Escape);
     assert_eq!(win.selected(), None);
+}
+
+/// Esc puts a row dropped from a collapsed ribbon away before it goes back
+/// to the tiles: the row stands over the panel, so the key is the row's.
+#[test]
+fn escape_puts_a_dropped_ribbon_row_away_before_it_goes_back_to_the_tiles() {
+    let ran = ran_fixture(CO2);
+    let mut win = Window::over(open(&ran.dir));
+    let at = win.open_bar_tile();
+    win.app.open_queue().ask_verb("toggle-ribbon");
+    win.settle();
+    assert!(win.app.ribbon().collapsed);
+    let tab = win
+        .app
+        .ribbon_tab_rects()
+        .iter()
+        .find(|(pick, _)| {
+            *pick
+                == brightfield_shell::ribbon::RibbonPick::Stage(
+                    brightfield_keys::ribbon::Stage::Publish,
+                )
+        })
+        .map(|(_, rect)| *rect)
+        .expect("the title band drew the Publish tab");
+    win.click(tab.center());
+    assert!(win.app.ribbon().dropdown, "the tab dropped no row");
+    win.key(egui::Key::Escape);
+    assert!(!win.app.ribbon().dropdown, "Esc left the row down");
+    assert_eq!(win.selected(), Some(at), "Esc went back under the row");
+    win.key(egui::Key::Escape);
+    assert_eq!(win.selected(), None, "the next Esc did not go back");
 }
 
 /// Each way back stands down while the open panel holds an edit no file does.

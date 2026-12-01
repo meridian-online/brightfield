@@ -504,7 +504,7 @@ impl MeridianApp {
         }
         // One operation is made at a time; starting another drops the first,
         // and an ask the spine has open for one.
-        self.drop_making(ctx);
+        self.drop_making_abandoned(ctx);
         self.end_pick(ctx);
         // A field of the foot row writes its own text and a Save records it, so it opens
         // with no description from arc, and in a window with no arc to ask: the operation
@@ -734,8 +734,25 @@ impl MeridianApp {
     /// Stop making the operation and keep no step: the reads end, the grid
     /// goes back to what it showed, and the rail a form moved goes back.
     fn drop_making(&mut self, ctx: &egui::Context) {
-        if self.charts.doc.take_making().is_none() {
+        self.drop_making_inner(ctx, false);
+    }
+
+    /// Stop making the operation because the explorer cancelled, pressed Esc,
+    /// navigated away, or started another operation without applying it.
+    fn drop_making_abandoned(&mut self, ctx: &egui::Context) {
+        self.drop_making_inner(ctx, true);
+    }
+
+    fn drop_making_inner(&mut self, ctx: &egui::Context, abandoned: bool) {
+        let Some(making) = self.charts.doc.take_making() else {
             return;
+        };
+        if abandoned {
+            self.telemetry.record(
+                crate::telemetry::events::UsageEvent::OperationFormAbandoned {
+                    operation_id: making.spec.long_name,
+                },
+            );
         }
         self.operation.reads = None;
         self.operation.in_grid = None;
@@ -785,6 +802,17 @@ impl MeridianApp {
         true
     }
 
+    /// Whether an operation being made asks in place on a header, so its field
+    /// takes the typing though no egui text field has the keyboard.
+    pub(super) fn field_in_place_takes_typing(&self) -> bool {
+        self.overlay.is_none()
+            && self
+                .charts
+                .doc
+                .making()
+                .is_some_and(|making| making.spec.field.is_some())
+    }
+
     /// **The keys of an operation being made**, ahead of the grid's foot row
     /// and the handlers after it: Enter keeps and Esc drops. An operation that
     /// asks in place on a header takes the typing too: text goes into the
@@ -815,7 +843,7 @@ impl MeridianApp {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.drop_making(ctx);
+            self.drop_making_abandoned(ctx);
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
@@ -910,7 +938,9 @@ impl MeridianApp {
             }
             // A keystroke that makes text is the field's and no other handler's: its text
             // goes into the value, and its key press goes with it, so `o` typed into a name
-            // does not also sort the rows. A key held with Cmd, Ctrl or Alt is the window's.
+            // does not also sort the rows. ⌥ types characters on macOS, so a key held with ⌥
+            // alone is the field's too: ⌥C typed into a name opens no ribbon tab. A key held
+            // with Cmd or Ctrl is the window's.
             i.events.retain(|e| match e {
                 egui::Event::Text(typed) => {
                     if std::mem::take(&mut whole) {
@@ -923,7 +953,7 @@ impl MeridianApp {
                     pressed: true,
                     modifiers,
                     ..
-                } => modifiers.command || modifiers.ctrl || modifiers.alt || modifiers.mac_cmd,
+                } => modifiers.command || modifiers.ctrl || modifiers.mac_cmd,
                 _ => true,
             });
         });
@@ -985,7 +1015,7 @@ impl MeridianApp {
             Some(operation_ui::FormEvent::Keep) => {
                 self.keep_making(ctx);
             }
-            Some(operation_ui::FormEvent::Cancel) => self.drop_making(ctx),
+            Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
             _ => {}
         }
         if let Some(making) = self.charts.doc.making_mut() {
@@ -1010,7 +1040,7 @@ impl MeridianApp {
                 || self.graph_on_canvas()
                 || self.charts.doc.foot_asking().is_some();
             if moved {
-                self.drop_making(ctx);
+                self.drop_making_abandoned(ctx);
             }
         }
         let Some(making) = self.charts.doc.making().cloned() else {

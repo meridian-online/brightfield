@@ -83,7 +83,6 @@ use meridian_egui::{PickerDelegate, PickerHint, PickerOutcome, PickerRow};
 pub const CHART_PALETTE_VERBS: &[&str] = &[
     "clear-selection",
     "open-home",
-    crate::data_grid::MOVE_GRID,
     crate::navigation::verb::PAN_LEFT,
     crate::navigation::verb::PAN_RIGHT,
     crate::navigation::verb::PAN_UP,
@@ -128,10 +127,11 @@ pub fn is_statement(text: &str) -> bool {
 }
 
 /// The verbs the chart palette lists, in declaration order — what the
-/// restricted palette is built from. The ribbon's verbs come after the
-/// operations', and are apart from [`CHART_PALETTE_VERBS`] for the reason
-/// `PROTOCOL_CHART_VERBS` is: the inspector rail reads that list for pane
-/// entries, and the ribbon is the window's, not a pane's.
+/// restricted palette is built from. The ribbon's verbs and `split-canvas` come
+/// after the operations', and are apart from [`CHART_PALETTE_VERBS`] for the
+/// reason `PROTOCOL_CHART_VERBS` is: the inspector rail reads that list for
+/// pane entries, and `split-canvas` and the ribbon are the window's own
+/// intercepts, not a pane's.
 #[must_use]
 pub fn chart_palette_verbs() -> Vec<&'static str> {
     let operations: Vec<&'static str> = crate::operation_ui::built().map(|ui| ui.verb).collect();
@@ -139,6 +139,7 @@ pub fn chart_palette_verbs() -> Vec<&'static str> {
         .iter()
         .chain(PROTOCOL_CHART_VERBS)
         .chain(&operations)
+        .chain(&[brightfield_keys::activity::SPLIT_CANVAS])
         .chain(&brightfield_keys::ribbon::RIBBON_VERBS)
         .copied()
         .collect()
@@ -945,6 +946,10 @@ pub const MOVE_TO_FOLDER_QUESTION_TITLE: &str =
 /// which opens the Protocol afresh and replaces what its canvas shows.
 pub const RELOAD_QUESTION_TITLE: &str = "Save before reloading?";
 
+/// The headline of the question asked before the window leaves the chart it shows: for another
+/// node of the Protocol, another chart, or by closing its place.
+pub const MOVING_NODE_QUESTION_TITLE: &str = "Save before leaving this chart?";
+
 /// What the close question is asked before: the window closing or the Protocol left, or its
 /// folder renamed or moved, after which the window opens it again where it now is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -965,6 +970,9 @@ pub enum AskedBefore {
     MovingToNewFolder,
     /// Reading the Protocol's data again from its file, which opens it afresh.
     Reloading,
+    /// Leaving the chart the canvas shows for another node, or another chart,
+    /// or closing its place: the chart document is replaced.
+    MovingNode,
 }
 
 /// How many rows the list of unsaved edits takes at most: the two the accepted
@@ -1020,6 +1028,7 @@ impl CloseQuestion {
             AskedBefore::Making => MAKE_QUESTION_TITLE,
             AskedBefore::MovingToNewFolder => MOVE_TO_FOLDER_QUESTION_TITLE,
             AskedBefore::Reloading => RELOAD_QUESTION_TITLE,
+            AskedBefore::MovingNode => MOVING_NODE_QUESTION_TITLE,
         }
     }
 
@@ -1060,6 +1069,10 @@ impl CloseQuestion {
             (AskedBefore::Reloading, CloseAnswer::SaveAndClose) => "Save and reload",
             (AskedBefore::Reloading, CloseAnswer::CloseWithoutSaving) => {
                 "Keep as a version and reload"
+            }
+            (AskedBefore::MovingNode, CloseAnswer::SaveAndClose) => "Save and leave",
+            (AskedBefore::MovingNode, CloseAnswer::CloseWithoutSaving) => {
+                "Keep as a version and leave"
             }
             _ => CLOSE_ANSWERS
                 .iter()
@@ -1483,14 +1496,14 @@ mod tests {
 
     #[test]
     fn a_reserved_verb_is_flagged_and_refuses_to_run() {
-        // The run log's show verb: the outline and inspector rails' toggles
-        // are bound and performed now that each rail is a region of the
-        // window, so neither is an example of this. The claim is unchanged
-        // and the bucket is the same one.
-        let mut p = palette_at(Altitude::Protocol);
-        p.update_query("run log");
+        // Presentation mode's toggle: the rails' toggles and the console's
+        // tabs are bound or performed now that each is a region of the window,
+        // so none is an example of this. The claim is unchanged and the bucket
+        // is the same one.
+        let mut p = palette_at(Altitude::View);
+        p.update_query("presentation");
         let i = (0..p.match_count())
-            .find(|&i| p.candidate(i).unwrap().longname == "open-run-log")
+            .find(|&i| p.candidate(i).unwrap().longname == "toggle-presentation")
             .expect("the reserved rail toggle is shown, not hidden");
         let row = p.row(i);
         assert!(

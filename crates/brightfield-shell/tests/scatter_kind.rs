@@ -113,6 +113,8 @@ fn column(name: &str, type_name: &str, distinct: u64) -> ColumnProfile {
         min: None,
         max: None,
         semantic: SemanticType::NotAsked,
+        temporal: None,
+        top: None,
         moments: None,
     }
 }

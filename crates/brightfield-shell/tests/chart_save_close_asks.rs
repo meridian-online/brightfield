@@ -168,7 +168,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     sent: Sent,
     /// Held last so the folder outlives the window.
@@ -211,7 +211,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn arcform_file(&self) -> PathBuf {
@@ -573,7 +573,7 @@ fn close_without_saving_closes_and_leaves_the_files_byte_identical() {
         &before,
         &after,
         &logged,
-        &format!("panels/{CHART_FILE}"),
+        &format!("dashboards/{CHART_FILE}"),
     );
     let back = session.feed_the_close_back();
     assert!(
@@ -695,13 +695,13 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
     let mut session = Session::marked("ac7-chart");
-    let panels = session.folder.join("panels");
-    std::fs::create_dir_all(&panels).expect("panels/");
-    let _restore = Restore(panels.clone());
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o555))
-        .expect("panels/ is made read-only");
-    if std::fs::write(panels.join(".probe"), "").is_ok() {
-        let _ = std::fs::remove_file(panels.join(".probe"));
+    let dashboards = session.folder.join("dashboards");
+    std::fs::create_dir_all(&dashboards).expect("dashboards/");
+    let _restore = Restore(dashboards.clone());
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o555))
+        .expect("dashboards/ is made read-only");
+    if std::fs::write(dashboards.join(".probe"), "").is_ok() {
+        let _ = std::fs::remove_file(dashboards.join(".probe"));
         eprintln!("this process ignores directory permissions; the write cannot be refused");
         return;
     }
@@ -719,7 +719,7 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
         .banner(CHART_BANNER)
         .unwrap_or_else(|| panic!("no banner says why: {:?}", session.banners()));
     assert!(
-        said.contains("panels"),
+        said.contains("dashboards"),
         "the banner does not say where the write failed: {said:?}"
     );
     assert!(!session.chart_file().exists());
@@ -729,8 +729,8 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
         "the question stayed over the banner"
     );
 
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o755))
-        .expect("panels/ is made writable again");
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o755))
+        .expect("dashboards/ is made writable again");
     session.take_sent();
     session.request_close();
     assert_eq!(

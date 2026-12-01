@@ -1959,6 +1959,8 @@ mod tests {
             min: None,
             max: None,
             semantic: SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         }
     }
@@ -3312,6 +3314,8 @@ mod tests {
             min: values.first().cloned(),
             max: values.last().cloned(),
             semantic: SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         };
         let source = Dashboard::of(&csv, std::slice::from_ref(&profile)).to_spec();

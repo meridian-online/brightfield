@@ -1130,6 +1130,7 @@ impl EditorPane {
             if let Some(path) = self.path().map(std::path::Path::to_path_buf) {
                 doc.watch.note_own_write(&path);
             }
+            doc.note_editor_saved();
         }
         report
     }

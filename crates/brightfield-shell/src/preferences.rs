@@ -30,6 +30,13 @@ pub struct MoveOffer {
     pub count: usize,
 }
 
+/// Current usage-telemetry state rendered in the Preferences sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TelemetryPreference {
+    pub consent: crate::telemetry::ConsentState,
+    pub has_log: bool,
+}
+
 /// What a control on the sheet asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferencesAction {
@@ -43,6 +50,14 @@ pub enum PreferencesAction {
     Untrust(usize),
     /// Ask macOS to make Brightfield the default app for CSV, Parquet and DuckDB files.
     MakeDefault,
+    /// Turn opt-in usage sending on.
+    EnableTelemetry,
+    /// Turn opt-in usage sending off, deleting the install ID and any unsent events.
+    DisableTelemetry,
+    /// Open the public telemetry documentation (`docs/telemetry.md`).
+    OpenTelemetryDocs,
+    /// Open the local plain-text usage log (`telemetry.log`).
+    OpenTelemetryLog,
 }
 
 /// The button that asks macOS to make Brightfield the default app, on the first launch's question
@@ -103,6 +118,7 @@ pub fn body(
     overridden: Option<&str>,
     default_app: Option<&Result<(), String>>,
     trusted: &[PathBuf],
+    telemetry: Option<TelemetryPreference>,
 ) -> Option<PreferencesAction> {
     use meridian_egui::MeridianUi as _;
     let gap = ui.tokens().section_gap;
@@ -194,6 +210,87 @@ pub fn body(
         };
         if button.clicked() {
             action = Some(PreferencesAction::MakeDefault);
+        }
+    }
+    if let Some(pref) = telemetry {
+        use crate::telemetry::ui::{
+            equal_consent_button, CARD_BODY, DONT_SEND_LABEL, MANAGED_OFF_NOTE, OPEN_LOG_LABEL,
+            SEE_WHATS_SENT_LABEL, SEND_USAGE_LABEL,
+        };
+        use crate::telemetry::ConsentState;
+
+        ui.add_space(gap);
+        ui.label(egui::RichText::new("Usage").strong());
+        ui.label(egui::RichText::new(CARD_BODY).color(chrome::colour(sem.text.secondary)));
+        ui.add_space(meridian_design::spacing::SPACE_2);
+        match pref.consent {
+            ConsentState::ManagedOff => {
+                ui.label(
+                    egui::RichText::new(MANAGED_OFF_NOTE).color(chrome::colour(sem.text.secondary)),
+                );
+                ui.add_space(meridian_design::spacing::SPACE_2);
+                ui.horizontal(|ui| {
+                    let _ = equal_consent_button(ui, SEND_USAGE_LABEL, false, false);
+                    let _ = equal_consent_button(ui, DONT_SEND_LABEL, false, true);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(SEE_WHATS_SENT_LABEL)
+                                        .color(chrome::colour(sem.text.secondary)),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            action = Some(PreferencesAction::OpenTelemetryDocs);
+                        }
+                    });
+                });
+            }
+            ConsentState::Enabled | ConsentState::Disabled | ConsentState::Undecided => {
+                let is_on = pref.consent == ConsentState::Enabled;
+                let is_undecided = pref.consent == ConsentState::Undecided;
+                let status = if is_on {
+                    "Currently sending usage under a random install ID."
+                } else {
+                    "Not sending usage."
+                };
+                ui.label(egui::RichText::new(status).color(chrome::colour(sem.text.secondary)));
+                ui.add_space(meridian_design::spacing::SPACE_2);
+                ui.horizontal(|ui| {
+                    if equal_consent_button(ui, SEND_USAGE_LABEL, !is_on, is_on).clicked() {
+                        action = Some(PreferencesAction::EnableTelemetry);
+                    }
+                    if equal_consent_button(
+                        ui,
+                        DONT_SEND_LABEL,
+                        is_on || is_undecided,
+                        !is_on && !is_undecided,
+                    )
+                    .clicked()
+                    {
+                        action = Some(PreferencesAction::DisableTelemetry);
+                    }
+                    if pref.has_log && ui.button(OPEN_LOG_LABEL).clicked() {
+                        action = Some(PreferencesAction::OpenTelemetryLog);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(SEE_WHATS_SENT_LABEL)
+                                        .color(chrome::colour(sem.text.secondary)),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            action = Some(PreferencesAction::OpenTelemetryDocs);
+                        }
+                    });
+                });
+            }
         }
     }
     if !trusted.is_empty() {

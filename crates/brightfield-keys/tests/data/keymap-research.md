@@ -55,6 +55,10 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `toggle-outline-rail` | `cmd-b` | 4 / 2 / 5 | cmd-b = the left dock (Zed `workspace::ToggleLeftDock`, VS Code `toggleSidebarVisibility`); round-trip focus, never a numeric |
 | `toggle-inspector-rail` | `cmd-alt-b` | 3 / 3 / 4 | cmd-b is the left rail, so ⌘⌥B is the right one, as VS Code's secondary side bar is ⌘⌥B: hides the inspector and brings it back |
 | `split-canvas` | `cmd-\` | 3 / 4 / 5 | ⌘\ splits an editor in two in VS Code and Zed: splits the canvas into the node in focus and its other activity, and closes the pane without focus |
+| `toggle-console` | `cmd-j` | 4 / 2 / 5 | ⌘J is the bottom panel in VS Code and Zed: opens the console and puts it away to its one line |
+| `open-run-log` | `cmd-shift-l` | 3 / 4 / 2 | L for log: opens the console on the run log |
+| `open-run-quality` | `cmd-shift-m` | 3 / 2 / 5 | ⇧⌘M is Problems in VS Code: opens the console on the last run's problems |
+| `open-chart-versions` | `cmd-shift-y` | 2 / 2 / 3 | ⌘Y is history in Safari and Chrome, and Shift keeps it off redo: opens the console on the chart's versions |
 | `show-connect-tab` | `alt-c` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Connect tab |
 | `show-shape-tab` | `alt-s` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Shape tab |
 | `show-model-tab` | `alt-m` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Model tab |
@@ -63,12 +67,13 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `toggle-ribbon` | `alt-r` | 3 / 5 / 4 | ⌥ and R, beside the tabs' keys in the Office KeyTip move: collapses the ribbon to its tabs and opens it again |
 | `show-grid` | `cmd-alt-g` | 4 / 5 / 3 | ⌘⌥ and G for grid, since a bare g is the chart grammar's broadcast: shows the rows of the table or view in focus |
 | `show-chart` | `cmd-alt-c` | 4 / 5 / 3 | ⌘⌥ and C for chart, since a bare c is the chart grammar's and ⌥C the Connect tab: shows the chart that reads the table or view in focus |
+| `new-chart` | `cmd-alt-n` | 3 / 4 / 3 | ⌘⌥ and N for new, beside ⌘⌥C's Chart, since ⌘N alone is New Protocol: starts a new chart over the table or view in focus on the suggestion four-square |
+| `rename-chart` | `shift-f2` | 1 / 2 / 3 | ⇧F2, beside F2's rename of the Protocol, the rename key of Windows Explorer, VS Code and most file managers; global, since no text field reads a function key: renames the chart on the canvas, a saved chart's file and the dashboards that name it, or a new chart's name before its Save |
 | `relate` | `cmd-alt-m` | 3 / 4 / 3 | ⌘⌥ and M for model, since ⌥M alone is the Model tab: shows the model that relates the Protocol's sources |
 | `quick-open` | `cmd-p` | 4 / 4 / 5 | ⌘P, the quick open of code editors and browsers' address bars: opens any table or view of the Protocol by its DuckDB name, from whatever holds the canvas |
 | `next-place` | `cmd-shift-]` | 3 / 4 / 5 | ⇧⌘], a browser's next tab: makes the open place below the current one current |
 | `prev-place` | `cmd-shift-[` | 3 / 4 / 5 | ⇧⌘[, a browser's previous tab: makes the open place above the current one current |
 | `close-place` | `cmd-w` | 3 / 4 / 5 | ⌘W, a browser's close tab: closes the current place, and never the last one, so the window stays |
-| `move-grid` | `cmd-j` | 3 / 2 / 4 | cmd-j = the bottom dock (Zed `workspace::ToggleBottomDock`, VS Code `togglePanel`); moves the table's one grid into the bottom rail and back, one verb for both directions |
 
 ### Navigating the frame — pan, zoom, axis lock, reset
 
@@ -171,7 +176,7 @@ so its `h`, `j`, `k`, `l` and arrows move the cursor one cell and never reach th
 dive-in and pan bindings on the same keys. With the grid focused the zoom, axis-lock and reset keys
 (`=`, `-`, `x`, `0`) resolve to nothing, so the chart beside the grid keeps its extent. VisiData moves
 its cursor on the same keys, and every spreadsheet on the arrows. A move past the table's last row or
-column leaves the cursor where it is. All four are **View**-tier: the cursor is where the analyst is
+column leaves the cursor where it is. All four are **View**-tier: the cursor is where the explorer is
 looking, and moving it writes nothing.
 
 | longname | key(s) | freq / mnem / conv | motor note |
@@ -275,7 +280,7 @@ the deferred point-select verb. (`z` here is the fold key; the `z` the scope mod
 scope prefix.)
 
 Rediscover (`rediscover-model`) runs discovery again over the whole model and folds what it proposes
-around the analyst's decisions. It rewrites the Ossie file, so it is a **Data**-tier spec edit too, and
+around the explorer's decisions. It rewrites the Ossie file, so it is a **Data**-tier spec edit too, and
 it takes the shifted form of the role key beside it.
 
 | longname | key(s) | freq / mnem / conv | motor note |
@@ -294,7 +299,7 @@ it takes the shifted form of the role key beside it.
 
 ### The sources browser — adding files, folders and databases to a Protocol, in a key context of its own
 
-The sources browser follows yazi: three columns, the places, the current folder's list and a preview of what is under the cursor, which for a folder is the canvas of the joins dovetail proposes between its tables. It takes the grid's precedent, a key context of its own (`Browser`) at an altitude of its own, so its `Space`, `a`, `v`, `h` and `l` never reach the chart's palette, add-mark, model view, pop-out and dive-in on the same keys. `l` and `Enter` are one verb, as yazi's smart-enter binds `l`: into a folder, or add the file. `a` adds what is highlighted without going in, a whole folder included. On a folder's canvas `j` and `k` move between its joins and `Space` accepts or drops one, the same gesture that marks a file. The arrows are the twins of `h` `j` `k` `l` for an analyst who has not learnt them. The two verbs that add a source are **Data**-tier, since an add is kept in the Protocol at once with no Save; the rest are **View**-tier and write nothing.
+The sources browser follows yazi: three columns, the places, the current folder's list and a preview of what is under the cursor, which for a folder is the canvas of the joins dovetail proposes between its tables. It takes the grid's precedent, a key context of its own (`Browser`) at an altitude of its own, so its `Space`, `a`, `v`, `h` and `l` never reach the chart's palette, add-mark, model view, pop-out and dive-in on the same keys. `l` and `Enter` are one verb, as yazi's smart-enter binds `l`: into a folder, or add the file. `a` adds what is highlighted without going in, a whole folder included. On a folder's canvas `j` and `k` move between its joins and `Space` accepts or drops one, the same gesture that marks a file. The arrows are the twins of `h` `j` `k` `l` for an explorer who has not learnt them. The two verbs that add a source are **Data**-tier, since an add is kept in the Protocol at once with no Save; the rest are **View**-tier and write nothing.
 
 | longname | key(s) | freq / mnem / conv | motor note |
 |----------|--------|--------------------|------------|

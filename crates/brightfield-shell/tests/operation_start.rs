@@ -196,9 +196,8 @@ fn a_key_off_a_cell_says_why_instead_of_nothing() {
 fn a_window_with_no_protocol_still_opens_the_where_field() {
     let mut win = OpWindow::on_live_chart("scatter.yaml");
     assert!(!win.app.has_protocol_to_save());
-    // The grid in its other spot, where this layout draws it.
     if win.app.chart_doc().grid_drawn().is_none() {
-        win.palette("move-grid");
+        win.palette("split-canvas");
     }
     win.focus_grid();
     win.app.chart_doc_mut().grid_cursor =
@@ -212,6 +211,45 @@ fn a_window_with_no_protocol_still_opens_the_where_field() {
         "{:?}",
         win.app.operation_said()
     );
+    assert_eq!(win.app.operation_said(), None);
+}
+
+#[test]
+fn a_window_with_no_protocol_filters_rows_from_the_where_field() {
+    let mut win = OpWindow::on_live_chart("scatter.yaml");
+    assert!(!win.app.has_protocol_to_save());
+    win.palette("split-canvas");
+    let before = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("Split draws the standalone chart's rows")
+        .rows;
+    assert_eq!(before, 16);
+
+    win.focus_grid();
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 2 });
+    win.settle();
+    win.press("w");
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .foot_asking()
+            .map(|(field, text)| (field, text.to_string())),
+        Some((FootField::Where, "\"group\" = 'A'".to_string())),
+        "{:?}",
+        win.app.operation_said()
+    );
+    win.key(egui::Key::Enter);
+    win.settle();
+    let after = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the filtered rows draw in the split")
+        .rows;
+    assert_eq!(after, 5);
     assert_eq!(win.app.operation_said(), None);
 }
 

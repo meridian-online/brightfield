@@ -110,7 +110,7 @@ pub struct StepView {
 
 /// A recorded number of seconds as whole milliseconds: `None` for a missing,
 /// negative or non-finite value, which no timing can be drawn from.
-fn millis(seconds: Option<f64>) -> Option<u64> {
+pub(crate) fn millis(seconds: Option<f64>) -> Option<u64> {
     let seconds = seconds.filter(|s| s.is_finite() && *s >= 0.0)?;
     // A value past what a u64 of milliseconds holds saturates, and the
     // timings that add these saturate too.
@@ -457,6 +457,13 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 index,
                 kind: seam_kind(step),
                 gate: step.op_name() == Some(GATE_OP),
+                description: step
+                    .narrative
+                    .as_ref()
+                    .and_then(|n| n.doc.as_deref())
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string),
             },
         );
     }
@@ -816,6 +823,30 @@ mod tests {
                   "assets": [{assets}], "steps": [{steps}] }}"#
         );
         parse_contract(json.as_bytes()).expect("chain contract parses")
+    }
+
+    /// A run record read alone gives each step's reason from its
+    /// `narrative.doc`, trimmed; a blank doc, or none, is no reason.
+    #[test]
+    fn a_records_narrative_doc_is_the_steps_reason() {
+        let mut contract = chain_contract();
+        let doc = |text: &str| {
+            Some(crate::contract::Narrative {
+                label: None,
+                stage: None,
+                doc: Some(text.to_string()),
+            })
+        };
+        contract.steps[0].narrative = doc("  So the chart reads typed numbers  ");
+        contract.steps[1].narrative = doc("   ");
+        let view = build_contract_view(&contract);
+        let reason = |step: &str| view.graph.seams[step].description.clone();
+        assert_eq!(
+            reason("s1").as_deref(),
+            Some("So the chart reads typed numbers")
+        );
+        assert_eq!(reason("s2"), None);
+        assert_eq!(reason("s3"), None);
     }
 
     /// The content fingerprint is deterministic across identical views,

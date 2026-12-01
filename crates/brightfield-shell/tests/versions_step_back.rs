@@ -36,8 +36,8 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 /// The chart file's name: the Protocol's name, which is the data file's stem.
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
-/// Where the ledger strip's Versions name is: the fifth.
-const VERSIONS_AT: usize = 4;
+/// Where the ledger strip's Versions name is: the third.
+const VERSIONS_AT: usize = 2;
 
 /// The local time the newest version is pinned to read, 14:02:50 on
 /// 2026-10-05: late in its minute, so a version a few seconds older reads 14:02
@@ -137,7 +137,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_bytes(&self) -> Vec<u8> {
@@ -308,7 +308,7 @@ impl Session {
         let name = self
             .app
             .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew a fifth name")
+            .expect("the ledger strip drew its Versions name")
             .center();
         self.click(name);
         self.settle();
@@ -646,6 +646,14 @@ fn an_edit_after_a_step_back_is_written_into_the_versions_text_on_its_own_line()
     s.key(egui::Key::J);
     s.key(egui::Key::J);
     s.key(egui::Key::Enter);
+    // Close the console rail so the transposed column's lower tiles stay above
+    // the foot once the standing status band takes its own row below the rail.
+    let collapse = s
+        .app
+        .rail_collapse_rect(LEDGER_RAIL)
+        .expect("the ledger rail drew its collapse control")
+        .center();
+    s.click(collapse);
     s.transpose();
     s.throw("population", ScaleType::Log);
     s.save();

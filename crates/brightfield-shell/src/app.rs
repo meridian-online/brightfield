@@ -95,6 +95,10 @@ use brightfield_spec::layout::Rect as SpecRect;
 // ChartDoc — the state every pane in this view shares.
 // ---------------------------------------------------------------------------
 
+/// What a refused edit says on a dashboard that arranges saved charts.
+pub const NAMED_CHARTS_REFUSAL: &str =
+    "This dashboard arranges saved charts, so it takes no edits here; open a chart to change it.";
+
 /// The headline over a fault the engine itself reported — a mark it would not
 /// run, or a re-composite that produced nothing and left the previous picture
 /// standing.
@@ -472,7 +476,7 @@ pub struct HoverReadout {
 /// cannot be typed by a crate that does not exist from where it is written.
 /// One enum, one serialised spelling, and the canvas goes on reading it under
 /// the name it always used.
-pub use brightfield_workbench::persist::{GridLayout, GridSpot};
+pub use brightfield_workbench::persist::GridLayout;
 
 /// **The grid pane's layout switch, as the last frame drew it.**
 ///
@@ -493,25 +497,6 @@ pub struct LayoutSwitchDrawn {
     /// The words the control offers on hover, verbatim. The same `String` is
     /// handed to the tooltip, so the two cannot drift.
     pub hover: String,
-}
-
-/// **The grid's spot switch, as the frame drew it** — *canvas · ledger*, on the
-/// grid's own header band in whichever spot holds it.
-///
-/// The record a test clicks, on the standing of [`LayoutSwitchDrawn`]: the
-/// rects are the ones the painter and the hit test were handed.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SpotSwitchDrawn {
-    /// The control's outer rect.
-    pub rect: egui::Rect,
-    /// One entry per spot, in the order drawn, with the rect that picks it.
-    pub states: Vec<(GridSpot, egui::Rect)>,
-    /// The spot the grid beneath this band is drawing in.
-    pub active: GridSpot,
-    /// The words offered on hover, verbatim.
-    pub hover: String,
-    /// The spot a click picked this frame, if one did.
-    pub picked: Option<GridSpot>,
 }
 
 /// **One histogram tile's scale switch, as the last frame drew it.**
@@ -927,6 +912,19 @@ fn removal_words(step: &str) -> String {
     format!("Removed step \u{b7} {step}")
 }
 
+/// A chart document's chart, taken out while a draft is drawn in its place:
+/// what [`ChartDoc::unstash`] puts back.
+pub(crate) struct ChartStash {
+    composed: Composed,
+    live: Option<LiveDashboard>,
+    spec_path: Option<std::path::PathBuf>,
+    authored: Option<Authored>,
+    stacked_tiles: Option<usize>,
+    unread_chart: Option<std::path::PathBuf>,
+    protocol_tables: Vec<String>,
+    drawn_over: Option<crate::dashboard_file::DrawnOver>,
+}
+
 /// The chart view's **document**: the composited dashboard, the canvas it
 /// rasters into, and the chart state the panes read.
 ///
@@ -983,9 +981,9 @@ pub struct ChartDoc {
     /// through here.
     ///
     /// **One slot, because there is one grid.** The table is one
-    /// [`crate::data_grid::DataGridItem`] under one id, drawn in one spot per
-    /// frame — beside the hero on the canvas or in the ledger rail — so there
-    /// is one record to keep. [`Self::tables_filed`] counts the filings a
+    /// [`crate::data_grid::DataGridItem`] under one id, drawn in one place per
+    /// frame — beside the hero, or as the node's grid view — so there is one
+    /// record to keep. [`Self::tables_filed`] counts the filings a
     /// frame made, which is how a second grid drawn in the same frame is seen
     /// rather than silently overwriting the first. Cleared at the start of each
     /// frame by [`Self::begin_grid_frame`], so a grid that drew nowhere this
@@ -994,8 +992,7 @@ pub struct ChartDoc {
     pub table_drawn: Option<crate::data_grid::TableDrawn>,
     /// How many tables the grid filed into [`Self::table_drawn`] this frame —
     /// one when the grid drew, zero when it drew nowhere, and two when a frame
-    /// drew the grid in both spots, which is the defect this exists to make
-    /// visible (`one_grid_draws_in_one_spot_and_a_brush_narrows_it_in_either`).
+    /// drew the grid twice, which is the defect this exists to make visible.
     pub tables_filed: usize,
     /// **The grid pane's layout switch, as this frame drew it** — see
     /// [`LayoutSwitchDrawn`]. `None` on a frame whose canvas drew no grid
@@ -1005,11 +1002,6 @@ pub struct ChartDoc {
     /// control that is no longer there, and names one in
     /// [`MeridianApp::named_controls`](crate::window::MeridianApp::named_controls).
     pub grid_layout_switch: Option<LayoutSwitchDrawn>,
-    /// **The grid's spot switch, as this frame drew it** — see
-    /// [`SpotSwitchDrawn`]. `None` on a frame that drew the grid without a
-    /// header band, or drew no grid; cleared by
-    /// [`Self::begin_controls_frame`] beside [`Self::grid_layout_switch`].
-    pub grid_spot_switch: Option<SpotSwitchDrawn>,
     /// **What the transposed layout's rows stated**, in tile order, one entry
     /// per row the last frame drew.
     ///
@@ -1102,6 +1094,9 @@ pub struct ChartDoc {
     /// What the Editor drew on its last frame, left here by the pane for a
     /// reader that cannot reach pane state ([`Self::editor_drawn`]).
     editor_drawn: Option<EditorDrawn>,
+    /// Set whenever the editor writes its buffer so the status band resets the
+    /// `"editor-saved"` transient clock on a repeated save within `SAVE_ACK_MS`.
+    editor_saved_notice: bool,
     /// The operation being made, from its start until it is kept or dropped
     /// ([`Self::making`]).
     making: Option<Making>,
@@ -1296,6 +1291,19 @@ pub struct ChartDoc {
     /// added, which [`Self::save_chart_at`] takes out of what it writes. Empty
     /// for every other document; cleared by [`ChartDoc::open`].
     pub protocol_tables: Vec<String>,
+    /// What this document is drawn over, when it is a chart or dashboard read
+    /// from its own file in a Protocol's `charts/` or `dashboards/` folder:
+    /// what its versions and an outside edit are read with. Set where such a
+    /// file is opened; cleared by [`ChartDoc::open`].
+    pub drawn_over: Option<crate::dashboard_file::DrawnOver>,
+    /// The text a draft chart was loaded from, which no file holds yet: what
+    /// the first Save of it places its edits into. Set by the window as it
+    /// loads a draft; cleared by [`ChartDoc::open`].
+    pub draft_text: Option<String>,
+    /// Whether this document is a draft chart a cell was picked on, which no
+    /// file holds: work [`Self::has_unsaved_work`] counts. Set by the window
+    /// through [`Self::mark_draft_edited`]; cleared by [`ChartDoc::open`].
+    draft_edited: bool,
     /// The work this document has in flight — engine queries mark themselves
     /// here, and the shell's one activity indicator reports from it. See
     /// `brightfield_workbench::activity` for why a synchronous query never
@@ -1669,6 +1677,7 @@ impl ChartDoc {
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
+            editor_saved_notice: false,
             making: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
@@ -1682,7 +1691,6 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
-            grid_spot_switch: None,
             transposed_rows: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1708,6 +1716,9 @@ impl ChartDoc {
             authored: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            drawn_over: None,
+            draft_text: None,
+            draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
             live: None,
@@ -1758,6 +1769,7 @@ impl ChartDoc {
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
+            editor_saved_notice: false,
             making: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
@@ -1771,7 +1783,6 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
-            grid_spot_switch: None,
             transposed_rows: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1797,6 +1808,9 @@ impl ChartDoc {
             authored: None,
             spec_path: None,
             protocol_tables: Vec::new(),
+            drawn_over: None,
+            draft_text: None,
+            draft_edited: false,
             activity: ActivityLog::new(),
             watch: FileWatcher::new(),
             live: None,
@@ -1877,6 +1891,9 @@ impl ChartDoc {
         self.authored = None;
         self.spec_path = None;
         self.protocol_tables.clear();
+        self.drawn_over = None;
+        self.draft_text = None;
+        self.draft_edited = false;
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
         self.column_facts = std::rc::Rc::default();
@@ -1908,7 +1925,6 @@ impl ChartDoc {
         self.grid_foot = crate::grid_foot::FootState::default();
         self.grid_preview = None;
         self.grid_layout_switch = None;
-        self.grid_spot_switch = None;
         self.transposed_rows = Vec::new();
         self.gesture_latched = false;
         self.gesture_ink = None;
@@ -1945,6 +1961,41 @@ impl ChartDoc {
             .map(|live| live.data_files(live.base_dir()))
             .unwrap_or_default();
         self.watch.watch(Some(spec), data);
+    }
+
+    /// Mark this document a draft chart a cell was picked on: no file holds
+    /// it, so it is unsaved work until a document replaces it.
+    pub fn mark_draft_edited(&mut self) {
+        self.draft_edited = true;
+    }
+
+    /// **Take this document's chart out**, so a draft can be drawn in its place
+    /// and the chart put back as it was by [`Self::unstash`]. The document is
+    /// left empty, for [`ChartDoc::open`] to fill.
+    pub(crate) fn stash(&mut self) -> ChartStash {
+        ChartStash {
+            composed: std::mem::replace(&mut self.composed, Composed::empty()),
+            live: self.live.take(),
+            spec_path: self.spec_path.take(),
+            authored: self.authored.take(),
+            stacked_tiles: self.stacked_tiles.take(),
+            unread_chart: self.unread_chart.take(),
+            protocol_tables: std::mem::take(&mut self.protocol_tables),
+            drawn_over: self.drawn_over.take(),
+        }
+    }
+
+    /// Put back the chart [`Self::stash`] took out, as a document opened anew.
+    pub(crate) fn unstash(&mut self, stash: ChartStash) {
+        self.open(stash.composed);
+        self.live = stash.live;
+        self.spec_path = stash.spec_path;
+        self.authored = stash.authored;
+        self.stacked_tiles = stash.stacked_tiles;
+        self.unread_chart = stash.unread_chart;
+        self.protocol_tables = stash.protocol_tables;
+        self.drawn_over = stash.drawn_over;
+        self.wire_watch();
     }
 
     /// Put a live, session-holding dashboard behind this document — the boot
@@ -1984,7 +2035,8 @@ impl ChartDoc {
     }
 
     /// Whether the document holds work no file does: an edit made since the
-    /// last Save ([`Self::has_unsaved_edit`]), an applied grid view not yet
+    /// last Save ([`Self::has_unsaved_edit`]), a draft chart a cell was picked
+    /// on ([`Self::mark_draft_edited`]), an applied grid view not yet
     /// recorded ([`Self::grid_view_unrecorded`]), a statement kept from the
     /// palette ([`Self::typed_steps`]), or a step removed from the spine
     /// ([`Self::removing_steps`]). The one definition every reader of
@@ -1992,9 +2044,18 @@ impl ChartDoc {
     #[must_use]
     pub fn has_unsaved_work(&self) -> bool {
         self.has_unsaved_edit()
+            || self.draft_edited
             || self.grid_view_unrecorded()
             || !self.typed.is_empty()
             || !self.removing.is_empty()
+    }
+
+    /// Whether this document holds work a Save records into the Protocol's
+    /// manifest rather than into a chart's file: a grid view not recorded, a
+    /// kept statement, or a step being removed.
+    #[must_use]
+    pub fn has_protocol_work(&self) -> bool {
+        self.grid_view_unrecorded() || !self.typed.is_empty() || !self.removing.is_empty()
     }
 
     /// The SQL of the step in front, as its name and its text, when the
@@ -2045,6 +2106,17 @@ impl ChartDoc {
         if self.editor_drawn != drawn {
             self.editor_drawn = drawn;
         }
+    }
+
+    /// Record that the editor just wrote its buffer so the status band starts a
+    /// fresh transient lifetime for `"editor-saved"`.
+    pub(crate) fn note_editor_saved(&mut self) {
+        self.editor_saved_notice = true;
+    }
+
+    /// Consume the pending editor-saved notice flag.
+    pub(crate) fn take_editor_saved(&mut self) -> bool {
+        std::mem::take(&mut self.editor_saved_notice)
     }
 
     /// Record the YAML editor's unsaved buffer, or that it has none: the
@@ -2577,6 +2649,9 @@ impl ChartDoc {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(stepped) = &self.stepped_back {
                     (stepped.text.clone(), false)
+                } else if let Some(draft) = &self.draft_text {
+                    // A draft's first Save writes the text it was loaded from.
+                    (draft.clone(), false)
                 } else {
                     let Some(from) = self.spec_path.clone() else {
                         // Nothing to write when nothing was edited; an edit
@@ -3030,6 +3105,20 @@ impl ChartDoc {
         }
     }
 
+    /// Whether the dashboard names saved charts, in which case the edit is
+    /// refused: the file holds an entry for each such chart where the edit would
+    /// need the plot's own text. Raises [`NAMED_CHARTS_REFUSAL`] as the fault.
+    fn refuse_edit_on_named_charts(&mut self) -> bool {
+        if !self.live.as_ref().is_some_and(LiveDashboard::names_charts) {
+            return false;
+        }
+        self.interaction_fault = Some(ChartFault {
+            title: NAMED_CHARTS_REFUSAL.to_string(),
+            detail: String::new(),
+        });
+        true
+    }
+
     /// Apply `edit`, made for one plot's node, to the LIVE spec and rebuild the
     /// page from it: what [`Self::set_plot_attribute`] and
     /// [`Self::set_plot_regions`] share.
@@ -3044,6 +3133,9 @@ impl ChartDoc {
         // switch's edit is not made on a spec whose other edit is never saved.
         // A version the Versions panel's cursor draws is put back for the same
         // reason.
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
@@ -3282,6 +3374,9 @@ impl ChartDoc {
         column: &str,
         table: &[ColumnProfile],
     ) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
         self.preview_shelf_column(plot, channel, column, table);
         let Some(preview) = self.shelf_preview.take() else {
             return false;
@@ -3327,6 +3422,9 @@ impl ChartDoc {
     /// same edit, so the one `u` takes both back.
     /// Returns whether the picture changed.
     pub fn set_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
@@ -4002,8 +4100,8 @@ impl ChartDoc {
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
         }
-        let spec = match brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml) {
-            Ok(parsed) => parsed.spec,
+        let spec = match version_spec(text, self.spec_path.as_deref(), self.drawn_over.as_ref()) {
+            Ok(spec) => spec,
             Err(e) => {
                 self.refuse_version(format!("the version's text does not read as a chart: {e}"));
                 return false;
@@ -4140,9 +4238,8 @@ impl ChartDoc {
 
     /// Forget the last frame's table record before this frame's grid draws.
     ///
-    /// Called by the window once per frame, ahead of the ledger rail and the
-    /// canvas — the two spots the grid can draw in — so what the record holds
-    /// afterwards is what this frame drew and nothing older.
+    /// Called by the window once per frame, ahead of the canvas, so what the
+    /// record holds afterwards is what this frame drew and nothing older.
     pub fn begin_grid_frame(&mut self) {
         self.table_drawn = None;
         self.tables_filed = 0;
@@ -4171,7 +4268,6 @@ impl ChartDoc {
         self.controls.clear();
         self.column_bar = None;
         self.grid_layout_switch = None;
-        self.grid_spot_switch = None;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {
@@ -5280,7 +5376,13 @@ pub fn publish_item_ids() {
     // window draws it from this document's panes and the protocol's. It is
     // published with this view's ids because the rail holds this view's
     // inspector.
-    ItemId::publish(&[brightfield_workbench::arrangement::INSPECTOR]);
+    // The ledger's retired Rows pane is published beside it: no item is made
+    // under it, and a layout saved while the ledger had it names it, which an
+    // unpublished id would make unloadable.
+    ItemId::publish(&[
+        brightfield_workbench::arrangement::INSPECTOR,
+        crate::data_grid::ROWS,
+    ]);
 }
 
 /// The chart pane's address — the key its Vello texture slot is filed under.
@@ -5329,7 +5431,6 @@ pub fn chart_registry_with(gallery: bool) -> ItemRegistry<ChartDoc> {
             make: || Box::new(ChartItem::new()),
         },
         crate::data_grid::data_grid_spec(),
-        crate::data_grid::rows_spot_spec(),
         ItemSpec {
             id: CONTROLS,
             slot: Slot::Rail {
@@ -5506,6 +5607,56 @@ fn readable_clause(clause: &brightfield_engine::SqlPredicate) -> String {
 // through the private fields.
 // ---------------------------------------------------------------------------
 
+/// The spec a version's `text` draws.
+///
+/// A chart or dashboard read from its own file is drawn over `drawn`, and so
+/// is each of its versions: each `chart:` entry replaced and each table it
+/// reads by name given the rows the file was opened over
+/// ([`DrawnOver::bind`](crate::dashboard_file::DrawnOver::bind)).
+///
+/// Otherwise a dashboard's version may still name saved charts, as a file in
+/// the Protocol's `dashboards/` folder may, so for `file` in that folder each
+/// `chart:` entry is first replaced by the chart it names in the Protocol's
+/// `charts/` folder. Text that names no chart, or that is the version of a
+/// file in no such folder, is read as it is.
+///
+/// # Errors
+///
+/// The text names charts and cannot be read as a dashboard, or does not parse
+/// as a chart spec.
+fn version_spec(
+    text: &str,
+    file: Option<&std::path::Path>,
+    drawn: Option<&crate::dashboard_file::DrawnOver>,
+) -> Result<brightfield_spec::Spec, String> {
+    use brightfield_model::panel_capture::{CHARTS_DIR, DASHBOARDS_DIR};
+    let resolved = match drawn {
+        Some(drawn) => Some(drawn.bind(text)?.text),
+        None => {
+            let folder = file.and_then(std::path::Path::parent);
+            let in_a_chart_folder = folder
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|name| name == DASHBOARDS_DIR || name == CHARTS_DIR);
+            let charts = folder
+                .filter(|_| in_a_chart_folder)
+                .and_then(std::path::Path::parent)
+                .map(|protocol| protocol.join(CHARTS_DIR));
+            match charts {
+                Some(charts) if !crate::dashboard_file::chart_names(text).is_empty() => {
+                    Some(crate::dashboard_file::resolve(text, &charts)?.text)
+                }
+                _ => None,
+            }
+        }
+    };
+    brightfield_spec::parse_spec(
+        resolved.as_deref().unwrap_or(text),
+        brightfield_spec::Format::Yaml,
+    )
+    .map(|parsed| parsed.spec)
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5532,6 +5683,62 @@ plot:
     x: x
     y: y
 "#;
+
+    /// A dashboard's version may name saved charts, as its file may: its text
+    /// reads as a chart once each name is replaced by the chart it names in the
+    /// Protocol's `charts/` folder.
+    #[test]
+    fn a_dashboard_version_naming_a_chart_reads_as_the_chart_it_names() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let charts = dir
+            .path()
+            .join(brightfield_model::panel_capture::CHARTS_DIR);
+        std::fs::create_dir_all(&charts).expect("the charts folder");
+        std::fs::write(
+            charts.join("a.yaml"),
+            "data:\n  t:\n    - { x: 1, y: 2 }\nplot:\n  - mark: dot\n    \
+             data: { from: t }\n    x: x\n    y: y\n",
+        )
+        .expect("the chart writes");
+        let file = dir.path().join("dashboards").join("d.yaml");
+        let text = "vconcat:\n  - chart: a\n";
+        assert!(
+            brightfield_spec::parse_spec(text, brightfield_spec::Format::Yaml).is_err(),
+            "the parser reads a chart's name on its own"
+        );
+        let spec = version_spec(text, Some(&file), None).expect("the version reads as a chart");
+        assert!(
+            spec.data.contains_key("t"),
+            "the named chart's data is merged"
+        );
+
+        // A file under `dashboards/tables/` is a table's copy, in no folder
+        // charts are read from: its text is read as it is.
+        let copy = dir.path().join("dashboards").join("tables").join("d.yaml");
+        assert!(
+            version_spec(text, Some(&copy), None).is_err(),
+            "a table copy's version was resolved against a folder it is not in"
+        );
+    }
+
+    /// A saved chart's version reads its tables by name, as its file does:
+    /// it is drawn over the rows its file was opened over.
+    #[test]
+    fn a_saved_charts_version_is_drawn_over_the_rows_its_file_was() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let rows = dir.path().join("prices.csv");
+        std::fs::write(&rows, "price,beds\n10,1\n").expect("the rows");
+        let drawn = crate::dashboard_file::DrawnOver {
+            charts_dir: dir
+                .path()
+                .join(brightfield_model::panel_capture::CHARTS_DIR),
+            rows: vec![("prices".to_string(), rows)],
+        };
+        let file = dir.path().join("charts").join("a.yaml");
+        let text = "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
+        let spec = version_spec(text, Some(&file), Some(&drawn)).expect("the version reads");
+        assert!(spec.data.contains_key("prices"), "the table has no rows");
+    }
 
     fn live_doc() -> ChartDoc {
         let mut live = LiveDashboard::load_str(SPEC, None).expect("load");

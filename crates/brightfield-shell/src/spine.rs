@@ -275,6 +275,11 @@ pub enum Place {
         /// The table it reads.
         table: AssetId,
     },
+    /// A draft chart, no file holds yet, over the table it reads.
+    Draft {
+        /// The node whose table the draft reads.
+        table: AssetId,
+    },
 }
 
 impl Place {
@@ -294,6 +299,9 @@ impl Place {
                 node: node.clone(),
                 table: table.clone(),
             }),
+            CanvasHolds::Draft { table } => Some(Self::Draft {
+                table: table.clone(),
+            }),
             CanvasHolds::Chart => None,
         }
     }
@@ -311,15 +319,19 @@ impl Place {
                 node: node.clone(),
                 table: table.clone(),
             },
+            Self::Draft { table } => CanvasHolds::Draft {
+                table: table.clone(),
+            },
         }
     }
 
-    /// The node the place shows, when it shows one: the graph shows them all.
+    /// The node the place shows, when it shows one: the graph shows them all,
+    /// and a draft shows the table it reads.
     #[must_use]
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
             Self::Graph => None,
-            Self::Grid(node) | Self::Chart { node, .. } => Some(node),
+            Self::Grid(node) | Self::Chart { node, .. } | Self::Draft { table: node } => Some(node),
         }
     }
 
@@ -329,7 +341,46 @@ impl Place {
         match self {
             Self::Graph => "Graph",
             Self::Grid(_) => "Grid",
-            Self::Chart { .. } => "Chart",
+            Self::Chart { .. } | Self::Draft { .. } => "Chart",
+        }
+    }
+}
+
+/// **One open place while the window holds the model**: the model pane
+/// itself, or the rows it opened in the grid.
+///
+/// A place of its own rather than a [`Place`], because the model swaps the
+/// window's documents to open a table's rows: the grid it opens is another
+/// document's, so what the canvas held over it cannot be put back through the
+/// latch. A click on one of these goes the model's own ways instead, back to
+/// the pane or on to the rows it names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelPlace {
+    /// The model pane on the canvas.
+    Model,
+    /// A model table's rows, opened in the grid.
+    Table(String),
+    /// A join's joined rows, opened in the grid.
+    Join(String),
+}
+
+impl ModelPlace {
+    /// The name its tab gives it: the table or join, or "Protocol" for the
+    /// model, which is the whole Protocol's.
+    #[must_use]
+    pub fn node(&self) -> &str {
+        match self {
+            Self::Model => "Protocol",
+            Self::Table(name) | Self::Join(name) => name,
+        }
+    }
+
+    /// The activity its tab names: the model, or the grid its rows are in.
+    #[must_use]
+    pub const fn activity(&self) -> &'static str {
+        match self {
+            Self::Model => "Model",
+            Self::Table(_) | Self::Join(_) => "Grid",
         }
     }
 }
@@ -338,17 +389,27 @@ impl Place {
 ///
 /// The window opens the place its canvas shows on each frame, so a place is
 /// added the first time the canvas shows it and made current each time after.
-/// It is not kept between sessions.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OpenPlaces {
-    places: Vec<Place>,
+/// It is not kept between sessions. A Protocol's places are [`Place`]s; the
+/// model's are [`ModelPlace`]s, kept in a list of their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPlaces<P = Place> {
+    places: Vec<P>,
     current: usize,
 }
 
-impl OpenPlaces {
+impl<P> Default for OpenPlaces<P> {
+    fn default() -> Self {
+        Self {
+            places: Vec::new(),
+            current: 0,
+        }
+    }
+}
+
+impl<P: PartialEq> OpenPlaces<P> {
     /// The places, top to bottom.
     #[must_use]
-    pub fn places(&self) -> &[Place] {
+    pub fn places(&self) -> &[P] {
         &self.places
     }
 
@@ -361,12 +422,12 @@ impl OpenPlaces {
 
     /// The current place.
     #[must_use]
-    pub fn current_place(&self) -> Option<&Place> {
+    pub fn current_place(&self) -> Option<&P> {
         self.places.get(self.current)
     }
 
     /// Make `place` current, adding it at the bottom if it is not open.
-    pub fn open(&mut self, place: Place) {
+    pub fn open(&mut self, place: P) {
         match self.places.iter().position(|p| *p == place) {
             Some(at) => self.current = at,
             None => {
@@ -378,7 +439,7 @@ impl OpenPlaces {
 
     /// Make the place at `index` current, and answer it. An index past the
     /// list answers `None` and leaves the current place as it was.
-    pub fn go(&mut self, index: usize) -> Option<&Place> {
+    pub fn go(&mut self, index: usize) -> Option<&P> {
         if index < self.places.len() {
             self.current = index;
         }
@@ -391,7 +452,7 @@ impl OpenPlaces {
     /// that moves up into its slot when it was the top. Closing the last place
     /// answers `None` and leaves the list as it was, since the canvas always
     /// shows something (`the_last_place_is_never_closed`).
-    pub fn close(&mut self, index: usize) -> Option<Place> {
+    pub fn close(&mut self, index: usize) -> Option<P> {
         if self.places.len() <= 1 || index >= self.places.len() {
             return None;
         }
@@ -404,7 +465,7 @@ impl OpenPlaces {
 
     /// Make the place below the current one current, the top after the
     /// bottom, and answer it.
-    pub fn go_next(&mut self) -> Option<&Place> {
+    pub fn go_next(&mut self) -> Option<&P> {
         if self.places.is_empty() {
             return None;
         }
@@ -414,7 +475,7 @@ impl OpenPlaces {
 
     /// Make the place above the current one current, the bottom before the
     /// top, and answer it.
-    pub fn go_prev(&mut self) -> Option<&Place> {
+    pub fn go_prev(&mut self) -> Option<&P> {
         if self.places.is_empty() {
             return None;
         }
@@ -425,7 +486,7 @@ impl OpenPlaces {
     /// Keep only the places `keep` answers true for: those the documents
     /// still have. The current place stays current while it is kept, and
     /// otherwise the nearest kept place above it is.
-    pub fn retain(&mut self, mut keep: impl FnMut(&Place) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&P) -> bool) {
         let mut current = 0;
         let mut kept = Vec::with_capacity(self.places.len());
         for (i, place) in self.places.drain(..).enumerate() {

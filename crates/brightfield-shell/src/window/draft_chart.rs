@@ -1,0 +1,506 @@
+//! **A new chart opens on the suggestion four-square under a live shelf.**
+//!
+//! [`MeridianApp::open_draft`] puts a draft chart in the chart document's
+//! place: [`crate::draft::EMPTY_DRAFT`] over the node's table, one plot of one
+//! mark with no column on any channel. The shelf over it reads *add a column*
+//! three times and is usable at once; the chart pane under it draws the
+//! four-square ([`crate::four_square`]) until a cell is picked or a column
+//! lands. The chart the document held is kept aside, and put back when a
+//! draft nothing was done to is left.
+//!
+//! A pick ([`MeridianApp::pick_suggestion`]) loads the cell's spec as the
+//! draft and names the draft for it. A picked draft, or one a column was put
+//! on, is unsaved work, and every way out of it asks the close question
+//! first, so no edit is dropped without being asked about.
+
+use crate::draft::{
+    draft_name, empty_draft, with_node_rows, ChartDraft, DraftKind, DASHBOARD_SUFFIX,
+    UNPICKED_SUFFIX,
+};
+use crate::four_square::{suggestions, Cell, FourSquare};
+use crate::node_activity::NodeActivity;
+
+use super::{
+    wire_columns, AssetId, CanvasHolds, Leaving, MeridianApp, PaneKey, Severity, Toast, CHART,
+};
+
+/// What a refused draft says, when the chart document holds edits.
+fn draft_refused_sentence() -> String {
+    "Save or discard your changes before starting a new chart.".to_string()
+}
+
+/// What leaving an edited draft says, while there is no question to ask.
+fn leave_refused_sentence(name: &str) -> String {
+    format!("{name} has edits no file holds, so it stays open.")
+}
+
+/// What leaving an untouched draft says while the document holds other work
+/// no file does: a grid view, a kept statement, a step being removed.
+fn work_refused_sentence(name: &str) -> String {
+    format!("Save or discard your changes before leaving {name}.")
+}
+
+impl MeridianApp {
+    /// The draft chart the chart document holds, when it holds one.
+    #[must_use]
+    pub fn draft(&self) -> Option<&ChartDraft> {
+        self.charts.draft.as_ref()
+    }
+
+    /// **Each cell of the four-square the chart pane shows**, by its title or
+    /// its reason line, while it shows one: over a draft nothing was picked or
+    /// put on. A test hook.
+    #[must_use]
+    pub fn four_square_cells(&self) -> Option<[String; 4]> {
+        let square = self.four_square_shown()?;
+        Some(std::array::from_fn(|i| {
+            square.cells()[i].says().to_string()
+        }))
+    }
+
+    /// The four-square, while the canvas shows the draft it is over.
+    pub(super) fn four_square_shown(&self) -> Option<&crate::four_square::FourSquare> {
+        matches!(self.canvas_holds, CanvasHolds::Draft { .. })
+            .then_some(())
+            .and(self.charts.four_square.as_ref())
+    }
+
+    /// The file the held node's rows are read from, and their profiles: the
+    /// copy a move made, or the data file the Protocol opened as.
+    pub(super) fn held_rows(
+        &self,
+    ) -> Option<(std::path::PathBuf, Vec<brightfield_engine::ColumnProfile>)> {
+        if let Some((file, profiles)) = self.moved_rows() {
+            return Some((file.to_path_buf(), profiles.to_vec()));
+        }
+        let source = self.protocol.doc.model.source()?;
+        let file = std::path::absolute(&source.data).unwrap_or_else(|_| source.data.clone());
+        Some((file, source.profiles.clone()))
+    }
+
+    /// The name a draft over the held node takes for `suffix`.
+    fn draft_name_for(&self, suffix: &str, kind: DraftKind) -> Option<String> {
+        let model = &self.protocol.doc.model;
+        let table = model.table()?;
+        let label = model.label_of(table).unwrap_or(table);
+        let dir = &model.source()?.dir;
+        let tables = model.tables();
+        let labels: Vec<&str> = tables.iter().map(|(_, label, _)| label.as_str()).collect();
+        Some(draft_name(dir, &labels, label, suffix, kind))
+    }
+
+    /// **Open a draft chart over `table`**, showing the four-square under a
+    /// live shelf, and answer whether the canvas holds it.
+    ///
+    /// The window moves to `table` first when it holds another node, so a
+    /// draft works over a moved-to node as over the table the file opened as.
+    /// A draft already open over the table is the one shown. The chart
+    /// document's own chart is kept aside, and a document holding edits is
+    /// not replaced: a toast says so.
+    pub fn open_draft(&mut self, ctx: &egui::Context, table: &AssetId) -> bool {
+        if self.front_door_is_live() || self.model.is_some() || self.tiles.is_some() {
+            return false;
+        }
+        if self.protocol.doc.model.table() != Some(table)
+            && !self.move_to_node(ctx, table, NodeActivity::Chart)
+        {
+            return false;
+        }
+        if self
+            .charts
+            .draft
+            .as_ref()
+            .is_some_and(|d| &d.table == table)
+        {
+            self.show_draft(table);
+            ctx.request_repaint();
+            return true;
+        }
+        if self.charts.doc.has_unsaved_work() {
+            self.toasts
+                .push(Toast::new(Severity::Warning, draft_refused_sentence()));
+            ctx.request_repaint();
+            return false;
+        }
+        let Some((file, profiles)) = self.held_rows() else {
+            return false;
+        };
+        let model = &self.protocol.doc.model;
+        let label = model.label_of(table).unwrap_or(table).to_string();
+        let Some(name) = self.draft_name_for(UNPICKED_SUFFIX, DraftKind::Chart) else {
+            return false;
+        };
+        let text = match with_node_rows(&empty_draft(&label), &label, &file) {
+            Ok(text) => text,
+            Err(e) => {
+                self.say_draft_unopened(&e);
+                return false;
+            }
+        };
+        let stash = match self.charts.draft_stash.take() {
+            Some(stash) => stash,
+            None => self.charts.doc.stash(),
+        };
+        self.charts.draft_stash = Some(stash);
+        if let Err(e) = self.load_draft_page(&text, None, &file, &profiles) {
+            self.put_back_the_stashed_chart();
+            self.say_draft_unopened(&e);
+            return false;
+        }
+        self.charts.draft = Some(ChartDraft {
+            kind: DraftKind::Chart,
+            name,
+            table: table.clone(),
+            picked: false,
+        });
+        self.charts.four_square = Some(FourSquare::new(
+            table,
+            suggestions(&profiles, &label, &file),
+            &label,
+            &file,
+        ));
+        self.show_draft(table);
+        ctx.request_repaint();
+        true
+    }
+
+    /// Put the draft over `table` on the canvas, with the chart pane's keys.
+    fn show_draft(&mut self, table: &AssetId) {
+        self.canvas_holds = CanvasHolds::Draft {
+            table: table.clone(),
+        };
+        self.graph_reached_from = None;
+        self.split_focus = NodeActivity::Chart;
+        self.ws_mut().set_focus(PaneKey::new(CHART));
+    }
+
+    /// A draft that could not be opened, said.
+    fn say_draft_unopened(&mut self, why: &str) {
+        self.toasts.push(Toast::new(
+            Severity::Error,
+            format!("The new chart could not be drawn: {why}"),
+        ));
+    }
+
+    /// **Pick the four-square's cell `cell`**: its plot goes on the shelf as
+    /// the draft, or its dashboard becomes a draft dashboard drawn as the
+    /// page, and the draft is named for it and marked edited. Answers whether
+    /// it was picked: a cell no kind could fill, or a draft already picked,
+    /// is not.
+    pub fn pick_suggestion(&mut self, ctx: &egui::Context, cell: usize) -> bool {
+        if self.charts.draft.as_ref().is_none_or(|d| d.picked) {
+            return false;
+        }
+        let Some(square) = self.charts.four_square.as_ref() else {
+            return false;
+        };
+        let Some(chosen) = square.cells().get(cell) else {
+            return false;
+        };
+        let (kind, suffix) = match chosen {
+            Cell::Chart { kind, .. } => (DraftKind::Chart, kind.to_string()),
+            Cell::Dashboard { .. } => (DraftKind::Dashboard, DASHBOARD_SUFFIX.to_string()),
+            Cell::Reason { line } => {
+                self.toasts.push(Toast::new(Severity::Info, line.clone()));
+                ctx.request_repaint();
+                return false;
+            }
+        };
+        let Some(text) = square.source(cell).map(str::to_owned) else {
+            return false;
+        };
+        let Some((file, profiles)) = self.held_rows() else {
+            return false;
+        };
+        if let Err(e) = self.load_draft_page(&text, Some(kind), &file, &profiles) {
+            self.say_draft_unopened(&e);
+            return false;
+        }
+        let name = self.draft_name_for(&suffix, kind);
+        if let Some(draft) = self.charts.draft.as_mut() {
+            draft.kind = kind;
+            if let Some(name) = name {
+                draft.name = name;
+            }
+        }
+        self.mark_draft_edited();
+        ctx.request_repaint();
+        true
+    }
+
+    /// The draft is edited: a cell was picked or a column landed. The
+    /// four-square gives way to the chart, and the draft is unsaved.
+    fn mark_draft_edited(&mut self) {
+        let newly_made = self.charts.draft.as_ref().is_some_and(|d| !d.picked);
+        if let Some(draft) = self.charts.draft.as_mut() {
+            draft.picked = true;
+        }
+        self.charts.four_square = None;
+        self.charts.doc.mark_draft_edited();
+        if newly_made {
+            self.record_telemetry_chart_made_current();
+        }
+    }
+
+    /// **Load `text` as the draft's page**, drawn as one plot for a chart and
+    /// as a hero beside its tiles for a dashboard, keeping the draft, the
+    /// four-square and the chart kept aside across the document's swap.
+    ///
+    /// `picked` is `None` for the empty draft, a chart whose one mark has no
+    /// column to draw until one lands: the load's notes, which say so, are
+    /// not raised over the four-square that stands in its place
+    /// (`a_draft_shows_the_shelf_and_the_four_square_with_no_typing`).
+    fn load_draft_page(
+        &mut self,
+        text: &str,
+        picked: Option<DraftKind>,
+        file: &std::path::Path,
+        profiles: &[brightfield_engine::ColumnProfile],
+    ) -> Result<(), String> {
+        let mut live = crate::pipeline::LiveDashboard::load_str(text, None)?;
+        let dashboard = crate::dashboard::Dashboard::of(file, profiles);
+        live.set_region_columns(
+            profiles
+                .iter()
+                .map(|profile| crate::regions::KnownColumn {
+                    profile: profile.clone(),
+                    representation: dashboard.representation(&profile.name),
+                })
+                .collect(),
+        );
+        let mut composed = live.present()?;
+        if picked.is_none() {
+            composed.diagnostics.diagnostics.clear();
+        }
+        let kind = picked.unwrap_or(DraftKind::Chart);
+        let draft = self.charts.draft.take();
+        let square = self.charts.four_square.take();
+        let stash = self.charts.draft_stash.take();
+        self.open_chart(composed);
+        self.charts.draft = draft;
+        self.charts.four_square = square;
+        self.charts.draft_stash = stash;
+        self.charts.doc.attach_live(live);
+        // A Save writes the text the draft was loaded from, without the entry
+        // that gave it the node's rows: the file reads the table by name.
+        self.charts.doc.draft_text = Some(text.to_string());
+        let model = &self.protocol.doc.model;
+        self.charts.doc.protocol_tables = model
+            .table()
+            .map(|table| model.label_of(table).unwrap_or(table).to_string())
+            .into_iter()
+            .collect();
+        // A chart draws in the chart pane with the node's rows beside it; a
+        // dashboard draws as the page its generator lays out.
+        let stacked = match kind {
+            DraftKind::Chart => Some(0),
+            DraftKind::Dashboard => dashboard
+                .hero_index()
+                .map(|_| dashboard.column_tiles().len()),
+        };
+        self.charts.doc.set_stacked_tiles(stacked);
+        self.charts.doc.wire_watch();
+        wire_columns(
+            &mut self.charts.doc,
+            &self.protocol.doc.model,
+            &self.charts.inspector_table,
+        );
+        // A chart's one plot is no tile of the table's dashboard.
+        if kind == DraftKind::Chart {
+            self.charts.doc.set_tile_columns(Vec::new());
+        }
+        Ok(())
+    }
+
+    /// Put back the chart the draft took the place of, and hold no draft.
+    fn put_back_the_stashed_chart(&mut self) {
+        self.charts.draft = None;
+        self.charts.four_square = None;
+        if let Some(stash) = self.charts.draft_stash.take() {
+            self.charts.doc.unstash(stash);
+            self.wire_chart_columns();
+        }
+    }
+
+    /// **Hand the chart document the held table's columns**, as each document
+    /// swap and each fresh layout of the Protocol does, keeping a chart draft's
+    /// one plot clear of the table's dashboard tiles: a chart draft has no tile
+    /// column, so its grid is never drawn as the transposed rows of one.
+    pub(super) fn wire_chart_columns(&mut self) {
+        wire_columns(
+            &mut self.charts.doc,
+            &self.protocol.doc.model,
+            &self.charts.inspector_table,
+        );
+        if self
+            .charts
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.kind == DraftKind::Chart)
+        {
+            self.charts.doc.set_tile_columns(Vec::new());
+        }
+    }
+
+    /// **Close the draft**, as its place is closed: a draft nothing was done
+    /// to goes, and the chart it took the place of comes back. An edited draft
+    /// stays, and a toast says why; so does an untouched one while the document
+    /// holds other work no file does, which putting the chart back would drop.
+    /// Answers whether it went.
+    pub(super) fn close_draft(&mut self) -> bool {
+        let Some(draft) = self.charts.draft.as_ref() else {
+            return true;
+        };
+        let refused = if draft.picked {
+            Some(leave_refused_sentence(&draft.name))
+        } else if self.charts.doc.has_unsaved_work() {
+            Some(work_refused_sentence(&draft.name))
+        } else {
+            None
+        };
+        if let Some(sentence) = refused {
+            self.toasts.push(Toast::new(Severity::Warning, sentence));
+            return false;
+        }
+        self.put_back_the_stashed_chart();
+        true
+    }
+
+    /// Whether the draft holds work no file does, or stands over work that
+    /// leaving it would drop: a cell was picked or a column put on it, or the
+    /// window holds other unsaved work. Leaving such a draft asks first.
+    pub(super) fn draft_holds_work(&self) -> bool {
+        self.charts.draft.is_some() && self.has_unsaved_work()
+    }
+
+    /// **Drop the draft**, as a way out of it goes once the close question is
+    /// answered: the chart it took the place of comes back, and the draft's
+    /// edits, kept as a version by the question, go. Nothing while there is
+    /// no draft, as after a Save wrote it.
+    pub(super) fn drop_the_draft(&mut self) {
+        if self.charts.draft.is_some() {
+            self.put_back_the_stashed_chart();
+        }
+    }
+
+    /// **Keep the draft in line with the canvas**, at the head of each frame,
+    /// before a move is made.
+    ///
+    /// A column kept on the draft's shelf edits it. A cell the last frame's
+    /// four-square picked is picked. A canvas that has gone to another chart or
+    /// another node leaves the draft: one that holds no work goes at once, and
+    /// otherwise the way out asks first. Another chart over the draft's table
+    /// is opened through [`Leaving::OpenChart`], with the canvas kept on the
+    /// draft until the question is answered; another node is left to the
+    /// move, which asks ([`Leaving::Focus`]). The graph, and the grid of the
+    /// draft's own table, keep the draft: they show the same rows.
+    pub(super) fn follow_the_draft(&mut self, ctx: &egui::Context) {
+        if let Some(cell) = self.charts.cell_picked.take() {
+            self.pick_suggestion(ctx, cell);
+        }
+        let Some(draft) = self.charts.draft.as_ref() else {
+            return;
+        };
+        if !draft.picked && self.charts.doc.has_unsaved_edit() {
+            self.mark_draft_edited();
+        }
+        let Some(draft) = self.charts.draft.as_ref() else {
+            return;
+        };
+        let keeps = match &self.canvas_holds {
+            CanvasHolds::Draft { table } | CanvasHolds::View { node: table, .. } => {
+                *table == draft.table
+            }
+            CanvasHolds::Graph => true,
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => false,
+        };
+        if keeps {
+            return;
+        }
+        let table = draft.table.clone();
+        if !self.draft_holds_work() {
+            self.close_draft();
+            return;
+        }
+        match self.canvas_holds.clone() {
+            CanvasHolds::Dashboard { node, table: over } if over == table => {
+                self.canvas_holds = CanvasHolds::Draft { table };
+                self.leave(
+                    ctx,
+                    Leaving::OpenChart {
+                        chart: node,
+                        table: over,
+                    },
+                );
+                ctx.request_repaint();
+            }
+            CanvasHolds::Chart => {
+                // A chart of no node is nothing the close question can open
+                // once answered, so the draft stays and says why.
+                // As closing it says: the draft's own edits, or the other
+                // work an untouched one stands over.
+                let sentence = self.charts.draft.as_ref().map(|d| {
+                    if d.picked {
+                        leave_refused_sentence(&d.name)
+                    } else {
+                        work_refused_sentence(&d.name)
+                    }
+                });
+                self.canvas_holds = CanvasHolds::Draft { table };
+                if let Some(sentence) = sentence {
+                    self.toasts.push(Toast::new(Severity::Warning, sentence));
+                }
+                ctx.request_repaint();
+            }
+            // Another node: the move asks, and the draft goes with it.
+            _ => {}
+        }
+    }
+
+    /// **The four-square's keys**, while it shows and the chart pane has them:
+    /// an arrow moves between its cells and Enter picks the one it is on.
+    pub(super) fn four_square_keys(&mut self, ctx: &egui::Context) {
+        let has_keys = self.four_square_shown().is_some()
+            && self.hero_has_focus()
+            && self.split_focus == NodeActivity::Chart
+            && !self.charts.shelf.holds
+            && self.protocol.doc.model.column_list().is_none();
+        if let Some(square) = self.charts.four_square.as_mut() {
+            square.set_focused(has_keys);
+        }
+        if !has_keys || self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        for key in [
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
+            egui::Key::Enter,
+        ] {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                if let Some(square) = self.charts.four_square.as_mut() {
+                    square.key(key);
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// The crumbs a draft is named with: the table it reads, then its name.
+    pub(super) fn draft_crumbs(&self, table: &AssetId) -> Vec<String> {
+        let label = self
+            .protocol
+            .doc
+            .model
+            .label_of(table)
+            .unwrap_or(table)
+            .to_string();
+        let name = self
+            .charts
+            .draft
+            .as_ref()
+            .map_or_else(String::new, |d| d.name.clone());
+        vec![label, name]
+    }
+}

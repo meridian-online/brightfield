@@ -598,3 +598,30 @@ fn the_operation_section_draws_the_form_of_the_operation_being_made() {
         format!("{table}_summarised_by_house_age")
     );
 }
+
+#[test]
+fn option_typed_into_a_field_in_place_shows_no_key_tips_and_opens_no_tab() {
+    let mut win = window(SAMPLE, &[&RENAME, &DERIVE]);
+    win.header("median_income", HeaderPart::Name, Gesture::DoubleClick);
+    assert_eq!(win.field_text().as_deref(), Some(""));
+    let before = win.app.ribbon();
+    // ⌥C on macOS types ç, and ⌥R types ®; neither is the ribbon's while the field takes the
+    // typing.
+    for (key, typed) in [(egui::Key::C, "ç"), (egui::Key::R, "®")] {
+        win.run(vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            },
+            egui::Event::Text(typed.to_owned()),
+        ]);
+        assert!(!win.app.key_tips(), "a key tip showed over the field");
+        win.settle();
+    }
+    assert_eq!(win.field_text().as_deref(), Some("ç®"));
+    assert_eq!(win.app.ribbon(), before, "⌥ moved the ribbon");
+    assert!(win.making().is_some(), "the operation is still being made");
+}

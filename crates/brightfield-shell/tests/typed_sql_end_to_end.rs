@@ -40,6 +40,16 @@ const BY_AGE_LINES: [&str; 3] = [
 const BY_AGE: &str = "select house_age, count(*) as n\nfrom california_housing\ngroup by house_age";
 const STEP: &str = "california_housing_sql_by_house_age";
 
+/// A statement over the housing table with more columns than a narrow pane
+/// beside the chart shows.
+const WIDE: [&str; 5] = [
+    "select house_age, count(*) as n, min(avg_rooms) as fewest_rooms,",
+    "max(avg_rooms) as most_rooms, min(population) as fewest_people,",
+    "max(population) as most_people, avg(avg_bedrooms) as mean_bedrooms",
+    "from california_housing",
+    "group by house_age",
+];
+
 /// How long a run may take before the test calls it hung.
 const PATIENCE: Duration = Duration::from_secs(180);
 
@@ -90,6 +100,23 @@ struct Window {
     /// The egui clock, a second on per frame, so a layer that fades in is
     /// drawn whole by the frame after it opens.
     time: f64,
+    /// Each text the last frame painted, and where.
+    texts: Vec<(String, egui::Rect)>,
+}
+
+fn collect_text(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+    match shape {
+        egui::Shape::Text(text) => out.push((
+            text.galley.text().to_owned(),
+            text.galley.rect.translate(text.pos.to_vec2()),
+        )),
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_text(shape, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl Window {
@@ -104,6 +131,7 @@ impl Window {
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             time: 0.0,
+            texts: Vec::new(),
         };
         win.settle();
         win
@@ -138,7 +166,11 @@ impl Window {
             events,
             ..Default::default()
         };
-        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+        self.texts.clear();
+        for clipped in &out.shapes {
+            collect_text(&clipped.shape, &mut self.texts);
+        }
     }
 
     fn settle(&mut self) {
@@ -245,6 +277,19 @@ impl Window {
                 .grid_preview()
                 .is_some_and(|p| !p.is_reading())
         });
+    }
+
+    /// Type `lines` on the statement form, with Enter between them, and
+    /// finish the statement's read.
+    fn type_statement(&mut self, lines: &[&str]) {
+        self.key(egui::Key::Space);
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                self.key(egui::Key::Enter);
+            }
+            self.type_text(line);
+        }
+        self.finish_read();
     }
 
     fn click(&mut self, at: egui::Pos2) {
@@ -450,6 +495,47 @@ fn materialised(folder: &Path, name: &str) -> bool {
         .unwrap_or_else(|| panic!("the run record has no asset {name}: {ids:?}"))
         .1
         .materialized
+}
+
+/// A statement's rows on the statement form keep the grid's title in its
+/// header, in place of the node's crumbs. The note saying how many of the
+/// columns are on screen stands right of that title, or is left out: at no
+/// width is it drawn over it.
+#[test]
+fn the_columns_note_never_lands_on_a_typed_statements_title() {
+    let root = TempDir::new("columns-note");
+    let (mut win, _) = Window::housing(&root);
+    win.type_statement(&WIDE);
+    let mut noted = 0;
+    for width in [1440.0, 1200.0, 1000.0, 900.0, 800.0, 700.0, 620.0] {
+        win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
+        win.settle();
+        let panes = win.app.canvas_panes();
+        let Some((note, text)) = panes.rows_note.clone() else {
+            continue;
+        };
+        noted += 1;
+        let header = panes
+            .pane("grid")
+            .expect("the canvas drew a grid pane")
+            .header;
+        let title = win
+            .texts
+            .iter()
+            .find(|(t, rect)| t.starts_with("Grid") && header.contains_rect(*rect))
+            .unwrap_or_else(|| panic!("at {width}: the grid's header painted no title"))
+            .clone();
+        assert!(
+            !note.intersects(title.1),
+            "at {width}: {text:?} at {note:?} lands on the title {:?} at {:?}",
+            title.0,
+            title.1
+        );
+    }
+    assert!(
+        noted > 0,
+        "no width drew the columns note, so this held nothing"
+    );
 }
 
 #[test]

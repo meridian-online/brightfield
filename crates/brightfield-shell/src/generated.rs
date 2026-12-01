@@ -67,6 +67,9 @@ use crate::one_step::{data_file_of_load, table_name, MODEL_PATH};
 /// The line arc opens a generated model with.
 const HEADER: &str = "-- generated:";
 
+/// The optional one-line JSON record arc writes directly beneath [`HEADER`].
+const OPERATION_RECORD: &str = "-- operation:";
+
 /// The operations whose generated steps brightfield can read back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KnownOperation {
@@ -231,8 +234,7 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
     };
     let model_sql = model_sql.replace("\r\n", "\n");
     let text = model_sql.strip_suffix('\n').unwrap_or(&model_sql);
-    let mut lines = text.splitn(5, '\n');
-    let header = lines.next().unwrap_or("");
+    let (header, after_header) = text.split_once('\n').unwrap_or((text, ""));
     let Some(said) = header.strip_prefix(HEADER) else {
         return Err(format!(
             "step {step_name:?} is not a generated step: its model does not open with `{HEADER}`"
@@ -261,16 +263,24 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
     let Some(on) = tables else {
         return refuse("its header does not say `<operation> on <table>`");
     };
+    // arc writes a one-line `-- operation: <json>` record directly under the
+    // generated header; older models carry no record line.
+    let body = match after_header.split_once('\n') {
+        Some((line, rest)) if line.starts_with(OPERATION_RECORD) => rest,
+        None if after_header.starts_with(OPERATION_RECORD) => "",
+        _ => after_header,
+    };
+    let mut lines = body.splitn(4, '\n');
     let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
     if lines.next() != Some(want_create.as_str()) {
-        return refuse(&format!("its second line is not `{want_create}`"));
+        return refuse(&format!("its CREATE line is not `{want_create}`"));
     }
     if lines.next() != Some("SELECT *") {
-        return refuse("its third line is not `SELECT *`");
+        return refuse("its SELECT line is not `SELECT *`");
     }
     let from = lines.next().unwrap_or("");
     let Some(spelled) = from.strip_prefix("FROM ") else {
-        return refuse("its fourth line is not `FROM <table>`");
+        return refuse("its FROM line is not `FROM <table>`");
     };
     if unspell_table(spelled).as_deref() != Some(on) {
         return refuse(&format!("it reads {spelled} where its header says {on:?}"));
@@ -351,9 +361,10 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 /// `tables` as its header lists them.
 ///
 /// The model is kept as written and is not read back into the operation's
-/// values. What is checked is that it makes the step's own table: the line
-/// `CREATE OR REPLACE TABLE "<step_name>" AS` comes second, after the header,
-/// or third, after `BEGIN TRANSACTION;`, which is where arc's templates put it.
+/// values. What is checked is that it makes the step's own table: after the
+/// header and arc's optional `-- operation:` record line, the line
+/// `CREATE OR REPLACE TABLE "<step_name>" AS` comes next, or follows
+/// `BEGIN TRANSACTION;`, which is where arc's templates put it.
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -371,9 +382,12 @@ pub fn parse_any_generated(
     let model_sql = model_sql.replace("\r\n", "\n");
     let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
     let mut lines = model_sql.lines().skip(1);
-    let second = lines.next();
-    let makes_it = second == Some(want_create.as_str())
-        || (second == Some("BEGIN TRANSACTION;") && lines.next() == Some(want_create.as_str()));
+    let first_sql = match lines.next() {
+        Some(line) if line.starts_with(OPERATION_RECORD) => lines.next(),
+        other => other,
+    };
+    let makes_it = first_sql == Some(want_create.as_str())
+        || (first_sql == Some("BEGIN TRANSACTION;") && lines.next() == Some(want_create.as_str()));
     if !makes_it {
         return Err(format!(
             "step {step_name:?} carries the generated header but its model does not make {step_name:?}"
@@ -1313,6 +1327,26 @@ mod tests {
         assert_eq!(s.on, "california_housing");
         assert_eq!(s.argument, "house_age > 28");
         assert_eq!(s.name, "x");
+
+        let with_record = "-- generated: filter-rows on california_housing\n\
+            -- operation: {\"arguments\":{\"where\":\"house_age > 28\"},\"on\":\"california_housing\",\"operation\":\"filter-rows\"}\n\
+            CREATE OR REPLACE TABLE \"x\" AS\n\
+            SELECT *\n\
+            FROM california_housing\n\
+            WHERE house_age > 28;\n";
+        assert_eq!(
+            parse_generated("x", with_record).expect("record line under header parses"),
+            s
+        );
+
+        let any_with_record = "-- generated: hide-column on t\n\
+            -- operation: {\"arguments\":{\"column\":\"c\"},\"on\":\"t\",\"operation\":\"hide-column\"}\n\
+            CREATE OR REPLACE TABLE \"h\" AS\n\
+            SELECT * EXCLUDE (\"c\") FROM t;\n";
+        let hidden =
+            parse_generated("h", any_with_record).expect("any generated with record parses");
+        assert_eq!(hidden.effect, StepEffect::Generated("hide-column".into()));
+        assert_eq!(hidden.on, "t");
     }
 
     #[test]

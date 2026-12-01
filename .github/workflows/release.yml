@@ -209,6 +209,9 @@ jobs:
         env:
           BRIGHTFIELD_FINETYPE_BUNDLE: ${{ runner.temp }}/finetype-bundle
           BRIGHTFIELD_DUCKDB_CLI: ${{ runner.temp }}/duckdb-cli
+          # Tagged release builds carry Meridian's write-only EU PostHog capture
+          # key; usage sending remains off until the explorer chooses Send usage.
+          BRIGHTFIELD_POSTHOG_KEY: phc_swREHYiKLy4e5wDiXeVmNQZ6ZGCjbYXf2FrGxxCSm5iZ
         run: scripts/package.sh "${GITHUB_REF_NAME}" "${{ matrix.target }}"
 
       # package.sh notarises and staples whenever the signing step exported an
@@ -466,7 +469,7 @@ jobs:
 
             ---
 
-            One native application for macOS. No server, no webview, no language runtime, no account — the only thing it asks of the machine is a working graphics driver. Nothing here reports anywhere; it reaches out only when a spec names a remote source, a DuckLake catalog or a spatial source. Everything under `examples/` is local and self-contained except `examples/remote/`, which is where the specs that fetch are kept — with no connection one of those does not open, it exits non-zero having named the network and the URL, and nothing else is affected.
+            One native application for macOS. No server, no webview, no language runtime, no account: the only thing it asks of the machine is a working graphics driver. Nothing is sent unless you turn on usage sending; otherwise it reaches out only when a spec names a remote source, a DuckLake catalog or a spatial source. Everything under `examples/` is local and self-contained except `examples/remote/`, which is where the specs that fetch are kept: with no connection one of those does not open, it exits non-zero having named the network and the URL, and nothing else is affected.
 
             ${{ steps.guide.outputs.preview }}
 
@@ -527,11 +530,11 @@ jobs:
 
             ### What it reports
 
-            Nothing. No telemetry, no analytics, no update check — nothing in this application reports anywhere, and it needs no network to start, to render, or to open a local protocol.
+            Nothing unless you turn on usage sending. Brightfield starts with usage telemetry off, needs no network to start, render, or open a local Protocol, and writes no usage log until you choose **Send usage** on the front door or in Preferences. When opted in, it sends allowlisted product-usage events under a random install ID to Meridian's EU PostHog project with GeoIP and person profiles disabled, and logs every event verbatim to `telemetry.log` in Brightfield's settings folder. File names, column names, cell values, SQL, Protocol contents, and raw error text are never sent. See [`docs/telemetry.md`](https://github.com/meridian-online/brightfield/blob/main/docs/telemetry.md) for the complete list of events, properties, and the macOS managed preference (`DisableTelemetry`).
 
-            It reaches out only when a spec asks it to: a remote source, a DuckLake catalog, or a spatial source. In those cases DuckDB downloads the extension it needs from its own extension repository and fetches the data. A spec over local files does neither.
+            Outside opt-in usage sending, Brightfield reaches out only when a spec asks it to: a remote source, a DuckLake catalog, or a spatial source. In those cases DuckDB downloads the extension it needs from its own extension repository and fetches the data (identifying itself as `brightfield/<version> (macos-<arch>)` with no identifier). A spec over local files does neither.
 
-            `scripts/verify-airgapped.sh` in the repository proves that against the packaged artifact — it denies the network, checks that the denial really bites, and only then runs a local Protocol and draws its charts inside the jail. Run it yourself; it takes a minute. The Intel build is the same source and packaging, cross-compiled.
+            `scripts/verify-airgapped.sh` in the repository proves that against the packaged artifact: it denies the network, checks that the denial really bites, and only then runs a local Protocol and draws its charts inside the jail. Run it yourself; it takes a minute. The Intel build is the same source and packaging, cross-compiled.
           files: |
             artifacts/brightfield-*.tar.gz
             artifacts/brightfield-*.dmg

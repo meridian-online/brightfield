@@ -437,10 +437,12 @@ cat > "$STAGE/README.txt" <<EOF
 brightfield ${VERSION} (${TARGET})
 
 One native application. No server, no webview, no language runtime, and no network
-needed to run — the only thing it asks of the machine is a working graphics
-driver. Nothing here reports anywhere; it reaches out only when a spec names a
-remote source, a DuckLake catalog or a spatial source, or when you open a
-gallery card that says "over the network".
+needed to run: the only thing it asks of the machine is a working graphics
+driver. Nothing is sent unless you turn on usage sending in Brightfield (see
+https://github.com/meridian-online/brightfield/blob/main/docs/telemetry.md);
+otherwise it reaches out only when a spec names a remote source, a DuckLake
+catalog or a spatial source, or when you open a gallery card that says "over
+the network".
 
 Everything under examples/ is local and self-contained EXCEPT examples/remote/,
 which is where the specs that fetch are kept, so that "does this need a
@@ -580,6 +582,15 @@ case "$TARGET" in
     plutil -replace CFBundleVersion -string "$CRATE_VERSION" "$APP/Contents/Info.plist"
     plutil -replace LSMinimumSystemVersion -string "$MINOS" "$APP/Contents/Info.plist"
     plutil -lint "$APP/Contents/Info.plist"
+
+    # online.meridian.brightfield is the Mac App Store edition's. Sharing it
+    # makes Finder list the two editions as one app, so a full edition that
+    # carries it costs a build.
+    BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")
+    [ "$BUNDLE_ID" != online.meridian.brightfield ] || {
+      echo "package.sh: ${APP} names the Store edition's bundle identifier," >&2
+      echo "  online.meridian.brightfield; the full edition needs its own." >&2
+      exit 1; }
 
     # CFBundleIconFile is a name, not a path, and a name that resolves to
     # nothing costs an icon rather than a build. Resolve it here so it costs a

@@ -87,7 +87,7 @@ use crate::window::HERO_PLOT;
 /// when it draws the line.
 ///
 /// **Not a replacement key.** Nothing dedups status entries by id:
-/// [`chrome::status_rail`] draws every entry it is handed, in order. A redrawn
+/// [`chrome::status_band`] draws every entry it is handed, in order. A redrawn
 /// brush cannot stack a second readout beside the first because [`Subject`] is
 /// rebuilt from scratch each time [`Item::subject`] is called — it takes
 /// `&self` and `&ChartDoc`, starts from an empty [`Subject`], and adds this
@@ -1241,7 +1241,7 @@ impl Item<ChartDoc> for ChartItem {
             //
             // It is this one because the chart is `Slot::Centre` with no
             // toggle verb, while the grid is a `Slot::CentreTab` the
-            // `move-grid` verb moves. `ItemRegistry::new` rejects a
+            // `split-canvas` verb shows and hides. `ItemRegistry::new` rejects a
             // view that does not have exactly one `Slot::Centre`, so the
             // centre pane is in the tree whatever else is; `ItemSpec::toggle`
             // records why that is the slot allowed to carry no verb. The test

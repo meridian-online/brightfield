@@ -1,6 +1,6 @@
 # The open places
 
-The navigator rail lists the places the reader has been, above the spine, the way a browser lists its tabs down the side. A place is one node in one activity: a table's grid, the chart a dashboard draws, or the Protocol's graph. Read this before changing what counts as a place, when one is added or closed, or the place keys.
+The navigator rail lists the places the reader has been, above the spine, the way a browser lists its tabs down the side. A place is one node in one activity: a table's grid, the chart a dashboard draws, or the Protocol's graph; while the window holds the model, the model pane or the rows it opened in the grid. Read this before changing what counts as a place, when one is added or closed, or the place keys.
 
 ## What a place is
 
@@ -10,7 +10,19 @@ The navigator rail lists the places the reader has been, above the spine, the wa
 - `Place::Grid(node)` is a table or view listed as rows, `<node> · Grid`.
 - `Place::Chart { node, table }` is a dashboard drawn as its chart, `<node> · Chart`. Its tab carries the unsaved-draft dot while the chart document holds unsaved work.
 
-A bare chart opened with no Protocol behind it, and the Protocol's panel tiles, are no place, since neither is a node of the Protocol that a click could put back. The model shows no places either, whether its pane is on the canvas or waits behind a table's grid it opened. It swaps the window's documents to open that grid, so a place there could not be restored through the latch, and its spine, drawn in the navigator's place, has no list above it. `MeridianApp::places_shown` is the one test for all of these: the list is drawn, places are opened and the place keys are offered exactly when it holds.
+A bare chart opened with no Protocol behind it, and the Protocol's panel tiles, are no place, since neither is a node of the Protocol that a click could put back. `MeridianApp::places_shown` is the one test for these: the list is drawn, places are opened and the place keys are offered exactly when it holds.
+
+## The model's places
+
+The model swaps the window's documents to open a table's rows in the grid: the grid it opens is another document's, so what the canvas held over it cannot be put back through the latch. So the model keeps a list of its own, `ModelDoc::places`, of `crate::spine::ModelPlace`s, drawn above the model's spine in the same place and the same way, beside the pane and beside the grid:
+
+- `ModelPlace::Model` is the model pane, `Protocol · Model`. Its tab carries the unsaved-draft dot while the pane holds a draft no run has followed.
+- `ModelPlace::Table(name)` is a model table's rows in the grid, `<table> · Grid`.
+- `ModelPlace::Join(name)` is a join's joined rows in the grid, `<join> · Grid`.
+
+The rows are one place whichever of their own activities the grid's document shows: a click on their spine row, the rows' chart and the grid's graph are still that table's rows over the model. A click on a model place goes the model's own ways, as a click on its spine does: back to the pane (`MeridianApp::back_to_model`), then on to the rows it names (`MeridianApp::open_model_in_grid`). Unsaved edits in the grid's dashboard hold the way back, so a click on another place, or ⌘W on the rows, raises the unsaved-edits banner and leaves the canvas and the list as they were; the rows' tab carries the dot while they hold.
+
+The list goes with the model, when another document is opened over it. A place whose table or join the model no longer has is closed. The Protocol's own list is not opened while the window holds the model.
 
 ## When places are added and closed
 
@@ -22,11 +34,11 @@ Closing the current place makes the one above it current, or the one below when 
 
 ## How they are drawn
 
-The navigator's pane draws the places first, then the spine below them in its own scroll area, so the places stay put while the spine scrolls. The places take at most a third of the pane (`PLACES_MAX_SHARE`) and scroll in their own area past that, so however many tables the reader has visited, the spine keeps two thirds of the pane. When the current place changes, its tab is scrolled into view; it is not held there on every frame, which would undo the reader's own scroll. Each is the design system's `meridian_egui::vertical_tab`: the current place is the cell joined to the canvas, and its close control shows on the current place and under the pointer. The pane reports a click or a close as `PlaceAsk`, and the window, which owns what the canvas holds, acts on it, as it does a click on a spine row.
+The navigator's pane draws the places first, then the spine below them in its own scroll area, so the places stay put while the spine scrolls. The places take at most a third of the pane (`PLACES_MAX_SHARE`) and scroll in their own area past that, so however many tables the reader has visited, the spine keeps two thirds of the pane. When the current place changes, its tab is scrolled into view; it is not held there on every frame, which would undo the reader's own scroll. Each is the design system's `meridian_egui::vertical_tab`: the current place is the cell joined to the canvas, and its close control shows on the current place and under the pointer, except when it is the only place: the last place is never closed, so its tab draws no close control and exposes no Close button. The pane reports a click or a close as `PlaceAsk`, and the window, which owns what the canvas holds, acts on it, as it does a click on a spine row.
 
 ## Their keys
 
-All three are global and sit in the Window menu. They need an open Protocol with its places drawn, which is the `PlacesShown` condition: while the window holds the model or the panel tiles hold the canvas the list is not shown, so the menu greys the three, and a key says why rather than walk or close a list the reader cannot see.
+All three are global and sit in the Window menu. They need an open Protocol with its places drawn, which is the `PlacesShown` condition: while the panel tiles hold the canvas the list is not shown, so the menu greys the three, and a key says why rather than walk or close a list the reader cannot see. Over the model they walk and close the model's list.
 
 | Verb | Key | Does |
 |---|---|---|

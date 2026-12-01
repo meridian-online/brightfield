@@ -1,7 +1,8 @@
-//! Keeping the gate's shared target directory to what a later run reuses.
+//! Keeping a gate lane's target directory to what a later run reuses.
 //!
-//! The pull-request gate and the nightly build into one target directory so
-//! that third-party dependencies compile once. The tree's own crates gain
+//! The pull-request gate and the nightly build into their lane's target
+//! directory, which outlives the run, so that third-party dependencies compile
+//! once per lane. The tree's own crates gain
 //! nothing from it: each run checks out a new worktree, whose files all carry
 //! new modification times, so cargo rebuilds every path package, and with it
 //! every crate built on one (the vendored packages the tree patches in by
@@ -11,7 +12,7 @@
 //! they are kept beside each binary for debug info. The incremental directory
 //! grows the same way. The gate now runs with incremental compilation off,
 //! and [`prune`] removes those crates' artifacts and the incremental state
-//! after a run, under the gate lock, keeping the other third-party artifacts,
+//! after a run, under the lane's lock, keeping the other third-party artifacts,
 //! as `a_prune_removes_the_workspaces_artifacts_and_keeps_third_party_ones`
 //! checks.
 
@@ -225,7 +226,7 @@ fn profile_dirs(target: &Path) -> Vec<std::path::PathBuf> {
 
 /// Remove the tree's own artifacts and the incremental state from every
 /// profile directory under `target`, keeping the third-party crates built on
-/// no path package. Hold the gate lock while calling it, since a running
+/// no path package. Hold the lane's lock while calling it, since a running
 /// build reads what it removes.
 pub fn prune(target: &Path, workspace: &Workspace) -> Pruned {
     let mut pruned = Pruned::default();
@@ -289,9 +290,10 @@ pub fn after_run(target: &Path, workspace: Result<Workspace, String>, say: impl 
 }
 
 /// Remove the pull-request gate's worktrees that a killed run left under
-/// `trees`, and git's record of them in `root`'s repository. A gate makes its
-/// tree only while it holds the gate lock, so with the lock held any
-/// `brightfield-gate-*` tree is stale; the nightly's `nightly-*` trees are its
+/// `trees`, one lane's, and git's record of them in `root`'s repository. A
+/// gate makes its tree in its lane's `trees` only while it holds that lane's
+/// lock, so with the lock held any `brightfield-gate-*` tree there is stale,
+/// and another lane's trees are never read; the nightly's `nightly-*` trees are its
 /// launcher's, made before it takes the lock, and are left alone.
 pub fn remove_stale_gate_trees(trees: &Path, root: &Path) -> usize {
     let mut removed = 0;

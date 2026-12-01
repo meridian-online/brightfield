@@ -109,8 +109,11 @@ pub enum Condition {
     ShelfDrawn,
     /// No run of the Protocol is under way.
     NotRunning,
-    /// A chart the window can show reads the table or view in focus.
-    ChartReadsFocus,
+    /// The rows of the table or view in focus can be read: it is the table
+    /// the window holds, or the Protocol has a folder whose run holds them or
+    /// a preview of it can make them. A data file opened and not yet saved
+    /// has no folder for that run.
+    RowsReachable,
     /// The window holds a Protocol of the analyst's own, made from a data file
     /// or a folder, which a Save records a step into.
     ProtocolSource,
@@ -126,9 +129,20 @@ pub enum Condition {
     /// The Protocol holds a table other than the one in front that shares a
     /// column's name with it.
     AnotherTableSharingAColumn,
-    /// The open places are drawn above the spine: neither the model pane nor
-    /// the Protocol's panel tiles hold the canvas.
+    /// The open places are drawn above the spine: the Protocol's panel tiles
+    /// do not hold the canvas.
     PlacesShown,
+    /// Chart can put the chart of the node in focus on the canvas: neither the
+    /// model nor a Protocol's panel tiles hold the window, or the chart is the
+    /// one the window already holds over its table.
+    ChartOpens,
+    /// New chart can start a draft over the node in focus: neither the model
+    /// nor a Protocol's panel tiles hold the window.
+    DraftOpens,
+    /// The canvas holds a chart a rename names anew: a new chart not saved
+    /// yet, or a chart or dashboard saved in the Protocol's own folder, other
+    /// than the dashboard of the table the Protocol opened as.
+    ChartToRename,
 }
 
 impl Need {
@@ -202,8 +216,8 @@ impl Need {
             Need::Condition(Condition::FileToReload) => "{command} needs a data file open.",
             Need::Condition(Condition::ShelfDrawn) => "{command} needs the chart's shelf.",
             Need::Condition(Condition::NotRunning) => "{command} waits for the run under way.",
-            Need::Condition(Condition::ChartReadsFocus) => {
-                "{command} needs a chart that reads the table or view in focus."
+            Need::Condition(Condition::RowsReachable) => {
+                "{command} needs the Protocol saved: save it to read the rows of the node in focus."
             }
             Need::Condition(Condition::ProtocolSource) => {
                 "{command} needs a Protocol of your own: open a data file or a folder."
@@ -224,7 +238,16 @@ impl Need {
                 "{command} needs a second table with matching columns."
             }
             Need::Condition(Condition::PlacesShown) => {
-                "{command} needs the open places above the spine: close the model or the panels first."
+                "{command} needs the open places above the spine: close the panels first."
+            }
+            Need::Condition(Condition::ChartToRename) => {
+                "{command} needs a new or saved chart on the canvas."
+            }
+            Need::Condition(Condition::ChartOpens) => {
+                "{command} needs a table of the Protocol's own: the model and the panels open no other chart."
+            }
+            Need::Condition(Condition::DraftOpens) => {
+                "{command} needs a table of the Protocol's own: the model and the panels start no chart."
             }
         }
     }

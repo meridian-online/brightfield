@@ -327,6 +327,9 @@ mod tests {
     fn description() -> OperationDescription {
         OperationDescription {
             long_name: "join-tables".to_string(),
+            title: String::new(),
+            sentence: String::new(),
+            aliases: Vec::new(),
             summary: String::new(),
             reads: Vec::new(),
             parameters: Vec::new(),

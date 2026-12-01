@@ -303,7 +303,6 @@ const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
     Need::Selected(Selected::Chart),
     "Open a chart to copy or export it as a picture.",
 )];
-const NEEDS_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Rows))];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
 const NEEDS_CHART: &[Requirement] = &[A_CHART];
 const NEEDS_SELECTION: &[Requirement] = &[
@@ -342,7 +341,8 @@ const NEEDS_RIBBON: &[Requirement] = &[A_PROTOCOL];
 // Quick open lists the Protocol's tables: the front door has none.
 const NEEDS_QUICK_OPEN: &[Requirement] = &[A_PROTOCOL];
 // The place verbs walk and close a list the reader can see, so they wait while
-// the model pane or the panel tiles hold the canvas and the list is not drawn.
+// the panel tiles hold the canvas and the list is not drawn. Over the model
+// they walk the model's own list.
 const NEEDS_PLACES: &[Requirement] = &[
     A_PROTOCOL,
     Requirement::of(Need::Condition(Condition::PlacesShown)),
@@ -350,21 +350,58 @@ const NEEDS_PLACES: &[Requirement] = &[
 const NEEDS_MODEL_TABLE: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelTable))];
 const NEEDS_MODEL_JOIN: &[Requirement] = &[Requirement::of(Need::Selected(Selected::ModelJoin))];
 // The node's activities. Grid and Chart look at a table or view; Relate is the
-// model's, and a model relates two sources or more.
-const NEEDS_GRID: &[Requirement] = &[Requirement::new(
-    Need::Selected(Selected::NodeRows),
-    "Grid needs a table or view in focus.",
-)];
+// model's, and a model relates two sources or more. A node other than the held
+// table has its rows read from a run of the Protocol's folder, which a data
+// file opened and not yet saved does not have.
+const NEEDS_GRID: &[Requirement] = &[
+    Requirement::new(
+        Need::Selected(Selected::NodeRows),
+        "Grid needs a table or view in focus.",
+    ),
+    Requirement::new(
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to see the rows of this node.",
+    ),
+];
 const NEEDS_CHART_ACTIVITY: &[Requirement] = &[
     Requirement::new(
         Need::Selected(Selected::NodeRows),
         "Chart needs a table or view in focus.",
     ),
     Requirement::new(
-        Need::Condition(Condition::ChartReadsFocus),
-        "There is no chart to show for this node yet.",
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to chart this node.",
+    ),
+    // The model and the panel tiles hold rows of their own, and show the one
+    // chart the window holds over them.
+    Requirement::new(
+        Need::Condition(Condition::ChartOpens),
+        "Chart needs a table of the Protocol's own: the model and the panels open no other chart.",
     ),
 ];
+// A new chart starts over the rows of the node in focus, as Chart does.
+const NEEDS_NEW_CHART: &[Requirement] = &[
+    Requirement::new(
+        Need::Selected(Selected::NodeRows),
+        "New chart needs a table or view in focus.",
+    ),
+    Requirement::new(
+        Need::Condition(Condition::RowsReachable),
+        "Save the Protocol to chart this node.",
+    ),
+    // A draft is drawn over a Protocol's own table, which neither the model
+    // nor the panel tiles hold.
+    Requirement::new(
+        Need::Condition(Condition::DraftOpens),
+        "New chart needs a table of the Protocol's own: the model and the panels start no chart.",
+    ),
+];
+// A chart is renamed by its file's name, or a draft's by the name its Save
+// takes: the table's own generated dashboard is named for the table.
+const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
+    Need::Condition(Condition::ChartToRename),
+    "Rename chart needs a new or saved chart on the canvas.",
+)];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
     "Relate needs two sources.",
@@ -1714,6 +1751,39 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Show the chart that reads the table or view in focus",
             scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 3, motor_note: "⌘⌥ and C for chart; a bare c is the chart grammar's, and ⌥C the Connect tab" }),
         },
+        // A new chart over the node in focus, on the suggestion four-square,
+        // whatever charts already read it. It writes nothing until a Save.
+        VerbEntry {
+            longname: "new-chart",
+            label: "New chart",
+            needs: NEEDS_NEW_CHART,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-alt-n")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Start a new chart over the table or view in focus",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 3, motor_note: "⌘⌥ and N for a new chart beside ⌘⌥C's Chart; ⌘N alone is New Protocol" }),
+        },
+        // Rename the chart on the canvas: a saved chart's file, and the
+        // dashboards that arrange it, or a new chart's name before its Save.
+        // F2 renames the Protocol, so the chart's rename is ⇧F2 beside it;
+        // global, as rename-protocol is, since no text field reads a function
+        // key. A rename writes no step, so View, as rename-protocol is.
+        VerbEntry {
+            longname: "rename-chart",
+            label: "Rename chart",
+            needs: NEEDS_RENAME_CHART,
+            tier: CommandTier::View,
+            binding_specs: vec![global("shift-f2")],
+            scope_applicability: vec![Dashboard, View],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Rename the chart on the canvas, and the dashboards that arrange it follow",
+            scores: Some(Scores { frequency: 1, mnemonic: 2, convention: 3, motor_note: "shift-f2, beside f2's rename of the Protocol" }),
+        },
         VerbEntry {
             longname: "relate",
             label: "Relate",
@@ -1771,6 +1841,22 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Split the canvas in two, or close the pane without focus",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "cmd-backslash splits an editor in two in VS Code and Zed" }),
         },
+        // The console, the bottom rail: the run log, the problems, the chart's
+        // versions and its editor. Closed, it is one line holding the latest
+        // entry; cmd-j opens it and puts it away again. It writes nothing.
+        VerbEntry {
+            longname: "toggle-console",
+            label: "Console",
+            needs: &[A_PROTOCOL],
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-j")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console, or put it away to its one line",
+            scores: Some(Scores { frequency: 4, mnemonic: 2, convention: 5, motor_note: "cmd-j is the bottom panel in VS Code (workbench.action.togglePanel) and Zed" }),
+        },
         // The open places above the spine. A browser's keys for its tabs: the
         // brackets walk the list, and cmd-w closes the current place, never
         // the window, since the last place is kept.
@@ -1813,74 +1899,48 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Close the current place, keeping the last one open",
             scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 5, motor_note: "cmd-w, a browser's close tab" }),
         },
-        // The ledger rail's Versions panel: a centre tab in the chart view's item
-        // registry, so it carries a show verb the item audit requires, reserved
-        // and unbound as the Log's and the Quality panel's are; the panel's own
-        // keys are the Versions context's, below the grid's. It sits at Protocol, where the other ledger panes' verbs do, because the
-        // chart file it lists is the Protocol's.
+        // The console's tabs, each opened on its own key. cmd-j opens the
+        // console on the tab it last showed; these open it on theirs. A tab is
+        // a motion, so none is on a menu. They sit at Protocol because each
+        // reports on the Protocol: its run, and the chart file it keeps.
         VerbEntry {
             longname: "open-chart-versions",
-            label: "Chart versions",
-            needs: &[],
+            label: "Versions",
+            needs: &[A_PROTOCOL],
             tier: CommandTier::View,
-            binding_specs: Vec::new(),
+            binding_specs: vec![global("cmd-shift-y")],
             scope_applicability: vec![Protocol],
-            drives: D::Reserved,
-            status: VerbStatus::Reserved,
-            reserved_reason: Some(ReservedReason::NeedsWorkspaceShell),
-            help: "Open the chart's versions — what the store keeps of it, in the ledger rail",
-            scores: None,
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console on the chart's versions, what the store keeps of it",
+            scores: Some(Scores { frequency: 2, mnemonic: 2, convention: 3, motor_note: "cmd-y is history in Safari and Chrome; shift keeps it off redo" }),
         },
-        // The ledger rail's two run panes. Each is a centre tab in its view's
-        // item registry, which requires a show/hide verb the shell may not
-        // invent (the item-registry audit enforces it), and each is unbound
-        // until the workspace shell performs pane toggles — the rail's own
-        // strip is how a reader reaches them today. They sit at Protocol
-        // because they report a run of the Protocol.
         VerbEntry {
             longname: "open-run-log",
             label: "Run log",
-            needs: &[],
+            needs: &[A_PROTOCOL],
             tier: CommandTier::View,
-            binding_specs: Vec::new(),
+            binding_specs: vec![global("cmd-shift-l")],
             scope_applicability: vec![Protocol],
-            drives: D::Reserved,
-            status: VerbStatus::Reserved,
-            reserved_reason: Some(ReservedReason::NeedsWorkspaceShell),
-            help: "Open the run log — the last run's log, in the ledger rail",
-            scores: None,
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the console on the last run's log",
+            scores: Some(Scores { frequency: 3, mnemonic: 4, convention: 2, motor_note: "l for log" }),
         },
         VerbEntry {
             longname: "open-run-quality",
-            label: "Run quality",
-            needs: &[],
+            label: "Problems",
+            needs: &[A_PROTOCOL],
             tier: CommandTier::View,
-            binding_specs: Vec::new(),
+            binding_specs: vec![global("cmd-shift-m")],
             scope_applicability: vec![Protocol],
-            drives: D::Reserved,
-            status: VerbStatus::Reserved,
-            reserved_reason: Some(ReservedReason::NeedsWorkspaceShell),
-            help: "Open the run quality output, per step, in the ledger rail",
-            scores: None,
-        },
-        // The table's one grid, moved between its two spots: beside the hero on
-        // the canvas, and the ledger rail's Rows spot. One verb for both
-        // directions, because it is one grid and one fact about where it is —
-        // not a pane per spot, each with its own show/hide. Global, so it
-        // reaches the grid from whichever spot holds it, and from the rest of
-        // the window, and it is the toggle both spots' item specs name.
-        VerbEntry {
-            longname: "move-grid",
-            label: "Move grid",
-            needs: NEEDS_ROWS,
-            tier: CommandTier::View,
-            binding_specs: vec![global("cmd-j")],
-            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
-            drives: D::RuntimeDispatch,
+            drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Move the grid between the canvas and the ledger",
-            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 4, motor_note: "cmd-j = the bottom dock (Zed workspace::ToggleBottomDock, VS Code togglePanel); here it moves the grid into the bottom rail and back" }),
+            help: "Open the console on the problems of the last run: each failed step and why",
+            scores: Some(Scores { frequency: 3, mnemonic: 2, convention: 5, motor_note: "cmd-shift-m is Problems in VS Code (workbench.actions.view.problems)" }),
         },
         // The dev-flagged design gallery tab, on the same terms as the pane
         // toggles above: a centre tab must name its show/hide verb (the
@@ -1979,7 +2039,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::SpecEdit,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Keep the selected possible join as the analyst's",
+            help: "Keep the selected possible join, settled by the explorer",
             scores: Some(Scores { frequency: 4, mnemonic: 4, convention: 3, motor_note: "y = yes to a proposal, the accept key of a y/n prompt; one bare key for the commonest review answer" }),
         },
         VerbEntry {
@@ -2455,6 +2515,22 @@ mod tests {
         assert_eq!(verb.binding_specs[0].context, BindingContext::Global);
     }
 
+    /// `cmd-j` moved the grid between the canvas and the ledger. The grid now lives on the canvas,
+    /// shown and hidden by the split, and the chord opens and closes the console, and nothing else.
+    #[test]
+    fn cmd_j_is_the_consoles_alone() {
+        let bound: Vec<&str> = keymap_bindings(&registry())
+            .into_iter()
+            .filter(|b| b.keystrokes == "cmd-j")
+            .map(|b| b.longname)
+            .collect();
+        assert_eq!(bound, ["toggle-console"], "cmd-j is bound to {bound:?}");
+        assert!(
+            !registry().iter().any(|v| v.longname == "move-grid"),
+            "move-grid is still in the registry"
+        );
+    }
+
     fn is_kebab_case(s: &str) -> bool {
         !s.is_empty()
             && s.chars()
@@ -2524,9 +2600,6 @@ mod tests {
         assert_eq!(
             needs_shell,
             [
-                "open-chart-versions",
-                "open-run-log",
-                "open-run-quality",
                 "reload-spec",
                 "toggle-focus",
                 "toggle-gallery",
@@ -2703,17 +2776,19 @@ mod tests {
             "toggle-ribbon",
             "show-grid",
             "show-chart",
+            "new-chart",
+            "rename-chart",
             "relate",
             "quick-open",
             "toggle-inspector-rail",
             "split-canvas",
+            "toggle-console",
             "next-place",
             "prev-place",
             "close-place",
             "open-chart-versions",
             "open-run-log",
             "open-run-quality",
-            "move-grid",
             "toggle-gallery",
             "cycle-model-view",
             "show-model-diagram",

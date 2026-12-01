@@ -75,6 +75,48 @@ impl std::fmt::Display for BatchAssemblyError {
 
 impl std::error::Error for BatchAssemblyError {}
 
+static DEFAULT_USER_AGENT: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Set the default DuckDB `custom_user_agent` applied to network-capable
+/// connections opened by this engine (for example `brightfield/0.1.9 (macos-aarch64)`).
+pub fn set_default_user_agent(user_agent: String) {
+    if let Ok(mut guard) = DEFAULT_USER_AGENT.write() {
+        *guard = Some(user_agent);
+    }
+}
+
+/// Read the configured default DuckDB `custom_user_agent`, if any.
+pub fn default_user_agent() -> Option<String> {
+    DEFAULT_USER_AGENT
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Open an in-memory DuckDB connection from `config`, setting DuckDB's
+/// `custom_user_agent` option before the database starts when `user_agent` is
+/// supplied. DuckDB refuses to change `custom_user_agent` after open, so it
+/// must be applied through `Config::with`.
+pub fn open_in_memory_with_user_agent(
+    config: duckdb::Config,
+    user_agent: Option<&str>,
+) -> Result<Connection, duckdb::Error> {
+    let config = match user_agent {
+        Some(ua) if !ua.is_empty() => config.with("custom_user_agent", ua)?,
+        _ => config,
+    };
+    Connection::open_in_memory_with_flags(config)
+}
+
+/// Open an in-memory DuckDB connection from `config` carrying the process-wide
+/// default User-Agent registered via [`set_default_user_agent`], if any.
+pub fn open_in_memory_default_user_agent(
+    config: duckdb::Config,
+) -> Result<Connection, duckdb::Error> {
+    let ua = default_user_agent();
+    open_in_memory_with_user_agent(config, ua.as_deref())
+}
+
 /// Assemble a query's result chunks into the single [`RecordBatch`] a mark
 /// draws, or `None` if the query returned nothing. A DuckDB result arrives as
 /// one chunk per ~2048 rows; renderers and the cross-filter coordinator want one
@@ -540,14 +582,15 @@ impl Engine {
             .type_source
             .as_ref()
             .is_some_and(|spec| spec.needs_unsigned_extensions_for(options.extensions));
-        let conn = if relax_signatures {
+        let config = if relax_signatures {
             duckdb::Config::default()
                 .allow_unsigned_extensions()
-                .and_then(Connection::open_in_memory_with_flags)
+                .map_err(|e| EngineError::ConnectionFailed { cause: e })?
         } else {
-            Connection::open_in_memory()
-        }
-        .map_err(|e| EngineError::ConnectionFailed { cause: e })?;
+            duckdb::Config::default()
+        };
+        let conn = open_in_memory_default_user_agent(config)
+            .map_err(|e| EngineError::ConnectionFailed { cause: e })?;
 
         // Where DuckDB is allowed to put what will not fit in memory, chosen
         // rather than inherited. An in-memory database defaults
@@ -4376,8 +4419,12 @@ impl<'a> Profiler<'a> {
         // source asked for. Both drive the read back below, which walks the
         // one result row by position.
         let mut gated: Vec<bool> = Vec::with_capacity(columns.len());
-        // Per column: whether it contributed the seven moment cells below.
+        // Per column: whether it contributed the moment cells below.
         let mut momented: Vec<bool> = Vec::with_capacity(columns.len());
+        // Per column: whether it contributed the temporal quantile cell, and
+        // whether it contributed the most-frequent-value cell.
+        let mut dated: Vec<bool> = Vec::with_capacity(columns.len());
+        let mut topped: Vec<bool> = Vec::with_capacity(columns.len());
         // `Ok(())` — this column contributed a typing cell to the SELECT.
         // `Err(reason)` — the type source declined it, or there is none.
         let mut typed: Vec<Result<(), SemanticType>> = Vec::with_capacity(columns.len());
@@ -4392,21 +4439,50 @@ impl<'a> Profiler<'a> {
             }
             gated.push(g);
             // The moments ride the same pass for the reason the semantic term
-            // does: seven more accumulators over rows already being scanned. The
-            // exact `count(DISTINCT ...)` is deliberately a second count beside
-            // the estimate above — the tile choice reads the estimate, and the
-            // band draws a number a reader can check against the file.
+            // does: a handful more accumulators over rows already being
+            // scanned. The five quantiles are one term, so the column's values
+            // are buffered once for all of them, and arrive as one text cell
+            // joined by `|`. The exact `count(DISTINCT ...)` is deliberately a
+            // second count beside the estimate above — the tile choice reads
+            // the estimate, and the band draws a number a reader can check
+            // against the file. Skewness is only asked of the values it can
+            // take: DuckDB raises an error, failing the whole profile, for a
+            // NaN, an infinity, or a magnitude past about 1e102.
             let m = profile::is_moment_type(ty);
             if m {
                 selects.push(format!("CAST(avg(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(median(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.75) AS DOUBLE)"));
+                selects.push(format!(
+                    "array_to_string(CAST(quantile_cont(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS DOUBLE[]), '|')"
+                ));
                 selects.push(format!("CAST(stddev_samp(\"{q}\") AS DOUBLE)"));
                 selects.push(format!("CAST(count(DISTINCT \"{q}\") AS BIGINT)"));
                 selects.push(format!("CAST(min(\"{q}\") AS DOUBLE)"));
                 selects.push(format!("CAST(max(\"{q}\") AS DOUBLE)"));
+                selects.push(format!(
+                    "CAST(skewness(CAST(\"{q}\" AS DOUBLE)) FILTER (WHERE isfinite(CAST(\"{q}\" AS DOUBLE)) AND abs(CAST(\"{q}\" AS DOUBLE)) < 1e100) AS DOUBLE)"
+                ));
             }
             momented.push(m);
+            // A date has bounds but no mean, so its receipt is the values the
+            // quantiles land on, one VARCHAR cell holding all five, joined by `|`.
+            let d = g && !m;
+            if d {
+                selects.push(format!(
+                    "array_to_string(CAST(quantile_disc(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS VARCHAR[]), '|')"
+                ));
+            }
+            dated.push(d);
+            // The most frequent value, by `approx_top_k` rather than `mode` or a
+            // count per value: both of those hold the column's distinct values
+            // in memory, and this holds a bounded few. Asking for ten and
+            // keeping the first makes DuckDB track thirty candidates, so a
+            // value over about a thirtieth of the rows is kept; asking for one
+            // tracks three, which only holds a value over a third of them.
+            let t = profile::is_top_type(ty);
+            if t {
+                selects.push(format!("CAST(approx_top_k(\"{q}\", 10)[1] AS VARCHAR)"));
+            }
+            topped.push(t);
             // The semantic pass rides HERE, in the aggregate that is already
             // being issued, rather than in a second scan beside it: FineType's
             // `ft_profile` is a true DuckDB aggregate, so one extra term per
@@ -4449,10 +4525,12 @@ impl<'a> Profiler<'a> {
         let row_count = profile::read_count(&batch, 0);
         let mut out = Vec::with_capacity(columns.len());
         let mut idx = 1usize;
-        for ((((col, ty), &g), &m), asked) in columns
+        for ((((((col, ty), &g), &m), &d), &t), asked) in columns
             .iter()
             .zip(gated.iter())
             .zip(momented.iter())
+            .zip(dated.iter())
+            .zip(topped.iter())
             .zip(typed)
         {
             let non_null = profile::read_count(&batch, idx);
@@ -4470,12 +4548,19 @@ impl<'a> Profiler<'a> {
             };
             let moments = if m {
                 let mean = profile::read_double(&batch, idx);
-                let median = profile::read_double(&batch, idx + 1);
-                let upper_quartile = profile::read_double(&batch, idx + 2);
-                let sd = profile::read_double(&batch, idx + 3);
-                let distinct = profile::read_count(&batch, idx + 4);
-                let lo = profile::read_double(&batch, idx + 5);
-                let hi = profile::read_double(&batch, idx + 6);
+                let quantiles: Vec<Option<f64>> = profile::read_text(&batch, idx + 1)
+                    .map(|cell| cell.split('|').map(|v| v.parse::<f64>().ok()).collect())
+                    .unwrap_or_default();
+                let at = |i: usize| quantiles.get(i).copied().flatten();
+                let (p5, lower_quartile, median, upper_quartile, p95) =
+                    (at(0), at(1), at(2), at(3), at(4));
+                let sd = profile::read_double(&batch, idx + 2);
+                let distinct = profile::read_count(&batch, idx + 3);
+                let lo = profile::read_double(&batch, idx + 4);
+                let hi = profile::read_double(&batch, idx + 5);
+                // Skewness over only the finite values, and never a
+                // non-finite answer a band would have to print.
+                let skew = profile::read_double(&batch, idx + 6).filter(|v| v.is_finite());
                 idx += 7;
                 // An all-null column answers NULL to every one of them, and a
                 // band that printed `mean 0` over it would be inventing a
@@ -4485,6 +4570,10 @@ impl<'a> Profiler<'a> {
                         mean,
                         median,
                         upper_quartile,
+                        p5,
+                        lower_quartile,
+                        p95,
+                        skew,
                         sd,
                         distinct,
                         min,
@@ -4496,6 +4585,30 @@ impl<'a> Profiler<'a> {
                     }),
                     _ => None,
                 }
+            } else {
+                None
+            };
+            let temporal = if d {
+                let cell = profile::read_text(&batch, idx);
+                idx += 1;
+                let parts: Vec<&str> = cell.as_deref().unwrap_or("").split('|').collect();
+                match parts[..] {
+                    [p5, p25, median, p75, p95] => Some(profile::TemporalQuantiles {
+                        p5: p5.to_string(),
+                        p25: p25.to_string(),
+                        median: median.to_string(),
+                        p75: p75.to_string(),
+                        p95: p95.to_string(),
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let top = if t {
+                let cell = profile::read_text(&batch, idx);
+                idx += 1;
+                cell
             } else {
                 None
             };
@@ -4518,6 +4631,8 @@ impl<'a> Profiler<'a> {
                 max,
                 semantic,
                 moments,
+                temporal,
+                top,
             });
         }
         let extras = (idx..idx + extra.len())
@@ -6016,6 +6131,155 @@ plot:
             .expect("a numeric column has moments");
         assert_eq!(m.upper_quartile, Some(75.25));
         assert!((m.median - 50.5).abs() < 1e-12, "median of 1 to 100");
+    }
+
+    /// The tails and the lower quartile ride the aggregate pass and interpolate as the median does, and a symmetric column has no skew.
+    #[test]
+    fn the_profile_carries_p5_p25_p95_and_skew() {
+        let yaml = r#"
+data:
+  t: "SELECT range + 1 AS v FROM range(100)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        let m = cols[0]
+            .moments
+            .as_ref()
+            .expect("a numeric column has moments");
+        assert_eq!(m.p5, Some(5.95));
+        assert_eq!(m.lower_quartile, Some(25.75));
+        assert_eq!(m.p95, Some(95.05));
+        assert!(m.skew.expect("skew is defined").abs() < 1e-9);
+    }
+
+    /// A long right tail reads as positive skew.
+    #[test]
+    fn a_skewed_column_reports_positive_skew() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES (1), (1), (1), (1), (100)) AS x(v)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        let m = cols[0]
+            .moments
+            .as_ref()
+            .expect("a numeric column has moments");
+        assert!(m.skew.expect("skew is defined") > 1.0);
+    }
+
+    /// A date column has no moments, but its quartiles are dates DuckDB renders, picked from the values themselves.
+    #[test]
+    fn a_date_column_carries_its_quartiles_as_dates() {
+        let yaml = r#"
+data:
+  t: "SELECT DATE '2024-01-01' + CAST(range AS INTEGER) AS v FROM range(366)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert!(cols[0].moments.is_none());
+        let t = cols[0]
+            .temporal
+            .as_ref()
+            .expect("a date column has quartiles");
+        assert_eq!(t.median, "2024-07-01");
+        assert_eq!(t.p5, "2024-01-19");
+        assert_eq!(t.p25, "2024-04-01");
+        assert_eq!(t.p75, "2024-10-01");
+        assert_eq!(t.p95, "2024-12-13");
+        assert!(cols[0].top.is_none());
+    }
+
+    /// A text column states its most frequent value, whole when it contains a
+    /// colon, and an all-null one states none.
+    #[test]
+    fn a_text_column_carries_its_most_frequent_value() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES ('a', 'x:y', NULL::VARCHAR), ('b', 'x:y', NULL), ('b', 'z', NULL)) AS x(v, w, n)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols[0].top, Some("b".to_string()));
+        assert_eq!(cols[1].top, Some("x:y".to_string()));
+        assert_eq!(cols[2].top, None);
+        assert!(cols[0].temporal.is_none());
+    }
+
+    /// Skewness is undefined for a NaN, an infinity or a magnitude past what
+    /// DuckDB's accumulator holds, and asking it of one raises an error that
+    /// would fail the whole source. The profile survives them, the ordinary
+    /// column beside them keeps its moments, and a constant column has no skew.
+    #[test]
+    fn a_non_finite_column_does_not_fail_the_profile() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES (1.0, 'NaN'::DOUBLE, 'inf'::DOUBLE, 1e120, 7.0), (2.0, 1.0, 1.0, 1.0, 7.0), (3.0, 2.0, 2.0, 2.0, 7.0), (9.0, 3.0, 4.0, 5.0, 7.0)) AS x(v, nan, inf, big, flat)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols.len(), 5);
+        let v = cols[0].moments.as_ref().expect("v has moments");
+        assert!((v.mean - 3.75).abs() < 1e-12);
+        assert!((v.median - 2.5).abs() < 1e-12);
+        assert!(v.skew.expect("v has skew") > 0.0);
+        let flat = cols[4].moments.as_ref().expect("flat has moments");
+        assert_eq!(flat.skew, None);
+        for c in &cols[1..4] {
+            if let Some(m) = &c.moments {
+                assert!(m.skew.is_none_or(f64::is_finite), "{}", c.name);
+            }
+        }
     }
 
     /// Mixed types, nulls, gating, __bf_ filter: a source with an
@@ -10227,5 +10491,20 @@ plot:
             "the second call re-ran statements: {:#?}",
             session.executed_sql()
         );
+    }
+
+    #[test]
+    fn open_in_memory_with_user_agent_sets_duckdb_custom_user_agent() {
+        let conn = open_in_memory_with_user_agent(
+            duckdb::Config::default(),
+            Some("brightfield/0.1.9 (macos-aarch64)"),
+        )
+        .expect("open duckdb with custom_user_agent");
+        let got: String = conn
+            .query_row("SELECT current_setting('custom_user_agent')", [], |row| {
+                row.get(0)
+            })
+            .expect("query custom_user_agent");
+        assert_eq!(got, "brightfield/0.1.9 (macos-aarch64)");
     }
 }

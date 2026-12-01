@@ -3,7 +3,7 @@
 //! isolated environment, and posts the verdict as the `local-gate` commit
 //! status on the pull request's head.
 //!
-//! The order of a run: take the gate lock; read main's newest nightly verdict
+//! The order of a run: take a free gate lane (see `lanes`); read main's newest nightly verdict
 //! and keep the `main-red` and `nightly-missing` issues in step with it;
 //! refuse a fork's head; fetch, make the worktree and merge main into it; post
 //! `pending`; run the tree's gate with its output teed to a log; post
@@ -112,28 +112,38 @@ pub fn run(pr: u64) -> ExitCode {
         say("HOME is not set, and the gate keeps its lock, target and logs under it");
         return ExitCode::FAILURE;
     };
-    let gate_dir = home.join(".cache/meridian/gate");
+    let gate_dir = crate::lanes::gate_dir(&home);
 
     if let Err(e) = fs::create_dir_all(gate_dir.join("logs")) {
         say(&format!("cannot create {}: {e}", gate_dir.display()));
         return ExitCode::FAILURE;
     }
-    let _lock = match Lock::acquire(&gate_dir, Duration::from_secs(30), say) {
-        Ok(lock) => lock,
+    let lane = match crate::lanes::take(
+        &crate::lanes::lanes_dir(&home),
+        crate::lanes::lane_count(),
+        Duration::from_secs(30),
+        None,
+        &format!("the gate on pull request {pr}"),
+        say,
+    ) {
+        Ok(lane) => lane,
         Err(e) => {
             say(&e);
             return ExitCode::FAILURE;
         }
     };
+    say(&format!("running in gate lane {}", lane.number));
+    crate::lanes::adopt_old_target(&gate_dir, &lane, &root, None, say);
 
-    let stale = crate::prune::remove_stale_gate_trees(&gate_dir.join("trees"), &root);
+    let stale = crate::prune::remove_stale_gate_trees(&lane.trees(), &root);
     if stale > 0 {
         say(&format!(
-            "removed {stale} worktrees killed gates left behind"
+            "removed {stale} worktrees killed gates left behind in lane {}",
+            lane.number
         ));
     }
 
-    check_backstop();
+    check_backstop(&gate_dir, pr);
 
     let (head, repository, branch) = match head_of(pr) {
         Ok(found) => found,
@@ -147,10 +157,12 @@ pub fn run(pr: u64) -> ExitCode {
     }
     let sha7: String = head.chars().take(7).collect();
     let logs = gate_dir.join("logs");
-    let log = logs.join(format!("pr-{pr}-{sha7}.log"));
-    let kept = logs.join(format!("pr-{pr}-{sha7}.test-default.log"));
+    // The lane in the name, so two gates on one head write two logs.
+    let lane_n = lane.number;
+    let log = logs.join(format!("pr-{pr}-{sha7}-lane{lane_n}.log"));
+    let kept = logs.join(format!("pr-{pr}-{sha7}-lane{lane_n}.test-default.log"));
     let run = format!("brightfield-gate-{pr}-{}", std::process::id());
-    let tree = tree_beside_target(&gate_dir, &run);
+    let tree = tree_beside_target(&lane.dir, &run);
     let scratch = Scratch {
         root: root.clone(),
         dir: std::env::temp_dir().join(&run),
@@ -161,7 +173,7 @@ pub fn run(pr: u64) -> ExitCode {
         &Paths {
             root: &root,
             home: &home,
-            gate_dir: &gate_dir,
+            lane_dir: &lane.dir,
             log: &log,
             kept: &kept,
         },
@@ -174,7 +186,7 @@ pub fn run(pr: u64) -> ExitCode {
     // pull request may add a crate main does not have.
     let workspace = crate::prune::first_workspace(&[&tree, &root]);
     drop(scratch);
-    crate::prune::after_run(&gate_dir.join("target"), workspace, say);
+    crate::prune::after_run(&lane.target(), workspace, say);
     let posted = match verdict {
         Ok(posted) => posted,
         Err(Stop::Unposted(e)) => {
@@ -199,50 +211,60 @@ pub fn run(pr: u64) -> ExitCode {
     }
 }
 
-/// Take the gate lock and prune the shared target directory and any worktree
-/// a killed gate left, as each run does when it ends, using this checkout's
-/// workspace.
+/// Prune each lane's target directory and any worktree a killed gate left in
+/// it, as each run does for its own lane when it ends, using this checkout's
+/// workspace. Each lane is taken in turn, waiting while a gate holds it.
 pub fn prune_now() -> ExitCode {
     let root = crate::repo_root();
     let Some(home) = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
     else {
-        say("HOME is not set, and the gate keeps its lock and target under it");
+        say("HOME is not set, and the gate keeps its lanes under it");
         return ExitCode::FAILURE;
     };
-    let gate_dir = home.join(".cache/meridian/gate");
-    if !gate_dir.is_dir() {
+    let lanes = crate::lanes::lanes_dir(&home);
+    if !lanes.is_dir() {
         say(&format!(
             "{} does not exist: nothing to prune",
-            gate_dir.display()
+            lanes.display()
         ));
         return ExitCode::SUCCESS;
     }
-    let _lock = match Lock::acquire(&gate_dir, Duration::from_secs(30), say) {
-        Ok(lock) => lock,
+    let workspace = match crate::prune::workspace_of(&root) {
+        Ok(workspace) => workspace,
         Err(e) => {
-            say(&e);
+            say(&format!("cannot read this checkout's workspace: {e}"));
             return ExitCode::FAILURE;
         }
     };
-    let stale = crate::prune::remove_stale_gate_trees(&gate_dir.join("trees"), &root);
-    if stale > 0 {
-        say(&format!(
-            "removed {stale} worktrees killed gates left behind"
-        ));
-    }
-    match crate::prune::workspace_of(&root) {
-        Ok(workspace) => {
-            say(&crate::prune::prune(&gate_dir.join("target"), &workspace)
-                .line(&gate_dir.join("target")));
-            ExitCode::SUCCESS
+    for number in 1..=crate::lanes::lane_count() {
+        let dir = lanes.join(number.to_string());
+        if !dir.is_dir() {
+            continue;
         }
-        Err(e) => {
-            say(&format!("cannot read this checkout's workspace: {e}"));
-            ExitCode::FAILURE
+        let _lock = match Lock::acquire_file(
+            &dir.join("gate.lock"),
+            Duration::from_secs(30),
+            "the gate's prune",
+            say,
+        ) {
+            Ok(lock) => lock,
+            Err(e) => {
+                say(&e);
+                return ExitCode::FAILURE;
+            }
+        };
+        let stale = crate::prune::remove_stale_gate_trees(&dir.join("trees"), &root);
+        if stale > 0 {
+            say(&format!(
+                "removed {stale} worktrees killed gates left behind in lane {number}"
+            ));
         }
+        let target = dir.join("target");
+        say(&crate::prune::prune(&target, &workspace).line(&target));
     }
+    ExitCode::SUCCESS
 }
 
 /// Post a failure that stopped the gate before its steps gave a verdict: the
@@ -319,8 +341,8 @@ struct Paths<'a> {
     root: &'a Path,
     /// The real HOME.
     home: &'a Path,
-    /// The gate's cache: lock, target directory and logs.
-    gate_dir: &'a Path,
+    /// The lane's folder: its target directory and DuckDB CLI copy.
+    lane_dir: &'a Path,
     /// The run's teed output.
     log: &'a Path,
     /// Where test-default's own log is kept.
@@ -375,7 +397,7 @@ fn gate_head(
     }
 
     let summary = scratch.dir.join("summary.json");
-    let mut command = isolated_ci(root, tree, paths.home, paths.gate_dir, &scratch.dir, false)
+    let mut command = isolated_ci(root, tree, paths.home, paths.lane_dir, &scratch.dir, false)
         .map_err(|unready| {
             match unready {
                 Unready::Scratch(e) => fail(Stage::Worktree)(e),
@@ -534,8 +556,8 @@ pub fn merge_with_main(tree: &Path, main: &str) -> Result<(), String> {
 }
 
 /// How long a `gh`, `kata` or `git` call may take before the gate gives up on
-/// it. The backstop's calls and the status posts run under the gate lock, so a
-/// hung one must not hold the lock for good.
+/// it. The backstop's calls run under the backstop lock and the status posts
+/// under a lane's lock, so a hung one must not hold either for good.
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Run a program and return what it printed; a non-zero exit is the error,
@@ -606,8 +628,20 @@ pub(crate) fn output_within(
 /// Read main's newest nightly verdict and keep the `main-red` and
 /// `nightly-missing` issues in step with it. Nothing here stops the gate: a red
 /// or missing nightly does not block a pull request, since the fix goes
-/// forward, and a failed read or issue call is printed and passed over.
-fn check_backstop() {
+/// forward, and a failed read or issue call is printed and passed over. It runs
+/// under the backstop lock, so two gates never find-or-create one flag at once.
+fn check_backstop(gate_dir: &Path, pr: u64) {
+    let _backstop = match crate::lanes::backstop_lock(
+        gate_dir,
+        &format!("the gate on pull request {pr}, reading the backstop"),
+        say,
+    ) {
+        Ok(lock) => lock,
+        Err(e) => {
+            say(&format!("main's nightly verdict was not read: {e}"));
+            return;
+        }
+    };
     let query = format!("query={}", nightly_status::query(NIGHTLY_CONTEXT));
     let seen = output_of("gh", &["api", "graphql", "-f", &query])
         .and_then(|json| read_newest_verdict(&json, NIGHTLY_CONTEXT));

@@ -347,7 +347,7 @@ fn the_list_names_the_first_screens_controls_by_name() {
         );
     }
 
-    for (i, name) in ["Log", "Quality", "Rows", "Editor", "Versions"]
+    for (i, name) in ["Run log", "Problems", "Versions", "Editor"]
         .into_iter()
         .enumerate()
     {

@@ -794,8 +794,8 @@ impl Window {
     }
 
     fn written(&self) -> String {
-        let chart = std::fs::read_dir(self.folder.join("panels"))
-            .expect("Save wrote a panels folder")
+        let chart = std::fs::read_dir(self.folder.join("dashboards"))
+            .expect("Save wrote a dashboards folder")
             .filter_map(Result::ok)
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|e| e == "yaml"))

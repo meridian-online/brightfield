@@ -1004,6 +1004,8 @@ fn a_labelled_column_sends_its_leaf_to_the_rail_and_its_whole_label_to_the_inspe
                 failed: 0,
             },
         },
+        temporal: None,
+        top: None,
         moments: None,
     };
     let path = Path::new("/data/california_housing.parquet");
@@ -1087,8 +1089,8 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
 
     /// Focus the editor pane over `win` and read the inspector rail's text.
     fn rail_text(win: &mut Window) -> Vec<String> {
-        // The Editor is the ledger rail's fourth name, after Log, Quality and
-        // Rows; the pane has to DRAW before it opens a buffer, and it draws
+        // The Editor is the console's fourth name, after Run log, Problems and Versions;
+        // the pane has to DRAW before it opens a buffer, and it draws
         // when its tab is picked and not before.
         win.pick_rail_tab(LEDGER_RAIL, 3);
         assert!(
@@ -1344,7 +1346,6 @@ fn going_home_takes_the_save_offer_with_the_start() {
         "signals-dashboard",
         RunState::NeverRun,
         brightfield_workbench::GridLayout::Rows,
-        brightfield_workbench::GridSpot::Canvas,
         1,
     );
     let mut win = Window::with_layout(
@@ -1905,7 +1906,7 @@ fn a_saved_protocol_is_remembered_as_never_run() {
 /// Written here rather than opened as a data file because **every one-step
 /// Protocol the rest of this suite has is the generated one**, whose step is
 /// `load`, of kind `sql`, at status `not run`. Against that fixture alone,
-/// `ledger_summary` could return the literal string `load · sql · not run` and
+/// `latest_log_entry` could return the literal string `load · sql · not run` and
 /// go unnoticed — measured: 92 tests stay green on that substitution. A step
 /// named and kinded differently is what tells a format from a constant.
 fn one_step_manifest(name: &str, with: &str) -> String {
@@ -2026,18 +2027,18 @@ fn the_ledger_strips_summary_reads_the_runs_state_and_not_a_literal() {
     }
 }
 
-/// **The ledger strip's names are Log, Quality, Rows, Editor and Versions, in
-/// that order, and Steps is not among them.**
+/// **The ledger strip's names are Run log, Problems, Versions and Editor, in that
+/// order, and Steps is not among them.**
 ///
 /// AC1, read off geometry rather than off a bag of strings: each name is
 /// looked up by the rect the strip recorded for it, at its index, so a rail
-/// that drew the right five words in the wrong order fails. The negative is
-/// the whole strip's galleys, so a sixth name saying *Steps* fails it wherever
+/// that drew the right four words in the wrong order fails. The negative is
+/// the whole strip's galleys, so a fifth name saying *Steps* fails it wherever
 /// it drew.
 ///
 /// The strip's words are each pane's own `Subject` title, read through
-/// `pane_title_of`, so this is also the assertion that the five ids
-/// `LEDGER_PANES` declares resolve to the five panes intended — an id no
+/// `pane_title_of`, so this is also the assertion that the four ids
+/// `LEDGER_PANES` declares resolve to the four panes intended — an id no
 /// registry has would draw the id itself.
 #[test]
 fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
@@ -2048,7 +2049,7 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
     let mut win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
 
-    for (index, want) in ["Log", "Quality", "Rows", "Editor", "Versions"]
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
         .iter()
         .enumerate()
     {
@@ -2065,9 +2066,9 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
         );
     }
     assert_eq!(
-        win.app.rail_name_rect(LEDGER_RAIL, 5),
+        win.app.rail_name_rect(LEDGER_RAIL, 4),
         None,
-        "the ledger strip drew a sixth name, so its panes are not the five \
+        "the ledger strip drew a fifth name, so its panes are not the four \
          the ledger declares"
     );
 
@@ -2096,7 +2097,7 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
 /// to the wrong document's draw path, where no item answers to its key, fails
 /// on the empty state it then does not draw.
 ///
-/// The subject cannot be read off the galleys: the strip draws all five names
+/// The subject cannot be read off the galleys: the strip draws all four names
 /// whichever pane is open, and a pane's own header band is suppressed under
 /// that strip. `MeridianApp::rail_pane_title` is the hook, and the body is the
 /// independent half beside it.
@@ -2116,13 +2117,13 @@ fn clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state() {
     for (index, title, line) in [
         (
             0,
-            "Log",
+            "Run log",
             "The last run's log appears here once the Protocol runs.",
         ),
         (
             1,
-            "Quality",
-            "The last run's quality output appears here, per step, once the \
+            "Problems",
+            "Each step the last run failed appears here, with why, once the \
              Protocol runs.",
         ),
     ] {
@@ -2583,7 +2584,6 @@ fn each_remembered_document_restores_its_own_grid_layout() {
         "A",
         RunState::NeverRun,
         brightfield_workbench::GridLayout::Columns,
-        brightfield_workbench::GridSpot::Canvas,
         1_000,
     );
     layout.remember(
@@ -2591,7 +2591,6 @@ fn each_remembered_document_restores_its_own_grid_layout() {
         "B",
         RunState::NeverRun,
         brightfield_workbench::GridLayout::Rows,
-        brightfield_workbench::GridSpot::Canvas,
         2_000,
     );
 
@@ -2646,7 +2645,6 @@ fn a_launch_over_a_saved_path_opens_on_its_own_grid_layout() {
         "Harbour",
         RunState::NeverRun,
         brightfield_workbench::GridLayout::Columns,
-        brightfield_workbench::GridSpot::Canvas,
         1_000,
     );
 

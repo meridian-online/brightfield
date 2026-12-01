@@ -1,8 +1,8 @@
-//! **The ledger's fifth panel lists a chart's saved versions and says what
+//! **The ledger's last panel lists a chart's saved versions and says what
 //! changed in each.**
 //!
-//! The ledger rail had four panels and none listed the versions the store keeps
-//! of a chart file. The fifth, Versions, draws one row per version, newest
+//! The ledger rail had panels for the run and the spec, and none listed the
+//! versions the store keeps of a chart file. The last, Versions, draws one row per version, newest
 //! first, under a head line and a header row: when the version was recorded,
 //! which kind it is, and what changed in it, said in the shelf's own words.
 //!
@@ -28,7 +28,7 @@
 //!
 //! # What is covered and what is not
 //!
-//! Covered: the strip's fifth name and the rail's extents; the rows, their
+//! Covered: the strip's Versions name and the rail's extents; the rows, their
 //! order, their height and their header; the words of a version's time, kind and
 //! change, including an oldest version, a text edited outside, a version that
 //! differs in line endings alone, a version carrying a named change and a change
@@ -56,8 +56,8 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 /// The chart file's name: the Protocol's name, which is the data file's stem.
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
-/// Where the ledger strip's Versions name is: the fifth.
-const VERSIONS_AT: usize = 4;
+/// Where the ledger strip's Versions name is: the third.
+const VERSIONS_AT: usize = 2;
 
 /// 2026-10-05 00:00 UTC, in seconds from the epoch.
 const DAY: i64 = 20_731 * 86_400;
@@ -121,7 +121,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// The root of the store the window records into, outside `folder`.
     history_root: PathBuf,
@@ -193,7 +193,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_text(&self) -> String {
@@ -430,14 +430,14 @@ impl Session {
         let at = self
             .app
             .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew a fifth name")
+            .expect("the ledger strip drew its Versions name")
             .center();
         self.click(at);
         self.settle();
         assert_eq!(
             self.app.rail_pane_title(LEDGER_RAIL).as_deref(),
             Some("Versions"),
-            "a click on the strip's fifth name did not open the rail on Versions"
+            "a click on the strip's Versions name did not open the rail on Versions"
         );
     }
 
@@ -577,16 +577,21 @@ fn record_texts() -> Texts {
 }
 
 // ---------------------------------------------------------------------------
-// AC1 — five names, and a click on the fifth opens the rail on it
+// AC1 — four names, and a click on Versions opens the rail on it
 // ---------------------------------------------------------------------------
 
-/// **AC1.** The strip names five panels, Log, Quality, Rows, Editor and
-/// Versions, in that order, and a click on Versions opens the rail on it at the
-/// ledger's own extents, 180 by default and 120 at least.
+/// **AC1.** The strip names four panels, Run log, Problems, Versions and Editor, in
+/// that order, with no Rows among them, since the grid lives on the canvas; and
+/// a click on Versions opens the rail on it at the ledger's own extents, 180 by
+/// default and 120 at least.
 #[test]
-fn the_strip_names_five_panels_and_a_click_on_versions_opens_the_rail_at_the_ledgers_extents() {
+fn the_ledger_strip_names_four_panels() {
     let mut s = Session::open("ac1");
-    for (index, want) in ["Log", "Quality", "Rows", "Editor", "Versions"]
+    assert!(
+        s.app.rail_name_rect(LEDGER_RAIL, 4).is_none(),
+        "the strip drew a fifth name"
+    );
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
         .into_iter()
         .enumerate()
     {
@@ -1090,7 +1095,7 @@ fn the_unsaved_row_after_the_strip_showed_another_panel_names_the_edit_held_now(
             s.settle();
             assert_eq!(
                 s.app.rail_pane_title(LEDGER_RAIL).as_deref(),
-                Some("Log"),
+                Some("Run log"),
                 "a click on the strip's Log name did not show the Log"
             );
         },
@@ -1167,7 +1172,7 @@ fn the_head_line_names_the_file_the_count_the_prune_rule_and_the_store() {
     s.pin_clock(SAME_DAY);
     s.show_versions();
     let want = format!(
-        "panels/{CHART_FILE} \u{b7} 2 versions kept of 50 \u{b7} the oldest is dropped first \
+        "dashboards/{CHART_FILE} \u{b7} 2 versions kept of 50 \u{b7} the oldest is dropped first \
          \u{b7} kept in ~/.arcform/history, outside the data folder"
     );
     assert!(

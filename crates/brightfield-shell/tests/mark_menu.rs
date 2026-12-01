@@ -142,7 +142,6 @@ fn keys_read_ctrl_on_a_host_with_no_menu_bar() {
             "toggle-outline-rail",
             "toggle-inspector-rail",
             "split-canvas",
-            "move-grid",
             "next-place",
             "prev-place",
             "close-place"
@@ -213,4 +212,19 @@ fn keys_pressed_over_the_open_menus_are_not_the_windows() {
     // With the menus closed the key is the window's again.
     win.press("escape");
     assert_eq!(win.answered, ["clear-selection"]);
+}
+
+#[test]
+fn holding_option_over_the_open_menus_shows_no_key_tips() {
+    let mut win = on_a_host_with_no_menu_bar(scenes::data_file());
+    win.frame(egui::Modifiers::ALT, Vec::new());
+    assert!(win.app.key_tips(), "⌥ alone shows the ribbon's key tips");
+    win.settle();
+    open_the_mark(&mut win);
+    assert!(!win.app.mark_menu_drawn().is_empty());
+    win.frame(egui::Modifiers::ALT, Vec::new());
+    assert!(
+        !win.app.key_tips(),
+        "a key tip showed while the menus hold the keys"
+    );
 }

@@ -1157,6 +1157,59 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} did not fold or open the inspector"
                 );
             }
+            "toggle-console" => {
+                let mut at = Window::crosswalk();
+                let rail = brightfield_workbench::arrangement::LEDGER_RAIL;
+                let before = at.app.rail_is_collapsed(rail);
+                at.confirm(verb);
+                assert_ne!(
+                    at.app.rail_is_collapsed(rail),
+                    before,
+                    "{verb} did not open or put away the console"
+                );
+            }
+            "open-run-log" | "open-run-quality" | "open-chart-versions" => {
+                let mut at = Window::crosswalk();
+                let rail = brightfield_workbench::arrangement::LEDGER_RAIL;
+                at.confirm(verb);
+                let want = match verb {
+                    "open-run-log" => "Run log",
+                    "open-run-quality" => "Problems",
+                    _ => "Versions",
+                };
+                assert!(
+                    !at.app.rail_is_collapsed(rail),
+                    "{verb} left the console closed"
+                );
+                assert_eq!(
+                    at.app.rail_pane_title(rail).as_deref(),
+                    Some(want),
+                    "{verb} opened the console on the wrong tab"
+                );
+            }
+            "split-canvas" => {
+                // This palette lists Split only while the graph holds the
+                // canvas, and a split pairs a chart with the rows it reads, so
+                // here it is refused: the canvas is left as it was, and the
+                // window says why, as the key does over the graph
+                // (`split_over_the_graph_changes_nothing_and_says_why`).
+                let mut at = Window::fixture();
+                at.graph_to_canvas();
+                let before = at.app.canvas_holds().clone();
+                if at.confirm_leaving(verb).is_some() {
+                    at.press(egui::Key::Escape);
+                }
+                assert_eq!(
+                    at.app.canvas_holds(),
+                    &before,
+                    "{verb} over the graph changed the canvas"
+                );
+                assert_eq!(
+                    at.app.menu_said(),
+                    Some(brightfield_shell::window::SPLIT_NEEDS),
+                    "{verb} over the graph did not say why it made no split"
+                );
+            }
             "open-home" => {
                 let mut at = Window::crosswalk();
                 at.confirm(verb);

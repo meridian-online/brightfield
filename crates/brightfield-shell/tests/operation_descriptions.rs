@@ -146,6 +146,41 @@ fn every_operation_arc_lists_is_described() {
 }
 
 #[test]
+fn a_description_carries_the_title_and_aliases() {
+    let fill = described("fill-nulls");
+    assert_eq!(fill.title, "Fill in missing values");
+    assert!(!fill.sentence.is_empty(), "fill-nulls has a sentence");
+    assert!(
+        fill.aliases.contains(&arc::words::Alias {
+            word: "fill_null".to_string(),
+            source: Some("Polars".to_string()),
+        }),
+        "fill-nulls aliases should include fill_null in Polars: {:?}",
+        fill.aliases
+    );
+
+    for name in LONG_NAMES {
+        let d = described(name);
+        assert!(!d.title.is_empty(), "{name} has a title");
+        assert!(!d.sentence.is_empty(), "{name} has a sentence");
+    }
+
+    let filter = arc::words::Candidate::from(arc::words::of("filter-rows").expect("filter-rows"));
+    let keep_lower = arc::words::rank("Keep only ", &filter).expect("Keep only matches");
+    let keep_upper = arc::words::rank("KEEP ONLY", &filter).expect("KEEP ONLY matches");
+    assert_eq!(keep_lower, keep_upper);
+    assert_eq!(keep_lower.tier, 3);
+
+    let cast = arc::words::Candidate::from(arc::words::of("cast-column").expect("cast-column"));
+    let straight =
+        arc::words::rank("Change a column's type", &cast).expect("straight apostrophe matches");
+    let curly = arc::words::rank("Change a column\u{2019}s type", &cast)
+        .expect("typographic apostrophe matches");
+    assert_eq!(straight, curly);
+    assert_eq!(straight.tier, 1);
+}
+
+#[test]
 fn each_value_has_the_shape_arc_gives_it() {
     use SqlKind::{Condition, Expression, Order, Partition, SelectList, Type};
     use ValueShape::{Column, Columns, Integer, Path, Sql, Text};

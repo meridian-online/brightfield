@@ -1502,7 +1502,7 @@ pub fn pick(
             OPENABLE_EXTENSIONS,
             move |paths| {
                 if let Some(request) = make(paths) {
-                    queue.push(request);
+                    queue.push_with_how(request, crate::telemetry::events::OpenHow::Picker);
                 }
             },
         );
@@ -1521,7 +1521,7 @@ pub fn pick(
             None => None,
         };
         if let Some(request) = make(chosen.unwrap_or_default()) {
-            queue.push(request);
+            queue.push_with_how(request, crate::telemetry::events::OpenHow::Picker);
         }
     }
 }

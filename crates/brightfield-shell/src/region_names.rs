@@ -709,6 +709,8 @@ mod tests {
             min: Some("50000".into()),
             max: Some("550000".into()),
             semantic: SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         };
         let display = FinetypeDisplays::vendored()
@@ -846,6 +848,8 @@ mod tests {
             min: None,
             max: None,
             semantic: SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         }
     }

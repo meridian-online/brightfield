@@ -1,0 +1,735 @@
+//! The suggestion four-square: what a new chart opens on.
+//!
+//! Three charts and one dashboard, each drawn from the node's own columns, so
+//! nothing needs typing before a suggestion shows. [`suggestions`] chooses
+//! the cells, a pure function over a column list, and [`draw`] draws them as
+//! a 2×2 across the chart pane under the shelf, each picture composed from
+//! its spec at the cell's size.
+//!
+//! Every spec a cell holds reads the node by its table name. The chart kinds
+//! and the dashboard write the fixed source name `SOURCE`, which is the name
+//! of a file opened on its own, so [`crate::chart_kinds::rebind_source`] points
+//! each spec at the table instead.
+
+use std::path::Path;
+use std::time::Instant;
+
+use brightfield_engine::ColumnProfile;
+use brightfield_keys::BindingContext;
+use brightfield_render::canvas_host::{Color, PixelSize};
+use brightfield_workbench::registry::{ChartKind, ChartKindId, Field, FieldType};
+use brightfield_workbench::subject::Icon;
+use brightfield_workbench::{chrome, ItemId, PaneKey, Subject};
+use meridian_design::{semantic, spacing};
+
+use crate::canvas::EguiCanvasHost;
+use crate::chart_kinds::{self, rebind_source};
+use crate::dashboard::{coordinate_pair, Dashboard};
+use crate::design::Mode;
+use crate::panel_tiles::{viewport, RESIZE_SETTLE, TILE_GAP};
+use crate::protocol::ui_font;
+
+/// One cell of the four-square.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cell {
+    /// A chart of one kind over the node's columns.
+    Chart {
+        kind: ChartKindId,
+        /// The kind's description.
+        title: String,
+        spec: String,
+    },
+    /// The dashboard generated over the node.
+    Dashboard { spec: String },
+    /// A chart cell no kind could fill: one line saying what the next kind
+    /// would have drawn and what it lacked.
+    Reason { line: String },
+}
+
+/// How many chart cells there are, before the dashboard.
+const CHART_CELLS: usize = 3;
+
+/// The fields a kind binds over these columns, or why it does not apply.
+///
+/// The point map applies only where a longitude and latitude pair is found,
+/// and binds to it, so two plain measures never make a map.
+fn fields_for(
+    kind: &ChartKind<String>,
+    columns: &[ColumnProfile],
+    fields: &[Field],
+) -> Result<Vec<Field>, String> {
+    if kind.id != chart_kinds::POINT_MAP {
+        return kind.bind(fields).map(|_| fields.to_vec());
+    }
+    match coordinate_pair(columns) {
+        Some((lon, lat, _)) => Ok(vec![
+            Field::new(&columns[lon].name, FieldType::Quantitative),
+            Field::new(&columns[lat].name, FieldType::Quantitative),
+        ]),
+        None => Err(match kind.bind(fields) {
+            Err(why) => why,
+            Ok(_) => format!(
+                "{}: no longitude and latitude pair among the columns",
+                kind.id
+            ),
+        }),
+    }
+}
+
+/// The four cells for a node: the first three chart kinds that fit its
+/// columns, in registry order, then the generated dashboard.
+///
+/// A chart cell left over when fewer than three kinds fit takes the next kind
+/// that does not, and says in one line what it would have drawn and why it
+/// cannot: never blank.
+#[must_use]
+pub fn suggestions(columns: &[ColumnProfile], table: &str, path: &Path) -> [Cell; 4] {
+    let fields = chart_kinds::fields_of(columns);
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut misses: Vec<String> = Vec::new();
+
+    for kind in chart_kinds::registry().kinds() {
+        match fields_for(kind, columns, &fields) {
+            Ok(bound) if cells.len() < CHART_CELLS => {
+                let built = kind
+                    .bind(&bound)
+                    .and_then(|binding| kind.spec(&binding, &kind.options()))
+                    .and_then(|spec| rebind_source(&spec, table));
+                match built {
+                    Ok(spec) => cells.push(Cell::Chart {
+                        kind: kind.id,
+                        title: kind.description.to_string(),
+                        spec,
+                    }),
+                    Err(why) => misses.push(format!("{}: {why}", kind.description)),
+                }
+            }
+            Ok(_) => {}
+            Err(why) => misses.push(format!("{}: {why}", kind.description)),
+        }
+    }
+
+    let mut misses = misses.into_iter();
+    while cells.len() < CHART_CELLS {
+        let line = misses
+            .next()
+            .unwrap_or_else(|| "No other chart kind to suggest".to_string());
+        cells.push(Cell::Reason { line });
+    }
+
+    let dashboard = Dashboard::of(path, columns).to_spec();
+    cells.push(match rebind_source(&dashboard, table) {
+        Ok(spec) => Cell::Dashboard { spec },
+        Err(why) => Cell::Reason {
+            line: format!("A dashboard over every column: {why}"),
+        },
+    });
+
+    cells
+        .try_into()
+        .expect("three chart cells and a dashboard make four")
+}
+
+/// What the dashboard cell is headed with.
+pub const DASHBOARD_TITLE: &str = "A dashboard of every column, a hero beside a tile for each";
+
+/// The header of a cell no kind could fill.
+pub const REASON_HEADER: &str = "Not offered";
+
+impl Cell {
+    /// What the cell says it is: a chart's description, the dashboard's
+    /// title, or the line a cell no kind could fill says.
+    #[must_use]
+    pub fn says(&self) -> &str {
+        match self {
+            Self::Chart { title, .. } => title,
+            Self::Dashboard { .. } => DASHBOARD_TITLE,
+            Self::Reason { line } => line,
+        }
+    }
+
+    /// The spec the cell draws, when it draws one.
+    #[must_use]
+    pub fn spec(&self) -> Option<&str> {
+        match self {
+            Self::Chart { spec, .. } | Self::Dashboard { spec } => Some(spec),
+            Self::Reason { .. } => None,
+        }
+    }
+
+    /// The short name in the cell's header: the kind's id, `dashboard`, or
+    /// [`REASON_HEADER`].
+    fn header(&self) -> String {
+        match self {
+            Self::Chart { kind, .. } => kind.to_string(),
+            Self::Dashboard { .. } => "dashboard".to_string(),
+            Self::Reason { .. } => REASON_HEADER.to_string(),
+        }
+    }
+}
+
+/// A cell's picture, composed into its body, or why it could not be.
+type Picture = Result<crate::pipeline::Composed, String>;
+
+/// A cell's picture as the canvas host last rastered it.
+#[derive(Clone, Copy)]
+struct Raster {
+    dev: PixelSize,
+    dark: bool,
+    generation: u64,
+    texture: egui::TextureId,
+}
+
+/// **The four-square as the window holds it**: the four cells over one node,
+/// the cell the arrow keys are on, and each cell's picture, composed at the
+/// size the cells were last drawn at and in that mode.
+pub struct FourSquare {
+    node: String,
+    cells: [Cell; 4],
+    /// Each cell's spec with the node's rows given it, so it draws on its own.
+    sources: [Option<String>; 4],
+    cursor: usize,
+    entered: bool,
+    focused: bool,
+    pictures: [Option<Picture>; 4],
+    composed_at: Option<(egui::Vec2, Mode)>,
+    pending: Option<(egui::Vec2, Instant)>,
+    generation: u64,
+    rasters: [Option<Raster>; 4],
+    drawn: [egui::Rect; 4],
+}
+
+impl FourSquare {
+    /// The four-square over `node`, whose table the cells read as `table`
+    /// from the rows in `file`.
+    #[must_use]
+    pub fn new(node: &str, cells: [Cell; 4], table: &str, file: &Path) -> Self {
+        let sources = std::array::from_fn(|i| {
+            cells[i]
+                .spec()
+                .and_then(|spec| crate::draft::with_node_rows(spec, table, file).ok())
+        });
+        Self {
+            node: node.to_string(),
+            cells,
+            sources,
+            cursor: 0,
+            entered: false,
+            focused: false,
+            pictures: Default::default(),
+            composed_at: None,
+            pending: None,
+            generation: 0,
+            rasters: [None; 4],
+            drawn: [egui::Rect::NOTHING; 4],
+        }
+    }
+
+    /// The node the cells were chosen for.
+    #[must_use]
+    pub fn node(&self) -> &str {
+        &self.node
+    }
+
+    /// The cells.
+    #[must_use]
+    pub const fn cells(&self) -> &[Cell; 4] {
+        &self.cells
+    }
+
+    /// Each cell's spec with the node's rows given it: what a pick loads.
+    #[must_use]
+    pub fn source(&self, cell: usize) -> Option<&str> {
+        self.sources.get(cell)?.as_deref()
+    }
+
+    /// The cell the arrow keys are on.
+    #[must_use]
+    pub const fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Where each cell was drawn on the last frame.
+    #[must_use]
+    pub const fn drawn(&self) -> &[egui::Rect; 4] {
+        &self.drawn
+    }
+
+    /// Say whether the chart pane has the keys, so the cursor is ringed.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    /// **Take a key the chart pane was given**: an arrow moves the cursor to
+    /// the cell beside it in the 2×2, and Enter picks the cell it is on, which
+    /// the next [`draw`] answers. Answers whether the key was one of these.
+    pub fn key(&mut self, key: egui::Key) -> bool {
+        let (row, column) = (self.cursor / 2, self.cursor % 2);
+        let (row, column) = match key {
+            egui::Key::ArrowLeft => (row, 0),
+            egui::Key::ArrowRight => (row, 1),
+            egui::Key::ArrowUp => (0, column),
+            egui::Key::ArrowDown => (1, column),
+            egui::Key::Enter => {
+                self.entered = true;
+                return true;
+            }
+            _ => return false,
+        };
+        self.cursor = row * 2 + column;
+        true
+    }
+
+    /// The canvas slots the cells' pictures are rastered into, for the sweep
+    /// that frees the slots of panes that have gone.
+    pub fn raster_keys(&self) -> impl Iterator<Item = PaneKey> + '_ {
+        self.rasters
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.is_some())
+            .map(|(i, _)| cell_key(i))
+    }
+
+    /// Compose each cell's picture into `body` in `mode`, when that is not
+    /// what they were composed at: at once for a change of mode or the first
+    /// frame's size, and once a new size has held for a moment, as the panel
+    /// tiles are.
+    fn compose_for(&mut self, body: egui::Vec2, mode: Mode, ctx: &egui::Context) {
+        let Some((at, was)) = self.composed_at else {
+            self.recompose(body, mode);
+            return;
+        };
+        if (at - body).abs().max_elem() <= 1.0 && was == mode {
+            self.pending = None;
+            return;
+        }
+        if was != mode {
+            self.recompose(body, mode);
+            return;
+        }
+        match self.pending {
+            Some((size, since)) if (size - body).abs().max_elem() <= 1.0 => {
+                if since.elapsed() >= RESIZE_SETTLE {
+                    self.recompose(body, mode);
+                } else {
+                    ctx.request_repaint_after(RESIZE_SETTLE);
+                }
+            }
+            _ => {
+                self.pending = Some((body, Instant::now()));
+                ctx.request_repaint_after(RESIZE_SETTLE);
+            }
+        }
+    }
+
+    fn recompose(&mut self, body: egui::Vec2, mode: Mode) {
+        for (picture, source) in self.pictures.iter_mut().zip(&self.sources) {
+            *picture = source
+                .as_ref()
+                .map(|text| crate::pipeline::compose_spec_str_in(text, None, viewport(body), mode));
+        }
+        self.composed_at = Some((body, mode));
+        self.pending = None;
+        self.generation += 1;
+    }
+}
+
+/// The raster slot key of the cell at `index`.
+fn cell_key(index: usize) -> PaneKey {
+    const KEYS: [&str; 4] = [
+        "four-square-0",
+        "four-square-1",
+        "four-square-2",
+        "four-square-3",
+    ];
+    PaneKey::new(ItemId::new(KEYS[index]))
+}
+
+/// The four cells' rects across `area`: two by two, the panel tiles' gap
+/// between them, with no floor on their size.
+#[must_use]
+pub fn cell_rects(area: egui::Rect) -> [egui::Rect; 4] {
+    let w = ((area.width() - TILE_GAP) / 2.0).max(0.0);
+    let h = ((area.height() - TILE_GAP) / 2.0).max(0.0);
+    std::array::from_fn(|i| {
+        let (row, column) = (i / 2, i % 2);
+        egui::Rect::from_min_size(
+            area.min + egui::vec2(column as f32 * (w + TILE_GAP), row as f32 * (h + TILE_GAP)),
+            egui::vec2(w, h),
+        )
+    })
+}
+
+/// **Draw the four-square across `area`**, and answer the cell picked: by a
+/// click on it, or by Enter on the cell the arrow keys moved to
+/// ([`FourSquare::key`]).
+///
+/// Each cell is a pane frame headed with its kind, its description at the
+/// head of its body and its picture under that, composed at the body's size
+/// and rastered through `host` into a slot of its own. A window with no
+/// device behind it draws the frames and the words, and leaves the pictures
+/// out. A cell no kind could fill says why in place of a picture.
+pub fn draw(
+    ui: &mut egui::Ui,
+    area: egui::Rect,
+    cells: &mut FourSquare,
+    host: Option<&mut EguiCanvasHost>,
+    mode: Mode,
+) -> Option<usize> {
+    let rects = cell_rects(area);
+    cells.drawn = rects;
+    let caption = caption_height(ui);
+    let picture_body = |rect: egui::Rect| {
+        let mut body = crate::panel_tiles::body_of(rect);
+        body.min.y += caption;
+        body
+    };
+    cells.compose_for(picture_body(rects[0]).size(), mode, ui.ctx());
+    let ppp = ui.ctx().pixels_per_point();
+    let sem = semantic(mode.is_dark());
+    let mut host = host;
+    let mut picked = std::mem::take(&mut cells.entered).then_some(cells.cursor);
+    for (index, rect) in rects.iter().copied().enumerate() {
+        let cell = &cells.cells[index];
+        let subject = Subject::new(cell.header(), Icon("chart-bar"), BindingContext::Workspace);
+        let mut frame = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        frame.shrink_clip_rect(rect.intersect(ui.clip_rect()));
+        let body_ui = chrome::pane_frame(&mut frame, &subject, true, mode);
+        let body = body_ui.max_rect();
+        let ink = match cell {
+            Cell::Reason { .. } => sem.text.secondary,
+            _ => sem.text.primary,
+        };
+        let mut job = egui::text::LayoutJob::single_section(
+            cell.says().to_string(),
+            egui::TextFormat::simple(ui_font(), chrome::colour(ink)),
+        );
+        job.wrap.max_width = body.width();
+        job.wrap.max_rows = match cell {
+            Cell::Reason { .. } => usize::MAX,
+            _ => CAPTION_ROWS,
+        };
+        let galley = body_ui.painter().layout_job(job);
+        body_ui
+            .painter()
+            .galley(body.min, galley, chrome::colour(ink));
+        let page_box = picture_body(rect);
+        if let Some(Some(Ok(composed))) = cells.pictures.get(index) {
+            let size = egui::vec2(composed.width as f32, composed.height as f32);
+            let page = egui::Rect::from_min_size(page_box.min, size);
+            if let Some(host) = host.as_deref_mut() {
+                let dev = PixelSize {
+                    width: (size.x * ppp).round().max(1.0) as u32,
+                    height: (size.y * ppp).round().max(1.0) as u32,
+                };
+                let generation = cells.generation;
+                let stale = cells.rasters[index].is_none_or(|r| {
+                    r.dev != dev || r.dark != mode.is_dark() || r.generation != generation
+                });
+                if stale {
+                    let base = Color::from_token(sem.surfaces.raised);
+                    let mut scaled = vello::Scene::new();
+                    scaled.append(&composed.scene, Some(kurbo::Affine::scale(f64::from(ppp))));
+                    let texture = host.present_keyed(cell_key(index), &scaled, dev, base);
+                    cells.rasters[index] = Some(Raster {
+                        dev,
+                        dark: mode.is_dark(),
+                        generation,
+                        texture,
+                    });
+                }
+                if let Some(raster) = cells.rasters[index] {
+                    body_ui.painter().image(
+                        raster.texture,
+                        page,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+            }
+            crate::legend::draw_right(&body_ui, page.min, composed);
+            crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
+        } else if let Some(Some(Err(why))) = cells.pictures.get(index) {
+            let mut job = egui::text::LayoutJob::single_section(
+                why.clone(),
+                egui::TextFormat::simple(ui_font(), chrome::colour(sem.text.secondary)),
+            );
+            job.wrap.max_width = page_box.width();
+            let galley = body_ui.painter().layout_job(job);
+            body_ui
+                .painter()
+                .galley(page_box.min, galley, chrome::colour(sem.text.secondary));
+        }
+        if cells.focused && index == cells.cursor {
+            meridian_egui::widgets::focus_ring(&body_ui, rect, meridian_design::radius::CONTROL);
+        }
+        let response = ui
+            .interact(
+                rect.intersect(ui.clip_rect()),
+                ui.id().with(("four-square", index)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            cells.cursor = index;
+            picked = Some(index);
+        }
+    }
+    picked
+}
+
+/// How many lines of its description a chart cell shows above its picture.
+const CAPTION_ROWS: usize = 2;
+
+/// The room the description takes at the head of a cell's body.
+fn caption_height(ui: &egui::Ui) -> f32 {
+    let row = ui
+        .painter()
+        .layout_no_wrap("X".to_string(), ui_font(), egui::Color32::PLACEHOLDER)
+        .size()
+        .y;
+    row * CAPTION_ROWS as f32 + spacing::SPACE_2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brightfield_engine::SemanticType;
+
+    fn column(name: &str, type_name: &str, distinct: u64) -> ColumnProfile {
+        ColumnProfile {
+            name: name.to_string(),
+            type_name: type_name.to_string(),
+            non_null: 100,
+            nulls: 0,
+            distinct,
+            min: None,
+            max: None,
+            semantic: SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        }
+    }
+
+    fn ranged(name: &str, min: &str, max: &str) -> ColumnProfile {
+        ColumnProfile {
+            min: Some(min.to_string()),
+            max: Some(max.to_string()),
+            ..column(name, "DOUBLE", 50)
+        }
+    }
+
+    fn mixed() -> Vec<ColumnProfile> {
+        vec![
+            column("price", "DOUBLE", 90),
+            column("quantity", "DOUBLE", 40),
+            column("sold", "DATE", 30),
+            column("region", "VARCHAR", 4),
+        ]
+    }
+
+    fn path() -> &'static Path {
+        Path::new("sales.parquet")
+    }
+
+    fn kinds_of(cells: &[Cell; 4]) -> Vec<ChartKindId> {
+        cells
+            .iter()
+            .filter_map(|c| match c {
+                Cell::Chart { kind, .. } => Some(*kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn spec_of(cell: &Cell) -> Option<&str> {
+        match cell {
+            Cell::Chart { spec, .. } | Cell::Dashboard { spec } => Some(spec),
+            Cell::Reason { .. } => None,
+        }
+    }
+
+    #[test]
+    fn the_first_three_applicable_kinds_fill_the_chart_cells_in_registry_order() {
+        let cells = suggestions(&mixed(), "Sales", path());
+        assert_eq!(
+            kinds_of(&cells),
+            vec![
+                chart_kinds::BINNED_HISTOGRAM,
+                chart_kinds::SCATTER,
+                chart_kinds::COUNTS_OVER_TIME
+            ]
+        );
+        if let Cell::Chart { title, .. } = &cells[0] {
+            assert_eq!(
+                title,
+                chart_kinds::find(chart_kinds::BINNED_HISTOGRAM)
+                    .unwrap()
+                    .description
+            );
+        }
+    }
+
+    #[test]
+    fn one_category_fills_one_cell_and_says_why_for_the_other_two() {
+        let columns = vec![column("region", "VARCHAR", 4)];
+        let cells = suggestions(&columns, "Sales", path());
+        let reg = chart_kinds::registry();
+        let fields = chart_kinds::fields_of(&columns);
+        assert_eq!(kinds_of(&cells), vec![crate::ranked_bars::KIND_ID]);
+        // The inapplicable kinds in registry order, each with its bind error.
+        let expected: Vec<String> = reg
+            .kinds()
+            .iter()
+            .filter(|k| !k.accepts(&fields))
+            .take(2)
+            .map(|k| format!("{}: {}", k.description, k.bind(&fields).unwrap_err()))
+            .collect();
+        let lines: Vec<&str> = cells
+            .iter()
+            .filter_map(|c| match c {
+                Cell::Reason { line } => Some(line.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn the_fourth_cell_is_the_generated_dashboard_over_the_node_by_name() {
+        let cells = suggestions(&mixed(), "Sales", path());
+        let Cell::Dashboard { spec } = &cells[3] else {
+            panic!("cell 3 is the dashboard");
+        };
+        assert!(spec.contains("from: Sales"), "{spec}");
+        assert!(!spec.contains("from: opened"), "{spec}");
+    }
+
+    #[test]
+    fn no_suggested_spec_reads_opened() {
+        let mut stamped = mixed();
+        stamped.push(column("seen", "TIMESTAMP", 90));
+        for columns in [mixed(), stamped] {
+            let cells = suggestions(&columns, "Sales", path());
+            for cell in &cells {
+                let Some(spec) = spec_of(cell) else { continue };
+                let doc: serde_yaml::Value = serde_yaml::from_str(spec).expect("parses");
+                let text = serde_yaml::to_string(&doc).unwrap();
+                assert!(!text.contains("from: opened"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_named_with_a_quote_and_a_space_binds_and_parses() {
+        let columns = vec![
+            column("price ($)", "DOUBLE", 90),
+            column("it's here", "DOUBLE", 40),
+            column("sold", "DATE", 30),
+        ];
+        let cells = suggestions(&columns, "Sales", path());
+        assert!(!kinds_of(&cells).is_empty());
+        for cell in &cells {
+            if let Some(spec) = spec_of(cell) {
+                serde_yaml::from_str::<serde_yaml::Value>(spec).expect("parses");
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_with_a_coordinate_pair_offers_the_point_map_bound_to_it() {
+        let columns = vec![
+            ranged("easting", "-120.5", "150.2"),
+            ranged("northing", "-40.0", "60.0"),
+            column("region", "VARCHAR", 4),
+        ];
+        let cells = suggestions(&columns, "Sites", path());
+        let map = cells.iter().find_map(|c| match c {
+            Cell::Chart { kind, spec, .. } if *kind == chart_kinds::POINT_MAP => Some(spec),
+            _ => None,
+        });
+        let spec = map.expect("the map is among the suggestions");
+        assert!(
+            spec.contains("x: 'easting'") || spec.contains("easting"),
+            "{spec}"
+        );
+        assert!(spec.contains("northing"), "{spec}");
+        assert!(spec.contains("Sites"), "{spec}");
+    }
+
+    /// A timestamp column is drawn through a derived bucket, so the dashboard
+    /// declares a query over the node's table rather than a file, and every
+    /// column a tile draws is the table's or derived in the spec.
+    #[test]
+    fn a_timestamp_node_gives_a_dashboard_that_derives_over_the_table() {
+        let columns = vec![
+            column("price", "DOUBLE", 90),
+            column("seen", "TIMESTAMP", 90),
+        ];
+        let cells = suggestions(&columns, "Events", path());
+        let Cell::Dashboard { spec } = &cells[3] else {
+            panic!("cell 3 is the dashboard");
+        };
+        assert!(!spec.contains("file:"), "{spec}");
+        let doc: serde_yaml::Value = serde_yaml::from_str(spec).unwrap();
+        let sql = doc["data"]["Events_derived"]
+            .as_str()
+            .expect("the derived view is a query");
+        assert!(sql.contains("FROM \"Events\""), "{sql}");
+        assert!(doc["data"].get(crate::data_file::ROWS).is_none(), "{spec}");
+        assert!(spec.contains("from: Events_derived"), "{spec}");
+        assert!(!spec.contains("from: opened"), "{spec}");
+        // The bucket column a tile draws is the one the query derives.
+        let bucket = crate::resample::derived_name(
+            "seen",
+            crate::resample::step_for(&columns[1]),
+            &["price".to_string(), "seen".to_string()],
+        );
+        assert!(spec.contains(&bucket), "{spec}");
+        assert!(sql.contains(&bucket), "{sql}");
+    }
+
+    /// The derived dashboard a timestamp node suggests loads over the node's
+    /// rows: the query reads the table by name, and the table's rows are given
+    /// it under that name, as a pick loads them.
+    #[test]
+    fn a_timestamp_nodes_dashboard_loads_over_its_rows() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let csv = dir.path().join("events.csv");
+        let mut text = String::from("seen,price\n");
+        for day in 1..=28 {
+            text.push_str(&format!("2024-02-{day:02} 10:00:00,{}\n", day * 3));
+        }
+        std::fs::write(&csv, text).expect("the rows");
+        let columns = vec![
+            column("seen", "TIMESTAMP", 28),
+            column("price", "BIGINT", 28),
+        ];
+        let square = FourSquare::new(
+            "asset.events.events",
+            suggestions(&columns, "events", &csv),
+            "events",
+            &csv,
+        );
+        let source = square.source(3).expect("the dashboard cell has a source");
+        let mut live = crate::pipeline::LiveDashboard::load_str(source, None)
+            .unwrap_or_else(|e| panic!("the dashboard does not load: {e}\n{source}"));
+        live.present()
+            .unwrap_or_else(|e| panic!("the dashboard does not draw: {e}\n{source}"));
+    }
+
+    #[test]
+    fn two_plain_measures_offer_no_map() {
+        let columns = vec![
+            column("price", "DOUBLE", 90),
+            column("quantity", "DOUBLE", 40),
+        ];
+        let cells = suggestions(&columns, "Sales", path());
+        assert!(!kinds_of(&cells).contains(&chart_kinds::POINT_MAP));
+    }
+}

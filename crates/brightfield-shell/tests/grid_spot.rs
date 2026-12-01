@@ -1,26 +1,19 @@
-//! **The table's one grid, and the two spots it draws in.**
+//! **The table's one grid lives on the canvas.**
 //!
-//! The grid is a view of the table node, not a pane that owns a record: it
-//! draws beside the hero on the canvas or in the ledger rail's Rows spot, never
-//! both in one frame, and it takes its column widths and its scroll with it
-//! when it moves. Every assertion here reads a drawn frame of the housing
-//! sample — where the table's header landed, what the Rows spot's galleys say,
-//! how many tables the frame filed — rather than the spot field the window
-//! latches, because a field can say *ledger* over a canvas still drawing the
-//! grid.
+//! The grid is a view of the table node, drawn beside the hero as the second
+//! pane of the canvas's split and shown or hidden by the split, never in the
+//! ledger. The ledger rail once had a Rows spot the grid could be sent to;
+//! that spot is retired, and a layout file saved while the grid was in it still
+//! loads and opens with the grid on the canvas. Every assertion here reads a
+//! drawn frame of the housing sample: where the table's header landed and what
+//! the ledger strip names.
 
-use brightfield_engine::coordinator::Interaction;
-use brightfield_engine::SqlPredicate;
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::{GridLayout, GridSpot};
-use brightfield_shell::data_grid::{GRID_ON_CANVAS, MOVE_GRID};
+use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
-use brightfield_shell::protocol::NodeView;
 use brightfield_shell::startup::{default_layout, opening_boot};
-use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp};
-use brightfield_spec::analysis::ComponentPath;
-use brightfield_sql::ir::ScalarValue;
-use brightfield_workbench::arrangement::{CANVAS, LEDGER_RAIL, STATUS_BAND};
+use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_workbench::arrangement::{LEDGER_RAIL, STATUS_BAND};
 use brightfield_workbench::RunState;
 
 /// The housing sample every criterion opens: **the calling test's own copy**
@@ -56,21 +49,13 @@ fn housing() -> std::path::PathBuf {
     copy
 }
 
-/// The ledger strip's Rows name: Log, Quality, Rows, Editor, Versions.
-const ROWS_NAME: usize = 2;
-
 /// The ledger strip's names in the order it draws them, and so the index each
 /// is clicked at.
-const LEDGER_NAMES: [&str; 5] = ["Log", "Quality", "Rows", "Editor", "Versions"];
+const LEDGER_NAMES: [&str; 4] = ["Run log", "Problems", "Versions", "Editor"];
 
-/// The height the ledger rail opened at over every pane before the Rows spot
-/// asked for its rows. A number and not the constant it came from: what is
-/// held is that no pane opens shorter than it did, and a floor read off the
-/// declaration would move with the declaration.
+/// The height every ledger pane opens at. A number and not the constant it
+/// came from, so a floor read off the declaration does not move with it.
 const LEDGER_OPENED_AT: f32 = 180.0;
-
-/// How many data rows the Rows spot has to show at its opening height.
-const READABLE_RUN: usize = 5;
 
 struct Window {
     app: MeridianApp,
@@ -95,6 +80,41 @@ impl Window {
             Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens"),
             default_layout(),
         )
+    }
+
+    fn live_chart(fixture: &str) -> Self {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(fixture);
+        let (live, composed) =
+            brightfield_shell::pipeline::live_spec(path.to_str().expect("utf-8 example path"))
+                .unwrap_or_else(|e| panic!("{fixture} loads live: {e}"));
+        let mut boot = Boot::charts(composed);
+        boot.live = Some(live);
+        boot.spec_path = Some(path);
+        Self::over(boot, default_layout())
+    }
+
+    fn still_chart(fixture: &str) -> Self {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(fixture);
+        let composed =
+            brightfield_shell::pipeline::compose_spec(path.to_str().expect("utf-8 example path"))
+                .unwrap_or_else(|e| panic!("{fixture} composes: {e}"));
+        Self::over(Boot::charts(composed), default_layout())
+    }
+
+    /// Press `⌘\` (`split-canvas`) and settle the window.
+    fn press_split(&mut self) {
+        self.run(vec![egui::Event::Key {
+            key: egui::Key::Backslash,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        self.settle();
     }
 
     /// One frame, and the text it handed the painter.
@@ -122,32 +142,6 @@ impl Window {
         self.run(vec![egui::Event::PointerMoved(at)]);
         self.run(vec![button(at, true), button(at, false)]);
         self.settle();
-    }
-
-    /// Click the navigator spine's row labelled `label`, where the last frame
-    /// drew it.
-    fn pick_spine_row(&mut self, label: &str) {
-        let at = self
-            .app
-            .spine_rows()
-            .iter()
-            .find(|row| row.label == label)
-            .unwrap_or_else(|| {
-                let drawn: Vec<&str> = self
-                    .app
-                    .spine_rows()
-                    .iter()
-                    .map(|r| r.label.as_str())
-                    .collect();
-                panic!("the spine drew no `{label}` row; it drew {drawn:?}")
-            })
-            .rect
-            .center();
-        self.click(at);
-    }
-
-    fn pick_rows(&mut self) {
-        self.pick_ledger_name(ROWS_NAME);
     }
 
     /// Click the ledger strip's name at `index`, where the last frame drew it.
@@ -204,65 +198,6 @@ impl Window {
             .join(" ")
     }
 
-    /// The part of the ledger rail a reader sees: the rail's rect, less the
-    /// status band where that band floats over the rail's foot.
-    fn ledger_seen(&self) -> egui::Rect {
-        let ledger = self.rect(LEDGER_RAIL);
-        match self.app.region_rect(STATUS_BAND) {
-            Some(status) if status.intersects(ledger) => egui::Rect::from_min_max(
-                ledger.min,
-                egui::pos2(ledger.right(), status.top().min(ledger.bottom())),
-            ),
-            _ => ledger,
-        }
-    }
-
-    /// Click `spot` on the grid's own spot switch, wherever the grid drew it.
-    fn click_spot_switch(&mut self, spot: GridSpot) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_spot_switch
-            .as_ref()
-            .expect("the grid's header band drew its spot switch")
-            .states
-            .iter()
-            .find(|(s, _)| *s == spot)
-            .expect("the switch offers that spot")
-            .1
-            .center();
-        self.click(at);
-    }
-
-    fn cmd_j(&mut self) {
-        self.run(vec![egui::Event::Key {
-            key: egui::Key::J,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
-        }]);
-        self.settle();
-    }
-
-    fn brush_longitude(&mut self, lo: f64, hi: f64) {
-        let hero = ComponentPath(self.app.chart_doc().composed.plots[0].path.clone());
-        assert!(self
-            .app
-            .chart_doc_mut()
-            .apply_interaction(Interaction::Select {
-                name: brightfield_shell::dashboard::SELECTION.to_string(),
-                contributor: hero,
-                predicate: SqlPredicate::Interval {
-                    column: "longitude".to_string(),
-                    lo: ScalarValue::Float(lo),
-                    hi: ScalarValue::Float(hi),
-                    meta: None,
-                },
-            }));
-        self.settle();
-    }
-
     fn rect(&self, region: brightfield_workbench::arrangement::RegionId) -> egui::Rect {
         self.app.region_rect(region).expect("the region drew")
     }
@@ -277,31 +212,6 @@ impl Window {
             .first()
             .expect("the table drew a header cell")
             .1
-    }
-
-    fn run_frames(&mut self, n: usize) {
-        for _ in 0..n {
-            self.run(Vec::new());
-        }
-    }
-
-    /// The first column's value in the topmost row the table draws inside
-    /// `within`, below its header — read off the galleys, at the header cell's
-    /// own x range, so a band statistic above the rows is not mistaken for one.
-    fn top_row_value(&mut self, within: egui::Rect) -> String {
-        let head = self.table_head();
-        let rows = egui::Rect::from_min_max(
-            egui::pos2(head.left(), head.bottom() + 1.0),
-            egui::pos2(head.right(), within.bottom()),
-        )
-        .intersect(within);
-        let mut cells: Vec<(egui::Pos2, String)> = self
-            .run(Vec::new())
-            .into_iter()
-            .filter(|(at, t)| rows.contains(*at) && t.parse::<f64>().is_ok())
-            .collect();
-        cells.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-        cells.first().expect("the table drew a row").1.clone()
     }
 
     fn pane_names(&self) -> Vec<&'static str> {
@@ -396,388 +306,17 @@ fn corner_filling_fixture(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-fn text_in(text: &[(egui::Pos2, String)], rect: egui::Rect) -> Vec<String> {
-    text.iter()
-        .filter(|(at, _)| rect.contains(*at))
-        .map(|(_, t)| t.clone())
-        .collect()
-}
-
-/// The sample's own count of rows with longitude in `lo..=hi`.
-fn rows_between(lo: f64, hi: f64) -> u64 {
-    let text = std::fs::read_to_string(housing()).expect("the sample reads");
-    let mut lines = text.lines();
-    let header: Vec<&str> = lines.next().expect("a header").split(',').collect();
-    let col = header
-        .iter()
-        .position(|h| *h == "longitude")
-        .expect("a longitude column");
-    lines
-        .filter(|l| !l.trim().is_empty())
-        .filter(|l| {
-            let v: f64 = l
-                .split(',')
-                .nth(col)
-                .expect("a cell")
-                .parse()
-                .expect("a number");
-            (lo..=hi).contains(&v)
-        })
-        .count() as u64
-}
-
-/// **AC1 and AC2: one grid, in one spot per frame, narrowed to one count by a
-/// brush in either spot.**
+/// **A layout saved while the grid was in the ledger's Rows spot opens with the
+/// grid on the canvas.**
 ///
-/// Walked as a reader walks it. The file opens with the grid beside the hero.
-/// The Rows name on the ledger strip sends it to the ledger: the canvas is the
-/// hero alone, the table's header lands inside the ledger, and the frame filed
-/// one table. The grid's own spot switch, now on its band in the ledger, brings
-/// it back: the canvas holds the pair again, and the ledger — still open on
-/// Rows — draws the line saying where the grid is rather than a second table.
-///
-/// Under a brush the count is read in both spots and held to the sample's own
-/// count inside the interval, so two spots agreeing on a wrong number fail.
-///
-/// Watched redden, three mutations: the ledger drawing the grid whatever the
-/// canvas draws (`item == ROWS && !canvas_draws_grid` to `item == ROWS`) fails
-/// on two tables filed after the return; the canvas ignoring the spot fails on
-/// the pane group drawn beside a grid in the ledger; and the Rows spot's empty
-/// state returning `None` fails on the missing line.
+/// The file is this build's own layout with the one field a build that had the
+/// spot wrote into the document's row, `"grid_spot": "ledger"`, put back by
+/// hand, so the only hand-made part of it is the shape under test. It loads as
+/// restored rather than corrupt, and the launch over it draws the hero and the
+/// grid side by side with the table's header inside the grid pane, while the
+/// ledger strip names no Rows panel to send it to.
 #[test]
-fn one_grid_draws_in_one_spot_and_a_brush_narrows_it_in_either() {
-    const LO: f64 = -122.5;
-    const HI: f64 = -121.5;
-    let inside = rows_between(LO, HI);
-    assert!(
-        inside > 0 && inside < 240,
-        "the interval selects {inside} of the sample's rows, which narrows nothing"
-    );
-
-    let mut win = Window::housing();
-    assert_eq!(
-        win.app.grid_spot(),
-        GridSpot::Canvas,
-        "a file opens with the grid on the canvas"
-    );
-    assert_eq!(win.pane_names(), vec!["map", "grid"]);
-    assert_eq!(win.app.chart_doc().tables_filed(), 1);
-
-    // Into the ledger, by its Rows name.
-    win.pick_rows();
-    win.run(Vec::new());
-    assert_eq!(win.app.grid_spot(), GridSpot::Ledger);
-    let canvas = win.rect(CANVAS);
-    let ledger = win.rect(LEDGER_RAIL);
-    assert_eq!(
-        win.pane_names(),
-        vec!["map"],
-        "with the grid in the ledger the canvas still drew a grid pane beside the hero"
-    );
-    let map = win
-        .app
-        .canvas_panes()
-        .pane("map")
-        .expect("the hero drew")
-        .rect;
-    assert!(
-        (map.width() - canvas.width()).abs() <= 2.0,
-        "the hero pane is {} wide on a canvas {} wide — it did not take the canvas",
-        map.width(),
-        canvas.width()
-    );
-    assert_eq!(
-        win.app.chart_doc().tables_filed(),
-        1,
-        "one frame filed more than one table"
-    );
-    assert!(
-        ledger.contains_rect(win.table_head().shrink(1.0)),
-        "the table's header drew at {:?}, outside the ledger {ledger:?}",
-        win.table_head()
-    );
-    assert_eq!(win.app.chart_doc().grid_drawn().expect("drawn").rows, 240);
-    win.brush_longitude(LO, HI);
-    assert_eq!(win.app.chart_doc().tables_filed(), 1);
-    assert_eq!(
-        win.app.chart_doc().grid_drawn().expect("drawn").rows,
-        inside,
-        "in the ledger the brushed grid does not list the rows inside the interval"
-    );
-
-    // Back onto the canvas, by the switch on the grid's own band.
-    win.click_spot_switch(GridSpot::Canvas);
-    let text = win.run(Vec::new());
-    assert_eq!(win.app.grid_spot(), GridSpot::Canvas);
-    assert_eq!(win.pane_names(), vec!["map", "grid"]);
-    assert_eq!(
-        win.app.chart_doc().tables_filed(),
-        1,
-        "with the grid back on the canvas and the ledger open on Rows, the frame \
-         filed two tables — the Rows spot drew a second grid"
-    );
-    let grid_pane = win
-        .app
-        .canvas_panes()
-        .pane("grid")
-        .expect("the grid pane drew")
-        .body;
-    assert!(grid_pane.contains_rect(win.table_head().shrink(1.0)));
-    let ledger = win.rect(LEDGER_RAIL);
-    let said = text_in(&text, ledger);
-    assert!(
-        said.iter().any(|t| t == GRID_ON_CANVAS),
-        "the ledger's Rows spot drew {said:?}, with no word about where the grid went"
-    );
-    assert_eq!(
-        win.app.chart_doc().grid_drawn().expect("drawn").rows,
-        inside,
-        "on the canvas the same brush lists a different count than in the ledger"
-    );
-}
-
-/// **AC3: a dragged column width and the row scrolled to both move with the
-/// grid.**
-///
-/// The width is dragged at the first header cell's trailing edge on the canvas
-/// and read back off the ledger's drawn header. The scroll is a wheel over the
-/// canvas grid's body; what is compared is text — the first column's value at
-/// the top of the canvas table after the scroll must be drawn in the ledger,
-/// and the file's first row, drawn before the scroll, must not be. A move that
-/// reset the scroll would draw the first row and not the one scrolled to.
-///
-/// Watched redden, two mutations: drawing the table under the spot's own `Ui`
-/// id rather than `grid_state_id` fails the scroll half, and clearing the set
-/// widths whenever the parent `Ui` id changes fails the width half.
-#[test]
-fn a_dragged_width_and_the_scroll_move_with_the_grid() {
-    let mut win = Window::housing();
-    let head = win.table_head();
-    let first_value = win.top_row_value(win.app.canvas_panes().pane("grid").expect("grid").body);
-
-    // Drag the first column's trailing edge 60 points wider.
-    let edge = egui::pos2(head.right(), head.center().y);
-    let to = edge + egui::vec2(60.0, 0.0);
-    win.run(vec![egui::Event::PointerMoved(edge)]);
-    win.run(vec![button(edge, true)]);
-    win.run(vec![egui::Event::PointerMoved(
-        edge + egui::vec2(20.0, 0.0),
-    )]);
-    win.run(vec![egui::Event::PointerMoved(to)]);
-    win.run(vec![button(to, false)]);
-    win.settle();
-    let dragged = win.table_head().width();
-    assert!(
-        (dragged - (head.width() + 60.0)).abs() <= 1.5,
-        "the first column is {dragged} wide after a 60-point drag from {}",
-        head.width()
-    );
-
-    // Scroll the canvas grid down, let the wheel's animation finish, and read
-    // the row now at the top of the table.
-    let grid_body = win.app.canvas_panes().pane("grid").expect("grid").body;
-    win.run(vec![egui::Event::PointerMoved(grid_body.center())]);
-    win.run(vec![egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -600.0),
-        modifiers: egui::Modifiers::default(),
-        phase: egui::TouchPhase::Move,
-    }]);
-    win.run_frames(120);
-    let top_value = win.top_row_value(grid_body);
-    assert_ne!(top_value, first_value, "the wheel did not scroll the grid");
-
-    win.pick_rows();
-    win.run_frames(120);
-    let ledger = win.rect(LEDGER_RAIL);
-    assert!(
-        ledger.contains_rect(win.table_head().shrink(1.0)),
-        "the grid did not move"
-    );
-    assert!(
-        (win.table_head().width() - dragged).abs() <= 1.0,
-        "the first column is {} wide in the ledger where it was dragged to {dragged}",
-        win.table_head().width()
-    );
-    let in_ledger = win.top_row_value(ledger);
-    assert_eq!(
-        in_ledger, top_value,
-        "the ledger's table opens on {in_ledger}, where the reader had scrolled to \
-         {top_value} — the file's first row is {first_value}"
-    );
-}
-
-/// **AC4: the grid's spot is remembered per document across a relaunch.**
-///
-/// The grid is sent to the ledger, the Protocol saved and the layout flushed; a
-/// second window over an empty boot, built on the file read back, opens the
-/// saved Protocol and draws the hero alone with the grid in the ledger. The
-/// second window is asserted to hold the grid on the canvas first, so the last
-/// assertion cannot pass on a latch.
-///
-/// Watched redden, three mutations: dropping the `grid_spot_of` restore from
-/// `open_protocol_path`, passing `GridSpot::default()` in `save_protocol`, and
-/// writing the restored spot as a bare field rather than through
-/// `set_grid_spot` — the rail defaults close the ledger, and the table is
-/// drawn nowhere.
-#[test]
-fn the_grid_left_in_the_ledger_reopens_in_the_ledger() {
-    let dir = std::env::temp_dir().join(format!("bf-grid-spot-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the scratch dir");
-    let csv = dir.join("housing.csv");
-    std::fs::copy(housing(), &csv).expect("the sample copies");
-
-    let mut win = Window::over(
-        Boot::data_file(csv.to_str().expect("utf-8")).expect("the copy opens"),
-        default_layout(),
-    );
-    win.cmd_j();
-    assert_eq!(win.app.grid_spot(), GridSpot::Ledger);
-    let saved = win
-        .app
-        .save_protocol(&win.ctx)
-        .expect("a data file has a Protocol");
-    let manifest = saved.expect("the Protocol saved");
-    let layout_path = dir.join(brightfield_workbench::persist::LAYOUT_FILE);
-    win.app
-        .flush_layout(&layout_path)
-        .expect("the save left the layout dirty")
-        .expect("the layout wrote");
-    let (restored, _) = brightfield_workbench::persist::load(&layout_path, default_layout);
-
-    let mut reopened = Window::over(Boot::empty(), restored);
-    assert_eq!(reopened.app.grid_spot(), GridSpot::Canvas);
-    let spelled = manifest.to_str().expect("utf-8").to_string();
-    reopened.app.open_protocol_path(&reopened.ctx, &spelled);
-    reopened.settle();
-    assert_eq!(
-        reopened.app.grid_spot(),
-        GridSpot::Ledger,
-        "the Protocol was saved with the grid in the ledger and reopened with it on the canvas"
-    );
-    assert_eq!(reopened.pane_names(), vec!["map"]);
-    let ledger = reopened.rect(LEDGER_RAIL);
-    assert!(
-        ledger.contains_rect(reopened.table_head().shrink(1.0)),
-        "the table's header drew at {:?}, outside the ledger {ledger:?}",
-        reopened.table_head()
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// **AC5: the move is a verb a reader can find, and both spots take it.**
-///
-/// The registry entry is built, bound and labelled; the chart palette offers
-/// it; its key moves the grid out of the canvas and back; the grid's own spot
-/// switch on the canvas sends it to the ledger. The Rows name and the ledger's
-/// switch are walked in [`one_grid_draws_in_one_spot_and_a_brush_narrows_it_in_either`].
-///
-/// Watched redden, three mutations: deleting the `grid_key` call, deleting
-/// `MOVE_GRID` from `CHART_PALETTE_VERBS`, and deleting the canvas group's
-/// `record_spot_switch`.
-#[test]
-fn the_move_is_a_bound_verb_and_both_spots_take_it() {
-    let reg = brightfield_keys::registry();
-    let entry = reg
-        .iter()
-        .find(|v| v.longname == MOVE_GRID)
-        .expect("move-grid is in the registry");
-    assert!(!entry.is_reserved(), "move-grid is still reserved");
-    assert_eq!(entry.primary_key(), Some("cmd-j"));
-    assert!(!entry.help.is_empty());
-    assert!(
-        brightfield_shell::overlays::chart_palette_verbs().contains(&MOVE_GRID),
-        "the chart palette does not offer the move"
-    );
-
-    let mut win = Window::housing();
-    win.cmd_j();
-    assert_eq!(
-        win.app.grid_spot(),
-        GridSpot::Ledger,
-        "cmd-j did not move the grid to the ledger"
-    );
-    assert_eq!(win.pane_names(), vec!["map"]);
-    win.cmd_j();
-    assert_eq!(
-        win.app.grid_spot(),
-        GridSpot::Canvas,
-        "cmd-j did not bring the grid back"
-    );
-    assert_eq!(win.pane_names(), vec!["map", "grid"]);
-
-    win.click_spot_switch(GridSpot::Ledger);
-    assert_eq!(
-        win.app.grid_spot(),
-        GridSpot::Ledger,
-        "the spot switch on the grid's own band on the canvas did not move it"
-    );
-    assert!(win
-        .rect(LEDGER_RAIL)
-        .contains_rect(win.table_head().shrink(1.0)));
-}
-
-/// **Moving the grid out of the node's grid view leaves the canvas on the
-/// dashboard view.**
-///
-/// The spine's `grid` row puts the grid on the canvas as the node's whole
-/// view. `move-grid` from there sends it to the ledger, and a canvas still
-/// holding the grid view would be the same table drawn a second time — so the
-/// canvas falls back to the dashboard: the hero alone, the table's header in
-/// the ledger.
-///
-/// Watched redden, one mutation: deleting the `CanvasHolds::View` to
-/// `CanvasHolds::Dashboard` reset inside `set_grid_spot`.
-/// The canvas stays on the grid view, which draws the table, and the ledger
-/// draws none.
-#[test]
-fn moving_the_grid_out_of_its_view_leaves_the_canvas_on_the_dashboard() {
-    let mut win = Window::housing();
-    win.pick_spine_row("grid");
-    assert_eq!(
-        win.app.canvas_holds().view(),
-        Some(NodeView::Grid),
-        "the spine's grid row did not put the node's grid view on the canvas"
-    );
-    assert_eq!(win.pane_names(), vec!["grid"]);
-
-    win.cmd_j();
-    win.run(Vec::new());
-    assert_eq!(win.app.grid_spot(), GridSpot::Ledger);
-    assert!(
-        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
-        "the grid moved to the ledger and the canvas is not on the dashboard: {:?}",
-        win.app.canvas_holds()
-    );
-    assert_eq!(
-        win.pane_names(),
-        vec!["map"],
-        "the canvas did not come back to the hero alone"
-    );
-    let ledger = win.rect(LEDGER_RAIL);
-    assert!(
-        ledger.contains_rect(win.table_head().shrink(1.0)),
-        "the table's header drew at {:?}, outside the ledger {ledger:?}",
-        win.table_head()
-    );
-}
-
-/// **A launch by the args route onto a document saved with the grid in the
-/// ledger opens with it there.**
-///
-/// The route `main.rs` takes for a path on the command line —
-/// `startup::opening_boot` over the path, into a window built over the saved
-/// layout — rather than the front door's row, which
-/// [`the_grid_left_in_the_ledger_reopens_in_the_ledger`] walks through
-/// `open_protocol_path`. The two restores are different lines, and a mutation
-/// of either leaves the other's test green.
-///
-/// Watched redden, one mutation: replacing the boot-route lookup in
-/// `MeridianApp`'s constructor (`grid_spot_of(id)` off `opened_id`) with
-/// `GridSpot::default()` — the window opens with the grid beside the hero.
-#[test]
-fn a_launch_over_a_saved_path_opens_with_the_grid_in_its_saved_spot() {
+fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
     let path = housing();
     let spelled = path.to_str().expect("utf-8 fixture path").to_string();
     let mut saved = default_layout();
@@ -786,72 +325,31 @@ fn a_launch_over_a_saved_path_opens_with_the_grid_in_its_saved_spot() {
         "Housing",
         RunState::NeverRun,
         GridLayout::Rows,
-        GridSpot::Ledger,
         1_000,
     );
+    let mut value: serde_json::Value =
+        serde_json::from_str(&saved.to_json().expect("the layout serialises")).expect("json");
+    value["recents"][0]["grid_spot"] = serde_json::Value::from("ledger");
+    // Read back the way a launch reads it: off disk, through the boot's own
+    // loader, which publishes every view's ids first.
+    let file = path.with_file_name(brightfield_workbench::persist::LAYOUT_FILE);
+    std::fs::write(&file, value.to_string()).expect("the old layout writes");
+    let (restored, outcome) = brightfield_shell::startup::boot_layout(Some(&file));
+    assert_eq!(
+        outcome,
+        brightfield_workbench::LoadOutcome::Restored,
+        "a layout naming the retired spot did not load as restored"
+    );
+    assert_eq!(restored.recents.len(), 1, "the document's row was dropped");
 
     let boot =
         opening_boot(Some(&spelled), None, Flow::Vertical, None).expect("the named file opens");
-    let mut win = Window::over(boot, saved);
+    let mut win = Window::over(boot, restored);
     win.run(Vec::new());
-
-    assert_eq!(
-        win.app.grid_spot(),
-        GridSpot::Ledger,
-        "a launch straight onto a path saved with the grid in the ledger \
-         opened with it on the canvas — the args route does not consult the \
-         spot saved for the document it was told to open"
-    );
-    assert_eq!(win.pane_names(), vec!["map"]);
-    let ledger = win.rect(LEDGER_RAIL);
-    assert!(
-        ledger.contains_rect(win.table_head().shrink(1.0)),
-        "the table's header drew at {:?}, outside the ledger {ledger:?}",
-        win.table_head()
-    );
-}
-
-/// **The spine's `grid` row brings the grid back from the ledger, and the
-/// document is saved with it on the canvas.**
-///
-/// With the grid in the ledger, the spine's `grid` row is a way back as well
-/// as a view of the node. The `dashboard` row picked after it changes the
-/// view and not the spot, so the canvas draws the pair again — the grid
-/// beside the hero — and a save writes the canvas as the grid's spot.
-///
-/// Watched redden, one mutation: deleting the `self.grid_spot =
-/// GridSpot::Canvas` the spine's view pick makes for the grid row. The spot
-/// stays the ledger, so the dashboard view draws the hero alone and the save
-/// writes the ledger.
-#[test]
-fn the_spines_grid_row_brings_the_grid_back_to_the_canvas() {
-    let dir = std::env::temp_dir().join(format!("bf-grid-spot-spine-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("the scratch dir");
-    let csv = dir.join("housing.csv");
-    std::fs::copy(housing(), &csv).expect("the sample copies");
-
-    let mut win = Window::over(
-        Boot::data_file(csv.to_str().expect("utf-8")).expect("the copy opens"),
-        default_layout(),
-    );
-    win.pick_rows();
-    assert_eq!(win.app.grid_spot(), GridSpot::Ledger);
-    assert_eq!(win.pane_names(), vec!["map"]);
-
-    win.pick_spine_row("grid");
-    win.pick_spine_row("dashboard");
-    win.run(Vec::new());
-    assert!(
-        matches!(win.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
-        "the spine's dashboard row did not put the dashboard back on the canvas: {:?}",
-        win.app.canvas_holds()
-    );
     assert_eq!(
         win.pane_names(),
         vec!["map", "grid"],
-        "after the spine's grid row and then its dashboard row, the canvas \
-         does not draw the grid beside the hero"
+        "a layout that kept the grid in the ledger opened without the grid beside the hero"
     );
     let grid_pane = win
         .app
@@ -859,123 +357,50 @@ fn the_spines_grid_row_brings_the_grid_back_to_the_canvas() {
         .pane("grid")
         .expect("the grid pane drew")
         .body;
-    assert!(grid_pane.contains_rect(win.table_head().shrink(1.0)));
-
-    let manifest = win
-        .app
-        .save_protocol(&win.ctx)
-        .expect("a data file has a Protocol")
-        .expect("the Protocol saved");
-    let layout_path = dir.join(brightfield_workbench::persist::LAYOUT_FILE);
-    win.app
-        .flush_layout(&layout_path)
-        .expect("the save left the layout dirty")
-        .expect("the layout wrote");
-    let (restored, _) = brightfield_workbench::persist::load(&layout_path, default_layout);
-    assert_eq!(
-        restored.grid_spot_of(manifest.to_str().expect("utf-8")),
-        Some(GridSpot::Canvas),
-        "the grid was brought back by the spine's grid row and the save wrote \
-         some other spot for it"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// **AC1: the Rows spot opens on a readable run of rows.** The housing sample
-/// at 1440 by 900, the grid sent to the ledger by the Rows name and the rail
-/// left at the height it opens at: the table draws at least
-/// [`READABLE_RUN`] data rows whole, under its compact band and inside the part
-/// of the ledger a reader sees — the rail, less the status band floated over
-/// its foot.
-///
-/// Counted off the rects the table drew its rows at, each held entirely inside
-/// its own clip and the seen rail, so a row cut by the pane's foot or hidden
-/// under the status band is not counted. No drag runs: a count reached by
-/// dragging the rail taller is the defect this holds against.
-#[test]
-fn the_rows_spot_opens_on_a_readable_run_of_rows() {
-    let mut win = Window::housing();
-    win.pick_rows();
-    assert_eq!(
-        win.app.grid_spot(),
-        GridSpot::Ledger,
-        "the Rows name did not send the grid to the ledger"
-    );
-    let seen = win.ledger_seen();
-    let head = win.table_head();
     assert!(
-        seen.contains_rect(head.shrink(1.0)),
-        "the table's header drew at {head:?}, outside the ledger {seen:?}"
+        grid_pane.contains_rect(win.table_head().shrink(1.0)),
+        "the table's header drew at {:?}, outside the grid pane {grid_pane:?}",
+        win.table_head()
     );
-    let drawn = win
-        .app
-        .chart_doc()
-        .grid_drawn()
-        .expect("a table was drawn this frame")
-        .clone();
-    let under_band = egui::Rect::from_min_max(egui::pos2(seen.left(), head.bottom()), seen.max);
-    let whole = drawn.rows_whole_within(under_band);
     assert!(
-        whole >= READABLE_RUN,
-        "the Rows spot opened at {:.0}pt and showed {whole} whole data rows \
-         under its band, short of {READABLE_RUN} — the rows it laid out: {:?}",
-        win.rect(LEDGER_RAIL).height(),
-        drawn
-            .row_cells
-            .iter()
-            .map(|(row, rect, _)| (*row, rect.top(), rect.bottom()))
-            .collect::<Vec<_>>()
+        win.app
+            .rail_name_rect(LEDGER_RAIL, LEDGER_NAMES.len())
+            .is_none(),
+        "the ledger strip drew more names than {LEDGER_NAMES:?}"
     );
 }
 
-/// **AC2: no ledger pane opens shorter than it did.** On the housing sample,
-/// each of the strip's names opens the rail from its collapsed strip at least
-/// [`LEDGER_OPENED_AT`] tall. Then each is clicked on a rail the grid is
-/// already holding, so a record pane reached from the grid's taller rail is
-/// read too: the two keep separate heights, and a record pane that inherited
-/// the grid's would pass the floor while opening at the wrong one — which is
-/// why the second walk also holds the record panes to the height the first
-/// walk read.
+/// **The retired Rows pane's id still parses**, so a layout whose tile tree a
+/// build with the spot wrote, naming that pane, is not read as corrupt.
 #[test]
-fn no_ledger_pane_opens_shorter_than_it_did() {
-    let mut record = None;
+fn the_retired_rows_pane_id_still_parses() {
+    brightfield_shell::app::publish_item_ids();
+    let key: Result<brightfield_workbench::PaneKey, _> = serde_json::from_str("\"chart-rows\"");
+    assert!(key.is_ok(), "the retired pane id no longer parses: {key:?}");
+}
+
+/// **A ledger pane opens at the rail's one height.** With no grid in the
+/// ledger, `every_ledger_pane_opens_at_the_rails_height` holds that each of
+/// the strip's four names opens the rail at [`LEDGER_OPENED_AT`] and no other.
+#[test]
+fn every_ledger_pane_opens_at_the_rails_height() {
     for (index, name) in LEDGER_NAMES.iter().enumerate() {
-        for after_grid in [false, true] {
-            let mut win = Window::housing();
-            if after_grid {
-                win.pick_rows();
-            }
-            win.pick_ledger_name(index);
-            let height = win.rect(LEDGER_RAIL).height();
-            let how = if after_grid {
-                "on a rail the grid was holding"
-            } else {
-                "from the collapsed strip"
-            };
-            assert!(
-                height >= LEDGER_OPENED_AT - 1e-3,
-                "{name}, clicked {how}, drew the ledger rail {height:.1}pt tall, \
-                 shorter than the {LEDGER_OPENED_AT}pt it opened at before"
-            );
-            if index == ROWS_NAME {
-                continue;
-            }
-            let first = *record.get_or_insert(height);
-            assert!(
-                (height - first).abs() < 1e-3,
-                "{name}, clicked {how}, drew the ledger rail {height:.1}pt tall \
-                 where the record panes open at {first:.1}pt"
-            );
-        }
+        let mut win = Window::housing();
+        win.pick_ledger_name(index);
+        let height = win.rect(LEDGER_RAIL).height();
+        assert!(
+            (height - LEDGER_OPENED_AT).abs() < 1e-3,
+            "{name} drew the ledger rail {height:.1}pt tall, not {LEDGER_OPENED_AT}pt"
+        );
     }
 }
 
-/// **AC3: no chrome ink is drawn inside the hero's data area, in either grid
-/// spot, on this file or on one whose points fill every corner.**
+/// **No chrome ink is drawn inside the hero's data area, on this file or on one
+/// whose points fill every corner.**
 ///
 /// The frame is read for any galley or filled chip inside the frame the hero's
-/// axes bound, with the grid beside the hero and with the grid sent to the
-/// ledger, on the housing sample and on [`corner_filling_fixture`]. What the
+/// axes bound, with the grid beside the hero, on the housing sample and on
+/// [`corner_filling_fixture`]. What the
 /// caption used to say is read where it went: the map pane's header names the
 /// axes and the projection, and the status band carries the row count.
 #[test]
@@ -993,21 +418,18 @@ fn no_chrome_ink_is_drawn_inside_the_heros_data_area() {
             Boot::data_file(path.to_str().expect("utf-8")).expect("the file opens"),
             default_layout(),
         );
-        for spot in [GridSpot::Canvas, GridSpot::Ledger] {
-            if spot == GridSpot::Ledger {
-                win.pick_rows();
-            }
+        {
             assert_eq!(
-                win.app.grid_spot(),
-                spot,
-                "{file}: the grid is not where it was sent"
+                win.pane_names(),
+                vec!["map", "grid"],
+                "{file}: the canvas is not split"
             );
             let area = win.hero_data_area();
             let shapes = win.shapes();
             let ink = chrome_ink_inside(&shapes, area);
             assert!(
                 ink.is_empty(),
-                "{file}, grid in the {spot:?} spot: chrome ink inside the hero's \
+                "{file}: chrome ink inside the hero's \
                  data area {area:?}: {ink:#?}"
             );
 
@@ -1021,20 +443,176 @@ fn no_chrome_ink_is_drawn_inside_the_heros_data_area() {
             for wanted in ["latitude \u{d7} longitude", "equirectangular"] {
                 assert!(
                     title.contains(wanted),
-                    "{file}, grid in the {spot:?} spot: the map pane's header reads \
+                    "{file}: the map pane's header reads \
                      {title:?}, without {wanted:?}"
                 );
             }
             let status = win.rect(STATUS_BAND);
             let said = win.words_in(status);
-            let count = format!("{rows} of {rows} rows");
+            let count = format!("{rows} rows");
             assert!(
                 said.contains(&count),
-                "{file}, grid in the {spot:?} spot: the status band reads {said:?}, \
+                "{file}: the status band reads {said:?}, \
                  without {count:?}"
             );
         }
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_live_standalone_chart_opens_as_one_pane_and_splits_on_demand() {
+    let mut win = Window::live_chart("scatter.yaml");
+    assert!(!win.app.has_protocol_to_save());
+    assert!(
+        win.pane_names().is_empty(),
+        "a standalone chart opens as one pane, not a split: {:?}",
+        win.pane_names()
+    );
+    assert!(
+        win.app.chart_doc().grid_drawn().is_none(),
+        "no grid draws before Split"
+    );
+
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+    assert!(
+        win.app.chart_doc().grid_drawn().is_some(),
+        "Split draws the live chart's rows beside it"
+    );
+    let grid = win
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("the grid pane drew");
+    let head = win.table_head();
+    assert!(
+        grid.body.contains(head.center()),
+        "the grid's header cell {head:?} landed outside the grid pane {:?}",
+        grid.body
+    );
+
+    win.press_split();
+    assert!(
+        win.pane_names().is_empty(),
+        "a second Split closes the standalone split back to one pane: {:?}",
+        win.pane_names()
+    );
+    assert!(
+        win.app.chart_doc().grid_drawn().is_none(),
+        "the grid stops drawing once the split closes"
+    );
+}
+
+#[test]
+fn closing_a_standalone_split_from_the_grid_clears_grid_focus_and_foot_prompt() {
+    use brightfield_keys::activity::SPLIT_CANVAS;
+    use brightfield_shell::app::CHART;
+    use brightfield_shell::data_grid::{GridCursor, DATA};
+    use brightfield_shell::grid_foot::FootField;
+    use brightfield_workbench::PaneKey;
+
+    let mut win = Window::live_chart("scatter.yaml");
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+
+    assert!(win.app.focus_pane(PaneKey::new(DATA)));
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 0 });
+    win.app.chart_doc_mut().ask_where_at_cursor();
+    win.settle();
+    assert_eq!(win.app.focused_pane(), Some(PaneKey::new(DATA)));
+    assert_eq!(
+        win.app.chart_doc().foot_asking().map(|(f, _)| f),
+        Some(FootField::Where)
+    );
+
+    // Invoking Split from the menu or ribbon while DATA holds focus and its
+    // foot-row prompt is open closes back to the chart, moves focus off DATA,
+    // and cancels the foot prompt.
+    win.app.open_queue().ask_verb(SPLIT_CANVAS);
+    win.settle();
+    assert!(
+        win.pane_names().is_empty(),
+        "Split closed the grid back to the chart alone: {:?}",
+        win.pane_names()
+    );
+    assert_eq!(
+        win.app.focused_pane(),
+        Some(PaneKey::new(CHART)),
+        "closing a standalone split from the grid moves focus back to the chart"
+    );
+    assert_eq!(
+        win.app.chart_doc().foot_asking(),
+        None,
+        "closing a standalone split cancels any open foot-row prompt"
+    );
+}
+
+#[test]
+fn a_non_live_standalone_chart_refuses_split_and_stays_one_pane() {
+    let mut win = Window::still_chart("scatter.yaml");
+    assert!(win.pane_names().is_empty());
+
+    win.press_split();
+    assert!(
+        win.pane_names().is_empty(),
+        "a still standalone chart must not open an empty split"
+    );
+    assert_eq!(
+        win.app.menu_said(),
+        Some(brightfield_shell::window::SPLIT_NEEDS)
+    );
+}
+
+#[test]
+fn a_live_multi_plot_standalone_spec_splits_with_its_rows_and_closes() {
+    let mut win = Window::live_chart("dashboard.yaml");
+    assert!(
+        win.pane_names().is_empty(),
+        "a multi-plot standalone spec opens as one pane"
+    );
+
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+    assert!(
+        win.app.chart_doc().grid_drawn().is_some(),
+        "Split draws rows beside a multi-plot standalone spec"
+    );
+
+    win.press_split();
+    assert!(win.pane_names().is_empty());
+    assert!(win.app.chart_doc().grid_drawn().is_none());
+}
+
+#[test]
+fn document_transitions_keep_protocol_split_open_and_standalone_unsplit() {
+    let scatter =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/scatter.yaml");
+    let scatter_str = scatter.to_str().expect("utf-8 scatter path").to_string();
+    let csv = housing();
+    let csv_str = csv.to_str().expect("utf-8 csv path").to_string();
+
+    // Starting from a split data-file Protocol, opening a standalone chart
+    // lands unsplit.
+    let mut win = Window::housing();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+
+    win.app.open_protocol_path(&win.ctx, &scatter_str);
+    win.settle();
+    assert!(
+        win.pane_names().is_empty(),
+        "opening a standalone chart after a split Protocol starts unsplit: {:?}",
+        win.pane_names()
+    );
+
+    // Starting from an unsplit standalone chart, opening a data-file Protocol
+    // lands split as before.
+    win.app.open_protocol_path(&win.ctx, &csv_str);
+    win.settle();
+    assert_eq!(
+        win.pane_names(),
+        vec!["map", "grid"],
+        "opening a data-file Protocol after a standalone chart starts split"
+    );
 }

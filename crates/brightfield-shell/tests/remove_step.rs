@@ -25,7 +25,7 @@ use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
 use brightfield_workbench::arrangement::LEDGER_RAIL;
 
 /// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 4;
+const VERSIONS_AT: usize = 2;
 
 /// The close question's overlay name.
 const QUESTION: &str = "close-question";

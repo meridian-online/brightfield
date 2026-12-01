@@ -88,7 +88,7 @@ struct Window {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder, where Save writes `arcform.yaml` and `panels/`.
+    /// The data file's folder, where Save writes `arcform.yaml` and `dashboards/`.
     folder: PathBuf,
     /// The text the frame before drew.
     texts: Vec<text_ink::DrawnText>,
@@ -310,10 +310,10 @@ impl Window {
         self.press(egui::Key::Escape);
     }
 
-    /// The chart file Save wrote under `panels/`, as bytes.
+    /// The chart file Save wrote under `dashboards/`, as bytes.
     fn chart_bytes(&self) -> Vec<u8> {
-        let chart = std::fs::read_dir(self.folder.join("panels"))
-            .expect("Save wrote a panels folder")
+        let chart = std::fs::read_dir(self.folder.join("dashboards"))
+            .expect("Save wrote a dashboards folder")
             .filter_map(Result::ok)
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|e| e == "yaml"))
@@ -492,7 +492,8 @@ fn by_pointer_the_same_two_edits_save_the_same_bytes_as_by_keys() {
     let root = by_keys.into_root();
     let data_folder = root.0.join("data");
     std::fs::remove_file(data_folder.join("arcform.yaml")).expect("Save wrote a manifest");
-    std::fs::remove_dir_all(data_folder.join("panels")).expect("Save wrote a panels folder");
+    std::fs::remove_dir_all(data_folder.join("dashboards"))
+        .expect("Save wrote a dashboards folder");
 
     let mut by_pointer = Window::housing_over(root);
     rebind_and_save(&mut by_pointer, rebind_by_pointer);

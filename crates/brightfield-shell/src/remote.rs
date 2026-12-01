@@ -425,6 +425,7 @@ fn fetch_all(
         local: Vec::new(),
     };
     let agent = ureq::AgentBuilder::new()
+        .user_agent(&crate::user_agent::brightfield_user_agent())
         .timeout_connect(CONNECT_TIMEOUT)
         .build();
     for (i, url) in urls.iter().enumerate() {
@@ -544,5 +545,41 @@ mod tests {
         );
         assert_eq!(file_name_of("https://example.invalid/"), "example.invalid");
         assert_eq!(file_name_of("https://example.invalid/.."), "source");
+    }
+
+    #[test]
+    fn remote_fetch_sends_brightfield_user_agent_header() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).expect("read request");
+            let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = "a,b\n1,2\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).expect("write response");
+            request
+        });
+
+        let url = format!("http://{addr}/data.csv");
+        let meter = Meter::default();
+        let fetched = fetch_all(&[url], &meter, &|| {}).expect("fetch_all");
+        assert_eq!(fetched.local.len(), 1);
+        let req = server.join().expect("server thread");
+        let expected_ua = crate::user_agent::brightfield_user_agent();
+        let ua_line = req
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("user-agent:"))
+            .expect("User-Agent header present");
+        let value = ua_line.split_once(':').unwrap().1.trim();
+        assert_eq!(value, expected_ua);
     }
 }

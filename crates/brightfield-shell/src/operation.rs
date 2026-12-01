@@ -65,6 +65,12 @@ use crate::run::{arc_with_args, Runner};
 pub struct OperationDescription {
     /// The operation's long name, as `arc operation list` prints it.
     pub long_name: String,
+    /// The name an analyst reads, such as "Fill in missing values".
+    pub title: String,
+    /// One sentence saying what the operation gives the analyst.
+    pub sentence: String,
+    /// The words other tools use for the operation, in arc's order.
+    pub aliases: Vec<arc::words::Alias>,
     /// One sentence saying what the operation does.
     pub summary: String,
     /// What the step reads: the table and the column.
@@ -373,8 +379,28 @@ pub fn describe(runner: &Runner, long_name: &str) -> Result<OperationDescription
                 .collect()
         })
         .unwrap_or_default();
+    let aliases = value
+        .get("aliases")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let word = item.get("word")?.as_str()?.to_string();
+                    let source = item
+                        .get("source")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string);
+                    Some(arc::words::Alias { word, source })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(OperationDescription {
         long_name: text(&value, "long_name"),
+        title: text(&value, "title"),
+        sentence: text(&value, "sentence"),
+        aliases,
         summary: text(&value, "summary"),
         reads,
         parameters,

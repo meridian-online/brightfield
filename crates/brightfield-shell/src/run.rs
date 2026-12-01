@@ -39,6 +39,14 @@
 //! variable is left as the parent had it, so an inherited [`ENGINE_ENV`] or the
 //! search path answers.
 //!
+//! FineType's model is handed on the same way. A Protocol that installs
+//! FineType's community extension would otherwise download the extension's
+//! model into the Hugging Face cache, though a packaged build already carries
+//! that model in its bundle, so [`bundled_model_beside`] names it to the child
+//! in [`MODEL_ENV`]. The extension itself is still installed from the
+//! community repository: the bundle's is unsigned, and the DuckDB CLI loads
+//! only signed extensions.
+//!
 //! # Where the record is
 //!
 //! Where `arc run` writes it: `<dir>/build/.arcform/runs/<run_id>.json`, with
@@ -61,6 +69,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+use brightfield_engine::semantic;
 use brightfield_protocol::ContractView;
 
 /// The environment variable that turns this binary into `arc`.
@@ -119,6 +128,52 @@ pub const FINETYPE_ENV: &str = "FINETYPE_BIN";
 pub fn staged_finetype_beside(program: &Path) -> Option<PathBuf> {
     let candidate = program.parent()?.join("../Helpers/finetype");
     candidate.is_file().then_some(candidate)
+}
+
+/// The environment variable the FineType extension reads for its model
+/// directory: the engine's [`semantic::MODEL_DIR_ENV`], which a Protocol's own
+/// `INSTALL finetype FROM community` reads in the DuckDB CLI arc starts, as the
+/// window's own bundle does in process.
+pub const MODEL_ENV: &str = semantic::MODEL_DIR_ENV;
+
+/// The FineType model a packaged build carries beside `program`, when there is
+/// one: the `model/` directory of the bundle [`semantic::bundle_beside`] finds,
+/// so `finetype/model` beside a tarball's executable and
+/// `Contents/Resources/finetype/model` in the app, which the Store's helper in
+/// `Contents/Helpers/` finds at the same depth.
+///
+/// Named to the child so that a Protocol which installs FineType's community
+/// extension classifies with the model already on the analyst's machine
+/// rather than downloading the same one again into the Hugging Face cache.
+/// Measured with the pinned DuckDB CLI on a fresh `HOME`: the community
+/// extension at the pin's version, pointed at the bundle's model, classified a
+/// fixture as it did with the model it downloads, which is the same model at
+/// the same registry revision, and left `~/.cache` absent. A newer
+/// community extension than the pin would read this older model.
+///
+/// The model is named once its files are the ones packaged
+/// ([`semantic::verified_model_dir`]), so a damaged one is not handed on in
+/// place of the one the extension would fetch
+/// (`a_model_the_manifest_contradicts_is_not_handed_on`). That check hashes the model,
+/// so its answer is kept for each bundle for the life of the process.
+///
+/// `None` when no bundle is found or its model fails that check — a `cargo
+/// run` or a test harness — and then the variable is left as the parent had it
+/// (`without_a_bundled_model_the_child_keeps_what_it_inherits`).
+#[must_use]
+pub fn bundled_model_beside(program: &Path) -> Option<PathBuf> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
+    let bundle = semantic::bundle_beside(program)?;
+    let mut verified = VERIFIED
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    verified
+        .entry(bundle)
+        .or_insert_with_key(|bundle| semantic::verified_model_dir(bundle).ok())
+        .clone()
 }
 
 /// The query both DuckDBs answer for `--check-engine`: the release and the
@@ -442,6 +497,54 @@ pub fn whole_run_paths_newest_first(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Read the UTC calendar date recorded in a run contract (`started_at` or
+/// `finished_at`), falling back to the file's modification time.
+fn record_utc_date(path: &Path) -> Option<chrono::NaiveDate> {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Ok(contract) = serde_json::from_str::<brightfield_protocol::Contract>(&text) {
+            for ts in [
+                contract.run.started_at.as_deref(),
+                contract.run.finished_at.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
+                    return Some(dt.with_timezone(&chrono::Utc).date_naive());
+                }
+            }
+        }
+    }
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).date_naive())
+}
+
+/// Whether `dir`'s whole-run records show a prior run on an earlier UTC
+/// calendar day than `current_record` (or today UTC when `current_record` has
+/// no timestamp). Preview runs are excluded.
+#[must_use]
+pub fn has_run_on_earlier_day(dir: &Path, current_record: Option<&Path>) -> bool {
+    let reference_date = current_record
+        .and_then(record_utc_date)
+        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+    let current_canon = current_record.and_then(|p| p.canonicalize().ok());
+    whole_run_paths_newest_first(dir).into_iter().any(|path| {
+        if let Some(curr) = current_record {
+            if path == curr {
+                return false;
+            }
+            if let (Some(ref a), Ok(b)) = (&current_canon, path.canonicalize()) {
+                if *a == b {
+                    return false;
+                }
+            }
+        }
+        record_utc_date(&path).is_some_and(|date| date < reference_date)
+    })
+}
+
 /// What a finished run hands back to the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finished {
@@ -602,6 +705,9 @@ fn arc_command(program: &Path, dir: &Path, args: &[&str]) -> Command {
     }
     if let Some(finetype) = staged_finetype_beside(program) {
         command.env(FINETYPE_ENV, finetype);
+    }
+    if let Some(model) = bundled_model_beside(program) {
+        command.env(MODEL_ENV, model);
     }
     command
 }
@@ -1227,5 +1333,43 @@ echo "${PATH:-unset}|${HOME}|$(pwd -P)|$1 $2 $3 $4|$5|$init|${DUCKDB_AGENT_MODE:
             "of two new streams, the newer"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn has_run_on_earlier_day_distinguishes_same_day_and_prior_day_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = runs_dir(dir.path());
+        std::fs::create_dir_all(&runs).unwrap();
+
+        let write_contract = |name: &str, started_at: &str| -> PathBuf {
+            let p = runs.join(format!("{name}.json"));
+            let body = format!(
+                r#"{{"contract_version":"b5/1","run":{{"run_id":"{name}","protocol":{{"name":"p"}},"started_at":"{started_at}","outcome":"success"}},"assets":[],"steps":[]}}"#
+            );
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+
+        let first = write_contract("run-1", "2026-12-01T01:00:00Z");
+        assert!(!has_run_on_earlier_day(dir.path(), Some(&first)));
+
+        let second_same_day = write_contract("run-2", "2026-12-01T09:00:00Z");
+        assert!(!has_run_on_earlier_day(dir.path(), Some(&second_same_day)));
+
+        // A preview run on an earlier day must not count as a rerun.
+        let preview_earlier = write_contract("run-preview", "2026-11-30T10:00:00Z");
+        mark_preview(
+            dir.path(),
+            &Finished {
+                record: Some(preview_earlier),
+                log: String::new(),
+                succeeded: true,
+            },
+        );
+        assert!(!has_run_on_earlier_day(dir.path(), Some(&second_same_day)));
+
+        // A whole run on an earlier UTC calendar day marks this run as a rerun.
+        let _prior_whole = write_contract("run-0", "2026-11-30T23:59:00Z");
+        assert!(has_run_on_earlier_day(dir.path(), Some(&second_same_day)));
     }
 }
