@@ -525,3 +525,45 @@ fn unkeyed_dev_build_sends_nothing_even_when_enabled() {
     assert_eq!(server.request_count(), 0);
     keyed.shutdown();
 }
+
+#[test]
+fn opt_out_does_not_block_ui_thread_while_request_is_stalled() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stall listener");
+    let addr = listener.local_addr().expect("local_addr");
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    // Accept one connection and hold it open without replying.
+    let held = thread::spawn(move || {
+        let mut streams = Vec::new();
+        let _ = listener.set_nonblocking(true);
+        while !stop_bg.load(Ordering::Relaxed) {
+            if let Ok((s, _)) = listener.accept() {
+                streams.push(s);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(streams);
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), format!("http://{addr}"), false);
+    cfg.request_timeout_secs = 5;
+    let t = Telemetry::open(cfg);
+    t.opt_in();
+    t.record(UsageEvent::ChartExported);
+    // Give the worker a moment to enter the stalled HTTP POST.
+    thread::sleep(Duration::from_millis(50));
+
+    let start = std::time::Instant::now();
+    t.opt_out();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "opt_out blocked for {elapsed:?} while request was stalled"
+    );
+    assert_eq!(t.consent_state(), ConsentState::Disabled);
+    assert_eq!(t.install_id(), None);
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = held.join();
+}

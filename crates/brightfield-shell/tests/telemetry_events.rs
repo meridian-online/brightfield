@@ -1,0 +1,334 @@
+//! End-to-end event-wiring and zero-private-data-leakage tests for opt-in
+//! telemetry driven through a real `MeridianApp` against a local capture server.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use brightfield_shell::design::Mode;
+use brightfield_shell::open_queue::{OpenQueue, OpenRequest};
+use brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR;
+use brightfield_shell::run::Runner;
+use brightfield_shell::telemetry::{Telemetry, TelemetryConfig};
+use brightfield_shell::window::{Boot, MeridianApp};
+
+struct CaptureServer {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    events: Arc<Mutex<Vec<Value>>>,
+    bodies: Arc<Mutex<Vec<String>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl CaptureServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local capture server");
+        listener.set_nonblocking(true).expect("set_nonblocking");
+        let addr = listener.local_addr().expect("local_addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let stop_bg = Arc::clone(&stop);
+        let events_bg = Arc::clone(&events);
+        let bodies_bg = Arc::clone(&bodies);
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => serve_one(&mut stream, &events_bg, &bodies_bg),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            addr,
+            stop,
+            events,
+            bodies,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    fn events(&self) -> Vec<Value> {
+        self.events.lock().unwrap().clone()
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.bodies.lock().unwrap().clone()
+    }
+}
+
+impl Drop for CaptureServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn serve_one(
+    stream: &mut TcpStream,
+    events: &Arc<Mutex<Vec<Value>>>,
+    bodies: &Arc<Mutex<Vec<String>>>,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut raw = Vec::new();
+    let mut header_end = None;
+    let mut buf = [0u8; 4096];
+    while header_end.is_none() {
+        let Ok(n) = stream.read(&mut buf) else { return };
+        if n == 0 {
+            return;
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = Some(pos + 4);
+        }
+    }
+    let header_end = header_end.unwrap();
+    let headers_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let content_len: usize = headers_str
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while raw.len() < header_end + content_len {
+        let Ok(n) = stream.read(&mut buf) else { return };
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let body = String::from_utf8_lossy(&raw[header_end..raw.len().min(header_end + content_len)])
+        .to_string();
+    bodies.lock().unwrap().push(body.clone());
+
+    let mut results = serde_json::Map::new();
+    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+        if let Some(batch) = parsed.get("batch").and_then(Value::as_array) {
+            let mut guard = events.lock().unwrap();
+            for ev in batch {
+                if let Some(uuid) = ev.get("uuid").and_then(Value::as_str) {
+                    results.insert(uuid.to_string(), json!({"result": "ok"}));
+                }
+                guard.push(ev.clone());
+            }
+        }
+    }
+    let resp_body = json!({"results": results}).to_string();
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        resp_body.len(),
+        resp_body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn telemetry_for(config_dir: &Path, server_url: String) -> Telemetry {
+    Telemetry::open(TelemetryConfig {
+        config_dir: config_dir.to_path_buf(),
+        api_key: Some("phc_test_events_key".to_string()),
+        host: server_url,
+        app_version: "0.1.9".to_string(),
+        edition: "full",
+        arch: "aarch64",
+        region: Some("AU".to_string()),
+        managed_off: false,
+        request_timeout_secs: 2,
+        poll_interval: Duration::from_secs(60),
+    })
+}
+
+struct WindowHarness {
+    app: MeridianApp,
+    queue: OpenQueue,
+    ctx: egui::Context,
+    time: f64,
+}
+
+impl WindowHarness {
+    fn new(telemetry: Telemetry, root: &Path) -> Self {
+        let exports_dir = root.join("exports");
+        let protocols_dir = root.join("protocols");
+        let db_dir = root.join("arcform-db");
+        let history_dir = root.join("arcform-history");
+        for d in [&exports_dir, &protocols_dir, &db_dir, &history_dir] {
+            let _ = std::fs::create_dir_all(d);
+        }
+        std::env::set_var(PROTOCOLS_DIR_VAR, &protocols_dir);
+        std::env::set_var("ARCFORM_DB_DIR", &db_dir);
+        std::env::set_var("ARCFORM_HISTORY_DIR", &history_dir);
+
+        let queue = OpenQueue::default();
+        let app = MeridianApp::headless(Boot::empty(), Mode::Light)
+            .opening_from(queue.clone())
+            .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
+            .exporting_pictures_to(exports_dir)
+            .with_telemetry(telemetry);
+        let mut h = Self {
+            app,
+            queue,
+            ctx: egui::Context::default(),
+            time: 0.0,
+        };
+        h.step();
+        h
+    }
+
+    fn step(&mut self) {
+        for _ in 0..3 {
+            self.time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 820.0),
+                )),
+                time: Some(self.time),
+                ..Default::default()
+            };
+            let _ = self.ctx.run_ui(input, |ui| {
+                self.app.draw(ui);
+            });
+        }
+    }
+}
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[test]
+fn undecided_window_emits_zero_requests_when_opening_file_and_chart() {
+    let _guard = serial();
+    let server = CaptureServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("sample.csv");
+    std::fs::write(&csv, "x,y\n1,10\n2,20\n3,30\n").unwrap();
+
+    let t = telemetry_for(&dir.path().join("cfg"), server.url());
+    let mut win = WindowHarness::new(t, dir.path());
+    win.queue.push(OpenRequest::Path(csv));
+    win.step();
+    win.app.telemetry().flush();
+    assert!(server.events().is_empty());
+    win.app.shutdown_telemetry();
+}
+
+#[test]
+fn enabled_window_emits_expected_events_and_leaks_no_private_sentinels() {
+    let _guard = serial();
+    const SENTINEL_FOLDER: &str = "SECRET_FOLDER_X9";
+    const SENTINEL_FILE: &str = "secret_file_q7.csv";
+    const SENTINEL_COL: &str = "SECRET_COL_Z4";
+    const SENTINEL_VAL: &str = "SECRET_VAL_K2";
+
+    let server = CaptureServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let secret_dir = dir.path().join(SENTINEL_FOLDER);
+    std::fs::create_dir_all(&secret_dir).unwrap();
+    let secret_csv = secret_dir.join(SENTINEL_FILE);
+    std::fs::write(
+        &secret_csv,
+        format!("{SENTINEL_COL},amount\n{SENTINEL_VAL},10\n{SENTINEL_VAL}_2,25\n"),
+    )
+    .unwrap();
+    let missing_file = secret_dir.join("missing_secret_q7.parquet");
+
+    let cfg_dir = dir.path().join("cfg");
+    let t = telemetry_for(&cfg_dir, server.url());
+    t.opt_in();
+    let mut win = WindowHarness::new(t, dir.path());
+
+    // 1. Trigger a refused menu command on the front door (Export chart picture requires a chart).
+    win.queue.ask_verb("export-chart-picture");
+    win.step();
+
+    // 2. Open a missing file to trigger file_open_failed without leaking path/name.
+    win.queue.push(OpenRequest::Path(missing_file));
+    win.step();
+
+    // 3. Open the real CSV carrying distinctive sentinel names & cell values.
+    win.queue.push(OpenRequest::Path(secret_csv));
+    win.step();
+
+    // 4. Switch stages via ribbon verbs and export the generated chart as a PNG.
+    win.queue
+        .ask_verb(brightfield_keys::ribbon::Stage::Publish.tab_verb());
+    win.step();
+    win.queue.ask_verb("export-chart-picture");
+    win.step();
+
+    win.app.telemetry().flush();
+
+    let captured = server.events();
+    let event_names: Vec<&str> = captured
+        .iter()
+        .filter_map(|e| e["event"].as_str())
+        .collect();
+
+    assert!(
+        event_names.contains(&"command_refused"),
+        "expected command_refused in {event_names:?}"
+    );
+    assert!(
+        event_names.contains(&"file_open_failed"),
+        "expected file_open_failed in {event_names:?}"
+    );
+    assert!(
+        event_names.contains(&"file_opened"),
+        "expected file_opened in {event_names:?}"
+    );
+    assert!(
+        event_names.contains(&"chart_made"),
+        "expected chart_made in {event_names:?}"
+    );
+    assert!(
+        event_names.contains(&"stage_opened"),
+        "expected stage_opened in {event_names:?}"
+    );
+    assert!(
+        event_names.contains(&"chart_exported"),
+        "expected chart_exported in {event_names:?}"
+    );
+
+    // Verify zero sentinel strings leaked into ANY captured HTTP body or telemetry.log line.
+    let log_text = std::fs::read_to_string(win.app.telemetry().log_path().unwrap()).unwrap();
+    let all_payloads: Vec<String> = server
+        .bodies()
+        .into_iter()
+        .chain(std::iter::once(log_text))
+        .collect();
+    for sentinel in [SENTINEL_FOLDER, SENTINEL_FILE, SENTINEL_COL, SENTINEL_VAL] {
+        for payload in &all_payloads {
+            assert!(
+                !payload.contains(sentinel),
+                "private sentinel {sentinel:?} leaked into telemetry payload:\n{payload}"
+            );
+        }
+    }
+
+    win.app.shutdown_telemetry();
+}

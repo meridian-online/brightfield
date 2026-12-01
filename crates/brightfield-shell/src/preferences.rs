@@ -250,6 +250,7 @@ pub fn body(
             }
             ConsentState::Enabled | ConsentState::Disabled | ConsentState::Undecided => {
                 let is_on = pref.consent == ConsentState::Enabled;
+                let is_undecided = pref.consent == ConsentState::Undecided;
                 let status = if is_on {
                     "Currently sending usage under a random install ID."
                 } else {
@@ -261,7 +262,14 @@ pub fn body(
                     if equal_consent_button(ui, SEND_USAGE_LABEL, !is_on, is_on).clicked() {
                         action = Some(PreferencesAction::EnableTelemetry);
                     }
-                    if equal_consent_button(ui, DONT_SEND_LABEL, is_on, !is_on).clicked() {
+                    if equal_consent_button(
+                        ui,
+                        DONT_SEND_LABEL,
+                        is_on || is_undecided,
+                        !is_on && !is_undecided,
+                    )
+                    .clicked()
+                    {
                         action = Some(PreferencesAction::DisableTelemetry);
                     }
                     if pref.has_log && ui.button(OPEN_LOG_LABEL).clicked() {

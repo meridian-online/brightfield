@@ -122,6 +122,10 @@ struct RuntimeState {
     last_refused: HashMap<(&'static str, &'static str), Instant>,
     /// True once `app_launched` has been emitted for this process.
     launch_emitted: bool,
+    /// In-memory cache of consent and log presence for per-frame UI reads,
+    /// refreshed on door entry, Preferences open, and local mutations.
+    cached_consent: Option<ConsentState>,
+    cached_has_log: bool,
 }
 
 /// Thread-safe, cloneable controller for opt-in usage telemetry.
@@ -159,13 +163,27 @@ impl Telemetry {
     pub fn open(config: TelemetryConfig) -> Self {
         let telemetry_dir = config.config_dir.join(TELEMETRY_DIR_NAME);
         let log = TransparencyLog::new(telemetry_dir.join(LOG_FILE_NAME));
+        let initial_has_log = log.exists();
+        let initial_consent = if config.managed_off {
+            ConsentState::ManagedOff
+        } else {
+            match load_state(&config.config_dir).consent {
+                ConsentChoice::Undecided => ConsentState::Undecided,
+                ConsentChoice::Enabled => ConsentState::Enabled,
+                ConsentChoice::Disabled => ConsentState::Disabled,
+            }
+        };
         let queue = DiskQueue::open(telemetry_dir.join(QUEUE_DIR_NAME)).ok();
         Self {
             inner: Arc::new(Inner {
                 config: Some(config),
                 log: Some(log),
                 queue,
-                runtime: Mutex::new(RuntimeState::default()),
+                runtime: Mutex::new(RuntimeState {
+                    cached_consent: Some(initial_consent),
+                    cached_has_log: initial_has_log,
+                    ..RuntimeState::default()
+                }),
             }),
         }
     }
@@ -214,9 +232,35 @@ impl Telemetry {
         }
     }
 
-    /// Whether the front-door opt-in card should be shown.
+    /// Refresh the in-memory consent and log-existence cache from disk. Called
+    /// when the front door becomes visible or Preferences opens, avoiding disk
+    /// I/O on every frame repaint.
+    pub fn refresh_cache(&self) {
+        let state = self.consent_state();
+        let has_log = self.has_log();
+        let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.cached_consent = Some(state);
+        rt.cached_has_log = has_log;
+    }
+
+    /// Cached consent state for per-frame UI rendering (no disk I/O).
+    pub fn cached_consent_state(&self) -> ConsentState {
+        if self.inner.config.is_none() {
+            return ConsentState::Disabled;
+        }
+        let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.cached_consent.unwrap_or(ConsentState::Disabled)
+    }
+
+    /// Cached `telemetry.log` presence for per-frame UI rendering (no disk I/O).
+    pub fn cached_has_log(&self) -> bool {
+        let rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.cached_has_log
+    }
+
+    /// Whether the front-door opt-in card should be shown (reads in-memory cache).
     pub fn shows_front_door_card(&self) -> bool {
-        self.inner.config.is_some() && self.consent_state() == ConsentState::Undecided
+        self.inner.config.is_some() && self.cached_consent_state() == ConsentState::Undecided
     }
 
     /// Path to `<config_dir>/telemetry/telemetry.log`, if configured.
@@ -314,6 +358,7 @@ impl Telemetry {
         let telemetry_dir = cfg.config_dir.join(TELEMETRY_DIR_NAME);
         let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
         rt.started = true;
+        rt.cached_consent = Some(ConsentState::Enabled);
         if rt.sentinel.is_none() {
             rt.sentinel = ActiveSessionSentinel::acquire(&telemetry_dir, &cfg.app_version);
         }
@@ -330,12 +375,14 @@ impl Telemetry {
             return;
         }
         let _ = clear_install_id_and_disable(&cfg.config_dir);
+        let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.cached_consent = Some(ConsentState::Disabled);
     }
 
     /// Explorer turned usage sending off: persist `Disabled` (clearing the
-    /// install ID), stop and join the sender worker, delete unsent queued
-    /// events and crash sentinels, and append the timestamped opt-out line to
-    /// `telemetry.log`.
+    /// install ID), stop the sender worker without blocking the UI thread on
+    /// an in-flight request, delete unsent queued events and crash sentinels,
+    /// and append the timestamped opt-out line to `telemetry.log`.
     pub fn opt_out(&self) {
         let Some(cfg) = &self.inner.config else {
             return;
@@ -344,13 +391,14 @@ impl Telemetry {
 
         let worker = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.cached_consent = Some(ConsentState::Disabled);
             if let Some(sentinel) = rt.sentinel.take() {
                 sentinel.clean_exit();
             }
             rt.worker.take()
         };
         if let Some(w) = worker {
-            w.stop();
+            w.stop_nonblocking();
         }
 
         let telemetry_dir = cfg.config_dir.join(TELEMETRY_DIR_NAME);
@@ -359,7 +407,10 @@ impl Telemetry {
             let _ = queue.clear_all();
         }
         if let Some(log) = &self.inner.log {
-            let _ = log.append_opt_out(Utc::now());
+            if log.append_opt_out(Utc::now()).is_ok() {
+                let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.cached_has_log = true;
+            }
         }
     }
 
@@ -425,7 +476,13 @@ impl Telemetry {
         };
 
         if let Some(log) = &self.inner.log {
-            let _ = log.append_event_json(&format_log_json_line(&record));
+            if log
+                .append_event_json(&format_log_json_line(&record))
+                .is_ok()
+            {
+                let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.cached_has_log = true;
+            }
         }
         if let Some(queue) = &self.inner.queue {
             let _ = queue.push(&record);
@@ -478,9 +535,10 @@ impl Telemetry {
         }
     }
 
-    /// Clean exit: remove this process's crash sentinel and join the background
-    /// delivery worker without blocking on the network. Any unsent events stay
-    /// in the disk outbox for the next launch.
+    /// Clean exit: remove this process's crash sentinel and signal the
+    /// background delivery worker to stop without blocking the UI thread on
+    /// an in-flight network request. Any unsent events stay in the disk outbox
+    /// for the next launch.
     pub fn shutdown(&self) {
         let worker = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -490,7 +548,7 @@ impl Telemetry {
             rt.worker.take()
         };
         if let Some(w) = worker {
-            w.stop();
+            w.stop_nonblocking();
         }
     }
 

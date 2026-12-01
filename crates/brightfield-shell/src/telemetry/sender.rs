@@ -209,7 +209,20 @@ impl SenderWorker {
         self.flusher().flush();
     }
 
-    /// Signal the worker to stop and join its thread cleanly.
+    /// Signal the worker to stop without blocking the calling thread on an
+    /// in-flight HTTP request. Used from the UI thread (`opt_out`, `shutdown`).
+    pub fn stop_nonblocking(mut self) {
+        {
+            let (lock, cvar) = &*self.wake;
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            state.stop = true;
+            cvar.notify_all();
+        }
+        // Detach the handle so Drop does not block the UI thread.
+        let _ = self.handle.take();
+    }
+
+    /// Signal the worker to stop and join its thread cleanly (for tests).
     pub fn stop(mut self) {
         self.stop_inner();
     }

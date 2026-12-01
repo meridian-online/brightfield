@@ -504,7 +504,7 @@ impl MeridianApp {
         }
         // One operation is made at a time; starting another drops the first,
         // and an ask the spine has open for one.
-        self.drop_making(ctx);
+        self.drop_making_abandoned(ctx);
         self.end_pick(ctx);
         // A field of the foot row writes its own text and a Save records it, so it opens
         // with no description from arc, and in a window with no arc to ask: the operation
@@ -734,8 +734,25 @@ impl MeridianApp {
     /// Stop making the operation and keep no step: the reads end, the grid
     /// goes back to what it showed, and the rail a form moved goes back.
     fn drop_making(&mut self, ctx: &egui::Context) {
-        if self.charts.doc.take_making().is_none() {
+        self.drop_making_inner(ctx, false);
+    }
+
+    /// Stop making the operation because the explorer cancelled, pressed Esc,
+    /// navigated away, or started another operation without applying it.
+    fn drop_making_abandoned(&mut self, ctx: &egui::Context) {
+        self.drop_making_inner(ctx, true);
+    }
+
+    fn drop_making_inner(&mut self, ctx: &egui::Context, abandoned: bool) {
+        let Some(making) = self.charts.doc.take_making() else {
             return;
+        };
+        if abandoned {
+            self.telemetry.record(
+                crate::telemetry::events::UsageEvent::OperationFormAbandoned {
+                    operation_id: making.spec.long_name,
+                },
+            );
         }
         self.operation.reads = None;
         self.operation.in_grid = None;
@@ -826,7 +843,7 @@ impl MeridianApp {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.drop_making(ctx);
+            self.drop_making_abandoned(ctx);
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
@@ -998,7 +1015,7 @@ impl MeridianApp {
             Some(operation_ui::FormEvent::Keep) => {
                 self.keep_making(ctx);
             }
-            Some(operation_ui::FormEvent::Cancel) => self.drop_making(ctx),
+            Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
             _ => {}
         }
         if let Some(making) = self.charts.doc.making_mut() {
@@ -1023,7 +1040,7 @@ impl MeridianApp {
                 || self.graph_on_canvas()
                 || self.charts.doc.foot_asking().is_some();
             if moved {
-                self.drop_making(ctx);
+                self.drop_making_abandoned(ctx);
             }
         }
         let Some(making) = self.charts.doc.making().cloned() else {
