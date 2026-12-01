@@ -242,7 +242,7 @@ pub fn projection(column: &str, derived: &str, step: Step) -> String {
 
 /// The column's span in microseconds, from the `min` and `max` the profile
 /// carries.
-fn span_micros(column: &ColumnProfile) -> Option<i128> {
+pub(crate) fn span_micros(column: &ColumnProfile) -> Option<i128> {
     let lo = micros_since_epoch(column.min.as_deref()?)?;
     let hi = micros_since_epoch(column.max.as_deref()?)?;
     Some((hi - lo).max(0))
@@ -260,7 +260,10 @@ fn micros_since_epoch(rendered: &str) -> Option<i128> {
     if negative {
         written = &written[1..];
     }
-    let (date, rest) = written.split_once(' ').unwrap_or((written, ""));
+    let (date, rest) = written
+        .split_once(' ')
+        .or_else(|| written.split_once('T'))
+        .unwrap_or((written, ""));
     let mut parts = date.split('-');
     let year: i128 = parts.next()?.parse().ok()?;
     let month: i128 = parts.next()?.parse().ok()?;

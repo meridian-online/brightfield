@@ -9381,7 +9381,7 @@ impl MeridianApp {
                                 affordances,
                             );
                             charts.doc.transposed_rows =
-                                draw_row_summaries(ui, charts, rows_body, skip, mode);
+                                draw_row_summaries(ui, charts, rows_body, skip, mode, &held_table);
                             let header = pane_header_of(body, grid_body);
                             canvas_panes = CanvasPanes {
                                 panes: vec![CanvasPane {
@@ -24353,7 +24353,7 @@ fn draw_transposed_pane_group(
         requests,
         affordances,
     );
-    charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, 1, mode);
+    charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, 1, mode, table);
 
     let grid_header = pane_header_of(grid_rect, grid_body);
     let picked = record_layout_switch(ui, charts, grid_header, layout, mode);
@@ -24384,31 +24384,31 @@ fn draw_transposed_pane_group(
     (panes, picked)
 }
 
-/// **The numbers beside each transposed row**, drawn and reported in tile
-/// order — one cell per tile column, the map's pair excluded as it is from the
-/// column beside the hero.
+/// **The numbers beside each transposed row**, drawn as a compact receipt and
+/// reported in tile order — one cell per tile column, the map's pair excluded
+/// as it is from the column beside the hero.
 ///
-/// Each cell is the band's own painter at
-/// [`crate::column_header::GridDensity::Row`], so the leaf,
-/// the storage type, the validity counts, the range and the statistics are the
-/// ones the full band states and no second formatting of them exists. The box
-/// it paints into is derived from the tile's **drawn** rect — the pane's
-/// leading edge across to where the histogram starts, at the histogram's own
-/// top and bottom — so the numbers move with the picture under a scroll
-/// instead of being laid out twice.
+/// Each cell paints through [`crate::receipt::draw_receipt`] at up to
+/// [`crate::receipt::RECEIPT_WIDTH`] points wide, reading the column's
+/// [`brightfield_engine::ColumnProfile`] from `table` (falling back to the
+/// tile's [`crate::one_step::ColumnFacts`] when no profile entry is present).
+/// The box it paints into is derived from the tile's **drawn** rect — the
+/// pane's leading edge across to where the histogram starts, at the
+/// histogram's own top and bottom — so the numbers move with the picture under
+/// a scroll instead of being laid out twice.
 ///
 /// One cell per tiled column, whether or not the scroll has carried it past
 /// the pane's foot: the painter is clipped to the pane, so a row below the
 /// fold paints outside no frame, and the record reads as *where each column
 /// is* with the clip [`crate::column_header::ColumnBandDrawn`] carries
-/// beside it saying how much of it reaches the reader — the standing the
-/// band's own cells are recorded on.
+/// beside it saying how much of it reaches the reader.
 fn draw_row_summaries(
     ui: &egui::Ui,
     charts: &ChartView,
     rows_body: egui::Rect,
     skip: usize,
     mode: Mode,
+    table: &[brightfield_engine::ColumnProfile],
 ) -> Vec<crate::column_header::ColumnBandDrawn> {
     let Some(page) = charts.doc.raster_rect else {
         return Vec::new();
@@ -24416,7 +24416,6 @@ fn draw_row_summaries(
     let views = charts.doc.pane_views;
     let frame =
         crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
-    let facts = charts.doc.column_facts();
     let painter = ui.painter().with_clip_rect(rows_body);
     let mut drawn = Vec::new();
     for (i, column) in charts.doc.tile_columns().iter().enumerate().skip(skip) {
@@ -24431,16 +24430,147 @@ fn draw_row_summaries(
         if cell.width() <= 0.0 {
             continue;
         }
-        drawn.push(crate::column_header::draw_column_band(
-            &painter,
-            cell,
+        let fallback;
+        let profile = match table.iter().find(|p| p.name == column.column) {
+            Some(p) => p,
+            None => {
+                fallback = fallback_profile(column);
+                &fallback
+            }
+        };
+        let glyph = crate::column_header::glyph_for(column);
+        let receipt_rect = egui::Rect::from_min_size(
+            cell.min,
+            egui::vec2(
+                cell.width().min(crate::receipt::RECEIPT_WIDTH),
+                cell.height(),
+            ),
+        );
+        painter.line_segment(
+            [cell.left_bottom(), cell.right_bottom()],
+            egui::Stroke::new(1.0, frame.rule),
+        );
+        painter.line_segment(
+            [cell.right_top(), cell.right_bottom()],
+            egui::Stroke::new(1.0, frame.separator),
+        );
+        let receipt_drawn =
+            crate::receipt::draw_receipt(&painter, receipt_rect, profile, glyph, mode);
+        drawn.push(band_drawn_of_receipt(
             i,
             column,
-            facts.tint_index(column),
+            profile,
+            glyph,
+            cell,
+            painter.clip_rect(),
             &frame,
+            &receipt_drawn,
         ));
     }
     drawn
+}
+
+fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine::ColumnProfile {
+    brightfield_engine::ColumnProfile {
+        name: column.column.clone(),
+        type_name: column.storage.clone(),
+        non_null: column.rows.saturating_sub(column.nulls),
+        nulls: column.nulls,
+        distinct: column.moments.as_ref().map_or(0, |m| m.distinct),
+        min: column.min.clone(),
+        max: column.max.clone(),
+        semantic: match &column.label {
+            Some(label) => brightfield_engine::SemanticType::Labelled {
+                label: label.clone(),
+                confidence: 1.0,
+                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+            },
+            None => brightfield_engine::SemanticType::NotAsked,
+        },
+        moments: column.moments.clone(),
+        temporal: None,
+        top: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn band_drawn_of_receipt(
+    column_index: usize,
+    column: &crate::one_step::ColumnFacts,
+    profile: &brightfield_engine::ColumnProfile,
+    glyph: &str,
+    cell: egui::Rect,
+    clip: egui::Rect,
+    frame: &crate::column_header::ColumnHeaderFrame,
+    drawn: &crate::receipt::ReceiptDrawn,
+) -> crate::column_header::ColumnBandDrawn {
+    let lines = crate::receipt::receipt_lines(profile);
+    let val = |label: &str| -> String {
+        lines
+            .iter()
+            .find(|(k, _)| *k == label)
+            .map_or_else(String::new, |(_, v)| v.clone())
+    };
+    let valid_rect = drawn
+        .entries
+        .iter()
+        .find(|(label, ..)| *label == "valid")
+        .map_or(egui::Rect::NOTHING, |(_, _, lrect, vrect)| {
+            lrect.union(*vrect)
+        });
+    let (lo, hi) = crate::receipt::range_text(profile);
+    let range = (!lo.is_empty() || !hi.is_empty()).then_some((lo, hi));
+    let stats = profile
+        .moments
+        .as_ref()
+        .map(|moments| crate::column_header::BandStats {
+            mean: moments.mean,
+            mean_text: format!("mean {}", val("mean")),
+            nulls: profile.nulls,
+            nulls_text: String::new(),
+            median: moments.median,
+            median_text: format!("median {}", val("median")),
+            sd: moments.sd,
+            sd_text: format!("sd {}", val("sd")),
+            distinct: moments.distinct,
+            distinct_text: format!("{} distinct", val("distinct")),
+        });
+    crate::column_header::ColumnBandDrawn {
+        column: column_index,
+        parts: crate::column_header::BandParts {
+            name: drawn.name_rect.unwrap_or(egui::Rect::NOTHING),
+            kind: drawn.type_rect,
+            missing: valid_rect,
+        },
+        name: column.column.clone(),
+        glyph: glyph.to_owned(),
+        density: frame.density,
+        title: None,
+        title_rect: None,
+        icon: None,
+        cell,
+        clip,
+        extent: frame.extent(),
+        valid: profile.non_null,
+        invalid: 0,
+        missing: profile.nulls,
+        validity: valid_rect,
+        segments: [egui::Rect::NOTHING; 3],
+        count_text: format!("{} valid", crate::receipt::valid_share_text(profile)),
+        rug: None,
+        rug_alphas: Vec::new(),
+        range,
+        range_rects: drawn.range_rects,
+        leaf: Some(crate::receipt::type_label(profile).to_owned()),
+        storage: Some(profile.type_name.clone()),
+        type_rects: drawn.type_rect.map(|r| (r, r)),
+        bars: Vec::new(),
+        stats,
+        stacked: cell.height(),
+        distinct: None,
+        distinct_text: None,
+        distinct_rect: None,
+    }
 }
 
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is

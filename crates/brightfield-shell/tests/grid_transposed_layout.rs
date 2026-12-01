@@ -477,18 +477,22 @@ fn every_transposed_row_states_the_numbers_the_band_states() {
             "{name}'s validity counts do not sum to the sample's 240 rows"
         );
         assert!(
-            row.count_text.ends_with("missing"),
-            "{name}'s validity count reads {:?}",
+            row.count_text.ends_with("valid"),
+            "{name}'s validity share reads {:?}",
             row.count_text
         );
         let stats = row.stats.as_ref().unwrap_or_else(|| {
             panic!("{name} stated no statistics beside its picture");
         });
+        assert!(
+            stats.nulls_text.is_empty(),
+            "{name} still recorded a nulls statistic {:?} beside the receipt's valid share",
+            stats.nulls_text
+        );
         for text in [
             &stats.mean_text,
             &stats.median_text,
             &stats.sd_text,
-            &stats.nulls_text,
             &stats.distinct_text,
         ] {
             assert!(!text.is_empty(), "{name} drew an empty statistic");
