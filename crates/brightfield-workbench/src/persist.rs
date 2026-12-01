@@ -307,10 +307,23 @@ pub struct SavedLayout {
     pub ribbon_collapsed: bool,
 }
 
+/// Parse a lowercase word field leniently so a layout file written by a later
+/// build carrying a word this build does not know still loads cleanly, while
+/// non-string JSON still fails the parse.
+fn deserialise_word<'de, T, D>(d: D, parse: impl FnOnce(&str) -> T) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let word = std::borrow::Cow::<'_, str>::deserialize(d)?;
+    Ok(parse(&word))
+}
+
 /// The field a table's column list is ordered by.
 ///
-/// Spelled in lowercase in a layout file, as the heading says it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Spelled in lowercase in a layout file, as the heading says it. An unknown
+/// word from a future build falls back to [`Self::Index`] so the layout file
+/// still loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SortField {
     /// The file's own column order.
@@ -327,6 +340,19 @@ pub enum SortField {
     Range,
 }
 
+impl<'de> Deserialize<'de> for SortField {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        deserialise_word(d, |word| match word {
+            "index" => Self::Index,
+            "name" => Self::Name,
+            "valid" => Self::Valid,
+            "median" => Self::Median,
+            "range" => Self::Range,
+            _ => Self::Index,
+        })
+    }
+}
+
 /// How a table's column list is ordered: by which field, and which way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -337,11 +363,57 @@ pub struct GridSort {
     pub descending: bool,
 }
 
+/// Which x scale the grid's columns view applies across its histograms.
+///
+/// Spelled in lowercase in a layout file. An unknown word from a future build
+/// falls back to [`Self::Auto`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GridScale {
+    /// Pick log for skewed positive columns and linear for the rest.
+    #[default]
+    Auto,
+    /// Draw every column on a linear axis.
+    Linear,
+    /// Draw positive columns on a logarithmic axis.
+    Log,
+    /// Draw every column on a symmetric-logarithmic axis.
+    Symlog,
+}
+
+impl GridScale {
+    /// All scale choices in the order the pane header switch offers them.
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Linear, Self::Log, Self::Symlog];
+
+    /// The word the switch offers this scale as and the layout file spells it with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Linear => "linear",
+            Self::Log => "log",
+            Self::Symlog => "symlog",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GridScale {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        deserialise_word(d, |word| match word {
+            "auto" => Self::Auto,
+            "linear" => Self::Linear,
+            "log" => Self::Log,
+            "symlog" => Self::Symlog,
+            _ => Self::Auto,
+        })
+    }
+}
+
 /// **Which way a grid pane draws the file it is over** — the file's own rows,
-/// or its tiled columns as rows.
+/// its column list, or its tiled columns as chart rows.
 ///
 /// A file opens on [`Self::Rows`]: the table is what a reader came to the grid
-/// for, and the histograms are one throw of the switch away. `brightfield`'s
+/// for, and the column views are one click away on the switch. `brightfield`'s
 /// shell draws the switch and names this type
 /// `brightfield_shell::app::GridLayout`; it is declared here because
 /// [`Recent`] records it per document, and a persisted record cannot be typed
@@ -351,20 +423,38 @@ pub struct GridSort {
 /// The serialised spelling is [`Self::word`] — the switch's own noun, in the
 /// reader's terms — so a layout file is legible to whoever opens it, and
 /// `a_saved_grid_layout_is_spelled_the_way_the_switch_says_it` pins the two
-/// together.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// together. A legacy `"columns"` value from an earlier build loads as
+/// [`Self::Charts`], and an unknown word from a future build falls back to
+/// [`Self::Rows`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GridLayout {
     /// The file's rows, listed in the grid, under the column header band at
     /// the density the pane's place calls for.
     #[default]
     Rows,
+    /// One line per column with a brushable sparkline, click to open its chart row.
+    List,
     /// One row per tiled column: the column's own histogram tile, re-laid at
-    /// a row's height, with the numbers the full band states beside it.
-    Columns,
+    /// a row's height, with the numbers beside it.
+    Charts,
+}
+
+impl<'de> Deserialize<'de> for GridLayout {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        deserialise_word(d, |word| match word {
+            "rows" => Self::Rows,
+            "list" => Self::List,
+            "charts" | "columns" => Self::Charts,
+            _ => Self::Rows,
+        })
+    }
 }
 
 impl GridLayout {
+    /// Every layout state in the order the pane header switch offers them.
+    pub const ALL: [Self; 3] = [Self::Rows, Self::List, Self::Charts];
+
     /// The word the switch offers this state as, the word a test reads back
     /// off the band, and the word the layout file spells it with. One noun, in
     /// the reader's own terms: what the pane would be a list of.
@@ -372,17 +462,16 @@ impl GridLayout {
     pub const fn word(self) -> &'static str {
         match self {
             Self::Rows => "rows",
-            Self::Columns => "columns",
+            Self::List => "list",
+            Self::Charts => "charts",
         }
     }
 
-    /// The other state — what a click on the control moves to.
+    /// Whether the grid is showing one of the column modes (`List` or `Charts`)
+    /// rather than the table's rows.
     #[must_use]
-    pub const fn other(self) -> Self {
-        match self {
-            Self::Rows => Self::Columns,
-            Self::Columns => Self::Rows,
-        }
+    pub const fn is_columns(self) -> bool {
+        matches!(self, Self::List | Self::Charts)
     }
 }
 
@@ -430,6 +519,16 @@ pub struct Recent {
     /// files were last looking at.
     #[serde(default)]
     pub grid_layout: GridLayout,
+    /// **How this document's columns view is sorted**, shared across the list,
+    /// the chart rows, and the side list. Absent from an older layout file, which
+    /// restores in source order ([`SortField::Index`], ascending).
+    #[serde(default)]
+    pub grid_sort: GridSort,
+    /// **Which x scale this document's columns view applies**, shared across
+    /// the columns view and the side list. Absent from an older layout file,
+    /// which restores to [`GridScale::Auto`].
+    #[serde(default)]
+    pub grid_scale: GridScale,
     // A build that let the grid move to the ledger wrote where it was, as
     // `grid_spot`. The grid lives on the canvas now, and no persisted struct
     // here denies unknown fields, so a file carrying that field still loads and
@@ -496,21 +595,24 @@ impl SavedLayout {
     /// the grid layout are overwritten with what was just seen, because the
     /// older three are by construction the more stale.
     ///
-    /// `grid_layout` is a **parameter** rather than something this reads off
-    /// the existing row, and that is deliberate: the row is rebuilt, so a
-    /// caller that did not pass it would silently reset the document to rows
-    /// on the next save. The compiler asks for it instead.
+    /// `grid_layout`, `grid_sort` and `grid_scale` are **parameters** rather than
+    /// something this reads off the existing row, and that is deliberate: the row
+    /// is rebuilt, so a caller that did not pass them would silently reset the
+    /// document to defaults on the next save. The compiler asks for them instead.
     ///
     /// Trimmed to [`RECENTS_KEPT`] from the tail, so the entry dropped is the
     /// least recently opened one —
     /// `the_recents_list_is_capped_and_most_recent_first` holds the length and
     /// which entry went.
+    #[allow(clippy::too_many_arguments)]
     pub fn remember(
         &mut self,
         id: &str,
         name: &str,
         run: RunState,
         grid_layout: GridLayout,
+        grid_sort: GridSort,
+        grid_scale: GridScale,
         opened_at: u64,
     ) {
         self.recents.retain(|r| r.id != id);
@@ -521,10 +623,29 @@ impl SavedLayout {
                 name: name.to_string(),
                 run,
                 grid_layout,
+                grid_sort,
+                grid_scale,
                 opened_at,
             },
         );
         self.recents.truncate(RECENTS_KEPT);
+    }
+
+    /// Update the remembered grid layout, sort, and scale for `id` if it already
+    /// sits in [`Self::recents`], without altering order or creating an entry for
+    /// an unsaved document.
+    pub fn record_grid_view(
+        &mut self,
+        id: &str,
+        grid_layout: GridLayout,
+        grid_sort: GridSort,
+        grid_scale: GridScale,
+    ) {
+        if let Some(recent) = self.recents.iter_mut().find(|r| r.id == id) {
+            recent.grid_layout = grid_layout;
+            recent.grid_sort = grid_sort;
+            recent.grid_scale = grid_scale;
+        }
     }
 
     /// **Point the rows and the restored documents that name a path inside
@@ -574,6 +695,26 @@ impl SavedLayout {
             .iter()
             .find(|r| r.id == id)
             .map(|r| r.grid_layout)
+    }
+
+    /// How the columns view was sorted for the document `id` names, or `None`
+    /// when no row exists for it.
+    #[must_use]
+    pub fn grid_sort_of(&self, id: &str) -> Option<GridSort> {
+        self.recents
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.grid_sort)
+    }
+
+    /// Which x scale was selected for the document `id` names, or `None` when
+    /// no row exists for it.
+    #[must_use]
+    pub fn grid_scale_of(&self, id: &str) -> Option<GridScale> {
+        self.recents
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.grid_scale)
     }
 
     /// Serialise to pretty JSON.

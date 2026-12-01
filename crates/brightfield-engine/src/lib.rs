@@ -1652,10 +1652,8 @@ impl Session {
         // of an identical predicate by a non-tail source can miss the SQL cache and
         // re-execute — a minor cache-warmth edge, never a wrong result. Linear
         // scan; ≤5 contributors per selection in the corpus.
-        let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| p != &contributor);
         let contributor_key = contributor.clone();
-        entries.push((contributor, predicate));
+        self.set_selection_state(name, contributor, predicate);
 
         // 1b. Automatic pre-aggregation: derive/refresh cube serves for this
         // selection's subscriber marks BEFORE dispatch, so the re-queries
@@ -1731,19 +1729,7 @@ impl Session {
         contributor: ComponentPath,
     ) -> Vec<DispatchResult> {
         // 1. Locate and remove the contributor's slot. Silent no-op on miss.
-        let removed = match self.selection_state.get_mut(name) {
-            Some(entries) => {
-                if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
-                    entries.remove(idx);
-                    true
-                } else {
-                    false
-                }
-            }
-            None => false,
-        };
-
-        if !removed {
+        if !self.clear_selection_state(name, contributor) {
             return Vec::new();
         }
 
@@ -1781,6 +1767,92 @@ impl Session {
         }
 
         results
+    }
+
+    /// Emit the SQL query that [`Self::execute_mark`] would run for `index`
+    /// under the session's current param, selection, and navigation state,
+    /// without executing it against DuckDB.
+    ///
+    /// # Errors
+    ///
+    /// Propagates query-emission failures as [`EngineError::EmitFailed`].
+    pub fn emitted_sql_for_mark(&self, index: usize) -> Result<String, EngineError> {
+        let params = if self.param_state.is_empty() {
+            None
+        } else {
+            Some(&self.param_state)
+        };
+        let selections = self.selection_predicates_for_emit();
+        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
+            None
+        } else {
+            Some(selections.as_slice())
+        };
+        self.emit_for_mark(index, params, selections_ref)
+            .map(|eq| eq.sql)
+            .map_err(|e| EngineError::EmitFailed { cause: e })
+    }
+
+    /// Update `selection_state[name]` for `contributor` without preparing
+    /// pre-aggregation serves or executing subscriber marks.
+    pub fn set_selection_state(
+        &mut self,
+        name: &str,
+        contributor: ComponentPath,
+        predicate: Predicate,
+    ) {
+        let entries = self.selection_state.entry(name.to_string()).or_default();
+        entries.retain(|(p, _)| p != &contributor);
+        entries.push((contributor, predicate));
+    }
+
+    /// Apply a selection update to `selection_state` and prepare pre-aggregation
+    /// serves scoped to `only_marks`, deferring query execution to the caller.
+    pub fn prepare_selection_for(
+        &mut self,
+        name: &str,
+        contributor: ComponentPath,
+        predicate: Predicate,
+        only_marks: &HashSet<usize>,
+    ) {
+        let contributor_key = contributor.clone();
+        self.set_selection_state(name, contributor, predicate);
+        self.preagg_prepare_for(name, &contributor_key, Some(only_marks));
+    }
+
+    /// Retract a contributor's predicate from `selection_state[name]` without
+    /// immediately executing subscriber marks.
+    pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
+        let Some(entries) = self.selection_state.get_mut(name) else {
+            return false;
+        };
+        if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
+            entries.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Update `param_state[name]` without executing subscribers.
+    pub fn set_param_state(&mut self, name: &str, value: SpecValue) {
+        self.param_state.insert(name.to_string(), value);
+    }
+
+    /// Apply a settled navigation extent to `plot` and refresh its cube serves
+    /// when one of `plot`'s marks appears in `only_marks`.
+    pub fn prepare_navigation_for(
+        &mut self,
+        plot: &str,
+        extent: NavigationExtent,
+        only_marks: &HashSet<usize>,
+    ) {
+        self.set_navigation_extent(plot, extent);
+        let touches_active = (0..self.mark_index_map.len())
+            .any(|i| only_marks.contains(&i) && self.mark_plot_path(i).as_deref() == Some(plot));
+        if touches_active {
+            self.preagg_prepare_navigation(plot);
+        }
     }
 
     /// Execute a single mark's query by its depth-first index.
@@ -4360,25 +4432,61 @@ impl<'a> Profiler<'a> {
         columns: &[(String, String)],
         extra: &[String],
     ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
-        let (mut outcome, extras) = self.aggregate_source(name, columns, extra)?;
+        // Bound per-statement column count so very wide tables avoid recursive
+        // SQL parser/binder stack pressure in DuckDB while small tables still
+        // execute as one aggregate pass and one distribution pass.
+        const PROFILE_CHUNK_COLUMNS: usize = 64;
+        let (mut outcome, extras) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
+            self.aggregate_source(name, columns, extra)?
+        } else {
+            let mut combined = Vec::with_capacity(columns.len());
+            let mut row_count = 0;
+            let mut extras_out = Vec::new();
+            for (chunk_idx, chunk) in columns.chunks(PROFILE_CHUNK_COLUMNS).enumerate() {
+                let chunk_extra = if chunk_idx == 0 { extra } else { &[] };
+                let (chunk_outcome, chunk_extras) =
+                    self.aggregate_source(name, chunk, chunk_extra)?;
+                match chunk_outcome {
+                    ProfileOutcome::Profiled {
+                        row_count: rc,
+                        columns: cols,
+                    } => {
+                        if chunk_idx == 0 {
+                            row_count = rc;
+                            extras_out = chunk_extras;
+                        }
+                        combined.extend(cols);
+                    }
+                    other => return Ok((other, chunk_extras)),
+                }
+            }
+            (
+                ProfileOutcome::Profiled {
+                    row_count,
+                    columns: combined,
+                },
+                extras_out,
+            )
+        };
         // The second pass, and the reason it is a second one: which shape a
         // column's distribution takes is decided by the EXACT distinct count,
-        // which the aggregate above is what produces. ONE `GROUP BY` for every
-        // numeric column at once, at the resolution both the bar chart and the
-        // rug are folded out of — a statement per column read the table once
-        // per column, and a table has as many numeric columns as it likes.
+        // which the aggregate above is what produces.
         if let ProfileOutcome::Profiled { columns, .. } = &mut outcome {
             let asks = distribution_asks(columns);
-            if let Some(sql) = Session::distributions_sql(name, &asks) {
-                match self.query(&sql) {
-                    Ok(batches) => {
-                        for (ask, counted) in asks.iter().zip(read_distributions(&batches, &asks)) {
-                            if let Some(moments) = columns[ask.at].moments.as_mut() {
-                                moments.distribution = counted;
+            for chunk in asks.chunks(PROFILE_CHUNK_COLUMNS) {
+                if let Some(sql) = Session::distributions_sql(name, chunk) {
+                    match self.query(&sql) {
+                        Ok(batches) => {
+                            for (ask, counted) in
+                                chunk.iter().zip(read_distributions(&batches, chunk))
+                            {
+                                if let Some(moments) = columns[ask.at].moments.as_mut() {
+                                    moments.distribution = counted;
+                                }
                             }
                         }
+                        Err(e) => return Err(e.to_string()),
                     }
-                    Err(e) => return Err(e.to_string()),
                 }
             }
         }

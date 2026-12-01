@@ -173,6 +173,9 @@ pub struct ProtocolInputs {
     /// The joins the Protocol's model makes between its tables, when its folder
     /// holds a model file: what the spine leads with. `None` otherwise.
     pub model_joins: Option<ModelJoins>,
+    /// Edits noticed between disk models and the adopted run record, and steps
+    /// dragged stale downstream of them.
+    pub edits: EditOverlay,
 }
 
 impl ProtocolInputs {
@@ -212,6 +215,7 @@ impl ProtocolInputs {
             folder_refused: None,
             typed: BTreeMap::new(),
             model_joins: None,
+            edits: EditOverlay::default(),
         }
     }
 
@@ -323,6 +327,23 @@ impl ProtocolInputs {
         }
     }
 
+    /// Compare each SQL step's text on disk against the adopted run record's
+    /// recorded `sql_text` and mark modified steps and downstream dependents
+    /// in [`Self::edits`].
+    pub fn mark_stale_edits(&mut self, disk_sql: &BTreeMap<String, String>) {
+        self.edits = EditOverlay::default();
+        for (step, disk_text) in disk_sql {
+            let Some(ran_text) = self.steps.get(step).and_then(|s| s.sql_text.as_deref()) else {
+                continue;
+            };
+            let disk_norm = disk_text.replace("\r\n", "\n");
+            let ran_norm = ran_text.replace("\r\n", "\n");
+            if disk_norm.trim_end() != ran_norm.trim_end() {
+                self.edits.mark_edited(step.clone(), &self.graph_full);
+            }
+        }
+    }
+
     /// Take on the run `view` records, when it is a run of **this** Protocol's
     /// steps, and say whether it was.
     ///
@@ -365,6 +386,7 @@ impl ProtocolInputs {
         self.steps.clone_from(&view.steps);
         self.run = Some(view.run.clone());
         self.run_is_preview = false;
+        self.edits = EditOverlay::default();
         // The record's sheet lists the steps it ran; a typed step keeps the
         // declaration's row after them, as the spine keeps it at the foot.
         let waiting: Vec<_> = self
@@ -662,6 +684,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         folder_refused: None,
         typed: BTreeMap::new(),
         model_joins: None,
+        edits: EditOverlay::default(),
     })
 }
 
@@ -759,6 +782,7 @@ fn inputs_from(
         folder_refused: None,
         typed: BTreeMap::new(),
         model_joins: None,
+        edits: EditOverlay::default(),
     }
 }
 
@@ -1647,9 +1671,11 @@ pub struct ProtocolModel {
     /// The spec brightfield wrote when a data file was opened, and where it
     /// would be written. `None` for a Protocol read off disk.
     source: Option<OneStepProtocol>,
-    /// The steps arc generated after the load, when the folder holds any. See
+    /// The generated steps in this Protocol, when the folder holds any. See
     /// [`ProtocolInputs::generated`].
     generated: Option<crate::generated::GeneratedProtocol>,
+    /// Disk SQL edits since the adopted run, and steps dragged stale downstream.
+    edits: EditOverlay,
     /// See [`ProtocolInputs::folder_refused`].
     folder_refused: Option<String>,
     /// See [`ProtocolInputs::typed`].
@@ -1756,6 +1782,7 @@ impl ProtocolModel {
             held_chart: None,
             source: inputs.source,
             generated: inputs.generated,
+            edits: inputs.edits,
             folder_refused: inputs.folder_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
@@ -2207,6 +2234,7 @@ impl ProtocolModel {
         self.statuses = view.seam_statuses();
         self.assets.clone_from(&view.assets);
         self.steps.clone_from(&view.steps);
+        self.edits = EditOverlay::default();
         self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
         self.run = Some(view.run.clone());
         let waiting: Vec<StepRow> = self
@@ -2756,21 +2784,23 @@ impl ProtocolModel {
             let typed = step.and_then(|step| self.typed.get(step));
             let struck = step.is_some_and(|step| self.removing.contains(step));
             if let Some(step) = step {
-                let (word, marker) = match typed {
-                    Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
-                    None if row.status == SeamStatus::Ok => {
-                        (status_word(row.status), SpineMarker::Filled)
-                    }
-                    None => (status_word(row.status), SpineMarker::Hollow),
-                };
+                let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+                    run_state_recorded(Some(s.state), s.skip_reason_kind())
+                });
+                let effective = self.edits.apply(step, recorded);
                 // A step made from typed SQL is in no run's record yet.
                 let state = if typed.is_some() {
                     SpineState::NotRun
                 } else {
-                    let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
-                        run_state_recorded(Some(s.state), s.skip_reason_kind())
-                    });
-                    crate::spine::spine_state(row.status, recorded)
+                    crate::spine::spine_state(row.status, effective)
+                };
+                let (word, marker) = match typed {
+                    Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
+                    None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
+                    None if row.status == SeamStatus::Ok => {
+                        (status_word(row.status), SpineMarker::Filled)
+                    }
+                    None => (status_word(row.status), SpineMarker::Hollow),
                 };
                 // What a step that ran made: how many tables.
                 let made = graph
@@ -3296,6 +3326,33 @@ impl ProtocolModel {
     #[must_use]
     pub fn content_hash_of(&self, node: &AssetId) -> Option<&str> {
         self.assets.get(node)?.content_hash.as_deref()
+    }
+
+    /// The stale run state for the step producing `node`, if any.
+    #[must_use]
+    pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
+        let graph = self
+            .graph_collapsed
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?;
+        let step = graph.step.as_ref()?;
+        if self.typed.contains_key(step) {
+            return None;
+        }
+        let status = self
+            .statuses
+            .get(step)
+            .copied()
+            .unwrap_or(SeamStatus::NotRun);
+        if matches!(status, SeamStatus::Running | SeamStatus::Failed) {
+            return None;
+        }
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        let effective = self.edits.apply(step, recorded);
+        effective.is_stale().then_some(effective)
     }
 
     /// The node of the table the step `name` makes, found by its label in the

@@ -102,7 +102,7 @@ fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context) {
         .expect("the grid pane's header band drew a layout switch")
         .states
         .iter()
-        .find(|(state, _)| *state == GridLayout::Columns)
+        .find(|(state, _)| *state == GridLayout::Charts)
         .expect("the switch offers a columns state")
         .1
         .center();
@@ -122,7 +122,7 @@ fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context) {
     }
     assert_eq!(
         app.grid_layout(),
-        GridLayout::Columns,
+        GridLayout::Charts,
         "the click at {at:?} did not throw the switch, so the tile the press \
          below aims at is not on screen"
     );

@@ -43,7 +43,7 @@ pub use layout::ChartLayout;
 pub use mark::{HighlightState, MarkRenderer};
 pub use nearest::{find_nearest, NearestHit, NearestMode};
 pub use scale::{infer_scales_multi, Scale, ScaleSet, ViewExtent};
-pub use scene::{build_chart_scene, build_multi_mark_scene};
+pub use scene::{build_chart_scene, build_multi_mark_scene, PlotAppearance};
 pub use selection::{render_committed_selection, CommittedSelection, Selected};
 pub use title::{grow_margins, grow_margins_at, resolve_titles, ResolvedTitles};
 pub use tooltip::TooltipContent;

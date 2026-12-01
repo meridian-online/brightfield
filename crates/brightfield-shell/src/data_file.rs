@@ -891,6 +891,13 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         (live, columns, dashboard, spec)
     };
 
+    if let Some(placements) = crate::pipeline::wide_hero_placements(
+        dashboard.tiles().len(),
+        dashboard.hero_index().is_some(),
+    ) {
+        let _ = live.set_plot_placements(Some(placements));
+    }
+
     let at = std::time::Instant::now();
     let (composed, composition) = if options.count_scans {
         live.present_counting_scans()
@@ -904,6 +911,10 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
     // from, so the columns the rails list and the columns the tiles draw are
     // one walk over one table rather than two that could disagree.
     let mut protocol = crate::one_step::OneStepProtocol::of(&path, &columns, &dashboard);
+    protocol.type_source.clone_from(&options.type_source);
+    protocol
+        .extension_directory
+        .clone_from(&options.extension_directory);
     // The bundle the types were answered from is also where their display
     // titles are read, so a band names a type only for a session that had one.
     if let Some(TypeSourceSpec::Bundle(dir)) = &options.type_source {
@@ -943,7 +954,7 @@ fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
 
 /// The dashboard [`Dashboard::of`] chooses for `columns`, or, when it has no tile, the sentence
 /// that names each column it left out and why.
-fn dashboard_for(path: &Path, columns: &[ColumnProfile]) -> Result<Dashboard, String> {
+pub(crate) fn dashboard_for(path: &Path, columns: &[ColumnProfile]) -> Result<Dashboard, String> {
     let dashboard = Dashboard::of(path, columns);
     if dashboard.tiles().is_empty() {
         let left: Vec<String> = dashboard
@@ -1054,7 +1065,7 @@ fn write_spec_file(data: &Path, spec: &str) -> Option<PathBuf> {
 /// The engine's own words, prefixed with the path — this is where a file that
 /// is not really a Parquet, or a CSV whose rows do not line up, is caught, and
 /// DuckDB's message is the whole of what the reader needs.
-fn columns_of(path: &Path, options: &OpenOptions) -> Result<Vec<ColumnProfile>, String> {
+pub(crate) fn columns_of(path: &Path, options: &OpenOptions) -> Result<Vec<ColumnProfile>, String> {
     let spec = source_spec(path);
     let parsed = parse_spec(&spec, Format::Yaml)
         .map_err(|e| format!("{}: parse error: {e}", path.display()))?;

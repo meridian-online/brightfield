@@ -642,7 +642,9 @@ fn opening_a_protocol_keeps_its_own_grid_settings_in_recents() {
         id: b_id.clone(),
         name: "second".into(),
         run: RunState::NeverRun,
-        grid_layout: GridLayout::Columns,
+        grid_layout: GridLayout::Charts,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
         opened_at: 1,
     });
     let mut win = Window {
@@ -664,7 +666,7 @@ fn opening_a_protocol_keeps_its_own_grid_settings_in_recents() {
         .clone();
     assert_eq!(
         entry.grid_layout,
-        GridLayout::Columns,
+        GridLayout::Charts,
         "the first Protocol's grid settings were written over the second's"
     );
 }
@@ -687,6 +689,8 @@ fn a_recent_edited_since_its_run_still_reads_stale() {
             name: "edited".into(),
             run,
             grid_layout: Default::default(),
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
             opened_at,
         });
         let mut win = Window {
@@ -1005,6 +1009,8 @@ fn door_tree_with_recents_surface(mode: Mode, name: &str) {
             name: dir.file_name().unwrap().to_string_lossy().into_owned(),
             run: RunState::NeverRun,
             grid_layout: Default::default(),
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
             opened_at: now - ago,
         });
     }

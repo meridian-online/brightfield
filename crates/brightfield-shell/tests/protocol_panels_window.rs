@@ -1243,7 +1243,7 @@ fn a_protocol_panel_opens_beside_the_grid_of_the_table_it_reads() {
     // A panel has no column of tiles to read as rows, so the grid stays a
     // table when the window's grid layout is the transposed one.
     win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Columns);
+        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     win.settle();
     assert_eq!(
         grid_drew(&win),

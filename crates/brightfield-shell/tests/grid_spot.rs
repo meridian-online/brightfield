@@ -325,6 +325,8 @@ fn a_layout_that_kept_the_grid_in_the_ledger_opens_with_it_on_the_canvas() {
         "Housing",
         RunState::NeverRun,
         GridLayout::Rows,
+        Default::default(),
+        Default::default(),
         1_000,
     );
     let mut value: serde_json::Value =

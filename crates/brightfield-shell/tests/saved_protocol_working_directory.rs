@@ -284,14 +284,14 @@ impl Window {
             .expect("the grid pane's header band drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
+            .find(|(state, _)| *state == GridLayout::Charts)
             .expect("the switch offers a columns state")
             .1
             .center();
         self.click(at);
         assert_eq!(
             self.app.grid_layout(),
-            GridLayout::Columns,
+            GridLayout::Charts,
             "the click at {at:?} did not throw the grid's layout switch"
         );
     }
@@ -563,7 +563,7 @@ fn a_protocol_saved_from_a_directory_that_is_removed_still_reopens_with_its_layo
     );
     assert_eq!(
         next.app.grid_layout(),
-        GridLayout::Columns,
+        GridLayout::Charts,
         "the reopened Protocol lost the grid layout it was saved with"
     );
 }
@@ -618,7 +618,7 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
     // still saves a row, and the count is what says whether it saved a second.
     assert_eq!(
         found,
-        GridLayout::Columns,
+        GridLayout::Charts,
         "opened by {spec} from {}, the window did not find the grid layout the \
          Protocol was saved with — the layout keys its row by the path Save wrote",
         other.display()
@@ -633,7 +633,7 @@ fn one_protocol_named_two_ways_is_one_row_and_the_command_line_reopen_finds_its_
     door.click(row.rect.center());
     assert_eq!(
         door.app.grid_layout(),
-        GridLayout::Columns,
+        GridLayout::Charts,
         "the reopen from the door lost the grid layout"
     );
 }
@@ -682,7 +682,9 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
             &base.join("data").join(file).to_string_lossy(),
             "remembered",
             RunState::NeverRun,
-            GridLayout::Columns,
+            GridLayout::Charts,
+            Default::default(),
+            Default::default(),
             1_000,
         );
         cwd.enter(&launch);
@@ -692,7 +694,7 @@ fn the_command_line_finds_the_layout_remembered_under_the_absolute_name() {
         let app = MeridianApp::headless_with_layout(boot, layout, Mode::Light);
         assert_eq!(
             app.grid_layout(),
-            GridLayout::Columns,
+            GridLayout::Charts,
             "{route}, opened by {spec} from {}, did not find the layout remembered under {}",
             launch.display(),
             base.join("data").join(file).display()

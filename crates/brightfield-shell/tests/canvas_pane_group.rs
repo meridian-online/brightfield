@@ -563,17 +563,23 @@ fn the_grid_holds_one_row_per_column_at_one_height_inside_the_pane() {
             columns.body.right()
         );
     }
+    let heading_h = brightfield_shell::column_rows::HEADING_HEIGHT;
+    let under_h = brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
     assert!(
-        (first.top() - columns.body.top()).abs() < 1.0,
-        "the first row's picture starts at {} where the grid pane's content \
-         rect starts at {} — the stack does not begin at the pane's head",
+        (first.top() - (columns.body.top() + heading_h)).abs() < 1.0,
+        "the first row's picture starts at {} where the rows area below the \
+         heading strip starts at {} — the stack does not begin beneath the heading",
         first.top(),
-        columns.body.top()
+        columns.body.top() + heading_h
     );
     assert!(
-        first.height() >= MIN_ROW_HEIGHT - 0.5,
-        "the grid's rows drew {} points high, under the {MIN_ROW_HEIGHT} \
-         point floor, so the page did not grow to hold them",
+        first.height() >= brightfield_shell::dashboard::MIN_COLUMN_TILE_HEIGHT - 0.5,
+        "the grid's tiles drew {} points high, under the tile floor",
+        first.height()
+    );
+    assert!(
+        (first.height() + under_h - MIN_ROW_HEIGHT).abs() < 1.0,
+        "tile height {} + under-tile {under_h} != {MIN_ROW_HEIGHT}",
         first.height()
     );
 }
@@ -601,29 +607,24 @@ fn the_column_scrolls_when_its_tiles_reach_their_floor() {
     let placed = app.composed_plot_rects();
     let stacked = &placed[1..];
     assert_eq!(stacked.len(), fixture_columns().len());
+    let tile_floor = MIN_ROW_HEIGHT - brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
     for (i, tile) in stacked.iter().enumerate() {
         assert!(
-            (tile.height() - MIN_ROW_HEIGHT).abs() < 1.0,
-            "tile {i} drew {} points high where the floor is \
-             {MIN_ROW_HEIGHT} — the column compressed instead of the \
-             page growing",
+            (tile.height() - tile_floor).abs() < 1.0,
+            "tile {i} drew {} points high where the row tile height is \
+             {tile_floor} — the column compressed instead of scrolling",
             tile.height()
         );
     }
-    let spanned = stacked
-        .iter()
-        .map(egui::Rect::bottom)
-        .fold(f32::NEG_INFINITY, f32::max)
-        - stacked
-            .iter()
-            .map(egui::Rect::top)
-            .fold(f32::INFINITY, f32::min);
+    #[allow(clippy::cast_precision_loss)]
+    let spanned = stacked.len() as f32 * MIN_ROW_HEIGHT;
+    let rows_room = columns.body.height() - brightfield_shell::column_rows::HEADING_HEIGHT;
     assert!(
-        spanned > columns.body.height() + 1.0,
-        "the column spans {spanned} points inside a pane {} points tall, so \
+        spanned > rows_room + 1.0,
+        "the rows stack {spanned} points inside a rows area {} points tall, so \
          nothing was scrolled past and this window is not the one this test \
          is about",
-        columns.body.height()
+        rows_room
     );
 }
 
@@ -1056,7 +1057,7 @@ fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::Ra
     let at = switch
         .states
         .iter()
-        .find(|(state, _)| *state == GridLayout::Columns)
+        .find(|(state, _)| *state == GridLayout::Charts)
         .expect("the switch offers a columns state")
         .1
         .center();
@@ -1079,7 +1080,7 @@ fn transpose_the_grid(app: &mut MeridianApp, ctx: &egui::Context, raw: &egui::Ra
     }
     assert_eq!(
         app.grid_layout(),
-        GridLayout::Columns,
+        GridLayout::Charts,
         "the click at {at:?} did not throw the switch — every claim about a \
          scrolling page below would pass for want of a page"
     );
@@ -1382,17 +1383,12 @@ fn the_columns_scroll_stops_at_the_end_of_its_page() {
         .pane("grid")
         .expect("the grid pane drew")
         .body;
-    let page = before
-        .chart_doc()
-        .raster_rect
-        .expect("the page was laid out");
-    let reach = page.height() - columns.height();
+    let row_count = before.chart_doc().transposed_rows.len();
+    let reach =
+        brightfield_shell::column_rows::scroll_reach(columns.width(), columns.height(), row_count);
     assert!(
         reach > 0.0,
-        "the page is {} points tall and the grid pane's content rect {} — \
-         nothing hangs below the fold at this window, so there is no ceiling \
-         to reach",
-        page.height(),
+        "the rows ({row_count}) inside grid pane {} have zero scroll reach",
         columns.height()
     );
 
@@ -1419,14 +1415,14 @@ fn the_columns_scroll_stops_at_the_end_of_its_page() {
         .composed_plot_rects()
         .last()
         .expect("the composition placed its tiles");
+    let last_row_bottom = last.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
     assert!(
-        (last.bottom() - columns.bottom()).abs() < 0.5,
-        "scrolled to the end, the last tile's bottom is at {} and the column \
+        (last_row_bottom - columns.bottom()).abs() < 0.5,
+        "scrolled to the end, the last row's bottom is at {last_row_bottom} and the column \
          pane's content rect ends at {} — the column tore away from the foot \
          of the pane and left {} points of it blank",
-        last.bottom(),
         columns.bottom(),
-        columns.bottom() - last.bottom()
+        columns.bottom() - last_row_bottom
     );
 }
 
@@ -1477,8 +1473,11 @@ fn a_sweep_on_the_column_panes_header_band_lands_on_no_tile() {
             "the column did not scroll, so the band and the page's top are the \
              same place and this test is about neither"
         );
-        let from = egui::pos2(body.center().x - 40.0, y);
-        let to = egui::pos2(body.center().x + 40.0, y);
+        let tile_cx = body.left()
+            + brightfield_shell::receipt::RECEIPT_WIDTH
+            + (body.width() - brightfield_shell::receipt::RECEIPT_WIDTH) / 2.0;
+        let from = egui::pos2(tile_cx - 40.0, y);
+        let to = egui::pos2(tile_cx + 40.0, y);
         frame(
             &mut app,
             vec![
@@ -2852,13 +2851,17 @@ fn the_grid_beneath_the_hero_draws_the_compact_band() {
             "the band names a column the fixture does not have: {}",
             cell.name
         );
-        assert!(
-            cell.glyph == "#" || cell.glyph == "\u{b0}",
+        let want_glyph = if matches!(cell.name.as_str(), "latitude" | "longitude") {
+            "current-location"
+        } else {
+            "hash"
+        };
+        assert_eq!(
+            cell.glyph, want_glyph,
             "every column of this fixture is a number, and two of them are a \
-             coordinate pair, so the glyph is a hash or a degree sign — {} \
+             coordinate pair, so the glyph is hash or current-location — {} \
              drew {:?}",
-            cell.name,
-            cell.glyph
+            cell.name, cell.glyph
         );
         assert_eq!(
             cell.count_text, "0 missing",
@@ -3442,52 +3445,24 @@ fn the_transposed_grid_draws_a_row_for_every_column_of_the_table() {
     );
 }
 
-/// **Every transposed row states its column's finetype leaf and its storage
-/// type, in the ink the reader can see — its leaf at its own end of the row
-/// and its storage type at the other, not one covering for the other's
-/// absence.**
+/// **A transposed row states its column's single type label (its FineType
+/// leaf when labelled, else its DuckDB storage type) inside the ink rect the
+/// receipt records in `parts.kind`.**
 ///
-/// Read as **text off the frame's galleys**, inside each end's own rect, and
-/// each string is checked to be non-empty before it is looked for: the failure
-/// this exists for is the row density quietly dropping down to the compact
-/// branch, which draws no leaf and no storage row, and leaves
-/// `ColumnBandDrawn` reporting a cell that is there. A presence-only check —
-/// "the band drew its cells" — is green over that, and was: the first half
-/// of this work shipped one.
-///
-/// **Each end is read inside its own [`ColumnBandDrawn::type_rects`] rect**,
-/// not anywhere in the row's cell. On this build — no FineType bundle, so
-/// `ColumnFacts::leaf` falls back to the storage type — the two strings are
-/// the same word, and a check that asks "is this string somewhere in the
-/// cell" cannot tell a cell that drew both from one that drew the storage
-/// type at both ends, or once, with no text at the leaf's own position. The
-/// leading rect and the trailing rect are what let the two questions be asked
-/// apart: is the leaf's string among the text painted at the leading edge,
-/// and separately, is the storage type's among what is painted at the
-/// trailing edge. `drawn_cells_in` respects clip rects on top, so what is
-/// counted is what reaches the reader rather than what the painter was
-/// handed.
-///
-/// Watched redden, two mutations. Narrowing `GridDensity::is_full` to
-/// `matches!(self, Self::Full)` — the branch that decides whether a
-/// transposed row states these two facts — fails at the first row's
-/// leading edge with `type_rects` absent. Changing `draw_column_band`'s
-/// `TwoEndedRow` for this row to `leading: ""` — a row that draws its storage
-/// type and not its leaf, while `ColumnFacts` and `ColumnBandDrawn::leaf`
-/// still carry the real one — fails at the first row's leading edge too, with
-/// no paint there to contain it; the prior form of this test, which
-/// looked for each string anywhere in the whole cell, stayed green over that
-/// change on this fixture because the trailing edge's storage-type text
-/// happens to equal the string the leading check was also looking for.
+/// The receipt renders the type once rather than as a two-ended `(leaf,
+/// storage)` row, so `ColumnBandDrawn::type_rects` stays absent,
+/// `ColumnBandDrawn::leaf` carries the drawn label, and `ColumnBandDrawn::storage`
+/// is omitted when a FineType leaf differs from storage or repeats the same
+/// type string when unlabelled.
 #[test]
 fn every_transposed_row_states_its_leaf_and_its_storage_type() {
     let (mut app, ctx, raw) = settled_window_transposed(TRANSPOSED_SCREEN);
     let rows = app.chart_doc().transposed_rows.clone();
-    let facts: Vec<(String, String)> = app
+    let facts: Vec<(bool, String, String)> = app
         .chart_doc()
         .tile_columns()
         .iter()
-        .map(|c| (c.leaf.clone(), c.storage.clone()))
+        .map(|c| (c.label.is_some(), c.leaf.clone(), c.storage.clone()))
         .collect();
     assert_eq!(
         rows.len(),
@@ -3497,7 +3472,7 @@ fn every_transposed_row_states_its_leaf_and_its_storage_type() {
         fixture_columns().len()
     );
     for row in &rows {
-        let (leaf, storage) = facts
+        let (is_labelled, leaf, storage) = facts
             .get(row.column)
             .unwrap_or_else(|| panic!("row {} names a tile the document has", row.column));
         assert!(
@@ -3516,29 +3491,32 @@ fn every_transposed_row_states_its_leaf_and_its_storage_type() {
             row.clip,
             row.cell
         );
-        let (leaf_rect, storage_rect) = row.type_rects.unwrap_or_else(|| {
+        assert!(
+            row.type_rects.is_none(),
+            "the transposed row for {} recorded two-ended type_rects {:?} \
+             instead of the receipt's single type line",
+            row.name,
+            row.type_rects
+        );
+        let type_rect = row.parts.kind.unwrap_or_else(|| {
             panic!(
-                "the transposed row for {} recorded no leaf/storage row, so it \
-                 drew at a density other than the full one",
+                "the transposed row for {} recorded no single type rect in parts.kind",
                 row.name
             )
         });
-        let leading = drawn_cells_in(&mut app, &ctx, &raw, leaf_rect);
+        let painted = drawn_cells_in(&mut app, &ctx, &raw, type_rect);
         assert!(
-            leading.iter().any(|(_, t)| t.contains(leaf.as_str())),
-            "the transposed row for {} drew {leading:?} at its leading edge \
-             {leaf_rect:?}, and its finetype leaf {leaf:?} is not among them \
-             — the row states its storage type and not what its column means",
+            painted.iter().any(|(_, t)| t.contains(leaf.as_str())),
+            "the transposed row for {} drew {painted:?} inside type rect \
+             {type_rect:?}, and its receipt type {leaf:?} is not among them",
             row.name
         );
-        let trailing = drawn_cells_in(&mut app, &ctx, &raw, storage_rect);
-        assert!(
-            trailing.iter().any(|(_, t)| t.contains(storage.as_str())),
-            "the transposed row for {} drew {trailing:?} at its trailing edge \
-             {storage_rect:?}, and its storage type {storage:?} is not among \
-             them",
-            row.name
-        );
+        assert_eq!(row.leaf.as_deref(), Some(leaf.as_str()));
+        if *is_labelled {
+            assert_eq!(row.storage, None);
+        } else {
+            assert_eq!(row.storage.as_deref(), Some(storage.as_str()));
+        }
     }
 }
 

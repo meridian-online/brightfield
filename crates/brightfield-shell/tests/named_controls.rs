@@ -443,7 +443,7 @@ fn with_the_graph_on_the_canvas_every_control_still_carries_a_name() {
 
     // The grid pane is not drawn on this branch, so neither is its layout
     // switch, however recently it was.
-    for layout in [GridLayout::Rows, GridLayout::Columns] {
+    for layout in GridLayout::ALL {
         let word = layout.word();
         let stale: Vec<_> = live
             .app

@@ -38,7 +38,6 @@
 
 use std::path::{Path, PathBuf};
 
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::EDITOR;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -215,48 +214,17 @@ impl Session {
         }
     }
 
-    /// Put the grid in its columns layout, the one where each histogram tile
-    /// is on screen with its switch — `tests/chart_save_unsaved_mark.rs`'s
-    /// `transpose`.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile through the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self.plot_of(column);
+        assert!(self
             .app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .chart_doc_mut()
+            .set_plot_scale(plot, PlotAxis::X, kind));
+        self.settle();
         assert!(
             self.marked(),
-            "the click at {at:?} did not throw {column}'s switch: the title is {:?}",
+            "setting {column}'s x scale to {kind:?} left the title unmarked: {:?}",
             self.title()
         );
     }
@@ -477,7 +445,6 @@ fn assert_saved_as_the_generated_text_plus(session: &mut Session, expected: &str
 #[test]
 fn a_switch_thrown_before_save_is_written_beside_the_protocol_as_one_line() {
     let mut session = Session::open("ac1-gesture");
-    session.transpose();
     session.throw("population", ScaleType::Log);
 
     assert_saved_as_the_generated_text_plus(&mut session, "xScale: log");
@@ -528,7 +495,6 @@ fn two_saves_with_a_note_between(
 #[test]
 fn a_note_typed_into_the_chart_file_survives_the_next_save() {
     let mut session = Session::open("ac2");
-    session.transpose();
     two_saves_with_a_note_between(
         &mut session,
         |s| s.throw("population", ScaleType::Log),
@@ -557,7 +523,6 @@ fn the_normalise_switch_changes_the_one_stack_offset_line_on_each_save() {
 #[test]
 fn a_save_places_only_the_edits_made_since_the_last_one() {
     let mut session = Session::open("since-last");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     let saved = session.chart_text();
@@ -628,7 +593,6 @@ fn a_save_with_no_edit_leaves_a_chart_file_that_is_there_byte_identical() {
 #[test]
 fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
     let mut session = Session::open("ac5-clears");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     assert!(session.marked(), "the switch left the title unmarked");
 
@@ -653,7 +617,6 @@ fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
 #[test]
 fn a_save_that_could_not_write_the_chart_keeps_the_mark_and_says_why() {
     let mut session = Session::open("ac5-keeps");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     let blocker = session.folder.join("dashboards");
     std::fs::write(&blocker, "not a folder").expect("a file where dashboards/ belongs");
@@ -722,7 +685,6 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
     let mut session = Session::open("ac5-write");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     let dashboards = session.folder.join("dashboards");
     std::fs::create_dir_all(&dashboards).expect("dashboards/");
@@ -786,7 +748,6 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
 #[test]
 fn a_chart_file_that_lost_the_plot_is_left_byte_identical_and_the_edit_is_named() {
     let mut session = Session::open("ac6");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     assert!(!session.marked());
@@ -840,7 +801,6 @@ fn opening_a_data_file_and_closing_it_without_a_save_writes_nothing_beside_it() 
     let mut session = Session::open("ac7");
     assert_eq!(session.files(), vec![HOUSING_FILE.to_string()]);
 
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.settle();
 
@@ -867,7 +827,6 @@ fn absolute(path: &Path) -> PathBuf {
 #[test]
 fn after_a_save_the_editor_pane_shows_the_saved_chart_file() {
     let mut session = Session::open("ac8");
-    session.transpose();
     let scratch = session
         .app
         .chart_doc()

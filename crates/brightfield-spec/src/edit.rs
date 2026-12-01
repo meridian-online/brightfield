@@ -276,6 +276,22 @@ impl ChartEdit {
         }
     }
 
+    /// Mutable access to the plot-node path this edit targets.
+    pub fn plot_path_mut(&mut self) -> &mut ComponentPath {
+        match self {
+            ChartEdit::ChangeMarkType { plot, .. }
+            | ChartEdit::AddMark { plot, .. }
+            | ChartEdit::SetChannel { plot, .. }
+            | ChartEdit::RemoveMark { plot, .. }
+            | ChartEdit::InsertMark { plot, .. }
+            | ChartEdit::SetPlotAttribute { plot, .. }
+            | ChartEdit::RemovePlotAttribute { plot, .. }
+            | ChartEdit::AddColourLegend { plot }
+            | ChartEdit::RemoveColourLegend { plot }
+            | ChartEdit::PlaceColourLegend { plot, .. } => plot,
+        }
+    }
+
     /// The edit's kind as the command log spells it (`change-mark-type`,
     /// `set-plot-attribute`), with no target and no value — the head of
     /// [`ChartEdit::summary`], and the name a refusal of the whole kind gives.
