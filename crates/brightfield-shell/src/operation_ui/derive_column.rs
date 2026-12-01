@@ -171,7 +171,6 @@ static UI: OperationUi = OperationUi {
         Start::Header(HeaderPart::Menu),
         Start::Header(HeaderPart::NewColumn),
     ],
-    menu_words: "Add a column from this one",
     begin,
     keeps: Keeps::OnEnter,
     field: Some(InPlace {

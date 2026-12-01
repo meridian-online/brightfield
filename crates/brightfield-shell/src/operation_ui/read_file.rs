@@ -19,7 +19,10 @@ use super::{Begin, By, Draft, Keeps, NameRule, OperationUi, Stage, Start};
 /// No draft: the browser adds the file, and the window opens the browser for
 /// this operation before a draft would begin.
 fn begin(_: &Begin<'_>) -> Result<Draft, String> {
-    Err("Add sources brings a file in through the sources browser.".to_string())
+    Err(format!(
+        "{} brings a file in through the sources browser.",
+        super::title("read-file")
+    ))
 }
 
 static UI: OperationUi = OperationUi {
@@ -29,7 +32,6 @@ static UI: OperationUi = OperationUi {
     // The ribbon's icon for the same command.
     icon: "database",
     starts: &[Start::SourcesBrowser],
-    menu_words: "Add sources",
     begin,
     keeps: Keeps::OnEnter,
     field: None,

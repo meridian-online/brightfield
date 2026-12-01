@@ -148,7 +148,7 @@ fn no_matching_table(spec: &OperationUi) -> String {
 fn shares_no_column(spec: &OperationUi, table: &str, in_front: &str) -> String {
     format!(
         "{table} shares no column with {in_front}: {} matches columns by name.",
-        operation_ui::label(spec.long_name)
+        operation_ui::title(spec.long_name)
     )
 }
 
@@ -391,7 +391,7 @@ impl MeridianApp {
         let Some(runner) = self.runner.clone() else {
             return Err(format!(
                 "{} records through arc, and this window was started without it.",
-                operation_ui::label(long_name)
+                operation_ui::title(long_name)
             ));
         };
         let descriptions = self.descriptions.get_or_insert_with(Descriptions::default);
@@ -504,7 +504,7 @@ impl MeridianApp {
         }
         // One operation is made at a time; starting another drops the first,
         // and an ask the spine has open for one.
-        self.drop_making(ctx);
+        self.drop_making_abandoned(ctx);
         self.end_pick(ctx);
         // A field of the foot row writes its own text and a Save records it, so it opens
         // with no description from arc, and in a window with no arc to ask: the operation
@@ -517,7 +517,7 @@ impl MeridianApp {
                 if self.charts.doc.grid_cursor.is_some()
                     && !self.charts.doc.put_grid_cursor_on_column(column)
                 {
-                    let words = operation_ui::label(spec.long_name);
+                    let words = operation_ui::title(spec.long_name);
                     self.say_operation(ctx, operation_ui::header::not_shown(&words, column));
                     return false;
                 }
@@ -734,8 +734,25 @@ impl MeridianApp {
     /// Stop making the operation and keep no step: the reads end, the grid
     /// goes back to what it showed, and the rail a form moved goes back.
     fn drop_making(&mut self, ctx: &egui::Context) {
-        if self.charts.doc.take_making().is_none() {
+        self.drop_making_inner(ctx, false);
+    }
+
+    /// Stop making the operation because the explorer cancelled, pressed Esc,
+    /// navigated away, or started another operation without applying it.
+    fn drop_making_abandoned(&mut self, ctx: &egui::Context) {
+        self.drop_making_inner(ctx, true);
+    }
+
+    fn drop_making_inner(&mut self, ctx: &egui::Context, abandoned: bool) {
+        let Some(making) = self.charts.doc.take_making() else {
             return;
+        };
+        if abandoned {
+            self.telemetry.record(
+                crate::telemetry::events::UsageEvent::OperationFormAbandoned {
+                    operation_id: making.spec.long_name,
+                },
+            );
         }
         self.operation.reads = None;
         self.operation.in_grid = None;
@@ -826,7 +843,7 @@ impl MeridianApp {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            self.drop_making(ctx);
+            self.drop_making_abandoned(ctx);
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
@@ -998,7 +1015,7 @@ impl MeridianApp {
             Some(operation_ui::FormEvent::Keep) => {
                 self.keep_making(ctx);
             }
-            Some(operation_ui::FormEvent::Cancel) => self.drop_making(ctx),
+            Some(operation_ui::FormEvent::Cancel) => self.drop_making_abandoned(ctx),
             _ => {}
         }
         if let Some(making) = self.charts.doc.making_mut() {
@@ -1023,7 +1040,7 @@ impl MeridianApp {
                 || self.graph_on_canvas()
                 || self.charts.doc.foot_asking().is_some();
             if moved {
-                self.drop_making(ctx);
+                self.drop_making_abandoned(ctx);
             }
         }
         let Some(making) = self.charts.doc.making().cloned() else {
@@ -1131,7 +1148,10 @@ impl MeridianApp {
             .find(|s| matches!(s, Start::Header(part) if *part == hit.part || hit.verb.is_some()))
             .or_else(|| hit.verb.and(spec.starts.first().copied()))
             .unwrap_or(Start::Header(hit.part));
-        self.start_operation(ctx, spec, start, hit.column.clone());
+        let dispatch = self.dispatch_context();
+        if self.start_operation(ctx, spec, start, hit.column.clone()) {
+            self.teach_for_verb(ctx, spec.verb, dispatch);
+        }
     }
 
     /// Open the Inspector rail on its Operation section for a form, remembering how the rail
@@ -1611,7 +1631,7 @@ impl MeridianApp {
                     } else {
                         Some(format!(
                             "{} reads one table: press Enter to take the one under the cursor.",
-                            operation_ui::label(picking.spec.long_name)
+                            operation_ui::title(picking.spec.long_name)
                         ))
                     };
                     if let Some(why) = why {
@@ -1693,7 +1713,7 @@ impl MeridianApp {
         let picking = self.operation.picking.as_ref()?;
         Some(format!(
             "{}: pick a table in the spine \u{b7} {} next \u{b7} {} previous \u{b7} {} add to a list \u{b7} {} take \u{b7} {} back",
-            operation_ui::label(picking.spec.long_name),
+            operation_ui::title(picking.spec.long_name),
             pick_keys_of("pick-next-table"),
             pick_keys_of("pick-previous-table"),
             pick_keys_of("add-table-to-pick"),

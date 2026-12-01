@@ -82,6 +82,41 @@ impl Window {
         )
     }
 
+    fn live_chart(fixture: &str) -> Self {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(fixture);
+        let (live, composed) =
+            brightfield_shell::pipeline::live_spec(path.to_str().expect("utf-8 example path"))
+                .unwrap_or_else(|e| panic!("{fixture} loads live: {e}"));
+        let mut boot = Boot::charts(composed);
+        boot.live = Some(live);
+        boot.spec_path = Some(path);
+        Self::over(boot, default_layout())
+    }
+
+    fn still_chart(fixture: &str) -> Self {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(fixture);
+        let composed =
+            brightfield_shell::pipeline::compose_spec(path.to_str().expect("utf-8 example path"))
+                .unwrap_or_else(|e| panic!("{fixture} composes: {e}"));
+        Self::over(Boot::charts(composed), default_layout())
+    }
+
+    /// Press `⌘\` (`split-canvas`) and settle the window.
+    fn press_split(&mut self) {
+        self.run(vec![egui::Event::Key {
+            key: egui::Key::Backslash,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        self.settle();
+    }
+
     /// One frame, and the text it handed the painter.
     fn run(&mut self, events: Vec<egui::Event>) -> Vec<(egui::Pos2, String)> {
         let raw = egui::RawInput {
@@ -416,7 +451,7 @@ fn no_chrome_ink_is_drawn_inside_the_heros_data_area() {
             }
             let status = win.rect(STATUS_BAND);
             let said = win.words_in(status);
-            let count = format!("{rows} of {rows} rows");
+            let count = format!("{rows} rows");
             assert!(
                 said.contains(&count),
                 "{file}: the status band reads {said:?}, \
@@ -426,4 +461,160 @@ fn no_chrome_ink_is_drawn_inside_the_heros_data_area() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_live_standalone_chart_opens_as_one_pane_and_splits_on_demand() {
+    let mut win = Window::live_chart("scatter.yaml");
+    assert!(!win.app.has_protocol_to_save());
+    assert!(
+        win.pane_names().is_empty(),
+        "a standalone chart opens as one pane, not a split: {:?}",
+        win.pane_names()
+    );
+    assert!(
+        win.app.chart_doc().grid_drawn().is_none(),
+        "no grid draws before Split"
+    );
+
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+    assert!(
+        win.app.chart_doc().grid_drawn().is_some(),
+        "Split draws the live chart's rows beside it"
+    );
+    let grid = win
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("the grid pane drew");
+    let head = win.table_head();
+    assert!(
+        grid.body.contains(head.center()),
+        "the grid's header cell {head:?} landed outside the grid pane {:?}",
+        grid.body
+    );
+
+    win.press_split();
+    assert!(
+        win.pane_names().is_empty(),
+        "a second Split closes the standalone split back to one pane: {:?}",
+        win.pane_names()
+    );
+    assert!(
+        win.app.chart_doc().grid_drawn().is_none(),
+        "the grid stops drawing once the split closes"
+    );
+}
+
+#[test]
+fn closing_a_standalone_split_from_the_grid_clears_grid_focus_and_foot_prompt() {
+    use brightfield_keys::activity::SPLIT_CANVAS;
+    use brightfield_shell::app::CHART;
+    use brightfield_shell::data_grid::{GridCursor, DATA};
+    use brightfield_shell::grid_foot::FootField;
+    use brightfield_workbench::PaneKey;
+
+    let mut win = Window::live_chart("scatter.yaml");
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+
+    assert!(win.app.focus_pane(PaneKey::new(DATA)));
+    win.app.chart_doc_mut().grid_cursor = Some(GridCursor { row: 0, col: 0 });
+    win.app.chart_doc_mut().ask_where_at_cursor();
+    win.settle();
+    assert_eq!(win.app.focused_pane(), Some(PaneKey::new(DATA)));
+    assert_eq!(
+        win.app.chart_doc().foot_asking().map(|(f, _)| f),
+        Some(FootField::Where)
+    );
+
+    // Invoking Split from the menu or ribbon while DATA holds focus and its
+    // foot-row prompt is open closes back to the chart, moves focus off DATA,
+    // and cancels the foot prompt.
+    win.app.open_queue().ask_verb(SPLIT_CANVAS);
+    win.settle();
+    assert!(
+        win.pane_names().is_empty(),
+        "Split closed the grid back to the chart alone: {:?}",
+        win.pane_names()
+    );
+    assert_eq!(
+        win.app.focused_pane(),
+        Some(PaneKey::new(CHART)),
+        "closing a standalone split from the grid moves focus back to the chart"
+    );
+    assert_eq!(
+        win.app.chart_doc().foot_asking(),
+        None,
+        "closing a standalone split cancels any open foot-row prompt"
+    );
+}
+
+#[test]
+fn a_non_live_standalone_chart_refuses_split_and_stays_one_pane() {
+    let mut win = Window::still_chart("scatter.yaml");
+    assert!(win.pane_names().is_empty());
+
+    win.press_split();
+    assert!(
+        win.pane_names().is_empty(),
+        "a still standalone chart must not open an empty split"
+    );
+    assert_eq!(
+        win.app.menu_said(),
+        Some(brightfield_shell::window::SPLIT_NEEDS)
+    );
+}
+
+#[test]
+fn a_live_multi_plot_standalone_spec_splits_with_its_rows_and_closes() {
+    let mut win = Window::live_chart("dashboard.yaml");
+    assert!(
+        win.pane_names().is_empty(),
+        "a multi-plot standalone spec opens as one pane"
+    );
+
+    win.press_split();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+    assert!(
+        win.app.chart_doc().grid_drawn().is_some(),
+        "Split draws rows beside a multi-plot standalone spec"
+    );
+
+    win.press_split();
+    assert!(win.pane_names().is_empty());
+    assert!(win.app.chart_doc().grid_drawn().is_none());
+}
+
+#[test]
+fn document_transitions_keep_protocol_split_open_and_standalone_unsplit() {
+    let scatter =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/scatter.yaml");
+    let scatter_str = scatter.to_str().expect("utf-8 scatter path").to_string();
+    let csv = housing();
+    let csv_str = csv.to_str().expect("utf-8 csv path").to_string();
+
+    // Starting from a split data-file Protocol, opening a standalone chart
+    // lands unsplit.
+    let mut win = Window::housing();
+    assert_eq!(win.pane_names(), vec!["map", "grid"]);
+
+    win.app.open_protocol_path(&win.ctx, &scatter_str);
+    win.settle();
+    assert!(
+        win.pane_names().is_empty(),
+        "opening a standalone chart after a split Protocol starts unsplit: {:?}",
+        win.pane_names()
+    );
+
+    // Starting from an unsplit standalone chart, opening a data-file Protocol
+    // lands split as before.
+    win.app.open_protocol_path(&win.ctx, &csv_str);
+    win.settle();
+    assert_eq!(
+        win.pane_names(),
+        vec!["map", "grid"],
+        "opening a data-file Protocol after a standalone chart starts split"
+    );
 }

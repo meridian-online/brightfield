@@ -362,7 +362,9 @@ const SIXTEEN_DIGIT_SCALES: [(&str, usize); 2] = [
 /// maximum, the pivot of a diverging scale, the minimum.
 fn values_top_down(legend: &LegendSpec) -> Vec<f64> {
     match legend {
-        LegendSpec::Sequential { min, max, .. } => vec![*max, *min],
+        LegendSpec::Sequential { min, max, .. } | LegendSpec::Log { min, max, .. } => {
+            vec![*max, *min]
+        }
         LegendSpec::Diverging {
             min, max, pivot, ..
         } => vec![*max, *pivot, *min],

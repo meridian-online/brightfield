@@ -1575,6 +1575,9 @@ pub struct ProtocolModel {
     run: Option<RunView>,
     /// Whether `run` is a preview — see [`ProtocolInputs::run_is_preview`].
     run_is_preview: bool,
+    /// Each step's line as it finished on the live stream; see
+    /// [`ProtocolModel::push_step_line`].
+    step_lines: Vec<String>,
     /// What the last run started from this window printed — see
     /// [`ProtocolModel::run_log`].
     run_log: Option<String>,
@@ -1770,6 +1773,7 @@ impl ProtocolModel {
             steps: inputs.steps,
             run: inputs.run,
             run_is_preview: inputs.run_is_preview,
+            step_lines: Vec::new(),
             run_log: None,
             run_log_unrecorded: false,
             columns: inputs.columns,
@@ -2252,6 +2256,45 @@ impl ProtocolModel {
         true
     }
 
+    /// The per-step lines recorded as steps finished during the current or
+    /// last run; see [`Self::push_step_line`].
+    #[must_use]
+    pub fn step_lines(&self) -> &[String] {
+        &self.step_lines
+    }
+
+    /// Append one step's completion line to the console's run log.
+    ///
+    /// Called during a run as each step turns terminal on the live stream, and
+    /// again to restore those lines onto the reloaded model when the run lands.
+    /// Clears any earlier run's captured log so [`Self::latest_log_entry`]
+    /// reports the live step line until the finished run's log arrives.
+    pub fn push_step_line(&mut self, line: String) {
+        self.run_log = None;
+        self.run_log_unrecorded = false;
+        self.step_lines.push(line);
+    }
+
+    /// Clear any previous run's step lines and captured log when a new run
+    /// begins.
+    pub fn begin_run_log(&mut self) {
+        self.step_lines.clear();
+        self.run_log = None;
+        self.run_log_unrecorded = false;
+    }
+
+    /// Clear accumulated step lines before replacing them from a landed run.
+    pub fn clear_step_lines(&mut self) {
+        self.step_lines.clear();
+    }
+
+    /// Whether the console is showing live step lines from a run whose
+    /// captured log has not landed yet.
+    #[must_use]
+    pub fn has_live_step_lines(&self) -> bool {
+        !self.step_lines.is_empty() && self.run_log.is_none()
+    }
+
     /// What the last run started from this window printed, when this window
     /// started one.
     ///
@@ -2259,14 +2302,16 @@ impl ProtocolModel {
     /// [`ProtocolInputs`]: the inputs are what is on disk, and `arc` writes a
     /// contract and a status stream and no log. So a document opened from a
     /// record has a run and no log, and the Log pane draws the run's header
-    /// alone; a document whose run was taken in this window draws the header
-    /// and what the run printed, which is where a failed step's error text is.
+    /// alone; a document whose run was taken in this window draws the header,
+    /// any live step lines, and what the run printed, which is where a failed
+    /// step's error text is.
     #[must_use]
     pub fn run_log(&self) -> Option<&str> {
         self.run_log.as_deref()
     }
 
     /// Keep `log` as what the last run printed — see [`Self::run_log`].
+    /// Step lines pushed during the run stay ahead of it in the Run log pane.
     pub fn set_run_log(&mut self, log: String) {
         self.run_log = Some(log);
         self.run_log_unrecorded = false;
@@ -2320,11 +2365,13 @@ impl ProtocolModel {
     /// **The console's latest entry**: the one line its strip carries, open
     /// or collapsed.
     ///
-    /// The run's state, `last run · <word>`, read off the run record, which is
-    /// the one typed source for it. Where the last run taken in this window
-    /// ended before `arc` wrote a record, the log's last line instead, even
-    /// over an earlier run's record: that record is not this run's, and the
-    /// log says why this one stopped.
+    /// While a run is streaming step lines, the newest step line (`load · ok`,
+    /// or `load · ok · 1.2s` when the stream supplies a duration).
+    /// Otherwise the run's state, `last run · <word>`, read off the run record,
+    /// which is the one typed source for it. Where the last run taken in this
+    /// window ended before `arc` wrote a record, the log's last line instead,
+    /// even over an earlier run's record: that record is not this run's, and
+    /// the log says why this one stopped.
     ///
     /// `None` for a Protocol with **no steps**, which is what a composed
     /// dashboard's window holds: a run of no steps has no state worth a line,
@@ -2334,10 +2381,18 @@ impl ProtocolModel {
         if self.sheet.is_empty() {
             return None;
         }
+        if self.has_live_step_lines() {
+            return self.step_lines.last().cloned();
+        }
         let logged = self
             .run_log()
             .filter(|_| self.run.is_none() || self.run_log_unrecorded)
-            .and_then(|log| log.lines().map(str::trim).rfind(|line| !line.is_empty()));
+            .and_then(|log| log.lines().map(str::trim).rfind(|line| !line.is_empty()))
+            .or_else(|| {
+                (self.run.is_none() || self.run_log_unrecorded)
+                    .then(|| self.step_lines.last().map(String::as_str))
+                    .flatten()
+            });
         Some(logged.map_or_else(
             || format!("{} \u{b7} {}", self.last_run_label(), self.last_run_word()),
             str::to_owned,
@@ -3783,6 +3838,22 @@ impl ProtocolModel {
             }
         };
         Some(vec![made_by, asset.label.clone()])
+    }
+
+    /// The display label of `node` in the collapsed graph, falling back to its
+    /// raw id when absent.
+    #[must_use]
+    pub fn node_label<'a>(&'a self, node: &'a AssetId) -> &'a str {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .map_or(node.as_str(), |n| n.label.as_str())
+    }
+
+    /// The measured row count of `node`, when a run recorded one.
+    #[must_use]
+    pub fn node_row_count(&self, node: &AssetId) -> Option<u64> {
+        self.assets.get(node).and_then(|meta| meta.row_count)
     }
 
     /// The pane header's right end for `node`: its kind, then its rows when a
@@ -6639,14 +6710,15 @@ impl Item<ProtocolDoc> for InspectorPane {
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         let facts = doc.model.inspector(doc.canvas_holds.node());
         let mode = cx.mode;
-        // The hint band draws while the graph is on the canvas, and the key feed
-        // runs under that condition plus no overlay open. With an overlay open the
-        // hint band still reads `y yank` and this clause is still drawn while the
-        // key goes to the overlay: the same exposure for both, kept deliberately so
-        // the two say the same thing. `CanvasHolds::Graph` is the latched form of
-        // the graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
-        // at the head of a frame and then mirrors it onto this document, and the
-        // mirror is the assignment beside that call rather than something
+        // The status band carries the graph's key grammar while the graph is on
+        // the canvas, and the key feed runs under that condition plus no
+        // overlay open. With an overlay open the status band still reads
+        // `y yank` and this clause is still drawn while the key goes to the
+        // overlay: the same exposure for both, kept deliberately so the two say
+        // the same thing. `CanvasHolds::Graph` is the latched form of the
+        // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
+        // at the head of a frame and then mirrors it onto this document, and
+        // the mirror is the assignment beside that call rather than something
         // `reconcile_canvas_holds` does — that method writes the window's own
         // field. `a_windows_latched_canvas_agrees_with_the_derived_answer`
         // pins the latch against the derived answer on a manifest window and on
@@ -6935,7 +7007,10 @@ impl Item<ProtocolDoc> for LogPane {
     /// — `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
     /// reads both off one frame.
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
-        (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
+        (doc.model.run().is_none()
+            && doc.model.run_log().is_none()
+            && doc.model.step_lines().is_empty())
+        .then(|| {
             EmptyState::new(
                 ICON_LOG,
                 not_run_headline(),
@@ -6949,18 +7024,41 @@ impl Item<ProtocolDoc> for LogPane {
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
-        run_header(ui, &doc.model, cx.mode);
-        if let Some(log) = doc.model.run_log() {
-            let sem = semantic(cx.mode.is_dark());
+        let sem = semantic(cx.mode.is_dark());
+        if doc.model.has_live_step_lines() {
+            ui.label(
+                egui::RichText::new(status_word(SeamStatus::Running))
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.muted)),
+            );
+        } else {
+            run_header(ui, &doc.model, cx.mode);
+        }
+        let lines = doc.model.step_lines();
+        let log = doc
+            .model
+            .run_log()
+            .map(str::trim_end)
+            .filter(|text| !text.is_empty());
+        if !lines.is_empty() || log.is_some() {
             egui::ScrollArea::vertical()
                 .id_salt("run-log")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(log.trim_end())
-                            .font(mono_font())
-                            .color(chrome::colour(sem.text.secondary)),
-                    );
+                    for line in lines {
+                        ui.label(
+                            egui::RichText::new(line)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    }
+                    if let Some(log) = log {
+                        ui.label(
+                            egui::RichText::new(log)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    }
                 });
         }
     }
@@ -7138,6 +7236,38 @@ fn status_word(s: SeamStatus) -> &'static str {
         SeamStatus::Failed => "failed",
         SeamStatus::NotRun => NOT_RUN,
     }
+}
+
+/// Format one step's console line from a live stream entry:
+/// `"{step} · {word}"`, with `" · {duration}"` appended when the stream
+/// carried a duration (`duration_sec` or a `running` timestamp before the
+/// terminal event; today's `arc` writes only `{step, state, ts}` on
+/// completion, so real runs produce `"{step} · {word}"` until `arc` emits
+/// timing on the stream).
+///
+/// Uses `status_word` for the state word and [`crate::spine::duration_text`]
+/// for the duration. Returns `None` while the step is still `"running"`.
+#[must_use]
+pub fn format_step_line(
+    step: &str,
+    entry: &brightfield_protocol::stream::StepStreamEntry,
+) -> Option<String> {
+    if entry.state == "running" {
+        return None;
+    }
+    let word = match entry.state.as_str() {
+        "success" => status_word(SeamStatus::Ok),
+        "failed" | "error" => status_word(SeamStatus::Failed),
+        "skipped" => status_word(SeamStatus::Skipped),
+        other => other,
+    };
+    Some(match entry.duration_ms {
+        Some(ms) => format!(
+            "{step} \u{b7} {word} \u{b7} {}",
+            crate::spine::duration_text(ms)
+        ),
+        None => format!("{step} \u{b7} {word}"),
+    })
 }
 
 fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
@@ -7370,13 +7500,13 @@ pub(crate) fn human_bytes(b: u64) -> String {
     format!("{v:.1} {}", UNITS[i])
 }
 
-/// The bottom key-hint bar + a flow/state indicator (read-only — no model
-/// mutation, so it is a free function).
-pub(crate) fn hint_ui(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
-    let sem = semantic(mode.is_dark());
+/// The key grammar line for the graph canvas or its steps sheet, drawn in the
+/// status band's centre while the graph holds the canvas.
+#[must_use]
+pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     // The motion keys follow the drawn flow: along it, produce/consume; across
     // it, siblings. Spell out which keys are which for the current axis.
-    let hint = if model.show_sheet() {
+    if model.show_sheet() {
         // The sheet takes j/k for row motion, so spell out the way back to the canvas.
         "j/k rows   S / Esc / ⌫ back to canvas   y yank"
     } else {
@@ -7388,54 +7518,7 @@ pub(crate) fn hint_ui(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
                 "h/l producer·consumer   j/k siblings   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
             }
         }
-    };
-    // `horizontal_centered`, like the top bar — the band's height is
-    // `BAR_HEIGHT`, pinned by the panel's `exact_size`, and this fills and
-    // vertically centres within it. A content-driven `horizontal` with manual
-    // `add_space` padding instead grows to whatever its row plus that padding
-    // comes to, and when that exceeds `BAR_HEIGHT` egui does not clip it: the
-    // panel frame reports the pinned height but is laid out past the window
-    // edge, and the dock below is handed the overrun as unbudgeted slack. Filling
-    // the band keeps the key-hint row exactly one `BAR_HEIGHT` tall, whatever the
-    // style makes a row of labels measure.
-    ui.horizontal_centered(|ui| {
-        // Small and proportional — what this bar has always rendered. `main`
-        // wrote `.monospace().small()`, but `.small()` came last and both call
-        // `text_style()`, which overwrites unconditionally, so Small won and the
-        // mono never took effect. Making it mono would be a new design decision
-        // rather than a restoration, so it keeps the face it has today.
-        ui.label(
-            egui::RichText::new(hint)
-                .small()
-                .color(chrome::colour(sem.text.muted)),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(addr) = model.yank_flash() {
-                ui.label(
-                    egui::RichText::new(format!("yanked {addr}"))
-                        .font(ui_font())
-                        .color(chrome::tone_colour(Tone::Accent, mode)),
-                );
-            } else if model.is_drilled() {
-                ui.label(
-                    egui::RichText::new("focused — Esc to widen")
-                        .font(ui_font())
-                        .color(chrome::tone_colour(Tone::Accent, mode)),
-                );
-            } else {
-                let state = if model.is_expanded() {
-                    "family: expanded"
-                } else {
-                    "family: collapsed"
-                };
-                ui.label(
-                    egui::RichText::new(state)
-                        .font(ui_font())
-                        .color(chrome::colour(sem.text.muted)),
-                );
-            }
-        });
-    });
+    }
 }
 
 // A convenience the shot/live binaries share: build the host on a device.

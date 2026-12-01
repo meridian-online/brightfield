@@ -680,7 +680,6 @@ mod pick {
         stage: Stage::Model,
         icon: "row-insert-bottom",
         starts: &[Start::Spine { role: "other" }],
-        menu_words: "Append rows",
         begin: begin_append,
         keeps: Keeps::OnEnter,
         field: None,
@@ -699,7 +698,6 @@ mod pick {
         stage: Stage::Model,
         icon: "arrows-join",
         starts: &[Start::Spine { role: "other" }],
-        menu_words: "Join tables",
         begin: begin_join,
         keeps: Keeps::OnEnter,
         field: None,
@@ -1048,7 +1046,10 @@ fn over_a_joins_rows_the_spine_offers_no_model_table() {
         let said = win.app.operation_said().unwrap_or_default().to_string();
         if !said.starts_with("Reading arc's description") {
             assert!(win.app.spine_pick().is_none());
-            assert_eq!(said, "Join tables needs a second table in the Protocol.");
+            assert_eq!(
+                said,
+                "Join tables on a key needs a second table in the Protocol."
+            );
             break;
         }
         assert!(

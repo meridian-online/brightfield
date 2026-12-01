@@ -124,7 +124,7 @@ fn fill_nulls_starts_from_a_cell_and_the_menu_with_the_same_defaults() {
     let mut win = OpWindow::on_copy_of(WITH_NULLS);
     win.cursor_on("house_age");
     for _ in 0..600 {
-        win.header_menu("house_age", "Fill missing values");
+        win.header_menu("house_age", "Fill in missing values");
         if win.making().is_some() {
             break;
         }
@@ -276,7 +276,7 @@ fn fill_nulls_is_greyed_on_a_column_with_no_missing_values() {
     assert!(win.making().is_none(), "{:?}", win.making());
     assert_eq!(
         win.said().as_deref(),
-        Some("Fill missing values needs a column with missing values.")
+        Some("Fill in missing values needs a column with missing values.")
     );
 }
 
@@ -328,7 +328,7 @@ fn fill_nulls_over_a_kept_fills_grid_says_it_needs_missing_values() {
     assert!(win.making().is_none(), "{:?}", win.making());
     assert_eq!(
         win.said().as_deref(),
-        Some("Fill missing values needs a column with missing values.")
+        Some("Fill in missing values needs a column with missing values.")
     );
     assert_eq!(win.kept().len(), 1);
 }

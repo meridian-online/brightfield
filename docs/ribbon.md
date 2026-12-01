@@ -23,7 +23,7 @@ The ribbon is the window's row of commands for the stage of the work in hand. It
 
 ## How a command reads
 
-`brightfield_shell::ribbon::ribbon_views` reads each command against the window: its label from the key registry, its icon, the keycap of its first binding that fires where the keys are now (`MeridianApp::dispatch_context`), and the sentence its declared needs give when the window does not meet them. A command whose key does not fire where the keys are shows no keycap, because a keycap that does nothing when pressed teaches the wrong key.
+`brightfield_shell::ribbon::ribbon_views` reads each command against the window: its name from arc's operation catalogue (`operation_ui::verb_label`, which uses the catalogue title for built operations and the key registry's label for other commands), its icon, the keycap of its first binding that fires where the keys are now (`MeridianApp::dispatch_context`), and the sentence its declared needs give when the window does not meet them (naming any operation by its catalogue title). A command whose key does not fire where the keys are shows no keycap, because a keycap that does nothing when pressed teaches the wrong key.
 
 A click on a command goes the way a menu command goes: it joins the frame's requests as the verb and is performed by the same arm. The row takes no click on a greyed command.
 

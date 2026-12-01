@@ -105,18 +105,32 @@ need_python() {
   command -v python3 > /dev/null 2>&1 || fail "needs python3 on the search path"
 }
 
-# --normalise RUNS OUT: the run records (*.json) and event logs (*.jsonl) in
-# RUNS, written into OUT as 1.json, 1.jsonl, ... in the order of their run ids,
-# which start with the run's time. What changes from one run to the next is
-# taken out: every key named in VOLATILE, at any depth, and the run's id
-# wherever a string carries it, as in a step's output path.
+# --normalise RUNS OUT [--expected-skips EXT,...]: the run records (*.json) and
+# event logs (*.jsonl) in RUNS, written into OUT as 1.json, 1.jsonl, ... in the
+# order of their run ids, which start with the run's time. What changes from one
+# run to the next is taken out: every key named in VOLATILE, at any depth, and
+# the run's id wherever a string carries it, as in a step's output path.
+#
+# When --expected-skips names extensions whose standalone INSTALL statements arc
+# skips on a statically linked DuckDB (such as spatial on Meridian's build), the
+# run record's `run.engine.skipped_installs` is dropped and file-provenance
+# fields (`repository`, `version`, `sha256`) on `run.engine.extensions` entries
+# for those extensions alone are cleared (keeping `name`), while a companion
+# file `skipped-extensions.txt` written into OUT's parent directory records the
+# actual skipped extensions so the caller verifies release skipped none and
+# managed skipped the expected ones.
 normalise() {
   need_python
-  python3 -I - "$1" "$2" <<'PY'
+  local runs="$1" out="$2" expected_skips=""
+  if [ "${3:-}" = "--expected-skips" ]; then
+    expected_skips="${4:-}"
+  fi
+  python3 -I - "$runs" "$out" "$expected_skips" <<'PY'
 import json, os, sys
 
-runs, out = sys.argv[1], sys.argv[2]
-VOLATILE = {"run_id", "attempt_id", "started_at", "finished_at", "duration_sec", "duration_ms", "ts"}
+runs, out, expected_skips_arg = sys.argv[1], sys.argv[2], sys.argv[3]
+VOLATILE = {"run_id", "attempt_id", "started_at", "finished_at", "start_sec", "duration_sec", "duration_ms", "ts"}
+expected_skips = {e.strip().lower() for e in expected_skips_arg.split(",") if e.strip()}
 
 def clean(value, ids):
     if isinstance(value, dict):
@@ -134,14 +148,30 @@ records = sorted(f[:-5] for f in os.listdir(runs) if f.endswith(".json"))
 if not records:
     sys.exit(f"the run left no run record in {runs}")
 os.makedirs(out, exist_ok=True)
+actual_skipped = []
 for n, run_id in enumerate(records, 1):
     with open(os.path.join(runs, run_id + ".json")) as f:
         record = json.load(f)
     ids = {run_id}
     run = record.get("run", {})
     ids.update(v for v in (run.get("run_id"), run.get("attempt_id")) if isinstance(v, str) and v)
+    cleaned = clean(record, ids)
+    engine = cleaned.get("run", {}).get("engine")
+    if isinstance(engine, dict):
+        for entry in engine.get("skipped_installs") or []:
+            if isinstance(entry, dict) and isinstance(entry.get("extension"), str):
+                actual_skipped.append(entry["extension"].lower())
+        if expected_skips:
+            engine.pop("skipped_installs", None)
+            exts = engine.get("extensions")
+            if isinstance(exts, list):
+                for ext in exts:
+                    if isinstance(ext, dict) and str(ext.get("name", "")).lower() in expected_skips:
+                        for prov in ("repository", "version", "sha256"):
+                            if prov in ext:
+                                ext[prov] = None
     with open(os.path.join(out, f"{n}.json"), "w") as f:
-        json.dump(clean(record, ids), f, indent=1, sort_keys=True)
+        json.dump(cleaned, f, indent=1, sort_keys=True)
         f.write("\n")
     events = os.path.join(runs, run_id + ".jsonl")
     if os.path.exists(events):
@@ -149,6 +179,10 @@ for n, run_id in enumerate(records, 1):
             for line in f:
                 if line.strip():
                     w.write(json.dumps(clean(json.loads(line), ids), sort_keys=True) + "\n")
+if expected_skips:
+    with open(os.path.join(os.path.dirname(out), "skipped-extensions.txt"), "w") as f:
+        for ext in actual_skipped:
+            f.write(ext + "\n")
 PY
 }
 
@@ -181,8 +215,13 @@ compare() {
 
 case "${1:-}" in
   --normalise)
-    [ $# -eq 3 ] || fail "usage: --normalise <runs-dir> <out-dir>"
-    normalise "$2" "$3"; exit $? ;;
+    if [ $# -eq 3 ]; then
+      normalise "$2" "$3"; exit $?
+    elif [ $# -eq 5 ] && [ "$4" = "--expected-skips" ]; then
+      normalise "$2" "$3" "$4" "$5"; exit $?
+    else
+      fail "usage: --normalise <runs-dir> <out-dir> [--expected-skips <ext,...>]"
+    fi ;;
   --compare)
     [ $# -eq 3 ] || fail "usage: --compare <capture> <capture>"
     compare "$2" "$3"; exit $? ;;
@@ -197,20 +236,24 @@ case "${1:-}" in
 esac
 [ $# -le 1 ] || fail "one option at a time"
 
-# The Protocols, as name|folder|fetched copies|load copy. A fetched copy is
-# out=file: the file is put at the fetch's out, and the fetch is dropped. A load
-# copy is step:model=file: the steps before step are dropped, the file goes
-# under data/, and step's model reads it. Paths are from the repository root.
+# The Protocols, as name|folder|fetched copies|load copy|skipped extensions.
+# A fetched copy is out=file: the file is put at the fetch's out, and the fetch
+# is dropped. A load copy is step:model=file: the steps before step are dropped,
+# the file goes under data/, and step's model reads it. Skipped extensions is a
+# comma-separated list of built-in extensions whose standalone INSTALL
+# statements arc skips on Meridian's managed DuckDB (and runs on DuckDB's
+# release). Paths are from the repository root.
 DATA=crates/brightfield-shell/tests/data
 CASES=(
-  "palmer-penguins|examples/starts/palmer-penguins||"
-  "usgs-earthquakes-2025|examples/starts/usgs-earthquakes-2025||"
-  "nyc-yellow-taxi|examples/starts/nyc-yellow-taxi|data/yellow_tripdata_2026-01.parquet=${DATA}/nyc-yellow-taxi-reduced.parquet|"
-  "epoch-ai-models|examples/starts/epoch-ai-models|data/notable_ai_models.csv=${DATA}/epoch-ai-models-synthetic.csv|"
-  "epoch-ai-models-over-its-reduced-table|examples/starts/epoch-ai-models||raw_models:models/01_raw_models.sql=${DATA}/epoch-ai-models-reduced.parquet"
-  "online-retail-ii|examples/starts/online-retail-ii||retail_lines:models/01_retail_lines.sql=${DATA}/online-retail-ii-reduced.parquet"
-  "co2-per-capita|tests/fixtures/agent-protocols/co2-per-capita||"
-  "shipped-protocol|${DATA}/shipped-protocol||"
+  "palmer-penguins|examples/starts/palmer-penguins|||"
+  "usgs-earthquakes-2025|examples/starts/usgs-earthquakes-2025|||"
+  "nyc-yellow-taxi|examples/starts/nyc-yellow-taxi|data/yellow_tripdata_2026-01.parquet=${DATA}/nyc-yellow-taxi-reduced.parquet||"
+  "epoch-ai-models|examples/starts/epoch-ai-models|data/notable_ai_models.csv=${DATA}/epoch-ai-models-synthetic.csv||"
+  "epoch-ai-models-over-its-reduced-table|examples/starts/epoch-ai-models||raw_models:models/01_raw_models.sql=${DATA}/epoch-ai-models-reduced.parquet|"
+  "online-retail-ii|examples/starts/online-retail-ii||retail_lines:models/01_retail_lines.sql=${DATA}/online-retail-ii-reduced.parquet|"
+  "co2-per-capita|tests/fixtures/agent-protocols/co2-per-capita|||"
+  "shipped-protocol|${DATA}/shipped-protocol|||"
+  "spatial-protocol|${DATA}/spatial-protocol|||spatial"
 )
 # The Protocols the managed edition opens restricted, as folder|reason. They
 # never run on Meridian's build, so there is nothing to compare.
@@ -439,15 +482,15 @@ dump_tables() {
     "SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = current_database() AND NOT internal ORDER BY ALL")
 }
 
-# run_and_capture COPY ARC CLI CAPTURE: one `arc run` of a fresh copy of COPY by
-# ARC on the command line CLI, captured into CAPTURE. Every run uses the same
-# paths.
+# run_and_capture COPY ARC CLI CAPTURE [EXPECTED_SKIPS]: one `arc run` of a
+# fresh copy of COPY by ARC on the command line CLI, captured into CAPTURE.
+# Every run uses the same paths.
 run_and_capture() {
-  local prepared="$1" arc="$2" cli="$3" capture="$4"
+  local prepared="$1" arc="$2" cli="$3" capture="$4" expected_skips="${5:-}"
   local work="${PAR}/run"
   local copy
   copy="${work}/$(basename "$prepared")"
-  rm -rf "$work" "$capture"
+  rm -rf "$work" "$capture" "${capture}.skipped"
   mkdir -p "${work}/db" "${work}/history" "$capture"
   cp -R "$prepared" "$copy"
   local status=0
@@ -459,7 +502,12 @@ run_and_capture() {
   # A run that died before writing its record leaves none, and the capture
   # says so; the comparison then names the records only one side has.
   if compgen -G "${copy}/build/.arcform/runs/*.json" > /dev/null; then
-    normalise "${copy}/build/.arcform/runs" "${capture}/records"
+    if [ -n "$expected_skips" ]; then
+      normalise "${copy}/build/.arcform/runs" "${capture}/records" --expected-skips "$expected_skips"
+      mv "${capture}/skipped-extensions.txt" "${capture}.skipped"
+    else
+      normalise "${copy}/build/.arcform/runs" "${capture}/records"
+    fi
   else
     echo "no run record" > "${capture}/no-run-record"
   fi
@@ -473,12 +521,31 @@ run_and_capture() {
   fi
 }
 
+# verify_skips NAME EXPECTED RELEASE_SKIPPED MANAGED_SKIPPED: check that the
+# release run skipped nothing and the managed run skipped exactly the expected
+# built-in extensions.
+verify_skips() {
+  local name="$1" expected="$2" rel_file="$3" mgr_file="$4"
+  if [ -s "$rel_file" ]; then
+    echo "FAIL ${name}: DuckDB's release build unexpectedly skipped installs: $(tr '\n' ' ' < "$rel_file")"
+    return 1
+  fi
+  local got_unique want_unique
+  got_unique=$(LC_ALL=C sort -u "$mgr_file" | tr '\n' ',' | sed 's/,$//')
+  want_unique=$(printf '%s\n' "$expected" | tr ',' '\n' | LC_ALL=C sort -u | tr '\n' ',' | sed 's/,$//')
+  if [ "$got_unique" != "$want_unique" ]; then
+    echo "FAIL ${name}: Meridian's build skipped [${got_unique}], expected [${want_unique}]"
+    return 1
+  fi
+  return 0
+}
+
 failed=0
 if [ "$PROTOCOLS" -eq 1 ]; then
   # Every Protocol folder Brightfield ships, and the agent Protocols, must be
   # a case or restricted.
   listed=()
-  for c in "${CASES[@]}"; do IFS='|' read -r _ dir _ _ <<< "$c"; listed+=("$dir"); done
+  for c in "${CASES[@]}"; do IFS='|' read -r _ dir _ _ _ <<< "$c"; listed+=("$dir"); done
   for r in "${RESTRICTED[@]}"; do listed+=("${r%%|*}"); done
   while IFS= read -r manifest; do
     dir=$(dirname "${manifest#"${ROOT}/"}")
@@ -491,12 +558,12 @@ if [ "$PROTOCOLS" -eq 1 ]; then
     echo "restricted in the managed edition  ${r%%|*}: ${r#*|}"
   done
   for c in "${CASES[@]}"; do
-    IFS='|' read -r name dir fetched load <<< "$c"
+    IFS='|' read -r name dir fetched load expected_skips <<< "$c"
     prepared=$(prepare "$name" "$dir" "$fetched" "$load")
     caps="${PAR}/captures/${name}"
-    run_and_capture "$prepared" "$ARC_RELEASE" "$RELEASE" "${caps}/release"
-    run_and_capture "$prepared" "$ARC_RELEASE" "$RELEASE" "${caps}/release-again"
-    run_and_capture "$prepared" "$ARC_MANAGED" "$MANAGED" "${caps}/managed"
+    run_and_capture "$prepared" "$ARC_RELEASE" "$RELEASE" "${caps}/release" "$expected_skips"
+    run_and_capture "$prepared" "$ARC_RELEASE" "$RELEASE" "${caps}/release-again" "$expected_skips"
+    run_and_capture "$prepared" "$ARC_MANAGED" "$MANAGED" "${caps}/managed" "$expected_skips"
     if [ "$(cat "${caps}/release/exit")" != 0 ]; then
       echo "FAIL ${name}: arc run failed as Brightfield Studio runs it, on DuckDB's release (exit $(cat "${caps}/release/exit")); ${caps}/release.stderr says why"
       sed 's/^/    /' "${caps}/release.stderr" | tail -15
@@ -508,6 +575,8 @@ if [ "$PROTOCOLS" -eq 1 ]; then
     elif ! compare "${caps}/release" "${caps}/managed" > "${caps}/managed.diff"; then
       echo "FAIL ${name}: on Meridian's build the run differs from the release's (exit $(cat "${caps}/managed/exit")); ${caps}/managed.stderr has what arc said"
       sed 's/^/  /' "${caps}/managed.diff"
+      failed=1
+    elif [ -n "$expected_skips" ] && ! verify_skips "$name" "$expected_skips" "${caps}/release.skipped" "${caps}/managed.skipped"; then
       failed=1
     else
       echo "identical  ${name}"
@@ -529,7 +598,11 @@ if [ "$ARC_TESTS" -eq 1 ]; then
   }
   arc_tests --test engine_contract --test engine_change_notice
   arc_tests --lib duckdb_lineage -- --include-ignored
-  arc_tests --lib -- --include-ignored duckdb_tokens engine::extension_tests
+  # real_duckdb_reports_statically_linked_extensions asserts the release CLI's
+  # non-statically-linked spatial/httpfs; Meridian's build statically links both
+  # (checked by scripts/build-duckdb-selftest.sh and the spatial-protocol case).
+  arc_tests --lib -- --include-ignored duckdb_tokens engine::extension_tests \
+    --skip real_duckdb_reports_statically_linked_extensions
   arc_tests --test duckdb_reader_switch -- --include-ignored
   arc_tests --test reader_parity -- --include-ignored
   [ "$failed" -eq 0 ] && echo "arc's engine and tokenizer tests pass on Meridian's command line and library"

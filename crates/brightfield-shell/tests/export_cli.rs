@@ -10,11 +10,12 @@ mod agent_protocol;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use agent_protocol::{copied_fixture, ran_fixture};
+use agent_protocol::{copied_fixture, ran_fixture, run_protocol};
 use brightfield_shell::capture::render_export;
 use brightfield_shell::legend::{right_blocks, LegendSpec};
 use brightfield_shell::protocol_panels::load;
 use brightfield_spec::layout::Rect;
+use calamine::{Data, Reader};
 use meridian_design::control::ICON_XS;
 
 const LINE: &str = "co2_per_capita_since_1990";
@@ -343,7 +344,7 @@ fn usage_errors_exit_2() {
     for args in [
         &["export-png"][..],
         &["export-png", "somewhere"],
-        &["export-data", "somewhere", "p", "--format", "xlsx"],
+        &["export-data", "somewhere", "p", "--format", "tsv"],
         &["export-png", "somewhere", "p", "--scale", "0"],
         &["export-png", "somewhere", "p", "--bogus"],
     ] {
@@ -361,4 +362,111 @@ fn help_lists_the_exports() {
     for name in ["export-pdf", "export-png", "export-data"] {
         assert!(help.contains(name), "{name} is missing:\n{help}");
     }
+}
+
+/// Whether `ext` can be installed and loaded here; prints the reason when it cannot.
+fn extension_available(ext: &str) -> bool {
+    let conn = duckdb::Connection::open_in_memory().expect("DuckDB");
+    let sql = if brightfield_engine::Extensions::linked().installs() {
+        format!("INSTALL {ext}; LOAD {ext};")
+    } else {
+        format!("LOAD {ext};")
+    };
+    match conn.execute_batch(&sql) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("skipping: the {ext} extension is neither installed nor reachable: {e}");
+            false
+        }
+    }
+}
+
+#[test]
+fn export_data_writes_an_excel_workbook_whose_dates_are_dates() {
+    if !extension_available("excel") {
+        return;
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix("bf-export-xlsx-")
+        .tempdir()
+        .expect("a temp dir");
+    let dir = tmp.path().join("ledger");
+    std::fs::create_dir_all(dir.join("models")).expect("models dir");
+    std::fs::create_dir_all(dir.join("panels")).expect("panels dir");
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: ledger\nengine: duckdb\nengine_version: '>=1.0'\nsteps:\n  - name: ledger\n    sql: models/ledger.sql\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        dir.join("models/ledger.sql"),
+        "CREATE OR REPLACE TABLE ledger AS\n\
+         SELECT\n\
+           DATE '2026-03-15' AS booked_on,\n\
+           TIMESTAMP '2026-03-15 14:30:00' AS recorded_at,\n\
+           CAST(123.45 AS DECIMAL(10, 2)) AS amount,\n\
+           'widget' AS item;\n",
+    )
+    .expect("sql");
+    std::fs::write(
+        dir.join("panels/ledger.yaml"),
+        "plot:\n  - mark: barX\n    data: { from: ledger }\n    x: amount\n    y: item\n",
+    )
+    .expect("panel");
+    run_protocol(&dir);
+
+    let out = export(&["export-data", path_arg(&dir), "ledger", "--format", "xlsx"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let xlsx = dir.join("exports").join("ledger.xlsx");
+    assert_eq!(stdout(&out).trim(), xlsx.display().to_string());
+
+    let mut book = calamine::open_workbook_auto(&xlsx).expect("a valid Excel workbook");
+    let sheet = book
+        .sheet_names()
+        .first()
+        .cloned()
+        .expect("at least one sheet");
+    let range = book.worksheet_range(&sheet).expect("the sheet reads");
+    let rows: Vec<&[Data]> = range.rows().collect();
+    assert_eq!(rows.len(), 2, "a header row and one data row: {rows:?}");
+    assert_eq!(
+        rows[0],
+        &[
+            Data::String("booked_on".to_string()),
+            Data::String("recorded_at".to_string()),
+            Data::String("amount".to_string()),
+            Data::String("item".to_string()),
+        ]
+    );
+    match &rows[1][0] {
+        Data::DateTime(dt) => {
+            let (y, m, d, ..) = dt.to_ymd_hms_milli();
+            assert_eq!((y, m, d), (2026, 3, 15), "date cell: {dt:?}");
+        }
+        Data::DateTimeIso(s) => {
+            assert!(s.starts_with("2026-03-15"), "date cell: {s}");
+        }
+        other => panic!("expected booked_on to be an Excel date, got {other:?}"),
+    }
+    match &rows[1][1] {
+        Data::DateTime(dt) => {
+            let (y, m, d, hh, mm, ss, _) = dt.to_ymd_hms_milli();
+            assert_eq!(
+                (y, m, d, hh, mm, ss),
+                (2026, 3, 15, 14, 30, 0),
+                "timestamp cell: {dt:?}"
+            );
+        }
+        Data::DateTimeIso(s) => {
+            assert!(s.starts_with("2026-03-15T14:30:00"), "timestamp cell: {s}");
+        }
+        other => panic!("expected recorded_at to be an Excel datetime, got {other:?}"),
+    }
+    match &rows[1][2] {
+        Data::Float(v) => {
+            assert!((*v - 123.45).abs() < 1e-9, "decimal cell: {v}");
+        }
+        other => panic!("expected amount to be a numeric float cell, got {other:?}"),
+    }
+    assert_eq!(rows[1][3], Data::String("widget".to_string()));
 }

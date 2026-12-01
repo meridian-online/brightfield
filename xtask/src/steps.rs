@@ -345,6 +345,20 @@ pub static STEPS: &[Step] = &[
         run: |c| c.python_script("scripts/check-comment-citations.py", &["--self-test"]),
     },
     Step {
+        name: "telemetry-docs",
+        runs: "./scripts/check-telemetry.py lint",
+        only_in_ci: None,
+        only_at_night: None,
+        run: |c| c.python_script("scripts/check-telemetry.py", &["lint"]),
+    },
+    Step {
+        name: "telemetry-docs-selftest",
+        runs: "./scripts/test_check_telemetry.py",
+        only_in_ci: None,
+        only_at_night: None,
+        run: |c| c.python_script("scripts/test_check_telemetry.py", &[]),
+    },
+    Step {
         name: "nightly-launcher-selftest",
         runs: "./scripts/nightly/launcher-selftest.sh",
         only_in_ci: None,

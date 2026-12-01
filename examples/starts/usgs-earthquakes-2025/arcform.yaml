@@ -17,4 +17,10 @@ steps:
   - name: earthquakes
     sql: models/02_earthquakes.sql
     description: 'Give each earthquake the week it struck, so the dashboard can count them week by week beside the map, and name the scale its magnitude was measured on, because magnitudes on different scales are not the same measure'
+  - name: countries
+    sql: models/03_countries.sql
+    description: "Natural Earth's 1:110m countries, one row per country with its outline as GeoJSON text, read from the copy bundled with Brightfield"
+  - name: country_names
+    sql: models/04_country_names.sql
+    description: The names and codes people write for each country, folded to lower case without accents, from the copy bundled with Brightfield
 assets: {}

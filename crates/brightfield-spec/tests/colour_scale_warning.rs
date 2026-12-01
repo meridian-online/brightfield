@@ -50,7 +50,6 @@ const KEYS: [&str; 2] = ["colorScale", "colorPivot"];
 #[test]
 fn a_scale_brightfield_does_not_draw_is_named_with_its_key_and_value() {
     for (attrs, value) in [
-        ("colorScale: quantile\n", "quantile"),
         ("colorScale: symlog\n", "symlog"),
         ("colorScale: diverging-log\n", "diverging-log"),
         ("colorScale: Diverging\n", "Diverging"),
@@ -77,10 +76,13 @@ fn a_drawn_scale_null_and_a_param_raise_no_warning() {
             "{name}"
         );
     }
-    assert_eq!(DRAWN_COLOUR_SCALES, ["linear", "diverging", "quantize"]);
+    assert_eq!(
+        DRAWN_COLOUR_SCALES,
+        ["linear", "diverging", "quantize", "log", "quantile"]
+    );
     for (params, attrs, what) in [
         (
-            "params:\n  s: quantile\n",
+            "params:\n  s: symlog\n",
             "colorScale: $s\n",
             "a param holding another name",
         ),
@@ -90,6 +92,39 @@ fn a_drawn_scale_null_and_a_param_raise_no_warning() {
         let found = warned(&parsed(params, attrs).warnings, &KEYS);
         assert!(found.is_empty(), "{what}: {found:?}");
     }
+}
+
+/// `log` and `quantile` are drawn now, so the parser names neither, and the
+/// resolvers read each of them as a plot's scale, as a literal and through a
+/// param.
+#[test]
+fn the_parser_no_longer_warns_for_log_or_quantile() {
+    use brightfield_spec::layout::{resolve_colour_scale_log, resolve_colour_scale_quantile};
+    for name in ["log", "quantile"] {
+        let found = warned(
+            &parsed("", &format!("colorScale: {name}\n")).warnings,
+            &KEYS,
+        );
+        assert!(found.is_empty(), "`{name}` is drawn: {found:?}");
+    }
+    let check = |params: &str, attrs: &str| {
+        let spec = parsed(params, attrs);
+        let plot = collect_plot_nodes(&spec.spec)
+            .first()
+            .map(|(_, node)| (*node).clone())
+            .expect("one plot");
+        (
+            resolve_colour_scale_log(&plot, &spec.spec.params),
+            resolve_colour_scale_quantile(&plot, &spec.spec.params),
+        )
+    };
+    assert_eq!(check("", "colorScale: log\n"), (true, false));
+    assert_eq!(check("", "colorScale: quantile\n"), (false, true));
+    assert_eq!(check("", "colorScale: linear\n"), (false, false));
+    assert_eq!(
+        check("params:\n  s: quantile\n", "colorScale: $s\n"),
+        (false, true)
+    );
 }
 
 /// A pivot is a number: an integer or a float raises nothing; a word and a list
@@ -134,10 +169,10 @@ fn a_plot_defaults_scale_is_judged_once_where_it_is_declared() {
             .unwrap_or_else(|e| panic!("the spec parses: {e}\n{source}"))
             .warnings
     };
-    let found = warned(&two_plots("plotDefaults:\n  colorScale: quantile\n"), &KEYS);
+    let found = warned(&two_plots("plotDefaults:\n  colorScale: symlog\n"), &KEYS);
     assert_eq!(
         found,
-        [pair("colorScale", "quantile")],
+        [pair("colorScale", "symlog")],
         "named once, not per plot"
     );
     let found = warned(
@@ -170,7 +205,7 @@ fn the_resolvers_read_a_literal_and_a_param_as_it_stands() {
     };
     assert_eq!(check("", ""), (false, None));
     assert_eq!(check("", "colorScale: linear\n"), (false, None));
-    assert_eq!(check("", "colorScale: quantile\n"), (false, None));
+    assert_eq!(check("", "colorScale: symlog\n"), (false, None));
     assert_eq!(
         check("", "colorScale: diverging\ncolorPivot: 2\n"),
         (true, Some(2.0))
@@ -193,7 +228,7 @@ fn the_resolvers_read_a_literal_and_a_param_as_it_stands() {
     );
     assert_eq!(
         check(
-            "params:\n  s: quantile\n  p: x\n",
+            "params:\n  s: symlog\n  p: x\n",
             "colorScale: $s\ncolorPivot: $p\n"
         ),
         (false, None),
@@ -279,4 +314,25 @@ fn the_vendored_examples_that_write_a_scale_outside_the_drawn_names_are_warned()
             .any(|(f, v)| f == "flights-density.yaml" && v == "symlog"),
         "the vendored density example writes `colorScale: symlog` and is warned: {warned_files:?}"
     );
+}
+
+/// `log` and `quantile` are named on a plot whose marks do not draw them (a
+/// heatmap keeps its linear ramp), and are not on a dot or a geo mark.
+#[test]
+fn log_and_quantile_are_named_on_a_mark_that_does_not_draw_them() {
+    let on = |mark: &str, scale: &str| {
+        let source = format!(
+            "data:\n  t:\n    - {{ x: 1, y: 2 }}\nplot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: x\n    y: y\ncolorScale: {scale}\n"
+        );
+        warned(
+            &parse_spec(&source, Format::Yaml).expect("parses").warnings,
+            &KEYS,
+        )
+    };
+    for scale in ["log", "quantile"] {
+        assert_eq!(on("heatmap", scale), [pair("colorScale", scale)], "{scale}");
+        assert_eq!(on("hexbin", scale), [pair("colorScale", scale)], "{scale}");
+        assert!(on("dot", scale).is_empty(), "{scale}");
+        assert!(on("geo", scale).is_empty(), "{scale}");
+    }
 }

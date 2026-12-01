@@ -62,7 +62,14 @@ jobs:
       - name: package the sandboxed bundle
         run: |
           version="v$(sed -n 's/^version = "\(.*\)"/\1/p' crates/brightfield-shell/Cargo.toml | head -1)"
-          case "$GITHUB_REF" in refs/tags/store-v*) version="${GITHUB_REF#refs/tags/store-}" ;; esac
+          case "$GITHUB_REF" in
+            refs/tags/store-v*)
+              version="${GITHUB_REF#refs/tags/store-}"
+              # Only tagged Store releases carry the write-only EU PostHog key;
+              # manual workflow_dispatch rehearsals build without a key.
+              export BRIGHTFIELD_POSTHOG_KEY="phc_swREHYiKLy4e5wDiXeVmNQZ6ZGCjbYXf2FrGxxCSm5iZ"
+              ;;
+          esac
           scripts/package-store.sh "$version"
 
       - name: its entitlements, helpers, DuckDB and signature are as the Store build requires

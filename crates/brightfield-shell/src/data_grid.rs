@@ -3194,7 +3194,10 @@ impl Item<ChartDoc> for DataGridItem {
             names = source.columns().iter().map(|c| c.name.clone()).collect();
             typed_empty = Some(source.total_rows() == 0);
         } else {
-            doc.activity.begin(Activity::EngineQuery);
+            let was_querying = doc.activity.is_live(Activity::EngineQuery);
+            if !was_querying {
+                doc.activity.begin(Activity::EngineQuery);
+            }
             if let Some(coordinator) = doc.live_coordinator() {
                 let generation = coordinator.generation();
                 let instance = coordinator.serial();
@@ -3211,7 +3214,9 @@ impl Item<ChartDoc> for DataGridItem {
                 drawn = Some(draw(ui, &mut source));
                 names = source.columns().iter().map(|c| c.name.clone()).collect();
             }
-            doc.activity.end(Activity::EngineQuery);
+            if !was_querying {
+                doc.activity.end(Activity::EngineQuery);
+            }
         }
         doc.grid_foot.typed = typed;
         // The band reads the counts off the table this frame drew, and the

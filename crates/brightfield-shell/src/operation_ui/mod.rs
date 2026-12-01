@@ -68,8 +68,6 @@ pub struct OperationUi {
     pub icon: &'static str,
     /// The places it begins from.
     pub starts: &'static [Start],
-    /// Its row in a column header's menu, such as "Hide column".
-    pub menu_words: &'static str,
     /// The draft it starts as, with its defaults; an `Err` is a sentence saying
     /// why it cannot start here.
     pub begin: fn(&Begin<'_>) -> Result<Draft, String>,
@@ -477,15 +475,44 @@ pub fn built() -> impl Iterator<Item = &'static OperationUi> {
     OPERATIONS.iter().filter_map(|(_, slot)| slot())
 }
 
-/// An operation's name as a command reads: `hide-column` is "Hide column".
+/// An operation's title from the catalogue, or its long name in words for a
+/// name the catalogue lacks.
 #[must_use]
-pub fn label(long_name: &str) -> String {
+pub fn title(long_name: &str) -> String {
+    if let Some(words) = arc::words::of(long_name) {
+        return words.title.clone();
+    }
     let words = long_name.replace('-', " ");
     let mut chars = words.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => words,
     }
+}
+
+/// The catalogue title of the built operation `verb` starts, if `verb` is an
+/// operation's verb.
+#[must_use]
+pub fn verb_title(verb: &str) -> Option<String> {
+    by_verb(verb).map(|ui| title(ui.long_name))
+}
+
+/// What `verb` is called where the window lists a command: the operation's
+/// catalogue title when `verb` starts a built operation, and its registry
+/// label otherwise.
+#[must_use]
+pub fn verb_label(verb: &brightfield_keys::VerbEntry) -> String {
+    verb_title(verb.longname).unwrap_or_else(|| verb.label.to_string())
+}
+
+/// Read `verb`'s declared needs against `situation`, naming an operation by
+/// its catalogue title in any unmet-need sentence.
+#[must_use]
+pub fn verb_availability(
+    verb: &brightfield_keys::VerbEntry,
+    situation: &brightfield_keys::Situation,
+) -> brightfield_keys::Availability {
+    brightfield_keys::availability_named(verb, &verb_label(verb), situation)
 }
 
 #[cfg(test)]
@@ -501,10 +528,12 @@ mod tests {
     }
 
     #[test]
-    fn a_command_reads_as_its_long_name_in_words() {
-        assert_eq!(label("hide-column"), "Hide column");
-        assert_eq!(label("summarise-rows"), "Summarise rows");
-        assert_eq!(label(""), "");
+    fn a_command_reads_as_its_catalogue_title_or_long_name_in_words() {
+        assert_eq!(title("hide-column"), "Hide a column");
+        assert_eq!(title("derive-column"), "Add a calculated column");
+        assert_eq!(title("summarise-rows"), "Summarise by group");
+        assert_eq!(title("custom-operation"), "Custom operation");
+        assert_eq!(title(""), "");
     }
 
     #[test]
@@ -539,6 +568,9 @@ mod tests {
         };
         let description = OperationDescription {
             long_name: "limit-rows".to_string(),
+            title: String::new(),
+            sentence: String::new(),
+            aliases: Vec::new(),
             summary: String::new(),
             reads: vec![
                 role("table", "table", true),

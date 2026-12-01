@@ -46,7 +46,7 @@
 //!
 //! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH]`,
 //! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]` and
-//! `brightfield-shell export-data <PROTOCOL> <PANEL> [--format csv|parquet] [--out PATH]`.
+//! `brightfield-shell export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,7 +127,7 @@ brightfield — the Meridian live chart and Protocol window.
 Usage: brightfield [FILE] [OPTIONS]
        brightfield export-pdf <PROTOCOL> [--out PATH]
        brightfield export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]
-       brightfield export-data <PROTOCOL> <PANEL> [--format csv|parquet] [--out PATH]
+       brightfield export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]
 
 Arguments:
   [FILE]                          A chart spec, a Protocol manifest, or a data
@@ -558,6 +558,7 @@ impl eframe::App for BrightfieldApp {
     /// would grow a `gl` parameter and break this loudly, which is the right
     /// direction for it to break in.
     fn on_exit(&mut self) {
+        self.app.shutdown_telemetry();
         if let Some(path) = &self.layout_path {
             if let Some(Err(e)) = self.app.flush_layout(path) {
                 eprintln!("layout flush failed: {e}");
@@ -1363,6 +1364,9 @@ fn main() -> Result<(), String> {
     // The folders the analyst granted, resolved and opened before anything reads a Protocol, so
     // the one the last launch ended on reopens without asking.
     brightfield_shell::grants::load_at_launch();
+    // Brightfield names itself on its own HTTP fetches and DuckDB engine reads, regardless of
+    // whether usage telemetry is enabled.
+    brightfield_shell::user_agent::install_for_engine();
     eframe::run_native(
         &title,
         options,
@@ -1387,6 +1391,11 @@ fn main() -> Result<(), String> {
                     // Asked once, and only where macOS can be asked: a build run from the repo
                     // leaves the question for the app's first launch.
                     .offering_default_app(brightfield_shell::default_app::available().is_ok())
+                    .with_telemetry(if shot_after.is_none() {
+                        brightfield_shell::telemetry::Telemetry::for_app_launch()
+                    } else {
+                        brightfield_shell::telemetry::Telemetry::inactive()
+                    })
                     .restoring_at_launch(spec.as_deref())
                     .running_with(brightfield_shell::run::Runner::this_binary())
                     .keeping_history(Some(brightfield_protocol::HistoryStore::Arcform)),

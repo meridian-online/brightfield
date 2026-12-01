@@ -316,7 +316,7 @@ fn a_plot_two_levels_down_is_changed_in_place() {
 
 // ------------------------------------------------------------------ AC5
 
-/// Change mark type, add mark and remove mark are each refused with a reason
+/// Change mark type and add mark are each refused with a reason
 /// that names the kind, and no text comes back. A set channel is not among
 /// them: `a_set_channel_is_not_refused_by_kind` holds that.
 #[test]
@@ -338,13 +338,6 @@ fn a_mark_edit_is_refused_by_kind() {
             },
             "add-mark",
         ),
-        (
-            ChartEdit::RemoveMark {
-                plot: plot(),
-                mark_ordinal: 0,
-            },
-            "remove-mark",
-        ),
     ];
     for (edit, kind) in edits {
         let refusal = write_chart_edit(WITH_SCALE, &edit).expect_err("a mark edit is refused");
@@ -354,6 +347,83 @@ fn a_mark_edit_is_refused_by_kind() {
             "the reason names {kind}: {refusal}"
         );
     }
+}
+
+/// A plot of two marks, a comment above each and one after the second.
+const TWO_MARKS: &str = "\
+# A hand-kept chart.
+meta:
+  title: readings
+vconcat:
+  # the map
+  - plot:
+      # the land behind
+      - mark: geo
+        data: { from: countries }
+        fill: '#7f7a7530'
+      # the points
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+      # the brush
+      - select: intervalXY
+        as: $sel
+    width: 300
+";
+
+/// [`TWO_MARKS`] with the land taken out.
+const ONE_MARK: &str = "\
+# A hand-kept chart.
+meta:
+  title: readings
+vconcat:
+  # the map
+  - plot:
+      # the points
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+      # the brush
+      - select: intervalXY
+        as: $sel
+    width: 300
+";
+
+/// **A mark taken out of a plot of two is written as that item gone**, the
+/// comment above it with it, and the comments on the items around it kept
+/// where they were; the text reads back as the edited spec.
+#[test]
+fn a_removed_mark_is_written_and_the_items_around_it_keep_their_comments() {
+    let edit = ChartEdit::RemoveMark {
+        plot: ComponentPath("root/vconcat[0]".to_string()),
+        mark_ordinal: 0,
+    };
+    let written = write_chart_edit(TWO_MARKS, &edit).expect("a removal is written");
+    assert_eq!(written, ONE_MARK);
+    let mut edited = parse_spec(TWO_MARKS, Format::Yaml).expect("parses").spec;
+    edit::apply_for_fresh_load(&mut edited, &edit).expect("the mark is there");
+    assert_eq!(
+        parse_spec(&written, Format::Yaml).expect("parses").spec,
+        edited,
+        "the text reads back as the page"
+    );
+}
+
+/// **A plot's only mark is not taken out**: the plot would draw nothing.
+#[test]
+fn removing_a_plots_only_mark_is_refused() {
+    let edit = ChartEdit::RemoveMark {
+        plot: ComponentPath("root/vconcat[0]".to_string()),
+        mark_ordinal: 0,
+    };
+    assert_eq!(
+        write_chart_edit(WITH_SCALE, &edit),
+        Err(ChartTextRefusal::Refused {
+            reason: RefuseReason::WouldEmptyPlot
+        })
+    );
 }
 
 // ------------------------------------------------------------------ AC6

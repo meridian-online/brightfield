@@ -197,7 +197,7 @@ fn append_rows_starts_from_the_header_menu_and_dims_a_table_sharing_no_column() 
     win.cursor_on("house_age");
     // The first ask may find arc's description still on its way.
     for _ in 0..600 {
-        win.header_menu("house_age", "Append rows of other tables");
+        win.header_menu("house_age", "Append tables");
         if win.app.spine_pick().is_some() {
             break;
         }
@@ -260,6 +260,6 @@ fn append_rows_needs_a_table_sharing_a_column() {
     assert!(win.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Append rows needs a second table with matching columns.")
+        Some("Append tables needs a second table with matching columns.")
     );
 }

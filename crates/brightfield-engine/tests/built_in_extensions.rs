@@ -72,8 +72,20 @@ fn managed_refuses_install_and_load_of_anything_else() {
             "This edition can't load the DuckDB extension /x.duckdb_extension",
         ),
         (
+            "SELECT 1 AS x; INSTALL spatial FROM community",
+            "This edition can't install the DuckDB extension spatial",
+        ),
+        (
+            "SELECT 1 AS x; INSTALL spatial VERSION 'v1.0.0'",
+            "This edition can't install the DuckDB extension spatial",
+        ),
+        (
             "SELECT 1 AS x; FORCE INSTALL excel",
             "This edition can't install the DuckDB extension excel",
+        ),
+        (
+            "SELECT 1 AS x; FORCE INSTALL spatial FROM core",
+            "This edition can't install the DuckDB extension spatial",
         ),
         (
             "SELECT 1 AS x; UPDATE EXTENSIONS",
@@ -97,9 +109,11 @@ fn managed_refuses_install_and_load_of_anything_else() {
     }
 
     // A second statement is refused whatever it is, and however it is quoted,
-    // since it could change the settings that keep the session built in.
+    // since it could change the settings that keep the session built in, even
+    // after a skipped built-in INSTALL.
     for sql in [
         "SELECT 1 AS x; SET autoinstall_known_extensions = true",
+        "SELECT 1 AS x; INSTALL spatial; SET autoinstall_known_extensions = true",
         "SELECT $$'$$ AS x; RESET custom_extension_repository; SELECT $$'$$",
     ] {
         match load(&spec_with_query(sql), &built_in()) {
@@ -127,10 +141,30 @@ fn managed_refuses_install_and_load_of_anything_else() {
     )
     .expect("a single query loads");
 
+    // Standalone INSTALL <name> and INSTALL <name> FROM core of a built-in
+    // extension are skipped rather than refused, so the source loads cleanly
+    // without running INSTALL against DuckDB.
+    for sql in [
+        "SELECT 1 AS x; INSTALL spatial",
+        "SELECT 1 AS x; INSTALL spatial FROM core",
+        "SELECT 1 AS x; INSTALL 'spatial' FROM core;",
+    ] {
+        load(&spec_with_query(sql), &built_in())
+            .unwrap_or_else(|e| panic!("{sql:?} should skip the built-in install and load: {e}"));
+    }
+
     // A load of a built-in extension is not refused: it is already loaded.
     // (Whether it then loads depends on the DuckDB this build links, so the
     // statement is checked, not run.)
     assert!(brightfield_engine::extensions::refused_when_built_in("LOAD spatial").is_none());
+    assert!(brightfield_engine::extensions::refused_when_built_in(
+        "INSTALL spatial; LOAD spatial;"
+    )
+    .is_none());
+    assert!(brightfield_engine::extensions::refused_when_built_in(
+        "INSTALL spatial FROM core; LOAD spatial;"
+    )
+    .is_none());
 }
 
 /// **Nothing installs or loads by itself on a session whose extensions are

@@ -118,8 +118,8 @@ use brightfield_spec::{
 /// is the reason a surface shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartTextRefusal {
-    /// An edit of a kind that has no text writer yet: change mark type, add
-    /// mark and remove mark.
+    /// An edit of a kind that has no text writer yet: change mark type and add
+    /// mark.
     UnwrittenKind {
         /// The edit's kind, as [`ChartEdit::kind_name`] spells it.
         kind: &'static str,
@@ -212,9 +212,10 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         ChartEdit::AddColourLegend { plot }
         | ChartEdit::RemoveColourLegend { plot }
         | ChartEdit::PlaceColourLegend { plot, .. } => (plot, LEGEND_KEY),
-        ChartEdit::ChangeMarkType { .. }
-        | ChartEdit::AddMark { .. }
-        | ChartEdit::RemoveMark { .. } => {
+        ChartEdit::RemoveMark { plot, .. } | ChartEdit::InsertMark { plot, .. } => {
+            (plot, PLOT_LIST_KEY)
+        }
+        ChartEdit::ChangeMarkType { .. } | ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
                 kind: edit.kind_name(),
             })
@@ -311,9 +312,37 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 })
             };
         }
-        ChartEdit::ChangeMarkType { .. }
-        | ChartEdit::AddMark { .. }
-        | ChartEdit::RemoveMark { .. } => {
+        ChartEdit::RemoveMark { mark_ordinal, .. } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut path = route;
+            path.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+            // The comment above a mark is about the mark, so it goes with it:
+            // the delete is arcform's own, which takes the comment flush above
+            // the element, and not `apply_keeping_headers`.
+            let written = apply_yaml_edits(text, &[SpecEdit::Delete { path }]).map_err(|e| {
+                ChartTextRefusal::Splice {
+                    detail: e.to_string(),
+                }
+            })?;
+            let reads_back = parse_spec(&written, Format::Yaml).ok().map(|out| out.spec);
+            return if reads_back.as_ref() == Some(&edited) {
+                Ok(written)
+            } else {
+                Err(ChartTextRefusal::ReadsBackDifferently {
+                    key: key.to_string(),
+                })
+            };
+        }
+        ChartEdit::InsertMark { .. } => {
+            vec![vec![rewrite_plot_list(
+                text, &parsed, &edited, &plot.0, route,
+            )?]]
+        }
+        ChartEdit::ChangeMarkType { .. } | ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
                 kind: edit.kind_name(),
             })
@@ -338,6 +367,44 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         }
     }
     Err(refusal)
+}
+
+/// The key a plot's list of marks and other items is written under.
+const PLOT_LIST_KEY: &str = "plot";
+
+/// The splice that writes the `plot:` list of the plot at `route`, which is
+/// `plot_path` in `parsed`, as it stands in `edited`: each item spelled as the
+/// serialiser spells it, indented as the list's own items are.
+///
+/// A mark put in among the others has no splice of its own: arcform appends to
+/// a list and does not insert into one. So the whole list is written again,
+/// and its items lose the spelling and the comments the file gave them.
+fn rewrite_plot_list(
+    text: &str,
+    parsed: &Spec,
+    edited: &Spec,
+    plot_path: &str,
+    route: Vec<PathPart>,
+) -> Result<SpecEdit, ChartTextRefusal> {
+    let no_list = || ChartTextRefusal::Splice {
+        detail: "the plot has no list of items to write".to_string(),
+    };
+    let last = plot_at_path(parsed, plot_path)
+        .and_then(|p| p.items.len().checked_sub(1))
+        .ok_or_else(no_list)?;
+    let items = plot_at_path(edited, plot_path)
+        .ok_or_else(no_list)?
+        .items
+        .clone();
+    let mut list = route;
+    list.push(PathPart::from(PLOT_LIST_KEY));
+    let indent = item_indent(text, &list, last)?;
+    let mut value = String::new();
+    for item in items {
+        value.push('\n');
+        value.push_str(&dashed(&indent, &component_text(item)?));
+    }
+    Ok(SpecEdit::Replace { path: list, value })
 }
 
 /// The splice that appends `item`, the text after an item's `- `, to the
@@ -604,6 +671,24 @@ fn place_colour_legend(
     }
 }
 
+/// One step along `route` in a parsed YAML tree. A [`PathPart::Named`] step
+/// resolves only when one sequence item carries that `name`, matching arc's own
+/// refusal on a miss or duplicate
+/// (`named_path_part_resolves_only_a_unique_match`).
+fn step_yaml<'a>(node: &'a serde_yaml::Value, part: &PathPart) -> Option<&'a serde_yaml::Value> {
+    match part {
+        PathPart::Key(k) => node.get(k.as_str()),
+        PathPart::Index(i) => node.get(*i),
+        PathPart::Named(name) => {
+            let mut matches = node.as_sequence()?.iter().filter(|item| {
+                item.get("name").and_then(serde_yaml::Value::as_str) == Some(name.as_str())
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        }
+    }
+}
+
 /// The keys the mapping at `route` holds in `text`, in their order, but for the
 /// spec's own keys when `route` is the document's root: the lines of the
 /// component the mapping is.
@@ -612,10 +697,7 @@ fn mapping_keys(text: &str, route: &[PathPart]) -> Vec<String> {
         return Vec::new();
     };
     for part in route {
-        node = match part {
-            PathPart::Key(k) => node.get(k.as_str()).cloned().unwrap_or_default(),
-            PathPart::Index(i) => node.get(*i).cloned().unwrap_or_default(),
-        };
+        node = step_yaml(&node, part).cloned().unwrap_or_default();
     }
     node.as_mapping()
         .map(|m| {
@@ -758,10 +840,7 @@ fn flow_scalar(item: &SpecValue) -> Option<String> {
 fn current_value(text: &str, route: &[PathPart], key: &str) -> Option<serde_yaml::Value> {
     let mut node: serde_yaml::Value = serde_yaml::from_str(text).ok()?;
     for part in route {
-        node = match part {
-            PathPart::Key(k) => node.get(k.as_str())?.clone(),
-            PathPart::Index(i) => node.get(*i)?.clone(),
-        };
+        node = step_yaml(&node, part)?.clone();
     }
     node.get(key).cloned()
 }
@@ -816,5 +895,21 @@ vconcat:
         .expect("the arm answers");
 
         assert_eq!(written, BELOW);
+    }
+
+    #[test]
+    fn named_path_part_resolves_only_a_unique_match() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "steps:\n  - name: load\n    value: 1\n  - name: dup\n    value: 2\n  - name: dup\n    value: 3\n",
+        )
+        .expect("parses");
+        let steps = step_yaml(&doc, &PathPart::from("steps")).expect("steps sequence");
+        let load = step_yaml(steps, &PathPart::Named("load".to_string())).expect("unique match");
+        assert_eq!(
+            load.get("value").and_then(serde_yaml::Value::as_i64),
+            Some(1)
+        );
+        assert!(step_yaml(steps, &PathPart::Named("missing".to_string())).is_none());
+        assert!(step_yaml(steps, &PathPart::Named("dup".to_string())).is_none());
     }
 }

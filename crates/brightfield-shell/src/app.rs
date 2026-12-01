@@ -646,6 +646,21 @@ pub struct RegionsSwitchDrawn {
     pub hover: String,
 }
 
+/// **The note under a keyed map, as the last frame wrote it**: how many of
+/// its table's rows matched no shape, and the values they hold
+/// ([`crate::pipeline::ShapeLayer::unmatched_note`]). The rect is in
+/// window-space logical points, as the switches' are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnmatchedNoteDrawn {
+    /// Which plot on the page the note is under — an index into
+    /// [`Composed::plots`].
+    pub plot: usize,
+    /// The box the words were laid out in.
+    pub rect: egui::Rect,
+    /// The words, verbatim.
+    pub text: String,
+}
+
 impl RegionsSwitchDrawn {
     /// Each state with the part of its rect a pointer can land in, as
     /// [`NormaliseSwitchDrawn::hits`] gives them.
@@ -1114,6 +1129,9 @@ pub struct ChartDoc {
     /// What the Editor drew on its last frame, left here by the pane for a
     /// reader that cannot reach pane state ([`Self::editor_drawn`]).
     editor_drawn: Option<EditorDrawn>,
+    /// Set whenever the editor writes its buffer so the status band resets the
+    /// `"editor-saved"` transient clock on a repeated save within `SAVE_ACK_MS`.
+    editor_saved_notice: bool,
     /// The operation being made, from its start until it is kept or dropped
     /// ([`Self::making`]).
     making: Option<Making>,
@@ -1237,6 +1255,9 @@ pub struct ChartDoc {
     /// **Each regions switch, as the last frame drew it**: one on every plot
     /// whose regions can be drawn, written by the chart pane as it draws.
     pub regions_switches: Vec<RegionsSwitchDrawn>,
+    /// **Each note under a keyed map, as the last frame wrote it** — see
+    /// [`UnmatchedNoteDrawn`]. Rewritten on every frame the chart pane draws.
+    pub unmatched_notes: Vec<UnmatchedNoteDrawn>,
     /// **The controls the chart pane drew this frame, each with its name** —
     /// the toolbar's buttons by their labels, and each tile's scale and
     /// normalise states by their words, at what the pane's clip leaves of
@@ -1695,6 +1716,7 @@ impl ChartDoc {
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
+            editor_saved_notice: false,
             making: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
@@ -1725,6 +1747,7 @@ impl ChartDoc {
             scale_switches: Vec::new(),
             normalise_switches: Vec::new(),
             regions_switches: Vec::new(),
+            unmatched_notes: Vec::new(),
             controls: Vec::new(),
             column_bar: None,
             interval_slider_rects: Vec::new(),
@@ -1793,6 +1816,7 @@ impl ChartDoc {
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
+            editor_saved_notice: false,
             making: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
@@ -1823,6 +1847,7 @@ impl ChartDoc {
             scale_switches: Vec::new(),
             normalise_switches: Vec::new(),
             regions_switches: Vec::new(),
+            unmatched_notes: Vec::new(),
             controls: Vec::new(),
             column_bar: None,
             interval_slider_rects: Vec::new(),
@@ -2163,6 +2188,17 @@ impl ChartDoc {
         if self.editor_drawn != drawn {
             self.editor_drawn = drawn;
         }
+    }
+
+    /// Record that the editor just wrote its buffer so the status band starts a
+    /// fresh transient lifetime for `"editor-saved"`.
+    pub(crate) fn note_editor_saved(&mut self) {
+        self.editor_saved_notice = true;
+    }
+
+    /// Consume the pending editor-saved notice flag.
+    pub(crate) fn take_editor_saved(&mut self) -> bool {
+        std::mem::take(&mut self.editor_saved_notice)
     }
 
     /// Record the YAML editor's unsaved buffer, or that it has none: the
@@ -4518,6 +4554,21 @@ impl ChartDoc {
         let handle = self.composed.plots.get(plot)?;
         let local = (p.x - handle.rect.x, p.y - handle.rect.y);
         self.live.as_ref()?.region_clause_at(handle, local)
+    }
+
+    /// The selection a click at page-local `p` on plot `plot` makes on the
+    /// shape drawn there, or `None` where no shape is drawn — see
+    /// [`LiveDashboard::shape_clause`]. `None` on a document with no live
+    /// session.
+    pub fn shape_clause_at(
+        &mut self,
+        plot: usize,
+        p: kurbo::Point,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        let handle = self.composed.plots.get(plot)?;
+        let shapes = handle.shapes.as_ref()?;
+        let row = shapes.row_at(&handle.rect, p)?;
+        self.live.as_mut()?.shape_clause(shapes, row)
     }
 
     /// **The SQL the gestures on this chart are currently holding**, as one

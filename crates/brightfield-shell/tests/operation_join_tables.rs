@@ -276,7 +276,7 @@ fn join_tables_starts_from_the_header_menu_and_the_palette_with_the_same_draft()
     let mut win = window();
     win.cursor_on("house_age");
     until_picking(&mut win, |win| {
-        win.header_menu("house_age", "Join on this column");
+        win.header_menu("house_age", "Join tables on a key");
         win.settle();
     });
     take(&mut win, "by_age");
@@ -312,7 +312,7 @@ fn join_tables_with_no_other_table_says_what_it_needs() {
     assert!(win.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Join tables needs a second table in the Protocol.")
+        Some("Join tables on a key needs a second table in the Protocol.")
     );
 }
 

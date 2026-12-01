@@ -216,7 +216,7 @@ fn dedupe_rows_from_the_header_menu_keeps_the_same_step() {
     win.cursor_on("city");
     // Wait for arc's description, which the header's menu reads.
     for _ in 0..600 {
-        win.header_menu("city", "Remove duplicate rows");
+        win.header_menu("city", "Deduplicate rows");
         if win.making().is_some() || !win.kept().is_empty() {
             break;
         }

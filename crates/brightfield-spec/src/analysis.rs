@@ -975,6 +975,9 @@ pub fn validate_crossfilter_columns(spec: &Spec) -> Result<(), ParseError> {
             BrushKind::IntervalX | BrushKind::PointX => vec![&b.channels.x],
             BrushKind::IntervalY | BrushKind::PointY => vec![&b.channels.y],
             BrushKind::IntervalXY | BrushKind::Point => vec![&b.channels.x, &b.channels.y],
+            // The clicked shape's rows are named by a column of the model, not
+            // of a channel, so there is nothing here to check.
+            BrushKind::Shape => Vec::new(),
         };
         // An expression's columns are not read out of its text, so whether a
         // subscriber exposes them is left to the runtime binder, as it is for
@@ -1670,6 +1673,10 @@ pub enum BrushKind {
     PointX,
     /// Y-channel point selection (toggleY): `y = <clicked value>`.
     PointY,
+    /// A click on a shape (`toggle` on a plot holding a `geo` mark): the rows
+    /// of the clicked shape. Which column those rows are named by is not a
+    /// channel of the plot; the window reads it from the Protocol's model.
+    Shape,
 }
 
 impl BrushKind {
@@ -1818,6 +1825,11 @@ fn collect_brushable_bindings(
             // — and this is what makes it true.
             let curved = crate::layout::resolve_projection(p)
                 .is_some_and(|proj| !proj.axes_invert_separately());
+            // A `toggle` on a plot that draws shapes is a click on a shape.
+            let draws_shapes = p
+                .items
+                .iter()
+                .any(|item| matches!(item, Component::Mark(m) if m.kind == MarkKind::Geo));
             // Mirror `collect_interactor_bindings`'s convention: each item
             // position contributes `/plot[i]` to the path, then the matched
             // Interactor branch appends `/interactor[kind]`. The synthetic
@@ -1827,7 +1839,10 @@ fn collect_brushable_bindings(
                 let item_path = format!("{path}/plot[{i}]");
                 match item {
                     Component::Interactor(intc) => {
-                        let Some(kind) = BrushKind::from_interactor_kind(intc.kind) else {
+                        let shape = draws_shapes && intc.kind == InteractorKind::Toggle;
+                        let Some(kind) = BrushKind::from_interactor_kind(intc.kind)
+                            .or(shape.then_some(BrushKind::Shape))
+                        else {
                             continue;
                         };
                         if curved
@@ -1882,12 +1897,18 @@ fn collect_brushable_bindings(
 }
 
 /// Inspect the first `Mark` child of a plot's items list and pull its `x:`
-/// and `y:` channel options. Skips non-mark items (interactors, legends).
-/// Returns empty `ChannelColumns` when there is no mark, or when neither
+/// and `y:` channel options. Skips non-mark items (interactors, legends), and
+/// `geo` marks, whose outlines carry no `x` or `y` channel: the countries drawn
+/// behind a map's points leave the brush the points' columns
+/// (`a_brush_over_a_geo_backdrop_reads_the_points_columns`).
+/// Returns empty `ChannelColumns` when there is no such mark, or when neither
 /// positional channel resolves to a column (see [`positional_column`]).
 fn first_mark_channels(items: &[Component]) -> ChannelColumns {
     for item in items {
         if let Component::Mark(m) = item {
+            if m.kind == MarkKind::Geo {
+                continue;
+            }
             return ChannelColumns {
                 x: positional_column(m, "x"),
                 y: positional_column(m, "y"),
@@ -3673,6 +3694,30 @@ plot:
     /// latitude alone. Under a conic or an azimuthal the `BETWEEN` bounds the
     /// brush would build name a region nobody swept — and it would look exactly
     /// like a brush that worked.
+    /// A brush on a plot whose first layer is a `geo` backdrop sweeps the columns of the first
+    /// layer that names them: the countries drawn behind a map's points have no `x` or `y` of
+    /// their own, so the points' longitude and latitude are what the sweep bounds.
+    #[test]
+    fn a_brush_over_a_geo_backdrop_reads_the_points_columns() {
+        let yaml = "params:\n  sel: { select: crossfilter }\nplot:\n  \
+                    - mark: geo\n    data: { from: countries }\n  \
+                    - mark: dot\n    data: { from: t }\n    x: longitude\n    y: latitude\n  \
+                    - select: intervalXY\n    as: $sel\n";
+        let bindings =
+            build_brushable_bindings(&parse_spec(yaml, Format::Yaml).expect("parses").spec);
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(
+            (
+                bindings[0].channels.x.clone(),
+                bindings[0].channels.y.clone()
+            ),
+            (
+                Some(ChannelField::Column("longitude".into())),
+                Some(ChannelField::Column("latitude".into()))
+            )
+        );
+    }
+
     #[test]
     fn an_interval_brush_is_not_installed_over_a_curved_projection() {
         let spec_with = |projection: &str| {

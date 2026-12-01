@@ -83,7 +83,7 @@ fn fine_type_default(b: &Begin<'_>) -> Option<String> {
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let column = b
         .column
-        .ok_or_else(|| "Cast column needs a column.".to_string())?;
+        .ok_or_else(|| format!("{} needs a column.", super::title("cast-column")))?;
     let mut draft = Draft::empty("cast-column");
     draft.on = b.table.map(str::to_string);
     draft.set("column", column.to_string());
@@ -130,7 +130,6 @@ static UI: OperationUi = OperationUi {
         Start::Header(HeaderPart::Type),
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Change type",
     begin,
     keeps: Keeps::OnEnter,
     field: Some(InPlace {

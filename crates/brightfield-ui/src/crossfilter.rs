@@ -1656,6 +1656,23 @@ pub fn clause_meta_for_scale(scale: &Scale) -> ClauseMeta {
             domain: Some((*domain_min, *domain_max)),
             range: None,
         },
+        Scale::LogSequential {
+            domain_min,
+            domain_max,
+            ..
+        } => ScaleDescriptor {
+            kind: "log-sequential".to_string(),
+            domain: Some((*domain_min, *domain_max)),
+            range: None,
+        },
+        Scale::Quantile { thresholds, .. } => ScaleDescriptor {
+            kind: "quantile".to_string(),
+            domain: thresholds
+                .first()
+                .zip(thresholds.last())
+                .map(|(a, b)| (*a, *b)),
+            range: None,
+        },
     };
     ClauseMeta {
         scale: Some(descriptor),

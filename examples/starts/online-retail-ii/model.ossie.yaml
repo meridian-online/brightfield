@@ -1,0 +1,17 @@
+version: 0.2.0.dev0
+name: online-retail-ii
+datasets: []
+relationships:
+- name: retail_orders_countries_countries
+  from: retail_orders_countries
+  to: countries
+  from_columns:
+  - iso_a3
+  to_columns:
+  - iso_a3
+  custom_extensions:
+  - vendor_name: MERIDIAN
+    data: '{"grade":"likely","evidence":{"value_overlap":0.0,"orphans":0,"child_rows":0,"types_agree":false,"name_similarity":0.0},"cardinality":"N:1","verified":"unmeasured","decided_by":"analyst","geometry":"geom","source_column":"country"}'
+custom_extensions:
+- vendor_name: MERIDIAN
+  data: '{"generator":"brightfield"}'

@@ -102,6 +102,18 @@ pub enum ChartEdit {
         /// Ordinal of the target mark among the plot's marks (v1: always 0).
         mark_ordinal: usize,
     },
+    /// Put `mark` into the focused plot so it is the plot's mark at
+    /// `mark_ordinal`, ahead of the mark that held that ordinal, or after the
+    /// last mark when the ordinal is the mark count. Count-CHANGING. The edit
+    /// that puts back a mark [`ChartEdit::RemoveMark`] took out.
+    InsertMark {
+        /// Plot-node path of the focused plot.
+        plot: ComponentPath,
+        /// The ordinal the mark takes among the plot's marks.
+        mark_ordinal: usize,
+        /// The mark, whole.
+        mark: Box<Mark>,
+    },
     /// Write `key: value` into the focused plot's own attribute map — the
     /// siblings of `plot:`, not a mark's channels. Count-stable, and the one
     /// variant that targets no mark at all.
@@ -255,6 +267,7 @@ impl ChartEdit {
             | ChartEdit::AddMark { plot, .. }
             | ChartEdit::SetChannel { plot, .. }
             | ChartEdit::RemoveMark { plot, .. }
+            | ChartEdit::InsertMark { plot, .. }
             | ChartEdit::SetPlotAttribute { plot, .. }
             | ChartEdit::RemovePlotAttribute { plot, .. }
             | ChartEdit::AddColourLegend { plot }
@@ -270,6 +283,7 @@ impl ChartEdit {
             | ChartEdit::AddMark { plot, .. }
             | ChartEdit::SetChannel { plot, .. }
             | ChartEdit::RemoveMark { plot, .. }
+            | ChartEdit::InsertMark { plot, .. }
             | ChartEdit::SetPlotAttribute { plot, .. }
             | ChartEdit::RemovePlotAttribute { plot, .. }
             | ChartEdit::AddColourLegend { plot }
@@ -288,6 +302,7 @@ impl ChartEdit {
             ChartEdit::AddMark { .. } => "add-mark",
             ChartEdit::SetChannel { .. } => "set-channel",
             ChartEdit::RemoveMark { .. } => "remove-mark",
+            ChartEdit::InsertMark { .. } => "insert-mark",
             ChartEdit::SetPlotAttribute { .. } => "set-plot-attribute",
             ChartEdit::RemovePlotAttribute { .. } => "remove-plot-attribute",
             ChartEdit::AddColourLegend { .. } => "add-colour-legend",
@@ -303,7 +318,7 @@ impl ChartEdit {
     pub fn is_count_changing(&self) -> bool {
         matches!(
             self,
-            ChartEdit::AddMark { .. } | ChartEdit::RemoveMark { .. }
+            ChartEdit::AddMark { .. } | ChartEdit::RemoveMark { .. } | ChartEdit::InsertMark { .. }
         )
     }
 
@@ -316,7 +331,8 @@ impl ChartEdit {
         match self {
             ChartEdit::ChangeMarkType { mark_ordinal, .. }
             | ChartEdit::SetChannel { mark_ordinal, .. }
-            | ChartEdit::RemoveMark { mark_ordinal, .. } => *mark_ordinal,
+            | ChartEdit::RemoveMark { mark_ordinal, .. }
+            | ChartEdit::InsertMark { mark_ordinal, .. } => *mark_ordinal,
             ChartEdit::AddMark { .. }
             | ChartEdit::SetPlotAttribute { .. }
             | ChartEdit::RemovePlotAttribute { .. }
@@ -336,6 +352,7 @@ impl ChartEdit {
                 format!("{kind}: -> {}", new_kind.wire_name())
             }
             ChartEdit::AddMark { kind: mark, .. } => format!("{kind}: {}", mark.wire_name()),
+            ChartEdit::InsertMark { mark, .. } => format!("{kind}: {}", mark.kind.wire_name()),
             ChartEdit::SetChannel {
                 channel, column, ..
             } => {
@@ -543,6 +560,18 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
                 p.items.remove(item);
             }
         }
+        ChartEdit::InsertMark {
+            mark_ordinal, mark, ..
+        } => {
+            // Ahead of the mark at the ordinal, or just after the last mark.
+            let at = nth_mark_item_index(p, *mark_ordinal).unwrap_or_else(|| {
+                p.items
+                    .iter()
+                    .rposition(|c| matches!(c, Component::Mark(_)))
+                    .map_or(p.items.len(), |last| last + 1)
+            });
+            p.items.insert(at, Component::Mark((**mark).clone()));
+        }
         // Placed above, before the plot is looked up: the edit reaches past
         // the plot into the tree it sits in.
         ChartEdit::PlaceColourLegend { .. } => {}
@@ -649,6 +678,9 @@ fn check_target<'a>(spec: &'a Spec, edit: &ChartEdit) -> Result<&'a PlotNode, Re
             Err(RefuseReason::NoSuchMark)
         }
         ChartEdit::RemoveMark { .. } if mark_count <= 1 => Err(RefuseReason::WouldEmptyPlot),
+        ChartEdit::InsertMark { mark_ordinal, .. } if *mark_ordinal > mark_count => {
+            Err(RefuseReason::NoSuchMark)
+        }
         _ => Ok(plot),
     }
 }

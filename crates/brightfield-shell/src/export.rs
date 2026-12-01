@@ -2,9 +2,10 @@
 //! shipped binary with no window over a Protocol that has run, and write its
 //! report with the charts in place, what one panel draws, or what it reads.
 //!
-//! Each reads the Parquet snapshot [`crate::protocol_panels::load`] makes and
-//! leaves the Protocol's database to it, so the attach that holds the file is
-//! in one place.
+//! `export-pdf` and `export-png` read the Parquet snapshot
+//! [`crate::protocol_panels::load`] makes. `export-data` and [`export_table`]
+//! attach the Protocol's database read-only, copy the requested table out, and
+//! detach before returning so the handle is released after each export.
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -43,7 +44,7 @@ pub enum Export {
         /// Device pixels to a logical pixel.
         scale: f32,
     },
-    /// `export-data <dir> <panel> [--format csv|parquet] [--out PATH]`.
+    /// `export-data <dir> <panel> [--format csv|parquet|xlsx] [--out PATH]`.
     Data {
         /// The Protocol folder, or its `arcform.yaml`.
         dir: PathBuf,
@@ -63,13 +64,18 @@ pub enum DataFormat {
     Csv,
     /// Parquet.
     Parquet,
+    /// An Excel workbook with a header row.
+    Xlsx,
 }
 
 impl DataFormat {
-    fn extension(self) -> &'static str {
+    /// The file extension for this format, without the leading dot.
+    #[must_use]
+    pub fn extension(self) -> &'static str {
         match self {
             Self::Csv => "csv",
             Self::Parquet => "parquet",
+            Self::Xlsx => "xlsx",
         }
     }
 
@@ -77,8 +83,20 @@ impl DataFormat {
         match self {
             Self::Csv => "FORMAT csv, HEADER",
             Self::Parquet => "FORMAT parquet",
+            Self::Xlsx => "FORMAT xlsx, HEADER true",
         }
     }
+}
+
+/// The most data rows an Excel worksheet holds: a sheet holds 1,048,576 rows
+/// in total and the header takes one of them.
+pub const XLSX_MAX_ROWS: u64 = 1_048_575;
+
+/// Whether a table of `rows` data rows fits in one Excel worksheet alongside
+/// its header row.
+#[must_use]
+pub fn fits_a_sheet(rows: u64) -> bool {
+    rows <= XLSX_MAX_ROWS
 }
 
 /// Whether `name` is one of the export subcommands.
@@ -119,11 +137,12 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
             "--format" if name == "export-data" => {
                 let v = args
                     .next()
-                    .ok_or(format!("{name}: --format needs csv or parquet"))?;
+                    .ok_or(format!("{name}: --format needs csv, parquet or xlsx"))?;
                 format = match v.as_str() {
                     "csv" => DataFormat::Csv,
                     "parquet" => DataFormat::Parquet,
-                    _ => return Err(format!("{name}: --format is csv or parquet, not {v}")),
+                    "xlsx" => DataFormat::Xlsx,
+                    _ => return Err(format!("{name}: --format is csv, parquet or xlsx, not {v}")),
                 };
             }
             flag if flag.starts_with("--") => {
@@ -136,7 +155,7 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
     let usage = match name {
         "export-pdf" => "export-pdf <protocol> [--out PATH]",
         "export-png" => "export-png <protocol> <panel> [--out PATH] [--scale N]",
-        _ => "export-data <protocol> <panel> [--format csv|parquet] [--out PATH]",
+        _ => "export-data <protocol> <panel> [--format csv|parquet|xlsx] [--out PATH]",
     };
     if positional.len() != want {
         return Err(format!("usage: {usage}"));
@@ -342,6 +361,146 @@ fn export_png(
     Ok(vec![path])
 }
 
+/// The catalog name [`export_table`] attaches a Protocol's database under while
+/// copying one table out.
+const EXPORT_ATTACHED: &str = "__export";
+
+/// The SQL that makes DuckDB's `excel` extension ready for `extensions`:
+/// `INSTALL` and `LOAD` in the full edition, and an empty string in the
+/// managed one where `excel` is compiled in
+/// (`excel_load_sql_installs_only_when_installable`).
+fn excel_load_sql(extensions: brightfield_engine::Extensions) -> &'static str {
+    if extensions.installs() {
+        "INSTALL excel; LOAD excel;"
+    } else {
+        ""
+    }
+}
+
+/// Export `table` from the DuckDB database at `db` into `out` in `format`,
+/// returning `out` on success.
+///
+/// Opens an in-memory DuckDB, attaches `db` read-only, copies `table` out, and
+/// detaches before returning. For [`DataFormat::Xlsx`], checks the row count
+/// against [`XLSX_MAX_ROWS`] before loading the `excel` extension or touching
+/// `out` (`export_table_refuses_a_table_over_the_sheet_limit`).
+///
+/// # Errors
+///
+/// Returns a plain message when `db` cannot be attached, `table` is missing,
+/// an Excel export exceeds [`XLSX_MAX_ROWS`], the `excel` extension cannot be
+/// loaded, the parent directory cannot be created, or DuckDB fails to write
+/// `out`.
+pub fn export_table(
+    db: &Path,
+    table: &str,
+    format: DataFormat,
+    out: &Path,
+) -> Result<PathBuf, String> {
+    let conn =
+        duckdb::Connection::open_in_memory().map_err(|e| format!("could not start DuckDB: {e}"))?;
+    conn.execute_batch(&format!(
+        "ATTACH {} AS {} (READ_ONLY)",
+        sql_string(&db.to_string_lossy()),
+        quote(EXPORT_ATTACHED),
+    ))
+    .map_err(|e| format!("could not open {}: {e}", db.display()))?;
+
+    let result = copy_attached_table(&conn, db, table, format, out);
+    let detach = conn.execute_batch(&format!("DETACH {}", quote(EXPORT_ATTACHED)));
+    let path = result?;
+    detach.map_err(|e| format!("could not close {}: {e}", db.display()))?;
+    Ok(path)
+}
+
+fn copy_attached_table(
+    conn: &duckdb::Connection,
+    db: &Path,
+    table: &str,
+    format: DataFormat,
+    out: &Path,
+) -> Result<PathBuf, String> {
+    let (schema, name) = resolve_attached_table(conn, db, table)?;
+    let qualified = format!(
+        "{}.{}.{}",
+        quote(EXPORT_ATTACHED),
+        quote(&schema),
+        quote(&name),
+    );
+    if format == DataFormat::Xlsx {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {qualified}"), [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| format!("could not count the rows of {}: {e}", quote(table)))?;
+        let rows = u64::try_from(rows).unwrap_or(0);
+        if !fits_a_sheet(rows) {
+            return Err(format!(
+                "{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."
+            ));
+        }
+        let load_sql = excel_load_sql(brightfield_engine::Extensions::linked());
+        if !load_sql.is_empty() {
+            conn.execute_batch(load_sql)
+                .map_err(|e| format!("could not load DuckDB's excel extension: {e}"))?;
+        }
+    }
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("could not write {}: {e}", parent.display()))?;
+    }
+    let existed = out.exists();
+    if let Err(e) = conn.execute_batch(&format!(
+        "COPY (SELECT * FROM {qualified}) TO {} ({})",
+        sql_string(&out.to_string_lossy()),
+        format.copy_options(),
+    )) {
+        if !existed {
+            let _ = std::fs::remove_file(out);
+        }
+        return Err(format!("could not write the rows of {}: {e}", quote(table)));
+    }
+    Ok(out.to_path_buf())
+}
+
+/// Resolve `table` in the attached database, matching `protocol_panels`:
+/// `schema.table` case-insensitively, or a bare name preferring `main` then
+/// the first schema holding it.
+fn resolve_attached_table(
+    conn: &duckdb::Connection,
+    db: &Path,
+    table: &str,
+) -> Result<(String, String), String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT table_schema, table_name FROM information_schema.tables \
+             WHERE table_catalog = ? ORDER BY table_schema, table_name",
+        )
+        .map_err(|e| format!("could not list tables in {}: {e}", db.display()))?;
+    let present: Vec<(String, String)> = stmt
+        .query_map([EXPORT_ATTACHED], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| format!("could not list tables in {}: {e}", db.display()))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("could not list tables in {}: {e}", db.display()))?;
+    let lowered = table.to_lowercase();
+    let exact_bare = || {
+        present
+            .iter()
+            .find(|(s, t)| s == "main" && t.to_lowercase() == lowered)
+            .or_else(|| present.iter().find(|(_, t)| t.to_lowercase() == lowered))
+    };
+    let found = match lowered.split_once('.') {
+        Some((schema, name)) => present
+            .iter()
+            .find(|(s, t)| s.to_lowercase() == schema && t.to_lowercase() == name)
+            .or_else(exact_bare),
+        None => exact_bare(),
+    };
+    found
+        .cloned()
+        .ok_or_else(|| format!("table {} was not found in {}", quote(table), db.display()))
+}
+
 fn export_data(
     dir: &Path,
     panel: &str,
@@ -374,13 +533,8 @@ fn export_data(
         )]);
     }
     let folder = out.map_or_else(|| dir.join("exports"), Path::to_path_buf);
-    let conn = duckdb::Connection::open_in_memory()
-        .map_err(|e| vec![format!("could not start DuckDB: {e}")])?;
     let mut written = Vec::new();
     for table in &tables {
-        let snapshot = panels
-            .tables_dir()
-            .join(parquet_name(&table.to_lowercase()));
         let path = if into_dir {
             folder.join(format!(
                 "{}.{}",
@@ -390,20 +544,8 @@ fn export_data(
         } else {
             folder.clone()
         };
-        make_parent(&path)?;
-        conn.execute_batch(&format!(
-            "COPY (SELECT * FROM read_parquet({})) TO {} ({})",
-            sql_string(&snapshot.to_string_lossy()),
-            sql_string(&path.to_string_lossy()),
-            format.copy_options()
-        ))
-        .map_err(|e| {
-            vec![format!(
-                "{}: could not write the rows of {}: {e}",
-                file.display(),
-                quote(table)
-            )]
-        })?;
+        export_table(&panels.db, table, format, &path)
+            .map_err(|e| vec![format!("{}: {e}", file.display())])?;
         written.push(path);
     }
     Ok(written)
@@ -776,5 +918,39 @@ mod tests {
         )
         .expect("writes");
         assert_eq!(protocol_title(dir.path(), "co2"), "CO2 per capita");
+    }
+
+    #[test]
+    fn the_header_row_counts_against_the_sheet() {
+        assert!(fits_a_sheet(1_048_575));
+        assert!(!fits_a_sheet(1_048_576));
+    }
+
+    #[test]
+    fn excel_load_sql_installs_only_when_installable() {
+        assert_eq!(
+            excel_load_sql(brightfield_engine::Extensions::Installable),
+            "INSTALL excel; LOAD excel;"
+        );
+        assert_eq!(excel_load_sql(brightfield_engine::Extensions::BuiltIn), "");
+    }
+
+    #[test]
+    fn export_table_refuses_a_table_over_the_sheet_limit() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let db = dir.path().join("big.duckdb");
+        {
+            let conn = duckdb::Connection::open(&db).expect("opens db");
+            conn.execute_batch("CREATE TABLE too_big AS SELECT range AS n FROM range(1048576);")
+                .expect("creates 1,048,576-row table");
+        }
+        let out = dir.path().join("out").join("too_big.xlsx");
+        let err = export_table(&db, "too_big", DataFormat::Xlsx, &out)
+            .expect_err("1,048,576 data rows exceeds the sheet limit");
+        assert_eq!(
+            err,
+            "too_big has 1048576 rows, more than an Excel sheet holds; save it as CSV."
+        );
+        assert!(!out.exists(), "a refused export leaves no file behind");
     }
 }

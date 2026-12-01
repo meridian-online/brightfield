@@ -106,6 +106,7 @@
 pub mod app;
 pub mod ask_grant;
 pub mod beyond_edition;
+pub mod boundaries;
 pub mod brand;
 pub mod canvas;
 pub mod capture;
@@ -159,6 +160,7 @@ pub mod mac_menu;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod mac_open;
+pub mod mac_prefs;
 pub mod menu_bar;
 pub mod model_file;
 pub mod model_inspector;
@@ -195,6 +197,7 @@ pub mod representation;
 pub mod resample;
 pub mod ribbon;
 pub mod run;
+pub mod share_protocol;
 pub mod shelf;
 pub mod shelf_edit;
 pub mod sources_browser;
@@ -205,12 +208,14 @@ mod sql_ident;
 pub mod starts;
 pub mod startup;
 pub mod table_session;
+pub mod telemetry;
 pub mod text_ink;
 pub mod title_band;
 pub mod trust;
 pub mod type_glyph;
 pub mod typed_card;
 pub mod typed_sql;
+pub mod user_agent;
 pub mod versions;
 pub mod watch;
 pub mod window;

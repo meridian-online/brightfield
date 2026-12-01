@@ -89,8 +89,8 @@ use meridian_egui::{
     align, button, distribution_bar, icons, key_chip, key_tip, list_row, menu_item, menu_separator,
     overlay_frame, query_line, ribbon_row, ribbon_tabs, run_status, section,
     segmented::{segmented, Segmented, SegmentedOption},
-    step_mark, step_row, tooltip_for_action, vertical_tab, widgets, Anchor, Bars, Button,
-    DistributionBar, Fold, Gutter, ListRow, MenuItem, MeridianUi, ModalChrome, ModalLayer,
+    step_mark, step_row, teaching_message, tooltip_for_action, vertical_tab, widgets, Anchor, Bars,
+    Button, DistributionBar, Fold, Gutter, ListRow, MenuItem, MeridianUi, ModalChrome, ModalLayer,
     Notification, NotificationId, NotificationLayer, Picker, Popover, RibbonRow, RibbonTab,
     RibbonTabs, RowHeight, RunStatus, Section, Severity, StepEntry, StepMark, StepRow, TabPick,
     Timeline, Toast, ToastLayer, VerticalTab, Weight, PROMPT_GLYPH,
@@ -408,6 +408,7 @@ pub fn catalog() -> Vec<Box<dyn Component>> {
         Box::new(DistributionBarDemo),
         Box::new(MenuItemDemo::default()),
         Box::new(ActivitySwitcherDemo::default()),
+        Box::new(TeachingMessageDemo),
     ]
 }
 
@@ -744,15 +745,14 @@ impl Component for StatusPillDemo {
     }
 }
 
-/// The idle line's text, standing in for what `window::idle_status_entry`
+/// The idle line's text, standing in for what the status band's right end
 /// composes from a real dashboard — fixed here because the demo has no
 /// `ChartDoc` behind it, just the same `StatusEntry` carrier.
 const STATUS_RAIL_IDLE_PROBE: &str = "loaded · 2 marks";
 
-/// `status_rail` / `status_rail_overlay` — the bottom-edge band a pane's
-/// `Subject.status` composes into: leading facts at the left (a held
-/// selection), standing state at the right (the idle line, an activity
-/// report). Live on the shipping window — see `window::status_rail_ui`.
+/// `status_band` — the fixed bottom band carrying the window's lead, optional
+/// centre line, and right-end count and engine state. Live on the shipping
+/// window — see `window::status_rail_ui`.
 struct StatusRailDemo;
 
 impl Component for StatusRailDemo {
@@ -769,7 +769,7 @@ impl Component for StatusRailDemo {
             // composite of two ladder values, not a single named rung, so
             // this list has no rung to measure it against.
             height: GateHeight::Intrinsic(
-                "the rail's band is ROW_GRID + 2·SPACE_2, a composite the \
+                "the status band is ROW_GRID + 2·SPACE_2, a composite the \
                  named-rung ladder has no single entry for",
             ),
             actuation: None,
@@ -799,7 +799,19 @@ impl Component for StatusRailDemo {
                 hide: HideAffordance::WithRail,
             },
         ];
-        chrome::status_rail(ui, &entries, mode);
+        chrome::band_frame(ui).show(ui, |ui| {
+            let height = chrome::status_rail_height() - 2.0 * meridian_design::spacing::SPACE_1;
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), height),
+                egui::Sense::hover(),
+            );
+            let mut band = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            chrome::status_band(&mut band, &entries, chrome::StatusCentre::None, mode);
+        });
     }
 }
 
@@ -2245,6 +2257,39 @@ impl Component for MenuItemDemo {
         if shown.dismissed {
             self.closed = true;
         }
+    }
+}
+
+/// The probe sentence [`TeachingMessageDemo`] resolves by: the command label,
+/// the component's own phrase, and the keystroke.
+const TEACHING_PROBE: &str = "Filter rows \u{b7} next time, press W";
+
+/// `teaching_message`: the status band's centre line after a command is chosen
+/// with the pointer, naming the command and the key that runs it.
+struct TeachingMessageDemo;
+
+impl Component for TeachingMessageDemo {
+    fn info(&self) -> ComponentInfo {
+        ComponentInfo {
+            id: "teaching-message",
+            name: "Teaching message",
+            status: ComponentStatus::Ready,
+            probe: Probe {
+                role: ProbeRole::Status,
+                label: TEACHING_PROBE,
+            },
+            height: GateHeight::Rung {
+                rung: NamedRung::RowGrid,
+                node: None,
+            },
+            // Status readout only: there is nothing to actuate.
+            actuation: None,
+            solo_size: (360.0, 96.0),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        teaching_message(ui, "Filter rows", "W");
     }
 }
 

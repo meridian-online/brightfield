@@ -186,7 +186,7 @@ fn the_resolvers_read_a_literal_and_a_param_as_it_stands() {
     assert_eq!(DEFAULT_COLOUR_STEPS, 5);
     assert_eq!(check("", ""), (false, None));
     assert_eq!(check("", "colorScale: linear\n"), (false, None));
-    assert_eq!(check("", "colorScale: quantile\n"), (false, None));
+    assert_eq!(check("", "colorScale: symlog\n"), (false, None));
     assert_eq!(check("", "colorScale: Quantize\n"), (false, None));
     assert_eq!(check("", "colorScale: quantize\n"), (true, None));
     assert_eq!(
@@ -217,7 +217,7 @@ fn the_resolvers_read_a_literal_and_a_param_as_it_stands() {
     );
     assert_eq!(
         check(
-            "params:\n  s: quantile\n  n: x\n",
+            "params:\n  s: symlog\n  n: x\n",
             "colorScale: $s\ncolorN: $n\n"
         ),
         (false, None),

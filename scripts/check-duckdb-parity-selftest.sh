@@ -35,7 +35,7 @@ record() {
  "run":{"run_id":"$1","attempt_id":"$1","protocol":{"name":"p","dir":"/w/p"},
         "engine":{"duckdb_cli":"v2.0.0"},"started_at":"$2","finished_at":"$2","outcome":"success"},
  "assets":[{"id":"table:t","row_count":$4,"content_hash":"abc"}],
- "steps":[{"name":"t","duration_sec":$3,"status":{"state":"success"},
+ "steps":[{"name":"t","start_sec":$3,"duration_sec":$3,"status":{"state":"success"},
            "io":{"stdout_path":"build/.arcform/runs/$1/t.out"}}]}
 JSON
 }
@@ -142,6 +142,60 @@ if "$PARITY" --normalise "$TMP/runs-none" "$TMP/records-none" > "$TMP/out" 2>&1;
   fail "a run that left no run record is refused by --normalise"
 else
   ok "a run that left no run record is refused by --normalise"
+fi
+
+echo "--expected-skips"
+mkdir -p "$TMP/skip-rel.runs" "$TMP/skip-mgr.runs" "$TMP/skip-extra.runs"
+cat <<'JSON' > "$TMP/skip-rel.runs/20261201-010000-aaaaaaaa.json"
+{"contract_version":"b5/1",
+ "run":{"run_id":"20261201-010000-aaaaaaaa","attempt_id":"20261201-010000-aaaaaaaa",
+        "protocol":{"name":"s","dir":"/w/s"},
+        "engine":{"duckdb_cli":"v2.0.0",
+                  "extensions":[{"name":"spatial","repository":"core","version":"v1","sha256":"aaaa"},
+                                {"name":"excel","repository":"core","version":"v1","sha256":"bbbb"}]},
+        "started_at":"2026-12-01T01:00:00Z","finished_at":"2026-12-01T01:00:01Z","outcome":"success"},
+ "assets":[],"steps":[]}
+JSON
+cat <<'JSON' > "$TMP/skip-mgr.runs/20261201-020000-bbbbbbbb.json"
+{"contract_version":"b5/1",
+ "run":{"run_id":"20261201-020000-bbbbbbbb","attempt_id":"20261201-020000-bbbbbbbb",
+        "protocol":{"name":"s","dir":"/w/s"},
+        "engine":{"duckdb_cli":"v2.0.0",
+                  "extensions":[{"name":"spatial","repository":null,"version":null,"sha256":null},
+                                {"name":"excel","repository":"core","version":"v1","sha256":"bbbb"}],
+                  "skipped_installs":[{"place":"step 'r'","step":"r","file":"models/r.sql","extension":"spatial","statement":"INSTALL spatial;","line":1,"byte_range":[0,16]}]},
+        "started_at":"2026-12-01T02:00:00Z","finished_at":"2026-12-01T02:00:01Z","outcome":"success"},
+ "assets":[],"steps":[]}
+JSON
+cat <<'JSON' > "$TMP/skip-extra.runs/20261201-030000-cccccccc.json"
+{"contract_version":"b5/1",
+ "run":{"run_id":"20261201-030000-cccccccc","attempt_id":"20261201-030000-cccccccc",
+        "protocol":{"name":"s","dir":"/w/s"},
+        "engine":{"duckdb_cli":"v2.0.0",
+                  "extensions":[{"name":"spatial","repository":null,"version":null,"sha256":null},
+                                {"name":"excel","repository":"core","version":"v1","sha256":"cccc"}],
+                  "skipped_installs":[{"place":"step 'r'","step":"r","file":"models/r.sql","extension":"spatial","statement":"INSTALL spatial;","line":1,"byte_range":[0,16]}]},
+        "started_at":"2026-12-01T03:00:00Z","finished_at":"2026-12-01T03:00:01Z","outcome":"success"},
+ "assets":[],"steps":[]}
+JSON
+
+mkdir -p "$TMP/cap-rel-plain" "$TMP/cap-mgr-plain" "$TMP/cap-rel-skip" "$TMP/cap-mgr-skip" "$TMP/cap-extra-skip"
+"$PARITY" --normalise "$TMP/skip-rel.runs" "$TMP/cap-rel-plain/records" > "$TMP/out" 2>&1 || fail "plain release normalise"
+"$PARITY" --normalise "$TMP/skip-mgr.runs" "$TMP/cap-mgr-plain/records" > "$TMP/out" 2>&1 || fail "plain managed normalise"
+expect_differs "without --expected-skips, skipped_installs and extension provenance differ" "$TMP/cap-rel-plain" "$TMP/cap-mgr-plain" "records/"
+
+"$PARITY" --normalise "$TMP/skip-rel.runs" "$TMP/cap-rel-skip/records" --expected-skips spatial > "$TMP/out" 2>&1 || fail "skip release normalise"
+"$PARITY" --normalise "$TMP/skip-mgr.runs" "$TMP/cap-mgr-skip/records" --expected-skips spatial > "$TMP/out" 2>&1 || fail "skip managed normalise"
+"$PARITY" --normalise "$TMP/skip-extra.runs" "$TMP/cap-extra-skip/records" --expected-skips spatial > "$TMP/out" 2>&1 || fail "skip extra normalise"
+mv "$TMP/cap-rel-skip/skipped-extensions.txt" "$TMP/rel.skipped"
+mv "$TMP/cap-mgr-skip/skipped-extensions.txt" "$TMP/mgr.skipped"
+rm -f "$TMP/cap-extra-skip/skipped-extensions.txt"
+expect_same "with --expected-skips spatial, release and managed run records compare equal" "$TMP/cap-rel-skip" "$TMP/cap-mgr-skip"
+expect_differs "with --expected-skips spatial, an unlisted extension differing still fails" "$TMP/cap-rel-skip" "$TMP/cap-extra-skip" "records/"
+if [ ! -s "$TMP/rel.skipped" ] && [ "$(cat "$TMP/mgr.skipped")" = "spatial" ]; then
+  ok "--expected-skips records empty skips for release and spatial for managed"
+else
+  fail "--expected-skips recorded wrong skips (rel='$(cat "$TMP/rel.skipped")', mgr='$(cat "$TMP/mgr.skipped")')"
 fi
 
 echo

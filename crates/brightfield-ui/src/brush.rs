@@ -1114,6 +1114,9 @@ fn brush_kind_from_spec(kind: brightfield_spec::analysis::BrushKind) -> BrushKin
         Spec::Point => BrushKind::Point,
         Spec::PointX => BrushKind::PointX,
         Spec::PointY => BrushKind::PointY,
+        // A click on a shape is a point selection whose clause the window
+        // builds from the Protocol's model; no rectangle here produces one.
+        Spec::Shape => BrushKind::Point,
     }
 }
 

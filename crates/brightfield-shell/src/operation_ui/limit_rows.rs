@@ -146,7 +146,7 @@ fn stepped(count: &str, by: i64) -> Option<String> {
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let column = b
         .column
-        .ok_or_else(|| "Limit rows needs a column.".to_string())?;
+        .ok_or_else(|| format!("{} needs a column.", super::title("limit-rows")))?;
     let mut draft = Draft::empty("limit-rows");
     draft.on = b.table.map(str::to_string);
     draft.set("count", DEFAULT_COUNT.to_string());
@@ -268,7 +268,6 @@ static UI: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "list-numbers",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
-    menu_words: "Top rows by this column",
     begin,
     keeps: Keeps::OnEnter,
     field: None,
