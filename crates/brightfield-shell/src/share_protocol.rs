@@ -11,12 +11,15 @@
 //! missing local source) surface through [`SharePlan::blocker`].
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use arc::spec::MANIFEST_FILENAME;
 
 use crate::own_files::SOURCES_FILE;
-use crate::protocol_archive::{absolute_local, compares, escapes, file_literals, FILE_FUNCTIONS};
+use crate::protocol_archive::{
+    absolute_local, compares, escapes, file_literals, FILE_FUNCTIONS, MAX_CHECKED_TEXT,
+};
 use crate::protocol_panels::{panel_paths, parquet_name, protocol_tables, snapshot_tables};
 
 /// A local file up to and including 10 MB travels with a shared Protocol; a larger one is refused.
@@ -216,20 +219,26 @@ impl PlanBuilder {
 
 /// Intermediate files and folders written by earlier steps inside the Protocol.
 ///
-/// Exact produced files exempt direct reads of that file (`contains_direct`). Produced folders
-/// (such as partitioned `COPY ... TO`, `EXPORT DATABASE`, or `archive_extract` `dest:`) exempt
-/// direct reads of the folder itself and globs reading beneath it, without hiding unrelated
-/// hand-placed seed files inside a shared folder (`a_folder_output_does_not_hide_a_seed_file_beside_it`).
+/// - `files`: exact produced files (`contains_direct`).
+/// - `whole_dirs`: folders whose whole contents are produced by an earlier step (such as
+///   `archive_extract` without `members:` or `EXPORT DATABASE`), exempting both direct file reads
+///   and globs beneath them (`an_unfiltered_archive_extract_covers_direct_reads_beneath_it`).
+/// - `partial_dirs`: folders written partially by an earlier step (such as partitioned
+///   `COPY ... TO 'data' (PARTITION_BY ...)`), exempting the folder itself and globs reading
+///   beneath it without hiding unrelated hand-placed seed files read directly from the same folder
+///   (`a_folder_output_does_not_hide_a_seed_file_beside_it`).
 struct Produced {
     files: HashSet<PathBuf>,
-    dirs: HashSet<PathBuf>,
+    whole_dirs: HashSet<PathBuf>,
+    partial_dirs: HashSet<PathBuf>,
 }
 
 impl Produced {
     fn new() -> Self {
         Self {
             files: HashSet::new(),
-            dirs: HashSet::new(),
+            whole_dirs: HashSet::new(),
+            partial_dirs: HashSet::new(),
         }
     }
 
@@ -237,19 +246,31 @@ impl Produced {
         self.files.insert(path);
     }
 
-    fn insert_dir(&mut self, path: PathBuf) {
-        self.dirs.insert(path);
+    fn insert_whole_dir(&mut self, path: PathBuf) {
+        self.whole_dirs.insert(path);
     }
 
-    /// Whether `resolved` is directly produced by an earlier step (exact file or exact folder).
+    fn insert_partial_dir(&mut self, path: PathBuf) {
+        self.partial_dirs.insert(path);
+    }
+
+    /// Whether `resolved` is directly produced by an earlier step (exact file, exact partial
+    /// folder, or any path beneath a whole-produced folder).
     fn contains_direct(&self, resolved: &Path) -> bool {
-        self.files.contains(resolved) || self.dirs.contains(resolved)
+        self.files.contains(resolved)
+            || self.partial_dirs.contains(resolved)
+            || self.whole_dirs.iter().any(|dir| resolved.starts_with(dir))
     }
 
     /// Whether a file expanded from a glob was written by an earlier step (either an exact
     /// produced file or a file beneath a produced folder).
     fn contains_glob_match(&self, resolved: &Path) -> bool {
-        self.files.contains(resolved) || self.dirs.iter().any(|dir| resolved.starts_with(dir))
+        self.files.contains(resolved)
+            || self
+                .whole_dirs
+                .iter()
+                .chain(self.partial_dirs.iter())
+                .any(|dir| resolved.starts_with(dir))
     }
 
     /// Whether a produced path could satisfy the glob anchored at `prefix` with segments `parts`:
@@ -277,29 +298,44 @@ impl Produced {
         if file_matches {
             return true;
         }
-        self.dirs.iter().any(|dir| {
-            if prefix.starts_with(dir) {
-                return true;
-            }
-            let Ok(rel) = dir.strip_prefix(prefix) else {
-                return false;
-            };
-            let rel_parts: Vec<String> = rel
-                .components()
-                .filter_map(|c| match c {
-                    Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
-                    _ => None,
-                })
-                .collect();
-            if rel_parts.is_empty() {
-                return true;
-            }
-            if glob_parts_match(parts, &rel_parts) {
-                return true;
-            }
-            rel_parts.len() < parts.len() && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
-        })
+        self.whole_dirs
+            .iter()
+            .chain(self.partial_dirs.iter())
+            .any(|dir| {
+                if prefix.starts_with(dir) {
+                    return true;
+                }
+                let Ok(rel) = dir.strip_prefix(prefix) else {
+                    return false;
+                };
+                let rel_parts: Vec<String> = rel
+                    .components()
+                    .filter_map(|c| match c {
+                        Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                if rel_parts.is_empty() {
+                    return true;
+                }
+                if glob_parts_match(parts, &rel_parts) {
+                    return true;
+                }
+                rel_parts.len() < parts.len()
+                    && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
+            })
     }
+}
+
+/// Read up to `protocol_archive::MAX_CHECKED_TEXT` bytes of a SQL file, matching the archive
+/// opener's check cap.
+fn read_capped_text(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut text = String::new();
+    file.take(MAX_CHECKED_TEXT)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(text)
 }
 
 /// Inspect the Protocol in `dir` and classify each source, credential, and the size of its panels'
@@ -330,9 +366,9 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         check_manifest_db(&canonical_dir, db, &mut produced, &mut builder);
     }
 
-    // Read SQL files upfront so cross-file writes to an attached inside database are visible when
-    // classifying an `ATTACH` in an earlier step
-    // (`a_writable_attached_inside_database_written_in_a_later_model_is_produced`).
+    // Read SQL files upfront (capped at `MAX_CHECKED_TEXT`) so cross-file writes to an attached
+    // inside database are collected once and visible when classifying an `ATTACH` in an earlier
+    // step (`a_writable_attached_inside_database_written_in_a_later_model_is_produced`).
     let mut sql_texts: HashMap<PathBuf, String> = HashMap::new();
     let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(manifest.steps.len());
     let mut seen_sql = HashSet::new();
@@ -343,9 +379,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
             .and_then(|sql_rel| resolve_sql_file(&canonical_dir, sql_rel));
         if let Some(sql_path) = &resolved_sql {
             if seen_sql.insert(sql_path.clone()) {
-                let text = std::fs::read_to_string(sql_path)
-                    .map_err(|e| format!("{}: {e}", sql_path.display()))?;
-                sql_texts.insert(sql_path.clone(), text);
+                sql_texts.insert(sql_path.clone(), read_capped_text(sql_path)?);
             }
         }
         step_sql_paths.push(resolved_sql);
@@ -361,18 +395,15 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     for sql_path in extra_sql {
         let canonical = sql_path.canonicalize().unwrap_or(sql_path);
         if seen_sql.insert(canonical.clone()) {
-            let text = std::fs::read_to_string(&canonical)
-                .map_err(|e| format!("{}: {e}", canonical.display()))?;
-            sql_texts.insert(canonical.clone(), text);
+            sql_texts.insert(canonical.clone(), read_capped_text(&canonical)?);
             remaining_sql.push(canonical);
         }
     }
 
-    let all_sql: String = sql_texts
-        .values()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n;\n");
+    let mut written_catalogs = HashSet::new();
+    for text in sql_texts.values() {
+        collect_written_catalogs(text, &mut written_catalogs);
+    }
 
     // Walk manifest steps in execution order: operator steps declare remote URLs, local inputs,
     // and intermediate outputs, and SQL steps name their model files. Each step's `sql:` path is
@@ -386,7 +417,13 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         if let Some(sql_path) = sql_path {
             if processed_sql.insert(sql_path.clone()) {
                 if let Some(text) = sql_texts.get(&sql_path) {
-                    collect_sql_text(&canonical_dir, text, &all_sql, &mut produced, &mut builder);
+                    collect_sql_text(
+                        &canonical_dir,
+                        text,
+                        &written_catalogs,
+                        &mut produced,
+                        &mut builder,
+                    );
                 }
             }
         }
@@ -395,7 +432,13 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     // Also scan any remaining `.sql` files in the folder that the archive opener would inspect.
     for sql_path in remaining_sql {
         if let Some(text) = sql_texts.get(&sql_path) {
-            collect_sql_text(&canonical_dir, text, &all_sql, &mut produced, &mut builder);
+            collect_sql_text(
+                &canonical_dir,
+                text,
+                &written_catalogs,
+                &mut produced,
+                &mut builder,
+            );
         }
     }
 
@@ -607,8 +650,10 @@ fn record_produced_target(
     if !resolved.starts_with(canonical_dir) {
         return;
     }
-    if force_dir || resolved.is_dir() {
-        produced.insert_dir(resolved);
+    if force_dir {
+        produced.insert_whole_dir(resolved);
+    } else if resolved.is_dir() {
+        produced.insert_partial_dir(resolved);
     } else {
         produced.insert_file(resolved);
     }
@@ -636,7 +681,7 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
 fn collect_sql_text(
     canonical_dir: &Path,
     text: &str,
-    all_sql: &str,
+    written_catalogs: &HashSet<String>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
@@ -645,7 +690,7 @@ fn collect_sql_text(
 
     for file_ref in refs {
         match file_ref {
-            SqlFileRef::Output { path, is_dir } => {
+            SqlFileRef::Output { path, kind } => {
                 if matches!(
                     classify_uri(&path),
                     SourceKind::Remote(_) | SourceKind::InMemory
@@ -657,10 +702,13 @@ fn collect_sql_text(
                 }
                 let resolved = resolve_with_symlinks(&canonical_dir.join(&path));
                 if resolved.starts_with(canonical_dir) {
-                    if is_dir || resolved.is_dir() {
-                        produced.insert_dir(resolved);
-                    } else {
-                        produced.insert_file(resolved);
+                    match kind {
+                        OutputKind::WholeDir => produced.insert_whole_dir(resolved),
+                        OutputKind::PartialDir => produced.insert_partial_dir(resolved),
+                        OutputKind::File if resolved.is_dir() => {
+                            produced.insert_partial_dir(resolved);
+                        }
+                        OutputKind::File => produced.insert_file(resolved),
                     }
                 }
             }
@@ -686,7 +734,7 @@ fn collect_sql_text(
                     alias.as_deref(),
                     data_path.as_deref(),
                     attach_type.as_deref(),
-                    all_sql,
+                    written_catalogs,
                     produced,
                     builder,
                 );
@@ -728,7 +776,7 @@ fn classify_attach(
     alias: Option<&str>,
     data_path: Option<&str>,
     attach_type: Option<&str>,
-    sql: &str,
+    written_catalogs: &HashSet<String>,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
@@ -772,7 +820,8 @@ fn classify_attach(
                     .map(str::to_string);
                 let effective_alias = alias.or(default_alias.as_deref());
                 if !resolved.exists()
-                    || effective_alias.is_some_and(|name| sql_writes_to_catalog(sql, name))
+                    || effective_alias
+                        .is_some_and(|name| written_catalogs.contains(&name.to_ascii_lowercase()))
                 {
                     produced.insert_file(resolved);
                     if let Some(dp) = data_path {
@@ -789,7 +838,7 @@ fn classify_attach(
                                     "{dp} is outside the Protocol's folder."
                                 ));
                             } else {
-                                produced.insert_dir(resolve_with_symlinks(&dp_candidate));
+                                produced.insert_whole_dir(resolve_with_symlinks(&dp_candidate));
                             }
                         }
                     }
@@ -1684,6 +1733,14 @@ struct CallFrame {
     bracket_depth: usize,
 }
 
+/// How a SQL output path relates to files beneath it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputKind {
+    File,
+    PartialDir,
+    WholeDir,
+}
+
 /// A file reference discovered in a SQL file, in statement order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SqlFileRef {
@@ -1697,7 +1754,7 @@ enum SqlFileRef {
     },
     Output {
         path: String,
-        is_dir: bool,
+        kind: OutputKind,
     },
 }
 
@@ -1872,7 +1929,7 @@ fn classify_keyword_literal(
             if before == Some("export") {
                 out.push(SqlFileRef::Output {
                     path: text,
-                    is_dir: true,
+                    kind: OutputKind::WholeDir,
                 });
             } else if before == Some("attach") {
                 let tail = parse_attach_tail(chars, after_quote);
@@ -1889,11 +1946,15 @@ fn classify_keyword_literal(
         }
         "to" if stmt_first_word == Some("copy") => out.push(SqlFileRef::Output {
             path: text,
-            is_dir: copy_tail_is_directory(chars, after_quote),
+            kind: if copy_tail_is_directory(chars, after_quote) {
+                OutputKind::PartialDir
+            } else {
+                OutputKind::File
+            },
         }),
         "to" if stmt_first_word == Some("export") => out.push(SqlFileRef::Output {
             path: text,
-            is_dir: true,
+            kind: OutputKind::WholeDir,
         }),
         _ => {}
     }
@@ -2076,11 +2137,10 @@ fn copy_tail_is_directory(chars: &[char], start: usize) -> bool {
     false
 }
 
-/// Whether `sql` contains a statement that writes to the attached catalog `catalog` (such as
-/// `CREATE TABLE catalog.t`, `INSERT INTO catalog.t`, `UPDATE catalog.t`, `DELETE FROM catalog.t`,
-/// or `USE catalog`).
-fn sql_writes_to_catalog(sql: &str, catalog: &str) -> bool {
-    let target = catalog.to_ascii_lowercase();
+/// Record every catalog name written to by `sql` (such as `CREATE TABLE catalog.t`,
+/// `INSERT INTO catalog.t`, `UPDATE catalog.t`, `DELETE FROM catalog.t`, `COPY catalog.t FROM ...`,
+/// or `USE catalog`) into `out` in lower case.
+fn collect_written_catalogs(sql: &str, out: &mut HashSet<String>) {
     let chars: Vec<char> = sql.chars().collect();
     let mut tokens: Vec<String> = Vec::new();
     let mut i = 0;
@@ -2152,10 +2212,16 @@ fn sql_writes_to_catalog(sql: &str, catalog: &str) -> bool {
     }
 
     for (idx, tok) in tokens.iter().enumerate() {
-        if tok == "use" && tokens.get(idx + 1).is_some_and(|next| next == &target) {
-            return true;
+        if tok == "use" {
+            if let Some(next) = tokens.get(idx + 1).filter(|t| !t.is_empty() && *t != ";") {
+                out.insert(next.clone());
+            }
+            continue;
         }
-        if tok == &target && tokens.get(idx + 1).is_some_and(|next| next == ".") {
+        if tok.is_empty() || tok == "." || tok == ";" {
+            continue;
+        }
+        if tokens.get(idx + 1).is_some_and(|next| next == ".") {
             let prev = idx
                 .checked_sub(1)
                 .and_then(|p| tokens.get(p))
@@ -2174,7 +2240,8 @@ fn sql_writes_to_catalog(sql: &str, catalog: &str) -> bool {
                         | "update"
                 )
             ) {
-                return true;
+                out.insert(tok.clone());
+                continue;
             }
             if prev == Some("from")
                 && idx
@@ -2182,13 +2249,15 @@ fn sql_writes_to_catalog(sql: &str, catalog: &str) -> bool {
                     .and_then(|p| tokens.get(p))
                     .is_some_and(|w| w == "delete")
             {
-                return true;
+                out.insert(tok.clone());
+                continue;
             }
             if prev == Some("copy") {
                 let mut j = idx + 1;
                 while j < tokens.len() && tokens[j] != ";" {
                     if tokens[j] == "from" {
-                        return true;
+                        out.insert(tok.clone());
+                        break;
                     }
                     if tokens[j] == "to" {
                         break;
@@ -2198,7 +2267,6 @@ fn sql_writes_to_catalog(sql: &str, catalog: &str) -> bool {
             }
         }
     }
-    false
 }
 
 /// Convenience helper for tests: extract input source paths (sources and `ATTACH` paths) from `sql`.
@@ -3212,6 +3280,30 @@ mod tests {
         let export_to_plan = plan(&export_to_dir).expect("plan succeeds");
         assert_eq!(export_to_plan.blocker(), None);
         assert!(export_to_plan.sources.is_empty());
+    }
+
+    #[test]
+    fn an_unfiltered_archive_extract_covers_direct_reads_beneath_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("extract_all_proto");
+        write_file(
+            &dir.join("models/01_read.sql"),
+            b"SELECT * FROM read_csv('build/raw/data.csv');",
+        );
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: extract_all_proto\nengine: duckdb\nsteps:\n  - name: fetch\n    op: http_fetch\n    with:\n      url: https://example.com/pkg.zip\n      out: build/pkg.zip\n  - name: unpack\n    op: archive_extract@1\n    with:\n      archive: build/pkg.zip\n      pattern: '.*\\.csv$'\n      dest: build/raw\n  - name: read_data\n    sql: models/01_read.sql\n",
+        );
+
+        let before_run = plan(&dir).expect("plan succeeds before run");
+        assert_eq!(before_run.blocker(), None);
+        assert_eq!(before_run.sources.len(), 1);
+        assert_eq!(before_run.sources[0].fate, Fate::Reference);
+
+        write_sized_file(&dir.join("build/raw/data.csv"), SEED_LIMIT + 1024);
+        let after_run = plan(&dir).expect("plan succeeds after run");
+        assert_eq!(after_run.blocker(), None);
+        assert_eq!(after_run.sources.len(), 1);
     }
 
     #[test]

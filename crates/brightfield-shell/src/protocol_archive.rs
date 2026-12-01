@@ -56,7 +56,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The largest text file read into memory to be checked before anything is written.
-const MAX_CHECKED_TEXT: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_CHECKED_TEXT: u64 = 16 * 1024 * 1024;
 
 /// The manifest that makes a folder a Protocol.
 const MANIFEST: &str = "arcform.yaml";
