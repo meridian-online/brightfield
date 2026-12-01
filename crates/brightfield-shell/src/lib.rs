@@ -207,6 +207,7 @@ pub mod spine_pick;
 mod sql_ident;
 pub mod starts;
 pub mod startup;
+pub mod step_values;
 pub mod table_session;
 pub mod telemetry;
 pub mod text_ink;
