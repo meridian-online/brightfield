@@ -110,8 +110,8 @@ fn with_groups(
 }
 
 /// The key that performs `longname` where the keys are (`dispatch`), as its
-/// keycap reads on `platform`, or `None` when the registry lacks it or none of
-/// its bindings fires there.
+/// keycap reads on `platform`, or `None` when the registry lacks it or no
+/// binding fires there (`keycap_of_matches_ribbon_views_and_respects_dispatch`).
 #[must_use]
 pub fn keycap_of(
     longname: &str,
