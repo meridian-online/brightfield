@@ -156,6 +156,7 @@ pub mod mac_menu;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod mac_open;
+pub mod mac_prefs;
 pub mod menu_bar;
 pub mod model_file;
 pub mod model_inspector;
@@ -200,6 +201,7 @@ pub mod spine_pick;
 mod sql_ident;
 pub mod starts;
 pub mod startup;
+pub mod telemetry;
 pub mod text_ink;
 pub mod title_band;
 pub mod trust;

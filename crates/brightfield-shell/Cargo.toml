@@ -56,6 +56,7 @@ image = "0.25"
 # RecordBatch + batch concat for the mark-execution pipeline.
 arrow = { workspace = true }
 # --script ndjson parsing for the headless shot's scripted RawInput.
+serde = { workspace = true }
 serde_json = { workspace = true }
 # arc's manifest `Step`, built for a typed SQL step that no file holds yet;
 # the version arc and brightfield-protocol already pull in.
@@ -171,7 +172,7 @@ brightfield-report = { path = "../brightfield-report" }
 posthog = { version = "1.9", default-features = false, features = ["tls"] }
 # Random install ID (v4) made at opt-in and per-event deduplication IDs (v7) for
 # `crate::telemetry`. Already in Cargo.lock on the 1.x line.
-uuid = { version = "1", features = ["v4", "v7"] }
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
 
 # The Mac's open events, `crate::mac_open`: winit does not forward the application delegate's
 # open-files or open-URLs callbacks, so the shell listens for the Apple Events that carry them.
