@@ -223,6 +223,33 @@ pub fn unpack_within(zip: &Path, into: &Path, limits: Limits) -> Result<PathBuf,
     Ok(dir)
 }
 
+/// Check that the zip at `path` passes the opener's own [`plan`] and [`check_contents`] checks
+/// within [`Limits::ARCHIVE`], without unpacking anything.
+///
+/// # Errors
+///
+/// A sentence naming what the opener would refuse.
+pub(crate) fn check_archive(path: &Path) -> Result<(), String> {
+    check_archive_within(path, Limits::ARCHIVE)
+}
+
+/// [`check_archive`], held to `limits`.
+///
+/// # Errors
+///
+/// A sentence naming what the opener would refuse within `limits`.
+pub(crate) fn check_archive_within(path: &Path, limits: Limits) -> Result<(), String> {
+    let named = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let file = std::fs::File::open(path).map_err(|e| format!("{named} could not be read: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("{named} is not a zip Brightfield can read: {e}"))?;
+    let plan = plan(&mut archive, &named, limits)?;
+    check_contents(&mut archive, &plan, &named)
+}
+
 /// What an archive's entries are to become: the top folder's name, and each entry by index with
 /// its path inside that folder.
 struct Plan {
