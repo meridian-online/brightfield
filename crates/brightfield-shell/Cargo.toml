@@ -56,6 +56,7 @@ image = "0.25"
 # RecordBatch + batch concat for the mark-execution pipeline.
 arrow = { workspace = true }
 # --script ndjson parsing for the headless shot's scripted RawInput.
+serde = { workspace = true }
 serde_json = { workspace = true }
 # arc's manifest `Step`, built for a typed SQL step that no file holds yet;
 # the version arc and brightfield-protocol already pull in.
@@ -163,6 +164,15 @@ sha2 = { workspace = true }
 # Sets a Protocol's report.md as the PDF `export-pdf` writes, with the charts
 # this crate draws handed to it as pictures.
 brightfield-report = { path = "../brightfield-report" }
+# Opt-in usage telemetry sent to Meridian's EU PostHog project only after explicit
+# consent (`crate::telemetry`). Blocking client only (`default-features = false`,
+# `tls` on for HTTPS): no async runtime, flags, error tracking or MCP. Shares the
+# `reqwest` 0.13 line already in this binary's normal graph through `dovetail ->
+# finetype-core -> jsonschema`.
+posthog = { version = "1.9", default-features = false, features = ["tls"] }
+# Random install ID (v4) made at opt-in and per-event deduplication IDs (v7) for
+# `crate::telemetry`. Already in Cargo.lock on the 1.x line.
+uuid = { version = "1", features = ["serde", "v4", "v7"] }
 
 # The Mac's open events, `crate::mac_open`: winit does not forward the application delegate's
 # open-files or open-URLs callbacks, so the shell listens for the Apple Events that carry them.
@@ -185,10 +195,14 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSArray",
     "NSData",
     "NSError",
+    # NSLocale reads the Mac's region setting and NSUserDefaults reads managed preferences
+    # (`crate::mac_prefs`).
+    "NSLocale",
     "NSNotification",
     "NSObject",
     "NSString",
     "NSURL",
+    "NSUserDefaults",
 ] }
 
 [dev-dependencies]

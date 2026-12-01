@@ -71,3 +71,9 @@ jobs:
       # nobody notices the day detection quietly stopped working.
       - name: comment citations — self-test
         run: cargo xtask ci --step comment-citations-selftest
+
+      - name: telemetry docs match declared events and properties
+        run: cargo xtask ci --step telemetry-docs
+
+      - name: telemetry docs checker — self-test
+        run: cargo xtask ci --step telemetry-docs-selftest
