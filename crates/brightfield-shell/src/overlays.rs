@@ -333,7 +333,7 @@ impl PickerDelegate for CommandPalette {
     fn update_query(&mut self, query: &str) {
         // Start from the verbs applicable at `self.altitude` with their
         // primary key, reserved bucket and availability already resolved.
-        let eligible = palette_filter(
+        let mut eligible = palette_filter(
             &self.reg,
             self.altitude,
             "",
@@ -341,6 +341,19 @@ impl PickerDelegate for CommandPalette {
             self.now_secs,
             self.situation.as_ref(),
         );
+        if let Some(situation) = &self.situation {
+            for candidate in &mut eligible {
+                if crate::operation_ui::by_verb(candidate.longname).is_some() {
+                    if let Some(verb) = self.reg.iter().find(|v| v.longname == candidate.longname) {
+                        candidate.missing = crate::operation_ui::verb_availability(verb, situation)
+                            .missing()
+                            .map(str::to_string);
+                        candidate.enabled =
+                            candidate.reserved_reason.is_none() && candidate.missing.is_none();
+                    }
+                }
+            }
+        }
         if query.trim().is_empty() {
             self.matches = eligible
                 .into_iter()

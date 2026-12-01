@@ -19,7 +19,7 @@ use operations::OpWindow;
 const WITH_NULLS: &str = "with_nulls.csv";
 
 /// What fill-nulls says on a column with no missing values.
-const NO_NULLS: &str = "Fill missing values needs a column with missing values.";
+const NO_NULLS: &str = "Fill in missing values needs a column with missing values.";
 
 #[test]
 fn each_operations_declared_needs_match_what_arc_says_it_reads() {
@@ -211,7 +211,7 @@ fn availability_names_the_first_need_it_lacks() {
     front(&mut cx).facts.clear();
     assert_eq!(
         open::availability(fill, &held(&cx)).missing(),
-        Some("Fill missing values needs a Protocol of your own: open a data file or a folder.")
+        Some("Fill in missing values needs a Protocol of your own: open a data file or a folder.")
     );
     cx.protocol = met.protocol.clone();
     assert_eq!(

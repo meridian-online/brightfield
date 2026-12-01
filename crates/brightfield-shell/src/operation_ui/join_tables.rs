@@ -110,11 +110,13 @@ fn proposed(b: &Begin<'_>, table: &str, other: &str, theirs: &[String]) -> Optio
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let table = b
         .table
-        .ok_or_else(|| "Join tables needs a table in front.".to_string())?;
-    let (other, theirs) = b
-        .taken
-        .first()
-        .ok_or_else(|| "Join tables needs a second table, picked in the spine.".to_string())?;
+        .ok_or_else(|| format!("{} needs a table in front.", super::title("join-tables")))?;
+    let (other, theirs) = b.taken.first().ok_or_else(|| {
+        format!(
+            "{} needs a second table, picked in the spine.",
+            super::title("join-tables")
+        )
+    })?;
     let mut draft = Draft::empty("join-tables");
     draft.on = Some(table.to_string());
     draft.reads = vec![("other".to_string(), other.clone())];
@@ -301,7 +303,6 @@ static UI: OperationUi = OperationUi {
         Start::Cell,
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Join on this column",
     begin,
     keeps: Keeps::OnEnter,
     field: None,

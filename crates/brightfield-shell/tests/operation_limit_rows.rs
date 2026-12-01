@@ -156,7 +156,7 @@ fn limit_rows_starts_from_the_header_menu_and_the_palette_with_the_same_draft() 
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.cursor_on("house_age");
     until_making(&mut win, |win| {
-        win.header_menu("house_age", "Top rows by this column");
+        win.header_menu("house_age", "Take the first or last rows");
     });
     assert_eq!(win.making(), Some(from_key.clone()));
 

@@ -89,7 +89,7 @@ fn rename_column_starts_from_a_cell_and_the_menu_with_the_same_defaults() {
     let mut win = OpWindow::on_copy_of(WITH_NULLS);
     win.cursor_on("median income");
     for _ in 0..600 {
-        win.header_menu("median income", "Rename column");
+        win.header_menu("median income", "Rename a column");
         if win.making().is_some() {
             break;
         }

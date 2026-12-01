@@ -59,7 +59,6 @@ static HIDE_LIKE: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "eye-off",
     starts: &[Start::Cell],
-    menu_words: "Hide column",
     begin: begin_hide,
     keeps: Keeps::AtOnce,
     field: None,
@@ -78,7 +77,6 @@ static RENAME_LIKE: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "pencil",
     starts: &[Start::Cell],
-    menu_words: "Rename column",
     begin: begin_rename,
     keeps: Keeps::OnEnter,
     field: Some(InPlace {
@@ -102,7 +100,6 @@ static DERIVE_LIKE: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "plus",
     starts: &[Start::Cell],
-    menu_words: "Derive column",
     begin: begin_derive,
     keeps: Keeps::OnEnter,
     field: Some(InPlace {

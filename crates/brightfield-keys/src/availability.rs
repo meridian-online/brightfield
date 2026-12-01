@@ -371,6 +371,13 @@ impl Availability {
 /// ([`Situation::instead`]), and the verb's otherwise.
 #[must_use]
 pub fn availability(verb: &VerbEntry, situation: &Situation) -> Availability {
+    availability_named(verb, verb.label, situation)
+}
+
+/// Like [`availability`], naming the command as `label` in the sentence when
+/// a need is unmet.
+#[must_use]
+pub fn availability_named(verb: &VerbEntry, label: &str, situation: &Situation) -> Availability {
     verb.needs
         .iter()
         .find(|requirement| !situation.meets(requirement.need))
@@ -379,8 +386,8 @@ pub fn availability(verb: &VerbEntry, situation: &Situation) -> Availability {
                 .instead
                 .iter()
                 .find(|(need, _)| *need == requirement.need)
-                .map(|(_, words)| words.replace("{command}", verb.label));
-            Availability::Missing(own.unwrap_or_else(|| requirement.sentence(verb.label)))
+                .map(|(_, words)| words.replace("{command}", label));
+            Availability::Missing(own.unwrap_or_else(|| requirement.sentence(label)))
         })
 }
 
@@ -392,10 +399,22 @@ pub fn availability(verb: &VerbEntry, situation: &Situation) -> Availability {
 pub fn sentence(longname: &str, need: Need) -> Option<String> {
     let reg = registry();
     let verb = reg.iter().find(|v| v.longname == longname)?;
+    sentence_for(verb, verb.label, need)
+}
+
+/// Like [`sentence`], naming the command as `label` in the sentence.
+#[must_use]
+pub fn sentence_named(longname: &str, label: &str, need: Need) -> Option<String> {
+    let reg = registry();
+    let verb = reg.iter().find(|v| v.longname == longname)?;
+    sentence_for(verb, label, need)
+}
+
+fn sentence_for(verb: &VerbEntry, label: &str, need: Need) -> Option<String> {
     verb.needs
         .iter()
         .find(|requirement| requirement.need == need)
-        .map(|requirement| requirement.sentence(verb.label))
+        .map(|requirement| requirement.sentence(label))
 }
 
 #[cfg(test)]
@@ -615,6 +634,26 @@ mod tests {
         assert_eq!(
             sentence("no-such-verb", Need::Selected(Selected::Chart)),
             None
+        );
+        assert_eq!(
+            sentence_named(
+                "derive-column",
+                "Add a calculated column",
+                Need::Condition(Condition::ProtocolSource),
+            )
+            .as_deref(),
+            Some("Add a calculated column needs a Protocol of your own: open a data file or a folder.")
+        );
+        assert_eq!(
+            availability_named(
+                &verb("derive-column"),
+                "Add a calculated column",
+                &Situation::default(),
+            ),
+            Availability::Missing(
+                "Add a calculated column needs a Protocol of your own: open a data file or a folder."
+                    .into()
+            )
         );
     }
 }

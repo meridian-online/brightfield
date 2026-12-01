@@ -68,7 +68,6 @@ static JOIN_LIKE: OperationUi = OperationUi {
     stage: Stage::Model,
     icon: "arrows-join",
     starts: &[Start::Spine { role: "other" }],
-    menu_words: "Join tables",
     begin: begin_join,
     keeps: Keeps::OnEnter,
     field: None,
@@ -87,7 +86,6 @@ static APPEND_LIKE: OperationUi = OperationUi {
     stage: Stage::Model,
     icon: "row-insert-bottom",
     starts: &[Start::Spine { role: "other" }],
-    menu_words: "Append rows",
     begin: begin_append,
     keeps: Keeps::OnEnter,
     field: None,
@@ -269,7 +267,7 @@ fn the_spine_marks_the_table_in_front_and_starts_on_the_best_candidate() {
     ] {
         assert!(band.contains(keys), "{band}");
     }
-    assert!(band.starts_with("Join tables"), "{band}");
+    assert!(band.starts_with("Join tables on a key"), "{band}");
 }
 
 #[test]
@@ -439,7 +437,7 @@ fn the_keys_move_the_cursor_and_a_click_puts_it_on_a_table() {
         .is_some_and(|pick| pick.added().is_empty()));
     assert_eq!(
         win.said().as_deref(),
-        Some("Join tables reads one table: press Enter to take the one under the cursor.")
+        Some("Join tables on a key reads one table: press Enter to take the one under the cursor.")
     );
     assert_eq!(win.app.open_overlay(), None, "space opened the palette");
 }
@@ -572,7 +570,7 @@ fn a_protocol_with_no_other_table_says_so_and_opens_no_pick() {
     assert!(!start(&mut win, &JOIN_LIKE, "house_age"));
     assert_eq!(
         win.said().as_deref(),
-        Some("Join tables needs a second table in the Protocol.")
+        Some("Join tables on a key needs a second table in the Protocol.")
     );
     assert!(win.app.spine_pick().is_none());
     assert_eq!(win.app.focused_pane(), Some(grid()));

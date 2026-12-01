@@ -89,7 +89,7 @@ fn summarise_rows_starts_from_a_cell_as_a_count_of_each_value() {
     assert_eq!(draft.value("aggregates"), Some("count(*) AS n"));
     // The form is in the Operation section, under the operation's name.
     assert!(
-        win.texts.iter().any(|t| t == "Summarise rows"),
+        win.texts.iter().any(|t| t == "Summarise by group"),
         "{:?}",
         win.texts
     );
@@ -112,7 +112,7 @@ fn summarise_rows_starts_from_the_menu_and_the_palette_with_the_same_defaults() 
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.cursor_on("house_age");
     until_making(&mut win, |win| {
-        win.header_menu("house_age", "Summarise by this column");
+        win.header_menu("house_age", "Summarise by group");
         win.settle();
     });
     let draft = win.making().expect("the menu began it");
