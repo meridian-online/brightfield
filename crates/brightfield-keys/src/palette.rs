@@ -1,12 +1,12 @@
-//! The palette filter: fuzzy-match over longname + help, scoped by the
-//! focused altitude, ranked by fuzzy score (non-empty query) or frequency then
-//! the palette's frecency, kept between sessions (empty query). Reserved verbs
-//! are INCLUDED, flagged with their bucket — never hidden. Given what the window holds, a verb whose
-//! declared need is missing is included too, disabled, with the sentence it says.
+//! The palette filter: tiered matching over longname and help, scoped by the
+//! focused altitude, ranked by tier, score, frecency, frequency and name
+//! (non-empty query) or frequency then the palette's frecency, kept between
+//! sessions (empty query). Reserved verbs are INCLUDED, flagged with their
+//! bucket, never hidden. Given what the window holds, a verb whose declared
+//! need is missing is included too, disabled, with the sentence it says.
 
 use crate::altitude::Altitude;
 use crate::availability::{availability, Situation};
-use crate::fuzzy::fuzzy_score;
 use crate::registry::{BindingContext, ReservedReason, VerbEntry};
 use std::collections::HashMap;
 
@@ -153,8 +153,164 @@ pub struct PaletteCandidate {
     pub missing: Option<String>,
     /// Whether the verb can be run: it is not reserved, and no need is missing.
     pub enabled: bool,
-    /// The fuzzy score (0 for an empty query).
+    /// Match tier (1 = exact name, 2 = word prefix, 3 = exact alias, 4 = alias
+    /// word prefix, 5 = fuzzy subsequence, 6 = sentence or help; 0 for an empty
+    /// query). Lower ranks higher.
+    pub tier: u8,
+    /// Score within `tier` (0 for an empty query). Higher is better; scores
+    /// compare only within one tier.
     pub score: i32,
+    /// Display title shown first on the row when set (for operations); `None`
+    /// renders `longname`.
+    pub title: Option<String>,
+    /// Detail shown beside the title when set (saying how an operation matched,
+    /// or its sentence); `None` renders `help`.
+    pub detail: Option<String>,
+}
+
+/// Normalise a query or candidate text as the matcher compares it: trimmed,
+/// runs of whitespace collapsed to one space, lowercased, and typographic
+/// apostrophes folded to straight ones.
+fn normalise(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+}
+
+/// Where `query` starts `text` or a word in it, as a score: 0 at the start of
+/// `text`, lower for each character further in. Further in, a word starts at
+/// an alphanumeric character that follows neither an alphanumeric character nor
+/// an apostrophe.
+fn word_prefix(query: &str, text: &str) -> Option<i32> {
+    let mut previous: Option<char> = None;
+    for (at, c) in text.char_indices() {
+        let starts_word = match previous {
+            None => true,
+            Some(p) => c.is_alphanumeric() && !(p.is_alphanumeric() || p == '\''),
+        };
+        if starts_word && text[at..].starts_with(query) {
+            let offset = i32::try_from(text[..at].chars().count()).unwrap_or(i32::MAX);
+            return Some(-offset);
+        }
+        previous = Some(c);
+    }
+    None
+}
+
+/// How well `query`'s characters appear in order in `text`, or `None` when
+/// they do not. Each matched character scores 1, plus a bonus at a word start
+/// or immediately after the previous matched character; the best placement is
+/// kept. Matches arc's subsequence scorer so operation rows and verb rows share
+/// one tier-5 scale.
+fn subsequence(query: &[char], text: &str) -> Option<i32> {
+    const WORD_START: i32 = 4;
+    const RUN: i32 = 5;
+    let text: Vec<char> = text.chars().collect();
+    if query.is_empty() || query.len() > text.len() {
+        return None;
+    }
+    let mut best: Vec<Option<i32>> = vec![None; text.len()];
+    for (i, q) in query.iter().enumerate() {
+        let mut next = vec![None; text.len()];
+        let mut before: Option<i32> = None;
+        for j in 0..text.len() {
+            if text[j] == *q {
+                let start = j == 0 || !text[j - 1].is_alphanumeric();
+                let gain = 1 + if start { WORD_START } else { 0 };
+                let placed = if i == 0 {
+                    Some(gain)
+                } else {
+                    let run = (j > 0)
+                        .then(|| best[j - 1])
+                        .flatten()
+                        .map(|s| s + gain + RUN);
+                    let gap = before.map(|s| s + gain);
+                    run.max(gap)
+                };
+                next[j] = placed;
+            }
+            if i > 0 {
+                before = before.max(best[j]);
+            }
+        }
+        best = next;
+    }
+    best.into_iter().flatten().max()
+}
+
+/// Rank a non-operation verb against `query` on the shared tier scale:
+///
+/// - tier 1: exact match on `longname` (with hyphens or spaces), case-folded;
+/// - tier 2: prefix of `longname` or any hyphen-separated word in it;
+/// - tier 5: fuzzy subsequence of `longname`;
+/// - tier 6: substring match in `help`.
+///
+/// Returns `None` for an empty/whitespace query or when neither `longname` nor
+/// `help` matches. Tiers 3 and 4 belong to operation aliases, which plain verbs
+/// do not have.
+#[must_use]
+pub fn rank_verb(query: &str, longname: &str, help: &str) -> Option<(u8, i32)> {
+    let query = normalise(query);
+    if query.is_empty() {
+        return None;
+    }
+    let long_name = normalise(longname);
+    let long_words = long_name.replace('-', " ");
+    let names = [long_name.as_str(), long_words.as_str()];
+
+    // Tier 1: exact match on the long name (hyphenated or space-separated).
+    if names.iter().any(|name| *name == query) {
+        return Some((1, 0));
+    }
+
+    // Tier 2: prefix of the long name or of any word in it.
+    if let Some(score) = names
+        .iter()
+        .filter_map(|name| word_prefix(&query, name))
+        .max()
+    {
+        return Some((2, score));
+    }
+
+    // Tier 5: fuzzy subsequence on the long name; query spaces are ignored.
+    let squeezed: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(score) = names
+        .iter()
+        .filter_map(|name| subsequence(&squeezed, name))
+        .max()
+    {
+        return Some((5, score));
+    }
+
+    // Tier 6: substring of the help text, earlier match scoring higher.
+    let help = normalise(help);
+    help.find(&query).map(|at| {
+        let offset = i32::try_from(help[..at].chars().count()).unwrap_or(i32::MAX);
+        (6, -offset)
+    })
+}
+
+/// Sort non-empty-query candidates by tier (lowest first), then score within
+/// the tier (highest first), then frecency at `now_secs`, then registry
+/// frequency, then verb longname. Frecency never moves a row across tiers.
+pub fn sort_ranked(
+    candidates: &mut [PaletteCandidate],
+    reg: &[VerbEntry],
+    frecency: &Frecency,
+    now_secs: u64,
+) {
+    let weights = frecency.weights(now_secs);
+    let weight = |longname: &str| weights.get(longname).copied().unwrap_or(0);
+    candidates.sort_by(|a, b| {
+        a.tier
+            .cmp(&b.tier)
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| weight(b.longname).cmp(&weight(a.longname)))
+            .then_with(|| frequency_of(reg, b.longname).cmp(&frequency_of(reg, a.longname)))
+            .then_with(|| a.longname.cmp(b.longname))
+    });
 }
 
 /// The key a palette at `altitude` shows beside `verb`: its first binding, less
@@ -171,10 +327,11 @@ fn shown_key(verb: &VerbEntry, altitude: Altitude) -> Option<&'static str> {
 
 /// Filter and rank the registry for the palette at `altitude` with `query`.
 ///
-/// Candidate set = verbs applicable at the altitude whose longname or help fuzzy-
-/// matches the query (an empty query matches all). Reserved verbs are included,
-/// flagged. Non-empty query ranks by fuzzy score; an empty query ranks by
-/// frequency tier then `frecency` as of `now_secs`.
+/// Candidate set = verbs applicable at the altitude that [`rank_verb`] matches
+/// (an empty query matches all). Reserved verbs are included, flagged.
+/// Non-empty query ranks by tier, score, `frecency` as of `now_secs`, frequency
+/// and name; an empty query ranks by frequency tier then `frecency` as of
+/// `now_secs`.
 ///
 /// With a `situation`, each candidate's declared needs are read against it and
 /// one with a need missing is disabled and carries its sentence. With `None`,
@@ -192,13 +349,10 @@ pub fn palette_filter(
         .iter()
         .filter(|v| v.applies_at(altitude))
         .filter_map(|v| {
-            // Fuzzy over BOTH longname and help; take the better of the two.
-            let name_score = fuzzy_score(query, v.longname);
-            let help_score = fuzzy_score(query, v.help);
-            let score = match (name_score, help_score) {
-                (Some(a), Some(b)) => a.max(b),
-                (Some(a), None) | (None, Some(a)) => a,
-                (None, None) => return None,
+            let (tier, score) = if query.is_empty() {
+                (0, 0)
+            } else {
+                rank_verb(query, v.longname, v.help)?
             };
             // A reserved verb says its reason, and declares no need.
             let missing = situation
@@ -211,7 +365,10 @@ pub fn palette_filter(
                 reserved_reason: v.reserved_reason,
                 enabled: !v.is_reserved() && missing.is_none(),
                 missing,
+                tier,
                 score,
+                title: None,
+                detail: None,
             })
         })
         .collect();
@@ -228,17 +385,7 @@ pub fn palette_filter(
                 .then_with(|| a.longname.cmp(b.longname))
         });
     } else {
-        // A command named exactly by the query first, so typing `open` gives
-        // Open ahead of the commands whose names or help merely contain it.
-        // Then fuzzy score, then frequency, then name.
-        let exact = |c: &PaletteCandidate| c.longname.eq_ignore_ascii_case(query);
-        candidates.sort_by(|a, b| {
-            exact(b)
-                .cmp(&exact(a))
-                .then_with(|| b.score.cmp(&a.score))
-                .then_with(|| frequency_of(reg, b.longname).cmp(&frequency_of(reg, a.longname)))
-                .then_with(|| a.longname.cmp(b.longname))
-        });
+        sort_ranked(&mut candidates, reg, frecency, now_secs);
     }
 
     candidates
@@ -508,5 +655,62 @@ mod tests {
         let rows = palette_filter(&reg, Altitude::View, "zoom", &frecency, NOW, Some(&chart));
         let zoom = rows.iter().find(|c| c.longname == "zoom-in").unwrap();
         assert!(zoom.enabled && zoom.missing.is_none());
+    }
+
+    #[test]
+    fn rank_verb_places_matches_in_tiers_1_2_5_and_6() {
+        // Tier 1: exact longname (hyphenated or space-separated, any case).
+        assert_eq!(rank_verb("zoom-in", "zoom-in", "Zoom in"), Some((1, 0)));
+        assert_eq!(rank_verb("ZOOM IN ", "zoom-in", "Zoom in"), Some((1, 0)));
+
+        // Tier 2: word prefix in longname (split at hyphens).
+        let (tier, start_score) = rank_verb("zoom", "zoom-in", "Zoom in").unwrap();
+        assert_eq!(tier, 2);
+        assert_eq!(start_score, 0);
+        let (tier, later_score) = rank_verb("in", "zoom-in", "Zoom in").unwrap();
+        assert_eq!(tier, 2);
+        assert!(start_score > later_score);
+
+        // Tier 5: fuzzy subsequence on longname (ignoring spaces in query).
+        let (tier, _) = rank_verb("zi", "zoom-in", "Zoom in").unwrap();
+        assert_eq!(tier, 5);
+        let (tier, _) = rank_verb("z i", "zoom-in", "Zoom in").unwrap();
+        assert_eq!(tier, 5);
+
+        // Tier 6: substring match in help text, folding curly apostrophes.
+        let (tier, _) =
+            rank_verb("cursor\u{2019}s", "hide-column", "Hide the cursor's column").unwrap();
+        assert_eq!(tier, 6);
+
+        // Empty, whitespace and non-matching queries return None.
+        assert_eq!(rank_verb("", "zoom-in", "Zoom in"), None);
+        assert_eq!(rank_verb("   ", "zoom-in", "Zoom in"), None);
+        assert_eq!(rank_verb("zzzzzz", "zoom-in", "Zoom in"), None);
+    }
+
+    #[test]
+    fn frecency_breaks_ties_within_a_tier_and_never_crosses_tiers() {
+        let reg = registry();
+        let mut frecency = Frecency::new();
+        // Both zoom-in and zoom-out match "zoom" at tier 2, score 0, with equal
+        // frequency. Recording zoom-out lifts it above zoom-in inside tier 2.
+        frecency.record("zoom-out", NOW);
+        let ranked = palette_filter(&reg, Altitude::View, "zoom", &frecency, NOW, None);
+        let pos = |name: &str| ranked.iter().position(|c| c.longname == name).unwrap();
+        assert!(pos("zoom-out") < pos("zoom-in"));
+
+        // Heavy frecency on a tier-2 match (quick-open) must never overtake a
+        // tier-1 exact match (open).
+        for _ in 0..20 {
+            frecency.record("quick-open", NOW);
+        }
+        let open_ranked = palette_filter(&reg, Altitude::Protocol, "open", &frecency, NOW, None);
+        assert_eq!(open_ranked[0].longname, "open");
+        assert_eq!(open_ranked[0].tier, 1);
+        let quick = open_ranked
+            .iter()
+            .find(|c| c.longname == "quick-open")
+            .unwrap();
+        assert_eq!(quick.tier, 2);
     }
 }

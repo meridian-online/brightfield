@@ -326,10 +326,13 @@ fn save_fixture_dir() -> PathBuf {
     dir
 }
 
-/// Open the chart palette, type `longname` verbatim (an exact match ranks
-/// first) and confirm — the same path a person takes, not a shortcut around
-/// it.
+/// Open the chart palette, type `longname` (or an operation's arc long name,
+/// since an operation's row matches by its catalogue words rather than its
+/// internal key verb) and confirm — the same path a person takes, not a
+/// shortcut around it.
 fn confirm_chart_verb(win: &mut Window, longname: &str) {
+    let query =
+        brightfield_shell::operation_ui::by_verb(longname).map_or(longname, |ui| ui.long_name);
     win.key(egui::Key::Space);
     assert_eq!(
         win.app.open_overlay(),
@@ -337,7 +340,7 @@ fn confirm_chart_verb(win: &mut Window, longname: &str) {
         "space did not open the chart palette"
     );
     win.settle(); // the query line takes focus
-    win.type_text(longname);
+    win.type_text(query);
     win.key(egui::Key::Enter);
     assert_eq!(
         win.app.open_overlay(),
@@ -806,7 +809,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 win.key(egui::Key::Space);
                 assert_eq!(win.app.open_overlay(), Some("palette"));
                 win.settle();
-                win.type_text(longname);
+                win.type_text("read-file");
                 win.key(egui::Key::Enter);
                 win.settle();
                 assert_eq!(

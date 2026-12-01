@@ -1254,7 +1254,7 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                 let mut at = Window::own_protocol();
                 at.graph_to_canvas();
                 assert_eq!(
-                    at.confirm_leaving(verb),
+                    at.confirm_leaving("read-file"),
                     Some("sources-browser"),
                     "{verb} opened no sources browser"
                 );
