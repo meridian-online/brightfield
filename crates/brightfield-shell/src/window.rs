@@ -2779,7 +2779,7 @@ struct GrantAsk {
 enum OneSourceOpenKind {
     /// First-time open of a data file: records both `file_opened` and `chart_made`.
     New,
-    /// Reopening an existing own-files Protocol or updating sources: records `file_opened` only.
+    /// Reopening an existing own-files Protocol or updating sources: records `file_opened` without `chart_made`.
     Reopen,
     /// Reloading the already-open file in place: records neither `file_opened` nor `chart_made`.
     Reload,
