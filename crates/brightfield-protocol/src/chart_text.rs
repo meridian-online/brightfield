@@ -604,6 +604,23 @@ fn place_colour_legend(
     }
 }
 
+/// One step along `route` in a parsed YAML tree. A [`PathPart::Named`] step
+/// resolves only when one sequence item carries that `name`, matching arc's own
+/// refusal on a miss or duplicate.
+fn step_yaml<'a>(node: &'a serde_yaml::Value, part: &PathPart) -> Option<&'a serde_yaml::Value> {
+    match part {
+        PathPart::Key(k) => node.get(k.as_str()),
+        PathPart::Index(i) => node.get(*i),
+        PathPart::Named(name) => {
+            let mut matches = node.as_sequence()?.iter().filter(|item| {
+                item.get("name").and_then(serde_yaml::Value::as_str) == Some(name.as_str())
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        }
+    }
+}
+
 /// The keys the mapping at `route` holds in `text`, in their order, but for the
 /// spec's own keys when `route` is the document's root: the lines of the
 /// component the mapping is.
@@ -612,10 +629,7 @@ fn mapping_keys(text: &str, route: &[PathPart]) -> Vec<String> {
         return Vec::new();
     };
     for part in route {
-        node = match part {
-            PathPart::Key(k) => node.get(k.as_str()).cloned().unwrap_or_default(),
-            PathPart::Index(i) => node.get(*i).cloned().unwrap_or_default(),
-        };
+        node = step_yaml(&node, part).cloned().unwrap_or_default();
     }
     node.as_mapping()
         .map(|m| {
@@ -758,10 +772,7 @@ fn flow_scalar(item: &SpecValue) -> Option<String> {
 fn current_value(text: &str, route: &[PathPart], key: &str) -> Option<serde_yaml::Value> {
     let mut node: serde_yaml::Value = serde_yaml::from_str(text).ok()?;
     for part in route {
-        node = match part {
-            PathPart::Key(k) => node.get(k.as_str())?.clone(),
-            PathPart::Index(i) => node.get(*i)?.clone(),
-        };
+        node = step_yaml(&node, part)?.clone();
     }
     node.get(key).cloned()
 }

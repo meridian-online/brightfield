@@ -262,7 +262,7 @@ fn a_finetype_operator_given_its_own_extension_file_is_beyond_it() {
     );
 }
 
-/// arc's general Splink step starts `uv`, as `splink_resolve` does, so the managed edition names
+/// arc's general Splink step starts `uv`, so the managed edition names
 /// `uv` rather than the operator.
 #[test]
 fn a_splink_step_is_beyond_it_naming_uv() {

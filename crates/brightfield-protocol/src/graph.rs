@@ -501,14 +501,25 @@ fn decode_step(
     let mut other_paths = Vec::new();
     if let Some(with) = step.with.as_ref().and_then(serde_yaml::Value::as_mapping) {
         for (key, value) in with {
-            let (Some(key), Some(value)) = (key.as_str(), value.as_str()) else {
-                continue; // nested mappings (headers) / sequences (members) / scalars
+            let Some(key) = key.as_str() else {
+                continue;
             };
-            match key {
-                "url" => url = Some(value.to_string()),
-                "out" | "dest" => out_files.push(value.to_string()),
-                "input" => input_rels.push(value.to_string()),
-                _ => other_paths.push(value.to_string()),
+            if let Some(value) = value.as_str() {
+                match key {
+                    "url" => url = Some(value.to_string()),
+                    "out" | "dest" => out_files.push(value.to_string()),
+                    "input" => input_rels.push(value.to_string()),
+                    _ => other_paths.push(value.to_string()),
+                }
+            } else if key == "inputs" {
+                // Role-keyed input tables (such as `splink@1`'s `inputs: [{ role, path }]`).
+                if let Some(items) = value.as_sequence() {
+                    for item in items {
+                        if let Some(path) = item.get("path").and_then(serde_yaml::Value::as_str) {
+                            other_paths.push(path.to_string());
+                        }
+                    }
+                }
             }
         }
     }
@@ -1101,7 +1112,7 @@ pub fn build_graph(
     // depends_on/SQL/with.input AND (b) does not feed — through any edge,
     // including annotator-style op consumption — another parquet_export dest.
     // (b) is what stops a mid-pipeline export consumed by a later op through a
-    // named `with:` key (splink's `edgar:`) from being mistaken for the
+    // `with:` input entry (such as `splink`'s `inputs`) from being mistaken for the
     // terminal even when nothing depends_on it; a describe/validate read of the
     // terminal produces only a leaf sidecar, so the terminal still qualifies.
     let export_dests: BTreeSet<AssetId> = irs
@@ -1632,9 +1643,9 @@ steps:
     #[test]
     fn pds_dataset_sink_ignores_annotator_but_not_pipeline_consumption() {
         // A mid-pipeline parquet_export dest consumed by a LATER op through a
-        // named `with:` key (splink-style `edgar:`) must NOT be re-kinded the
+        // `with:` input list (`splink@1`'s `inputs`) must NOT be re-kinded the
         // terminal sink — even when nothing depends_on it. This is the
-        // fixture's own splink_resolve shape MINUS load.sql's depends_on
+        // fixture's own resolve shape MINUS load.sql's depends_on
         // backstop: the under-sampled input that hid the two-Dataset bug.
         let yaml = r"
 name: f
@@ -1645,8 +1656,13 @@ steps:
     op: parquet_export@1
     with: { input: sec_entities, dest: build/sec_entities.parquet }
   - name: resolve
-    op: splink_resolve@1
-    with: { edgar: build/sec_entities.parquet, gleif: gleif.parquet, out: build/resolved.parquet }
+    op: splink@1
+    with:
+      inputs:
+        - { role: edgar, path: build/sec_entities.parquet }
+        - { role: gleif, path: gleif.parquet }
+      model: models/model.json
+      out: build/resolved.parquet
   - name: tier
     sql: models/tier.sql
     depends_on: [build/resolved.parquet]
