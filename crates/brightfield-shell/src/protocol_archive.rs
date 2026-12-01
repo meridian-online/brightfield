@@ -542,7 +542,7 @@ fn remote(text: &str) -> bool {
 
 /// Whether `text` names an absolute place on this Mac or another: `/…`, `~/…`, `file:…`, a drive
 /// letter or a network share.
-fn absolute_local(text: &str) -> bool {
+pub(crate) fn absolute_local(text: &str) -> bool {
     let path = text
         .strip_prefix("file://")
         .or_else(|| text.strip_prefix("file:"))
@@ -560,7 +560,7 @@ fn absolute_local(text: &str) -> bool {
 
 /// Whether `path`, read from the folder `base` inside a Protocol, reaches above the Protocol's
 /// own folder by its `..` parts.
-fn escapes(base: &Path, path: &str) -> bool {
+pub(crate) fn escapes(base: &Path, path: &str) -> bool {
     let mut depth = base.components().count();
     for part in path.split(['/', '\\']) {
         match part {
