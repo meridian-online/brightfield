@@ -202,6 +202,19 @@ impl Telemetry {
         self.inner.config.is_some()
     }
 
+    /// Cheap check from cached state used by callers to skip extra file reads
+    /// when usage telemetry is off, undecided, managed off, or built without a
+    /// capture key.
+    pub fn is_recording(&self) -> bool {
+        let Some(cfg) = &self.inner.config else {
+            return false;
+        };
+        if cfg.managed_off || cfg.api_key.is_none() {
+            return false;
+        }
+        self.cached_consent_state() == ConsentState::Enabled
+    }
+
     /// Current effective consent state, re-read from `preferences.json` so a
     /// change in a sibling Brightfield window takes effect immediately.
     pub fn consent_state(&self) -> ConsentState {

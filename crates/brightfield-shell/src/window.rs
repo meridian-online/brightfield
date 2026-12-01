@@ -4172,8 +4172,6 @@ pub struct MeridianApp {
     door_telemetry_rects: Option<(egui::Rect, egui::Rect)>,
     /// How the next opened file arrived (picker, drop, finder, recent, cli, start).
     telemetry_open_how: crate::telemetry::events::OpenHow,
-    /// Panel keys that have already emitted `chart_made` in this session so redraws do not repeat.
-    telemetry_chart_made_panels: std::collections::HashSet<String>,
     /// A front-door row whose name is open for typing, by its id, with what the field holds.
     door_rename: Option<PlaceEdit>,
     /// The id of the front-door row whose rename field was opened for, kept beside it.
@@ -4837,7 +4835,6 @@ impl MeridianApp {
             telemetry_first_frame_done: false,
             door_telemetry_rects: None,
             telemetry_open_how: crate::telemetry::events::OpenHow::Finder,
-            telemetry_chart_made_panels: std::collections::HashSet::new(),
             door_rename: None,
             door_rename_id: None,
             door_rename_in_tree: false,
@@ -5177,12 +5174,6 @@ impl MeridianApp {
     /// past this is the same bug again, so the reviewer's question about any
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
-        let primary_mark = composed
-            .plots
-            .iter()
-            .flat_map(|p| p.marks.iter())
-            .next()
-            .map(|m| m.wire_name());
         self.charts.doc.open(composed);
         // A draft is the document's, and goes with the document it replaced.
         self.charts.draft = None;
@@ -5190,23 +5181,6 @@ impl MeridianApp {
         self.charts.draft_stash = None;
         self.charts.cell_picked = None;
         self.say_load_diagnostics();
-        if let Some(mark_type) = primary_mark {
-            let panel_key = self
-                .open_tile_path()
-                .map(|p| p.display().to_string())
-                .or_else(|| {
-                    self.charts
-                        .doc
-                        .spec_path
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                })
-                .unwrap_or_else(|| "__active_chart__".to_string());
-            if self.telemetry_chart_made_panels.insert(panel_key) {
-                self.telemetry
-                    .record(crate::telemetry::events::UsageEvent::ChartMade { mark_type });
-            }
-        }
     }
 
     /// The arrangement the UI reads.
@@ -7696,8 +7670,8 @@ impl MeridianApp {
         crate::ask_grant::keep(&dropped);
         if self.front_door_is_live() {
             if let Some(request) = crate::open_queue::OpenRequest::of_paths(dropped) {
-                self.telemetry_open_how = crate::telemetry::events::OpenHow::Drop;
-                self.open_queue.push(request);
+                self.open_queue
+                    .push_with_how(request, crate::telemetry::events::OpenHow::Drop);
             }
         } else if !dropped.is_empty() {
             self.take_drop_on_protocol(&ctx, dropped);
@@ -7760,9 +7734,10 @@ impl MeridianApp {
             && self.protocols_folder_ask.is_none()
             && !matches!(self.overlay, Some(Overlay::WhichProtocol(_)))
         {
-            let Some(request) = self.open_queue.pop() else {
+            let Some((request, how)) = self.open_queue.pop_with_how() else {
                 break;
             };
+            self.telemetry_open_how = how;
             self.take_or_ask(&ctx, request);
         }
         self.poll_download(&ctx);
@@ -8072,7 +8047,6 @@ impl MeridianApp {
         if door && !self.door_was_live {
             self.forget_door_listing();
             self.telemetry.refresh_cache();
-            self.telemetry_chart_made_panels.clear();
         }
         self.door_was_live = door;
         // A Protocol open while its folder is deleted or moved in the Finder says so.
@@ -9767,7 +9741,6 @@ impl MeridianApp {
             self.picker_asks += 1;
         }
         if self.picker_asked && self.dialogs_allowed {
-            self.telemetry_open_how = crate::telemetry::events::OpenHow::Picker;
             crate::data_file::pick(&self.open_queue, crate::open_queue::OpenRequest::of_paths);
         }
         // The band over a restricted Protocol's canvas: where it came from, and Trust. Drawn over
@@ -16929,6 +16902,7 @@ impl MeridianApp {
 
     /// Raise the one banner a failed open leaves.
     fn say_open_failed(&mut self, ctx: &egui::Context, chosen: &str, reason: String) {
+        self.telemetry_open_how = crate::telemetry::events::OpenHow::Finder;
         self.telemetry
             .record(crate::telemetry::events::UsageEvent::FileOpenFailed {
                 format: crate::telemetry::events::FileFormat::from_path(std::path::Path::new(
@@ -16955,6 +16929,7 @@ impl MeridianApp {
         let source_path = opened.protocol.data.clone();
         self.adopt_opened_boot(ctx, Boot::of_opened_file(opened));
         self.record_telemetry_file_opened(&source_path);
+        self.record_telemetry_chart_made_current();
     }
 
     /// Take the one table of the own-files Protocol `protocol` into the window, `opened` being its
@@ -16965,6 +16940,7 @@ impl MeridianApp {
         ctx: &egui::Context,
         opened: crate::data_file::OpenedFile,
         protocol: crate::own_files::OwnProtocol,
+        is_new: bool,
     ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
         let source_path = opened.protocol.data.clone();
@@ -16974,6 +16950,9 @@ impl MeridianApp {
                 self.remember_own_protocol(&protocol.dir, true);
                 self.own_protocol = Some(protocol);
                 self.record_telemetry_file_opened(&source_path);
+                if is_new {
+                    self.record_telemetry_chart_made_current();
+                }
             }
             Err(e) => self.say_open_failed(ctx, &dir, e),
         }
@@ -16992,7 +16971,7 @@ impl MeridianApp {
             crate::data_file::open_one_table(&protocol).map(|opened| (opened, protocol))
         });
         match opened {
-            Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol),
+            Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol, false),
             Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
         }
     }
@@ -17144,7 +17123,7 @@ impl MeridianApp {
                 // The model pane names what an open passed over; one table has no pane, so a
                 // banner says it instead, or a file handed over with the table would go unmentioned.
                 let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                self.adopt_one_source(ctx, opened, protocol);
+                self.adopt_one_source(ctx, opened, protocol, true);
                 if let Some(line) = skipped {
                     self.notifications.raise(
                         Notification::new(
@@ -17388,7 +17367,7 @@ impl MeridianApp {
                 };
                 match crate::data_file::open_any(&path, &runner) {
                     Ok(crate::data_file::Opened::OneTable(opened, protocol)) => {
-                        self.adopt_one_source(ctx, opened, protocol);
+                        self.adopt_one_source(ctx, opened, protocol, true);
                     }
                     Ok(crate::data_file::Opened::Model(protocol)) => {
                         self.open_model_pane(ctx, protocol, runner, true);
@@ -17439,8 +17418,10 @@ impl MeridianApp {
     /// Queue the path a boot asked to open once the window exists, when it asked.
     fn queue_open_later(&mut self, path: Option<String>) {
         if let Some(path) = path {
-            self.open_queue
-                .push(crate::open_queue::OpenRequest::Path(path.into()));
+            self.open_queue.push_with_how(
+                crate::open_queue::OpenRequest::Path(path.into()),
+                crate::telemetry::events::OpenHow::Cli,
+            );
         }
     }
 
@@ -18105,7 +18086,7 @@ impl MeridianApp {
             self.open_model_pane(ctx, protocol, runner, true);
         } else {
             match crate::data_file::open_one_table(&protocol) {
-                Ok(opened) => self.adopt_one_source(ctx, opened, protocol),
+                Ok(opened) => self.adopt_one_source(ctx, opened, protocol, false),
                 Err(e) => {
                     self.say_open_failed(ctx, &chosen, e);
                     return;
@@ -18390,11 +18371,33 @@ impl MeridianApp {
             .record_command_refused(longname, stage, context);
     }
 
+    pub(super) fn record_telemetry_chart_made_current(&self) {
+        if !self.telemetry.is_recording() {
+            return;
+        }
+        if let Some(mark_type) = self
+            .charts
+            .doc
+            .composed
+            .plots
+            .iter()
+            .flat_map(|p| p.marks.iter())
+            .next()
+            .map(|m| m.wire_name())
+        {
+            self.telemetry
+                .record(crate::telemetry::events::UsageEvent::ChartMade { mark_type });
+        }
+    }
+
     fn record_telemetry_file_opened(&mut self, path: &std::path::Path) {
         let how = std::mem::replace(
             &mut self.telemetry_open_how,
             crate::telemetry::events::OpenHow::Finder,
         );
+        if !self.telemetry.is_recording() {
+            return;
+        }
         self.telemetry
             .record(crate::telemetry::events::UsageEvent::FileOpened {
                 format: crate::telemetry::events::FileFormat::from_path(path),
@@ -18404,6 +18407,9 @@ impl MeridianApp {
     }
 
     fn record_telemetry_lake_urls(&self, urls: &[String]) {
+        if !self.telemetry.is_recording() {
+            return;
+        }
         let mut seen = std::collections::HashSet::new();
         for url in urls {
             if let Some(slug) = crate::telemetry::events::open_lake_dataset_slug(url) {
@@ -18417,6 +18423,9 @@ impl MeridianApp {
     }
 
     fn record_telemetry_lake_for_start(&self, id: &'static str) {
+        if !self.telemetry.is_recording() {
+            return;
+        }
         let Some(start) = crate::starts::find(id) else {
             return;
         };
@@ -18432,11 +18441,11 @@ impl MeridianApp {
         dir: &std::path::Path,
         finished: &crate::run::Finished,
     ) {
-        use crate::telemetry::events::{
-            classify_operator_kind, open_lake_dataset_slug, ProtocolRunFailureKind,
-            ProtocolRunOutcome, UsageEvent,
-        };
-        use brightfield_protocol::contract::{ContractAssetKind, StepKind, StepState};
+        if !self.telemetry.is_recording() {
+            return;
+        }
+        use crate::telemetry::events::{open_lake_dataset_slug, UsageEvent};
+        use brightfield_protocol::contract::ContractAssetKind;
 
         let contract = finished
             .record
@@ -18444,56 +18453,8 @@ impl MeridianApp {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|text| serde_json::from_str::<brightfield_protocol::Contract>(&text).ok());
 
-        let outcome = if finished.succeeded && finished.record.is_some() {
-            ProtocolRunOutcome::Succeeded
-        } else {
-            let log_lower = finished.log.to_ascii_lowercase();
-            if log_lower.contains("cancelled")
-                || log_lower.contains("canceled")
-                || log_lower.contains("stopped")
-            {
-                ProtocolRunOutcome::Stopped
-            } else {
-                ProtocolRunOutcome::Failed
-            }
-        };
-
-        let (failing_operator, failure_kind) = if outcome == ProtocolRunOutcome::Failed {
-            let failed_step = contract
-                .as_ref()
-                .and_then(|c| c.steps.iter().find(|s| s.status.state == StepState::Failed));
-            let op = failed_step.map(|step| {
-                let raw = step.op_name().unwrap_or(match step.kind {
-                    StepKind::Sql => "sql",
-                    StepKind::Op => "other",
-                    StepKind::Command => "command",
-                    StepKind::Hook => "hook",
-                    StepKind::Unknown => "other",
-                });
-                classify_operator_kind(raw)
-            });
-            let kind = if crate::refusal::refusal_in_run(finished).is_some() {
-                ProtocolRunFailureKind::SandboxRefused
-            } else if failed_step.is_some() {
-                ProtocolRunFailureKind::StepFailed
-            } else {
-                let lower = finished.log.to_ascii_lowercase();
-                if lower.contains("edition") {
-                    ProtocolRunFailureKind::EditionRefused
-                } else if lower.contains("trust") {
-                    ProtocolRunFailureKind::Untrusted
-                } else if lower.contains("manifest") || lower.contains("yaml") {
-                    ProtocolRunFailureKind::ManifestInvalid
-                } else if finished.record.is_none() {
-                    ProtocolRunFailureKind::RunnerError
-                } else {
-                    ProtocolRunFailureKind::Other
-                }
-            };
-            (op, Some(kind))
-        } else {
-            (None, None)
-        };
+        let (outcome, failing_operator, failure_kind) =
+            classify_protocol_run_outcome(dir, finished, contract.as_ref());
 
         let mut urls = Vec::new();
         if let Some(c) = &contract {
@@ -19520,7 +19481,7 @@ impl MeridianApp {
         if let Some(dir) = self.own_protocol.as_ref().map(|p| p.dir.clone()) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
                 Some(runner) => match crate::data_file::reload_one_table(&dir, &runner) {
-                    Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol),
+                    Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol, false),
                     Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
                 },
                 None => self.say_open_failed(
@@ -21558,6 +21519,7 @@ impl MeridianApp {
         let boot = match Boot::open(path, self.protocol.doc.model.flow(), None) {
             Ok(boot) => boot,
             Err(e) => {
+                self.telemetry_open_how = crate::telemetry::events::OpenHow::Finder;
                 self.telemetry
                     .record(crate::telemetry::events::UsageEvent::FileOpenFailed {
                         format: crate::telemetry::events::FileFormat::from_path(
@@ -21577,9 +21539,11 @@ impl MeridianApp {
         };
         self.adopt_boot(boot);
         self.record_telemetry_file_opened(std::path::Path::new(path));
-        if let Ok(text) = std::fs::read_to_string(path) {
-            let urls = crate::starts::fetch_urls(&text);
-            self.record_telemetry_lake_urls(&urls);
+        if self.telemetry.is_recording() {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                let urls = crate::starts::fetch_urls(&text);
+                self.record_telemetry_lake_urls(&urls);
+            }
         }
         self.notifications.dismiss(banner);
         // A Protocol's folder is what the next launch reopens. A chart spec or data file opened
@@ -26153,6 +26117,78 @@ mod preview_run;
 pub use chart_choice::WHICH_CHART_NEW;
 pub use operation_host::{NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN};
 
+/// Classify a finished Protocol Run into its telemetry outcome, optional
+/// allowlisted failing operator, and optional structured failure kind without
+/// scanning free-text logs (`protocol_run_classification_uses_structured_signals`).
+fn classify_protocol_run_outcome(
+    dir: &std::path::Path,
+    finished: &crate::run::Finished,
+    contract: Option<&brightfield_protocol::Contract>,
+) -> (
+    crate::telemetry::events::ProtocolRunOutcome,
+    Option<&'static str>,
+    Option<crate::telemetry::events::ProtocolRunFailureKind>,
+) {
+    use crate::telemetry::events::{
+        classify_operator_kind, ProtocolRunFailureKind, ProtocolRunOutcome,
+    };
+    use brightfield_protocol::contract::{StepKind, StepState};
+
+    if finished.succeeded && finished.record.is_some() {
+        return (ProtocolRunOutcome::Succeeded, None, None);
+    }
+
+    let failed_step =
+        contract.and_then(|c| c.steps.iter().find(|s| s.status.state == StepState::Failed));
+    let failing_operator = failed_step.map(|step| {
+        let raw = step.op_name().unwrap_or(match step.kind {
+            StepKind::Sql => "sql",
+            StepKind::Op => "other",
+            StepKind::Command => "command",
+            StepKind::Hook => "hook",
+            StepKind::Unknown => "other",
+        });
+        classify_operator_kind(raw)
+    });
+
+    let failure_kind = if crate::refusal::refusal_in_run(finished).is_some() {
+        ProtocolRunFailureKind::SandboxRefused
+    } else if failed_step.is_some() {
+        ProtocolRunFailureKind::StepFailed
+    } else if finished.record.is_none() {
+        if dir.join("arcform.yaml").is_file() {
+            match brightfield_protocol::Manifest::load(dir) {
+                Err(_) => ProtocolRunFailureKind::ManifestInvalid,
+                Ok(manifest) => {
+                    if crate::beyond_edition::beyond_edition(
+                        dir,
+                        &manifest,
+                        crate::edition::current(),
+                    )
+                    .is_some()
+                    {
+                        ProtocolRunFailureKind::EditionRefused
+                    } else if crate::trust::revoked_and_untrusted(dir) {
+                        ProtocolRunFailureKind::Untrusted
+                    } else {
+                        ProtocolRunFailureKind::RunnerError
+                    }
+                }
+            }
+        } else {
+            ProtocolRunFailureKind::RunnerError
+        }
+    } else {
+        ProtocolRunFailureKind::Other
+    };
+
+    (
+        ProtocolRunOutcome::Failed,
+        failing_operator,
+        Some(failure_kind),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -26571,6 +26607,38 @@ plot:
             remembered_id(&cut_through.to_string_lossy()),
             root.join("other").join("x.yaml").to_string_lossy(),
             "a `..` after a link is the parent of the link's target"
+        );
+    }
+
+    #[test]
+    fn protocol_run_classification_uses_structured_signals() {
+        use crate::telemetry::events::{ProtocolRunFailureKind, ProtocolRunOutcome};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let disconnected = crate::run::Finished {
+            record: None,
+            log: "the run of /x/trust-edition-yaml stopped without an answer".into(),
+            succeeded: false,
+        };
+        assert_eq!(
+            classify_protocol_run_outcome(tmp.path(), &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::RunnerError),
+            )
+        );
+
+        let broken_manifest_dir = tmp.path().join("broken");
+        std::fs::create_dir_all(&broken_manifest_dir).expect("mkdir");
+        std::fs::write(broken_manifest_dir.join("arcform.yaml"), ":\n  - [\n").expect("write");
+        assert_eq!(
+            classify_protocol_run_outcome(&broken_manifest_dir, &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::ManifestInvalid),
+            )
         );
     }
 }
