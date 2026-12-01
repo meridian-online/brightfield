@@ -33,12 +33,7 @@ pub const NOT_SAMPLEABLE: &str =
 /// catalogue marks as ingress (`Operator::ingress` in arc's `operator.rs`, at
 /// the revision `Cargo.toml` pins). The catalogue is private to arc, so the
 /// names are kept here, and a bump of arc that adds one adds it here.
-pub const NETWORK_OPS: &[&str] = &[
-    "http_fetch",
-    "opendal_fetch",
-    "html_link_discover",
-    "gleif_ra_fetch",
-];
+pub const NETWORK_OPS: &[&str] = &["http_fetch", "opendal_fetch", "html_link_discover", "dlt"];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -554,7 +549,7 @@ mod tests {
                 source: "https://h/list.csv".to_string()
             }
         );
-        assert!(is_network_op("gleif_ra_fetch@1"));
+        assert!(is_network_op("dlt@1"));
         assert!(!is_network_op("parquet_export"));
     }
 

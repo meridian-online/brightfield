@@ -539,6 +539,9 @@ mod tests {
         };
         let description = OperationDescription {
             long_name: "limit-rows".to_string(),
+            title: String::new(),
+            sentence: String::new(),
+            aliases: Vec::new(),
             summary: String::new(),
             reads: vec![
                 role("table", "table", true),
