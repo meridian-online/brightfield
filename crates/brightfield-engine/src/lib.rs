@@ -1652,10 +1652,8 @@ impl Session {
         // of an identical predicate by a non-tail source can miss the SQL cache and
         // re-execute — a minor cache-warmth edge, never a wrong result. Linear
         // scan; ≤5 contributors per selection in the corpus.
-        let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| p != &contributor);
         let contributor_key = contributor.clone();
-        entries.push((contributor, predicate));
+        self.set_selection_state(name, contributor, predicate);
 
         // 1b. Automatic pre-aggregation: derive/refresh cube serves for this
         // selection's subscriber marks BEFORE dispatch, so the re-queries
@@ -1731,19 +1729,7 @@ impl Session {
         contributor: ComponentPath,
     ) -> Vec<DispatchResult> {
         // 1. Locate and remove the contributor's slot. Silent no-op on miss.
-        let removed = match self.selection_state.get_mut(name) {
-            Some(entries) => {
-                if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
-                    entries.remove(idx);
-                    true
-                } else {
-                    false
-                }
-            }
-            None => false,
-        };
-
-        if !removed {
+        if !self.clear_selection_state(name, contributor) {
             return Vec::new();
         }
 
@@ -1807,6 +1793,19 @@ impl Session {
             .map_err(|e| EngineError::EmitFailed { cause: e })
     }
 
+    /// Update `selection_state[name]` for `contributor` without preparing
+    /// pre-aggregation serves or executing subscriber marks.
+    pub fn set_selection_state(
+        &mut self,
+        name: &str,
+        contributor: ComponentPath,
+        predicate: Predicate,
+    ) {
+        let entries = self.selection_state.entry(name.to_string()).or_default();
+        entries.retain(|(p, _)| p != &contributor);
+        entries.push((contributor, predicate));
+    }
+
     /// Apply a selection update to `selection_state` and prepare pre-aggregation
     /// serves scoped to `only_marks`, deferring query execution to the caller.
     pub fn prepare_selection_for(
@@ -1816,10 +1815,8 @@ impl Session {
         predicate: Predicate,
         only_marks: &HashSet<usize>,
     ) {
-        let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| p != &contributor);
         let contributor_key = contributor.clone();
-        entries.push((contributor, predicate));
+        self.set_selection_state(name, contributor, predicate);
         self.preagg_prepare_for(name, &contributor_key, Some(only_marks));
     }
 

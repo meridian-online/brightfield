@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use brightfield_protocol::layout::Flow;
 use brightfield_render::scale::Scale;
-use brightfield_shell::app::{ChartDoc, GridLayout, SortField};
+use brightfield_shell::app::{ChartDoc, GridLayout, GridScale, SortField};
 use brightfield_shell::column_list::{self, LINE_HEIGHT};
 use brightfield_shell::column_rows::HEADING_HEIGHT;
 use brightfield_shell::design::Mode;
@@ -203,6 +203,31 @@ impl Live {
             .1
             .center();
         self.click(at);
+    }
+
+    fn throw_scale(&mut self, scale: GridScale) {
+        let switch = self
+            .doc()
+            .grid_scale_switch
+            .clone()
+            .expect("grid pane drew scale switch");
+        let at = switch
+            .states
+            .iter()
+            .find(|(state, _)| *state == scale)
+            .unwrap_or_else(|| panic!("scale switch has no {scale:?}"))
+            .1
+            .center();
+        self.click(at);
+    }
+
+    fn duckdb_execute_count(&mut self) -> usize {
+        self.app
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("live coordinator")
+            .session()
+            .duckdb_execute_count()
     }
 
     fn brush(&mut self, plot_rect: egui::Rect, from: f32, to: f32) {
@@ -633,10 +658,8 @@ fn the_sparkline_and_the_open_row_share_bins_and_scale() {
     assert_eq!(open_bins, filtered_spark_bins);
 }
 
-#[test]
-fn a_wide_table_queries_only_the_lines_on_screen() {
-    let dir = TempDir::new("wide-300");
-    let csv = dir.0.join("wide300.csv");
+fn write_wide_300_csv(dir: &Path) -> PathBuf {
+    let csv = dir.join("wide300.csv");
     let cols = 300usize;
     let rows = 40usize;
     let mut text = String::new();
@@ -658,6 +681,13 @@ fn a_wide_table_queries_only_the_lines_on_screen() {
         text.push('\n');
     }
     std::fs::write(&csv, text).expect("wide csv writes");
+    csv
+}
+
+#[test]
+fn a_wide_table_queries_only_the_lines_on_screen() {
+    let dir = TempDir::new("wide-300");
+    let csv = write_wide_300_csv(&dir.0);
 
     let mut live = Live::open_path(&csv, DEFAULT_SCREEN);
     live.throw(GridLayout::List);
@@ -682,23 +712,11 @@ fn a_wide_table_queries_only_the_lines_on_screen() {
     );
 
     let target = live.line_of(&list_initial.tiles_drawn[1]);
-    let execs_before = live
-        .app
-        .chart_doc_mut()
-        .live_coordinator()
-        .expect("live coordinator")
-        .session()
-        .duckdb_execute_count();
+    let execs_before = live.duckdb_execute_count();
 
     live.brush(target.spark_rect, 0.25, 0.70);
 
-    let execs_after = live
-        .app
-        .chart_doc_mut()
-        .live_coordinator()
-        .expect("live coordinator")
-        .session()
-        .duckdb_execute_count();
+    let execs_after = live.duckdb_execute_count();
     let delta = execs_after - execs_before;
     assert!(delta > 0, "brush should re-query visible sibling tiles");
     assert!(
@@ -715,27 +733,110 @@ fn a_wide_table_queries_only_the_lines_on_screen() {
         "scrolling down did not advance visible columns"
     );
     let scrolled_target = live.line_of(&scrolled_list.tiles_drawn[1]);
-    let execs_before_scrolled = live
-        .app
-        .chart_doc_mut()
-        .live_coordinator()
-        .expect("live coordinator")
-        .session()
-        .duckdb_execute_count();
+    let execs_before_scrolled = live.duckdb_execute_count();
     live.brush(scrolled_target.spark_rect, 0.20, 0.65);
-    let execs_after_scrolled = live
-        .app
-        .chart_doc_mut()
-        .live_coordinator()
-        .expect("live coordinator")
-        .session()
-        .duckdb_execute_count();
+    let execs_after_scrolled = live.duckdb_execute_count();
     let scrolled_delta = execs_after_scrolled - execs_before_scrolled;
     assert!(scrolled_delta > 0);
     assert!(
         scrolled_delta <= scrolled_list.tiles_drawn.len(),
         "scrolled brush executed {scrolled_delta} queries vs {} visible tiles",
         scrolled_list.tiles_drawn.len()
+    );
+}
+
+#[test]
+fn a_wide_table_scale_and_layout_switch_with_brush_queries_only_visible_tiles() {
+    let dir = TempDir::new("wide-300-reload");
+    let csv = write_wide_300_csv(&dir.0);
+
+    let mut live = Live::open_path(&csv, DEFAULT_SCREEN);
+    live.throw(GridLayout::List);
+
+    let list_initial = live.list().clone();
+    let visible = list_initial.tiles_drawn.len();
+    assert!(visible > 5 && visible < 45);
+
+    let target = live.line_of(&list_initial.tiles_drawn[1]);
+    live.brush(target.spark_rect, 0.25, 0.70);
+    assert!(
+        !live
+            .app
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("live coordinator")
+            .session()
+            .current_selections()
+            .is_empty(),
+        "brush should hold an active selection before scale and layout switches"
+    );
+
+    // Switching scales on a 300-column table with an active brush must reload
+    // state without re-executing off-screen subscribers.
+    let before_log = live.duckdb_execute_count();
+    live.throw_scale(GridScale::Log);
+    let log_delta = live.duckdb_execute_count() - before_log;
+    assert!(
+        log_delta > 0 && log_delta <= visible * 2 + 4,
+        "switching to log scale executed {log_delta} queries for {visible} visible tiles"
+    );
+
+    let before_linear = live.duckdb_execute_count();
+    live.throw_scale(GridScale::Linear);
+    let linear_delta = live.duckdb_execute_count() - before_linear;
+    assert!(
+        linear_delta > 0 && linear_delta <= visible * 2 + 4,
+        "switching to linear scale executed {linear_delta} queries for {visible} visible tiles"
+    );
+
+    // Switching to NodeView::Grid triggers set_column_stack(true) and sync_grid_scales
+    // while keeping the brush active.
+    let before_node_grid = live.duckdb_execute_count();
+    live.click_first_grid();
+    let node_visible = live.list().tiles_drawn.len();
+    let node_grid_delta = live.duckdb_execute_count() - before_node_grid;
+    assert!(
+        node_grid_delta > 0 && node_grid_delta <= node_visible * 4 + 8,
+        "entering NodeView::Grid executed {node_grid_delta} queries for {node_visible} visible tiles"
+    );
+
+    // Explicitly toggling column stack under an active brush must stay scoped
+    // to the visible tiles on screen.
+    let before_unstack = live.duckdb_execute_count();
+    assert!(live.app.chart_doc_mut().set_column_stack(false));
+    let unstack_delta = live.duckdb_execute_count() - before_unstack;
+    assert!(
+        unstack_delta > 0 && unstack_delta <= node_visible * 2 + 4,
+        "set_column_stack(false) executed {unstack_delta} queries for {node_visible} visible tiles"
+    );
+
+    let before_restack = live.duckdb_execute_count();
+    assert!(live.app.chart_doc_mut().set_column_stack(true));
+    let restack_delta = live.duckdb_execute_count() - before_restack;
+    assert!(
+        restack_delta > 0 && restack_delta <= node_visible * 2 + 4,
+        "set_column_stack(true) executed {restack_delta} queries for {node_visible} visible tiles"
+    );
+
+    // Switching layout to Rows clears grid scale overrides via reload_preserving_state.
+    let before_rows = live.duckdb_execute_count();
+    live.throw(GridLayout::Rows);
+    let rows_delta = live.duckdb_execute_count() - before_rows;
+    assert!(
+        rows_delta <= node_visible * 2 + 4,
+        "switching to Rows executed {rows_delta} queries for {node_visible} visible tiles"
+    );
+
+    assert!(
+        !live
+            .app
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("live coordinator")
+            .session()
+            .current_selections()
+            .is_empty(),
+        "selection must remain preserved across scale and layout reloads"
     );
 }
 

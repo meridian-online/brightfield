@@ -2152,10 +2152,13 @@ impl LiveDashboard {
                 .session_mut()
                 .set_navigation_extent(old_k, NavigationExtent::default());
         }
+        // Swap selection state without executing every subscriber mark: the
+        // reload immediately retires derived state and the caller re-presents,
+        // so `present()` executes only the active marks on screen.
         for (name, contrib, _) in &saved_selections {
             self.coordinator
                 .session_mut()
-                .clear_selection(name, contrib.clone());
+                .clear_selection_state(name, contrib.clone());
         }
         self.coordinator
             .session_mut()
@@ -2172,10 +2175,9 @@ impl LiveDashboard {
             let next_contrib = remap
                 .and_then(|map| map.get(&contrib.0))
                 .map_or(contrib, |next| ComponentPath(next.clone()));
-            let _ = self
-                .coordinator
+            self.coordinator
                 .session_mut()
-                .propagate_selection(&name, next_contrib, pred);
+                .set_selection_state(&name, next_contrib, pred);
         }
 
         self.spec = new_spec;
