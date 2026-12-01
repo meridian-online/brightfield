@@ -85,7 +85,7 @@ fn facts_of<'a>(b: &'a Begin<'_>, draft: &Draft) -> Option<&'a ColumnFacts> {
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let column = b
         .column
-        .ok_or_else(|| "Fill nulls needs a column.".to_string())?;
+        .ok_or_else(|| format!("{} needs a column.", super::title("fill-nulls")))?;
     let mut draft = Draft::empty("fill-nulls");
     draft.on = b.table.map(str::to_string);
     draft.set("column", column.to_string());

@@ -18,7 +18,7 @@ use super::{Begin, By, Draft, HeaderPart, InPlace, Keeps, NameRule, OperationUi,
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let column = b
         .column
-        .ok_or_else(|| "Rename column needs a column.".to_string())?;
+        .ok_or_else(|| format!("{} needs a column.", super::title("rename-column")))?;
     let mut draft = Draft::empty("rename-column");
     draft.on = b.table.map(str::to_string);
     draft.set("column", column.to_string());

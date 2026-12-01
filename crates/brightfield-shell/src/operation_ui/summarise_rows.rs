@@ -325,7 +325,7 @@ pub fn add_group(draft: &mut Draft, column_sql: String) {
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     let column = b
         .column
-        .ok_or_else(|| "Summarise rows needs a column.".to_string())?;
+        .ok_or_else(|| format!("{} needs a column.", super::title("summarise-rows")))?;
     let mut draft = Draft::empty("summarise-rows");
     draft.on = b.table.map(str::to_string);
     let group = (b.quote)(column);

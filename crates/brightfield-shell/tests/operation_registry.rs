@@ -264,6 +264,31 @@ fn every_place_names_an_operation_by_its_title() {
             ui.long_name
         );
         assert_eq!(need_sentence, ribbon_missing, "{}", ui.long_name);
+
+        // Any refusal from `begin` itself (when called with no table/column/taken tables)
+        // names the operation by its catalogue title too.
+        let desc = described(ui.long_name);
+        let transforms = FinetypeTransforms::vendored();
+        let quote = |name: &str| name.to_string();
+        let empty = Begin {
+            start: ui.starts.first().copied().unwrap_or(Start::Cell),
+            table: None,
+            column: None,
+            columns: &[],
+            facts: &[],
+            description: &desc,
+            taken: &[],
+            model: None,
+            transforms: &transforms,
+            quote: &quote,
+        };
+        if let Err(refused) = (ui.begin)(&empty) {
+            assert!(
+                refused.starts_with(&title),
+                "begin refusal for {} should start with {title:?}, got {refused:?}",
+                ui.long_name
+            );
+        }
     }
 
     // Contextual Grid ribbon tab names filter-rows and sort-rows by title.
