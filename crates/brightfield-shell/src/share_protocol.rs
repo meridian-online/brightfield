@@ -290,8 +290,9 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         check_manifest_db(&canonical_dir, db, &mut produced, &mut builder);
     }
 
-    // Collect all SQL files upfront so cross-file writes to an attached inside database are visible
-    // when classifying an `ATTACH` in an earlier step.
+    // Read SQL files upfront so cross-file writes to an attached inside database are visible when
+    // classifying an `ATTACH` in an earlier step
+    // (`a_writable_attached_inside_database_written_in_a_later_model_is_produced`).
     let mut sql_texts: HashMap<PathBuf, String> = HashMap::new();
     let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(manifest.steps.len());
     let mut seen_sql = HashSet::new();
