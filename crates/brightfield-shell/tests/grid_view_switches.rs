@@ -623,3 +623,86 @@ fn the_grid_view_header_switches_stay_clear_of_crumbs_and_notes_when_narrow_or_s
         }
     }
 }
+
+#[test]
+fn the_split_dashboards_grid_reserves_header_room_for_its_layout_switch_at_narrow_widths() {
+    use brightfield_workbench::arrangement::NAVIGATOR_RAIL;
+
+    let root = TempDir::new("split-narrow");
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("the data file's folder");
+    let data = folder.join("california_housing_narrow_split_fixture.csv");
+    std::fs::write(&data, include_bytes!("data/california_housing_sample.csv"))
+        .expect("the sample housing file writes");
+
+    let boot = Boot::data_file(&data.to_string_lossy()).expect("the housing file opens");
+    let mut win = Window::over(boot);
+    assert!(
+        win.app.split_is_open(),
+        "data file opens on split dashboard"
+    );
+    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Rows);
+
+    // At 1200x900 with the navigator rail open, the split grid pane is ~460-480pt wide;
+    // with a long node crumb and the activity switcher, the layout switch must
+    // still fit without overlapping header text.
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+    win.settle();
+    let grid_pane = win
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("split dashboard drew a grid pane");
+    assert!(
+        (400.0..=620.0).contains(&grid_pane.rect.width()),
+        "expected a ~460-560pt split grid pane at 1200px, got {}",
+        grid_pane.rect.width()
+    );
+    assert!(
+        win.app.chart_doc().grid_layout_switch.is_some(),
+        "split grid pane at 1200px dropped grid_layout_switch: header={:?}",
+        win.header_texts()
+    );
+    assert_layout_words_present(&win, "split narrow 1200");
+    assert!(
+        win.header_collisions().is_empty(),
+        "split narrow 1200 header collisions: {:?}",
+        win.header_collisions()
+    );
+    assert_no_collisions(&mut win, "split narrow 1200");
+
+    // Also test a 1000x900 window with the navigator rail collapsed (~470pt split grid pane).
+    let collapse = win
+        .app
+        .rail_collapse_rect(NAVIGATOR_RAIL)
+        .expect("navigator collapse control");
+    win.click_at(collapse.center());
+    assert!(
+        win.app.rail_is_collapsed(NAVIGATOR_RAIL),
+        "navigator rail did not collapse"
+    );
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0));
+    win.settle();
+    let narrow_grid = win
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("1000px split drew a grid pane");
+    assert!(
+        (400.0..=600.0).contains(&narrow_grid.rect.width()),
+        "expected ~470pt split grid pane at 1000px, got {}",
+        narrow_grid.rect.width()
+    );
+    assert!(
+        win.app.chart_doc().grid_layout_switch.is_some(),
+        "1000px split grid pane dropped grid_layout_switch: header={:?}",
+        win.header_texts()
+    );
+    assert_layout_words_present(&win, "split narrow 1000");
+    assert!(
+        win.header_collisions().is_empty(),
+        "split narrow 1000 header collisions: {:?}",
+        win.header_collisions()
+    );
+    assert_no_collisions(&mut win, "split narrow 1000");
+}

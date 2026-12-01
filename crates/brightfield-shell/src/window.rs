@@ -24176,11 +24176,18 @@ fn draw_canvas_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
-    let grid_subject = Subject::new(
+    let mut grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
+    if grid_here && !charts.doc.tile_columns().is_empty() {
+        grid_subject = grid_subject.with_trailing_reserve(grid_trailing_reserve(
+            ui,
+            grid_head.as_deref(),
+            false,
+        ));
+    }
 
     charts.doc.sync_grid_scales(None);
     let map_subject = head.apply(map_subject);
