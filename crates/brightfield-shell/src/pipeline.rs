@@ -2393,9 +2393,10 @@ fn apply_tile_height_to_vconcat(col: &mut ConcatNode, tile_h: f64, viewport_h: f
     }
 }
 
-/// Clone `spec` for layout only, holding each column tile at `tile_h` and
-/// padding the column container with a trailing `vspace` if `viewport_h`
-/// exceeds the stack so no tile stretches taller than `tile_h`.
+/// Clone `spec` for tile-height placement, holding each column tile at
+/// `tile_h` and padding the column container with a trailing `vspace` if
+/// `viewport_h` exceeds the stack so tiles do not stretch taller than
+/// `tile_h`.
 fn spec_with_column_tile_height(
     spec: &Spec,
     column_stacked: bool,

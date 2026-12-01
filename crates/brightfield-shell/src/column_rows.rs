@@ -266,7 +266,7 @@ pub struct QuartileLadderDrawn {
     pub median_rect: Option<egui::Rect>,
 }
 
-/// Everything [`draw_chart_row`] and [`draw_chart_row_with`] painted, in
+/// Geometry recorded by [`draw_chart_row`] and [`draw_chart_row_with`], in
 /// window-space logical points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartRowDrawn {
