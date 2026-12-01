@@ -79,6 +79,8 @@ def build_hogql_query(
     install_id: str | None = None,
 ) -> str:
     """Build a HogQL query aggregating arrival counts and latest timestamps."""
+    if not events:
+        raise ValueError("--events names no events")
     for name in events:
         if not EVENT_NAME_RE.match(name):
             raise ValueError(f"invalid event name: {name!r}")

@@ -2715,12 +2715,15 @@ enum ProtocolsFolderThen {
     NewProtocol,
     /// An open of data that makes a Protocol of it in the Protocols folder, opened again once the
     /// folder is granted ([`MeridianApp::open_paths_knowing`]).
-    Paths(Vec<PathBuf>),
+    Paths(Vec<PathBuf>, crate::telemetry::events::OpenHow),
     /// The same, held before the window leaves what it shows, so the close question over a draft
     /// is asked only once the open will go ahead
     /// (`a_draft_is_not_asked_about_for_an_open_the_folder_ask_drops`): once the folder is
     /// granted it leaves as the open would have ([`MeridianApp::leave`]).
-    Open(crate::open_queue::OpenRequest),
+    Open(
+        crate::open_queue::OpenRequest,
+        crate::telemetry::events::OpenHow,
+    ),
     /// A Protocol archive chosen on this Mac, unpacked into the Protocols folder once it is
     /// granted, with the count of the files handed over beside it ([`MeridianApp::begin_archive`]).
     Archive(PathBuf, usize),
@@ -2735,8 +2738,8 @@ impl ProtocolsFolderThen {
     fn opening(&self) -> Option<String> {
         match self {
             Self::Door | Self::NewProtocol => None,
-            Self::Paths(paths) => paths.first().map(|p| display_name(p)),
-            Self::Open(request) => request_paths(request).first().map(|p| display_name(p)),
+            Self::Paths(paths, _) => paths.first().map(|p| display_name(p)),
+            Self::Open(request, _) => request_paths(request).first().map(|p| display_name(p)),
             Self::Archive(archive, _) => Some(display_name(archive)),
             Self::Link(_) => Some("The link".to_string()),
         }
@@ -2774,9 +2777,12 @@ struct GrantAsk {
 /// What a [`GrantAsk`] carries out once its folders are granted.
 enum GrantThen {
     /// A request off the open queue, taken again as it was first taken.
-    Request(crate::open_queue::OpenRequest),
+    Request(
+        crate::open_queue::OpenRequest,
+        crate::telemetry::events::OpenHow,
+    ),
     /// What one gesture handed over, opened again ([`MeridianApp::open_path`]).
-    Paths(Vec<PathBuf>),
+    Paths(Vec<PathBuf>, crate::telemetry::events::OpenHow),
     /// A saved Protocol, opened again ([`MeridianApp::open_protocol_path`]).
     Protocol(String),
     /// A move of the open Protocol's folder, made again.
@@ -4062,7 +4068,7 @@ pub struct MeridianApp {
     /// What was chosen to open and waits one frame, so a notice that a DuckDB extension is being
     /// fetched is drawn before the open blocks the thread: one path, or the several one gesture
     /// handed over.
-    pending_open: Option<Vec<std::path::PathBuf>>,
+    pending_open: Option<(Vec<std::path::PathBuf>, crate::telemetry::events::OpenHow)>,
     /// The Protocol folder the last launch ended on, held aside until the app has finished
     /// launching ([`Self::restoring_at_launch`]), and `None` once a frame has decided on it.
     restore: Option<std::path::PathBuf>,
@@ -4070,10 +4076,15 @@ pub struct MeridianApp {
     /// that asked it, or the latest close, Home or quit asked since, which takes its place. An
     /// open asked for meanwhile is held behind it instead (`held_for_question`).
     leaving: Option<Leaving>,
+    /// Arrival method carried alongside `leaving` when `leaving` is `Leaving::Open`.
+    leaving_open_how: Option<crate::telemetry::events::OpenHow>,
     /// The opens asked for while the close question was up, oldest first: held until the
     /// question is answered, so the way out it was asked for (a quit, a move, a rename, a new
     /// Protocol, Home) stands, and then taken one at a time, a Which Protocol sheet at a time.
-    held_for_question: Vec<crate::open_queue::OpenRequest>,
+    held_for_question: Vec<(
+        crate::open_queue::OpenRequest,
+        crate::telemetry::events::OpenHow,
+    )>,
     /// Whether a close or quit already answered waits for the runs this window started, so no
     /// run's record is lost with the process. Unsaved work the window holds when it closes,
     /// once the runs land or at a second close or quit, is kept as a version first
@@ -4798,6 +4809,7 @@ impl MeridianApp {
             pending_open: None,
             restore: None,
             leaving: None,
+            leaving_open_how: None,
             held_for_question: Vec::new(),
             close_after_runs: false,
             unkept_accepted: false,
@@ -7028,14 +7040,14 @@ impl MeridianApp {
         match then {
             ProtocolsFolderThen::Door => {}
             ProtocolsFolderThen::NewProtocol => self.ask_new_protocol(),
-            ProtocolsFolderThen::Paths(paths) => {
+            ProtocolsFolderThen::Paths(paths, how) => {
                 let installed = self
                     .installed_extensions
                     .clone()
                     .unwrap_or_else(crate::data_file::installed_extensions);
-                self.open_paths_knowing(ctx, paths, &installed);
+                self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
-            ProtocolsFolderThen::Open(request) => self.leave(ctx, Leaving::Open(request)),
+            ProtocolsFolderThen::Open(request, how) => self.leave_open(ctx, request, how),
             ProtocolsFolderThen::Archive(archive, others) => {
                 self.begin_archive(ctx, &archive, others);
             }
@@ -7061,17 +7073,20 @@ impl MeridianApp {
         // held as it was asked for is said not done, as a move waiting on a grant ask is.
         if self.protocols_folder_ask.is_some() {
             let request = match then {
-                ProtocolsFolderThen::Paths(paths) => {
-                    crate::open_queue::OpenRequest::of_paths(paths)
+                ProtocolsFolderThen::Paths(paths, how) => {
+                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, how))
                 }
-                ProtocolsFolderThen::Open(request) => Some(request),
-                ProtocolsFolderThen::Link(link) => Some(crate::open_queue::OpenRequest::Link(link)),
+                ProtocolsFolderThen::Open(request, how) => Some((request, how)),
+                ProtocolsFolderThen::Link(link) => Some((
+                    crate::open_queue::OpenRequest::Link(link),
+                    crate::telemetry::events::OpenHow::Finder,
+                )),
                 ProtocolsFolderThen::Door
                 | ProtocolsFolderThen::NewProtocol
                 | ProtocolsFolderThen::Archive(..) => None,
             };
             match request {
-                Some(request) => self.held_for_question.push(request),
+                Some(entry) => self.held_for_question.push(entry),
                 None => self.raise_protocols_folder_waiting(),
             }
             return true;
@@ -7140,15 +7155,18 @@ impl MeridianApp {
         // is checked again once the ask is answered.
         if self.grant_ask.is_some() && !self.grant_report_only {
             let request = match then {
-                GrantThen::Request(request) => Some(request),
-                GrantThen::Paths(paths) => crate::open_queue::OpenRequest::of_paths(paths),
-                GrantThen::Protocol(path) => {
-                    Some(crate::open_queue::OpenRequest::Path(PathBuf::from(path)))
+                GrantThen::Request(request, how) => Some((request, how)),
+                GrantThen::Paths(paths, how) => {
+                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, how))
                 }
+                GrantThen::Protocol(path) => Some((
+                    crate::open_queue::OpenRequest::Path(PathBuf::from(path)),
+                    crate::telemetry::events::OpenHow::Finder,
+                )),
                 GrantThen::Move(_) | GrantThen::Browse => None,
             };
             match request {
-                Some(request) => self.held_for_question.push(request),
+                Some(entry) => self.held_for_question.push(entry),
                 None => self.notifications.raise(
                     Notification::new(
                         NotificationId::new(GRANT_WAITING_BANNER),
@@ -7301,13 +7319,13 @@ impl MeridianApp {
         round.extend(granted.iter().cloned());
         self.grant_round = Some(round);
         match ask.then {
-            GrantThen::Request(request) => self.take_or_ask(ctx, request),
-            GrantThen::Paths(paths) => {
+            GrantThen::Request(request, how) => self.take_or_ask_how(ctx, request, how),
+            GrantThen::Paths(paths, how) => {
                 let installed = self
                     .installed_extensions
                     .clone()
                     .unwrap_or_else(crate::data_file::installed_extensions);
-                self.open_paths_knowing(ctx, paths, &installed);
+                self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
             GrantThen::Protocol(path) => self.open_protocol_path(ctx, &path),
             GrantThen::Move(to) => self.move_when_granted(ctx, to),
@@ -7678,7 +7696,8 @@ impl MeridianApp {
         }
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
-        if let Some(paths) = self.pending_open.take() {
+        if let Some((paths, how)) = self.pending_open.take() {
+            self.telemetry_open_how = how;
             self.open_paths_now(&ctx, &paths);
         }
         // The Protocol the last launch ended on, held aside until the app has finished launching,
@@ -7704,7 +7723,7 @@ impl MeridianApp {
         if self.closing || self.close_after_runs {
             let held: Vec<PathBuf> = std::mem::take(&mut self.held_for_question)
                 .into_iter()
-                .flat_map(|request| request_paths(&request))
+                .flat_map(|(request, _)| request_paths(&request))
                 .collect();
             if !held.is_empty() {
                 let why = if self.closing {
@@ -7721,8 +7740,8 @@ impl MeridianApp {
             && self.protocols_folder_ask.is_none()
             && !self.held_for_question.is_empty()
         {
-            let request = self.held_for_question.remove(0);
-            self.take_or_ask(&ctx, request);
+            let (request, how) = self.held_for_question.remove(0);
+            self.take_or_ask_how(&ctx, request, how);
         }
         // The Which Protocol sheet holds the queue as a pending open does: a request pushed
         // while it is up waits for its answer, rather than opening under it. So does an open
@@ -7737,8 +7756,7 @@ impl MeridianApp {
             let Some((request, how)) = self.open_queue.pop_with_how() else {
                 break;
             };
-            self.telemetry_open_how = how;
-            self.take_or_ask(&ctx, request);
+            self.take_or_ask_how(&ctx, request, how);
         }
         self.poll_download(&ctx);
         // The Mac's quit, from the app menu or the Dock, which reaches the window on the same
@@ -13253,9 +13271,13 @@ impl MeridianApp {
         }
         if let Some(path) = which_open {
             if path.is_dir() {
-                self.open_known(ctx, path);
+                self.open_known(ctx, path, crate::telemetry::events::OpenHow::Recent);
             } else {
-                self.leave_to_make_a_protocol(ctx, crate::open_queue::OpenRequest::Path(path));
+                self.leave_to_make_a_protocol(
+                    ctx,
+                    crate::open_queue::OpenRequest::Path(path),
+                    crate::telemetry::events::OpenHow::Recent,
+                );
             }
         }
         match make_in {
@@ -14025,7 +14047,22 @@ impl MeridianApp {
                 _ => crate::overlays::AskedBefore::Leaving,
             };
         }
+        if !matches!(to, Leaving::Open(_)) {
+            self.leaving_open_how = None;
+        }
         self.leaving = Some(to);
+    }
+
+    /// Leave for an open request carrying its telemetry arrival method so the tag
+    /// survives a close-question pause without colliding with sibling opens.
+    fn leave_open(
+        &mut self,
+        ctx: &egui::Context,
+        request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
+    ) {
+        self.leaving_open_how = Some(how);
+        self.leave(ctx, Leaving::Open(request));
     }
 
     /// Drop what an archive's open would say of the files handed over with it, when the way out
@@ -14056,7 +14093,13 @@ impl MeridianApp {
             // started goes on and lands as it does after Home.
             Leaving::Close | Leaving::Home => self.open_home(ctx),
             Leaving::Quit => self.close_once_runs_land(ctx),
-            Leaving::Open(request) => self.take_open_request(ctx, request),
+            Leaving::Open(request) => {
+                let how = self
+                    .leaving_open_how
+                    .take()
+                    .unwrap_or(crate::telemetry::events::OpenHow::Finder);
+                self.take_open_request_how(ctx, request, how);
+            }
             Leaving::Move(to) => self.move_open_protocol(ctx, &to),
             Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
             Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
@@ -16929,7 +16972,6 @@ impl MeridianApp {
         let source_path = opened.protocol.data.clone();
         self.adopt_opened_boot(ctx, Boot::of_opened_file(opened));
         self.record_telemetry_file_opened(&source_path);
-        self.record_telemetry_chart_made_current();
     }
 
     /// Take the one table of the own-files Protocol `protocol` into the window, `opened` being its
@@ -17014,11 +17056,26 @@ impl MeridianApp {
         paths: Vec<std::path::PathBuf>,
         installed: &[String],
     ) {
+        self.open_paths_knowing_how(
+            ctx,
+            paths,
+            installed,
+            crate::telemetry::events::OpenHow::Finder,
+        );
+    }
+
+    fn open_paths_knowing_how(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<std::path::PathBuf>,
+        installed: &[String],
+        how: crate::telemetry::events::OpenHow,
+    ) {
         if self.hold_open_for_grants(
             ctx,
             &paths,
             crate::ask_grant::why_open,
-            GrantThen::Paths(paths.clone()),
+            GrantThen::Paths(paths.clone(), how),
         ) {
             return;
         }
@@ -17029,7 +17086,7 @@ impl MeridianApp {
                 crate::open_queue::route(p),
                 crate::open_queue::Route::New(_)
             )
-        }) && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone()))
+        }) && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone(), how))
         {
             return;
         }
@@ -17050,10 +17107,11 @@ impl MeridianApp {
                 )
                 .body(message),
             );
-            self.pending_open = Some(paths);
+            self.pending_open = Some((paths, how));
             ctx.request_repaint();
             return;
         }
+        self.telemetry_open_how = how;
         self.open_paths_now(ctx, &paths);
     }
 
@@ -17145,7 +17203,12 @@ impl MeridianApp {
     /// Open the known Protocol in `dir`, asking first over a draft as any open does, unless it is
     /// the Protocol this window holds: that one is already in front, and reopening it would ask
     /// about its own draft for nothing.
-    fn open_known(&mut self, ctx: &egui::Context, dir: PathBuf) {
+    fn open_known(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PathBuf,
+        how: crate::telemetry::events::OpenHow,
+    ) {
         let same = |a: &std::path::Path, b: &std::path::Path| match (
             std::fs::canonicalize(a),
             std::fs::canonicalize(b),
@@ -17160,10 +17223,7 @@ impl MeridianApp {
             ctx.request_repaint();
             return;
         }
-        self.leave(
-            ctx,
-            Leaving::Open(crate::open_queue::OpenRequest::Path(dir)),
-        );
+        self.leave_open(ctx, crate::open_queue::OpenRequest::Path(dir), how);
     }
 
     /// Whether `path` is a lone data file a new Protocol would be made of: a file, not a folder,
@@ -17208,6 +17268,15 @@ impl MeridianApp {
     /// window shows over a draft ([`Self::leave`]): another Protocol, or the canvas a source is
     /// added under. A link is carried out at once.
     fn take_or_ask(&mut self, ctx: &egui::Context, request: crate::open_queue::OpenRequest) {
+        self.take_or_ask_how(ctx, request, crate::telemetry::events::OpenHow::Finder);
+    }
+
+    fn take_or_ask_how(
+        &mut self,
+        ctx: &egui::Context,
+        request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
+    ) {
         use crate::open_queue::OpenRequest;
         // A close question that is up is not replaced: the way out it was asked for stands, and
         // the open is held and taken once the question is answered
@@ -17216,7 +17285,7 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::CloseQuestion(_)))
             && !matches!(request, OpenRequest::Link(_))
         {
-            self.held_for_question.push(request);
+            self.held_for_question.push((request, how));
             return;
         }
         // In the managed edition, an open whose folders are not all granted asks for them before
@@ -17232,14 +17301,14 @@ impl MeridianApp {
                     ctx,
                     needed,
                     crate::ask_grant::why_source,
-                    GrantThen::Request(request.clone()),
+                    GrantThen::Request(request.clone(), how),
                 )
             }
             _ => self.hold_open_for_grants(
                 ctx,
                 &paths,
                 crate::ask_grant::why_open,
-                GrantThen::Request(request.clone()),
+                GrantThen::Request(request.clone(), how),
             ),
         };
         if held {
@@ -17264,15 +17333,15 @@ impl MeridianApp {
                 // While a quit waits for runs, an open is refused as `leave` refuses it, sheet or
                 // no sheet.
                 if self.close_after_runs {
-                    self.leave(ctx, Leaving::Open(OpenRequest::Path(path)));
+                    self.leave_open(ctx, OpenRequest::Path(path), how);
                     return;
                 }
                 let recents = self.recent_protocol_dirs();
                 match crate::file_protocols::decide(&path, &recents) {
                     crate::file_protocols::FileOpen::New => {
-                        self.leave_to_make_a_protocol(ctx, OpenRequest::Path(path));
+                        self.leave_to_make_a_protocol(ctx, OpenRequest::Path(path), how);
                     }
-                    crate::file_protocols::FileOpen::Reopen(dir) => self.open_known(ctx, dir),
+                    crate::file_protocols::FileOpen::Reopen(dir) => self.open_known(ctx, dir, how),
                     crate::file_protocols::FileOpen::Ask(choices) => {
                         self.overlay = Some(Overlay::WhichProtocol(WhichProtocolSheet {
                             file: path,
@@ -17295,17 +17364,17 @@ impl MeridianApp {
                     )
                 }) =>
             {
-                self.leave_to_make_a_protocol(ctx, request);
+                self.leave_to_make_a_protocol(ctx, request, how);
             }
             OpenRequest::Path(_)
             | OpenRequest::Paths(_)
             | OpenRequest::AddSource(_)
             | OpenRequest::AddSources(_)
             | OpenRequest::AddJoined(..) => {
-                self.leave(ctx, Leaving::Open(request));
+                self.leave_open(ctx, request, how);
             }
             OpenRequest::Link(_) => {
-                self.take_open_request(ctx, request);
+                self.take_open_request_how(ctx, request, how);
             }
         }
     }
@@ -17317,13 +17386,14 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
     ) {
         if !self.close_after_runs
-            && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Open(request.clone()))
+            && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Open(request.clone(), how))
         {
             return;
         }
-        self.leave(ctx, Leaving::Open(request));
+        self.leave_open(ctx, request, how);
     }
 
     /// [`Self::open_path`] without the wait for a frame. Like a flat file's open it runs on the
@@ -17382,11 +17452,12 @@ impl MeridianApp {
                     // for its folder in the managed edition, and opens once that is granted.
                     Err(e) => match crate::ask_grant::database_needs_folder(&path, &e) {
                         Some(folder) => {
+                            let how = self.telemetry_open_how;
                             self.hold_for_grants(
                                 ctx,
                                 vec![folder],
                                 crate::ask_grant::why_open,
-                                GrantThen::Paths(vec![path.clone()]),
+                                GrantThen::Paths(vec![path.clone()], how),
                             );
                         }
                         None => self.say_open_failed(ctx, chosen, e),
@@ -17396,17 +17467,28 @@ impl MeridianApp {
         }
     }
 
-    /// Carry out one request taken off the open queue.
-    fn take_open_request(&mut self, ctx: &egui::Context, request: crate::open_queue::OpenRequest) {
+    /// Carry out one request taken off the open queue, carrying its arrival method.
+    fn take_open_request_how(
+        &mut self,
+        ctx: &egui::Context,
+        request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
+    ) {
         use crate::open_queue::OpenRequest;
         match request {
-            OpenRequest::Path(path) => self.open_path(ctx, &path.to_string_lossy()),
+            OpenRequest::Path(path) => {
+                let installed = self
+                    .installed_extensions
+                    .clone()
+                    .unwrap_or_else(crate::data_file::installed_extensions);
+                self.open_paths_knowing_how(ctx, vec![path], &installed, how);
+            }
             OpenRequest::Paths(paths) => {
                 let installed = self
                     .installed_extensions
                     .clone()
                     .unwrap_or_else(crate::data_file::installed_extensions);
-                self.open_paths_knowing(ctx, paths, &installed);
+                self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
             OpenRequest::Link(link) => self.begin_link(ctx, &link),
             OpenRequest::AddSource(path) => self.add_sources(ctx, &[path], None),
@@ -19119,7 +19201,7 @@ impl MeridianApp {
     pub fn pending_open(&self) -> Option<&str> {
         self.pending_open
             .as_ref()
-            .and_then(|paths| paths.first())
+            .and_then(|(paths, _)| paths.first())
             .and_then(|path| path.to_str())
     }
 

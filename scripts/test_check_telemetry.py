@@ -6,11 +6,14 @@ from __future__ import annotations
 import importlib.util
 import io
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
+
+sys.dont_write_bytecode = True
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "check-telemetry.py"
 SPEC = importlib.util.spec_from_file_location("check_telemetry", SCRIPT_PATH)
@@ -62,6 +65,21 @@ class CheckTelemetryTests(unittest.TestCase):
             check_telemetry.build_hogql_query(["app_launched"], install_id="bad' OR 1=1")
         with self.assertRaises(ValueError):
             check_telemetry.build_hogql_query(["Bad-Event"])
+        with self.assertRaises(ValueError):
+            check_telemetry.build_hogql_query([])
+
+    def test_check_returns_2_when_events_flag_is_empty(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = check_telemetry.cmd_check(
+                events_rs=check_telemetry.DEFAULT_EVENTS_RS,
+                host=check_telemetry.DEFAULT_HOST,
+                since=None,
+                install_id=None,
+                events_override=" , ",
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("names no events", err.getvalue())
 
     def test_parse_query_rows_supports_array_and_object_jsonl(self) -> None:
         raw = (

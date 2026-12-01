@@ -283,7 +283,7 @@ impl OpenQueue {
     }
 
     /// Ask for `request` to open on the window's next frame, tagging how it arrived
-    /// (picker, drop, CLI, or Finder) so cancelled pickers never leave stale state.
+    /// (picker, drop, CLI, or Finder) so the tag travels with the request.
     pub fn push_with_how(&self, request: OpenRequest, how: crate::telemetry::events::OpenHow) {
         self.requests
             .lock()
