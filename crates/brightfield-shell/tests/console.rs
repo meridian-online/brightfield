@@ -339,3 +339,372 @@ fn the_same_record_taken_on_again_leaves_the_refused_run_the_last() {
         Some("arc: the manifest was refused")
     );
 }
+
+/// `format_step_line` turns terminal stream entries into `{step} · {word}` with
+/// `{duration}` when the stream carried one, using `status_word`'s words, and
+/// returns `None` while a step is still running.
+#[test]
+fn format_step_line_uses_status_words_and_durations() {
+    use brightfield_protocol::fold_stream;
+
+    let state = fold_stream(
+        "{\"step\":\"fetch\",\"state\":\"running\",\"ts\":\"2026-07-18T10:01:07.000Z\"}\n\
+         {\"step\":\"fetch\",\"state\":\"success\",\"ts\":\"2026-07-18T10:01:08.200Z\"}\n\
+         {\"step\":\"tally\",\"state\":\"failed\",\"duration_sec\":0.4}\n\
+         {\"step\":\"check\",\"state\":\"error\",\"duration_sec\":1.0}\n\
+         {\"step\":\"export\",\"state\":\"skipped\",\"ts\":\"2026-07-18T10:01:09Z\"}\n\
+         {\"step\":\"bare\",\"state\":\"success\",\"ts\":\"2026-07-18T10:01:09Z\"}\n\
+         {\"step\":\"still\",\"state\":\"running\",\"ts\":\"2026-07-18T10:01:10Z\"}\n",
+    );
+    assert_eq!(
+        protocol::format_step_line("fetch", &state.steps["fetch"]).as_deref(),
+        Some("fetch \u{b7} ok \u{b7} 1.2s")
+    );
+    assert_eq!(
+        protocol::format_step_line("tally", &state.steps["tally"]).as_deref(),
+        Some("tally \u{b7} failed \u{b7} 0.4s")
+    );
+    assert_eq!(
+        protocol::format_step_line("check", &state.steps["check"]).as_deref(),
+        Some("check \u{b7} failed \u{b7} 1.0s")
+    );
+    assert_eq!(
+        protocol::format_step_line("export", &state.steps["export"]).as_deref(),
+        Some("export \u{b7} skipped")
+    );
+    assert_eq!(
+        protocol::format_step_line("bare", &state.steps["bare"]).as_deref(),
+        Some("bare \u{b7} ok")
+    );
+    assert_eq!(
+        protocol::format_step_line("still", &state.steps["still"]),
+        None
+    );
+}
+
+/// Pushing step lines updates the model's live latest entry, and setting the
+/// captured run log keeps the step lines ahead of it.
+#[test]
+fn push_step_line_updates_latest_entry_and_survives_captured_log() {
+    let manifest = "name: one\nengine: duckdb\nsteps:\n  - name: read\n    op: http_fetch@1\n    \
+                    with:\n      url: https://example.invalid/a.csv\n      out: build/a.csv\n";
+    let mut model = ProtocolModel::new(
+        protocol::load_protocol_str(manifest, &[]).expect("the manifest loads"),
+        Flow::Vertical,
+    );
+    model.push_step_line("fetch \u{b7} ok \u{b7} 1.2s".to_owned());
+    assert_eq!(
+        model.latest_log_entry().as_deref(),
+        Some("fetch \u{b7} ok \u{b7} 1.2s")
+    );
+    model.push_step_line("tally \u{b7} ok \u{b7} 0.4s".to_owned());
+    assert_eq!(
+        model.latest_log_entry().as_deref(),
+        Some("tally \u{b7} ok \u{b7} 0.4s")
+    );
+    assert_eq!(
+        model.step_lines(),
+        ["fetch \u{b7} ok \u{b7} 1.2s", "tally \u{b7} ok \u{b7} 0.4s"]
+    );
+    model.set_run_log("captured line\n".to_owned());
+    assert_eq!(
+        model.step_lines(),
+        ["fetch \u{b7} ok \u{b7} 1.2s", "tally \u{b7} ok \u{b7} 0.4s"]
+    );
+    assert_eq!(model.run_log(), Some("captured line\n"));
+}
+
+/// A stand-in runner script that waits on `release` before exiting, optionally
+/// writing a run contract and printing `stdout_line`.
+#[cfg(unix)]
+fn stand_in_runner(
+    dir: &std::path::Path,
+    release: &std::path::Path,
+    stdout_line: &str,
+    record_json: Option<(&std::path::Path, &str)>,
+) -> brightfield_shell::run::Runner {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("stand-in-arc");
+    let write_record = match record_json {
+        Some((path, payload)) => {
+            let source = dir.join("record-payload.json");
+            std::fs::write(&source, payload).expect("the record payload writes");
+            format!(
+                "mkdir -p '{}' && cp '{}' '{}'\n",
+                path.parent().expect("runs dir").display(),
+                source.display(),
+                path.display(),
+            )
+        }
+        None => String::new(),
+    };
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             while [ ! -e '{release}' ]; do sleep 0.01; done\n\
+             {write_record}\
+             printf '%s\\n' '{stdout_line}'\n",
+            release = release.display(),
+        ),
+    )
+    .expect("the stand-in script writes");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("the stand-in script is executable");
+    brightfield_shell::run::Runner::at(script)
+}
+
+/// Drive frames until `ready` holds, failing if the deadline passes.
+#[cfg(unix)]
+fn frames_until(win: &mut scenes::Window, what: &str, ready: impl Fn(&scenes::Window) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !ready(win) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} did not happen inside 30s"
+        );
+        win.frame(egui::Modifiers::NONE, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The Run log body region inside the console, excluding its top strip so
+/// assertions read pane lines rather than the strip's latest-entry summary.
+#[cfg(unix)]
+fn console_body(win: &scenes::Window) -> egui::Rect {
+    let rail = win.app.region_rect(LEDGER_RAIL).expect("the console drew");
+    let strip_bottom = win
+        .app
+        .rail_summary_rect(LEDGER_RAIL)
+        .map_or(rail.top(), |summary| summary.bottom());
+    egui::Rect::from_min_max(egui::pos2(rail.left(), strip_bottom), rail.max)
+}
+
+/// The position of the first drawn text inside `rect` matching `want`.
+#[cfg(unix)]
+fn rect_for_text(win: &scenes::Window, rect: egui::Rect, want: &str) -> Option<egui::Rect> {
+    win.drawn
+        .iter()
+        .find(|(at, text)| rect.expand(1.0).contains_rect(*at) && text.contains(want))
+        .map(|(at, _)| *at)
+}
+
+/// During a run, the console takes each step's line from the live stream as
+/// that step finishes, both in the open Run log pane and as the latest entry on
+/// the collapsed strip, without duplicating lines across polls.
+#[cfg(unix)]
+#[test]
+fn during_a_run_the_console_takes_each_steps_line_as_it_finishes() {
+    use std::io::Write;
+
+    let dir = scenes::scratch().join("console-live-steps");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let csv = dir.join("sales.csv");
+    std::fs::write(&csv, "item,amount\na,1\nb,2\n").expect("a CSV writes");
+    let release = dir.join("release");
+    let runner = stand_in_runner(&dir, &release, "done", None);
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("the CSV opens");
+    let mut win = scenes::Window::open_with_runner(boot, Some(runner));
+
+    win.choose("open-run-log");
+    assert!(
+        win.app.run_protocol(&win.ctx.clone()),
+        "the run did not start"
+    );
+    win.settle();
+    assert!(win.app.run_in_progress(), "the run finished early");
+
+    let runs = brightfield_shell::run::runs_dir(&dir);
+    std::fs::create_dir_all(&runs).expect("the runs folder");
+    let stream = runs.join("live.jsonl");
+
+    // A `running` line emits no console line yet.
+    std::fs::write(
+        &stream,
+        "{\"step\":\"fetch\",\"state\":\"running\",\"ts\":\"2026-07-18T10:01:07.000Z\"}\n",
+    )
+    .expect("the running line writes");
+    win.settle();
+    assert!(
+        win.app.protocol_model().step_lines().is_empty(),
+        "a running step pushed a line early: {:?}",
+        win.app.protocol_model().step_lines()
+    );
+
+    // First step finishes: its line arrives in Run log and on the strip.
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&stream)
+            .expect("the stream opens");
+        writeln!(
+            f,
+            "{{\"step\":\"fetch\",\"state\":\"success\",\"ts\":\"2026-07-18T10:01:08.200Z\"}}"
+        )
+        .expect("step 1 writes");
+    }
+    frames_until(&mut win, "the first step line arriving", |w| {
+        w.app.protocol_model().step_lines().len() == 1
+    });
+    win.settle();
+    let first = "fetch \u{b7} ok \u{b7} 1.2s";
+    assert_eq!(win.app.protocol_model().step_lines(), [first]);
+    assert_eq!(win.app.latest_log_entry().as_deref(), Some(first));
+    let body = console_body(&win);
+    let first_rect = rect_for_text(&win, body, first).expect("Run log drew the first step's line");
+
+    // Second step finishes: appended under the first, and becomes the latest entry.
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&stream)
+            .expect("the stream opens");
+        writeln!(
+            f,
+            "{{\"step\":\"tally\",\"state\":\"failed\",\"duration_sec\":0.4}}"
+        )
+        .expect("step 2 writes");
+    }
+    frames_until(&mut win, "the second step line arriving", |w| {
+        w.app.protocol_model().step_lines().len() == 2
+    });
+    win.settle();
+    let second = "tally \u{b7} failed \u{b7} 0.4s";
+    assert_eq!(win.app.protocol_model().step_lines(), [first, second]);
+    assert_eq!(win.app.latest_log_entry().as_deref(), Some(second));
+    let body = console_body(&win);
+    let second_rect =
+        rect_for_text(&win, body, second).expect("Run log drew the second step's line");
+    assert!(
+        first_rect.bottom() <= second_rect.top(),
+        "the second step's line is not below the first"
+    );
+
+    // Extra frames with nothing appended do not duplicate any line.
+    win.settle();
+    assert_eq!(win.app.protocol_model().step_lines(), [first, second]);
+
+    // Collapsed, the strip shows the newest step's line.
+    collapse(&mut win);
+    let summary = win
+        .app
+        .rail_summary_rect(LEDGER_RAIL)
+        .expect("the collapsed strip drew");
+    assert!(
+        words_in(&win, summary).iter().any(|w| w == second),
+        "the collapsed strip reads {:?}, not {second:?}",
+        words_in(&win, summary)
+    );
+
+    std::fs::write(&release, b"").expect("release writes");
+    frames_until(&mut win, "the stand-in run landing", |w| {
+        !w.app.run_in_progress()
+    });
+}
+
+/// When the run finishes and reloads its record, the step lines recorded from
+/// the stream stay at the top of Run log and the captured stdout/stderr log
+/// follows them.
+#[cfg(unix)]
+#[test]
+fn when_the_run_ends_the_captured_log_follows_the_step_lines() {
+    let dir = scenes::scratch().join("console-captured-follows");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let csv = dir.join("sales.csv");
+    std::fs::write(&csv, "item,amount\na,1\nb,2\n").expect("a CSV writes");
+    let runs = brightfield_shell::run::runs_dir(&dir);
+    std::fs::create_dir_all(&runs).expect("the runs folder");
+    let record_path = runs.join("20260718-100107-208baa40.json");
+    let record_body = r#"{
+  "contract_version": "b4/1",
+  "run": {
+    "run_id": "20260718-100107-208baa40",
+    "attempt_id": "20260718-100107-208baa40",
+    "protocol": { "name": "sales" },
+    "engine": { "arc": "0.1.0", "duckdb": "v2.0.0" },
+    "params": [],
+    "started_at": "2026-07-18T10:01:07Z",
+    "finished_at": "2026-07-18T10:01:09Z",
+    "outcome": "success"
+  },
+  "assets": [
+    {
+      "id": "table:sales", "kind": "table", "name": "sales",
+      "path": null, "bytes": null, "row_count": 2, "content_hash": null,
+      "produced_by": "load", "consumed_by": []
+    }
+  ],
+  "steps": [
+    {
+      "name": "load", "kind": "sql",
+      "sql": {
+        "model_path": "models/load.sql", "sql_hash": "h1",
+        "statements": [{ "produces": ["sales"], "reads": [] }]
+      },
+      "status": { "state": "success" },
+      "start_sec": 0.0, "duration_sec": 1.5
+    }
+  ]
+}"#;
+    let release = dir.join("release");
+    let captured = "arc captured output after steps";
+    let runner = stand_in_runner(&dir, &release, captured, Some((&record_path, record_body)));
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("the CSV opens");
+    let mut win = scenes::Window::open_with_runner(boot, Some(runner));
+
+    win.choose("open-run-log");
+    assert!(
+        win.app.run_protocol(&win.ctx.clone()),
+        "the run did not start"
+    );
+    win.settle();
+
+    let stream = runs.join("live.jsonl");
+    std::fs::write(
+        &stream,
+        "{\"step\":\"load\",\"state\":\"running\",\"ts\":\"2026-07-18T10:01:07.000Z\"}\n\
+         {\"step\":\"load\",\"state\":\"success\",\"ts\":\"2026-07-18T10:01:08.500Z\"}\n\
+         {\"step\":\"tally\",\"state\":\"skipped\",\"ts\":\"2026-07-18T10:01:09.000Z\"}\n",
+    )
+    .expect("the stream writes");
+    frames_until(&mut win, "both step lines arriving", |w| {
+        w.app.protocol_model().step_lines().len() == 2
+    });
+
+    std::fs::write(&release, b"").expect("release writes");
+    frames_until(&mut win, "the run landing", |w| !w.app.run_in_progress());
+    win.settle();
+
+    let first = "load \u{b7} ok \u{b7} 1.5s";
+    let second = "tally \u{b7} skipped";
+    assert_eq!(win.app.protocol_model().step_lines(), [first, second]);
+    assert!(
+        win.app
+            .protocol_model()
+            .run_log()
+            .is_some_and(|log| log.contains(captured)),
+        "the captured log was not kept: {:?}",
+        win.app.protocol_model().run_log()
+    );
+    assert_eq!(
+        win.app.latest_log_entry().as_deref(),
+        Some("last run \u{b7} success")
+    );
+
+    let body = console_body(&win);
+    let first_rect = rect_for_text(&win, body, first).expect("Run log kept the first step's line");
+    let second_rect =
+        rect_for_text(&win, body, second).expect("Run log kept the second step's line");
+    let log_rect = rect_for_text(&win, body, captured).expect("Run log drew the captured log");
+    assert!(
+        first_rect.bottom() <= second_rect.top(),
+        "step lines are out of order"
+    );
+    assert!(
+        second_rect.bottom() <= log_rect.top(),
+        "the captured log did not follow the step lines"
+    );
+}

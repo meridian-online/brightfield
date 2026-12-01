@@ -518,24 +518,47 @@ struct PendingRun {
     /// The streams in the runs folder before the run began, so the stream found is this run's
     /// and not an earlier one's.
     earlier: BTreeSet<PathBuf>,
+    /// Steps from [`Self::stream`] already turned into console lines.
+    reported: BTreeSet<String>,
+    /// Each step's console line, in the order the steps finished on the stream.
+    step_lines: Vec<String>,
 }
 
-/// Read what `arc` has added to `pending`'s live stream since the last frame: find the stream
-/// once it is there, then read only what was appended. A stream that will not read is reported
-/// and read again next frame, since the run's record is what lands it either way.
-fn follow_stream(pending: &mut PendingRun) {
+/// Read what `arc` has added to `pending`'s live stream since the last frame:
+/// find the stream once it is there, read only what was appended, and turn any
+/// step that reached a terminal state since the last poll into a console line.
+/// Returns `true` when at least one new step line was recorded.
+fn follow_stream(pending: &mut PendingRun) -> bool {
     if pending.stream.is_none() {
         pending.stream = crate::run::live_stream(pending.run.dir(), &pending.earlier)
             .map(brightfield_protocol::stream::StreamReader::open);
     }
-    if let Some(stream) = pending.stream.as_mut() {
-        if let Err(e) = stream.poll() {
-            eprintln!(
-                "could not read the run's stream {}: {e}",
-                stream.path().display()
-            );
+    let Some(stream) = pending.stream.as_mut() else {
+        return false;
+    };
+    if let Err(e) = stream.poll() {
+        eprintln!(
+            "could not read the run's stream {}: {e}",
+            stream.path().display()
+        );
+        return false;
+    }
+    let state = stream.state();
+    let mut added = false;
+    for step in &state.finished {
+        if pending.reported.contains(step) {
+            continue;
+        }
+        let Some(entry) = state.steps.get(step) else {
+            continue;
+        };
+        if let Some(line) = crate::protocol::format_step_line(step, entry) {
+            pending.reported.insert(step.clone());
+            pending.step_lines.push(line);
+            added = true;
         }
     }
+    added
 }
 
 /// A shipped Protocol start whose run is under way, to open on its first
@@ -5997,11 +6020,10 @@ impl MeridianApp {
     /// trailing end, open or collapsed, read through
     /// [`crate::protocol::ProtocolModel::latest_log_entry`].
     ///
-    /// The run's state, not a step's, and the two are different facts on one
-    /// screen: the console is the run record, so its line reports what a
-    /// reader would open it to read, and the navigator spine's step row
-    /// carries the step's own status beside it. It is drawn in both the
-    /// collapsed and the open console: the run's state is as true with the
+    /// While a run is streaming step completions, this is the newest finished
+    /// step's line. Once the run lands, it returns to the run's state (or, for
+    /// a run that wrote no record, the log's last line). It is drawn in both
+    /// the collapsed and the open console: the entry is as true with the
     /// console open as with it shut, and a line that came and went with the
     /// caret would read as a property of the caret.
     #[must_use]
@@ -20206,6 +20228,7 @@ impl MeridianApp {
             return false;
         };
         self.notifications.dismiss(banner);
+        self.protocol.doc.model.begin_run_log();
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
@@ -20216,6 +20239,8 @@ impl MeridianApp {
             shipped: false,
             stream: None,
             earlier,
+            reported: BTreeSet::new(),
+            step_lines: Vec::new(),
         });
         ctx.request_repaint();
         true
@@ -20420,6 +20445,7 @@ impl MeridianApp {
             return false;
         };
         self.notifications.dismiss(banner);
+        self.protocol.doc.model.begin_run_log();
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&source.dir);
         let earlier = crate::run::streams_in(&source.dir);
@@ -20430,6 +20456,8 @@ impl MeridianApp {
             shipped: false,
             stream: None,
             earlier,
+            reported: BTreeSet::new(),
+            step_lines: Vec::new(),
         });
         ctx.request_repaint();
         true
@@ -20680,18 +20708,39 @@ impl MeridianApp {
     /// whether the split is open are the reader's and stay where they were — and the
     /// run's log is kept on the new model for the session.
     fn poll_run(&mut self, ctx: &egui::Context) {
-        for pending in &mut self.running {
-            follow_stream(pending);
+        let mut stream_updated = false;
+        for idx in 0..self.running.len() {
+            if follow_stream(&mut self.running[idx]) {
+                stream_updated = true;
+            }
+            if self.holds_protocol(self.running[idx].run.dir(), &self.running[idx].protocol) {
+                let have = self.protocol.doc.model.step_lines().len();
+                let total = self.running[idx].step_lines.len();
+                if have < total {
+                    let fresh: Vec<String> = self.running[idx].step_lines[have..].to_vec();
+                    for line in fresh {
+                        self.protocol.doc.model.push_step_line(line);
+                    }
+                    stream_updated = true;
+                }
+            }
+        }
+        if stream_updated {
+            ctx.request_repaint();
         }
         let mut at = 0;
         while at < self.running.len() {
             match self.running[at].run.take() {
                 Some(finished) => {
-                    let pending = self.running.remove(at);
+                    let mut pending = self.running.remove(at);
+                    follow_stream(&mut pending);
                     self.land_run(ctx, pending, finished);
                 }
                 None => at += 1,
             }
+        }
+        if !self.running.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -20739,6 +20788,18 @@ impl MeridianApp {
             }
             // A run landed, so the run records the rails read have moved.
             self.refresh_agent_protocol();
+            self.protocol.doc.model.clear_step_lines();
+            for line in pending.step_lines {
+                self.protocol.doc.model.push_step_line(line);
+            }
+            if finished.record.is_none() {
+                self.protocol
+                    .doc
+                    .model
+                    .set_unrecorded_run_log(finished.log.clone());
+            } else {
+                self.protocol.doc.model.set_run_log(finished.log.clone());
+            }
             // The refresh read the models again, so their refusals are read again too.
             self.say_refused(Ask::Now);
             self.note_run_refusal(&finished);
@@ -20801,6 +20862,10 @@ impl MeridianApp {
         // The Protocol was laid out again above, which read its refused models afresh, so the
         // run's own refusal is noted again on top of them.
         self.note_run_refusal(&finished);
+        self.protocol.doc.model.clear_step_lines();
+        for line in pending.step_lines {
+            self.protocol.doc.model.push_step_line(line);
+        }
         if finished.record.is_none() {
             self.protocol.doc.model.set_unrecorded_run_log(finished.log);
         } else {
