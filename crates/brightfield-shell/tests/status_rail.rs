@@ -18,7 +18,7 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::{compose_spec, spec_data_files};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::watch::{WatchRole, WATCH_POLL};
-use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::window::{Boot, MeridianApp, STATUS_LEAD_ID};
 use brightfield_spec::{parse_spec, Format};
 use brightfield_workbench::{Activity, ActivityIndicator, HONESTY_LINE_MS};
 
@@ -125,9 +125,9 @@ fn dashboard_window(path: &std::path::Path) -> Window {
     w.focus_chart_pane();
     assert_eq!(
         w.app.rail().drawn,
-        vec![IDLE_STATUS_ID],
-        "at rest the rail says only what is loaded — quiet of everything \
-         louder is still the default"
+        vec![STATUS_LEAD_ID, IDLE_STATUS_ID],
+        "at rest the status band says where the window is and the idle count — \
+         quiet of everything louder is still the default"
     );
     w
 }
@@ -245,8 +245,8 @@ fn activity_reaches_the_rail_as_the_one_indicator() {
     w.settle();
     assert_eq!(
         w.app.rail().drawn,
-        vec![IDLE_STATUS_ID],
-        "resolved work leaves only the idle line on the rail"
+        vec![STATUS_LEAD_ID, IDLE_STATUS_ID],
+        "resolved work leaves only the lead and idle lines on the status band"
     );
 }
 
@@ -441,5 +441,197 @@ fn a_data_file_opened_by_a_relative_path_is_watched_where_it_was_read() {
         "the watch reported {} and the file the first load read is {}",
         watched[0].display(),
         copy.display()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The standing status band
+// ---------------------------------------------------------------------------
+
+/// Collect every text galley painted inside `region` on one frame, in paint
+/// order, with its bounding rect.
+fn status_band_galleys(w: &mut Window) -> (egui::Rect, Vec<(egui::Rect, String)>) {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                out.push((rect, text.galley.text().to_owned()));
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let raw = egui::RawInput {
+        screen_rect: Some(w.screen),
+        ..Default::default()
+    };
+    let output = w.ctx.run_ui(raw, |ui| w.app.draw(ui));
+    let band = w
+        .app
+        .region_rect(brightfield_workbench::arrangement::STATUS_BAND)
+        .expect("the status band drew");
+    let mut all = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut all);
+    }
+    let inside = all
+        .into_iter()
+        .filter(|(rect, _)| band.contains(rect.center()))
+        .collect();
+    (band, inside)
+}
+
+#[test]
+fn the_status_band_always_names_the_node_the_activity_and_the_selection() {
+    let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut w = Window::open(boot);
+    w.settle();
+    w.app.chart_doc_mut().select_column("house_age");
+    w.settle();
+
+    let lead = w.app.status_lead();
+    assert!(
+        lead.contains("dashboard")
+            && lead.contains("Chart")
+            && lead.contains("column house_age"),
+        "status_lead() on a data file's dashboard must name node, activity and selection; got {lead:?}"
+    );
+    let (_, galleys) = status_band_galleys(&mut w);
+    let texts: Vec<&str> = galleys.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        texts.contains(&lead.as_str()),
+        "the status band did not draw status_lead {lead:?}; drew {texts:?}"
+    );
+}
+
+#[test]
+fn the_status_bands_right_end_says_the_count_and_whether_the_engine_is_idle() {
+    let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut w = Window::open(boot);
+    w.settle();
+
+    let (band, galleys) = status_band_galleys(&mut w);
+    let right_texts: Vec<&str> = galleys
+        .iter()
+        .filter(|(rect, _)| rect.center().x > band.center().x)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert!(
+        right_texts.iter().any(|t| t.contains("240 rows · idle")),
+        "at rest the status band's right end says '240 rows · idle'; right={right_texts:?}, all={galleys:?}, band={band:?}, drawn={:?}",
+        w.app.rail().drawn
+    );
+
+    w.app.chart_doc_mut().activity.begin(Activity::EngineQuery);
+    std::thread::sleep(Duration::from_millis(
+        u64::try_from(HONESTY_LINE_MS).expect("small") + 20,
+    ));
+    let (band, galleys) = status_band_galleys(&mut w);
+    let right_texts: Vec<&str> = galleys
+        .iter()
+        .filter(|(rect, _)| rect.center().x > band.center().x)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert!(
+        right_texts.iter().any(|t| t.contains("working")),
+        "while a query runs the status band's right end says 'working'; drew {right_texts:?}"
+    );
+    assert!(
+        !right_texts.iter().any(|t| t.contains("idle")),
+        "while working, the status band does not also say 'idle'; drew {right_texts:?}"
+    );
+
+    w.app.chart_doc_mut().activity.end(Activity::EngineQuery);
+    w.settle();
+    let (band, galleys) = status_band_galleys(&mut w);
+    let right_texts: Vec<&str> = galleys
+        .iter()
+        .filter(|(rect, _)| rect.center().x > band.center().x)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert!(
+        right_texts.iter().any(|t| t.contains("240 rows · idle")),
+        "once the query ends the right end returns to '240 rows · idle'; drew {right_texts:?}"
+    );
+}
+
+#[test]
+fn the_graphs_key_grammar_sits_in_the_status_bands_centre() {
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+    let inputs = brightfield_shell::protocol::load_protocol_offline(
+        spec.to_str().expect("utf-8 fixture path"),
+    )
+    .expect("load offline protocol");
+    let boot = Boot::protocol(inputs, brightfield_protocol::layout::Flow::Vertical, None);
+    let mut w = Window::open(boot);
+    w.settle();
+
+    let (band, galleys) = status_band_galleys(&mut w);
+    let grammar = galleys
+        .iter()
+        .find(|(_, t)| t.contains("producer·consumer"))
+        .unwrap_or_else(|| {
+            panic!(
+                "the graph's key grammar did not draw in the status band; drew {:?}",
+                galleys.iter().map(|(_, t)| t).collect::<Vec<_>>()
+            )
+        });
+    assert!(
+        (grammar.0.center().x - band.center().x).abs() < band.width() * 0.2,
+        "the key grammar at {:?} is not centred in the status band {band:?}",
+        grammar.0
+    );
+}
+
+#[test]
+fn a_grid_view_reports_the_grids_rows_not_a_stale_chart_selection_count() {
+    let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut w = Window::open(boot);
+    w.settle();
+
+    // Simulate a chart composition whose row count differs from the grid's 240 rows,
+    // then switch the canvas to the table's Grid view.
+    w.app.chart_doc_mut().composed.rows = Some(brightfield_shell::pipeline::RowCount {
+        selected: 17,
+        total: 999,
+    });
+    w.run(vec![
+        vec![egui::Event::Key {
+            key: egui::Key::G,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                alt: true,
+                command: true,
+                mac_cmd: true,
+                ..Default::default()
+            },
+        }],
+        Vec::new(),
+        Vec::new(),
+    ]);
+
+    let (band, galleys) = status_band_galleys(&mut w);
+    let right_texts: Vec<&str> = galleys
+        .iter()
+        .filter(|(rect, _)| rect.center().x > band.center().x)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert!(
+        right_texts.iter().any(|t| t == &"240 rows · idle"),
+        "Grid view must show the grid's 240 rows rather than the chart's stale 17 of 999; drew {right_texts:?}"
     );
 }

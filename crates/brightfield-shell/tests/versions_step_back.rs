@@ -646,6 +646,14 @@ fn an_edit_after_a_step_back_is_written_into_the_versions_text_on_its_own_line()
     s.key(egui::Key::J);
     s.key(egui::Key::J);
     s.key(egui::Key::Enter);
+    // Close the console rail so the transposed column's lower tiles stay above
+    // the foot once the standing status band takes its own row below the rail.
+    let collapse = s
+        .app
+        .rail_collapse_rect(LEDGER_RAIL)
+        .expect("the ledger rail drew its collapse control")
+        .center();
+    s.click(collapse);
     s.transpose();
     s.throw("population", ScaleType::Log);
     s.save();

@@ -3783,6 +3783,22 @@ impl ProtocolModel {
         Some(vec![made_by, asset.label.clone()])
     }
 
+    /// The display label of `node` in the collapsed graph, falling back to its
+    /// raw id when absent.
+    #[must_use]
+    pub fn node_label<'a>(&'a self, node: &'a AssetId) -> &'a str {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .map_or(node.as_str(), |n| n.label.as_str())
+    }
+
+    /// The measured row count of `node`, when a run recorded one.
+    #[must_use]
+    pub fn node_row_count(&self, node: &AssetId) -> Option<u64> {
+        self.assets.get(node).and_then(|meta| meta.row_count)
+    }
+
     /// The pane header's right end for `node`: its kind, then its rows when a
     /// run measured them or the session holds them (`held_rows`), such as
     /// "table · 19,028 rows".
@@ -6637,14 +6653,15 @@ impl Item<ProtocolDoc> for InspectorPane {
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         let facts = doc.model.inspector(doc.canvas_holds.node());
         let mode = cx.mode;
-        // The hint band draws while the graph is on the canvas, and the key feed
-        // runs under that condition plus no overlay open. With an overlay open the
-        // hint band still reads `y yank` and this clause is still drawn while the
-        // key goes to the overlay: the same exposure for both, kept deliberately so
-        // the two say the same thing. `CanvasHolds::Graph` is the latched form of
-        // the graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
-        // at the head of a frame and then mirrors it onto this document, and the
-        // mirror is the assignment beside that call rather than something
+        // The status band carries the graph's key grammar while the graph is on
+        // the canvas, and the key feed runs under that condition plus no
+        // overlay open. With an overlay open the status band still reads
+        // `y yank` and this clause is still drawn while the key goes to the
+        // overlay: the same exposure for both, kept deliberately so the two say
+        // the same thing. `CanvasHolds::Graph` is the latched form of the
+        // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
+        // at the head of a frame and then mirrors it onto this document, and
+        // the mirror is the assignment beside that call rather than something
         // `reconcile_canvas_holds` does — that method writes the window's own
         // field. `a_windows_latched_canvas_agrees_with_the_derived_answer`
         // pins the latch against the derived answer on a manifest window and on
@@ -7426,13 +7443,13 @@ pub(crate) fn human_bytes(b: u64) -> String {
     format!("{v:.1} {}", UNITS[i])
 }
 
-/// The bottom key-hint bar + a flow/state indicator (read-only — no model
-/// mutation, so it is a free function).
-pub(crate) fn hint_ui(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
-    let sem = semantic(mode.is_dark());
+/// The key grammar line for the graph canvas or its steps sheet, drawn in the
+/// status band's centre while the graph holds the canvas.
+#[must_use]
+pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     // The motion keys follow the drawn flow: along it, produce/consume; across
     // it, siblings. Spell out which keys are which for the current axis.
-    let hint = if model.show_sheet() {
+    if model.show_sheet() {
         // The sheet takes j/k for row motion, so spell out the way back to the canvas.
         "j/k rows   S / Esc / ⌫ back to canvas   y yank"
     } else {
@@ -7444,54 +7461,7 @@ pub(crate) fn hint_ui(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
                 "h/l producer·consumer   j/k siblings   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
             }
         }
-    };
-    // `horizontal_centered`, like the top bar — the band's height is
-    // `BAR_HEIGHT`, pinned by the panel's `exact_size`, and this fills and
-    // vertically centres within it. A content-driven `horizontal` with manual
-    // `add_space` padding instead grows to whatever its row plus that padding
-    // comes to, and when that exceeds `BAR_HEIGHT` egui does not clip it: the
-    // panel frame reports the pinned height but is laid out past the window
-    // edge, and the dock below is handed the overrun as unbudgeted slack. Filling
-    // the band keeps the key-hint row exactly one `BAR_HEIGHT` tall, whatever the
-    // style makes a row of labels measure.
-    ui.horizontal_centered(|ui| {
-        // Small and proportional — what this bar has always rendered. `main`
-        // wrote `.monospace().small()`, but `.small()` came last and both call
-        // `text_style()`, which overwrites unconditionally, so Small won and the
-        // mono never took effect. Making it mono would be a new design decision
-        // rather than a restoration, so it keeps the face it has today.
-        ui.label(
-            egui::RichText::new(hint)
-                .small()
-                .color(chrome::colour(sem.text.muted)),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(addr) = model.yank_flash() {
-                ui.label(
-                    egui::RichText::new(format!("yanked {addr}"))
-                        .font(ui_font())
-                        .color(chrome::tone_colour(Tone::Accent, mode)),
-                );
-            } else if model.is_drilled() {
-                ui.label(
-                    egui::RichText::new("focused — Esc to widen")
-                        .font(ui_font())
-                        .color(chrome::tone_colour(Tone::Accent, mode)),
-                );
-            } else {
-                let state = if model.is_expanded() {
-                    "family: expanded"
-                } else {
-                    "family: collapsed"
-                };
-                ui.label(
-                    egui::RichText::new(state)
-                        .font(ui_font())
-                        .color(chrome::colour(sem.text.muted)),
-                );
-            }
-        });
-    });
+    }
 }
 
 // A convenience the shot/live binaries share: build the host on a device.

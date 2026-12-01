@@ -1079,6 +1079,9 @@ pub struct ChartDoc {
     /// What the Editor drew on its last frame, left here by the pane for a
     /// reader that cannot reach pane state ([`Self::editor_drawn`]).
     editor_drawn: Option<EditorDrawn>,
+    /// Set whenever the editor writes its buffer so the status band resets the
+    /// `"editor-saved"` transient clock on a repeated save within `SAVE_ACK_MS`.
+    editor_saved_notice: bool,
     /// The operation being made, from its start until it is kept or dropped
     /// ([`Self::making`]).
     making: Option<Making>,
@@ -1656,6 +1659,7 @@ impl ChartDoc {
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
+            editor_saved_notice: false,
             making: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
@@ -1746,6 +1750,7 @@ impl ChartDoc {
             editor_buffer: None,
             step_sql: None,
             editor_drawn: None,
+            editor_saved_notice: false,
             making: None,
             header: crate::operation_ui::header::HeaderState::default(),
             editor_save_ask: false,
@@ -2081,6 +2086,17 @@ impl ChartDoc {
         if self.editor_drawn != drawn {
             self.editor_drawn = drawn;
         }
+    }
+
+    /// Record that the editor just wrote its buffer so the status band starts a
+    /// fresh transient lifetime for `"editor-saved"`.
+    pub(crate) fn note_editor_saved(&mut self) {
+        self.editor_saved_notice = true;
+    }
+
+    /// Consume the pending editor-saved notice flag.
+    pub(crate) fn take_editor_saved(&mut self) -> bool {
+        std::mem::take(&mut self.editor_saved_notice)
     }
 
     /// Record the YAML editor's unsaved buffer, or that it has none: the

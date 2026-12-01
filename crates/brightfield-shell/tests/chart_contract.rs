@@ -504,19 +504,17 @@ fn the_window_is_sized_from_the_inspector_rails_declared_width() {
          {need_w:.0}pt raster — something will be clipped"
     );
 
-    // Down: the title band, the ribbon's command row and the ledger rail come off the window, and the pane frame takes its padding above and below. Two bands
-    // that are NOT terms here, both because they belong to the other occupant:
-    // the hint band, since the chart projections have no bare-key grammar; and
-    // the canvas's own head band, which the graph canvas draws above its one
-    // pane and the chart canvas does not — its panes carry their own headers,
-    // which name their node. Either appearing
-    // on this window would take its height out of the box read back by
-    // `the_window_it_asks_for_fits_the_raster_it_presents`. The toolbar band is
-    // a term too, and for this gesture-less dashboard it must be exactly zero —
-    // quiet means no row, and no row means no budget.
+    // Down: the title band, the ribbon's command row, the status band and the
+    // ledger rail come off the window, and the pane frame takes its padding
+    // above and below. The canvas's own head band is NOT a term here because
+    // only the graph canvas draws one — the chart canvas's panes carry their
+    // own headers. The toolbar band is a term too, and for this gesture-less
+    // dashboard it must be exactly zero — quiet means no row, and no row means
+    // no budget.
     let content_h = h
         - arrangement::TITLE_BAND_HEIGHT
         - arrangement::RIBBON_BAND_HEIGHT
+        - chrome::status_rail_height()
         - arrangement::LEDGER_RAIL_HEIGHT
         - 2.0 * inset;
     assert_eq!(
