@@ -56,15 +56,9 @@ fn both() -> Boot {
     }
 }
 
-/// A boot carrying the protocol **and no chart**, which is the one state the
-/// status rail is silent in: `graph_on_canvas` is true, so `status_rail_ui`
-/// adds no idle line, and with no per-pane status and no activity the entry
-/// list it composes is empty — and `status_rail_overlay` returns from an empty
-/// entry list without opening its `egui::Area`.
-///
-/// That is the window the collapsed ledger's reserved clearance is *visible*
-/// in, which is why the paint assertion below boots this rather than
-/// [`both`]: over [`both`] the floating band is drawn and covers it.
+/// A boot carrying the protocol **and no chart**: a graph-on-canvas window
+/// where the collapsed ledger rail sits directly above the fixed bottom status
+/// band.
 fn protocol_only() -> Boot {
     let spec = fixture("examples/protocol/edgar_gleif/arcform.yaml");
     let inputs = load_protocol_offline(spec.to_str().expect("utf-8 fixture path"))

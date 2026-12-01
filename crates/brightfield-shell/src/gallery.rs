@@ -744,7 +744,7 @@ impl Component for StatusPillDemo {
     }
 }
 
-/// The idle line's text, standing in for what `window::idle_status_entry`
+/// The idle line's text, standing in for what the status band's right end
 /// composes from a real dashboard — fixed here because the demo has no
 /// `ChartDoc` behind it, just the same `StatusEntry` carrier.
 const STATUS_RAIL_IDLE_PROBE: &str = "loaded · 2 marks";
