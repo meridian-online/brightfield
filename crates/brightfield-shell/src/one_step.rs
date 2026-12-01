@@ -139,7 +139,7 @@ pub struct ColumnFacts {
     ///
     /// Independent of [`Self::paired`], which narrows to the map's own entry:
     /// this stays `true` on the pair's own histogram entries too, so
-    /// [`crate::column_header::glyph_for`] can draw the degree glyph on a
+    /// [`crate::column_header::glyph_for`] can draw the coordinate glyph on a
     /// coordinate column's own row without depending on where the joint tile
     /// falls in [`crate::dashboard::Dashboard::tiles`] — a position this
     /// module's own per-column lookup used to search by, and searching is what
@@ -990,6 +990,15 @@ fn is_coordinate(profile: &ColumnProfile, dashboard: &Dashboard) -> bool {
     })
 }
 
+fn usable_label(profile: &ColumnProfile) -> Option<String> {
+    profile
+        .semantic
+        .is_usable()
+        .then(|| profile.semantic.label())
+        .flatten()
+        .map(str::to_string)
+}
+
 /// The label, the reason and the pairing `tile` gives `profile` — the match
 /// [`facts_for`] used to run inline, now shared with `tiles_in_plot_order`,
 /// which already holds the exact tile a plot-order entry is of and has no
@@ -1022,14 +1031,10 @@ fn label_because_paired(
             // The label is this column's own, not the pair's: a pair found by
             // its labels has `geography.coordinate.longitude` on one side and
             // `…latitude` on the other, and the rail draws each row its own.
-            (
-                profile.semantic.label().map(str::to_string),
-                because,
-                Some(other),
-            )
+            (usable_label(profile), because, Some(other))
         }
         None => (
-            profile.semantic.label().map(str::to_string),
+            usable_label(profile),
             dashboard
                 .omitted()
                 .iter()
@@ -1080,7 +1085,7 @@ fn build_facts(
 /// so, and it is shown as an unlabelled column is.
 #[must_use]
 pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
-    let label = profile.semantic.label().map(str::to_string);
+    let label = usable_label(profile);
     let leaf = label.as_deref().map_or_else(
         || profile.type_name.clone(),
         |l| l.rsplit('.').next().unwrap_or(l).to_string(),
@@ -1389,10 +1394,40 @@ mod tests {
                 .expect("latitude keeps its own histogram beside the map");
             assert_eq!(
                 crate::column_header::glyph_for(latitude_row),
-                "\u{b0}",
-                "latitude's own row drew glyph {:?} instead of the degree sign",
+                crate::type_glyph::Glyph::Icon(meridian_egui::icons::CURRENT_LOCATION),
+                "latitude's own row drew glyph {:?} instead of the coordinate glyph",
                 crate::column_header::glyph_for(latitude_row)
             );
         }
+    }
+
+    #[test]
+    fn unusable_semantic_label_stays_off_facts_and_falls_back_to_storage() {
+        let profile = ColumnProfile {
+            name: "bad_date".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 9,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::Unusable {
+                label: "datetime.date.iso".to_owned(),
+                confidence: 0.95,
+                checked: 10,
+                failed: 8,
+                first_failure: Some("not a date".to_owned()),
+            },
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        let facts = facts_of_column(&profile);
+        assert_eq!(facts.label, None);
+        assert_eq!(facts.leaf, "VARCHAR");
+        assert_eq!(
+            crate::column_header::glyph_for(&facts),
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
+        );
     }
 }

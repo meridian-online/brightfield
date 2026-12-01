@@ -12,7 +12,7 @@ use brightfield_render::scale::Scale;
 use brightfield_spec::layout::ScaleType;
 use brightfield_workbench::chrome;
 use brightfield_workbench::persist::{GridScale, GridSort, SortField};
-use meridian_design::{radius, semantic, spacing, typography};
+use meridian_design::{control, radius, semantic, spacing, typography};
 
 use crate::column_header::{column_header_frame, GridDensity};
 use crate::column_rows::{
@@ -24,6 +24,7 @@ use crate::design::Mode;
 use crate::grid_scale::{resolve, Resolved};
 use crate::receipt::list_summary;
 use crate::text_ink;
+use crate::type_glyph::Glyph;
 
 /// Height of a single column line in the column list, in logical points.
 pub const LINE_HEIGHT: f32 = 30.0;
@@ -41,8 +42,8 @@ pub struct TileEntry<'a> {
     pub plot_index: Option<usize>,
     /// Qualified heading (for example `revenue · £`), when different from name.
     pub heading: Option<&'a str>,
-    /// Column type glyph string.
-    pub glyph: &'a str,
+    /// Column type glyph override (`None` falls back via [`crate::type_glyph::glyph_for`]).
+    pub glyph: Option<Glyph>,
     /// Whether the tile is a binned histogram subject to the pane scale switch.
     pub is_histogram: bool,
     /// Composed x scale from the column's live plot handle, when available.
@@ -64,7 +65,7 @@ impl Default for TileEntry<'_> {
             source_index: None,
             plot_index: None,
             heading: None,
-            glyph: "",
+            glyph: None,
             is_histogram: false,
             plot_x_scale: None,
             plot_x_start: None,
@@ -347,6 +348,8 @@ pub struct ListLineDrawn {
     pub index_rect: egui::Rect,
     /// Type glyph box.
     pub glyph_rect: egui::Rect,
+    /// Tabler icon name of the painted type glyph.
+    pub glyph: Glyph,
     /// Name text box.
     pub name_rect: egui::Rect,
     /// Sparkline (or empty omission placeholder) box.
@@ -621,7 +624,9 @@ pub(crate) fn draw_column_list_planned(
                 note: None,
             }
         };
-        let glyph = entry.map_or("", |e| e.glyph);
+        let glyph = entry.and_then(|e| e.glyph).unwrap_or_else(|| {
+            crate::type_glyph::glyph_for(&profile.semantic, &profile.type_name, None, false)
+        });
         let heading_label = entry.and_then(|e| e.heading).unwrap_or(&profile.name);
 
         if item.line_visible {
@@ -718,14 +723,17 @@ pub(crate) fn draw_column_list_planned(
                 muted_ink,
                 true,
             );
-            paint_fitted_text(
-                &line_painter,
-                item.slots.glyph,
-                glyph,
-                font.clone(),
-                secondary_ink,
-                false,
+            let icon_size = control::ICON_XS
+                .min(item.slots.glyph.width())
+                .min(item.slots.glyph.height())
+                .max(0.0);
+            let glyph_rect = egui::Rect::from_center_size(
+                item.slots.glyph.center(),
+                egui::vec2(icon_size, icon_size),
             );
+            if icon_size > 0.0 {
+                glyph.paint(&line_painter, glyph_rect, secondary_ink);
+            }
             paint_fitted_text(
                 &line_painter,
                 item.slots.name,
@@ -792,7 +800,8 @@ pub(crate) fn draw_column_list_planned(
                 index: sequence_index,
                 line_rect: item.line_rect,
                 index_rect: item.slots.index,
-                glyph_rect: item.slots.glyph,
+                glyph_rect,
+                glyph,
                 name_rect: item.slots.name,
                 spark_rect: item.slots.spark,
                 valid_rect: item.slots.valid,
@@ -970,7 +979,7 @@ mod tests {
             "income",
             TileEntry {
                 plot_index: Some(1),
-                glyph: "#",
+                glyph: Some(Glyph::Icon(meridian_egui::icons::HASH)),
                 is_histogram: true,
                 ..Default::default()
             },
@@ -979,7 +988,7 @@ mod tests {
             "region",
             TileEntry {
                 omission: Some("one distinct value, so every picture of it is one bar"),
-                glyph: "T",
+                glyph: Some(Glyph::Icon(meridian_egui::icons::LETTER_CASE)),
                 ..Default::default()
             },
         );
@@ -1093,7 +1102,7 @@ mod tests {
             "median_income",
             TileEntry {
                 plot_index: Some(1),
-                glyph: "#",
+                glyph: Some(Glyph::Icon(meridian_egui::icons::HASH)),
                 is_histogram: true,
                 ..Default::default()
             },
@@ -1102,7 +1111,7 @@ mod tests {
             "ocean_proximity",
             TileEntry {
                 plot_index: Some(2),
-                glyph: "T",
+                glyph: Some(Glyph::Icon(meridian_egui::icons::LETTER_CASE)),
                 ..Default::default()
             },
         );
@@ -1154,7 +1163,7 @@ mod tests {
             TileEntry {
                 source_index: Some(1),
                 plot_index: Some(1),
-                glyph: "#",
+                glyph: Some(Glyph::Icon(meridian_egui::icons::HASH)),
                 ..Default::default()
             },
         );
@@ -1163,7 +1172,7 @@ mod tests {
             TileEntry {
                 source_index: Some(3),
                 plot_index: Some(2),
-                glyph: "#",
+                glyph: Some(Glyph::Icon(meridian_egui::icons::HASH)),
                 ..Default::default()
             },
         );
@@ -1197,5 +1206,73 @@ mod tests {
         assert_eq!(drawn.lines.len(), 2);
         assert_eq!(drawn.lines[0].index, 1);
         assert_eq!(drawn.lines[1].index, 3);
+    }
+
+    #[test]
+    fn default_tile_entry_resolves_finetype_glyph_and_paints_in_slot() {
+        let mut dated = text_profile("opened_at", Some("2026-01-01"), 10);
+        dated.semantic = brightfield_engine::SemanticType::Labelled {
+            label: "datetime.date.iso".to_owned(),
+            confidence: 0.99,
+            check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+        };
+        let mut unusable = numeric_profile("broken", 0.0, 1.0, 2.0);
+        unusable.semantic = brightfield_engine::SemanticType::Unusable {
+            label: "datetime.date.iso".to_owned(),
+            confidence: 0.9,
+            checked: 10,
+            failed: 9,
+            first_failure: None,
+        };
+        let plain = text_profile("note", Some("abc"), 3);
+        let cols = vec![dated, unusable, plain];
+        let tiles = TileIndex::new();
+        let order = [0, 1, 2];
+        let mut open = BTreeSet::new();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 240.0));
+        let ctx = egui::Context::default();
+        let mut drawn = None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ui| {
+                drawn = Some(draw_column_list_at(
+                    ui,
+                    rect,
+                    &cols,
+                    &tiles,
+                    &order,
+                    &mut open,
+                    GridSort::default(),
+                    GridScale::Auto,
+                    false,
+                    0.0,
+                    Mode::Light,
+                ));
+            },
+        );
+        let drawn = drawn.expect("drawn").drawn;
+        assert_eq!(
+            drawn.lines[0].glyph,
+            Glyph::Icon(meridian_egui::icons::CALENDAR)
+        );
+        assert_eq!(
+            drawn.lines[1].glyph,
+            Glyph::Icon(meridian_egui::icons::HASH)
+        );
+        assert_eq!(
+            drawn.lines[2].glyph,
+            Glyph::Icon(meridian_egui::icons::LETTER_CASE)
+        );
+        for line in &drawn.lines {
+            assert!(line.glyph_rect.width() > 0.0);
+            assert!(line.glyph_rect.right() <= line.name_rect.left());
+        }
+        assert_eq!(
+            text_ink::collision_report(&ctx, "column_list default glyphs"),
+            None
+        );
     }
 }

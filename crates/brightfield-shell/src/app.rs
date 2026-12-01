@@ -1429,6 +1429,8 @@ pub struct ChartDoc {
     /// window cannot move one without the other and the band cannot describe
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    /// Cached FineType schema catalogue for the open document's bundle.
+    catalogue: Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>>,
     /// Which of them the inspector is showing, by index into
     /// [`Self::tile_columns`]. Set by a click on a tile, cleared with the
     /// document.
@@ -1760,6 +1762,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            catalogue: None,
             selected_tile: None,
             selected_untiled: None,
             canvas: CanvasSlot::new(host),
@@ -1857,6 +1860,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            catalogue: None,
             selected_tile: None,
             selected_untiled: None,
             canvas: CanvasSlot::headless(),
@@ -5354,6 +5358,20 @@ impl ChartDoc {
     #[must_use]
     pub fn column_facts(&self) -> std::rc::Rc<crate::column_header::ColumnBandFacts> {
         std::rc::Rc::clone(&self.column_facts)
+    }
+
+    /// Cache the FineType schema catalogue for the open document's bundle.
+    pub fn set_catalogue(
+        &mut self,
+        catalogue: Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>>,
+    ) {
+        self.catalogue = catalogue;
+    }
+
+    /// The FineType schema catalogue for the open document's bundle, if loaded.
+    #[must_use]
+    pub fn catalogue(&self) -> Option<&brightfield_engine::semantic::SchemaCatalogue> {
+        self.catalogue.as_deref()
     }
 
     /// What each tile is of, in plot order.

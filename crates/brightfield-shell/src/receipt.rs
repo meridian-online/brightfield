@@ -8,12 +8,13 @@
 use brightfield_engine::{ColumnProfile, SemanticType};
 use brightfield_workbench::chrome;
 use meridian_design::typography::{self, FontFeature};
-use meridian_design::{semantic, spacing};
+use meridian_design::{control, semantic, spacing};
 
 use crate::column_header::{format_bound, format_statistic, format_value, thousands};
 use crate::design::Mode;
 use crate::resample::span_micros;
 use crate::text_ink;
+use crate::type_glyph::Glyph;
 
 /// OpenType features declared on receipt values — the same table-scope tabular
 /// numerals and slashed zero [`crate::data_grid::NUMERIC_FEATURES`] declares.
@@ -57,6 +58,8 @@ const TWO_DAYS_US: i128 = 48 * US_PER_HOUR;
 /// logical points.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReceiptDrawn {
+    /// Where the type glyph icon was painted.
+    pub glyph_rect: Option<egui::Rect>,
     /// Where the column's heading was painted.
     pub name_rect: Option<egui::Rect>,
     /// Where the single type string was painted.
@@ -336,7 +339,7 @@ pub fn draw_receipt(
     painter: &egui::Painter,
     rect: egui::Rect,
     profile: &ColumnProfile,
-    glyph: &str,
+    glyph: Glyph,
     mode: Mode,
 ) -> ReceiptDrawn {
     draw_receipt_titled(painter, rect, profile, &profile.name, glyph, mode)
@@ -349,7 +352,7 @@ pub fn draw_receipt_titled(
     rect: egui::Rect,
     profile: &ColumnProfile,
     heading: &str,
-    glyph: &str,
+    glyph: Glyph,
     mode: Mode,
 ) -> ReceiptDrawn {
     let mut drawn = ReceiptDrawn::default();
@@ -369,12 +372,16 @@ pub fn draw_receipt_titled(
     let mut y = inner.top();
 
     // 1. Header row: glyph + column heading.
+    let icon_size = control::ICON_XS.min(inner.width().max(0.0));
     let mut name_left = inner.left();
-    if !glyph.is_empty() {
-        let glyph_galley = painter.layout_no_wrap(glyph.to_owned(), type_font(), muted);
-        let glyph_pos = egui::pos2(inner.left(), y + (HEADER_ROW - glyph_galley.size().y) / 2.0);
-        painter.galley(glyph_pos, glyph_galley.clone(), muted);
-        name_left = glyph_pos.x + glyph_galley.size().x + GLYPH_GAP;
+    if icon_size > 0.0 {
+        let glyph_rect = egui::Rect::from_min_size(
+            egui::pos2(inner.left(), y + (HEADER_ROW - icon_size) / 2.0),
+            egui::vec2(icon_size, icon_size),
+        );
+        glyph.paint(painter, glyph_rect, muted);
+        drawn.glyph_rect = Some(glyph_rect);
+        name_left = glyph_rect.right() + GLYPH_GAP;
     }
     let name_room = (inner.right() - name_left).max(0.0);
     if name_room > 0.0 {
@@ -765,7 +772,13 @@ mod tests {
                 },
                 |ui| {
                     let painter = ui.painter().with_clip_rect(box_rect);
-                    drawn = draw_receipt(&painter, box_rect, profile, "#", Mode::Light);
+                    drawn = draw_receipt(
+                        &painter,
+                        box_rect,
+                        profile,
+                        Glyph::Icon(meridian_egui::icons::HASH),
+                        Mode::Light,
+                    );
                 },
             );
             let (lo_rect, hi_rect) = drawn
@@ -888,7 +901,7 @@ mod tests {
                     box_rect,
                     &profile,
                     "price · $",
-                    "#",
+                    Glyph::Icon(meridian_egui::icons::HASH),
                     Mode::Light,
                 );
             },
@@ -978,7 +991,13 @@ mod tests {
             },
             |ui| {
                 let painter = ui.painter().with_clip_rect(box_rect);
-                drawn = draw_receipt(&painter, box_rect, &profile, "#", Mode::Light);
+                drawn = draw_receipt(
+                    &painter,
+                    box_rect,
+                    &profile,
+                    Glyph::Icon(meridian_egui::icons::HASH),
+                    Mode::Light,
+                );
             },
         );
         let expected_stacked = extent - 2.0 * INSET_Y;
@@ -987,5 +1006,10 @@ mod tests {
             "drawn.stacked ({}) did not match receipt_extent() - 2*INSET_Y ({expected_stacked})",
             drawn.stacked
         );
+        let glyph_rect = drawn
+            .glyph_rect
+            .expect("receipt recorded painted glyph rect");
+        let name_rect = drawn.name_rect.expect("receipt recorded name rect");
+        assert!(name_rect.left() > glyph_rect.right());
     }
 }

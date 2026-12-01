@@ -16,6 +16,7 @@ use crate::receipt::{
     draw_receipt, draw_receipt_titled, receipt_extent, ReceiptDrawn, RECEIPT_WIDTH,
 };
 use crate::text_ink;
+use crate::type_glyph::Glyph;
 
 /// Height of the value strip drawn directly beneath a row's histogram, in
 /// logical points.
@@ -298,8 +299,8 @@ pub struct ChartRowContext<'a> {
     pub column: &'a ColumnProfile,
     /// Optional qualified heading (e.g. `revenue · £`).
     pub heading: Option<&'a str>,
-    /// Column type glyph string.
-    pub glyph: &'a str,
+    /// Column type glyph.
+    pub glyph: Glyph,
     /// Resolved x-scale decision and optional scale note.
     pub resolved: &'a Resolved,
     /// Composed x scale from the column's [`crate::pipeline::PlotHandle`],
@@ -500,7 +501,7 @@ pub fn draw_chart_row(
     let ctx = ChartRowContext {
         column,
         heading: None,
-        glyph: "",
+        glyph: crate::type_glyph::glyph_for(&column.semantic, &column.type_name, None, false),
         resolved,
         plot_x_scale: None,
         plot_x_start: None,
@@ -1315,7 +1316,12 @@ mod tests {
                 let row_ctx = ChartRowContext {
                     column: &empty,
                     heading: None,
-                    glyph: "",
+                    glyph: crate::type_glyph::glyph_for(
+                        &empty.semantic,
+                        &empty.type_name,
+                        None,
+                        false,
+                    ),
                     resolved: &resolved,
                     plot_x_scale: None,
                     plot_x_start: None,

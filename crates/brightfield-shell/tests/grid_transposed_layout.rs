@@ -460,16 +460,14 @@ fn every_transposed_row_states_the_numbers_the_band_states() {
     );
     for row in rows {
         let name = row.name.clone();
-        // The glyph is the column's own, off its finetype leaf: a plain
-        // measure draws `#` and a coordinate draws the degree sign. The two
-        // coordinate rows are new here — they exist because the pair's columns
-        // keep their own histograms beside the joint map — and they are named
-        // rather than waved through, so a row that lost its glyph fails and a
-        // row that drew the wrong one fails too.
+        // The glyph is the column's own, off its FineType label or storage type:
+        // a plain measure draws `hash` and a coordinate draws `current-location`.
+        // The two coordinate rows keep their own histograms beside the joint map,
+        // and each row is checked here by name.
         let want = if matches!(name.as_str(), "latitude" | "longitude") {
-            "\u{b0}"
+            "current-location"
         } else {
-            "#"
+            "hash"
         };
         assert_eq!(row.glyph, want, "{name} drew glyph {:?}", row.glyph);
         assert!(row.leaf.is_some(), "{name} stated no type");

@@ -208,6 +208,7 @@ pub mod table_session;
 pub mod text_ink;
 pub mod title_band;
 pub mod trust;
+pub mod type_glyph;
 pub mod typed_card;
 pub mod typed_sql;
 pub mod versions;

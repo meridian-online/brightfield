@@ -30,11 +30,12 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
+use brightfield_engine::semantic::SchemaCatalogue;
 use brightfield_engine::{ColumnProfile, PreviewOp, PreviewStop};
 
-use crate::column_header::glyph_for_kind;
 use crate::dashboard::{ChosenBy, Dashboard};
 use crate::one_step::ColumnFacts;
+use crate::type_glyph::{glyph_for, Glyph};
 use crate::typed_sql::TypedSource;
 
 /// What the inspector knows about a table's columns.
@@ -51,7 +52,7 @@ pub enum ProfileRead {
 /// Per-column display metadata derived from a previewed table's profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreviewColumnMeta {
-    pub(crate) glyph: &'static str,
+    pub(crate) glyph: Glyph,
     pub(crate) is_histogram: bool,
     pub(crate) omission: Option<String>,
 }
@@ -171,6 +172,8 @@ pub struct ColumnProfiles {
     /// those asks is a fresh one.
     viewing: Option<ProfileKey>,
     reading: Option<Reading>,
+    /// Cached FineType schema catalogue for the open document's bundle.
+    catalogue: Option<Arc<SchemaCatalogue>>,
     /// Each worker started and not yet seen to finish, the stopped ones
     /// among them, so dropping the profiles can wait for them.
     workers: Vec<std::thread::JoinHandle<()>>,
@@ -184,6 +187,10 @@ pub struct ColumnProfiles {
 const WORKERS_AWAITED: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl ColumnProfiles {
+    /// Set the FineType schema catalogue inherited from the open document.
+    pub(crate) fn set_catalogue(&mut self, catalogue: Option<Arc<SchemaCatalogue>>) {
+        self.catalogue = catalogue;
+    }
     /// What a profile of `table` of `source` is kept against.
     pub(crate) fn key(table: &str, content_hash: Option<&str>, source: &TypedSource) -> ProfileKey {
         let chain = source.read_over(source.chain_reading(&[table.to_string()]));
@@ -380,6 +387,7 @@ impl ColumnProfiles {
         let data = source.data.clone();
         let reader = source.reader;
         let hidden = source.raw_columns();
+        let catalogue = self.catalogue.clone();
         let stopped = stop.clone();
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
@@ -403,7 +411,7 @@ impl ColumnProfiles {
                         .iter()
                         .map(crate::one_step::facts_of_column)
                         .collect();
-                    let preview = preview_table_profile(&data, profiles);
+                    let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
                     (facts, preview)
                 })
                 .map_err(|refusal| Refused {
@@ -436,6 +444,7 @@ impl ColumnProfiles {
 fn preview_table_profile(
     data: &std::path::Path,
     profiles: Vec<ColumnProfile>,
+    catalogue: Option<&SchemaCatalogue>,
 ) -> PreviewTableProfile {
     let dash = Dashboard::of(data, &profiles);
     let meta: Vec<PreviewColumnMeta> = profiles
@@ -452,7 +461,7 @@ fn preview_table_profile(
                 .find(|o| o.column == profile.name)
                 .map(|o| o.because.to_string());
             PreviewColumnMeta {
-                glyph: glyph_for_kind(coordinate, profile.moments.is_some()),
+                glyph: glyph_for(&profile.semantic, &profile.type_name, catalogue, coordinate),
                 is_histogram: omission.is_none() && profile.moments.is_some(),
                 omission,
             }

@@ -5192,6 +5192,9 @@ impl MeridianApp {
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
         self.charts.doc.open(composed);
+        self.charts
+            .doc
+            .set_catalogue(self.table_sessions.catalogue_arc());
         // A draft is the document's, and goes with the document it replaced.
         self.charts.draft = None;
         self.charts.four_square = None;
@@ -5340,6 +5343,9 @@ impl MeridianApp {
                 source.extension_directory.clone(),
             );
         }
+        let catalogue = self.table_sessions.catalogue_arc();
+        self.charts.doc.set_catalogue(catalogue.clone());
+        self.charts.column_profiles.set_catalogue(catalogue);
     }
 
     fn documents_changed(&mut self) {
@@ -25029,7 +25035,7 @@ fn columns_pane_profiles(
 
 struct PreparedColumnMeta<'a> {
     heading: Option<String>,
-    glyph: &'static str,
+    glyph: crate::type_glyph::Glyph,
     is_histogram: bool,
     divisor: f64,
     omission: Option<&'a str>,
@@ -25039,13 +25045,32 @@ fn prepare_column_meta<'a>(
     profile: &brightfield_engine::ColumnProfile,
     tile_idx: Option<usize>,
     facts: Option<&'a crate::one_step::ColumnFacts>,
+    catalogue: Option<&brightfield_engine::semantic::SchemaCatalogue>,
 ) -> PreparedColumnMeta<'a> {
+    let coordinate = facts.is_some_and(|f| f.coordinate);
+    let glyph = match catalogue {
+        Some(_) => crate::type_glyph::glyph_for(
+            &profile.semantic,
+            &profile.type_name,
+            catalogue,
+            coordinate,
+        ),
+        None => {
+            let label = match &profile.semantic {
+                brightfield_engine::SemanticType::Labelled { label, .. } => Some(label.as_str()),
+                _ => None,
+            };
+            crate::type_glyph::glyph_for_resolved(
+                label,
+                facts.and_then(|f| f.icon.as_deref()),
+                &profile.type_name,
+                coordinate,
+            )
+        }
+    };
     PreparedColumnMeta {
         heading: facts.map(crate::one_step::ColumnFacts::header_name),
-        glyph: facts.map_or_else(
-            || if profile.moments.is_some() { "#" } else { "" },
-            crate::column_header::glyph_for,
-        ),
+        glyph,
         is_histogram: facts
             .and_then(|f| f.tile.as_deref())
             .is_some_and(|t| t == crate::chart_kinds::BINNED_HISTOGRAM.as_str()),
@@ -25230,11 +25255,12 @@ fn draw_list_columns_pane(
     );
 
     let facts_map = charts.doc.column_facts();
+    let catalogue = charts.doc.catalogue();
     let prepared: Vec<PreparedColumnMeta<'_>> = profiles
         .iter()
         .zip(tile_indices)
         .map(|(profile, &tile_idx)| {
-            prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name))
+            prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name), catalogue)
         })
         .collect();
     let mut tile_index = crate::column_list::TileIndex::new();
@@ -25253,7 +25279,7 @@ fn draw_list_columns_pane(
                 source_index: Some(source_idx),
                 plot_index: tile_idx,
                 heading: meta.heading.as_deref(),
-                glyph: meta.glyph,
+                glyph: Some(meta.glyph),
                 is_histogram: meta.is_histogram,
                 plot_x_scale: plot
                     .and_then(|p| p.scales.get(brightfield_render::channel::Channel::X)),
@@ -25277,7 +25303,7 @@ fn draw_list_columns_pane(
         brush_enabled,
         mode,
     );
-    let glyphs: Vec<&'static str> = prepared.iter().map(|m| m.glyph).collect();
+    let glyphs: Vec<crate::type_glyph::Glyph> = prepared.iter().map(|m| m.glyph).collect();
     record_column_list_draw(
         ui,
         &mut charts.doc,
@@ -25300,7 +25326,7 @@ fn record_column_list_draw(
     doc: &mut ChartDoc,
     profiles: &[brightfield_engine::ColumnProfile],
     tile_indices: &[Option<usize>],
-    glyphs: &[&'static str],
+    glyphs: &[crate::type_glyph::Glyph],
     list_area: egui::Rect,
     sort: crate::app::GridSort,
     open_columns: &std::collections::BTreeSet<String>,
@@ -25325,7 +25351,7 @@ fn record_column_list_draw(
         };
         let profile = &profiles[idx];
         let tile_idx = tile_indices.get(idx).copied().flatten().unwrap_or(idx);
-        let glyph = glyphs.get(idx).copied().unwrap_or("");
+        let glyph = glyphs.get(idx).copied().unwrap_or(line.glyph);
         drawn_bands.push(band_drawn_of_list_line(
             tile_idx, profile, glyph, list_area, &frame, line,
         ));
@@ -25374,7 +25400,7 @@ fn draw_preview_column_list(
                 source_index: Some(idx + 1),
                 plot_index: None,
                 heading: None,
-                glyph: col_meta.glyph,
+                glyph: Some(col_meta.glyph),
                 is_histogram: col_meta.is_histogram,
                 plot_x_scale: None,
                 plot_x_start: Some(spacing::SPACE_2),
@@ -25453,7 +25479,7 @@ struct ChartRowSpec<'a> {
     column_band_index: usize,
     profile: &'a brightfield_engine::ColumnProfile,
     heading: Option<String>,
-    glyph: &'static str,
+    glyph: crate::type_glyph::Glyph,
     is_histogram: bool,
     has_tile_or_bars: bool,
     plot_x_scale: Option<&'a brightfield_render::scale::Scale>,
@@ -25632,6 +25658,7 @@ fn draw_charts_columns_pane(
 
     let (drawn_bands, drawn_rows) = {
         let facts_map = charts.doc.column_facts();
+        let catalogue = charts.doc.catalogue();
         let plots = &charts.doc.composed.plots;
         paint_chart_rows_list(
             ui,
@@ -25644,7 +25671,8 @@ fn draw_charts_columns_pane(
             |col_idx| {
                 let profile = &profiles[col_idx];
                 let tile_idx = tile_indices[col_idx];
-                let meta = prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name));
+                let meta =
+                    prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name), catalogue);
                 let plot = tile_idx.and_then(|idx| plots.get(idx));
                 let plot_x_scale =
                     plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X));
@@ -26132,7 +26160,7 @@ fn band_drawn_of_receipt(
     column_index: usize,
     name: &str,
     profile: &brightfield_engine::ColumnProfile,
-    glyph: &str,
+    glyph: crate::type_glyph::Glyph,
     cell: egui::Rect,
     clip: egui::Rect,
     frame: &crate::column_header::ColumnHeaderFrame,
@@ -26154,7 +26182,7 @@ fn band_drawn_of_receipt(
             missing: valid_rect,
         },
         name: name.to_owned(),
-        glyph: glyph.to_owned(),
+        glyph: glyph.name().to_string(),
         density: frame.density,
         title: None,
         title_rect: None,
@@ -26187,7 +26215,7 @@ fn band_drawn_of_receipt(
 fn band_drawn_of_list_line(
     column_index: usize,
     profile: &brightfield_engine::ColumnProfile,
-    glyph: &str,
+    glyph: crate::type_glyph::Glyph,
     clip: egui::Rect,
     frame: &crate::column_header::ColumnHeaderFrame,
     line: &crate::column_list::ListLineDrawn,
@@ -26201,7 +26229,7 @@ fn band_drawn_of_list_line(
             missing: line.valid_rect,
         },
         name: profile.name.clone(),
-        glyph: glyph.to_owned(),
+        glyph: glyph.name().to_string(),
         density: frame.density,
         title: None,
         title_rect: None,
@@ -28613,6 +28641,7 @@ plot:
         );
         let type_rect = egui::Rect::from_min_size(egui::pos2(8.0, 20.0), egui::vec2(40.0, 12.0));
         let drawn = crate::receipt::ReceiptDrawn {
+            glyph_rect: None,
             name_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(8.0, 4.0),
                 egui::vec2(60.0, 14.0),
@@ -28623,8 +28652,9 @@ plot:
             stacked: 75.0,
         };
 
+        let glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::USER);
         let labelled_band =
-            band_drawn_of_receipt(0, &col.column, &fallback, "A", cell, cell, &frame, &drawn);
+            band_drawn_of_receipt(0, &col.column, &fallback, glyph, cell, cell, &frame, &drawn);
         assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
         assert_eq!(labelled_band.storage, None);
         assert_eq!(labelled_band.type_rects, None);
@@ -28634,12 +28664,91 @@ plot:
 
         let mut unlabelled = fallback;
         unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
-        let unlabelled_band =
-            band_drawn_of_receipt(0, &col.column, &unlabelled, "A", cell, cell, &frame, &drawn);
+        let fallback_glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE);
+        let unlabelled_band = band_drawn_of_receipt(
+            0,
+            &col.column,
+            &unlabelled,
+            fallback_glyph,
+            cell,
+            cell,
+            &frame,
+            &drawn,
+        );
         assert_eq!(unlabelled_band.leaf.as_deref(), Some("VARCHAR"));
         assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
         assert_eq!(unlabelled_band.type_rects, None);
         assert_eq!(unlabelled_band.parts.kind, Some(type_rect));
+    }
+
+    #[test]
+    fn prepare_column_meta_uses_catalogue_coordinate_and_unusable_fallback() {
+        let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
+            r#"[
+              {"x-finetype-label": "identity.person.email", "pattern": "^.+@.+$", "x-finetype-icon": "mail"}
+            ]"#,
+        )
+        .expect("catalogue parses");
+        let email_profile = brightfield_engine::ColumnProfile {
+            name: "email".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 10,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::Labelled {
+                label: "identity.person.email".to_owned(),
+                confidence: 0.99,
+                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+            },
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            normal.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::MAIL)
+        );
+
+        let coord_facts = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: Some("other".to_owned()),
+            coordinate: true,
+            rows: 10,
+            nulls: 0,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let coord = prepare_column_meta(&email_profile, None, Some(&coord_facts), Some(&catalogue));
+        assert_eq!(
+            coord.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::CURRENT_LOCATION)
+        );
+
+        let mut unusable_profile = email_profile;
+        unusable_profile.semantic = brightfield_engine::SemanticType::Unusable {
+            label: "identity.person.email".to_owned(),
+            confidence: 0.99,
+            checked: 10,
+            failed: 8,
+            first_failure: None,
+        };
+        let fallback = prepare_column_meta(&unusable_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            fallback.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
+        );
     }
 
     #[test]

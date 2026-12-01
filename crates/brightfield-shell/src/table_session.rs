@@ -15,9 +15,10 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use brightfield_engine::semantic::TypeSourceSpec;
+use brightfield_engine::semantic::{catalogue_in, SchemaCatalogue, TypeSourceSpec};
 use brightfield_engine::{ColumnProfile, LoadOptions};
 use brightfield_spec::analysis::ComponentPath;
 
@@ -98,6 +99,8 @@ pub struct TableSessions {
     entries: Vec<SessionEntry>,
     type_source: Option<TypeSourceSpec>,
     extension_directory: Option<PathBuf>,
+    catalogue: Option<Arc<SchemaCatalogue>>,
+    catalogue_bundle: Option<PathBuf>,
     snapshot_root: RefCell<Option<PathBuf>>,
     run_probes: RefCell<BTreeMap<(PathBuf, String, bool), RunProbe>>,
     #[cfg(test)]
@@ -118,14 +121,27 @@ impl Drop for TableSessions {
     }
 }
 
+fn load_catalogue(
+    type_source: &Option<TypeSourceSpec>,
+) -> (Option<PathBuf>, Option<Arc<SchemaCatalogue>>) {
+    match type_source {
+        Some(TypeSourceSpec::Bundle(dir)) => (Some(dir.clone()), catalogue_in(dir).map(Arc::new)),
+        _ => (None, None),
+    }
+}
+
 impl TableSessions {
     /// An empty cache seeded with the packaged build's type source when present.
     #[must_use]
     pub fn new() -> Self {
+        let type_source = LoadOptions::packaged().type_source;
+        let (catalogue_bundle, catalogue) = load_catalogue(&type_source);
         Self {
             entries: Vec::new(),
-            type_source: LoadOptions::packaged().type_source,
+            type_source,
             extension_directory: None,
+            catalogue,
+            catalogue_bundle,
             snapshot_root: RefCell::new(None),
             run_probes: RefCell::new(BTreeMap::new()),
             #[cfg(test)]
@@ -223,8 +239,22 @@ impl TableSessions {
         type_source: Option<TypeSourceSpec>,
         extension_directory: Option<PathBuf>,
     ) {
+        let next_bundle = match &type_source {
+            Some(TypeSourceSpec::Bundle(dir)) => Some(dir.as_path()),
+            _ => None,
+        };
+        if next_bundle != self.catalogue_bundle.as_deref() {
+            let (bundle, catalogue) = load_catalogue(&type_source);
+            self.catalogue_bundle = bundle;
+            self.catalogue = catalogue;
+        }
         self.type_source = type_source;
         self.extension_directory = extension_directory;
+    }
+
+    /// Cached FineType schema catalogue for the active bundle, when present.
+    pub(crate) fn catalogue_arc(&self) -> Option<Arc<SchemaCatalogue>> {
+        self.catalogue.clone()
     }
 
     /// The active type source and extension directory.
@@ -374,7 +404,13 @@ impl TableSessions {
             }
             return Ok(last);
         }
-        let built = build_entry(key, snapshot, &self.type_source, &self.extension_directory)?;
+        let built = build_entry(
+            key,
+            snapshot,
+            &self.type_source,
+            &self.extension_directory,
+            self.catalogue.as_deref(),
+        )?;
         if self.entries.len() >= MAX_SESSIONS {
             self.entries.remove(0);
         }
@@ -621,6 +657,7 @@ fn build_entry(
     snapshot: &Path,
     type_source: &Option<TypeSourceSpec>,
     extension_directory: &Option<PathBuf>,
+    catalogue: Option<&SchemaCatalogue>,
 ) -> Result<SessionEntry, String> {
     let options = OpenOptions {
         type_source: type_source.clone(),
@@ -632,13 +669,11 @@ fn build_entry(
     let spec = dashboard.to_spec();
     let mut columns = facts(&profiles, &dashboard);
     let mut tiles = tiles_in_plot_order(&profiles, &dashboard);
-    if let Some(TypeSourceSpec::Bundle(dir)) = type_source {
-        if let Some(catalogue) = brightfield_engine::semantic::catalogue_in(dir) {
-            for fact in columns.iter_mut().chain(tiles.iter_mut()) {
-                if let Some(label) = fact.label.as_deref() {
-                    fact.title = catalogue.title(label).map(str::to_string);
-                    fact.icon = catalogue.icon(label).map(str::to_string);
-                }
+    if let Some(catalogue) = catalogue {
+        for fact in columns.iter_mut().chain(tiles.iter_mut()) {
+            if let Some(label) = fact.label.as_deref() {
+                fact.title = catalogue.title(label).map(str::to_string);
+                fact.icon = catalogue.icon(label).map(str::to_string);
             }
         }
     }

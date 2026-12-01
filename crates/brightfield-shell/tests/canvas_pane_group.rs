@@ -2851,13 +2851,17 @@ fn the_grid_beneath_the_hero_draws_the_compact_band() {
             "the band names a column the fixture does not have: {}",
             cell.name
         );
-        assert!(
-            cell.glyph == "#" || cell.glyph == "\u{b0}",
+        let want_glyph = if matches!(cell.name.as_str(), "latitude" | "longitude") {
+            "current-location"
+        } else {
+            "hash"
+        };
+        assert_eq!(
+            cell.glyph, want_glyph,
             "every column of this fixture is a number, and two of them are a \
-             coordinate pair, so the glyph is a hash or a degree sign — {} \
+             coordinate pair, so the glyph is hash or current-location — {} \
              drew {:?}",
-            cell.name,
-            cell.glyph
+            cell.name, cell.glyph
         );
         assert_eq!(
             cell.count_text, "0 missing",
