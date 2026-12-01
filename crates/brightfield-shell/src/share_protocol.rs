@@ -555,16 +555,23 @@ fn collect_operator_step(
     for key in ["out", "to", "dest"] {
         if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
             let is_extract_dest = key == "dest" && op_base == "archive_extract";
-            record_produced_target(canonical_dir, target, is_extract_dest, produced);
             if is_extract_dest {
-                if let Some(members) = with.get("members").and_then(serde_yaml::Value::as_sequence)
-                {
-                    for member in members.iter().filter_map(serde_yaml::Value::as_str) {
+                let members: Vec<&str> = with
+                    .get("members")
+                    .and_then(serde_yaml::Value::as_sequence)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_yaml::Value::as_str)
+                    .collect();
+                if !members.is_empty() {
+                    for member in members {
                         let member_path = format!("{target}/{member}");
                         record_produced_target(canonical_dir, &member_path, false, produced);
                     }
+                    continue;
                 }
             }
+            record_produced_target(canonical_dir, target, is_extract_dest, produced);
         }
     }
 
@@ -728,8 +735,22 @@ fn classify_attach(
     let trimmed = raw.trim();
     if let Some(ty) = attach_type {
         let lower = ty.to_ascii_lowercase();
-        if !matches!(lower.as_str(), "duckdb" | "sqlite" | "sqlite3" | "ducklake") {
-            builder.push_remote(trimmed);
+        if matches!(
+            lower.as_str(),
+            "postgres"
+                | "postgresql"
+                | "mysql"
+                | "motherduck"
+                | "md"
+                | "bigquery"
+                | "snowflake"
+                | "odbc"
+        ) {
+            if absolute_local(trimmed) || escapes(Path::new(""), trimmed) {
+                builder.push_refused(format!("{trimmed} is outside the Protocol's folder."));
+            } else {
+                builder.push_remote(trimmed);
+            }
             return;
         }
     }
@@ -1869,6 +1890,10 @@ fn classify_keyword_literal(
         "to" if stmt_first_word == Some("copy") => out.push(SqlFileRef::Output {
             path: text,
             is_dir: copy_tail_is_directory(chars, after_quote),
+        }),
+        "to" if stmt_first_word == Some("export") => out.push(SqlFileRef::Output {
+            path: text,
+            is_dir: true,
         }),
         _ => {}
     }
@@ -3132,6 +3157,61 @@ mod tests {
             "dbname=sales host=db.internal user=ro"
         );
         assert_eq!(result.sources[0].fate, Fate::Reference);
+    }
+
+    #[test]
+    fn local_delta_type_attach_and_archive_extract_members_and_export_database_to_are_handled() {
+        let temp = tempfile::tempdir().expect("tempdir");
+
+        // `TYPE delta` with an absolute local path is checked as a local path, not a Reference.
+        let delta_dir = temp.path().join("delta_proto");
+        make_protocol(
+            &delta_dir,
+            "delta_proto",
+            "",
+            &[(
+                "models/01_delta.sql",
+                "ATTACH '/Users/me/trips_delta' AS t (TYPE delta, READ_ONLY);",
+            )],
+        );
+        let delta_plan = plan(&delta_dir).expect("plan succeeds");
+        assert!(delta_plan.blocker().is_some());
+
+        // `archive_extract` with explicit `members:` does not hide unrelated seeds in `dest:`.
+        let extract_dir = temp.path().join("extract_members_proto");
+        write_file(&extract_dir.join("build/pkg.zip"), b"zip");
+        write_sized_file(&extract_dir.join("data/seed.parquet"), SEED_LIMIT + 1);
+        write_file(
+            &extract_dir.join("models/01_read.sql"),
+            b"SELECT * FROM read_parquet('data/*.parquet');",
+        );
+        write_file(
+            &extract_dir.join("arcform.yaml"),
+            b"name: extract_members_proto\nengine: duckdb\nsteps:\n  - name: unpack\n    op: archive_extract@1\n    with:\n      archive: build/pkg.zip\n      members: [x.xlsx]\n      dest: data\n  - name: read_seeds\n    sql: models/01_read.sql\n",
+        );
+        let extract_plan = plan(&extract_dir).expect("plan succeeds");
+        assert_eq!(
+            extract_plan.blocker(),
+            Some("data/seed.parquet can't travel.".to_string())
+        );
+
+        // `EXPORT DATABASE src TO 'build/dump'` followed by `IMPORT DATABASE 'build/dump'`.
+        let export_to_dir = temp.path().join("export_to_proto");
+        make_protocol(
+            &export_to_dir,
+            "export_to_proto",
+            "",
+            &[
+                (
+                    "models/01_export.sql",
+                    "EXPORT DATABASE src TO 'build/dump';",
+                ),
+                ("models/02_import.sql", "IMPORT DATABASE 'build/dump';"),
+            ],
+        );
+        let export_to_plan = plan(&export_to_dir).expect("plan succeeds");
+        assert_eq!(export_to_plan.blocker(), None);
+        assert!(export_to_plan.sources.is_empty());
     }
 
     #[test]
