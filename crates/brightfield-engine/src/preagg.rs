@@ -167,6 +167,20 @@ impl Session {
     /// Every early return leaves the affected marks WITHOUT a serve, which
     /// means the dispatch runs the direct query — the transparent fallback.
     pub(crate) fn preagg_prepare(&mut self, name: &str, contributor: &ComponentPath) {
+        self.preagg_prepare_for(name, contributor, None);
+    }
+
+    /// Derive / refresh cube serves scoped to `only_marks` when `Some`. Stale
+    /// serves for all subscribers are cleared cleanly without running builds
+    /// for off-screen marks, and cube pre-builds are skipped when the active
+    /// target count exceeds [`CUBE_CAP`] so earlier TEMP tables are not evicted
+    /// before execution.
+    pub(crate) fn preagg_prepare_for(
+        &mut self,
+        name: &str,
+        contributor: &ComponentPath,
+        only_marks: Option<&HashSet<usize>>,
+    ) {
         if self.preagg.disabled {
             return;
         }
@@ -178,6 +192,14 @@ impl Session {
         // the previous state; they are re-registered below when still derivable.
         for idx in &marks {
             self.preagg.serves.remove(idx);
+        }
+
+        let target_marks: Vec<usize> = match only_marks {
+            Some(only) => marks.into_iter().filter(|idx| only.contains(idx)).collect(),
+            None => marks,
+        };
+        if target_marks.is_empty() || (only_marks.is_some() && target_marks.len() > CUBE_CAP) {
+            return;
         }
 
         let Some(entries) = self.selection_state.get(name) else {
@@ -196,7 +218,7 @@ impl Session {
             _ => return,
         };
 
-        for idx in marks {
+        for idx in target_marks {
             if let Some(serve) =
                 self.preagg_prepare_one(idx, name, contributor, &entries, resolution, &active)
             {

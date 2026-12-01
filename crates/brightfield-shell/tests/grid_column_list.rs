@@ -1,0 +1,898 @@
+//! **List mode in the grid's columns view**: one 30-point line per column with
+//! a brushable sparkline, click-to-open chart rows, off-screen tile skipping on
+//! wide tables, omitted-column hover reasons, and text column summaries.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use brightfield_protocol::layout::Flow;
+use brightfield_render::scale::Scale;
+use brightfield_shell::app::{ChartDoc, GridLayout, SortField};
+use brightfield_shell::column_list::{self, LINE_HEIGHT};
+use brightfield_shell::column_rows::HEADING_HEIGHT;
+use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::{NodeView, SpineRole};
+use brightfield_shell::run::Runner;
+use brightfield_shell::starts;
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
+
+const TRANSPOSED_SCREEN: egui::Rect = egui::Rect {
+    min: egui::Pos2::ZERO,
+    max: egui::pos2(1440.0, 1344.0),
+};
+
+const DEFAULT_SCREEN: egui::Rect = egui::Rect {
+    min: egui::Pos2::ZERO,
+    max: egui::pos2(1440.0, 900.0),
+};
+
+fn hermetic_home() {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("bf-col-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for sub in ["config", "history", "db", "protocols"] {
+            std::fs::create_dir_all(root.join(sub)).expect("scratch subdir");
+        }
+        std::env::set_var(
+            brightfield_shell::startup::CONFIG_DIR_VAR,
+            root.join("config"),
+        );
+        std::env::set_var(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            root.join("protocols"),
+        );
+        std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
+        std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
+        root
+    });
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bf-grid-col-list-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn housing() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv")
+}
+
+fn housing_csv() -> PathBuf {
+    housing()
+}
+
+fn housing_tile_order() -> Vec<String> {
+    let text = std::fs::read_to_string(housing_csv()).expect("housing csv reads");
+    text.lines()
+        .next()
+        .expect("housing csv header")
+        .split(',')
+        .map(|col| col.trim().to_owned())
+        .collect()
+}
+
+fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+    match shape {
+        egui::Shape::Text(text) => out.push((
+            text.galley.text().to_owned(),
+            egui::Rect::from_min_size(text.pos, text.galley.size()),
+        )),
+        egui::Shape::Vec(shapes) => {
+            for s in shapes {
+                collect_texts(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+struct Live {
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Rect,
+}
+
+impl Live {
+    fn open_path(path: &Path, screen: egui::Rect) -> Self {
+        hermetic_home();
+        let chosen = path.to_str().expect("utf-8 path");
+        let boot =
+            Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+        let mut live = Self {
+            app: MeridianApp::headless(boot, Mode::Light),
+            ctx: egui::Context::default(),
+            screen,
+        };
+        live.settle();
+        live
+    }
+
+    fn open_housing(screen: egui::Rect) -> Self {
+        Self::open_path(&housing(), screen)
+    }
+
+    fn reopen_protocol(manifest: &Path, screen: egui::Rect) -> Self {
+        hermetic_home();
+        let boot =
+            Boot::open(&manifest.to_string_lossy(), Flow::Vertical, None).expect("protocol opens");
+        let runner = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));
+        let mut live = Self {
+            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                .running_with(Some(runner)),
+            ctx: egui::Context::default(),
+            screen,
+        };
+        live.settle();
+        live
+    }
+
+    fn run_shapes(&mut self, frames: Vec<Vec<egui::Event>>) -> Vec<egui::epaint::ClippedShape> {
+        let mut last = Vec::new();
+        for events in frames {
+            let raw = egui::RawInput {
+                screen_rect: Some(self.screen),
+                events,
+                ..Default::default()
+            };
+            let output = self.ctx.run_ui(raw, |ui| {
+                self.app.draw(ui);
+            });
+            last = output.shapes;
+        }
+        last
+    }
+
+    fn settle(&mut self) {
+        self.run_shapes(vec![Vec::new(); 8]);
+    }
+
+    fn doc(&self) -> &ChartDoc {
+        self.app.chart_doc()
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        self.run_shapes(vec![
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerMoved(at), button(at, true)],
+            vec![egui::Event::PointerMoved(at), button(at, false)],
+        ]);
+        self.settle();
+    }
+
+    fn throw(&mut self, layout: GridLayout) {
+        let switch = self
+            .doc()
+            .grid_layout_switch
+            .clone()
+            .expect("grid pane drew layout switch");
+        let at = switch
+            .states
+            .iter()
+            .find(|(state, _)| *state == layout)
+            .unwrap_or_else(|| panic!("layout switch has no {layout:?}"))
+            .1
+            .center();
+        self.click(at);
+    }
+
+    fn brush(&mut self, plot_rect: egui::Rect, from: f32, to: f32) {
+        let y = plot_rect.center().y;
+        let start = egui::pos2(egui::lerp(plot_rect.left()..=plot_rect.right(), from), y);
+        let end = egui::pos2(egui::lerp(plot_rect.left()..=plot_rect.right(), to), y);
+        self.run_shapes(vec![
+            vec![egui::Event::PointerMoved(start)],
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![egui::Event::PointerMoved(end), button(end, false)],
+        ]);
+        self.settle();
+    }
+
+    fn scroll_grid_pane(&mut self, delta_y: f32, steps: usize) {
+        let grid_body = self
+            .app
+            .canvas_panes()
+            .pane("grid")
+            .expect("grid pane")
+            .body;
+        let over = grid_body.center();
+        self.run_shapes(vec![vec![egui::Event::PointerMoved(over)]]);
+        for _ in 0..steps {
+            self.run_shapes(vec![vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, delta_y),
+                modifiers: egui::Modifiers::default(),
+                phase: egui::TouchPhase::Move,
+            }]]);
+        }
+        self.settle();
+    }
+
+    fn click_grid_under(&mut self, node_name: &str) {
+        let rows = self.app.spine_rows().to_vec();
+        let idx = rows
+            .iter()
+            .position(|r| r.role == SpineRole::Asset && r.label == node_name)
+            .unwrap_or_else(|| panic!("spine has no node {node_name:?}"));
+        let grid = rows
+            .get(idx + 1)
+            .filter(|r| r.role == SpineRole::View && r.label == "grid")
+            .unwrap_or_else(|| panic!("no grid child under {node_name:?}"));
+        self.click(grid.rect.center());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.doc().grid_preview().is_some_and(|p| p.is_reading()) {
+            assert!(Instant::now() < deadline, "preview never arrived");
+            std::thread::sleep(Duration::from_millis(5));
+            self.run_shapes(vec![Vec::new()]);
+        }
+        self.settle();
+    }
+
+    fn list(&self) -> &column_list::ColumnListDrawn {
+        self.doc()
+            .column_list_drawn
+            .as_ref()
+            .expect("grid drew column list")
+    }
+
+    fn line_of(&self, column: &str) -> column_list::ListLineDrawn {
+        self.list()
+            .lines
+            .iter()
+            .find(|l| l.column == column)
+            .unwrap_or_else(|| panic!("no list line for {column:?}"))
+            .clone()
+    }
+
+    fn plot_index_of(&self, column: &str) -> usize {
+        self.doc()
+            .composed
+            .plots
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, p)| p.x_column.as_deref() == Some(column))
+            .map(|(i, _)| i)
+            .unwrap_or_else(|| panic!("no plot for {column:?}"))
+    }
+
+    fn hover_texts(&mut self, at: egui::Pos2) -> Vec<String> {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            self.ctx
+                .style_mut_of(theme, |style| style.interaction.tooltip_delay = 0.0);
+        }
+        self.run_shapes(vec![vec![egui::Event::PointerMoved(at)]]);
+        self.run_shapes(vec![Vec::new(); 8]);
+        assert!(
+            self.ctx.input(|i| i.pointer.is_still()),
+            "pointer did not settle to still after 8 idle frames at {at:?}"
+        );
+        let shapes = self.run_shapes(vec![Vec::new()]);
+        let mut texts = Vec::new();
+        for clipped in &shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        texts.into_iter().map(|(t, _)| t).collect()
+    }
+}
+
+fn plot_bins(doc: &mut ChartDoc, plot: usize, column: &str) -> Vec<(f64, f64)> {
+    use duckdb::arrow::array::{Array, Float64Array};
+    use duckdb::arrow::compute::cast;
+    use duckdb::arrow::datatypes::DataType;
+
+    let before: usize = doc.composed.plots[..plot]
+        .iter()
+        .map(|p| p.marks.len())
+        .sum();
+    let marks: Vec<usize> = (before..before + doc.composed.plots[plot].marks.len()).collect();
+    let session = doc.live_coordinator().expect("live session").session_mut();
+    let mut bins = Vec::new();
+    for mark in marks {
+        let batches = session.execute_mark(mark).expect("mark executes");
+        for batch in batches {
+            let (Ok(x_idx), Ok(count_idx)) = (
+                batch.schema().index_of(column),
+                batch.schema().index_of("__bf_count"),
+            ) else {
+                continue;
+            };
+            let xs = cast(batch.column(x_idx), &DataType::Float64).expect("x f64");
+            let ys = cast(batch.column(count_idx), &DataType::Float64).expect("y f64");
+            let xs = xs.as_any().downcast_ref::<Float64Array>().unwrap();
+            let ys = ys.as_any().downcast_ref::<Float64Array>().unwrap();
+            for row in 0..batch.num_rows() {
+                if !xs.is_null(row) && !ys.is_null(row) {
+                    bins.push((xs.value(row), ys.value(row)));
+                }
+            }
+        }
+    }
+    bins
+}
+
+fn fixture_column(column: &str) -> Vec<f64> {
+    let text = std::fs::read_to_string(housing_csv()).expect("csv reads");
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().expect("header").split(',').collect();
+    let at = header
+        .iter()
+        .position(|name| *name == column)
+        .expect("column present");
+    lines
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.split(',')
+                .nth(at)
+                .expect("cell")
+                .parse::<f64>()
+                .expect("f64")
+        })
+        .collect()
+}
+
+fn committed_interval(doc: &ChartDoc, column: &str) -> (f64, f64) {
+    let clause = doc.selection_sql().expect("brush committed a selection");
+    assert!(
+        clause.contains(column),
+        "committed clause {clause:?} omits {column:?}"
+    );
+    let bounds: Vec<f64> = clause
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
+        .filter_map(|token| token.parse::<f64>().ok())
+        .collect();
+    assert_eq!(bounds.len(), 2, "expected interval in {clause:?}");
+    (bounds[0].min(bounds[1]), bounds[0].max(bounds[1]))
+}
+
+fn files_under(root: &Path) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.insert(path);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_list_draws_a_30_point_line_per_column() {
+    let mut live = Live::open_housing(TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+
+    assert_eq!(live.app.drawn_grid_layout(), GridLayout::List);
+    let list = live.list().clone();
+    let names: Vec<&str> = list.lines.iter().map(|l| l.column.as_str()).collect();
+    assert_eq!(names, housing_tile_order());
+    assert!(list.open_rows.is_empty());
+
+    assert!(
+        (list.heading.rect.height() - HEADING_HEIGHT).abs() < 0.5,
+        "heading strip height {} != {HEADING_HEIGHT}",
+        list.heading.rect.height()
+    );
+    let fields: Vec<SortField> = list.heading.headings.iter().map(|(f, _)| *f).collect();
+    assert_eq!(
+        fields,
+        vec![
+            SortField::Index,
+            SortField::Name,
+            SortField::Valid,
+            SortField::Median,
+            SortField::Range,
+        ]
+    );
+
+    for (i, line) in list.lines.iter().enumerate() {
+        assert_eq!(
+            line.index,
+            i + 1,
+            "{} had sequence index {}",
+            line.column,
+            line.index
+        );
+        assert!(
+            (line.line_rect.height() - LINE_HEIGHT).abs() < 0.5,
+            "{} line height {} != {LINE_HEIGHT}",
+            line.column,
+            line.line_rect.height()
+        );
+        assert!(line.spark_rect.width() > 20.0 && line.spark_rect.height() > 10.0);
+        assert!(!line.valid_text.is_empty());
+        assert!(!line.median_text.is_empty());
+        assert!(!line.range_text.is_empty());
+    }
+
+    let tops: Vec<f32> = list.lines.iter().map(|l| l.line_rect.top()).collect();
+    assert!(tops
+        .windows(2)
+        .all(|w| (w[1] - w[0] - LINE_HEIGHT).abs() < 0.5));
+    assert_eq!(list.tiles_drawn, housing_tile_order());
+
+    live.run_shapes(vec![Vec::new()]);
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "list mode housing"),
+        None
+    );
+}
+
+#[test]
+fn a_click_opens_the_columns_chart_row_and_a_second_closes_it() {
+    let mut live = Live::open_housing(TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+
+    let income_line = live.line_of("median_income");
+    let value_line_before = live.line_of("median_house_value");
+    assert!(live.list().open_rows.is_empty());
+
+    // First click on the line outside its sparkline opens its chart row beneath it.
+    live.click(income_line.name_rect.center());
+    let list_one_open = live.list().clone();
+    assert_eq!(list_one_open.open_rows.len(), 1);
+    let opened = &list_one_open.open_rows[0];
+    assert_eq!(opened.column, "median_income");
+    let income_after = live.line_of("median_income");
+    assert!(income_after.open);
+    assert!(
+        (opened.row_rect.top() - income_after.line_rect.bottom()).abs() < 1.0,
+        "chart row top {} should sit directly beneath line bottom {}",
+        opened.row_rect.top(),
+        income_after.line_rect.bottom()
+    );
+    let value_after = live.line_of("median_house_value");
+    assert!(
+        value_after.line_rect.top() > value_line_before.line_rect.top() + 80.0,
+        "opening median_income did not shift subsequent lines down"
+    );
+
+    let plot_idx = live.plot_index_of("median_income");
+    let plot_rects = live.app.composed_plot_rects();
+    assert_eq!(plot_rects[plot_idx], opened.tile_rect);
+    assert!(live.doc().composed.plots[plot_idx].axes.x.is_some());
+
+    // Clicking another line keeps both open at once.
+    let pop_line = live.line_of("population");
+    live.click(pop_line.name_rect.center());
+    let list_two_open = live.list().clone();
+    assert_eq!(list_two_open.open_rows.len(), 2);
+    let open_names: Vec<&str> = list_two_open
+        .open_rows
+        .iter()
+        .map(|r| r.column.as_str())
+        .collect();
+    assert_eq!(open_names, vec!["median_income", "population"]);
+
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "list mode two open rows"),
+        None
+    );
+
+    // Second click on median_income closes it while leaving population open.
+    let income_open_line = live.line_of("median_income");
+    live.click(income_open_line.name_rect.center());
+    let list_after_close = live.list().clone();
+    assert_eq!(list_after_close.open_rows.len(), 1);
+    assert_eq!(list_after_close.open_rows[0].column, "population");
+    assert!(!live.line_of("median_income").open);
+    assert!(live.line_of("population").open);
+}
+
+#[test]
+fn a_brush_on_a_sparkline_narrows_the_other_sparklines() {
+    let mut live = Live::open_housing(TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+
+    let income = live.line_of("median_income");
+    let pop_plot = live.plot_index_of("population");
+    let ghost_before = plot_bins(live.app.chart_doc_mut(), pop_plot, "population");
+    let subset_before: f64 = ghost_before.iter().map(|(_, c)| c).sum::<f64>() / 2.0;
+    assert!((subset_before - 240.0).abs() < f64::EPSILON);
+
+    // Drag across median_income's bare sparkline.
+    live.brush(income.spark_rect, 0.30, 0.62);
+
+    assert!(
+        live.list().open_rows.is_empty(),
+        "brushing a sparkline must not toggle the line open"
+    );
+
+    let (lo, hi) = committed_interval(live.doc(), "median_income");
+    let values = fixture_column("median_income");
+    let inside = values.iter().filter(|v| (lo..=hi).contains(v)).count();
+    assert!(inside > 0 && inside < 240);
+
+    assert_eq!(
+        live.doc().composed.rows,
+        Some(brightfield_shell::pipeline::RowCount {
+            selected: inside as u64,
+            total: 240,
+        })
+    );
+
+    let after = plot_bins(live.app.chart_doc_mut(), pop_plot, "population");
+    let total_after: f64 = after.iter().map(|(_, c)| c).sum();
+    #[allow(clippy::cast_precision_loss)]
+    let expected = 240.0 + inside as f64;
+    assert!((total_after - expected).abs() < f64::EPSILON);
+    assert_ne!(after, ghost_before);
+}
+
+#[test]
+fn the_sparkline_and_the_open_row_share_bins_and_scale() {
+    let dir = TempDir::new("spark-open-same-tile");
+    let csv = dir.0.join("skewed.csv");
+    let mut body = String::from("baseline,skewed,other\n");
+    for i in 0..80 {
+        let base = 10.0 + f64::from(i);
+        let skewed = match i {
+            78 => 5000.0,
+            79 => 10000.0,
+            _ => 1.0 + f64::from(i % 4),
+        };
+        let other = 20.0 + f64::from(i % 10);
+        body.push_str(&format!("{base:.1},{skewed:.1},{other:.1}\n"));
+    }
+    std::fs::write(&csv, body).expect("csv writes");
+
+    let mut live = Live::open_path(&csv, TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+
+    let skewed_line = live.line_of("skewed");
+    let plot_idx = live.plot_index_of("skewed");
+    let spark_scale = live.doc().composed.plots[plot_idx]
+        .scales
+        .get(brightfield_render::channel::Channel::X)
+        .expect("sparkline x scale")
+        .clone();
+    assert!(
+        matches!(spark_scale, Scale::Log { .. }),
+        "expected log scale under auto for skewed column, got {spark_scale:?}"
+    );
+    let spark_bins = plot_bins(live.app.chart_doc_mut(), plot_idx, "skewed");
+
+    // Brush another column so both closed sparkline and open row observe the same filter.
+    let other_line = live.line_of("other");
+    live.brush(other_line.spark_rect, 0.25, 0.70);
+    let filtered_spark_bins = plot_bins(live.app.chart_doc_mut(), plot_idx, "skewed");
+    assert_ne!(filtered_spark_bins, spark_bins);
+
+    // Open `skewed` and assert identical plot index, bins, and resolved scale.
+    live.click(skewed_line.name_rect.center());
+    let opened = live
+        .list()
+        .open_rows
+        .iter()
+        .find(|r| r.column == "skewed")
+        .expect("skewed row open")
+        .clone();
+    assert_eq!(live.app.composed_plot_rects()[plot_idx], opened.tile_rect);
+
+    let open_scale = live.doc().composed.plots[plot_idx]
+        .scales
+        .get(brightfield_render::channel::Channel::X)
+        .expect("open row x scale")
+        .clone();
+    assert!(matches!(open_scale, Scale::Log { .. }));
+    assert_eq!(
+        (spark_scale.domain_min(), spark_scale.domain_max()),
+        (open_scale.domain_min(), open_scale.domain_max()),
+        "sparkline and open row scale domains diverged"
+    );
+    let open_bins = plot_bins(live.app.chart_doc_mut(), plot_idx, "skewed");
+    assert_eq!(open_bins, filtered_spark_bins);
+}
+
+#[test]
+fn a_wide_table_queries_only_the_lines_on_screen() {
+    let dir = TempDir::new("wide-300");
+    let csv = dir.0.join("wide300.csv");
+    let cols = 300usize;
+    let rows = 40usize;
+    let mut text = String::new();
+    for c in 0..cols {
+        if c > 0 {
+            text.push(',');
+        }
+        text.push_str(&format!("col_{c:03}"));
+    }
+    text.push('\n');
+    for r in 0..rows {
+        for c in 0..cols {
+            if c > 0 {
+                text.push(',');
+            }
+            let val = ((r + c * 3) % 25) + 1;
+            text.push_str(&format!("{val}"));
+        }
+        text.push('\n');
+    }
+    std::fs::write(&csv, text).expect("wide csv writes");
+
+    let mut live = Live::open_path(&csv, DEFAULT_SCREEN);
+    live.throw(GridLayout::List);
+
+    let list_initial = live.list().clone();
+    assert!(
+        list_initial.tiles_drawn.len() > 5 && list_initial.tiles_drawn.len() < 45,
+        "expected only viewport-visible lines on 900pt screen, got {}",
+        list_initial.tiles_drawn.len()
+    );
+
+    let visible_names: Vec<String> = list_initial
+        .lines
+        .iter()
+        .filter(|l| l.line_rect.intersects(DEFAULT_SCREEN))
+        .map(|l| l.column.clone())
+        .collect();
+    assert_eq!(
+        list_initial.tiles_drawn.len(),
+        visible_names.len(),
+        "tiles_drawn should match visible lines on screen"
+    );
+
+    let target = live.line_of(&list_initial.tiles_drawn[1]);
+    let execs_before = live
+        .app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session()
+        .duckdb_execute_count();
+
+    live.brush(target.spark_rect, 0.25, 0.70);
+
+    let execs_after = live
+        .app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session()
+        .duckdb_execute_count();
+    let delta = execs_after - execs_before;
+    assert!(delta > 0, "brush should re-query visible sibling tiles");
+    assert!(
+        delta <= list_initial.tiles_drawn.len(),
+        "brush executed {delta} queries when only {} tiles are on screen",
+        list_initial.tiles_drawn.len()
+    );
+
+    // Scroll down into the middle of the 300 columns and brush again.
+    live.scroll_grid_pane(-300.0, 6);
+    let scrolled_list = live.list().clone();
+    assert_ne!(
+        scrolled_list.tiles_drawn, list_initial.tiles_drawn,
+        "scrolling down did not advance visible columns"
+    );
+    let scrolled_target = live.line_of(&scrolled_list.tiles_drawn[1]);
+    let execs_before_scrolled = live
+        .app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session()
+        .duckdb_execute_count();
+    live.brush(scrolled_target.spark_rect, 0.20, 0.65);
+    let execs_after_scrolled = live
+        .app
+        .chart_doc_mut()
+        .live_coordinator()
+        .expect("live coordinator")
+        .session()
+        .duckdb_execute_count();
+    let scrolled_delta = execs_after_scrolled - execs_before_scrolled;
+    assert!(scrolled_delta > 0);
+    assert!(
+        scrolled_delta <= scrolled_list.tiles_drawn.len(),
+        "scrolled brush executed {scrolled_delta} queries vs {} visible tiles",
+        scrolled_list.tiles_drawn.len()
+    );
+}
+
+#[test]
+fn a_column_with_no_tile_draws_its_line_with_the_reason_on_hover() {
+    let dir = TempDir::new("omitted-columns");
+    let csv = dir.0.join("mixed.csv");
+    let mut text = String::from("measure_a,measure_b,all_null,one_value\n");
+    for i in 0..40 {
+        let a = 1.0 + f64::from(i);
+        let b = 100.0 + f64::from(i * 2);
+        text.push_str(&format!("{a:.1},{b:.1},,42\n"));
+    }
+    std::fs::write(&csv, text).expect("mixed csv writes");
+
+    let mut live = Live::open_path(&csv, TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+
+    let list = live.list().clone();
+    assert!(!list.tiles_drawn.iter().any(|c| c == "all_null"));
+    assert!(!list.tiles_drawn.iter().any(|c| c == "one_value"));
+
+    let null_line = live.line_of("all_null");
+    let one_line = live.line_of("one_value");
+    let null_reason = null_line
+        .omission
+        .as_deref()
+        .expect("all_null carries omission reason");
+    let one_reason = one_line
+        .omission
+        .as_deref()
+        .expect("one_value carries omission reason");
+    assert!(!null_reason.is_empty());
+    assert!(!one_reason.is_empty());
+
+    let hover_null = live.hover_texts(null_line.spark_rect.center());
+    assert!(
+        hover_null.iter().any(|t| t.contains(null_reason)),
+        "hover over all_null sparkline place {:?} lacked {null_reason:?}",
+        hover_null
+    );
+
+    let hover_one = live.hover_texts(one_line.spark_rect.center());
+    assert!(
+        hover_one.iter().any(|t| t.contains(one_reason)),
+        "hover over one_value sparkline place {:?} lacked {one_reason:?}",
+        hover_one
+    );
+
+    // Clicking an omitted line still opens its chart row cleanly.
+    live.click(one_line.name_rect.center());
+    let opened = live
+        .list()
+        .open_rows
+        .iter()
+        .find(|r| r.column == "one_value")
+        .expect("omitted column chart row opens");
+    assert_eq!(opened.omission.as_deref(), Some(one_reason));
+}
+
+#[test]
+fn a_text_column_shows_its_top_value_and_distinct_count() {
+    let dir = TempDir::new("text-column");
+    let csv = dir.0.join("categorical.csv");
+    let mut text = String::from("measure_a,measure_b,category\n");
+    for i in 0..40 {
+        let a = 10.0 + f64::from(i);
+        let b = 200.0 + f64::from(i * 3);
+        let cat = if i < 24 {
+            "harbour"
+        } else if i < 34 {
+            "cliff"
+        } else {
+            "marsh"
+        };
+        text.push_str(&format!("{a:.1},{b:.1},{cat}\n"));
+    }
+    std::fs::write(&csv, text).expect("categorical csv writes");
+
+    let mut live = Live::open_path(&csv, TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+
+    let cat_line = live.line_of("category");
+    assert_eq!(cat_line.median_text, "harbour");
+    assert_eq!(cat_line.range_text, "3");
+
+    let shapes = live.run_shapes(vec![Vec::new()]);
+    let mut painted = Vec::new();
+    for s in &shapes {
+        collect_texts(&s.shape, &mut painted);
+    }
+    assert!(
+        painted
+            .iter()
+            .any(|(t, r)| t == "harbour" && cat_line.line_rect.intersects(*r)),
+        "top value 'harbour' not painted in category line"
+    );
+    assert!(
+        painted
+            .iter()
+            .any(|(t, r)| t == "3" && cat_line.line_rect.intersects(*r)),
+        "distinct count '3' not painted in category line"
+    );
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "text column list line"),
+        None
+    );
+}
+
+#[test]
+fn a_fresh_documents_columns_view_opens_on_the_list() {
+    hermetic_home();
+    let root = TempDir::new("fresh-opens-list");
+    let data_dir = root.0.join("data");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    let data = data_dir.join(starts::HOUSING_FILE);
+    std::fs::write(&data, include_bytes!("data/california_housing.parquet")).expect("writes");
+
+    // 1. Fresh data file opens on Rows; columns view's first option in the switch is List.
+    let mut live = Live::open_path(&data, DEFAULT_SCREEN);
+    assert_eq!(live.app.grid_layout(), GridLayout::Rows);
+    assert_eq!(live.app.drawn_grid_layout(), GridLayout::Rows);
+    let switch = live
+        .doc()
+        .grid_layout_switch
+        .clone()
+        .expect("grid layout switch");
+    let words: Vec<&str> = switch.states.iter().map(|(s, _)| s.word()).collect();
+    assert_eq!(words, vec!["rows", "list", "charts"]);
+
+    let first_columns = switch
+        .states
+        .iter()
+        .find(|(s, _)| s.is_columns())
+        .map(|(s, _)| *s)
+        .expect("columns state");
+    assert_eq!(first_columns, GridLayout::List);
+
+    // 2. Saved fresh Protocol with a ran step opens on Rows in NodeView::Grid and
+    // lands on List when entering columns view, without writing into the Protocol folder.
+    let manifest = live
+        .app
+        .save_protocol(&live.ctx)
+        .expect("protocol to save")
+        .expect("protocol saved");
+    let folder = manifest.parent().expect("protocol folder").to_path_buf();
+
+    live.throw(first_columns);
+    assert_eq!(live.app.grid_layout(), GridLayout::List);
+    assert_eq!(live.app.drawn_grid_layout(), GridLayout::List);
+    assert!(!live.list().lines.is_empty());
+
+    let mut proto_live = Live::reopen_protocol(&manifest, TRANSPOSED_SCREEN);
+    assert!(proto_live.app.run_protocol(&proto_live.ctx));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while proto_live.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "run timed out");
+        std::thread::sleep(Duration::from_millis(20));
+        proto_live.run_shapes(vec![Vec::new()]);
+    }
+    proto_live.settle();
+    let before = files_under(&folder);
+
+    proto_live.click_grid_under("california_housing");
+    assert_eq!(proto_live.app.canvas_holds().view(), Some(NodeView::Grid));
+    assert_eq!(proto_live.app.grid_layout(), GridLayout::Rows);
+    proto_live.throw(GridLayout::List);
+    assert_eq!(proto_live.app.grid_layout(), GridLayout::List);
+    assert_eq!(proto_live.app.drawn_grid_layout(), GridLayout::List);
+    assert_eq!(proto_live.list().lines.len(), 9);
+    assert_eq!(files_under(&folder), before);
+}

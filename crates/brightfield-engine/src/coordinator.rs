@@ -194,6 +194,35 @@ impl Coordinator {
         self.session.interrupt_handle()
     }
 
+    /// Update the coordinator's interaction state and prepare any eligible
+    /// pre-aggregation cubes only for `only_marks`, deferring query execution
+    /// to selective presentation paths (such as wide column lists).
+    pub fn apply_state_for(
+        &mut self,
+        interaction: Interaction,
+        only_marks: &std::collections::HashSet<usize>,
+    ) -> Generation {
+        self.generation += 1;
+        match interaction {
+            Interaction::Select {
+                name,
+                contributor,
+                predicate,
+            } => self
+                .session
+                .prepare_selection_for(&name, contributor, predicate, only_marks),
+            Interaction::ClearSelect { name, contributor } => {
+                self.session.clear_selection_state(&name, contributor);
+            }
+            Interaction::SetParam { name, value } => self.session.set_param_state(&name, value),
+            Interaction::Navigate { plot, extent } => {
+                self.session
+                    .prepare_navigation_for(&plot.0, extent, only_marks);
+            }
+        }
+        self.generation
+    }
+
     /// Apply one interaction: bump the generation, push its predicate / value
     /// into DuckDB, and re-query every affected mark. Never filters a
     /// materialised batch client-side — the predicate is in the emitted SQL.

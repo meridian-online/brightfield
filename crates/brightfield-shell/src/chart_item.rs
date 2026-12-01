@@ -2082,6 +2082,10 @@ fn plot_switch_clip(
     ))
 }
 
+fn is_bare_sparkline(plot: &PlotHandle) -> bool {
+    plot.axes.x.is_none() && plot.rect.height <= f64::from(crate::column_list::LINE_HEIGHT)
+}
+
 fn draw_normalise_switches(
     doc: &ChartDoc,
     ui: &mut egui::Ui,
@@ -2093,6 +2097,9 @@ fn draw_normalise_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
+        if is_bare_sparkline(plot) {
+            continue;
+        }
         let Some(group) = plot.group_column.as_deref() else {
             continue;
         };
@@ -2285,6 +2292,9 @@ fn draw_regions_switches(
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
+        if is_bare_sparkline(plot) {
+            continue;
+        }
         if !live.offers_regions_switch(plot) {
             continue;
         }
@@ -2406,7 +2416,9 @@ fn draw_scale_switches(
 /// logical pixels), if any.
 pub(crate) fn plot_at(plots: &[PlotHandle], p: kurbo::Point) -> Option<usize> {
     plots.iter().position(|plot| {
-        p.x >= plot.rect.x
+        plot.rect.width > 0.0
+            && plot.rect.height > 0.0
+            && p.x >= plot.rect.x
             && p.x <= plot.rect.x + plot.rect.width
             && p.y >= plot.rect.y
             && p.y <= plot.rect.y + plot.rect.height

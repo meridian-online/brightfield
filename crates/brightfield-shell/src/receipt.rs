@@ -261,6 +261,47 @@ pub fn receipt_lines(profile: &ColumnProfile) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// One-line `(valid_share, median_or_top, range_or_distinct)` summary for a
+/// column list line, reusing the same temporal resolution, numeric rounding,
+/// and text fallbacks as [`receipt_lines`].
+#[must_use]
+pub fn list_summary(profile: &ColumnProfile) -> (String, String, String) {
+    let valid = valid_share_text(profile);
+    if let Some(moments) = &profile.moments {
+        let median = if moments.median.is_nan() {
+            dash()
+        } else {
+            format_value(moments.median)
+        };
+        let (lo, hi) = range_text(profile);
+        let range = if lo.is_empty() || hi.is_empty() {
+            dash()
+        } else {
+            format!("{lo} to {hi}")
+        };
+        return (valid, median, range);
+    }
+    if let Some(temporal) = &profile.temporal {
+        let res = temporal_resolution(profile);
+        let median = format_temporal(&temporal.median, res);
+        let (lo, hi) = range_text(profile);
+        let range = if lo.is_empty() || hi.is_empty() {
+            dash()
+        } else {
+            format!("{lo} to {hi}")
+        };
+        return (valid, median, range);
+    }
+    let top = profile
+        .top
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(dash, single_line);
+    let distinct = distinct_text(profile.non_null, profile.distinct);
+    (valid, top, distinct)
+}
+
 fn name_font() -> egui::FontId {
     egui::FontId::proportional(typography::UI_SIZE)
 }

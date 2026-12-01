@@ -1023,6 +1023,9 @@ pub struct ChartDoc {
     /// **Full chart-row geometry** recorded by `column_rows` on the last frame,
     /// in the active sort order.
     pub column_rows_drawn: Vec<crate::column_rows::ChartRowDrawn>,
+    /// **Column list geometry** recorded by `column_list` on the last frame
+    /// when in List layout.
+    pub column_list_drawn: Option<crate::column_list::ColumnListDrawn>,
     /// **Per-plot re-homed target rects** in window coordinates for plots drawn
     /// inside `pane_views.second` in sorted or custom row layouts. Indexed
     /// identically to `composed.plots`. When empty, `PaneViews::moved` applies
@@ -1288,6 +1291,7 @@ pub struct ChartDoc {
     /// scrolls it. See [`crate::dashboard::row_stack_extent`].
     min_page_height: f32,
     column_tile_height: Option<f32>,
+    plot_placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     /// How this document's picture was chosen, when a chart kind chose it —
     /// see [`Authored`]. Written by the open-a-data-file path, cleared by
     /// [`ChartDoc::open`] with the rest of the outgoing document's state.
@@ -1706,6 +1710,7 @@ impl ChartDoc {
             column_heading_strip: None,
             transposed_rows: Vec::new(),
             column_rows_drawn: Vec::new(),
+            column_list_drawn: None,
             rehomed_plots: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1724,6 +1729,7 @@ impl ChartDoc {
             stacked_tiles: None,
             min_page_height: 0.0,
             column_tile_height: None,
+            plot_placements: None,
             page_widths: (
                 crate::dashboard::HERO_WIDTH as f32,
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1801,6 +1807,7 @@ impl ChartDoc {
             column_heading_strip: None,
             transposed_rows: Vec::new(),
             column_rows_drawn: Vec::new(),
+            column_list_drawn: None,
             rehomed_plots: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1819,6 +1826,7 @@ impl ChartDoc {
             stacked_tiles: None,
             min_page_height: 0.0,
             column_tile_height: None,
+            plot_placements: None,
             page_widths: (
                 crate::dashboard::HERO_WIDTH as f32,
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1923,6 +1931,7 @@ impl ChartDoc {
         self.stacked_tiles = None;
         self.min_page_height = 0.0;
         self.column_tile_height = None;
+        self.plot_placements = None;
         self.page_widths = (
             crate::dashboard::HERO_WIDTH as f32,
             crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1948,6 +1957,7 @@ impl ChartDoc {
         self.column_heading_strip = None;
         self.transposed_rows = Vec::new();
         self.column_rows_drawn = Vec::new();
+        self.column_list_drawn = None;
         self.rehomed_plots = Vec::new();
         self.gesture_latched = false;
         self.gesture_ink = None;
@@ -2026,6 +2036,7 @@ impl ChartDoc {
     /// Put a live, session-holding dashboard behind this document — the boot
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
+        self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
     }
 
@@ -3066,7 +3077,8 @@ impl ChartDoc {
         let widths =
             live.set_page_widths(f64::from(self.page_widths.0), f64::from(self.page_widths.1));
         let tile_height = live.set_column_tile_height(self.column_tile_height.map(f64::from));
-        if !live.set_viewport(box_) && !bound && !widths && !tile_height {
+        let placements = live.set_plot_placements(self.plot_placements.clone());
+        if !live.set_viewport(box_) && !bound && !widths && !tile_height && !placements {
             return false;
         }
         self.activity.begin(Activity::EngineQuery);
@@ -4347,6 +4359,7 @@ impl ChartDoc {
         self.table_drawn = None;
         self.tables_filed = 0;
         self.column_rows_drawn.clear();
+        self.column_list_drawn = None;
         self.rehomed_plots.clear();
     }
 
@@ -5116,6 +5129,15 @@ impl ChartDoc {
         self.column_tile_height = height;
     }
 
+    /// Set partial/re-homed per-plot placements for scoped list/wide-grid
+    /// compositions (`None` restores standard full composition).
+    pub(crate) fn set_plot_placements(
+        &mut self,
+        placements: Option<Vec<crate::pipeline::PlotPlacement>>,
+    ) {
+        self.plot_placements = placements;
+    }
+
     /// Window-space rect where plot `index` is drawn, respecting per-plot
     /// re-homing in [`Self::rehomed_plots`] when active.
     #[must_use]
@@ -5127,6 +5149,9 @@ impl ChartDoc {
     ) -> egui::Rect {
         if let Some(Some(rect)) = self.rehomed_plots.get(index) {
             return *rect;
+        }
+        if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
+            return egui::Rect::NOTHING;
         }
         plot_window_rect(page, self.pane_views, plot)
     }
@@ -5197,6 +5222,7 @@ impl ChartDoc {
                 contrib.0.clone_from(next);
             }
         }
+        let _ = live.set_plot_placements(self.plot_placements.clone());
         self.activity.begin(Activity::EngineQuery);
         let presented = live.present();
         self.activity.end(Activity::EngineQuery);
@@ -5217,8 +5243,12 @@ impl ChartDoc {
     /// column tiles drawn in the grid's columns view. Passing `None` restores
     /// any prior transient overrides without mutating saved specs or pending edits.
     pub fn sync_grid_scales(&mut self, view: Option<(GridScale, usize, &[ColumnProfile])>) -> bool {
-        if self.drawn_over.is_some() || self.tile_columns.is_empty() || self.version_shown.is_some()
-        {
+        if self.drawn_over.is_some() || self.version_shown.is_some() {
+            return false;
+        }
+        if view.is_none() && self.tile_columns.len() <= crate::pipeline::WIDE_GRID_TILE_LIMIT {
+            self.plot_placements = None;
+        } else if view.is_some() && self.tile_columns.is_empty() {
             return false;
         }
         let Some(live) = self.live.as_mut() else {
@@ -5229,6 +5259,13 @@ impl ChartDoc {
         }
         let mut targets = BTreeMap::new();
         if let Some((chosen, skip, table)) = view {
+            let moments_by_col: std::collections::HashMap<
+                &str,
+                Option<&brightfield_engine::ColumnMoments>,
+            > = table
+                .iter()
+                .map(|p| (p.name.as_str(), p.moments.as_ref()))
+                .collect();
             for (i, facts) in self.tile_columns.iter().enumerate().skip(skip) {
                 let Some(plot) = self.composed.plots.get(i) else {
                     continue;
@@ -5248,10 +5285,10 @@ impl ChartDoc {
                 let Some(key) = plot_scale_key(axis) else {
                     continue;
                 };
-                let moments = table
-                    .iter()
-                    .find(|p| p.name == facts.column)
-                    .and_then(|p| p.moments.as_ref())
+                let moments = moments_by_col
+                    .get(facts.column.as_str())
+                    .copied()
+                    .flatten()
                     .or(facts.moments.as_ref());
                 let resolved = crate::grid_scale::resolve(chosen, moments);
                 targets.insert(
@@ -5260,7 +5297,9 @@ impl ChartDoc {
                 );
             }
         }
-        if !live.apply_grid_scales(&targets) {
+        let scales_changed = live.apply_grid_scales(&targets);
+        let placements_changed = live.set_plot_placements(self.plot_placements.clone());
+        if !scales_changed && !placements_changed {
             return false;
         }
         self.activity.begin(Activity::EngineQuery);

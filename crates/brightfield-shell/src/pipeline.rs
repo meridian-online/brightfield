@@ -28,7 +28,7 @@
 //! single ~2048-row chunk draws all its rows, and an assembly that cannot
 //! proceed fails loudly by name rather than silently drawing the first chunk.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use arrow::record_batch::RecordBatch;
@@ -62,13 +62,14 @@ use brightfield_render::scale::{
 };
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, compose_dashboard, draw_plot, plot_axis_targets,
+    colour_reverse_applies, compose_dashboard, draw_plot_with_appearance, plot_axis_targets,
     unrestorable_under_sampling, why_drew_nothing, written_ends_held, ChartData, DrawnPlot,
     UnsampledDomains,
 };
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
 };
+pub use brightfield_render::PlotAppearance;
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
     analyse_spec, build_brushable_bindings, BrushKind, ChannelField, ComponentPath, SpecAnalysis,
@@ -1243,6 +1244,54 @@ pub struct LiveDashboard {
     /// grid's columns view overrode them, keyed by `(plot_path, attr_key)`.
     /// `None` records that no attribute stood there.
     grid_scale_saved: BTreeMap<(String, String), Option<SpecValue>>,
+    /// Per-plot placement override for scoped partial composition in list/wide
+    /// grid modes. `None` composes every plot from the spec layout.
+    plot_placements: Option<Vec<PlotPlacement>>,
+    /// Uncapped per-mark SQL-keyed result cache used during scoped composition
+    /// so unchanged ghost/contributor marks and previously queried visible marks
+    /// avoid redundant DuckDB execution.
+    mark_cache: Vec<Option<(String, Vec<RecordBatch>)>>,
+    /// Session sample rate last held when `mark_cache` was populated.
+    mark_cache_sample: Option<SampleRate>,
+}
+
+/// Per-plot placement instruction for partial/re-homed compositions such as
+/// column lists: draw the hero at its spec rect, draw an on-screen tile at an
+/// explicit size and appearance, or skip composing and querying an off-screen
+/// plot while keeping `Composed::plots` indices aligned with tile columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlotPlacement {
+    /// Compose at the spec's hero rect with full appearance.
+    Hero,
+    /// Re-home into the grid pane at exact logical `(width, height)` with the
+    /// chosen appearance.
+    Tile {
+        width: f32,
+        height: f32,
+        appearance: PlotAppearance,
+    },
+    /// Off screen: skip query and composition, emitting a zero-sized stub
+    /// [`PlotHandle`].
+    Skip,
+}
+
+/// Maximum tile count above which wide tables switch to viewport-scoped
+/// plot composition even in `Rows` and `Charts` modes.
+pub const WIDE_GRID_TILE_LIMIT: usize = 24;
+
+/// Build hero-only placements for wide generated dashboards when no tile list
+/// or chart grid is on screen (`None` for ordinary tables up to
+/// [`WIDE_GRID_TILE_LIMIT`]).
+#[must_use]
+pub(crate) fn wide_hero_placements(plot_len: usize, has_hero: bool) -> Option<Vec<PlotPlacement>> {
+    if plot_len <= WIDE_GRID_TILE_LIMIT {
+        return None;
+    }
+    let mut placements = vec![PlotPlacement::Skip; plot_len];
+    if has_hero && plot_len > 0 {
+        placements[0] = PlotPlacement::Hero;
+    }
+    Some(placements)
 }
 
 /// Target value for an ephemeral grid columns-view attribute override.
@@ -1254,6 +1303,11 @@ pub(crate) enum GridAttrTarget {
     /// Override a plot attribute (such as `xLabel: null`) explicitly.
     Value(Option<SpecValue>),
 }
+
+type ExecutedMarks = (
+    Vec<Result<Vec<RecordBatch>, EngineError>>,
+    Vec<Option<MarkFacts>>,
+);
 
 /// What each plot's axes are drawn at, keyed by plot node path.
 pub type ViewExtents = HashMap<String, ViewExtent>;
@@ -1308,6 +1362,9 @@ impl LiveDashboard {
             column_stacked: false,
             column_tile_height: None,
             grid_scale_saved: BTreeMap::new(),
+            plot_placements: None,
+            mark_cache: Vec::new(),
+            mark_cache_sample: None,
         })))
     }
 
@@ -1374,6 +1431,9 @@ impl LiveDashboard {
             column_stacked: false,
             column_tile_height: None,
             grid_scale_saved: BTreeMap::new(),
+            plot_placements: None,
+            mark_cache: Vec::new(),
+            mark_cache_sample: None,
         })))
     }
 
@@ -1553,6 +1613,55 @@ impl LiveDashboard {
             return false;
         }
         self.column_tile_height = normalized;
+        true
+    }
+
+    /// Clear cached per-mark query results when underlying session tables,
+    /// sample rates, or specs change.
+    pub(crate) fn invalidate_mark_cache(&mut self) {
+        self.mark_cache.clear();
+        self.mark_cache_sample = self.coordinator.session().sample();
+    }
+
+    /// Current partial/re-homed per-plot placement instructions, when active.
+    #[must_use]
+    pub(crate) fn plot_placements(&self) -> Option<&[PlotPlacement]> {
+        self.plot_placements.as_deref()
+    }
+
+    /// Set partial/re-homed per-plot placement instructions, returning whether
+    /// any active placement changed enough to require re-composing.
+    pub(crate) fn set_plot_placements(&mut self, next: Option<Vec<PlotPlacement>>) -> bool {
+        let same = match (&self.plot_placements, &next) {
+            (None, None) => true,
+            (Some(a), Some(b)) if a.len() == b.len() => {
+                a.iter().zip(b).all(|(x, y)| match (x, y) {
+                    (PlotPlacement::Hero, PlotPlacement::Hero)
+                    | (PlotPlacement::Skip, PlotPlacement::Skip) => true,
+                    (
+                        PlotPlacement::Tile {
+                            width: w1,
+                            height: h1,
+                            appearance: a1,
+                        },
+                        PlotPlacement::Tile {
+                            width: w2,
+                            height: h2,
+                            appearance: a2,
+                        },
+                    ) => a1 == a2 && (*w1 - *w2).abs() < 0.25 && (*h1 - *h2).abs() < 0.25,
+                    _ => false,
+                })
+            }
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        if next.is_none() {
+            self.invalidate_mark_cache();
+        }
+        self.plot_placements = next;
         true
     }
 
@@ -1749,6 +1858,66 @@ impl LiveDashboard {
 
         self.spec = new_spec;
         self.hide_raw_columns();
+        self.invalidate_mark_cache();
+    }
+
+    fn execute_for_present(&mut self) -> ExecutedMarks {
+        let mark_count = collect_marks(&self.spec).len();
+        let Some(placements) = self.plot_placements.as_deref() else {
+            let results = self.coordinator.session_mut().execute_all();
+            let facts = unsampled_facts(self.coordinator.session_mut(), results.len());
+            return (results, facts);
+        };
+
+        let active_marks = active_marks_for_placements(&self.spec, placements);
+        let current_sample = self.coordinator.session().sample();
+        if self.mark_cache_sample != current_sample || self.mark_cache.len() != mark_count {
+            self.mark_cache.clear();
+            self.mark_cache.resize(mark_count, None);
+            self.mark_cache_sample = current_sample;
+        }
+
+        let mut results = Vec::with_capacity(mark_count);
+        let mut facts = Vec::with_capacity(mark_count);
+        for mi in 0..mark_count {
+            if !active_marks.contains(&mi) {
+                results.push(Ok(Vec::new()));
+                facts.push(None);
+                continue;
+            }
+            let sql = self.coordinator.session().emitted_sql_for_mark(mi).ok();
+            let cached = sql.as_deref().and_then(|s| {
+                self.mark_cache[mi]
+                    .as_ref()
+                    .filter(|(cached_sql, _)| cached_sql == s)
+                    .map(|(_, batches)| batches.clone())
+            });
+            let result = match cached {
+                Some(hit) => Ok(hit),
+                None => {
+                    let fresh = self.coordinator.session_mut().execute_mark(mi);
+                    match (&fresh, sql) {
+                        (Ok(batches), Some(s)) => {
+                            self.mark_cache[mi] = Some((s, batches.clone()));
+                        }
+                        (Err(_), _) => self.mark_cache[mi] = None,
+                        _ => {}
+                    }
+                    fresh
+                }
+            };
+            results.push(result);
+            let fact = match self.coordinator.session_mut().unsampled_mark_facts(mi) {
+                None => None,
+                Some(Ok(f)) => Some(f),
+                Some(Err(e)) => {
+                    eprintln!("warning: unsampled facts for mark {mi}: {e}");
+                    None
+                }
+            };
+            facts.push(fact);
+        }
+        (results, facts)
     }
 
     /// Composite the CURRENT materialisation into a dashboard scene — the first
@@ -1768,12 +1937,7 @@ impl LiveDashboard {
     ///
     /// As [`compose_spec`] (returns `Err` when nothing renders).
     pub fn present(&mut self) -> Result<Composed, String> {
-        let results = self.coordinator.session_mut().execute_all();
-        // Gathered on the SAME path as the first paint, not only there: a
-        // re-present after a brush that dropped the facts would erase the
-        // notice on the first gesture and leave a sampled picture looking
-        // complete.
-        let facts = unsampled_facts(self.coordinator.session_mut(), results.len());
+        let (results, facts) = self.execute_for_present();
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
         let beyond = marks_beyond_frame(self.coordinator.session(), &self.spec, results.len());
@@ -1785,16 +1949,20 @@ impl LiveDashboard {
         // drives a brush through exactly this second call and reads a moved
         // count back.
         let rows = compute_row_count(self.coordinator.session(), &self.spec);
-        let layout_spec = self.column_tile_height.and_then(|tile_h| {
-            (self.viewport.height > 0.0).then(|| {
-                spec_with_column_tile_height(
-                    &self.spec,
-                    self.column_stacked,
-                    tile_h,
-                    self.viewport.height,
-                )
+        let layout_spec = if self.plot_placements.is_none() {
+            self.column_tile_height.and_then(|tile_h| {
+                (self.viewport.height > 0.0).then(|| {
+                    spec_with_column_tile_height(
+                        &self.spec,
+                        self.column_stacked,
+                        tile_h,
+                        self.viewport.height,
+                    )
+                })
             })
-        });
+        } else {
+            None
+        };
         let mut composed = compose_from_results_with_layout(
             &self.spec,
             layout_spec.as_ref(),
@@ -1807,6 +1975,7 @@ impl LiveDashboard {
             self.viewport,
             self.mode,
             Some(self.coordinator.session()),
+            self.plot_placements.as_deref(),
         )?
         .with_diagnostics(self.diagnostics.clone())
         .with_row_count(rows);
@@ -1836,10 +2005,15 @@ impl LiveDashboard {
         // caller today materialises during an open, before a document is
         // attached and so before any region run has started.
         self.regions.stop_all();
-        self.coordinator
+        let res = self
+            .coordinator
             .session_mut()
             .materialise_source(name, budget_bytes)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        if res.is_ok() {
+            self.invalidate_mark_cache();
+        }
+        res
     }
 
     /// Compose `source` from here on, over this dashboard's session and the
@@ -1866,11 +2040,13 @@ impl LiveDashboard {
         self.column_stacked = false;
         self.column_tile_height = None;
         self.grid_scale_saved.clear();
+        self.plot_placements = None;
         self.hide_raw_columns();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
             self.coordinator.session_mut().set_sample(rate);
         }
+        self.invalidate_mark_cache();
         Ok(())
     }
 
@@ -1947,7 +2123,12 @@ impl LiveDashboard {
             }
             _ => None,
         };
-        self.coordinator.apply(interaction);
+        if let Some(placements) = &self.plot_placements {
+            let active = active_marks_for_placements(&self.spec, placements);
+            self.coordinator.apply_state_for(interaction, &active);
+        } else {
+            self.coordinator.apply(interaction);
+        }
         // The ceiling policy is asked again HERE, after the extent has landed
         // on the session but before the re-query it governs: a settled
         // navigation is the gesture that changes what is inside the frame,
@@ -1996,6 +2177,7 @@ impl LiveDashboard {
                 .session_mut()
                 .set_navigation_extent(&key, previous);
             self.coordinator.session_mut().set_sample(previous_sample);
+            self.invalidate_mark_cache();
         }
         composed
     }
@@ -2055,6 +2237,7 @@ impl LiveDashboard {
     pub fn set_sample(&mut self, sample: Option<SampleRate>) {
         self.sample_is_automatic = false;
         self.coordinator.session_mut().set_sample(sample);
+        self.invalidate_mark_cache();
     }
 
     /// The live coordinator, for surfaces that read the session directly (a grid
@@ -2646,6 +2829,9 @@ fn hero_bound_spacer(spec: &mut Spec) -> Option<&mut SpaceNode> {
 /// scales the gesture inverted through.
 fn ink_committed_selections(composed: &mut Composed, session: &Session) {
     for plot in &mut composed.plots {
+        if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
+            continue;
+        }
         let held = plot_selection(session, plot);
         // Raster-local, so the shell's press-inside-the-committed-rectangle
         // test — `chart_item::drive_gestures` — can compare it directly
@@ -2918,6 +3104,61 @@ fn marks_beyond_frame(session: &Session, spec: &Spec, marks: usize) -> Vec<bool>
     out
 }
 
+fn active_marks_for_placements(spec: &Spec, placements: &[PlotPlacement]) -> HashSet<usize> {
+    let groups = collect_plot_groups(spec);
+    let plot_nodes = collect_plot_nodes(spec);
+    let mut active = HashSet::new();
+    for (pi, (path, _)) in plot_nodes.iter().enumerate() {
+        if placements.get(pi).copied() == Some(PlotPlacement::Skip) {
+            continue;
+        }
+        if let Some(group) = groups.iter().find(|g| g.plot_path == *path) {
+            active.extend(group.mark_indices.iter().copied());
+        }
+    }
+    active
+}
+
+fn skipped_plot_handle(
+    plot_path: &str,
+    mark_indices: &[usize],
+    kinds: &[MarkKind],
+    channel_maps: &[ChannelMap],
+    ink: ChartInk,
+) -> PlotHandle {
+    let plot_marks: Vec<MarkKind> = mark_indices.iter().map(|&mi| kinds[mi]).collect();
+    let x_column = mark_indices
+        .iter()
+        .find_map(|&mi| channel_maps.get(mi).and_then(|c| c.get(Channel::X)))
+        .map(str::to_string);
+    let y_column = mark_indices
+        .iter()
+        .find_map(|&mi| channel_maps.get(mi).and_then(|c| c.get(Channel::Y)))
+        .map(str::to_string);
+    PlotHandle {
+        path: plot_path.to_string(),
+        rect: Rect::new(-1.0, -1.0, 0.0, 0.0),
+        scales: ScaleSet::in_ink(ink),
+        layout: ChartLayout::new(0.0, 0.0),
+        marks: plot_marks,
+        gesture: None,
+        committed_rect: None,
+        x_column,
+        y_column,
+        group_column: None,
+        stack_offset: StackOffset::default(),
+        sample: None,
+        rows_past: PastEnds::default(),
+        hover: None,
+        navigated_empty: false,
+        fill_column: None,
+        legend_declared: false,
+        legend_below: None,
+        legend_right: None,
+        axes: PlotAxes::default(),
+    }
+}
+
 /// Build the composited dashboard from a spec and its per-mark execution
 /// results. Shared by the one-shot [`compose`] path and the live
 /// [`LiveDashboard`] re-query seam, so a re-composite after an interaction takes
@@ -2954,6 +3195,7 @@ fn compose_from_results(
         viewport,
         mode,
         session,
+        None,
     )
 }
 
@@ -2978,6 +3220,7 @@ fn compose_from_results_with_layout(
     // — every unit test below — which simply leaves the empty-under-navigation
     // fallback unreachable, same as today.
     session: Option<&Session>,
+    plot_placements: Option<&[PlotPlacement]>,
 ) -> Result<Composed, String> {
     // One canvas for the whole composition, resolved once here: every plot's
     // scene and the page they are placed on take the same answer, so a plot
@@ -3061,21 +3304,61 @@ fn compose_from_results_with_layout(
             .map(|p| p.path.clone())
             .collect()
     });
+    let tile_atlas_x = plot_placements.map_or(0.0, |ps| {
+        let hero_right = placed
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| matches!(ps.get(*i), Some(PlotPlacement::Hero)))
+            .map(|(_, p)| p.rect.x + p.rect.width)
+            .fold(0.0_f64, f64::max);
+        if hero_right > 0.0 {
+            hero_right + 8.0
+        } else {
+            0.0
+        }
+    });
     let mut passes = 0;
     let (placements, plots) = loop {
         passes += 1;
         // Own each plot's scene; place them below.
         let mut placements: Vec<(f64, f64, Scene)> = Vec::new();
         let mut plots: Vec<PlotHandle> = Vec::new();
-        for plot in &placed {
-            let (rect, legend_right) = if carved.contains(&plot.path) {
-                let (rect, band) = crate::legend::carve_right(plot.rect);
-                (rect, Some(band))
-            } else {
-                (plot.rect, None)
-            };
+        let mut tile_atlas_y = 0.0_f64;
+        for (plot_idx, plot) in placed.iter().enumerate() {
+            let placement = plot_placements.and_then(|ps| ps.get(plot_idx).copied());
             let Some(group) = groups.iter().find(|g| g.plot_path == plot.path) else {
                 continue;
+            };
+            if placement == Some(PlotPlacement::Skip) {
+                plots.push(skipped_plot_handle(
+                    &plot.path,
+                    &group.mark_indices,
+                    &kinds,
+                    &channel_maps,
+                    ink,
+                ));
+                continue;
+            }
+            let appearance = match placement {
+                Some(PlotPlacement::Tile { appearance, .. }) => appearance,
+                _ => PlotAppearance::Full,
+            };
+            let (rect, legend_right) = match placement {
+                Some(PlotPlacement::Tile { width, height, .. }) => {
+                    let r = Rect::new(
+                        tile_atlas_x,
+                        tile_atlas_y,
+                        f64::from(width.max(1.0)),
+                        f64::from(height.max(1.0)),
+                    );
+                    tile_atlas_y += r.height + 2.0;
+                    (r, None)
+                }
+                _ if carved.contains(&plot.path) => {
+                    let (rect, band) = crate::legend::carve_right(plot.rect);
+                    (rect, Some(band))
+                }
+                _ => (plot.rect, None),
             };
 
             // The extent this plot is navigated to, if any — read from the ONE
@@ -3384,19 +3667,36 @@ fn compose_from_results_with_layout(
                 FixedEnds::default()
             };
 
-            let plot_sample = chart_data.iter().find_map(|d| d.sample);
-            let margins = rows_past_band_margins(
-                sample_band_margins(
-                    grow_margins_at(
-                        Margins::default().with_declared(declared_margins),
-                        &titles,
-                        rect.width,
+            let sparkline = appearance == PlotAppearance::Sparkline;
+            let titles = if sparkline {
+                brightfield_render::title::ResolvedTitles::default()
+            } else {
+                titles
+            };
+            let plot_sample = (!sparkline)
+                .then(|| chart_data.iter().find_map(|d| d.sample))
+                .flatten();
+            let margins = if sparkline {
+                Margins {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                }
+            } else {
+                rows_past_band_margins(
+                    sample_band_margins(
+                        grow_margins_at(
+                            Margins::default().with_declared(declared_margins),
+                            &titles,
+                            rect.width,
+                        ),
+                        plot_sample.is_some(),
                     ),
-                    plot_sample.is_some(),
-                ),
-                &titles,
-                counted_axes,
-            );
+                    &titles,
+                    counted_axes,
+                )
+            };
             let layout =
                 ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
             for d in &mut chart_data {
@@ -3508,7 +3808,7 @@ fn compose_from_results_with_layout(
                 mut scene,
                 scales,
                 blank,
-            } = draw_plot(
+            } = draw_plot_with_appearance(
                 &refs,
                 false,
                 &titles,
@@ -3522,6 +3822,7 @@ fn compose_from_results_with_layout(
                 &colour_override,
                 colour_reverse,
                 ink,
+                appearance,
             );
             // A layer that had rows and put no ink down leaves a plot with axes
             // and nothing in them unless it is named; the note says which mark
@@ -3537,25 +3838,29 @@ fn compose_from_results_with_layout(
             // A line over a `DATE` axis draws its days one band apart; when the
             // days are not evenly spaced the note says the gaps are not to scale.
             let uneven = uneven_days(&refs, &plot_marks, &scales);
-            // Where the axes just drawn put their title, labels and line, taken
-            // from the routine that drew them and kept on the plot's handle.
-            let axes = plot_axis_targets(&refs, &titles, tick_counts, &tick_formats, &scales);
-            // The rows past each end the draw held at the file's numbers, counted
-            // over the marks that draw rows and drawn at that end. Taken here, on
-            // every composition, so a re-present after a brush counts the rows the
-            // brush left.
-            let counted: Vec<&ChartData<'_>> = refs
-                .iter()
-                .zip(&counts_rows)
-                .filter_map(|(entry, &counts)| counts.then_some(*entry))
-                .collect();
-            let rows_past = count_rows_past(
-                &counted,
-                &scales,
-                written_ends_held(&plot_pins, &refs, &scales),
-            );
-            render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
-            drop(counted);
+            let (axes, rows_past) = if sparkline {
+                (PlotAxes::default(), PastEnds::default())
+            } else {
+                // Where the axes just drawn put their title, labels and line, taken
+                // from the routine that drew them and kept on the plot's handle.
+                let axes = plot_axis_targets(&refs, &titles, tick_counts, &tick_formats, &scales);
+                // The rows past each end the draw held at the file's numbers, counted
+                // over the marks that draw rows and drawn at that end. Taken here, on
+                // every composition, so a re-present after a brush counts the rows the
+                // brush left.
+                let counted: Vec<&ChartData<'_>> = refs
+                    .iter()
+                    .zip(&counts_rows)
+                    .filter_map(|(entry, &counts)| counts.then_some(*entry))
+                    .collect();
+                let rows_past = count_rows_past(
+                    &counted,
+                    &scales,
+                    written_ends_held(&plot_pins, &refs, &scales),
+                );
+                render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
+                (axes, rows_past)
+            };
             drop(refs);
             drop(chart_data);
 
@@ -3686,7 +3991,8 @@ fn compose_from_results_with_layout(
         carved = drawn;
     };
 
-    if placements.is_empty() {
+    let any_active = plot_placements.is_none_or(|ps| ps.iter().any(|p| *p != PlotPlacement::Skip));
+    if placements.is_empty() && any_active {
         // Carry the reasons out with the failure. When EVERY mark is refused
         // there is no composition to hang [`Composed::mark_faults`] on, and
         // this is exactly the case where the reasons matter most — a bare "no
@@ -3706,16 +4012,33 @@ fn compose_from_results_with_layout(
         });
     }
 
-    let width = placed
-        .iter()
-        .map(|p| p.rect.x + p.rect.width)
-        .fold(0.0_f64, f64::max)
-        .ceil() as u32;
-    let height = placed
-        .iter()
-        .map(|p| p.rect.y + p.rect.height)
-        .fold(0.0_f64, f64::max)
-        .ceil() as u32;
+    let (width, height) = if plot_placements.is_some() {
+        let w = plots
+            .iter()
+            .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
+            .map(|p| p.rect.x + p.rect.width)
+            .fold(1.0_f64, f64::max)
+            .ceil() as u32;
+        let h = plots
+            .iter()
+            .filter(|p| p.rect.width > 0.0 && p.rect.height > 0.0)
+            .map(|p| p.rect.y + p.rect.height)
+            .fold(1.0_f64, f64::max)
+            .ceil() as u32;
+        (w, h)
+    } else {
+        let w = placed
+            .iter()
+            .map(|p| p.rect.x + p.rect.width)
+            .fold(0.0_f64, f64::max)
+            .ceil() as u32;
+        let h = placed
+            .iter()
+            .map(|p| p.rect.y + p.rect.height)
+            .fold(0.0_f64, f64::max)
+            .ceil() as u32;
+        (w, h)
+    };
 
     let refs2: Vec<(f64, f64, &Scene)> = placements.iter().map(|(x, y, s)| (*x, *y, s)).collect();
     let scene = compose_dashboard(f64::from(width), f64::from(height), &refs2, ink);

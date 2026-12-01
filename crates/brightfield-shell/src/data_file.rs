@@ -880,6 +880,13 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         (live, columns, dashboard, spec)
     };
 
+    if let Some(placements) = crate::pipeline::wide_hero_placements(
+        dashboard.tiles().len(),
+        dashboard.hero_index().is_some(),
+    ) {
+        let _ = live.set_plot_placements(Some(placements));
+    }
+
     let at = std::time::Instant::now();
     let (composed, composition) = if options.count_scans {
         live.present_counting_scans()
