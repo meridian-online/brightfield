@@ -397,9 +397,20 @@ fn statement_spans(sql: &str) -> Vec<StatementSpan> {
             b'\'' | b'"' | b'`' => {
                 first_code.get_or_insert(i);
                 let quote = b;
+                let is_escape_str = quote == b'\''
+                    && i >= 1
+                    && bytes[i - 1].eq_ignore_ascii_case(&b'e')
+                    && (i == 1 || !(bytes[i - 2].is_ascii_alphanumeric() || bytes[i - 2] == b'_'));
                 let start = i;
                 i += 1;
                 while i < bytes.len() {
+                    if is_escape_str && bytes[i] == b'\\' {
+                        i += 1;
+                        if i < bytes.len() {
+                            i += sql[i..].chars().next().unwrap().len_utf8();
+                        }
+                        continue;
+                    }
                     if bytes[i] == quote {
                         i += 1;
                         if i < bytes.len() && bytes[i] == quote {
@@ -607,12 +618,21 @@ mod tests {
             skip_built_in_installs("SELECT 1;\nINSTALL spatial"),
             "SELECT 1;\n               "
         );
-        // Non-built-in, FORCE, other repo, and string literals are left untouched.
+        // Non-built-in, FORCE, other repo, and string literals (including E'' escape strings)
+        // are left untouched.
         let untouched = "SELECT 'INSTALL spatial;'; FORCE INSTALL spatial; INSTALL h3; INSTALL spatial FROM community;";
         assert!(matches!(
             skip_built_in_installs(untouched),
             Cow::Borrowed(_)
         ));
+        assert!(matches!(
+            skip_built_in_installs("SELECT E'\\'; INSTALL spatial; ' AS x"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            skip_built_in_installs("SELECT E'\\\\'; INSTALL spatial;"),
+            "SELECT E'\\\\';                 "
+        );
     }
 
     #[test]
