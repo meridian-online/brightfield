@@ -34,9 +34,6 @@ const MAX_SYMLINK_DEPTH: usize = 16;
 /// The maximum directories visited while expanding a glob source pattern.
 const MAX_GLOB_DIRS: usize = 4096;
 
-/// SQL words after which a single-quoted string literal names a source file or database.
-const SOURCE_WORDS: [&str; 5] = ["from", "join", "attach", "exists", "load"];
-
 /// SQL scalar functions whose arguments may contain `FROM` before a non-file string literal
 /// (for example `TRIM(' ' FROM 'abc')` or `SUBSTRING('abc' FROM 'a')`).
 const EXPRESSION_FROM_FUNCTIONS: [&str; 8] = [
@@ -471,9 +468,10 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
     }
 }
 
-/// Scan one SQL file for input sources, record inside `COPY ... TO` / `EXPORT DATABASE` targets
-/// in `produced`, and also check literals `protocol_archive::file_literals` finds (such as
-/// `COPY ... TO`, `EXPORT DATABASE`, or named options carrying an outside path;
+/// Scan one SQL file in statement order: record inside `COPY ... TO` / `EXPORT DATABASE` targets
+/// and writable inside `ATTACH` databases in `produced`, classify input sources, and check
+/// literals `protocol_archive::file_literals` finds (such as outside `COPY ... TO`,
+/// `EXPORT DATABASE`, or named options carrying an outside path;
 /// `an_outside_copy_output_or_step_sql_is_a_blocker`) so Share refuses a Protocol the archive
 /// opener would refuse.
 fn collect_sql_file(
@@ -484,32 +482,55 @@ fn collect_sql_file(
 ) -> Result<(), String> {
     let text =
         std::fs::read_to_string(sql_path).map_err(|e| format!("{}: {e}", sql_path.display()))?;
-    let source_literals = sql_source_literals(&text);
-    let source_set: HashSet<&str> = source_literals.iter().map(String::as_str).collect();
-    for literal in &source_literals {
-        classify_source(canonical_dir, Path::new(""), literal, produced, builder);
-    }
-    for (output, is_dir) in sql_output_literals(&text) {
-        if matches!(
-            classify_uri(&output),
-            SourceKind::Remote(_) | SourceKind::InMemory
-        ) {
-            continue;
-        }
-        if absolute_local(&output) || escapes(Path::new(""), &output) {
-            continue;
-        }
-        let resolved = resolve_with_symlinks(&canonical_dir.join(&output));
-        if resolved.starts_with(canonical_dir) {
-            if is_dir {
-                produced.dirs.push(resolved);
-            } else {
-                produced.files.insert(resolved);
+    let refs = sql_file_refs(&text);
+    let mut handled: HashSet<String> = HashSet::new();
+
+    for file_ref in refs {
+        match file_ref {
+            SqlFileRef::Output { path, is_dir } => {
+                if matches!(
+                    classify_uri(&path),
+                    SourceKind::Remote(_) | SourceKind::InMemory
+                ) {
+                    continue;
+                }
+                if absolute_local(&path) || escapes(Path::new(""), &path) {
+                    continue;
+                }
+                let resolved = resolve_with_symlinks(&canonical_dir.join(&path));
+                if resolved.starts_with(canonical_dir) {
+                    if is_dir {
+                        produced.dirs.push(resolved);
+                    } else {
+                        produced.files.insert(resolved);
+                    }
+                }
+            }
+            SqlFileRef::Source(literal) => {
+                handled.insert(literal.clone());
+                classify_source(canonical_dir, Path::new(""), &literal, produced, builder);
+            }
+            SqlFileRef::Attach {
+                path,
+                read_only,
+                alias,
+            } => {
+                handled.insert(path.clone());
+                classify_attach(
+                    canonical_dir,
+                    &path,
+                    read_only,
+                    alias.as_deref(),
+                    &text,
+                    produced,
+                    builder,
+                );
             }
         }
     }
+
     for literal in file_literals(&text) {
-        if source_set.contains(literal.as_str()) {
+        if handled.contains(literal.as_str()) {
             continue;
         }
         if matches!(
@@ -526,6 +547,43 @@ fn collect_sql_file(
         }
     }
     Ok(())
+}
+
+/// Classify an `ATTACH` target: a writable inside database that does not yet exist or is written to
+/// by `sql` is treated as run output (`Produced`), while an outside, `READ_ONLY`, or read-only-used
+/// existing database is classified as a source
+/// (`a_writable_attached_inside_database_is_treated_as_produced`).
+fn classify_attach(
+    canonical_dir: &Path,
+    raw: &str,
+    read_only: bool,
+    alias: Option<&str>,
+    sql: &str,
+    produced: &mut Produced,
+    builder: &mut PlanBuilder,
+) {
+    let trimmed = raw.trim();
+    if let SourceKind::Local(local_raw) = classify_uri(trimmed) {
+        let named_outside = absolute_local(local_raw) || escapes(Path::new(""), local_raw);
+        if !named_outside && !read_only {
+            let candidate = expand_local_path(local_raw, canonical_dir, Path::new(""));
+            let resolved = resolve_with_symlinks(&candidate);
+            if resolved.starts_with(canonical_dir) {
+                let default_alias = resolved
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
+                let effective_alias = alias.or(default_alias.as_deref());
+                if !resolved.exists()
+                    || effective_alias.is_some_and(|name| sql_writes_to_catalog(sql, name))
+                {
+                    produced.files.insert(resolved);
+                    return;
+                }
+            }
+        }
+    }
+    classify_source(canonical_dir, Path::new(""), raw, produced, builder);
 }
 
 /// Read `.sources.json`, if present, and classify each recorded table's source file.
@@ -1376,16 +1434,32 @@ struct CallFrame {
     bracket_depth: usize,
 }
 
-/// Extract single-quoted input source literals from `sql`.
+/// A file reference discovered in a SQL file, in statement order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlFileRef {
+    Source(String),
+    Attach {
+        path: String,
+        read_only: bool,
+        alias: Option<String>,
+    },
+    Output {
+        path: String,
+        is_dir: bool,
+    },
+}
+
+/// Extract file references (input sources, `ATTACH` targets, and `COPY ... TO` / `EXPORT DATABASE`
+/// outputs) from `sql` in statement order.
 ///
-/// Captures the first argument (a string or list of strings) of any `read_*` or
-/// `protocol_archive::FILE_FUNCTIONS` call, and any string literal straight after `FROM`, `JOIN`,
-/// `ATTACH`, `ATTACH IF NOT EXISTS`, `LOAD`, `IMPORT DATABASE`, or `ATTACH DATABASE`, skipping
-/// named options (such as `delim = ','` or `sheet = 'Sheet1'`), `COPY ... TO`, `EXPORT DATABASE`,
+/// Captures the first argument (a string or list of strings) of `read_*` and
+/// `protocol_archive::FILE_FUNCTIONS` calls, literals straight after `FROM`, `JOIN`, `ATTACH`,
+/// `ATTACH IF NOT EXISTS`, `IMPORT DATABASE`, `ATTACH DATABASE`, path-like `LOAD` targets, and
+/// outputs after `COPY ... TO` or `EXPORT DATABASE`, skipping named options (such as `delim = ','`
+/// or `sheet = 'Sheet1'`), bare extension names after `LOAD` (such as `LOAD 'spatial'`),
 /// comments, double-quoted identifiers, and comparison operators (`SIMILAR TO`,
-/// `IS [NOT] DISTINCT FROM`). Output paths and other non-source literals are checked separately
-/// against `protocol_archive::file_literals`.
-fn sql_source_literals(sql: &str) -> Vec<String> {
+/// `IS [NOT] DISTINCT FROM`).
+fn sql_file_refs(sql: &str) -> Vec<SqlFileRef> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     let mut calls: Vec<CallFrame> = Vec::new();
@@ -1448,9 +1522,10 @@ fn sql_source_literals(sql: &str) -> Vec<String> {
                         .last()
                         .is_some_and(|f| f.is_file_fn && f.arg_index == 0);
                     let in_expression_from = calls.last().is_some_and(|f| f.is_expression_from_fn);
-                    let after_source_word = !in_expression_from && is_source_word(&words);
-                    if in_first_file_arg || after_source_word {
-                        out.push(text);
+                    if in_first_file_arg {
+                        out.push(SqlFileRef::Source(text));
+                    } else if !in_expression_from && !compares(&words) {
+                        classify_keyword_literal(&words, text, &chars, i + 1, &mut out);
                     }
                 }
             }
@@ -1492,108 +1567,270 @@ fn sql_source_literals(sql: &str) -> Vec<String> {
     out
 }
 
-/// Extract single-quoted output paths written by SQL statements (`COPY ... TO '<file>'` and
-/// `EXPORT DATABASE '<dir>'`). Returns `(path, is_dir)`.
-fn sql_output_literals(sql: &str) -> Vec<(String, bool)> {
+/// Classify a single-quoted literal appearing straight after `words` outside a file function call.
+fn classify_keyword_literal(
+    words: &[String],
+    text: String,
+    chars: &[char],
+    after_quote: usize,
+    out: &mut Vec<SqlFileRef>,
+) {
+    let Some(last) = words.last().map(String::as_str) else {
+        return;
+    };
+    let before = words
+        .len()
+        .checked_sub(2)
+        .and_then(|idx| words.get(idx))
+        .map(String::as_str);
+
+    match last {
+        "from" | "join" => out.push(SqlFileRef::Source(text)),
+        "load" if looks_like_file_path(&text) => out.push(SqlFileRef::Source(text)),
+        "attach" | "exists" => {
+            if last == "attach" || words.iter().any(|w| w == "attach") {
+                let (alias, read_only) = parse_attach_tail(chars, after_quote);
+                out.push(SqlFileRef::Attach {
+                    path: text,
+                    read_only,
+                    alias,
+                });
+            } else {
+                out.push(SqlFileRef::Source(text));
+            }
+        }
+        "database" => {
+            if before == Some("export") {
+                out.push(SqlFileRef::Output {
+                    path: text,
+                    is_dir: true,
+                });
+            } else if before == Some("attach") {
+                let (alias, read_only) = parse_attach_tail(chars, after_quote);
+                out.push(SqlFileRef::Attach {
+                    path: text,
+                    read_only,
+                    alias,
+                });
+            } else {
+                out.push(SqlFileRef::Source(text));
+            }
+        }
+        "to" => out.push(SqlFileRef::Output {
+            path: text,
+            is_dir: false,
+        }),
+        _ => {}
+    }
+}
+
+/// Whether a `LOAD '...'` literal looks like a filesystem or remote extension path rather than a
+/// bare DuckDB extension name such as `'spatial'` or `'httpfs'`.
+fn looks_like_file_path(text: &str) -> bool {
+    text.contains(['/', '\\'])
+        || text.to_ascii_lowercase().ends_with(".duckdb_extension")
+        || url_scheme(text).is_some()
+}
+
+/// Inspect the rest of an `ATTACH` statement (up to `;`) for `AS <alias>` and `READ_ONLY`.
+fn parse_attach_tail(chars: &[char], start: usize) -> (Option<String>, bool) {
+    let mut i = start;
+    let mut alias = None;
+    let mut read_only = false;
+    let mut expect_alias = false;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c == ';' {
+            break;
+        }
+        if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+            continue;
+        }
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let mut quoted = String::new();
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == c {
+                    if chars.get(i + 1) == Some(&c) {
+                        quoted.push(c);
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                quoted.push(chars[i]);
+                i += 1;
+            }
+            i += 1;
+            if expect_alias && c == '"' {
+                alias = Some(quoted);
+                expect_alias = false;
+            }
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let start_word = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start_word..i].iter().collect();
+            let lower = word.to_ascii_lowercase();
+            if expect_alias {
+                alias = Some(word);
+                expect_alias = false;
+            } else if lower == "as" {
+                expect_alias = true;
+            } else if lower == "read_only" {
+                read_only = true;
+            }
+            continue;
+        }
+        expect_alias = false;
+        i += 1;
+    }
+
+    (alias, read_only)
+}
+
+/// Whether `sql` contains a statement that writes to the attached catalog `catalog` (such as
+/// `CREATE TABLE catalog.t`, `INSERT INTO catalog.t`, `UPDATE catalog.t`, `DELETE FROM catalog.t`,
+/// or `USE catalog`).
+fn sql_writes_to_catalog(sql: &str, catalog: &str) -> bool {
+    let target = catalog.to_ascii_lowercase();
     let chars: Vec<char> = sql.chars().collect();
-    let mut out = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut in_word = false;
+    let mut tokens: Vec<String> = Vec::new();
     let mut i = 0;
 
     while i < chars.len() {
         let c = chars[i];
-        if c.is_alphanumeric() || c == '_' {
-            if !in_word {
-                words.push(String::new());
+        if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
             }
-            if let Some(word) = words.last_mut() {
-                word.extend(c.to_lowercase());
-            }
-            in_word = true;
-            i += 1;
             continue;
         }
-        in_word = false;
-
-        match c {
-            '-' if chars.get(i + 1) == Some(&'-') => {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            '/' if chars.get(i + 1) == Some(&'*') => {
-                i += 2;
-                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                    i += 1;
-                }
-                i = (i + 2).min(chars.len());
-                continue;
-            }
-            c if c.is_whitespace() => {
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
                 i += 1;
-                continue;
             }
-            '\'' | '"' => {
-                let mut text = String::new();
-                i += 1;
-                while i < chars.len() {
-                    if chars[i] == c {
-                        if chars.get(i + 1) == Some(&c) {
-                            text.push(c);
-                            i += 2;
-                            continue;
-                        }
-                        break;
-                    }
-                    text.push(chars[i]);
-                    i += 1;
-                }
-                if c == '\'' && !compares(&words) {
-                    let last = words.last().map(String::as_str);
-                    let before = words
-                        .len()
-                        .checked_sub(2)
-                        .and_then(|idx| words.get(idx))
-                        .map(String::as_str);
-                    if last == Some("to") {
-                        out.push((text, false));
-                    } else if last == Some("database") && before == Some("export") {
-                        out.push((text, true));
-                    }
-                }
-            }
-            _ => {}
+            i = (i + 2).min(chars.len());
+            continue;
         }
-
-        words.clear();
+        if c == '\'' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            i += 1;
+            tokens.push(String::new());
+            continue;
+        }
+        if c == '"' {
+            let mut ident = String::new();
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '"' {
+                    if chars.get(i + 1) == Some(&'"') {
+                        ident.push('"');
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                ident.push(chars[i]);
+                i += 1;
+            }
+            i += 1;
+            tokens.push(ident.to_ascii_lowercase());
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            tokens.push(word.to_ascii_lowercase());
+            continue;
+        }
+        if c == '.' || c == ';' {
+            tokens.push(c.to_string());
+        }
         i += 1;
     }
 
-    out
-}
-
-/// Whether the run of `words` ends in a keyword after which a string literal names an input source.
-fn is_source_word(words: &[String]) -> bool {
-    let Some(last) = words.last().map(String::as_str) else {
-        return false;
-    };
-    if compares(words) {
-        return false;
-    }
-    if SOURCE_WORDS.contains(&last) {
-        return true;
-    }
-    if last == "database" {
-        let before = words
-            .len()
-            .checked_sub(2)
-            .and_then(|idx| words.get(idx))
-            .map(String::as_str);
-        return before != Some("export");
+    for (idx, tok) in tokens.iter().enumerate() {
+        if tok == "use" && tokens.get(idx + 1).is_some_and(|next| next == &target) {
+            return true;
+        }
+        if tok == &target && tokens.get(idx + 1).is_some_and(|next| next == ".") {
+            let prev = idx
+                .checked_sub(1)
+                .and_then(|p| tokens.get(p))
+                .map(String::as_str);
+            if matches!(
+                prev,
+                Some(
+                    "table"
+                        | "view"
+                        | "schema"
+                        | "index"
+                        | "macro"
+                        | "sequence"
+                        | "exists"
+                        | "into"
+                        | "update"
+                )
+            ) {
+                return true;
+            }
+            if prev == Some("from")
+                && idx
+                    .checked_sub(2)
+                    .and_then(|p| tokens.get(p))
+                    .is_some_and(|w| w == "delete")
+            {
+                return true;
+            }
+        }
     }
     false
+}
+
+/// Convenience helper for tests: extract input source paths (sources and `ATTACH` paths) from `sql`.
+#[cfg(test)]
+fn sql_source_literals(sql: &str) -> Vec<String> {
+    sql_file_refs(sql)
+        .into_iter()
+        .filter_map(|r| match r {
+            SqlFileRef::Source(path) | SqlFileRef::Attach { path, .. } => Some(path),
+            SqlFileRef::Output { .. } => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2160,6 +2397,91 @@ mod tests {
             missing.blocker(),
             Some("data/absent.csv can't be found.".to_string())
         );
+    }
+
+    #[test]
+    fn a_file_written_and_read_in_the_same_sql_model_does_not_block() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("same_model_proto");
+        make_protocol(
+            &dir,
+            "same_model_proto",
+            "",
+            &[(
+                "models/01_both.sql",
+                "COPY (SELECT 1 AS a) TO 'build/mid.parquet';\n\
+                 SELECT * FROM read_parquet('build/mid.parquet');",
+            )],
+        );
+
+        let before_run = plan(&dir).expect("plan succeeds before run");
+        assert_eq!(before_run.blocker(), None);
+        assert!(before_run.sources.is_empty());
+
+        write_sized_file(&dir.join("build/mid.parquet"), SEED_LIMIT + 1024);
+        let after_run = plan(&dir).expect("plan succeeds after run");
+        assert_eq!(after_run.blocker(), None);
+        assert!(after_run.sources.is_empty());
+    }
+
+    #[test]
+    fn a_writable_attached_inside_database_is_treated_as_produced() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("side_db_proto");
+        make_protocol(
+            &dir,
+            "side_db_proto",
+            "",
+            &[(
+                "models/01_side.sql",
+                "ATTACH 'build/side.duckdb' AS side;\n\
+                 CREATE TABLE side.items AS SELECT 1 AS id;",
+            )],
+        );
+
+        let before_run = plan(&dir).expect("plan succeeds before run");
+        assert_eq!(before_run.blocker(), None);
+        assert!(before_run.sources.is_empty());
+
+        write_sized_file(&dir.join("build/side.duckdb"), SEED_LIMIT + 1024);
+        let after_run = plan(&dir).expect("plan succeeds after run");
+        assert_eq!(after_run.blocker(), None);
+        assert!(after_run.sources.is_empty());
+
+        let ro_dir = temp.path().join("ro_missing_proto");
+        make_protocol(
+            &ro_dir,
+            "ro_missing_proto",
+            "",
+            &[(
+                "models/01_ro.sql",
+                "ATTACH 'data/missing.duckdb' AS src (READ_ONLY);",
+            )],
+        );
+        let ro_plan = plan(&ro_dir).expect("plan succeeds");
+        assert_eq!(
+            ro_plan.blocker(),
+            Some("data/missing.duckdb can't be found.".to_string())
+        );
+    }
+
+    #[test]
+    fn bare_load_extension_names_are_not_treated_as_missing_files() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("ext_proto");
+        make_protocol(
+            &dir,
+            "ext_proto",
+            "",
+            &[(
+                "models/01_ext.sql",
+                "LOAD 'spatial'; LOAD 'httpfs'; SELECT 1;",
+            )],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        assert!(result.sources.is_empty());
     }
 
     #[test]
