@@ -9952,7 +9952,9 @@ impl MeridianApp {
                             charts
                                 .doc
                                 .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
-                            charts.doc.sync_grid_scales(None);
+                            if charts.doc.sync_grid_scales(None) {
+                                ui.ctx().request_repaint();
+                            }
                             charts.doc.set_column_tile_height(None);
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
@@ -19244,8 +19246,10 @@ impl MeridianApp {
     ///
     /// Its entry keeps the way its grid was reading and where it sat, which the window that held
     /// another document before this one has no say in. With `restore`, for a Protocol that opens
-    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does; the
-    /// model pane, which shows no grid, leaves the window's own alone.
+    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does;
+    /// without `restore` (for an empty Protocol or the model pane, which shows no grid),
+    /// [`Self::adopt_boot`] has already reset the window's grid view state to defaults when
+    /// `opened_id` is `None`, leaving the defaults in place.
     fn remember_own_protocol(&mut self, dir: &std::path::Path, restore: bool) {
         let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
         let (grid_layout, grid_sort, grid_scale) = read_grid_view(self.layout.live(), &id);
@@ -23855,7 +23859,9 @@ fn draw_canvas_chart_pane(
     charts
         .doc
         .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
-    charts.doc.sync_grid_scales(None);
+    if charts.doc.sync_grid_scales(None) {
+        ui.ctx().request_repaint();
+    }
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;
@@ -24372,7 +24378,9 @@ fn draw_hero_pane_body(
     if charts.doc.set_column_stack(false) {
         ui.ctx().request_repaint();
     }
-    charts.doc.sync_grid_scales(None);
+    if charts.doc.sync_grid_scales(None) {
+        ui.ctx().request_repaint();
+    }
     let tile_width =
         f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
     let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
@@ -24898,38 +24906,8 @@ fn draw_canvas_pane_group(
     (panes, picked, picked_sort)
 }
 
-/// **The canvas with the grid transposed**: the hero pane, and beside it one
-/// row per tiled column carrying that column's own histogram and the numbers
-/// the full band states.
-///
-/// # One page, two panes, and the same two rects
-///
-/// The same composition the untransposed layout draws — one session, one
-/// selection, one texture — read through a [`crate::app::PaneViews`] whose
-/// second view is the grid pane rather than a clip nobody sees. The tiles
-/// stand to the right of the hero on the page, as they do in the source the
-/// generator emitted, and the second view puts that part of the page at the
-/// grid pane's leading edge, past the row's numbers. So a row's histogram is
-/// the tile: its brush, its ghost and its scale switch are the ones the
-/// composition already holds, moved, and nothing about them is
-/// re-implemented here.
-///
-/// The two panes are [`canvas_pane_rects`]' two rects, the ones the other
-/// layout draws in. Throwing the switch moves no edge.
-///
-/// # What the page is asked for
-///
-/// Two numbers, both written before the body is drawn because
-/// [`crate::app::ChartDoc::reflow_to`] reads them on its way past. The hero is
-/// declared as wide as the hero pane; each tile is declared as wide as a row's
-/// summaries leave it ([`crate::dashboard::ROW_SUMMARY_SHARE`]). The box
-/// offered is the two and the gutter together, so the constrained `hconcat`
-/// shares its residual out at exactly that split.
-///
-/// The box is **wider than the hero pane**, and the clip is not: the page
-/// reaches past the hero pane's right edge by a row's worth of histogram,
-/// which is the part the pane beside it draws. `clip` is the two panes'
-/// union, so nothing is painted outside them however wide the box is.
+/// Number of rows shown in the transposed grid for `table` (or `tile_columns`
+/// when unprofiled), excluding an unpaired hero column when `skip == 1`.
 fn transposed_row_count(
     tile_columns: &[crate::one_step::ColumnFacts],
     table: &[brightfield_engine::ColumnProfile],
@@ -25039,6 +25017,26 @@ struct PreparedColumnMeta<'a> {
     is_histogram: bool,
     divisor: f64,
     omission: Option<&'a str>,
+}
+
+fn histogram_x_scale(
+    plot: Option<&crate::pipeline::PlotHandle>,
+    is_histogram: bool,
+) -> Option<&brightfield_render::scale::Scale> {
+    is_histogram
+        .then(|| plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X)))
+        .flatten()
+}
+
+fn column_meta_facts<'a>(
+    tile_idx: Option<usize>,
+    tile_columns: &'a [crate::one_step::ColumnFacts],
+    facts_map: &'a crate::column_header::ColumnBandFacts,
+    name: &str,
+) -> Option<&'a crate::one_step::ColumnFacts> {
+    tile_idx
+        .and_then(|idx| tile_columns.get(idx))
+        .or_else(|| facts_map.get(name))
 }
 
 fn prepare_column_meta<'a>(
@@ -25255,12 +25253,14 @@ fn draw_list_columns_pane(
     );
 
     let facts_map = charts.doc.column_facts();
+    let tile_columns = charts.doc.tile_columns();
     let catalogue = charts.doc.catalogue();
     let prepared: Vec<PreparedColumnMeta<'_>> = profiles
         .iter()
         .zip(tile_indices)
         .map(|(profile, &tile_idx)| {
-            prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name), catalogue)
+            let facts = column_meta_facts(tile_idx, tile_columns, &facts_map, &profile.name);
+            prepare_column_meta(profile, tile_idx, facts, catalogue)
         })
         .collect();
     let mut tile_index = crate::column_list::TileIndex::new();
@@ -25281,8 +25281,7 @@ fn draw_list_columns_pane(
                 heading: meta.heading.as_deref(),
                 glyph: Some(meta.glyph),
                 is_histogram: meta.is_histogram,
-                plot_x_scale: plot
-                    .and_then(|p| p.scales.get(brightfield_render::channel::Channel::X)),
+                plot_x_scale: histogram_x_scale(plot, meta.is_histogram),
                 plot_x_start,
                 divisor: meta.divisor,
                 omission: meta.omission,
@@ -25658,6 +25657,7 @@ fn draw_charts_columns_pane(
 
     let (drawn_bands, drawn_rows) = {
         let facts_map = charts.doc.column_facts();
+        let tile_columns = charts.doc.tile_columns();
         let catalogue = charts.doc.catalogue();
         let plots = &charts.doc.composed.plots;
         paint_chart_rows_list(
@@ -25671,11 +25671,10 @@ fn draw_charts_columns_pane(
             |col_idx| {
                 let profile = &profiles[col_idx];
                 let tile_idx = tile_indices[col_idx];
-                let meta =
-                    prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name), catalogue);
+                let facts = column_meta_facts(tile_idx, tile_columns, &facts_map, &profile.name);
+                let meta = prepare_column_meta(profile, tile_idx, facts, catalogue);
                 let plot = tile_idx.and_then(|idx| plots.get(idx));
-                let plot_x_scale =
-                    plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X));
+                let plot_x_scale = histogram_x_scale(plot, meta.is_histogram);
                 #[allow(clippy::cast_possible_truncation)]
                 let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
                 ChartRowSpec {
@@ -25919,6 +25918,38 @@ fn draw_preview_side_list_in_rows_pane(
     }
 }
 
+/// **The canvas with the grid transposed**: the hero pane, and beside it one
+/// row per tiled column carrying that column's own histogram and the numbers
+/// the full band states.
+///
+/// # One page, two panes, and the same two rects
+///
+/// The same composition the untransposed layout draws — one session, one
+/// selection, one texture — read through a [`crate::app::PaneViews`] whose
+/// second view is the grid pane rather than a clip nobody sees. The tiles
+/// stand to the right of the hero on the page, as they do in the source the
+/// generator emitted, and the second view puts that part of the page at the
+/// grid pane's leading edge, past the row's numbers. So a row's histogram is
+/// the tile: its brush, its ghost and its scale switch are the ones the
+/// composition already holds, moved, and nothing about them is
+/// re-implemented here.
+///
+/// The two panes are [`canvas_pane_rects`]' two rects, the ones the other
+/// layout draws in. Throwing the switch moves no edge.
+///
+/// # What the page is asked for
+///
+/// Two numbers, both written before the body is drawn because
+/// [`crate::app::ChartDoc::reflow_to`] reads them on its way past. The hero is
+/// declared as wide as the hero pane; each tile is declared as wide as
+/// [`crate::column_rows::tile_width_for_width`] leaves beside
+/// [`crate::receipt::RECEIPT_WIDTH`] (or the full row width when narrow). The
+/// box offered is the hero, the gutter, and that tile width together.
+///
+/// The box is **wider than the hero pane**, and the clip is not: the page
+/// reaches past the hero pane's right edge by a row's worth of histogram,
+/// which is the part the pane beside it draws. `clip` is the two panes'
+/// union, so nothing is painted outside them however wide the box is.
 #[allow(clippy::too_many_arguments)]
 fn draw_transposed_pane_group(
     ui: &mut egui::Ui,
@@ -26728,7 +26759,9 @@ fn draw_canvas_grid_pane(
             if charts.doc.set_column_stack(false) {
                 ui.ctx().request_repaint();
             }
-            charts.doc.sync_grid_scales(None);
+            if charts.doc.sync_grid_scales(None) {
+                ui.ctx().request_repaint();
+            }
         }
         clear_live_chart_surface(&mut charts.doc);
         charts.doc.wheel_taken = false;
@@ -28853,5 +28886,43 @@ plot:
                 },
             ));
         assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::Rows);
+    }
+
+    #[test]
+    fn histogram_x_scale_gates_on_histogram_and_prefers_tile_facts() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let app = MeridianApp::headless(boot, Mode::Light);
+
+        let facts_map = app.charts.doc.column_facts();
+        let tile_columns = app.charts.doc.tile_columns();
+        let catalogue = app.charts.doc.catalogue();
+        let lon_idx = tile_columns
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, f)| f.column == "longitude")
+            .map(|(i, _)| i)
+            .expect("longitude has a histogram tile past the hero");
+        let lon_profile = app
+            .protocol
+            .doc
+            .model
+            .source()
+            .expect("source")
+            .profiles
+            .iter()
+            .find(|p| p.name == "longitude")
+            .expect("longitude profile");
+        let lon_facts = column_meta_facts(Some(lon_idx), tile_columns, &facts_map, "longitude");
+        let lon_meta = prepare_column_meta(lon_profile, Some(lon_idx), lon_facts, catalogue);
+        assert!(
+            lon_meta.is_histogram,
+            "tile_columns must supply longitude's binned-histogram tile instead of point-map"
+        );
+        let lon_plot = app.charts.doc.composed.plots.get(lon_idx);
+        assert!(histogram_x_scale(lon_plot, lon_meta.is_histogram).is_some());
+        assert!(histogram_x_scale(lon_plot, false).is_none());
     }
 }

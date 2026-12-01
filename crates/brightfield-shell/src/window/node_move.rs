@@ -46,7 +46,7 @@ pub(super) struct Moved {
     /// draft chart over the node reads.
     rows: std::path::PathBuf,
     profiles: Vec<brightfield_engine::ColumnProfile>,
-    /// Cache key in [`TableSessions`] when the node opened via the step-table
+    /// Cache key in [`crate::table_session::TableSessions`] when the node opened via the step-table
     /// session cache rather than a sampled preview.
     session_key: Option<crate::column_profiles::ProfileKey>,
 }

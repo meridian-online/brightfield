@@ -2035,19 +2035,6 @@ fn draw_normalise_switch(
     ))
 }
 
-/// **Every grouped histogram's normalise control on this page**, drawn and
-/// recorded, with the pick the pointer made on this frame.
-///
-/// The offer is read off [`PlotHandle::group_column`], which the composition
-/// writes from the mark's own channel map — so the control appears exactly
-/// where a stack was drawn, and nowhere a stack was not. The generator gives
-/// each tile one column, so no tile it composes carries a group and the
-/// housing dashboard draws none of these;
-/// `the_housing_dashboard_draws_no_normalise_control` is that half.
-///
-/// `switches` is the scale-switch record this frame has already written, and
-/// it decides only where this control ENDS: beside the switch on a tile that
-/// carries one, at the tile's own trailing inset on a tile that does not.
 /// Resolve whether plot `i`'s overlay switch belongs in the second view (vs
 /// the first/unsplit view) and the pane clip rect it should paint into. Returns
 /// `None` when a re-homed plot is off-screen or its view pane is empty.
@@ -2086,6 +2073,19 @@ fn is_bare_sparkline(plot: &PlotHandle) -> bool {
     plot.axes.x.is_none() && plot.rect.height <= f64::from(crate::column_list::LINE_HEIGHT)
 }
 
+/// **Every grouped histogram's normalise control on this page**, drawn and
+/// recorded, with the pick the pointer made on this frame.
+///
+/// The offer is read off [`PlotHandle::group_column`], which the composition
+/// writes from the mark's own channel map — so the control appears exactly
+/// where a stack was drawn, and nowhere a stack was not. The generator gives
+/// each tile one column, so no tile it composes carries a group and the
+/// housing dashboard draws none of these;
+/// `the_housing_dashboard_draws_no_normalise_control` is that half.
+///
+/// `switches` is the scale-switch record this frame has already written, and
+/// it decides only where this control ENDS: beside the switch on a tile that
+/// carries one, at the tile's own trailing inset on a tile that does not.
 fn draw_normalise_switches(
     doc: &ChartDoc,
     ui: &mut egui::Ui,

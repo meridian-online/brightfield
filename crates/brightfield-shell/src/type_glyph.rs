@@ -143,11 +143,11 @@ const fn family_icon(family: &str) -> Option<Icon> {
 }
 
 fn storage_fallback(storage: &str) -> Icon {
-    let base = crate::chart_kinds::type_base(storage);
-    let b = base.as_str();
-    if b.ends_with(']') {
+    if storage.trim_end().ends_with(']') {
         return icons::QUESTION_MARK;
     }
+    let base = crate::chart_kinds::type_base(storage);
+    let b = base.as_str();
     if matches!(
         b,
         "TINYINT"
@@ -330,6 +330,22 @@ mod tests {
         );
         assert_eq!(
             glyph_for(&SemanticType::Unlabelled, "VARCHAR[]", None, false),
+            Glyph::Icon(icons::QUESTION_MARK)
+        );
+    }
+
+    #[test]
+    fn parameterised_array_types_fall_back_to_question_mark() {
+        assert_eq!(
+            glyph_for(&SemanticType::Unlabelled, "DECIMAL(18,3)[]", None, false),
+            Glyph::Icon(icons::QUESTION_MARK)
+        );
+        assert_eq!(
+            glyph_for(&SemanticType::Unlabelled, "VARCHAR(10)[]", None, false),
+            Glyph::Icon(icons::QUESTION_MARK)
+        );
+        assert_eq!(
+            glyph_for(&SemanticType::Unlabelled, "INT[3]", None, false),
             Glyph::Icon(icons::QUESTION_MARK)
         );
     }

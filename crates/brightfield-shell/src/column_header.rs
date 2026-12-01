@@ -544,7 +544,8 @@ pub struct ColumnBandDrawn {
     pub title: Option<String>,
     /// Where [`Self::title`] was painted.
     pub title_rect: Option<egui::Rect>,
-    /// The catalogue's icon drawn before the title, when the entry names one.
+    /// Legacy field kept empty because the catalogue icon is now drawn as the
+    /// leading [`Self::glyph`] rather than separately before [`Self::title`].
     pub icon: Option<String>,
     /// The cell's own box.
     pub cell: egui::Rect,

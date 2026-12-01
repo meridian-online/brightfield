@@ -1,8 +1,8 @@
 //! In-memory table sessions for step tables of a Protocol run.
 //!
 //! When a canvas grid opens any table produced by a Protocol run, the rows and
-//! tiles come from the same [`LiveDashboard`] and [`Dashboard`] machinery as the
-//! opening data file. Rather than writing specs, charts or snapshots inside the
+//! tiles come from the same [`LiveDashboard`] and [`crate::dashboard::Dashboard`]
+//! machinery as the opening data file. Rather than writing specs, charts or snapshots inside the
 //! Protocol folder or re-profiling the same step on a click back and forth,
 //! [`TableSessions`] profiles each snapshotted table once into an 8-entry
 //! in-memory cache keyed by [`ProfileKey`] and keeps its temporary Parquet

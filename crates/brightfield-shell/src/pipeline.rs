@@ -77,7 +77,9 @@ use brightfield_spec::analysis::{
 use brightfield_spec::ast::{
     Component, ConcatNode, MarkData, ParamNode, PlotNode, SpaceNode, SpecValue,
 };
-use brightfield_spec::edit::{colour_legend_placement, plot_at_path_mut, LegendPlacement};
+use brightfield_spec::edit::{
+    colour_legend_placement, plot_at_path, plot_at_path_mut, LegendPlacement,
+};
 use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
     param_held_colour_warnings, placed_plots, plot_label, read_domains_in, resolve_axis_ends_in,
@@ -1748,6 +1750,42 @@ impl LiveDashboard {
         if targets.is_empty() && self.grid_scale_saved.is_empty() {
             return false;
         }
+        let stale_changes_spec = self.grid_scale_saved.iter().any(|(key, prev)| {
+            !targets.contains_key(key)
+                && plot_at_path(&self.spec, &key.0)
+                    .is_some_and(|plot| plot.attributes.get(&key.1) != prev.as_ref())
+        });
+        let target_changes_spec = !stale_changes_spec
+            && targets.iter().any(|((path, key), target)| {
+                let Some(plot) = plot_at_path(&self.spec, path) else {
+                    return false;
+                };
+                let current = plot.attributes.get(key);
+                let baseline = if self.grid_scale_saved.is_empty() {
+                    current
+                } else {
+                    self.grid_scale_saved
+                        .get(&(path.clone(), key.clone()))
+                        .map_or(current, Option::as_ref)
+                };
+                current != desired_grid_attr(target, baseline).as_ref()
+            });
+        if !stale_changes_spec && !target_changes_spec {
+            if !self.grid_scale_saved.is_empty() {
+                self.grid_scale_saved.retain(|key, prev| {
+                    let Some(target) = targets.get(key) else {
+                        return false;
+                    };
+                    let Some(plot) = plot_at_path(&self.spec, &key.0) else {
+                        return true;
+                    };
+                    let desired = desired_grid_attr(target, prev.as_ref());
+                    desired.as_ref() != prev.as_ref()
+                        && plot.attributes.get(&key.1) == desired.as_ref()
+                });
+            }
+            return false;
+        }
         let mut new_spec = self.spec.clone();
         let mut next_saved = self.grid_scale_saved.clone();
         let mut changed = false;
@@ -1774,18 +1812,7 @@ impl LiveDashboard {
                 .entry((path.clone(), key.clone()))
                 .or_insert_with(|| current.clone())
                 .clone();
-            let desired = match target {
-                GridAttrTarget::Scale(scale) => match scale {
-                    ScaleType::Log => Some(SpecValue::String("log".to_string())),
-                    ScaleType::Symlog => Some(SpecValue::String("symlog".to_string())),
-                    ScaleType::Linear => match &baseline {
-                        None => None,
-                        Some(SpecValue::String(s)) if s == "linear" => baseline.clone(),
-                        Some(_) => Some(SpecValue::String("linear".to_string())),
-                    },
-                },
-                GridAttrTarget::Value(val) => val.clone(),
-            };
+            let desired = desired_grid_attr(target, baseline.as_ref());
             if current != desired {
                 changed |= restore_plot_attr(plot, key, desired.clone());
             }
@@ -2614,6 +2641,21 @@ fn spec_with_column_tile_height(
         _ => {}
     }
     cloned
+}
+
+fn desired_grid_attr(target: &GridAttrTarget, baseline: Option<&SpecValue>) -> Option<SpecValue> {
+    match target {
+        GridAttrTarget::Scale(scale) => match scale {
+            ScaleType::Log => Some(SpecValue::String("log".to_string())),
+            ScaleType::Symlog => Some(SpecValue::String("symlog".to_string())),
+            ScaleType::Linear => match baseline {
+                None => None,
+                Some(SpecValue::String(s)) if s == "linear" => baseline.cloned(),
+                Some(_) => Some(SpecValue::String("linear".to_string())),
+            },
+        },
+        GridAttrTarget::Value(val) => val.clone(),
+    }
 }
 
 fn restore_plot_attr(plot: &mut PlotNode, key: &str, value: Option<SpecValue>) -> bool {
@@ -5231,5 +5273,55 @@ hconcat:
 
         dash.reload_str(hconcat_spec).expect("reload succeeds");
         assert!(!dash.is_column_stacked());
+    }
+
+    #[test]
+    fn apply_grid_scales_skips_unchanged_repaints_and_reload_str_clears_saved() {
+        let spec = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 100, b: 20 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+";
+        let mut dash = LiveDashboard::load_str(spec, None).expect("spec loads");
+        let path = dash.present().expect("presents").plots[0].path.clone();
+
+        let mut linear = BTreeMap::new();
+        linear.insert(
+            (path.clone(), "xScale".to_owned()),
+            GridAttrTarget::Scale(ScaleType::Linear),
+        );
+        assert!(
+            !dash.apply_grid_scales(&linear),
+            "default linear scale matches un-overridden plot"
+        );
+        assert!(dash.grid_scale_saved.is_empty());
+
+        let mut log = BTreeMap::new();
+        log.insert(
+            (path.clone(), "xScale".to_owned()),
+            GridAttrTarget::Scale(ScaleType::Log),
+        );
+        assert!(dash.apply_grid_scales(&log));
+        assert_eq!(dash.grid_scale_saved.len(), 1);
+        assert!(
+            !dash.apply_grid_scales(&log),
+            "repeating the active override is a no-op"
+        );
+        assert_eq!(dash.grid_scale_saved.len(), 1);
+
+        assert!(dash.apply_grid_scales(&linear));
+        assert!(dash.grid_scale_saved.is_empty());
+
+        assert!(dash.apply_grid_scales(&log));
+        assert_eq!(dash.grid_scale_saved.len(), 1);
+        dash.reload_str(spec).expect("reload succeeds");
+        assert!(dash.grid_scale_saved.is_empty());
     }
 }
