@@ -4415,6 +4415,10 @@ pub struct MeridianApp {
     /// copy of the composing logic. Empty on a frame the rail drew nothing,
     /// which is most frames — the rail is quiet when there is nothing to say.
     rail: chrome::StatusDrawn,
+    /// The graph address last yanked while the graph stays on the canvas;
+    /// cleared when leaving the graph or moving selection so returning later
+    /// does not replay an expired transient notice.
+    graph_yank: Option<String>,
     /// **An arc Protocol's own panels, as tiles**, when the window opened one
     /// — see [`Boot::agent_protocol`]. While no tile is open the canvas draws
     /// these and both documents stay empty; a tile opened is the chart
@@ -4968,6 +4972,7 @@ impl MeridianApp {
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
+            graph_yank: None,
             // In place before the reconcile and the rail defaults below, so
             // the one pass of each sees them.
             tiles,
@@ -8067,10 +8072,16 @@ impl MeridianApp {
                 self.take_pane_keys_answered();
             }
             if let Some(addr) = self.protocol.doc.model.take_yank_request() {
-                ctx.copy_text(addr);
+                ctx.copy_text(addr.clone());
+                self.graph_yank = Some(addr);
                 chrome::reset_status_transient(&ctx, GRAPH_YANK_STATUS_ID);
             }
+            if self.protocol.doc.model.yank_flash().is_none() {
+                self.graph_yank = None;
+            }
             self.set_active_tab();
+        } else {
+            self.graph_yank = None;
         }
 
         // Only the document on the canvas rasters. The other one's texture is
@@ -15148,10 +15159,14 @@ impl MeridianApp {
                     .grid_drawn()
                     .and_then(|t| t.cursor.as_ref())
                     .and_then(|c| c.column.as_deref())
-                    .or_else(|| self.protocol.doc.model.selected_column())
                     .or_else(|| {
                         (self.protocol.doc.model.table() == Some(node))
-                            .then(|| self.charts.doc.selected_column_name())
+                            .then(|| {
+                                self.charts
+                                    .doc
+                                    .selected_column_name()
+                                    .or_else(|| self.protocol.doc.model.selected_column())
+                            })
                             .flatten()
                     })
                     .map(|col| format!("column {col}")),
@@ -15321,7 +15336,7 @@ impl MeridianApp {
             });
         }
         if graph_on_canvas {
-            if let Some(addr) = self.protocol.doc.model.yank_flash() {
+            if let Some(addr) = &self.graph_yank {
                 entries.push(StatusEntry {
                     id: GRAPH_YANK_STATUS_ID,
                     side: StatusSide::Leading,
@@ -26243,6 +26258,47 @@ plot:
         );
         let text = composed_count_words(&composed).expect("a loaded chart always says a count");
         assert_eq!(text, "1 mark");
+    }
+
+    #[test]
+    fn a_grid_view_of_another_table_does_not_repeat_a_charts_selected_column() {
+        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
+            .expect("load offline protocol");
+        let composed = crate::pipeline::compose_spec(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/dashboard.yaml")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("compose");
+        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
+        boot.composed = composed;
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        // Mirror a chart column selection into the protocol outline, then point
+        // the canvas at a Grid view of a different table node with no grid cursor.
+        app.charts.doc.select_column("x");
+        app.protocol.doc.model.set_selected_column(Some("x"));
+        let other = app
+            .protocol
+            .doc
+            .model
+            .selected()
+            .expect("protocol selects a node")
+            .clone();
+        assert_ne!(app.protocol.doc.model.table(), Some(&other));
+        app.canvas_holds = CanvasHolds::View {
+            node: other,
+            view: NodeView::Grid,
+        };
+
+        let lead = app.status_lead();
+        assert!(
+            !lead.contains("column x"),
+            "a Grid view of a table other than the chart's must not carry the chart's selected column; got {lead:?}"
+        );
     }
 
     /// **The id a document opened from a path is remembered under has no `.`
