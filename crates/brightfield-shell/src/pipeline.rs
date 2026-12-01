@@ -79,10 +79,11 @@ use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
     param_held_colour_warnings, placed_plots, plot_label, read_domains_in, resolve_axis_ends_in,
     resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_reverse,
-    resolve_colour_scale_diverging, resolve_colour_scheme_name, resolve_fixed_domains,
-    resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset,
-    resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse,
-    DomainReading, DomainReadings, PlotAxis, Rect, StackOffset, TickCounts, TickFormats,
+    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
+    resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in,
+    resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
+    resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
+    PlotAxis, Rect, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, ParseWarning, Spec};
@@ -201,6 +202,9 @@ pub struct PlotHandle {
     /// (a histogram's bars are bins, and there is no row under one), and for
     /// a plot whose positional channels are not both plain columns.
     pub hover: Option<HoverLayer>,
+    /// **The shapes this plot's `geo` layer drew**, when it has one — what a
+    /// click on a shape and its tip read. See [`ShapeLayer`].
+    pub shapes: Option<ShapeLayer>,
     /// **This plot's navigated extent has no data beneath it** — its own
     /// marks queried clean and drew zero rows apiece, and it stayed placed
     /// (see the empty-under-navigation fallback in `compose_from_results`)
@@ -382,6 +386,228 @@ impl HoverLayer {
             .find(|(c, _)| *c == channel)
             .map(|(_, col)| col.as_str())
     }
+}
+
+/// **The shapes a plot's `geo` layer drew, and what each one stands for**: the
+/// layer a click on a shape selects through and a pointer resting on one reads.
+///
+/// The layer is the topmost drawn `geo` mark whose fill reads the data, as a
+/// choropleth's does, or the topmost drawn `geo` mark when none does: the
+/// countries behind a choropleth have a literal fill and are not the map's
+/// subject. Each shape's name, value and key are read off the rows the layer
+/// drew, so a tip and a click say what is painted.
+#[derive(Clone, Debug)]
+pub struct ShapeLayer {
+    /// The mark's depth-first index.
+    pub mark: usize,
+    /// The drawn shapes, as pixel paths in the plot's own coordinates.
+    pub features: brightfield_render::mark::GeoFeatures,
+    /// The table the layer reads, when it names one.
+    pub table: Option<String>,
+    /// How the table takes its shapes from a table of shapes through a key,
+    /// when the Protocol's model says so: what a click needs to name the
+    /// rows of the shape clicked.
+    pub key: Option<brightfield_sql::lower::GeometryKey>,
+    /// Each drawn row's value of the shapes' key, when the layer is keyed.
+    pub keys: Vec<Option<String>>,
+    /// Each drawn row's `name`, when the layer's rows carry one.
+    pub names: Vec<Option<String>>,
+    /// Each drawn row's fill value, when the fill reads a number.
+    pub values: Vec<Option<f64>>,
+    /// What the fill value is, as a tip names it: `count`, `sum of amount`.
+    pub value_label: Option<String>,
+    /// Whether the mark asks for a tip (`tip: true`).
+    pub tip: bool,
+    /// **The rows of the layer's table that matched no shape**, counted over
+    /// the whole table whatever the page selects, when the layer is keyed and
+    /// the model names the analyst's column it was matched from. Filled in by
+    /// [`LiveDashboard::present`]; `None` from a composition with no live
+    /// session behind it, and for a layer the count does not apply to.
+    pub unmatched: Option<brightfield_engine::Unmatched>,
+}
+
+impl ShapeLayer {
+    /// **The note written under the map** for [`Self::unmatched`]: how many
+    /// rows were not drawn, and the values they hold, most rows first
+    /// ("3 rows not drawn: Unspecified 2, European Community 1",
+    /// `the_note_counts_and_names_unmatched_values`). `None` when no row was
+    /// left unmatched (`no_note_when_every_row_matched`), or the count does
+    /// not apply.
+    #[must_use]
+    pub fn unmatched_note(&self) -> Option<String> {
+        let unmatched = self.unmatched.as_ref().filter(|u| u.rows > 0)?;
+        let rows = if unmatched.rows == 1 { "row" } else { "rows" };
+        let values: Vec<String> = unmatched
+            .top
+            .iter()
+            .map(|(value, n)| format!("{value} {n}"))
+            .collect();
+        Some(format!(
+            "{} {rows} not drawn: {}",
+            unmatched.rows,
+            values.join(", ")
+        ))
+    }
+
+    /// The row of the shape under `p`, a point in page-local logical pixels,
+    /// on a plot placed at `rect`.
+    #[must_use]
+    pub fn row_at(&self, rect: &Rect, p: kurbo::Point) -> Option<usize> {
+        self.features
+            .geo_feature_at(kurbo::Point::new(p.x - rect.x, p.y - rect.y))
+    }
+}
+
+/// **A `select: toggle` on a map that a click cannot select through**, named
+/// as the parser names a toggle on any other plot: one warning when a plot's
+/// binding is a [`BrushKind::Shape`] and its shapes layer reads no
+/// table, is not keyed to a table of shapes in the Protocol's model, or whose
+/// relationship records no column of the analyst's to select rows by.
+/// [`LiveDashboard::shape_clause`] answers nothing on such a plot, so a click
+/// there would do nothing unsaid (`a_toggle_on_an_unkeyed_map_is_named`). A
+/// keyed choropleth earns none
+/// (`a_click_selects_every_spelling_of_the_country`).
+fn dead_shape_toggles(
+    plots: &[PlotHandle],
+    source_columns: &indexmap::IndexMap<String, String>,
+) -> Vec<ParseWarning> {
+    let selects = |plot: &PlotHandle| {
+        plot.shapes.as_ref().is_some_and(|shapes| {
+            shapes.key.is_some()
+                && shapes
+                    .table
+                    .as_ref()
+                    .is_some_and(|t| source_columns.contains_key(t))
+        })
+    };
+    let dead = plots.iter().any(|plot| {
+        plot.gesture
+            .as_ref()
+            .is_some_and(|g| g.kind == BrushKind::Shape)
+            && !selects(plot)
+    });
+    if dead {
+        vec![ParseWarning::Unimplemented {
+            name: brightfield_spec::vocab::InteractorKind::Toggle
+                .wire_name()
+                .to_string(),
+            surface: brightfield_spec::error::NameSurface::Interactor,
+            status: brightfield_spec::vocab::InteractorKind::Toggle.status(),
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The values of `column` in `batch`, as text, or `None` when the batch has no
+/// such column or it does not cast to text.
+fn text_column(batch: &RecordBatch, column: &str) -> Option<Vec<Option<String>>> {
+    use arrow::array::{Array, StringArray};
+    let index = batch.schema().index_of(column).ok()?;
+    let cast = arrow::compute::cast(batch.column(index), &arrow::datatypes::DataType::Utf8).ok()?;
+    let strings = cast.as_any().downcast_ref::<StringArray>()?;
+    Some(
+        (0..strings.len())
+            .map(|i| (!strings.is_null(i)).then(|| strings.value(i).to_string()))
+            .collect(),
+    )
+}
+
+/// The values of `column` in `batch`, as numbers, or `None` when the batch has
+/// no such column or it does not cast to a number.
+fn number_column(batch: &RecordBatch, column: &str) -> Option<Vec<Option<f64>>> {
+    use arrow::array::{Array, Float64Array};
+    let index = batch.schema().index_of(column).ok()?;
+    let cast =
+        arrow::compute::cast(batch.column(index), &arrow::datatypes::DataType::Float64).ok()?;
+    let numbers = cast.as_any().downcast_ref::<Float64Array>()?;
+    Some(
+        (0..numbers.len())
+            .map(|i| (!numbers.is_null(i)).then(|| numbers.value(i)))
+            .collect(),
+    )
+}
+
+/// What a mark's `fill:` is, as a tip names its value: the aggregate and its
+/// column (`count`, `sum of amount`), or the column a plain fill reads.
+fn fill_label(mark: &brightfield_spec::ast::Mark) -> Option<String> {
+    use brightfield_spec::ast::{AggregateFunc, ValueOrParamRef};
+    match mark.options.get(Channel::Fill.wire_name())? {
+        ValueOrParamRef::Value(SpecValue::Aggregate {
+            func: AggregateFunc::Count,
+            ..
+        }) => Some("count".to_string()),
+        ValueOrParamRef::Value(SpecValue::Aggregate {
+            func,
+            column: Some(column),
+        }) => Some(format!("{} of {column}", func.wire_name())),
+        ValueOrParamRef::Value(SpecValue::String(column))
+            if !brightfield_spec::vocab::is_colour_literal(column) =>
+        {
+            Some(column.clone())
+        }
+        _ => None,
+    }
+}
+
+/// The [`ShapeLayer`] of a plot, given the marks it drew in draw order, the
+/// batches and channel maps they were drawn with, the plot's scales, and the
+/// tables the Protocol's model says take their shapes through a key.
+fn shape_layer(
+    drawn: &[usize],
+    marks: &[&brightfield_spec::ast::Mark],
+    batches: &[Option<RecordBatch>],
+    maps: &[ChannelMap],
+    scales: &ScaleSet,
+    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+) -> Option<ShapeLayer> {
+    let geo: Vec<usize> = drawn
+        .iter()
+        .copied()
+        .filter(|&mi| marks[mi].kind == MarkKind::Geo)
+        .collect();
+    let mark = geo
+        .iter()
+        .rev()
+        .find(|&&mi| maps[mi].fill_reads_data())
+        .or_else(|| geo.last())
+        .copied()?;
+    let batch = batches.get(mark)?.as_ref()?;
+    let map = &maps[mark];
+    let table = match &marks[mark].data {
+        Some(MarkData::From { source, .. }) => Some(source.clone()),
+        _ => None,
+    };
+    let key = table.as_ref().and_then(|t| keys?.get(t)).cloned();
+    let rows = batch.num_rows();
+    let keys = key
+        .as_ref()
+        .and_then(|k| text_column(batch, &k.shapes_key))
+        .unwrap_or_else(|| vec![None; rows]);
+    let names = text_column(batch, brightfield_sql::lower::SHAPE_NAME_COLUMN)
+        .unwrap_or_else(|| vec![None; rows]);
+    let values = map
+        .get(Channel::Fill)
+        .and_then(|c| number_column(batch, c))
+        .unwrap_or_else(|| vec![None; rows]);
+    let tip = matches!(
+        marks[mark].options.get("tip"),
+        Some(brightfield_spec::ast::ValueOrParamRef::Value(
+            SpecValue::Bool(true)
+        ))
+    );
+    Some(ShapeLayer {
+        mark,
+        features: brightfield_render::mark::GeoFeatures::of(batch, map, scales),
+        table,
+        key,
+        keys,
+        names,
+        values,
+        value_label: fill_label(marks[mark]),
+        tip,
+        unmatched: None,
+    })
 }
 
 /// The channels this readout names, in the order it names them.
@@ -754,6 +980,40 @@ pub struct RowCount {
     pub total: u64,
 }
 
+/// **The fault a map says when its table has no outlines and no key to a table of them**, in
+/// place of DuckDB's missing-column error, or `None` for any other fault
+/// (`a_choropleth_whose_join_lost_its_relationship_says_so`).
+///
+/// A country join holds each row's code and no outline: a map over it takes each outline from the
+/// countries through the relationship the Protocol's model records
+/// ([`crate::boundaries::geometry_keys`]). With that relationship gone, or the model unreadable,
+/// the layer would read an outline column the table does not have.
+fn unkeyed_outline_fault(
+    mark: &brightfield_spec::ast::Mark,
+    keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
+    error: &str,
+) -> Option<String> {
+    if mark.kind != MarkKind::Geo {
+        return None;
+    }
+    let Some(MarkData::From { source, .. }) = &mark.data else {
+        return None;
+    };
+    if keys.is_some_and(|k| k.contains_key(source)) {
+        return None;
+    }
+    let column = brightfield_spec::layout::resolve_geometry_column(mark);
+    let missing = error.contains(&format!("\"{column}\"")) && error.contains("not found");
+    missing.then(|| {
+        format!(
+            "{source} has no column {column} of outlines, and the Protocol's model records no \
+             relationship from {source} to a table of shapes such as {countries}, so the map has \
+             no outlines to draw; choose the choropleth again to record it",
+            countries = crate::boundaries::COUNTRIES
+        )
+    })
+}
+
 /// One mark the engine would not run, and what it said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MarkFault {
@@ -1085,6 +1345,9 @@ fn compose_with(
         .load_spec_with(spec.clone(), analysis, spec_dir, options)
         .map_err(|e| format!("engine error: {e}"))?;
     let mut session = load.session;
+    if let Some(dir) = spec_dir {
+        session.set_geometry_keys(crate::boundaries::geometry_keys_in(dir));
+    }
     // Resolved BEFORE `execute_all`, which is the whole of the requirement: the
     // first SQL each row-level mark issues already carries the predicate, so no
     // full result set is ever materialised and discarded.
@@ -1230,6 +1493,17 @@ pub struct LiveDashboard {
     /// dashboard no data file was opened into; a region run then profiles the
     /// rows it reads.
     region_columns: Vec<KnownColumn>,
+    /// The analyst's column each table that takes its shapes through a key was
+    /// matched from, as the model in [`Self::base_dir`] records it
+    /// ([`crate::boundaries::source_columns_in`]): the column a click on one of
+    /// its shapes selects rows by. Empty with no model.
+    source_columns: indexmap::IndexMap<String, String>,
+    /// The rows of each keyed table that matched no shape, as
+    /// [`brightfield_engine::Session::unmatched`] counted them, keyed by the
+    /// table. Counted once and kept, since a selection does not move the count
+    /// and a whole-table read on every gesture would slow the page; emptied
+    /// when the spec is reloaded, as the tables may have been made again.
+    unmatched: HashMap<String, Option<brightfield_engine::Unmatched>>,
     /// Whether the dashboard names saved charts, whose plots it does not edit.
     names_charts: bool,
 }
@@ -1270,21 +1544,38 @@ impl LiveDashboard {
         let diagnostics = LoadDiagnostics::collect(None, &spec, &[], &analysis.warnings);
         let coordinator = Coordinator::load(spec.clone(), analysis, spec_dir)
             .map_err(|e| format!("engine error: {e}"))?;
-        Ok(Self::sampled_by_policy(Self::raw_hidden(Self {
-            coordinator,
-            spec,
-            diagnostics,
-            base_dir: spec_dir.map(Path::to_path_buf),
-            view_extents: ViewExtents::new(),
-            pins: PlotPins::new(),
-            right_legends: None,
-            viewport: Rect::zero(),
-            sample_is_automatic: false,
-            mode: Mode::Light,
-            regions: RegionsWorker::default(),
-            region_columns: Vec::new(),
-            names_charts: false,
-        })))
+        Ok(Self::sampled_by_policy(Self::keyed_by_model(
+            Self::raw_hidden(Self {
+                coordinator,
+                spec,
+                diagnostics,
+                base_dir: spec_dir.map(Path::to_path_buf),
+                view_extents: ViewExtents::new(),
+                pins: PlotPins::new(),
+                right_legends: None,
+                viewport: Rect::zero(),
+                sample_is_automatic: false,
+                mode: Mode::Light,
+                regions: RegionsWorker::default(),
+                region_columns: Vec::new(),
+                source_columns: indexmap::IndexMap::new(),
+                unmatched: HashMap::new(),
+                names_charts: false,
+            }),
+        )))
+    }
+
+    /// `dash`, with its session told which tables take their outlines from
+    /// another table through a key, as the model file in its spec's folder
+    /// records them ([`crate::boundaries::geometry_keys_in`]). A folder with
+    /// no model file names none, and every query is emitted as before.
+    fn keyed_by_model(mut dash: Self) -> Self {
+        if let Some(dir) = &dash.base_dir {
+            let keys = crate::boundaries::geometry_keys_in(dir);
+            dash.coordinator.session_mut().set_geometry_keys(keys);
+            dash.source_columns = crate::boundaries::source_columns_in(dir);
+        }
+        dash
     }
 
     /// `dash`, with the text its source's casts keep beside each cast column
@@ -1333,21 +1624,25 @@ impl LiveDashboard {
             LoadDiagnostics::collect(source, &spec, &parsed.warnings, &analysis.warnings);
         let coordinator = Coordinator::load(spec.clone(), analysis, spec_dir)
             .map_err(|e| format!("engine error: {e}"))?;
-        Ok(Self::sampled_by_policy(Self::raw_hidden(Self {
-            coordinator,
-            spec,
-            diagnostics,
-            base_dir: spec_dir.map(Path::to_path_buf),
-            view_extents: ViewExtents::new(),
-            pins: PlotPins::new(),
-            right_legends: None,
-            viewport: Rect::zero(),
-            sample_is_automatic: false,
-            mode: Mode::Light,
-            regions: RegionsWorker::default(),
-            region_columns: Vec::new(),
-            names_charts: false,
-        })))
+        Ok(Self::sampled_by_policy(Self::keyed_by_model(
+            Self::raw_hidden(Self {
+                coordinator,
+                spec,
+                diagnostics,
+                base_dir: spec_dir.map(Path::to_path_buf),
+                view_extents: ViewExtents::new(),
+                pins: PlotPins::new(),
+                right_legends: None,
+                viewport: Rect::zero(),
+                sample_is_automatic: false,
+                mode: Mode::Light,
+                regions: RegionsWorker::default(),
+                region_columns: Vec::new(),
+                source_columns: indexmap::IndexMap::new(),
+                unmatched: HashMap::new(),
+                names_charts: false,
+            }),
+        )))
     }
 
     /// Load from spec text (mirrors [`compose_spec_str`]).
@@ -1553,6 +1848,11 @@ impl LiveDashboard {
         )?
         .with_diagnostics(self.diagnostics.clone())
         .with_row_count(rows);
+        self.count_unmatched(&mut composed.plots);
+        let dead = dead_shape_toggles(&composed.plots, &self.source_columns);
+        if !dead.is_empty() {
+            composed = composed.with_diagnostics(LoadDiagnostics::from_composition(&dead));
+        }
         // The rows each plot is drawn over now, so an answer found over other
         // rows (before a parameter moved) is not drawn over these.
         self.regions
@@ -1606,6 +1906,7 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
+        self.unmatched.clear();
         self.hide_raw_columns();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
@@ -1905,6 +2206,77 @@ impl LiveDashboard {
         probe: &NearestProbe,
     ) -> Result<NearestRead, brightfield_engine::error::EngineError> {
         self.coordinator.session_mut().nearest_row(mark, probe)
+    }
+
+    /// Put on each keyed map in `plots` the rows of its table that matched no
+    /// shape ([`ShapeLayer::unmatched`]), read once per table and kept. A
+    /// count that cannot be read is said on stderr and leaves the map with
+    /// none, so it draws no note.
+    fn count_unmatched(&mut self, plots: &mut [PlotHandle]) {
+        for shapes in plots.iter_mut().filter_map(|p| p.shapes.as_mut()) {
+            let (Some(table), Some(key)) = (&shapes.table, &shapes.key) else {
+                continue;
+            };
+            let Some(column) = self.source_columns.get(table) else {
+                continue;
+            };
+            let session = self.coordinator.session();
+            let counted = self.unmatched.entry(table.clone()).or_insert_with(|| {
+                session
+                    .unmatched(table, &key.key, column)
+                    .map_err(|e| eprintln!("warning: {e}"))
+                    .ok()
+            });
+            shapes.unmatched.clone_from(counted);
+        }
+    }
+
+    /// **The clause a click on row `row` of `shapes` selects**: every row of
+    /// the layer's table matched to that shape, named by the analyst's own
+    /// column, so the other plots, which read that column, narrow to them.
+    ///
+    /// A country written two ways ("UK" and "United Kingdom") is one shape,
+    /// and the clause holds both spellings, read from the table as they are
+    /// written (`a_click_selects_every_spelling_of_the_country`). `None` when
+    /// the layer is not keyed, the model names no column it was matched from,
+    /// the shape has no key, or no row matched it.
+    pub fn shape_clause(
+        &mut self,
+        shapes: &ShapeLayer,
+        row: usize,
+    ) -> Option<brightfield_engine::SqlPredicate> {
+        use brightfield_sql::ir::ScalarValue;
+        let table = shapes.table.as_ref()?;
+        let key = shapes.key.as_ref()?;
+        let column = self.source_columns.get(table)?;
+        let value = shapes.keys.get(row)?.as_ref()?;
+        let quote = crate::sql_ident::quote;
+        let sql = format!(
+            "SELECT DISTINCT CAST({col} AS VARCHAR) FROM {table} WHERE {key} = '{value}' AND {col} IS NOT NULL ORDER BY 1",
+            col = quote(column),
+            table = quote(table),
+            key = quote(&key.key),
+            value = value.replace('\'', "''"),
+        );
+        let batches = match self.coordinator.session_mut().execute_uncached(&sql) {
+            Ok(batches) => batches,
+            Err(e) => {
+                eprintln!("warning: the rows of the shape clicked could not be read: {e}");
+                return None;
+            }
+        };
+        let values: Vec<ScalarValue> = batches
+            .iter()
+            .filter_map(|batch| text_column(batch, batch.schema().field(0).name()))
+            .flatten()
+            .flatten()
+            .map(ScalarValue::Text)
+            .collect();
+        (!values.is_empty()).then(|| brightfield_engine::SqlPredicate::Point {
+            column: quote(column),
+            values,
+            meta: None,
+        })
     }
 
     /// How many DuckDB executes this dashboard's session has performed.
@@ -2468,9 +2840,11 @@ fn compose_from_results(
                 // rides out on the composition so the window can say which
                 // mark the engine refused and why. See [`Composed::mark_faults`].
                 eprintln!("warning: skipping mark {i}: {e}");
+                let keys = session.map(Session::geometry_keys);
                 mark_faults.push(MarkFault {
                     mark: i,
-                    message: e.to_string(),
+                    message: unkeyed_outline_fault(marks[i], keys, &e.to_string())
+                        .unwrap_or_else(|| e.to_string()),
                 });
                 None
             }
@@ -2552,9 +2926,11 @@ fn compose_from_results(
             //
             // A plot's `colorScale` and `colorPivot` ride the same route: read from
             // the spec this composition draws, so a param that holds either is read
-            // as it stands now, and handed to the dot renderers beside the scheme.
-            // `diverging` is the one scale named here; any other draws the linear
-            // ramp, and the parser has said so. The scheme the plot WROTE is kept
+            // as it stands now, and handed to the dot renderers and the geo
+            // renderer beside the scheme. `diverging`, `log` and `quantile` are
+            // named here; the dots read all three, and a geo mark reads `log` and
+            // `quantile`. Any other name draws the linear ramp, and the parser has
+            // said so. The scheme the plot WROTE is kept
             // apart from the one it draws, because a diverging scale with no scheme
             // is the design system's blue-red pair and not the sequential default.
             let plot_node = plot_nodes
@@ -2570,6 +2946,13 @@ fn compose_from_results(
                     ColourScale::Diverging {
                         pivot: resolve_colour_pivot(node, &spec.params),
                         scheme: written_scheme,
+                    }
+                }
+                Some(node) if resolve_colour_scale_log(node, &spec.params) => ColourScale::Log,
+                Some(node) if resolve_colour_scale_quantile(node, &spec.params) => {
+                    ColourScale::Quantile {
+                        steps: resolve_colour_steps(node, &spec.params)
+                            .unwrap_or(DEFAULT_QUANTILE_STEPS),
                     }
                 }
                 _ => ColourScale::Linear,
@@ -3104,6 +3487,14 @@ fn compose_from_results(
                     y_field: b.channels.y.clone(),
                 });
             let hover = hover_layer(&drawn, &marks, &channel_maps, &scales, &tick_formats);
+            let shapes = shape_layer(
+                &drawn,
+                &marks,
+                &batches,
+                &channel_maps,
+                &scales,
+                session.map(Session::geometry_keys),
+            );
             plots.push(PlotHandle {
                 path: plot.path.clone(),
                 rect,
@@ -3125,6 +3516,7 @@ fn compose_from_results(
                 sample: plot_sample,
                 rows_past,
                 hover,
+                shapes,
                 navigated_empty,
                 // Set by `ink_committed_selections` alone — a one-shot
                 // composition has no session to hold a selection and does not

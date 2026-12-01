@@ -1148,7 +1148,10 @@ impl MeridianApp {
             .find(|s| matches!(s, Start::Header(part) if *part == hit.part || hit.verb.is_some()))
             .or_else(|| hit.verb.and(spec.starts.first().copied()))
             .unwrap_or(Start::Header(hit.part));
-        self.start_operation(ctx, spec, start, hit.column.clone());
+        let dispatch = self.dispatch_context();
+        if self.start_operation(ctx, spec, start, hit.column.clone()) {
+            self.teach_for_verb(ctx, spec.verb, dispatch);
+        }
     }
 
     /// Open the Inspector rail on its Operation section for a form, remembering how the rail

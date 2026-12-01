@@ -56,7 +56,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The largest text file read into memory to be checked before anything is written.
-const MAX_CHECKED_TEXT: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_CHECKED_TEXT: u64 = 16 * 1024 * 1024;
 
 /// The manifest that makes a folder a Protocol.
 const MANIFEST: &str = "arcform.yaml";
@@ -542,7 +542,7 @@ fn remote(text: &str) -> bool {
 
 /// Whether `text` names an absolute place on this Mac or another: `/…`, `~/…`, `file:…`, a drive
 /// letter or a network share.
-fn absolute_local(text: &str) -> bool {
+pub(crate) fn absolute_local(text: &str) -> bool {
     let path = text
         .strip_prefix("file://")
         .or_else(|| text.strip_prefix("file:"))
@@ -560,7 +560,7 @@ fn absolute_local(text: &str) -> bool {
 
 /// Whether `path`, read from the folder `base` inside a Protocol, reaches above the Protocol's
 /// own folder by its `..` parts.
-fn escapes(base: &Path, path: &str) -> bool {
+pub(crate) fn escapes(base: &Path, path: &str) -> bool {
     let mut depth = base.components().count();
     for part in path.split(['/', '\\']) {
         match part {
@@ -576,7 +576,7 @@ fn escapes(base: &Path, path: &str) -> bool {
 }
 
 /// The functions besides the `read_` ones whose string arguments name files.
-const FILE_FUNCTIONS: [&str; 11] = [
+pub(crate) const FILE_FUNCTIONS: [&str; 11] = [
     "sqlite_scan",
     "sqlite_attach",
     "parquet_scan",
@@ -601,7 +601,7 @@ const FILE_WORDS: [&str; 7] = ["from", "join", "attach", "exists", "to", "load",
 /// Other literals, such as a pattern
 /// for `LIKE` or `regexp_replace`, are not files and are passed over, as are comments and quoted
 /// identifiers.
-fn file_literals(sql: &str) -> Vec<String> {
+pub(crate) fn file_literals(sql: &str) -> Vec<String> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     // For each open parenthesis, whether it holds a file function's arguments.
@@ -685,7 +685,7 @@ fn file_literals(sql: &str) -> Vec<String> {
 
 /// Whether the run of `words` ends in an operator that compares with a pattern rather than reads
 /// a file: `SIMILAR TO`, or `IS DISTINCT FROM` and `IS NOT DISTINCT FROM`.
-fn compares(words: &[String]) -> bool {
+pub(crate) fn compares(words: &[String]) -> bool {
     match words {
         [.., before, last] if before == "similar" && last == "to" => true,
         [.., is, before, last] if before == "distinct" && last == "from" => {

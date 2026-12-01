@@ -351,24 +351,24 @@ fn about(composed: &Composed, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// **AC5.** A `colorScale` brightfield does not draw, `quantile` say, draws the
+/// **AC5.** A `colorScale` brightfield does not draw, `symlog` say, draws the
 /// linear ramp and the page's warning names the key and the value; `linear`, a
 /// `$param`, `null` and `diverging` raise none.
 #[test]
 fn a_scale_brightfield_does_not_draw_draws_the_linear_ramp_and_the_page_names_it() {
     let values = [0.825, 2.291, 1.5, 4.9, 3.2];
     let none = compose(&spec(&values, ""));
-    let quantile = compose(&spec(&values, "colorScale: quantile\n"));
+    let symlog = compose(&spec(&values, "colorScale: symlog\n"));
 
     assert_eq!(
-        painted(&quantile),
+        painted(&symlog),
         painted(&none),
-        "quantile draws the linear ramp"
+        "symlog draws the linear ramp"
     );
-    let told = about(&quantile, "colorScale");
+    let told = about(&symlog, "colorScale");
     assert_eq!(told.len(), 1, "one line about the key: {told:?}");
     assert!(
-        told[0].contains("`colorScale`") && told[0].contains("`quantile`"),
+        told[0].contains("`colorScale`") && told[0].contains("`symlog`"),
         "the warning names the key and the value: {}",
         told[0]
     );
@@ -383,7 +383,7 @@ fn a_scale_brightfield_does_not_draw_draws_the_linear_ramp_and_the_page_names_it
         ("null", &compose(&spec(&values, "colorScale: null\n"))),
         (
             "a param",
-            &with_param("params:\n  s: quantile\n", "colorScale: $s\n"),
+            &with_param("params:\n  s: symlog\n", "colorScale: $s\n"),
         ),
         (
             "diverging",

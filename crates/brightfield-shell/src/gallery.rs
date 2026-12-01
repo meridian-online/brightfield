@@ -89,8 +89,8 @@ use meridian_egui::{
     align, button, distribution_bar, icons, key_chip, key_tip, list_row, menu_item, menu_separator,
     overlay_frame, query_line, ribbon_row, ribbon_tabs, run_status, section,
     segmented::{segmented, Segmented, SegmentedOption},
-    step_mark, step_row, tooltip_for_action, vertical_tab, widgets, Anchor, Bars, Button,
-    DistributionBar, Fold, Gutter, ListRow, MenuItem, MeridianUi, ModalChrome, ModalLayer,
+    step_mark, step_row, teaching_message, tooltip_for_action, vertical_tab, widgets, Anchor, Bars,
+    Button, DistributionBar, Fold, Gutter, ListRow, MenuItem, MeridianUi, ModalChrome, ModalLayer,
     Notification, NotificationId, NotificationLayer, Picker, Popover, RibbonRow, RibbonTab,
     RibbonTabs, RowHeight, RunStatus, Section, Severity, StepEntry, StepMark, StepRow, TabPick,
     Timeline, Toast, ToastLayer, VerticalTab, Weight, PROMPT_GLYPH,
@@ -408,6 +408,7 @@ pub fn catalog() -> Vec<Box<dyn Component>> {
         Box::new(DistributionBarDemo),
         Box::new(MenuItemDemo::default()),
         Box::new(ActivitySwitcherDemo::default()),
+        Box::new(TeachingMessageDemo),
     ]
 }
 
@@ -2256,6 +2257,39 @@ impl Component for MenuItemDemo {
         if shown.dismissed {
             self.closed = true;
         }
+    }
+}
+
+/// The probe sentence [`TeachingMessageDemo`] resolves by: the command label,
+/// the component's own phrase, and the keystroke.
+const TEACHING_PROBE: &str = "Filter rows \u{b7} next time, press W";
+
+/// `teaching_message`: the status band's centre line after a command is chosen
+/// with the pointer, naming the command and the key that runs it.
+struct TeachingMessageDemo;
+
+impl Component for TeachingMessageDemo {
+    fn info(&self) -> ComponentInfo {
+        ComponentInfo {
+            id: "teaching-message",
+            name: "Teaching message",
+            status: ComponentStatus::Ready,
+            probe: Probe {
+                role: ProbeRole::Status,
+                label: TEACHING_PROBE,
+            },
+            height: GateHeight::Rung {
+                rung: NamedRung::RowGrid,
+                node: None,
+            },
+            // Status readout only: there is nothing to actuate.
+            actuation: None,
+            solo_size: (360.0, 96.0),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        teaching_message(ui, "Filter rows", "W");
     }
 }
 

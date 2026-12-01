@@ -31,4 +31,13 @@ steps:
   - name: retail_orders
     sql: models/02_retail_orders.sql
     description: 'Make one row per purchase, leaving out cancellations and orders of no positive value, because the question is who comes back to buy; label each purchase''s customer new that month or returning, and say how much history that label rests on, since in the data''s first year a returning customer may not yet look like one'
+  - name: countries
+    sql: models/03_countries.sql
+    description: "Natural Earth's 1:110m countries, one row per country with its outline as GeoJSON text, read from the copy bundled with Brightfield"
+  - name: country_names
+    sql: models/04_country_names.sql
+    description: The names and codes people write for each country, folded to lower case without accents, from the copy bundled with Brightfield
+  - name: retail_orders_countries
+    sql: models/05_retail_orders_countries.sql
+    description: "Every order, with the three-letter code of the country its country names, through the names and aliases of country_names, by which the map takes each outline from countries; an order whose country matches none keeps its row, with no code"
 assets: {}

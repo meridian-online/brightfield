@@ -71,13 +71,14 @@ use meridian_design::semantic::{semantic, Role};
 use meridian_design::{control, radius, spacing, typography, Elevation};
 
 use crate::app::{
-    ChartDoc, HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn, CHART,
+    ChartDoc, HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn,
+    UnmatchedNoteDrawn, CHART,
 };
 use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
-use crate::pipeline::{GestureBinding, HoverLayer, PlotHandle};
+use crate::pipeline::{GestureBinding, HoverLayer, PlotHandle, ShapeLayer};
 use crate::starts;
 use crate::window::HERO_PLOT;
 
@@ -207,7 +208,9 @@ pub fn gesture_for(kind: BrushKind) -> GestureClass {
         BrushKind::IntervalX | BrushKind::IntervalY | BrushKind::IntervalXY => {
             GestureClass::Interval
         }
-        BrushKind::Point | BrushKind::PointX | BrushKind::PointY => GestureClass::Point,
+        BrushKind::Point | BrushKind::PointX | BrushKind::PointY | BrushKind::Shape => {
+            GestureClass::Point
+        }
     }
 }
 
@@ -715,6 +718,14 @@ impl ChartItem {
 
         if released {
             if let Some(drag) = self.drag.take() {
+                // The rows of the shape under a click on a map, read before the
+                // plot is borrowed below, since the read queries the session.
+                let shape = doc.composed.plots[drag.plot]
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|g| g.kind == BrushKind::Shape)
+                    .then(|| doc.shape_clause_at(drag.plot, drag.current))
+                    .flatten();
                 let plot = &doc.composed.plots[drag.plot];
                 if let Some(binding) = plot.gesture.clone() {
                     // What this contributor is holding right now, read out of
@@ -728,7 +739,8 @@ impl ChartItem {
                     // and only a two-axis selection is listened for that way.
                     let region = (binding.kind == BrushKind::IntervalXY)
                         .then(|| doc.region_clause_at(drag.plot, drag.start))
-                        .flatten();
+                        .flatten()
+                        .or(shape);
                     if let Some(interaction) =
                         resolve_gesture(&binding, plot, drag, held.as_ref(), region)
                     {
@@ -827,8 +839,13 @@ fn axis_target_under(
 }
 
 /// Whether a mark of `plot` is under `p` (page-local logical pixels): the
-/// category slot a point click would select, or a row the hover reads within
-/// [`HOVER_RADIUS`] of it.
+/// category slot a point click would select, a shape that answers the press
+/// with a tip or a selection, or a row the hover reads within [`HOVER_RADIUS`]
+/// of it.
+///
+/// A shape that does neither, such as the countries drawn behind a map's
+/// points, is not a mark the press is for, so a press on land under an axis
+/// line is the axis's (`a_press_on_a_backdrop_country_under_the_axis_is_the_axis`).
 fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
     let handle = &doc.composed.plots[plot];
     if let Some(binding) = &handle.gesture {
@@ -837,6 +854,18 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
         {
             return true;
         }
+    }
+    let shapes_answer = handle
+        .gesture
+        .as_ref()
+        .is_some_and(|b| b.kind == BrushKind::Shape);
+    if handle
+        .shapes
+        .as_ref()
+        .filter(|s| s.tip || shapes_answer)
+        .is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+    {
+        return true;
     }
     hover_read(doc, p, egui::Pos2::ZERO).is_some()
 }
@@ -863,6 +892,13 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
     // handful of column names and four floats.
     let (layer, probe) = {
         let plot = doc.composed.plots.get(plot_at(&doc.composed.plots, p)?)?;
+        if let Some(lines) = plot
+            .shapes
+            .as_ref()
+            .and_then(|s| shape_tip(s, &plot.rect, p))
+        {
+            return Some(HoverReadout { at, lines });
+        }
         let layer = plot.hover.clone()?;
         let probe = hover_probe(plot, &layer, p)?;
         (layer, probe)
@@ -880,6 +916,44 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             .map(|cell| hover_line(facts.shown(), &layer, &cell.column, &cell.value))
             .collect(),
     })
+}
+
+/// **What the tip of the shape under `p` says**: its name, and the value its
+/// fill was drawn from, as `count: 12`. `None` where no shape is drawn, on a layer that
+/// asks for no tip, and for a shape with neither a name nor a value to show.
+/// Read off the rows the layer drew, so it costs no query.
+fn shape_tip(
+    shapes: &ShapeLayer,
+    rect: &brightfield_spec::layout::Rect,
+    p: kurbo::Point,
+) -> Option<Vec<String>> {
+    if !shapes.tip {
+        return None;
+    }
+    let row = shapes.row_at(rect, p)?;
+    let mut lines = Vec::new();
+    if let Some(name) = shapes.names.get(row).cloned().flatten() {
+        lines.push(name);
+    }
+    if let Some(label) = &shapes.value_label {
+        let value = shapes
+            .values
+            .get(row)
+            .copied()
+            .flatten()
+            .map_or_else(|| "no rows".to_string(), tip_number);
+        lines.push(format!("{label}: {value}"));
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// A tip's number: whole numbers without a fraction, others to two places.
+fn tip_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
 }
 
 /// One readout line: the column a cell is of, and its value in that column's unit.
@@ -1271,7 +1345,7 @@ impl Item<ChartDoc> for ChartItem {
         let entries = Self::toolbar_entries(doc);
         let drawn = chrome::Toolbar::new(&entries).show(ui, mode);
         for verb in drawn.activated {
-            cx.request(verb);
+            cx.request_by_pointer(verb);
         }
         doc.controls.extend(drawn.controls);
 
@@ -1411,6 +1485,9 @@ impl Item<ChartDoc> for ChartItem {
             doc.scale_switches = switches;
             doc.normalise_switches = normalise;
             doc.regions_switches = regions;
+            // The note under each keyed map, at the left of the row the
+            // regions switch takes the right of.
+            doc.unmatched_notes = draw_unmatched_notes(doc, ui, rect, mode);
 
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
@@ -2214,6 +2291,63 @@ fn draw_regions_switches(
     (drawn, pick)
 }
 
+/// **The note under each keyed map on this page**, written and recorded: how
+/// many of its table's rows matched no shape, and the values they hold
+/// ([`crate::pipeline::ShapeLayer::unmatched_note`]). A map whose rows all
+/// matched has none.
+///
+/// Written in the tile's foot, below the map, in the chart's label type and
+/// the muted ink, at the left, where it never meets the regions switch at the
+/// right. Cut short with an ellipsis where the tile is narrower than the
+/// words.
+fn draw_unmatched_notes(
+    doc: &ChartDoc,
+    ui: &egui::Ui,
+    page: egui::Rect,
+    mode: Mode,
+) -> Vec<UnmatchedNoteDrawn> {
+    let sem = semantic(mode.is_dark());
+    let font = egui::FontId::proportional(typography::CHART_LABEL_SIZE);
+    let views = doc.pane_views;
+    let laid = ui.clip_rect();
+    let inset = spacing::SPACE_2;
+    let mut drawn = Vec::new();
+    for (i, plot) in doc.composed.plots.iter().enumerate() {
+        let Some(text) = plot.shapes.as_ref().and_then(|s| s.unmatched_note()) else {
+            continue;
+        };
+        let tile = crate::app::plot_window_rect(page, views, plot);
+        #[allow(clippy::cast_possible_truncation)]
+        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+        let clip = match views {
+            Some(view) if view.second_draws(centre) => view.second,
+            Some(view) => view.first,
+            None => laid,
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.clone(),
+            font.clone(),
+            chrome::colour(sem.text.muted),
+        );
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((tile.width() - inset * 2.0).max(0.0));
+        let painter = ui.painter().with_clip_rect(clip);
+        let galley = painter.layout_job(job);
+        let at = egui::pos2(
+            tile.left() + inset,
+            tile.bottom() - spacing::SPACE_1 - galley.size().y,
+        );
+        let rect = egui::Rect::from_min_size(at, galley.size());
+        painter.galley(at, galley, chrome::colour(sem.text.muted));
+        drawn.push(UnmatchedNoteDrawn {
+            plot: i,
+            rect,
+            text,
+        });
+    }
+    drawn
+}
+
 /// **Every histogram tile's switch on this page**, drawn and recorded, with
 /// the pick the pointer made on this frame.
 ///
@@ -2403,6 +2537,12 @@ fn surface_rect_corners(r: brightfield_render::canvas_host::SurfaceRect) -> kurb
 ///   still leaves the rectangle alone.
 /// - A **point** click becomes [`SqlPredicate::Point`] over the category the
 ///   band scale places under the pointer.
+/// - A click on a **shape** becomes the clause the caller read for the shape
+///   under the pointer, offered as `region` on a plot whose binding is
+///   [`BrushKind::Shape`], and a click on the sea publishes nothing
+///   (`a_click_selects_every_spelling_of_the_country`). A
+///   click that would publish the clause already held clears it, as a point
+///   click does.
 fn resolve_gesture(
     binding: &GestureBinding,
     plot: &PlotHandle,
@@ -2444,7 +2584,11 @@ fn resolve_gesture(
             if swept {
                 return None;
             }
-            let predicate = point_predicate(binding, plot, drag.current)?;
+            let predicate = if binding.kind == BrushKind::Shape {
+                region?
+            } else {
+                point_predicate(binding, plot, drag.current)?
+            };
             // A click that would publish the clause this contributor is
             // already holding retracts it instead. That is Mosaic's toggle,
             // and it is what a reader who filtered by clicking reaches for
@@ -2702,6 +2846,7 @@ mod tests {
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
             }),
+            shapes: None,
             navigated_empty: false,
             committed_rect: None,
             legend_declared: false,
@@ -3377,7 +3522,7 @@ mod tests {
                         "{kind:?} follows the pointer down: {painted:?}"
                     );
                 }
-                BrushKind::IntervalXY | BrushKind::Point => {
+                BrushKind::IntervalXY | BrushKind::Point | BrushKind::Shape => {
                     assert!(!full_width && !full_height, "{kind:?}: {painted:?}");
                 }
             }

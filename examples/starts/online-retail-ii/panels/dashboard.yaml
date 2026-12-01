@@ -56,8 +56,28 @@ hconcat:
       title: Orders, by country (top eight)
       yLabel: country
       width: 380
-      height: 230
+      height: 170
       marginLeft: 130
+    - plot:
+      - mark: geo
+        data: { from: countries, filter: "iso_a3 <> 'ATA'" }
+        fill: "#7f7a7530"
+        stroke: "var(--plot-background)"
+        strokeWidth: 0.5
+      - mark: geo
+        data: { from: retail_orders_countries, filter: "iso_a3 <> 'ATA'", filterBy: $sel }
+        fill: { count: }
+        stroke: "var(--plot-background)"
+        strokeWidth: 0.5
+        tip: true
+      - select: toggle
+        as: $sel
+      title: Orders, by country, on the map
+      colorScheme: blues
+      colorScale: log
+      projectionType: equirectangular
+      width: 380
+      height: 150
     - plot:
       - mark: barX
         data: { from: retail_orders }
@@ -72,5 +92,5 @@ hconcat:
       title: "How sure 'new' and 'returning' are, among the months and countries clicked: the data starts in December 2009"
       yLabel: customer record
       width: 380
-      height: 190
+      height: 130
       marginLeft: 190

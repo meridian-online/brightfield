@@ -118,8 +118,8 @@ use brightfield_spec::{
 /// is the reason a surface shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChartTextRefusal {
-    /// An edit of a kind that has no text writer yet: change mark type, add
-    /// mark and remove mark.
+    /// An edit of a kind that has no text writer yet: change mark type and add
+    /// mark.
     UnwrittenKind {
         /// The edit's kind, as [`ChartEdit::kind_name`] spells it.
         kind: &'static str,
@@ -212,9 +212,10 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         ChartEdit::AddColourLegend { plot }
         | ChartEdit::RemoveColourLegend { plot }
         | ChartEdit::PlaceColourLegend { plot, .. } => (plot, LEGEND_KEY),
-        ChartEdit::ChangeMarkType { .. }
-        | ChartEdit::AddMark { .. }
-        | ChartEdit::RemoveMark { .. } => {
+        ChartEdit::RemoveMark { plot, .. } | ChartEdit::InsertMark { plot, .. } => {
+            (plot, PLOT_LIST_KEY)
+        }
+        ChartEdit::ChangeMarkType { .. } | ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
                 kind: edit.kind_name(),
             })
@@ -311,9 +312,37 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 })
             };
         }
-        ChartEdit::ChangeMarkType { .. }
-        | ChartEdit::AddMark { .. }
-        | ChartEdit::RemoveMark { .. } => {
+        ChartEdit::RemoveMark { mark_ordinal, .. } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut path = route;
+            path.extend([PathPart::from(PLOT_LIST_KEY), PathPart::from(index)]);
+            // The comment above a mark is about the mark, so it goes with it:
+            // the delete is arcform's own, which takes the comment flush above
+            // the element, and not `apply_keeping_headers`.
+            let written = apply_yaml_edits(text, &[SpecEdit::Delete { path }]).map_err(|e| {
+                ChartTextRefusal::Splice {
+                    detail: e.to_string(),
+                }
+            })?;
+            let reads_back = parse_spec(&written, Format::Yaml).ok().map(|out| out.spec);
+            return if reads_back.as_ref() == Some(&edited) {
+                Ok(written)
+            } else {
+                Err(ChartTextRefusal::ReadsBackDifferently {
+                    key: key.to_string(),
+                })
+            };
+        }
+        ChartEdit::InsertMark { .. } => {
+            vec![vec![rewrite_plot_list(
+                text, &parsed, &edited, &plot.0, route,
+            )?]]
+        }
+        ChartEdit::ChangeMarkType { .. } | ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
                 kind: edit.kind_name(),
             })
@@ -338,6 +367,44 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         }
     }
     Err(refusal)
+}
+
+/// The key a plot's list of marks and other items is written under.
+const PLOT_LIST_KEY: &str = "plot";
+
+/// The splice that writes the `plot:` list of the plot at `route`, which is
+/// `plot_path` in `parsed`, as it stands in `edited`: each item spelled as the
+/// serialiser spells it, indented as the list's own items are.
+///
+/// A mark put in among the others has no splice of its own: arcform appends to
+/// a list and does not insert into one. So the whole list is written again,
+/// and its items lose the spelling and the comments the file gave them.
+fn rewrite_plot_list(
+    text: &str,
+    parsed: &Spec,
+    edited: &Spec,
+    plot_path: &str,
+    route: Vec<PathPart>,
+) -> Result<SpecEdit, ChartTextRefusal> {
+    let no_list = || ChartTextRefusal::Splice {
+        detail: "the plot has no list of items to write".to_string(),
+    };
+    let last = plot_at_path(parsed, plot_path)
+        .and_then(|p| p.items.len().checked_sub(1))
+        .ok_or_else(no_list)?;
+    let items = plot_at_path(edited, plot_path)
+        .ok_or_else(no_list)?
+        .items
+        .clone();
+    let mut list = route;
+    list.push(PathPart::from(PLOT_LIST_KEY));
+    let indent = item_indent(text, &list, last)?;
+    let mut value = String::new();
+    for item in items {
+        value.push('\n');
+        value.push_str(&dashed(&indent, &component_text(item)?));
+    }
+    Ok(SpecEdit::Replace { path: list, value })
 }
 
 /// The splice that appends `item`, the text after an item's `- `, to the

@@ -242,7 +242,9 @@ pub fn axis_kind(scale: &Scale) -> Option<AxisKind> {
         Scale::Colour { .. }
         | Scale::Sequential { .. }
         | Scale::Diverging { .. }
-        | Scale::Quantized { .. } => None,
+        | Scale::Quantized { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Quantile { .. } => None,
     }
 }
 
@@ -269,7 +271,9 @@ pub fn axis_scale_word(scale: &Scale) -> Option<&'static str> {
         | Scale::Colour { .. }
         | Scale::Sequential { .. }
         | Scale::Diverging { .. }
-        | Scale::Quantized { .. } => axis_kind(scale).map(AxisKind::word),
+        | Scale::Quantized { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Quantile { .. } => axis_kind(scale).map(AxisKind::word),
     }
 }
 
@@ -430,7 +434,9 @@ pub fn compute_ticks_formatted(
         Scale::Colour { .. }
         | Scale::Sequential { .. }
         | Scale::Diverging { .. }
-        | Scale::Quantized { .. } => Vec::new(),
+        | Scale::Quantized { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Quantile { .. } => Vec::new(),
     }
 }
 

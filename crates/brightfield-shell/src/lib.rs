@@ -106,6 +106,7 @@
 pub mod app;
 pub mod ask_grant;
 pub mod beyond_edition;
+pub mod boundaries;
 pub mod brand;
 pub mod canvas;
 pub mod capture;
@@ -192,6 +193,7 @@ pub mod representation;
 pub mod resample;
 pub mod ribbon;
 pub mod run;
+pub mod share_protocol;
 pub mod shelf;
 pub mod shelf_edit;
 pub mod sources_browser;

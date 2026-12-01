@@ -704,6 +704,10 @@ pub struct OpenOptions {
     /// (see `docs/column-formats.md`); an already-cast file's casts nothing, so a
     /// rate is not divided by 100 twice.
     pub already_cast: bool,
+    /// A Parquet copy of the countries table of the Protocol the file belongs to, when that
+    /// Protocol holds one ([`crate::boundaries::backdrop_copy`]): the dashboard's point map draws
+    /// the countries in it behind its points. `None` draws the map without countries.
+    pub countries: Option<PathBuf>,
 }
 
 impl Default for OpenOptions {
@@ -716,6 +720,7 @@ impl Default for OpenOptions {
             extension_directory: None,
             given_labels: BTreeMap::new(),
             already_cast: false,
+            countries: None,
         }
     }
 }
@@ -815,9 +820,12 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
             ms,
             written: _,
         } = done;
-        let dashboard = dashboard_for(&path, &columns)?
-            .with_casts(stood)
-            .with_records(fields, options.already_cast);
+        let dashboard = with_countries(
+            dashboard_for(&path, &columns)?
+                .with_casts(stood)
+                .with_records(fields, options.already_cast),
+            options,
+        );
         let spec = dashboard.to_spec();
         live.reload_str(&spec)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -838,7 +846,10 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         cast = tally;
         (live, columns, dashboard, spec)
     } else {
-        let dashboard = dashboard_for(&path, &columns)?.with_records(fields, options.already_cast);
+        let dashboard = with_countries(
+            dashboard_for(&path, &columns)?.with_records(fields, options.already_cast),
+            options,
+        );
         let spec = dashboard.to_spec();
         let mut live =
             LiveDashboard::load_str(&spec, None).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -919,6 +930,15 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
             cast,
         },
     ))
+}
+
+/// `dashboard` with the countries [`OpenOptions::countries`] names drawn behind its point map, or
+/// as it is without them.
+fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
+    match &options.countries {
+        Some(file) => dashboard.with_countries(file.clone()),
+        None => dashboard,
+    }
 }
 
 /// The dashboard [`Dashboard::of`] chooses for `columns`, or, when it has no tile, the sentence
@@ -1310,6 +1330,11 @@ fn open_all_with(
             crate::discovery::write_model_file(&protocol.dir, &brightfield_ossie::write(&model))?;
         }
         own::write_silver(&protocol, &model)?;
+        // A single table with a coordinate pair opens on a map, and the map draws the countries
+        // from this Protocol's own copy of them.
+        if one_part.is_some() {
+            own::add_countries_for_a_map(&protocol, runner);
+        }
         own::run_loads(&protocol, runner)?;
         one_part
             .as_ref()
@@ -1373,7 +1398,11 @@ pub fn open_one_table(protocol: &crate::own_files::OwnProtocol) -> Result<Opened
         ));
     };
     let rows = crate::own_files::grid_copy(protocol, &table.name)?;
-    let (mut opened, _) = open_traced(&rows.to_string_lossy(), &OpenOptions::default())?;
+    let options = OpenOptions {
+        countries: crate::boundaries::backdrop_copy(&protocol.dir),
+        ..OpenOptions::default()
+    };
+    let (mut opened, _) = open_traced(&rows.to_string_lossy(), &options)?;
     opened.protocol.dir.clone_from(&protocol.dir);
     Ok(opened)
 }
@@ -1717,6 +1746,15 @@ mod tests {
             let marks = brightfield_sql::collect_marks(&parsed.spec);
             assert!(!marks.is_empty(), "{}: declares no mark", kind.id);
             for mark in marks {
+                // The world's countries a map draws behind its own marks are
+                // the one other table a kind reads.
+                if matches!(
+                    &mark.data,
+                    Some(brightfield_spec::ast::MarkData::From { source, .. })
+                        if source == crate::boundaries::COUNTRIES
+                ) {
+                    continue;
+                }
                 let from = format!("{:?}", mark.data);
                 assert!(
                     from.contains(SOURCE),

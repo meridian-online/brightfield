@@ -518,6 +518,12 @@ pub enum FieldType {
     Temporal,
     /// True or false.
     Boolean,
+    /// A place that a table of shapes names, such as a country by its name or
+    /// its code. A column's storage type never says this: a caller types a
+    /// column as a place only when it has read the column as one, by its
+    /// label or its name, so a kind that takes a place is offered for those
+    /// columns and not for every column of text.
+    Place,
 }
 
 /// One column offered to a chart kind.
