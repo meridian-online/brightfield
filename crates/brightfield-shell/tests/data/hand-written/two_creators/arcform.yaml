@@ -1,0 +1,10 @@
+name: two-creators
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: load_orders
+    sql: models/load_orders.sql
+    description: Load the initial orders snapshot
+  - name: replace_orders
+    sql: models/replace_orders.sql
+    description: Replace the orders table with the revised snapshot

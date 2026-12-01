@@ -1,0 +1,7 @@
+name: change-before-create
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: append_orders
+    sql: models/append_orders.sql
+    description: Insert rows into an orders table no earlier step creates
