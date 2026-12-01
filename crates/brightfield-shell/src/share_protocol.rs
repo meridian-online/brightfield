@@ -242,6 +242,27 @@ impl Produced {
             .iter()
             .any(|dir| prefix.starts_with(dir) || dir.starts_with(prefix))
     }
+
+    /// Whether a file declared as produced by an earlier step matches the glob anchored at
+    /// `prefix` with segments `parts` (`a_glob_reading_fetched_files_does_not_block`).
+    fn matches_glob(&self, prefix: &Path, parts: &[String]) -> bool {
+        if parts.is_empty() {
+            return false;
+        }
+        self.files.iter().any(|file| {
+            let Ok(rel) = file.strip_prefix(prefix) else {
+                return false;
+            };
+            let rel_parts: Vec<String> = rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            glob_parts_match(parts, &rel_parts)
+        })
+    }
 }
 
 /// Inspect the Protocol in `dir` and classify each source, credential, and the size of its panels'
@@ -269,14 +290,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     let mut produced = Produced::new();
 
     if let Some(db) = &manifest.db {
-        classify_source(
-            &canonical_dir,
-            Path::new(""),
-            db,
-            true,
-            &produced,
-            &mut builder,
-        );
+        check_manifest_db(&canonical_dir, db, &mut produced, &mut builder);
     }
 
     // Walk manifest steps first: operator steps declare remote URLs and intermediate outputs, and
@@ -289,7 +303,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
             check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
             if let Some(sql_path) = resolve_sql_file(&canonical_dir, sql_rel) {
                 if seen_sql.insert(sql_path.clone()) {
-                    collect_sql_file(&canonical_dir, &sql_path, &produced, &mut builder)?;
+                    collect_sql_file(&canonical_dir, &sql_path, &mut produced, &mut builder)?;
                 }
             }
         }
@@ -305,7 +319,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     for sql_path in extra_sql {
         let canonical = sql_path.canonicalize().unwrap_or(sql_path);
         if seen_sql.insert(canonical.clone()) {
-            collect_sql_file(&canonical_dir, &canonical, &produced, &mut builder)?;
+            collect_sql_file(&canonical_dir, &canonical, &mut produced, &mut builder)?;
         }
     }
 
@@ -321,6 +335,41 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         results_bytes,
         refused: builder.refused,
     })
+}
+
+/// Check the manifest's `db:` path (the Protocol's working database).
+///
+/// Remote catalog URIs travel as [`Fate::Reference`]; an absolute, escaping, or symlink-escaping
+/// path is refused as `protocol_archive` refuses it; an inside path is recorded in [`Produced`]
+/// because the working database is run output rather than a seed source
+/// (`an_inside_working_database_over_seed_limit_does_not_block_and_an_outside_one_does`).
+fn check_manifest_db(
+    canonical_dir: &Path,
+    db: &str,
+    produced: &mut Produced,
+    builder: &mut PlanBuilder,
+) {
+    let db = db.trim();
+    if db.is_empty() {
+        return;
+    }
+    let local_raw = match classify_uri(db) {
+        SourceKind::Remote(url) => {
+            builder.push_remote(url);
+            return;
+        }
+        SourceKind::InMemory => return,
+        SourceKind::Local(path) => path,
+    };
+    let candidate = expand_local_path(local_raw, canonical_dir, Path::new(""));
+    let outside = absolute_local(local_raw)
+        || escapes(Path::new(""), local_raw)
+        || !stays_inside_after_symlinks(canonical_dir, &candidate);
+    if outside {
+        builder.push_refused(format!("{db} is outside the Protocol's folder."));
+    } else {
+        produced.files.insert(resolve_with_symlinks(&candidate));
+    }
 }
 
 /// Refuse a step's `sql:` path that points outside the Protocol folder, as the archive opener does.
@@ -384,14 +433,7 @@ fn collect_operator_step(
         }
     }
     if let Some(archive) = with.get("archive").and_then(serde_yaml::Value::as_str) {
-        classify_source(
-            canonical_dir,
-            Path::new(""),
-            archive,
-            false,
-            produced,
-            builder,
-        );
+        classify_source(canonical_dir, Path::new(""), archive, produced, builder);
     }
 
     for key in ["out", "to", "dest"] {
@@ -429,14 +471,15 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
     }
 }
 
-/// Scan one SQL file for input sources and also check literals `protocol_archive::file_literals`
-/// finds (such as `COPY ... TO`, `EXPORT DATABASE`, or named options carrying an outside path;
+/// Scan one SQL file for input sources, record inside `COPY ... TO` / `EXPORT DATABASE` targets
+/// in `produced`, and also check literals `protocol_archive::file_literals` finds (such as
+/// `COPY ... TO`, `EXPORT DATABASE`, or named options carrying an outside path;
 /// `an_outside_copy_output_or_step_sql_is_a_blocker`) so Share refuses a Protocol the archive
 /// opener would refuse.
 fn collect_sql_file(
     canonical_dir: &Path,
     sql_path: &Path,
-    produced: &Produced,
+    produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) -> Result<(), String> {
     let text =
@@ -444,14 +487,26 @@ fn collect_sql_file(
     let source_literals = sql_source_literals(&text);
     let source_set: HashSet<&str> = source_literals.iter().map(String::as_str).collect();
     for literal in &source_literals {
-        classify_source(
-            canonical_dir,
-            Path::new(""),
-            literal,
-            false,
-            produced,
-            builder,
-        );
+        classify_source(canonical_dir, Path::new(""), literal, produced, builder);
+    }
+    for (output, is_dir) in sql_output_literals(&text) {
+        if matches!(
+            classify_uri(&output),
+            SourceKind::Remote(_) | SourceKind::InMemory
+        ) {
+            continue;
+        }
+        if absolute_local(&output) || escapes(Path::new(""), &output) {
+            continue;
+        }
+        let resolved = resolve_with_symlinks(&canonical_dir.join(&output));
+        if resolved.starts_with(canonical_dir) {
+            if is_dir {
+                produced.dirs.push(resolved);
+            } else {
+                produced.files.insert(resolved);
+            }
+        }
     }
     for literal in file_literals(&text) {
         if source_set.contains(literal.as_str()) {
@@ -493,7 +548,7 @@ fn collect_sources_json(
         .flatten()
     {
         if let Some(file) = table.get("file").and_then(serde_json::Value::as_str) {
-            classify_source(canonical_dir, Path::new(""), file, false, produced, builder);
+            classify_source(canonical_dir, Path::new(""), file, produced, builder);
         }
     }
     Ok(())
@@ -532,7 +587,7 @@ fn collect_data_packages(
                 _ => Vec::new(),
             };
             for raw in paths {
-                classify_source(canonical_dir, base, raw, false, produced, builder);
+                classify_source(canonical_dir, base, raw, produced, builder);
             }
         }
     }
@@ -608,14 +663,10 @@ fn classify_uri(raw: &str) -> SourceKind<'_> {
 }
 
 /// Classify a single source string `raw`, interpreted relative to `base` inside `canonical_dir`.
-///
-/// `allow_missing_inside` is set for the manifest's `db:` field, which names the Protocol's own
-/// working database and may not exist before its first run.
 fn classify_source(
     canonical_dir: &Path,
     base: &Path,
     raw: &str,
-    allow_missing_inside: bool,
     produced: &Produced,
     builder: &mut PlanBuilder,
 ) {
@@ -660,9 +711,6 @@ fn classify_source(
     let label = format_local_label(&resolved, canonical_dir, inside, local_raw);
 
     let Some(bytes) = bytes else {
-        if allow_missing_inside && inside {
-            return;
-        }
         if !inside {
             builder.push_refused(format!("{label} is outside the Protocol's folder."));
         } else {
@@ -698,18 +746,24 @@ fn classify_glob_source(
     produced: &Produced,
     builder: &mut PlanBuilder,
 ) {
-    let (prefix, matches) = expand_glob(candidate);
+    let (prefix, parts, matches) = expand_glob(candidate);
     let mut kept = Vec::new();
+    let mut dropped_produced = false;
     for matched in matches {
         let resolved = resolve_with_symlinks(&matched);
         if !named_outside && produced.contains(&resolved) {
+            dropped_produced = true;
             continue;
         }
         kept.push(resolved);
     }
 
     if kept.is_empty() {
-        if !named_outside && produced.covers_glob_prefix(&prefix) {
+        if !named_outside
+            && (dropped_produced
+                || produced.covers_glob_prefix(&prefix)
+                || produced.matches_glob(&prefix, &parts))
+        {
             return;
         }
         if named_outside || !prefix.starts_with(canonical_dir) {
@@ -907,8 +961,9 @@ fn is_glob_pattern(text: &str) -> bool {
 }
 
 /// Expand a filesystem glob pattern anchored at `candidate`. Returns the resolved static prefix
-/// before the first wildcard component and all matched regular files, sorted deterministically.
-fn expand_glob(candidate: &Path) -> (PathBuf, Vec<PathBuf>) {
+/// before the first wildcard component, the pattern segments after it, and all matched regular
+/// files sorted deterministically.
+fn expand_glob(candidate: &Path) -> (PathBuf, Vec<String>, Vec<PathBuf>) {
     let mut prefix = PathBuf::new();
     let mut parts = Vec::new();
     let mut saw_glob = false;
@@ -930,7 +985,7 @@ fn expand_glob(candidate: &Path) -> (PathBuf, Vec<PathBuf>) {
 
     let resolved_prefix = resolve_with_symlinks(&prefix);
     if parts.is_empty() || !resolved_prefix.is_dir() {
-        return (resolved_prefix, Vec::new());
+        return (resolved_prefix, parts, Vec::new());
     }
 
     let mut matches = Vec::new();
@@ -945,7 +1000,34 @@ fn expand_glob(candidate: &Path) -> (PathBuf, Vec<PathBuf>) {
     );
     matches.sort();
     matches.dedup();
-    (resolved_prefix, matches)
+    (resolved_prefix, parts, matches)
+}
+
+/// Whether the relative path segments `path_parts` match the glob segments `pattern_parts`,
+/// where `**` crosses zero or more directory levels.
+fn glob_parts_match(pattern_parts: &[String], path_parts: &[String]) -> bool {
+    let mut prev = vec![false; path_parts.len() + 1];
+    prev[0] = true;
+    for pat in pattern_parts {
+        let mut next = vec![false; path_parts.len() + 1];
+        if pat == "**" {
+            let mut any = false;
+            for i in 0..=path_parts.len() {
+                if prev[i] {
+                    any = true;
+                }
+                next[i] = any;
+            }
+        } else {
+            for i in 0..path_parts.len() {
+                if prev[i] && glob_part_matches(pat, &path_parts[i]) {
+                    next[i + 1] = true;
+                }
+            }
+        }
+        prev = next;
+    }
+    prev[path_parts.len()]
 }
 
 fn walk_glob(
@@ -1410,6 +1492,88 @@ fn sql_source_literals(sql: &str) -> Vec<String> {
     out
 }
 
+/// Extract single-quoted output paths written by SQL statements (`COPY ... TO '<file>'` and
+/// `EXPORT DATABASE '<dir>'`). Returns `(path, is_dir)`.
+fn sql_output_literals(sql: &str) -> Vec<(String, bool)> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut in_word = false;
+    let mut i = 0;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_alphanumeric() || c == '_' {
+            if !in_word {
+                words.push(String::new());
+            }
+            if let Some(word) = words.last_mut() {
+                word.extend(c.to_lowercase());
+            }
+            in_word = true;
+            i += 1;
+            continue;
+        }
+        in_word = false;
+
+        match c {
+            '-' if chars.get(i + 1) == Some(&'-') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i = (i + 2).min(chars.len());
+                continue;
+            }
+            c if c.is_whitespace() => {
+                i += 1;
+                continue;
+            }
+            '\'' | '"' => {
+                let mut text = String::new();
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == c {
+                        if chars.get(i + 1) == Some(&c) {
+                            text.push(c);
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    text.push(chars[i]);
+                    i += 1;
+                }
+                if c == '\'' && !compares(&words) {
+                    let last = words.last().map(String::as_str);
+                    let before = words
+                        .len()
+                        .checked_sub(2)
+                        .and_then(|idx| words.get(idx))
+                        .map(String::as_str);
+                    if last == Some("to") {
+                        out.push((text, false));
+                    } else if last == Some("database") && before == Some("export") {
+                        out.push((text, true));
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        words.clear();
+        i += 1;
+    }
+
+    out
+}
+
 /// Whether the run of `words` ends in a keyword after which a string literal names an input source.
 fn is_source_word(words: &[String]) -> bool {
     let Some(last) = words.last().map(String::as_str) else {
@@ -1747,7 +1911,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_database_and_file_uri_are_classified_by_the_same_rules() {
+    fn attached_database_and_file_uri_are_classified_by_the_same_rules() {
         let temp = tempfile::tempdir().expect("tempdir");
         let outside_db = temp.path().join("ref.duckdb");
         write_file(&outside_db, b"small");
@@ -1756,12 +1920,16 @@ mod tests {
         let file_uri = url::Url::from_file_path(&outside_csv).unwrap().to_string();
 
         let dir = temp.path().join("db_proto");
-        let sql = format!("SELECT * FROM read_csv('{file_uri}');");
+        let attach_sql = format!("ATTACH '{}' AS ref_db;", outside_db.display());
+        let csv_sql = format!("SELECT * FROM read_csv('{file_uri}');");
         make_protocol(
             &dir,
             "db_proto",
-            &format!("db: {}\n", outside_db.display()),
-            &[("models/01_load.sql", &sql)],
+            "",
+            &[
+                ("models/01_attach.sql", &attach_sql),
+                ("models/02_load.sql", &csv_sql),
+            ],
         );
 
         let result = plan(&dir).expect("plan succeeds");
@@ -1769,6 +1937,73 @@ mod tests {
         assert_eq!(result.sources.len(), 2, "sources: {:?}", result.sources);
         assert!(result.sources.iter().all(|s| s.fate == Fate::BringIn));
         assert_eq!(result.bring_in_bytes(), 5 + 5);
+    }
+
+    #[test]
+    fn an_inside_working_database_over_seed_limit_does_not_block_and_an_outside_one_does() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("working_db_proto");
+        write_sized_file(&dir.join("build/out.duckdb"), SEED_LIMIT + 1024);
+        write_sized_file(&dir.join("build/mid.parquet"), SEED_LIMIT + 1024);
+        make_protocol(
+            &dir,
+            "working_db_proto",
+            "db: build/out.duckdb\n",
+            &[
+                (
+                    "models/01_write.sql",
+                    "COPY (SELECT 1 AS a) TO 'build/mid.parquet';",
+                ),
+                (
+                    "models/02_read.sql",
+                    "SELECT * FROM read_parquet('build/mid.parquet');",
+                ),
+            ],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        assert!(result.sources.is_empty(), "sources: {:?}", result.sources);
+
+        let outside_dir = temp.path().join("outside_db_proto");
+        make_protocol(
+            &outside_dir,
+            "outside_db_proto",
+            "db: ../outside.duckdb\n",
+            &[("models/01_step.sql", "SELECT 1;")],
+        );
+        let outside_plan = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(
+            outside_plan.blocker(),
+            Some("../outside.duckdb is outside the Protocol's folder.".to_string())
+        );
+    }
+
+    #[test]
+    fn a_glob_reading_fetched_files_does_not_block() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("fetched_glob_proto");
+        write_file(
+            &dir.join("models/01_raw.sql"),
+            b"SELECT * FROM read_parquet('data/*.parquet');",
+        );
+        write_file(
+            &dir.join("arcform.yaml"),
+            b"name: fetched_glob_proto\nengine: duckdb\nsteps:\n  - name: fetch\n    op: http_fetch\n    with:\n      url: https://example.com/trips.parquet\n      out: data/trips.parquet\n  - name: raw\n    sql: models/01_raw.sql\n",
+        );
+
+        // Before the first run: the fetched file is not on disk yet.
+        let before_run = plan(&dir).expect("plan succeeds before run");
+        assert_eq!(before_run.blocker(), None);
+        assert_eq!(before_run.sources.len(), 1);
+        assert_eq!(before_run.sources[0].fate, Fate::Reference);
+
+        // After a run: the fetched file is on disk and exceeds SEED_LIMIT.
+        write_sized_file(&dir.join("data/trips.parquet"), SEED_LIMIT + 1024);
+        let after_run = plan(&dir).expect("plan succeeds after run");
+        assert_eq!(after_run.blocker(), None);
+        assert_eq!(after_run.sources.len(), 1);
+        assert_eq!(after_run.sources[0].fate, Fate::Reference);
     }
 
     #[test]
