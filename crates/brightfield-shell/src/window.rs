@@ -24690,12 +24690,12 @@ fn list_rehomed_and_placements(
     Vec<Option<egui::Rect>>,
     Option<Vec<crate::pipeline::PlotPlacement>>,
 ) {
-    if !doc.supports_plot_placements() {
-        return (Vec::new(), None);
-    }
-    let plot_len = doc.tile_columns().len();
+    let plot_len = doc.composed.plots.len().max(doc.tile_columns().len());
     let (rehomed, placements) = build_list_placements(plot_len, has_hero, tile_indices, plan);
-    (rehomed, Some(placements))
+    (
+        rehomed,
+        doc.supports_plot_placements().then_some(placements),
+    )
 }
 
 fn build_charts_placements(

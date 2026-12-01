@@ -1059,6 +1059,26 @@ fn an_authored_and_versioned_dashboard_with_over_24_plots_composes_all_plots() {
             plot.rect
         );
     }
+    assert!(
+        !versioned.doc().rehomed_plots.is_empty(),
+        "versioned List view should keep rehomed_plots active"
+    );
+    let visible_lines = versioned.list().lines.clone();
+    assert!(!visible_lines.is_empty());
+    for line in &visible_lines {
+        let plot_idx = versioned.plot_index_of(&line.column);
+        assert_eq!(
+            versioned
+                .doc()
+                .rehomed_plots
+                .get(plot_idx)
+                .copied()
+                .flatten(),
+            Some(line.spark_rect),
+            "versioned List plot {} should re-home into its sparkline slot",
+            line.column
+        );
+    }
 }
 
 #[test]
