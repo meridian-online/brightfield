@@ -576,7 +576,7 @@ pub(crate) fn escapes(base: &Path, path: &str) -> bool {
 }
 
 /// The functions besides the `read_` ones whose string arguments name files.
-const FILE_FUNCTIONS: [&str; 11] = [
+pub(crate) const FILE_FUNCTIONS: [&str; 11] = [
     "sqlite_scan",
     "sqlite_attach",
     "parquet_scan",
@@ -601,7 +601,7 @@ const FILE_WORDS: [&str; 7] = ["from", "join", "attach", "exists", "to", "load",
 /// Other literals, such as a pattern
 /// for `LIKE` or `regexp_replace`, are not files and are passed over, as are comments and quoted
 /// identifiers.
-fn file_literals(sql: &str) -> Vec<String> {
+pub(crate) fn file_literals(sql: &str) -> Vec<String> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     // For each open parenthesis, whether it holds a file function's arguments.
@@ -685,7 +685,7 @@ fn file_literals(sql: &str) -> Vec<String> {
 
 /// Whether the run of `words` ends in an operator that compares with a pattern rather than reads
 /// a file: `SIMILAR TO`, or `IS DISTINCT FROM` and `IS NOT DISTINCT FROM`.
-fn compares(words: &[String]) -> bool {
+pub(crate) fn compares(words: &[String]) -> bool {
     match words {
         [.., before, last] if before == "similar" && last == "to" => true,
         [.., is, before, last] if before == "distinct" && last == "from" => {

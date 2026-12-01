@@ -1,12 +1,14 @@
 //! What each of a Protocol's sources would do on another Mac.
 //!
 //! Before Share writes a Protocol archive, [`plan`] inspects every place the archive opener checks
-//! (the manifest's database and dotenv list, every step's SQL and any other SQL in the folder,
+//! (the manifest's database, dotenv list, and step SQL paths, every `.sql` file's literals,
 //! `.sources.json`, and each `datapackage.json`, plus fetch operators) and classifies each source
 //! into a [`Fate`]: a remote [`Fate::Reference`] travels unchanged, a file inside the folder up to
 //! [`SEED_LIMIT`] [`Fate::Travels`], a small file outside the folder (or reached through an
 //! absolute path, `..`, or a symlink that leaves the folder) is [`Fate::BringIn`], and any local
-//! file larger than [`SEED_LIMIT`] is [`Fate::TooLarge`].
+//! file larger than [`SEED_LIMIT`] is [`Fate::TooLarge`]. Paths the archive opener would refuse
+//! (an outside `step.sql`, an outside `COPY ... TO` or `EXPORT DATABASE`, an outside glob, or a
+//! missing local source) surface through [`SharePlan::blocker`].
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use arc::spec::MANIFEST_FILENAME;
 
 use crate::own_files::SOURCES_FILE;
-use crate::protocol_archive::{absolute_local, escapes};
+use crate::protocol_archive::{absolute_local, compares, escapes, file_literals, FILE_FUNCTIONS};
 use crate::protocol_panels::{panel_paths, parquet_name, protocol_tables, snapshot_tables};
 
 /// A local file up to and including 10 MB travels with a shared Protocol; a larger one is refused.
@@ -29,20 +31,8 @@ const RESULTS_DIR: &str = ".results";
 /// The maximum symlink hops followed when resolving a dangling symlink target.
 const MAX_SYMLINK_DEPTH: usize = 16;
 
-/// SQL functions besides `read_*` whose first argument names a file or list of files.
-const FILE_FUNCTIONS: [&str; 11] = [
-    "sqlite_scan",
-    "sqlite_attach",
-    "parquet_scan",
-    "parquet_metadata",
-    "parquet_schema",
-    "parquet_file_metadata",
-    "glob",
-    "sniff_csv",
-    "st_read",
-    "delta_scan",
-    "iceberg_scan",
-];
+/// The maximum directories visited while expanding a glob source pattern.
+const MAX_GLOB_DIRS: usize = 4096;
 
 /// SQL words after which a single-quoted string literal names a source file or database.
 const SOURCE_WORDS: [&str; 5] = ["from", "join", "attach", "exists", "load"];
@@ -63,7 +53,7 @@ const EXPRESSION_FROM_FUNCTIONS: [&str; 8] = [
 /// What happens to one source of a Protocol when it is shared to another Mac.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
-    /// A remote location (a URL or scheme other than `file:`) reached the same way from any Mac.
+    /// A remote location (a URL or remote catalog scheme) reached the same way from any Mac.
     Reference,
     /// A local file inside the Protocol's folder up to [`SEED_LIMIT`] that travels as-is.
     Travels,
@@ -82,7 +72,7 @@ pub struct SourceEntry {
     pub label: String,
     /// The resolved local path on disk; `None` for a [`Fate::Reference`].
     pub path: Option<PathBuf>,
-    /// The source's size in bytes on disk; `None` for a [`Fate::Reference`] or a missing file.
+    /// The source's size in bytes on disk; `None` for a [`Fate::Reference`].
     pub bytes: Option<u64>,
     /// What Share will do with this source.
     pub fate: Fate,
@@ -108,11 +98,15 @@ pub struct SharePlan {
     pub credentials: Vec<Credential>,
     /// The size in bytes of the panels' tables written as Parquet from the last run's database.
     pub results_bytes: u64,
+    /// Additional reasons the archive opener or Share refuses this Protocol (outside `step.sql`,
+    /// outside SQL output paths, outside globs, or missing local sources).
+    refused: Vec<String>,
 }
 
 impl SharePlan {
-    /// The first reason the Protocol cannot be shared, if any: a file over [`SEED_LIMIT`] or a
-    /// dotenv file outside the Protocol's folder.
+    /// The first reason the Protocol cannot be shared, if any: a file over [`SEED_LIMIT`], a
+    /// dotenv file outside the Protocol's folder, or another refused path (an outside `step.sql`,
+    /// an outside SQL output path, an outside glob, or a missing local source).
     #[must_use]
     pub fn blocker(&self) -> Option<String> {
         if let Some(entry) = self.sources.iter().find(|s| s.fate == Fate::TooLarge) {
@@ -124,7 +118,7 @@ impl SharePlan {
         }) {
             return Some(format!("{dotenv} is outside the Protocol's folder."));
         }
-        None
+        self.refused.first().cloned()
     }
 
     /// The sources that must be brought into the Protocol's folder before sharing.
@@ -154,17 +148,21 @@ enum SourceKey {
     Local(PathBuf),
 }
 
-/// Accumulator that preserves discovery order while deduplicating sources.
-struct SourceList {
+/// Accumulator that preserves discovery order while deduplicating sources and refused reasons.
+struct PlanBuilder {
     entries: Vec<SourceEntry>,
     indices: HashMap<SourceKey, usize>,
+    refused: Vec<String>,
+    refused_seen: HashSet<String>,
 }
 
-impl SourceList {
+impl PlanBuilder {
     fn new() -> Self {
         Self {
             entries: Vec::new(),
             indices: HashMap::new(),
+            refused: Vec::new(),
+            refused_seen: HashSet::new(),
         }
     }
 
@@ -211,6 +209,12 @@ impl SourceList {
         self.entries.push(entry);
         self.indices.insert(key, idx);
     }
+
+    fn push_refused(&mut self, reason: String) {
+        if self.refused_seen.insert(reason.clone()) {
+            self.refused.push(reason);
+        }
+    }
 }
 
 /// Intermediate files and folders written by earlier operator steps inside the Protocol.
@@ -229,6 +233,14 @@ impl Produced {
 
     fn contains(&self, resolved: &Path) -> bool {
         self.files.contains(resolved) || self.dirs.iter().any(|dir| resolved.starts_with(dir))
+    }
+
+    /// Whether a glob's static prefix sits inside or directly above a produced directory (for
+    /// example `build/ncen/*/REGISTRANT.tsv` before `archive_extract` writes `build/ncen/2026q2`).
+    fn covers_glob_prefix(&self, prefix: &Path) -> bool {
+        self.dirs
+            .iter()
+            .any(|dir| prefix.starts_with(dir) || dir.starts_with(prefix))
     }
 }
 
@@ -253,22 +265,31 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     let manifest = arc::spec::Manifest::load(&canonical_dir).map_err(|e| e.to_string())?;
 
     let credentials = classify_credentials(&canonical_dir, &manifest.dotenv);
-    let mut sources = SourceList::new();
+    let mut builder = PlanBuilder::new();
     let mut produced = Produced::new();
 
     if let Some(db) = &manifest.db {
-        classify_source(&canonical_dir, Path::new(""), db, &produced, &mut sources);
+        classify_source(
+            &canonical_dir,
+            Path::new(""),
+            db,
+            true,
+            &produced,
+            &mut builder,
+        );
     }
 
     // Walk manifest steps first: operator steps declare remote URLs and intermediate outputs, and
-    // SQL steps name their model files in execution order.
+    // SQL steps name their model files in execution order. Each step's `sql:` path is also checked
+    // against the Protocol folder, as `protocol_archive` checks it on unpack.
     let mut seen_sql = HashSet::new();
     for step in &manifest.steps {
-        collect_operator_step(&canonical_dir, step, &mut produced, &mut sources);
+        collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
         if let Some(sql_rel) = &step.sql {
+            check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
             if let Some(sql_path) = resolve_sql_file(&canonical_dir, sql_rel) {
                 if seen_sql.insert(sql_path.clone()) {
-                    collect_sql_file(&canonical_dir, &sql_path, &produced, &mut sources)?;
+                    collect_sql_file(&canonical_dir, &sql_path, &produced, &mut builder)?;
                 }
             }
         }
@@ -284,21 +305,32 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
     for sql_path in extra_sql {
         let canonical = sql_path.canonicalize().unwrap_or(sql_path);
         if seen_sql.insert(canonical.clone()) {
-            collect_sql_file(&canonical_dir, &canonical, &produced, &mut sources)?;
+            collect_sql_file(&canonical_dir, &canonical, &produced, &mut builder)?;
         }
     }
 
-    collect_sources_json(&canonical_dir, &produced, &mut sources)?;
-    collect_data_packages(&canonical_dir, &produced, &mut sources)?;
+    collect_sources_json(&canonical_dir, &produced, &mut builder)?;
+    collect_data_packages(&canonical_dir, &produced, &mut builder)?;
 
-    let results_bytes = measure_results_bytes(&canonical_dir)?;
+    let results_bytes = measure_results_bytes(&canonical_dir);
 
     Ok(SharePlan {
         name: manifest.name,
-        sources: sources.entries,
+        sources: builder.entries,
         credentials,
         results_bytes,
+        refused: builder.refused,
     })
+}
+
+/// Refuse a step's `sql:` path that points outside the Protocol folder, as the archive opener does.
+fn check_step_sql_path(canonical_dir: &Path, sql_rel: &str, builder: &mut PlanBuilder) {
+    let outside = absolute_local(sql_rel)
+        || escapes(Path::new(""), sql_rel)
+        || !stays_inside_after_symlinks(canonical_dir, &canonical_dir.join(sql_rel));
+    if outside {
+        builder.push_refused(format!("{sql_rel} is outside the Protocol's folder."));
+    }
 }
 
 /// Classify each dotenv entry declared in the manifest.
@@ -326,7 +358,7 @@ fn collect_operator_step(
     canonical_dir: &Path,
     step: &arc::spec::Step,
     produced: &mut Produced,
-    sources: &mut SourceList,
+    builder: &mut PlanBuilder,
 ) {
     let Some(with) = step.with.as_ref() else {
         return;
@@ -336,8 +368,8 @@ fn collect_operator_step(
 
     for key in ["url", "from"] {
         if let Some(value) = with.get(key).and_then(serde_yaml::Value::as_str) {
-            if is_remote_scheme(value) {
-                sources.push_remote(value);
+            if matches!(classify_uri(value), SourceKind::Remote(_)) {
+                builder.push_remote(value);
             }
         }
     }
@@ -347,19 +379,29 @@ fn collect_operator_step(
         .and_then(|c| c.get("base_url"))
         .and_then(serde_yaml::Value::as_str)
     {
-        if is_remote_scheme(base_url) {
-            sources.push_remote(base_url);
+        if matches!(classify_uri(base_url), SourceKind::Remote(_)) {
+            builder.push_remote(base_url);
         }
     }
     if let Some(archive) = with.get("archive").and_then(serde_yaml::Value::as_str) {
-        classify_source(canonical_dir, Path::new(""), archive, produced, sources);
+        classify_source(
+            canonical_dir,
+            Path::new(""),
+            archive,
+            false,
+            produced,
+            builder,
+        );
     }
 
     for key in ["out", "to", "dest"] {
         let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) else {
             continue;
         };
-        if is_remote_scheme(target) || absolute_local(target) || escapes(Path::new(""), target) {
+        if matches!(classify_uri(target), SourceKind::Remote(_))
+            || absolute_local(target)
+            || escapes(Path::new(""), target)
+        {
             continue;
         }
         let resolved = resolve_with_symlinks(&canonical_dir.join(target));
@@ -376,7 +418,7 @@ fn collect_operator_step(
 
 /// Resolve a step's `sql:` path to a readable file on disk, if it exists.
 fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
-    if is_remote_scheme(sql_rel) {
+    if matches!(classify_uri(sql_rel), SourceKind::Remote(_)) {
         return None;
     }
     let path = expand_local_path(sql_rel, canonical_dir, Path::new(""));
@@ -387,17 +429,45 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
     }
 }
 
-/// Scan one SQL file for source literals and classify each.
+/// Scan one SQL file for input sources and also check every literal `protocol_archive::file_literals`
+/// checks (such as `COPY ... TO`, `EXPORT DATABASE`, or named options carrying an outside path) so
+/// Share never approves a Protocol the archive opener would refuse.
 fn collect_sql_file(
     canonical_dir: &Path,
     sql_path: &Path,
     produced: &Produced,
-    sources: &mut SourceList,
+    builder: &mut PlanBuilder,
 ) -> Result<(), String> {
     let text =
         std::fs::read_to_string(sql_path).map_err(|e| format!("{}: {e}", sql_path.display()))?;
-    for literal in sql_source_literals(&text) {
-        classify_source(canonical_dir, Path::new(""), &literal, produced, sources);
+    let source_literals = sql_source_literals(&text);
+    let source_set: HashSet<&str> = source_literals.iter().map(String::as_str).collect();
+    for literal in &source_literals {
+        classify_source(
+            canonical_dir,
+            Path::new(""),
+            literal,
+            false,
+            produced,
+            builder,
+        );
+    }
+    for literal in file_literals(&text) {
+        if source_set.contains(literal.as_str()) {
+            continue;
+        }
+        if matches!(
+            classify_uri(&literal),
+            SourceKind::Remote(_) | SourceKind::InMemory
+        ) {
+            continue;
+        }
+        let outside = absolute_local(&literal)
+            || escapes(Path::new(""), &literal)
+            || !stays_inside_after_symlinks(canonical_dir, &canonical_dir.join(&literal));
+        if outside {
+            builder.push_refused(format!("{literal} is outside the Protocol's folder."));
+        }
     }
     Ok(())
 }
@@ -406,7 +476,7 @@ fn collect_sql_file(
 fn collect_sources_json(
     canonical_dir: &Path,
     produced: &Produced,
-    sources: &mut SourceList,
+    builder: &mut PlanBuilder,
 ) -> Result<(), String> {
     let path = canonical_dir.join(SOURCES_FILE);
     if !path.is_file() {
@@ -422,7 +492,7 @@ fn collect_sources_json(
         .flatten()
     {
         if let Some(file) = table.get("file").and_then(serde_json::Value::as_str) {
-            classify_source(canonical_dir, Path::new(""), file, produced, sources);
+            classify_source(canonical_dir, Path::new(""), file, false, produced, builder);
         }
     }
     Ok(())
@@ -432,7 +502,7 @@ fn collect_sources_json(
 fn collect_data_packages(
     canonical_dir: &Path,
     produced: &Produced,
-    sources: &mut SourceList,
+    builder: &mut PlanBuilder,
 ) -> Result<(), String> {
     let mut packages = Vec::new();
     collect_files_by_predicate(canonical_dir, canonical_dir, &mut packages, |path| {
@@ -461,32 +531,121 @@ fn collect_data_packages(
                 _ => Vec::new(),
             };
             for raw in paths {
-                classify_source(canonical_dir, base, raw, produced, sources);
+                classify_source(canonical_dir, base, raw, false, produced, builder);
             }
         }
     }
     Ok(())
 }
 
+/// How a raw source string resolves at the scheme level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind<'a> {
+    /// A network or remote catalog location reached the same way from any Mac.
+    Remote(&'a str),
+    /// A local filesystem path (after stripping any local catalog prefix such as `ducklake:`,
+    /// `sqlite:`, or `duckdb:`).
+    Local(&'a str),
+    /// An in-memory database (such as `:memory:` or `sqlite::memory:`) with no file on disk.
+    InMemory,
+}
+
+/// Classify a source string as remote, local, or in-memory.
+///
+/// Network URLs (`scheme://...` other than `file://`) and remote catalog schemes (`md:`,
+/// `postgres:`, `mysql:`, etc.) are [`SourceKind::Remote`]. DuckDB's local-file attach prefixes
+/// (`ducklake:`, `sqlite:`, `sqlite3:`, `duckdb:`) are unwrapped: `ducklake:https://...` stays
+/// remote, while `ducklake:metadata.ducklake` and `sqlite:/Users/me/app.db` are classified as
+/// local files.
+fn classify_uri(raw: &str) -> SourceKind<'_> {
+    if raw.eq_ignore_ascii_case(":memory:") {
+        return SourceKind::InMemory;
+    }
+    let Some(scheme) = url_scheme(raw) else {
+        return SourceKind::Local(raw);
+    };
+    let rest = &raw[scheme.len() + 1..];
+    if scheme.eq_ignore_ascii_case("file") {
+        return SourceKind::Local(raw);
+    }
+    if scheme.eq_ignore_ascii_case("ducklake") {
+        return match classify_uri(rest) {
+            SourceKind::Remote(_) => SourceKind::Remote(raw),
+            SourceKind::InMemory => SourceKind::InMemory,
+            SourceKind::Local(inner) => SourceKind::Local(inner),
+        };
+    }
+    if scheme.eq_ignore_ascii_case("sqlite")
+        || scheme.eq_ignore_ascii_case("sqlite3")
+        || scheme.eq_ignore_ascii_case("duckdb")
+    {
+        if rest.eq_ignore_ascii_case(":memory:") {
+            return SourceKind::InMemory;
+        }
+        if matches!(classify_uri(rest), SourceKind::Remote(_)) {
+            return SourceKind::Remote(raw);
+        }
+        return SourceKind::Local(rest);
+    }
+    if rest.starts_with("//") {
+        return SourceKind::Remote(raw);
+    }
+    let lower = scheme.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "md" | "motherduck"
+            | "postgres"
+            | "postgresql"
+            | "mysql"
+            | "bigquery"
+            | "snowflake"
+            | "odbc"
+    ) {
+        return SourceKind::Remote(raw);
+    }
+    SourceKind::Local(raw)
+}
+
 /// Classify a single source string `raw`, interpreted relative to `base` inside `canonical_dir`.
+///
+/// `allow_missing_inside` is `true` only for the manifest's `db:` field, which names the
+/// Protocol's own working database and may not exist before its first run.
 fn classify_source(
     canonical_dir: &Path,
     base: &Path,
     raw: &str,
+    allow_missing_inside: bool,
     produced: &Produced,
-    sources: &mut SourceList,
+    builder: &mut PlanBuilder,
 ) {
     let raw = raw.trim();
     if raw.is_empty() {
         return;
     }
-    if is_remote_scheme(raw) {
-        sources.push_remote(raw);
+    let local_raw = match classify_uri(raw) {
+        SourceKind::Remote(url) => {
+            builder.push_remote(url);
+            return;
+        }
+        SourceKind::InMemory => return,
+        SourceKind::Local(path) => path,
+    };
+
+    let named_outside = absolute_local(local_raw) || escapes(base, local_raw);
+    let candidate = expand_local_path(local_raw, canonical_dir, base);
+
+    if !candidate.exists() && is_glob_pattern(local_raw) {
+        classify_glob_source(
+            canonical_dir,
+            raw,
+            &candidate,
+            named_outside,
+            produced,
+            builder,
+        );
         return;
     }
 
-    let named_outside = absolute_local(raw) || escapes(base, raw);
-    let candidate = expand_local_path(raw, canonical_dir, base);
     let resolved = resolve_with_symlinks(&candidate);
 
     // An intermediate file written by an earlier step inside the Protocol is rebuilt on arrival
@@ -497,8 +656,21 @@ fn classify_source(
 
     let (bytes, dir_escapes) = measure_local_path(&resolved, canonical_dir);
     let inside = !named_outside && !dir_escapes && resolved.starts_with(canonical_dir);
+    let label = format_local_label(&resolved, canonical_dir, inside, local_raw);
 
-    let fate = if bytes.is_some_and(|b| b > SEED_LIMIT) {
+    let Some(bytes) = bytes else {
+        if allow_missing_inside && inside {
+            return;
+        }
+        if !inside {
+            builder.push_refused(format!("{label} is outside the Protocol's folder."));
+        } else {
+            builder.push_refused(format!("{label} can't be found."));
+        }
+        return;
+    };
+
+    let fate = if bytes > SEED_LIMIT {
         Fate::TooLarge
     } else if inside {
         Fate::Travels
@@ -506,32 +678,104 @@ fn classify_source(
         Fate::BringIn
     };
 
-    let label = if inside {
-        resolved
-            .strip_prefix(canonical_dir)
-            .map(display_forward_slash)
-            .unwrap_or_else(|_| raw.to_string())
-    } else {
-        resolved
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| raw.to_string())
-    };
-
-    sources.push_local(SourceEntry {
+    builder.push_local(SourceEntry {
         label,
         path: Some(resolved),
-        bytes,
+        bytes: Some(bytes),
         fate,
     });
 }
 
+/// Expand a glob source pattern and classify each matched file so [`SEED_LIMIT`] applies to it.
+/// An outside glob or a glob that matches no files (outside produced outputs) is refused as a
+/// blocker, since Share cannot rewrite or bundle an unmatched or outside glob expression.
+fn classify_glob_source(
+    canonical_dir: &Path,
+    raw: &str,
+    candidate: &Path,
+    named_outside: bool,
+    produced: &Produced,
+    builder: &mut PlanBuilder,
+) {
+    let (prefix, matches) = expand_glob(candidate);
+    let mut kept = Vec::new();
+    for matched in matches {
+        let resolved = resolve_with_symlinks(&matched);
+        if !named_outside && produced.contains(&resolved) {
+            continue;
+        }
+        kept.push(resolved);
+    }
+
+    if kept.is_empty() {
+        if !named_outside && produced.covers_glob_prefix(&prefix) {
+            return;
+        }
+        if named_outside || !prefix.starts_with(canonical_dir) {
+            builder.push_refused(format!("{raw} is outside the Protocol's folder."));
+        } else {
+            builder.push_refused(format!("{raw} matches no files."));
+        }
+        return;
+    }
+
+    let mut any_outside = named_outside;
+    for resolved in kept {
+        let (Some(bytes), dir_escapes) = measure_local_path(&resolved, canonical_dir) else {
+            continue;
+        };
+        let inside = !named_outside && !dir_escapes && resolved.starts_with(canonical_dir);
+        if !inside {
+            any_outside = true;
+        }
+        let label = format_local_label(&resolved, canonical_dir, inside, raw);
+        let fate = if bytes > SEED_LIMIT {
+            Fate::TooLarge
+        } else if inside {
+            Fate::Travels
+        } else {
+            Fate::BringIn
+        };
+        builder.push_local(SourceEntry {
+            label,
+            path: Some(resolved),
+            bytes: Some(bytes),
+            fate,
+        });
+    }
+    if any_outside {
+        builder.push_refused(format!("{raw} is outside the Protocol's folder."));
+    }
+}
+
+/// Display label for a local source: relative path inside the folder, or the file name when outside.
+fn format_local_label(
+    resolved: &Path,
+    canonical_dir: &Path,
+    inside: bool,
+    fallback: &str,
+) -> String {
+    if inside {
+        resolved
+            .strip_prefix(canonical_dir)
+            .map(display_forward_slash)
+            .unwrap_or_else(|_| fallback.to_string())
+    } else {
+        resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+}
+
 /// Compute the byte size of the panels' tables written as Parquet from the last run's database,
-/// matching what the archive writer puts under `.results/`.
-fn measure_results_bytes(canonical_dir: &Path) -> Result<u64, String> {
+/// matching what the archive writer puts under `.results/`. Returns `0` when the Protocol has no
+/// panels, has not run, or its database cannot currently be read (for example while a run holds
+/// the database lock), so source and credential checks still succeed.
+fn measure_results_bytes(canonical_dir: &Path) -> u64 {
     let paths = panel_paths(canonical_dir);
     if paths.is_empty() {
-        return Ok(0);
+        return 0;
     }
     let mut wanted = BTreeSet::new();
     for path in &paths {
@@ -540,17 +784,21 @@ fn measure_results_bytes(canonical_dir: &Path) -> Result<u64, String> {
         }
     }
     if wanted.is_empty() {
-        return Ok(0);
+        return 0;
     }
 
     let db = arc::spec::protocol_db_path(canonical_dir).ok();
     if let Some(db) = db.filter(|p| p.is_file()) {
-        let scratch = tempfile::Builder::new()
+        let Ok(scratch) = tempfile::Builder::new()
             .prefix("brightfield-share-results-")
             .tempdir()
-            .map_err(|e| format!("could not make a folder to measure results: {e}"))?;
-        snapshot_tables(&db, &wanted, scratch.path(), false).map_err(|e| e.message())?;
-        return Ok(sum_parquet_files(scratch.path()));
+        else {
+            return 0;
+        };
+        if snapshot_tables(&db, &wanted, scratch.path(), false).is_ok() {
+            return sum_parquet_files(scratch.path());
+        }
+        return 0;
     }
 
     // If the Protocol has not been run locally yet but carries shipped `.results/` Parquet files,
@@ -569,10 +817,10 @@ fn measure_results_bytes(canonical_dir: &Path) -> Result<u64, String> {
                 }
             }
         }
-        return Ok(total);
+        return total;
     }
 
-    Ok(0)
+    0
 }
 
 /// Sum the byte lengths of all `.parquet` files directly inside `dir`.
@@ -591,12 +839,6 @@ fn sum_parquet_files(dir: &Path) -> u64 {
         .filter(std::fs::Metadata::is_file)
         .map(|m| m.len())
         .fold(0u64, u64::saturating_add)
-}
-
-/// Whether `text` starts with a URL scheme other than `file:` (for example `https:`, `s3:`,
-/// `ducklake:`). Single-letter prefixes such as Windows drive letters (`C:\`) are not schemes.
-fn is_remote_scheme(text: &str) -> bool {
-    url_scheme(text).is_some_and(|scheme| !scheme.eq_ignore_ascii_case("file"))
 }
 
 /// The RFC 3986 scheme at the start of `text`, requiring at least two characters so a Windows
@@ -656,6 +898,215 @@ fn strip_file_scheme(raw: &str) -> &str {
     } else {
         raw
     }
+}
+
+/// Whether `text` contains any DuckDB glob wildcard characters.
+fn is_glob_pattern(text: &str) -> bool {
+    text.contains(['*', '?', '['])
+}
+
+/// Expand a filesystem glob pattern anchored at `candidate`. Returns the resolved static prefix
+/// before the first wildcard component and all matched regular files, sorted deterministically.
+fn expand_glob(candidate: &Path) -> (PathBuf, Vec<PathBuf>) {
+    let mut prefix = PathBuf::new();
+    let mut parts = Vec::new();
+    let mut saw_glob = false;
+
+    for component in candidate.components() {
+        if !saw_glob {
+            if let Component::Normal(os) = component {
+                if is_glob_pattern(&os.to_string_lossy()) {
+                    saw_glob = true;
+                    parts.push(os.to_string_lossy().into_owned());
+                    continue;
+                }
+            }
+            prefix.push(component.as_os_str());
+        } else {
+            parts.push(component.as_os_str().to_string_lossy().into_owned());
+        }
+    }
+
+    let resolved_prefix = resolve_with_symlinks(&prefix);
+    if parts.is_empty() || !resolved_prefix.is_dir() {
+        return (resolved_prefix, Vec::new());
+    }
+
+    let mut matches = Vec::new();
+    let mut dirs_read = 0usize;
+    let mut visited = HashSet::new();
+    walk_glob(
+        &resolved_prefix,
+        &parts,
+        &mut dirs_read,
+        &mut visited,
+        &mut matches,
+    );
+    matches.sort();
+    matches.dedup();
+    (resolved_prefix, matches)
+}
+
+fn walk_glob(
+    current: &Path,
+    parts: &[String],
+    dirs_read: &mut usize,
+    visited: &mut HashSet<(PathBuf, usize)>,
+    out: &mut Vec<PathBuf>,
+) {
+    let Some((first, rest)) = parts.split_first() else {
+        if current.is_file() {
+            out.push(current.to_path_buf());
+        }
+        return;
+    };
+
+    if *dirs_read >= MAX_GLOB_DIRS {
+        return;
+    }
+    let key_dir = current
+        .canonicalize()
+        .unwrap_or_else(|_| current.to_path_buf());
+    if !visited.insert((key_dir, parts.len())) {
+        return;
+    }
+
+    if first == "**" {
+        // Match zero directories with `**`.
+        walk_glob(current, rest, dirs_read, visited, out);
+        // Match one or more subdirectories with `**`.
+        *dirs_read += 1;
+        let Ok(entries) = std::fs::read_dir(current) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk_glob(&path, parts, dirs_read, visited, out);
+            }
+        }
+        return;
+    }
+
+    *dirs_read += 1;
+    let Ok(entries) = std::fs::read_dir(current) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !glob_part_matches(first, &name.to_string_lossy()) {
+            continue;
+        }
+        let path = entry.path();
+        if rest.is_empty() {
+            if path.is_file() {
+                out.push(path);
+            }
+        } else if path.is_dir() {
+            walk_glob(&path, rest, dirs_read, visited, out);
+        }
+    }
+}
+
+/// Match a single path segment against a glob segment supporting `*`, `?`, and `[...]` classes.
+fn glob_part_matches(pattern: &str, name: &str) -> bool {
+    let pat: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = name.chars().collect();
+    let mut prev = vec![false; text.len() + 1];
+    prev[0] = true;
+
+    let mut pi = 0;
+    while pi < pat.len() {
+        let mut next = vec![false; text.len() + 1];
+        match pat[pi] {
+            '*' => {
+                let mut any = false;
+                for ti in 0..=text.len() {
+                    if prev[ti] {
+                        any = true;
+                    }
+                    next[ti] = any;
+                }
+                pi += 1;
+            }
+            '?' => {
+                next[1..=text.len()].copy_from_slice(&prev[..text.len()]);
+                pi += 1;
+            }
+            '[' => {
+                if let Some(class) = parse_char_class(&pat, pi) {
+                    for ti in 0..text.len() {
+                        if prev[ti] && class.matches(text[ti]) {
+                            next[ti + 1] = true;
+                        }
+                    }
+                    pi = class.end + 1;
+                } else {
+                    for ti in 0..text.len() {
+                        if prev[ti] && text[ti] == '[' {
+                            next[ti + 1] = true;
+                        }
+                    }
+                    pi += 1;
+                }
+            }
+            ch => {
+                for ti in 0..text.len() {
+                    if prev[ti] && text[ti] == ch {
+                        next[ti + 1] = true;
+                    }
+                }
+                pi += 1;
+            }
+        }
+        prev = next;
+    }
+
+    prev[text.len()]
+}
+
+struct CharClass {
+    end: usize,
+    negated: bool,
+    ranges: Vec<(char, char)>,
+}
+
+impl CharClass {
+    fn matches(&self, ch: char) -> bool {
+        let matched = self.ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
+        if self.negated {
+            !matched
+        } else {
+            matched
+        }
+    }
+}
+
+fn parse_char_class(pat: &[char], start: usize) -> Option<CharClass> {
+    let mut i = start + 1;
+    let negated = matches!(pat.get(i), Some('!' | '^'));
+    if negated {
+        i += 1;
+    }
+    let mut ranges = Vec::new();
+    while i < pat.len() {
+        if pat[i] == ']' && !ranges.is_empty() {
+            return Some(CharClass {
+                end: i,
+                negated,
+                ranges,
+            });
+        }
+        let lo = pat[i];
+        if i + 2 < pat.len() && pat[i + 1] == '-' && pat[i + 2] != ']' {
+            ranges.push((lo, pat[i + 2]));
+            i += 3;
+        } else {
+            ranges.push((lo, lo));
+            i += 1;
+        }
+    }
+    None
 }
 
 /// Whether `path` stays inside `canonical_dir` once symlinks are followed (including dangling
@@ -831,7 +1282,7 @@ fn display_forward_slash(path: &Path) -> String {
 /// State tracked for each open parenthesis while scanning SQL for source file literals.
 #[derive(Debug, Clone, Copy)]
 struct CallFrame {
-    /// Whether this parenthesis belongs to a `read_*` or [`FILE_FUNCTIONS`] call.
+    /// Whether this parenthesis belongs to a `read_*` or `protocol_archive::FILE_FUNCTIONS` call.
     is_file_fn: bool,
     /// Whether this parenthesis belongs to a scalar expression function whose `FROM` does not name
     /// a table or file (for example `TRIM(' ' FROM 'abc')`).
@@ -842,13 +1293,15 @@ struct CallFrame {
     bracket_depth: usize,
 }
 
-/// Extract single-quoted source path literals from `sql`.
+/// Extract single-quoted input source literals from `sql`.
 ///
 /// Captures the first argument (a string or list of strings) of any `read_*` or
-/// [`FILE_FUNCTIONS`] call, and any string literal straight after `FROM`, `JOIN`, `ATTACH`,
-/// `ATTACH IF NOT EXISTS`, `LOAD`, `IMPORT DATABASE`, or `ATTACH DATABASE`, skipping named options
-/// (such as `delim = ','` or `sheet = 'Sheet1'`), `COPY ... TO`, `EXPORT DATABASE`, comments,
-/// double-quoted identifiers, and comparison operators (`SIMILAR TO`, `IS [NOT] DISTINCT FROM`).
+/// `protocol_archive::FILE_FUNCTIONS` call, and any string literal straight after `FROM`, `JOIN`,
+/// `ATTACH`, `ATTACH IF NOT EXISTS`, `LOAD`, `IMPORT DATABASE`, or `ATTACH DATABASE`, skipping
+/// named options (such as `delim = ','` or `sheet = 'Sheet1'`), `COPY ... TO`, `EXPORT DATABASE`,
+/// comments, double-quoted identifiers, and comparison operators (`SIMILAR TO`,
+/// `IS [NOT] DISTINCT FROM`). Output paths and other non-source literals are checked separately
+/// against `protocol_archive::file_literals`.
 fn sql_source_literals(sql: &str) -> Vec<String> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
@@ -976,18 +1429,6 @@ fn is_source_word(words: &[String]) -> bool {
         return before != Some("export");
     }
     false
-}
-
-/// Whether the run of `words` ends in a comparison operator rather than a source clause
-/// (`SIMILAR TO`, `IS DISTINCT FROM`, `IS NOT DISTINCT FROM`).
-fn compares(words: &[String]) -> bool {
-    match words {
-        [.., before, last] if before == "similar" && last == "to" => true,
-        [.., is, before, last] if before == "distinct" && last == "from" => {
-            is == "is" || is == "not"
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -1358,6 +1799,130 @@ mod tests {
             result.results_bytes > 0,
             "expected non-zero Parquet size for panel table, got {}",
             result.results_bytes
+        );
+    }
+
+    #[test]
+    fn an_outside_copy_output_or_step_sql_is_a_blocker() {
+        let temp = tempfile::tempdir().expect("tempdir");
+
+        let copy_dir = temp.path().join("copy_proto");
+        make_protocol(
+            &copy_dir,
+            "copy_proto",
+            "",
+            &[(
+                "models/01_export.sql",
+                "COPY results TO '/Users/me/Desktop/out.csv';",
+            )],
+        );
+        let copy_plan = plan(&copy_dir).expect("plan succeeds");
+        assert_eq!(
+            copy_plan.blocker(),
+            Some("/Users/me/Desktop/out.csv is outside the Protocol's folder.".to_string())
+        );
+
+        let export_dir = temp.path().join("export_db_proto");
+        make_protocol(
+            &export_dir,
+            "export_db_proto",
+            "",
+            &[("models/01_export.sql", "EXPORT DATABASE '../dump';")],
+        );
+        let export_plan = plan(&export_dir).expect("plan succeeds");
+        assert_eq!(
+            export_plan.blocker(),
+            Some("../dump is outside the Protocol's folder.".to_string())
+        );
+
+        let shared_sql = temp.path().join("shared/model.sql");
+        write_file(&shared_sql, b"SELECT 1;");
+        let step_dir = temp.path().join("step_escape_proto");
+        write_file(
+            &step_dir.join("arcform.yaml"),
+            b"name: step_escape_proto\nengine: duckdb\nsteps:\n  - name: external\n    sql: ../shared/model.sql\n",
+        );
+        let step_plan = plan(&step_dir).expect("plan succeeds");
+        assert_eq!(
+            step_plan.blocker(),
+            Some("../shared/model.sql is outside the Protocol's folder.".to_string())
+        );
+    }
+
+    #[test]
+    fn local_ducklake_and_sqlite_prefixes_are_classified_as_local_files() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let outside_sqlite = temp.path().join("app.db");
+        write_file(&outside_sqlite, b"sqlite-bytes");
+        let dir = temp.path().join("attach_proto");
+        write_file(&dir.join("metadata.ducklake"), b"lake-bytes");
+
+        let sqlite_sql = format!("ATTACH 'sqlite:{}' AS app;", outside_sqlite.display());
+        make_protocol(
+            &dir,
+            "attach_proto",
+            "",
+            &[
+                (
+                    "models/01_lake.sql",
+                    "ATTACH 'ducklake:metadata.ducklake' AS lake;",
+                ),
+                ("models/02_sqlite.sql", &sqlite_sql),
+                ("models/03_mem.sql", "ATTACH 'sqlite::memory:' AS mem;"),
+            ],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        assert_eq!(result.sources.len(), 2, "sources: {:?}", result.sources);
+        assert_eq!(result.sources[0].label, "metadata.ducklake");
+        assert_eq!(result.sources[0].fate, Fate::Travels);
+        assert_eq!(result.sources[0].bytes, Some(10));
+        assert_eq!(result.sources[1].label, "app.db");
+        assert_eq!(result.sources[1].fate, Fate::BringIn);
+        assert_eq!(result.sources[1].bytes, Some(12));
+    }
+
+    #[test]
+    fn glob_sources_are_expanded_against_seed_limit_and_missing_files_block() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("glob_proto");
+        write_file(&dir.join("data/part_a.parquet"), b"small");
+        write_sized_file(&dir.join("data/part_b.parquet"), SEED_LIMIT + 1);
+        make_protocol(
+            &dir,
+            "glob_proto",
+            "",
+            &[(
+                "models/01_load.sql",
+                "SELECT * FROM read_parquet('data/*.parquet');",
+            )],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.sources.len(), 2, "sources: {:?}", result.sources);
+        assert_eq!(result.sources[0].fate, Fate::Travels);
+        assert_eq!(result.sources[1].fate, Fate::TooLarge);
+        assert_eq!(
+            result.blocker(),
+            Some("data/part_b.parquet can't travel.".to_string())
+        );
+
+        let missing_dir = temp.path().join("missing_proto");
+        make_protocol(
+            &missing_dir,
+            "missing_proto",
+            "",
+            &[(
+                "models/01_load.sql",
+                "SELECT * FROM read_csv('data/absent.csv');",
+            )],
+        );
+        let missing = plan(&missing_dir).expect("plan succeeds");
+        assert!(missing.sources.is_empty());
+        assert_eq!(
+            missing.blocker(),
+            Some("data/absent.csv can't be found.".to_string())
         );
     }
 
