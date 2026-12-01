@@ -4389,6 +4389,11 @@ pub struct MeridianApp {
     /// A greyed command's sentence, up because its key was refused
     /// ([`Self::refuse_key`]), until its time runs out.
     ribbon_reason: Option<crate::ribbon::ReasonShown>,
+    /// A command's label and keystroke shown in the status band's centre after
+    /// a pointer use, until [`TEACH_FOR`] elapses.
+    teaching: Option<TeachingShown>,
+    /// Monotonic clock seam for tests; `None` reads [`std::time::Instant::now`].
+    clock: Option<std::time::Instant>,
     /// Where the last frame drew each ribbon tab, in the title band.
     ribbon_tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
     /// Where the last frame drew each command of the ribbon's row.
@@ -5002,6 +5007,8 @@ impl MeridianApp {
                 ..crate::ribbon::RibbonState::default()
             },
             ribbon_reason: None,
+            teaching: None,
+            clock: None,
             ribbon_tab_rects: Vec::new(),
             ribbon_command_rects: Vec::new(),
             ribbon_dropdown_rect: None,
@@ -5415,6 +5422,7 @@ impl MeridianApp {
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).
         self.places.clear();
+        self.teaching = None;
         // A document arriving holds the table it opened as. A preview under
         // way runs on, and lands on nothing.
         self.moved = None;
@@ -7435,6 +7443,57 @@ impl MeridianApp {
         self.run_clock = Some(now);
     }
 
+    /// Pin the window's monotonic clock for tests (such as the status band's
+    /// teaching-message expiry).
+    pub fn set_clock(&mut self, now: std::time::Instant) {
+        self.clock = Some(now);
+    }
+
+    /// The current monotonic instant: the test clock when pinned, else
+    /// [`std::time::Instant::now`].
+    fn now(&self) -> std::time::Instant {
+        self.clock.unwrap_or_else(std::time::Instant::now)
+    }
+
+    /// The command label and keystroke currently taught in the status band,
+    /// when a pointer use set one and [`TEACH_FOR`] has not yet elapsed.
+    #[must_use]
+    pub fn teaching(&self) -> Option<(String, String)> {
+        let shown = self.teaching.as_ref()?;
+        (self.now() < shown.until).then(|| (shown.command.clone(), shown.keystroke.clone()))
+    }
+
+    /// Record a teaching message for `longname` when it has a registry binding
+    /// that fires in `dispatch`, replacing any earlier message and holding it
+    /// for [`TEACH_FOR`]. No-op on the front door, where no status band draws.
+    pub(super) fn teach_for_verb(
+        &mut self,
+        ctx: &egui::Context,
+        longname: &str,
+        dispatch: brightfield_keys::DispatchContext,
+    ) {
+        if self.front_door_is_live() {
+            return;
+        }
+        let reg = brightfield_keys::registry();
+        let Some(verb) = reg.iter().find(|v| v.longname == longname) else {
+            return;
+        };
+        let Some(keystroke) =
+            crate::ribbon::keycap_of(longname, dispatch, brightfield_keys::KeyPlatform::host())
+        else {
+            return;
+        };
+        let now = self.now();
+        self.teaching = Some(TeachingShown {
+            command: verb.label.to_string(),
+            keystroke,
+            until: now + TEACH_FOR,
+        });
+        ctx.request_repaint();
+        ctx.request_repaint_after(TEACH_FOR);
+    }
+
     /// **Open the Inspector rail on its Operation section**, remembering how
     /// the rail stood so Esc, or keeping or dropping the operation, can put it
     /// back. The section is drawn at the top of the rail while an operation is
@@ -8270,12 +8329,18 @@ impl MeridianApp {
                 crate::ribbon::RibbonPick::Context => brightfield_keys::ribbon::SHOW_CONTEXT_TAB,
             };
             // A tab clicked while the ribbon is collapsed drops its commands under the tabs.
-            self.perform_ribbon_verb(&ctx, verb);
+            let dispatch = self.dispatch_context();
+            if self.perform_ribbon_verb(&ctx, verb) {
+                self.teach_for_verb(&ctx, verb, dispatch);
+            }
         }
         // A double click on a tab collapses the ribbon, or opens it again. Its first click has
         // already selected the tab.
         if std::mem::take(&mut bar.tab_double_clicked) {
-            self.perform_ribbon_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON);
+            let dispatch = self.dispatch_context();
+            if self.perform_ribbon_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON) {
+                self.teach_for_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON, dispatch);
+            }
         }
         // The selected tab's commands, in a band of their own under the title band, on every
         // Protocol whose ribbon is not collapsed.
@@ -9737,7 +9802,7 @@ impl MeridianApp {
         // A command clicked on the ribbon's row goes the way one chosen from a menu goes.
         // The row draws an unavailable command greyed and takes no click on it.
         if let Some(longname) = ribbon_clicked {
-            requests.push(Request::Verb(Verb::new(longname)));
+            requests.push(Request::VerbByPointer(Verb::new(longname)));
         }
         self.apply(&ctx, graph_on_canvas, requests);
         if run_in_full {
@@ -9891,10 +9956,14 @@ impl MeridianApp {
         // Run and the activity area are answered here, after the regions have drawn, for the
         // reason the band returns what was asked of it rather than doing it.
         if bar.run {
+            let dispatch = self.dispatch_context();
             self.run_protocol(&ctx);
+            self.teach_for_verb(&ctx, RUN_PROTOCOL, dispatch);
         }
         if bar.activity {
+            let dispatch = self.dispatch_context();
             self.open_ledger_on(LOG);
+            self.teach_for_verb(&ctx, "open-run-log", dispatch);
         }
         if bar.home {
             self.leave(&ctx, Leaving::Home);
@@ -10109,7 +10178,7 @@ impl MeridianApp {
             }
             match self.availability_of(longname) {
                 Some(brightfield_keys::Availability::Available) => {
-                    requests.push(Request::Verb(Verb::new(longname)));
+                    requests.push(Request::VerbByPointer(Verb::new(longname)));
                 }
                 Some(brightfield_keys::Availability::Missing(sentence)) => {
                     self.record_telemetry_command_refused(longname);
@@ -10958,6 +11027,7 @@ impl MeridianApp {
     fn sync_places(&mut self) {
         if self.front_door_is_live() {
             self.places.clear();
+            self.teaching = None;
             return;
         }
         // The model's places are its own, and stand while the model does.
@@ -15634,7 +15704,18 @@ impl MeridianApp {
             );
         }
 
-        let centre = if graph_on_canvas {
+        let now = self.now();
+        if self.teaching.as_ref().is_some_and(|t| now >= t.until) {
+            self.teaching = None;
+        }
+        let teaching = self.teaching.as_ref().map(|t| {
+            ui.ctx()
+                .request_repaint_after(t.until.saturating_duration_since(now));
+            (t.command.as_str(), t.keystroke.as_str())
+        });
+        let centre = if let Some((command, keystroke)) = teaching {
+            chrome::StatusCentre::Teaching { command, keystroke }
+        } else if graph_on_canvas {
             chrome::StatusCentre::Grammar(graph_grammar_line(&self.protocol.doc.model))
         } else {
             chrome::StatusCentre::None
@@ -15653,7 +15734,7 @@ impl MeridianApp {
         self.rail = chrome::status_band(&mut band_ui, &entries, centre, mode);
         self.rail.rect = Some(outer_rect);
         for verb in self.rail.dismissed.clone() {
-            requests.push(Request::Verb(verb));
+            requests.push(Request::VerbByPointer(verb));
         }
     }
 
@@ -15773,6 +15854,11 @@ impl MeridianApp {
     /// intercepted above the branch — see the comments on each.
     fn apply(&mut self, ctx: &egui::Context, graph_on_canvas: bool, requests: Vec<Request>) {
         for request in requests {
+            let (request, by_pointer) = match request {
+                Request::VerbByPointer(verb) => (Request::Verb(verb), true),
+                other => (other, false),
+            };
+            let dispatch = by_pointer.then(|| self.dispatch_context());
             // The verb's registered name, noted as applied once an arm below
             // has taken it. An arm that finds the verb is not one it performs
             // says so.
@@ -16051,6 +16137,7 @@ impl MeridianApp {
                         ctx.request_repaint();
                     }
                 }
+                Request::VerbByPointer(_) => unreachable!("unwrapped above"),
                 Request::Open(id) => self.open_start(ctx, id),
                 Request::Focus(key) => {
                     self.ws_mut().set_focus(key);
@@ -16059,6 +16146,9 @@ impl MeridianApp {
             }
             if let (true, Some(verb)) = (taken, asked) {
                 self.verbs_applied.push(verb);
+                if let Some(dispatch) = dispatch {
+                    self.teach_for_verb(ctx, verb, dispatch);
+                }
             }
         }
         // The one place the two documents' idea of "which column" is
@@ -16088,9 +16178,24 @@ impl MeridianApp {
         // …and a click on an open place, or on its close control: the rail
         // reports which, and the window moves the canvas.
         if let Some(ask) = self.protocol.doc.take_place_ask() {
+            let dispatch = self.dispatch_context();
+            let (current, len) = match self.model.as_ref() {
+                Some(model) => (model.places.current(), model.places.places().len()),
+                None => (self.places.current(), self.places.places().len()),
+            };
             match ask {
-                crate::protocol::PlaceAsk::Go(index) => self.go_to_place(ctx, index),
-                crate::protocol::PlaceAsk::Close(index) => self.close_place(ctx, index),
+                crate::protocol::PlaceAsk::Go(index) => {
+                    self.go_to_place(ctx, index);
+                    if let Some(verb) = place_move_verb(current, index, len) {
+                        self.teach_for_verb(ctx, verb, dispatch);
+                    }
+                }
+                crate::protocol::PlaceAsk::Close(index) => {
+                    self.close_place(ctx, index);
+                    if len > 1 && self.leaving.is_none() {
+                        self.teach_for_verb(ctx, brightfield_keys::places::CLOSE_PLACE, dispatch);
+                    }
+                }
             }
             ctx.request_repaint();
         }
@@ -23147,6 +23252,39 @@ pub const GRID_CURSOR_STATUS_ID: &str = "grid-cursor";
 /// The stable id for the status band's leading node/activity/selection line.
 pub const STATUS_LEAD_ID: &str = "status-lead";
 
+/// How long a taught command's key stays in the status band after a pointer
+/// use: matches the design system's default toast lifetime
+/// (`meridian_egui::notify::DEFAULT_TOAST_SECONDS`).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub const TEACH_FOR: std::time::Duration = std::time::Duration::from_millis(
+    (meridian_egui::notify::DEFAULT_TOAST_SECONDS * 1000.0) as u64,
+);
+
+/// A command's label and keystroke shown in the status band's centre after a
+/// pointer use, with the monotonic instant it expires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TeachingShown {
+    command: String,
+    keystroke: String,
+    until: std::time::Instant,
+}
+
+/// Which place-navigation verb a click on open place `target` corresponds to,
+/// when moving one step from `current` in a list of `len` places.
+fn place_move_verb(current: Option<usize>, target: usize, len: usize) -> Option<&'static str> {
+    let cur = current?;
+    if len <= 1 || cur == target {
+        return None;
+    }
+    if (cur + 1) % len == target {
+        Some(brightfield_keys::places::NEXT_PLACE)
+    } else if (cur + len - 1) % len == target {
+        Some(brightfield_keys::places::PREV_PLACE)
+    } else {
+        None
+    }
+}
+
 /// The stable id for a transient graph yank confirmation in the status band.
 const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
 
@@ -24256,7 +24394,7 @@ impl CanvasHeader<'_> {
     /// Keep what the header did, and queue an activity it was asked for.
     fn keep(&mut self, drawn: chrome::HeaderDrawn, requests: &mut Vec<Request>) {
         if let Some(verb) = drawn.activity {
-            requests.push(Request::Verb(verb));
+            requests.push(Request::VerbByPointer(verb));
         }
         self.drawn = Some(drawn);
     }
@@ -25873,7 +26011,7 @@ fn draw_chart_body(
         }
         match drawn.activated {
             Some(brightfield_workbench::subject::Action::Verb(verb)) => {
-                requests.push(Request::Verb(verb));
+                requests.push(Request::VerbByPointer(verb));
             }
             Some(brightfield_workbench::subject::Action::Open(id)) => {
                 requests.push(Request::Open(id));

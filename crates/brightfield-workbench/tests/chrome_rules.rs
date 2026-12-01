@@ -1250,3 +1250,96 @@ fn a_strips_keycap_sits_between_its_summary_and_its_control() {
     assert_eq!(drawn.names.len(), RAIL_NAMES.len());
     assert!(drawn.names.iter().all(|n| n.right() <= summary.left()));
 }
+
+/// **The status band's Teaching centre draws the design system's teaching
+/// message centred between the leading and trailing entries**: command name,
+/// `" · next time, press"`, and keycap on one row.
+#[test]
+fn the_status_bands_teaching_centre_draws_the_teaching_message_centred() {
+    let ctx = egui::Context::default();
+    meridian_egui::theme::apply(&ctx, Mode::Light);
+    let band_screen = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(720.0, chrome::status_rail_height()),
+    );
+    let entries = [
+        StatusEntry {
+            id: "lead",
+            side: StatusSide::Leading,
+            text: "table \u{b7} Grid".to_string(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+        StatusEntry {
+            id: "trail",
+            side: StatusSide::Trailing,
+            text: "240 rows \u{b7} idle".to_string(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+    ];
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(band_screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = chrome::status_band(
+                    ui,
+                    &entries,
+                    chrome::StatusCentre::Teaching {
+                        command: "Filter rows",
+                        keystroke: "W",
+                    },
+                    Mode::Light,
+                );
+            },
+        );
+        shapes = out.shapes;
+    }
+
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                out.push((text.visual_bounding_rect(), text.galley.text().to_string()));
+            }
+            egui::Shape::Vec(children) => {
+                for child in children {
+                    collect_texts(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut texts = Vec::new();
+    for clipped in &shapes {
+        collect_texts(&clipped.shape, &mut texts);
+    }
+    let command = texts
+        .iter()
+        .find(|(_, t)| t == "Filter rows")
+        .expect("the teaching command drew");
+    let copy = texts
+        .iter()
+        .find(|(_, t)| t == " \u{b7} next time, press")
+        .expect("the teaching copy drew");
+    let key = texts
+        .iter()
+        .find(|(_, t)| t == "W")
+        .expect("the teaching keycap drew");
+    assert!(
+        command.0.right() <= copy.0.left() + 1.0 && copy.0.right() <= key.0.left() + 1.0,
+        "command {:?}, copy {:?}, and key {:?} are not left-to-right",
+        command.0,
+        copy.0,
+        key.0
+    );
+    let span = command.0.union(copy.0).union(key.0);
+    assert!(
+        (span.center().x - band_screen.center().x).abs() < 4.0,
+        "teaching span {span:?} is not centred on band {band_screen:?}"
+    );
+}
