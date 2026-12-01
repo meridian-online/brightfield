@@ -1165,7 +1165,7 @@ mod tests {
             gen3.is_file(),
             "snapshot referenced by cached SessionEntry must stay on disk"
         );
-        // Once `SessionEntry` no longer pins anything and the table is dropped, the active Ready
+        // Once cached entries are cleared and the table is dropped, the active Ready
         // snapshot (`gen4`) is removed when replaced by `NotReached`.
         sessions.entries.clear();
         let conn = duckdb::Connection::open(protocol.join("local.duckdb")).unwrap();
