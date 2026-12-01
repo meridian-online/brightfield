@@ -20,8 +20,8 @@ use brightfield_protocol::HistoryStore;
 use crate::discovery::MODEL_FILE;
 use crate::own_files::{relative_to, SOURCES_FILE};
 use crate::protocol_archive::{
-    absolute_local, check_archive, check_archive_within, compares, escapes, file_literals, Limits,
-    FILE_FUNCTIONS, MAX_CHECKED_TEXT,
+    absolute_local, check_archive, compares, escapes, file_literals, Limits, FILE_FUNCTIONS,
+    MAX_CHECKED_TEXT,
 };
 use crate::protocol_panels::{panel_paths, parquet_name, protocol_tables, snapshot_tables};
 use crate::rename::{
@@ -123,6 +123,10 @@ pub struct SharePlan {
     /// Additional reasons the archive opener or Share refuses this Protocol (outside `step.sql`,
     /// outside SQL output paths, outside globs, or missing local sources).
     refused: Vec<String>,
+    /// Lexical relative paths inside the Protocol folder paired with their resolved on-disk
+    /// targets for travelling sources, so in-folder symlinks (and case-differing spellings) are
+    /// archived under the path the Protocol actually reads.
+    travel_paths: Vec<(PathBuf, PathBuf)>,
 }
 
 impl SharePlan {
@@ -176,6 +180,8 @@ struct PlanBuilder {
     indices: HashMap<SourceKey, usize>,
     refused: Vec<String>,
     refused_seen: HashSet<String>,
+    travel_paths: Vec<(PathBuf, PathBuf)>,
+    travel_seen: HashSet<(PathBuf, PathBuf)>,
 }
 
 impl PlanBuilder {
@@ -185,6 +191,8 @@ impl PlanBuilder {
             indices: HashMap::new(),
             refused: Vec::new(),
             refused_seen: HashSet::new(),
+            travel_paths: Vec::new(),
+            travel_seen: HashSet::new(),
         }
     }
 
@@ -235,6 +243,12 @@ impl PlanBuilder {
     fn push_refused(&mut self, reason: String) {
         if self.refused_seen.insert(reason.clone()) {
             self.refused.push(reason);
+        }
+    }
+
+    fn push_travel_path(&mut self, rel: PathBuf, resolved: PathBuf) {
+        if self.travel_seen.insert((rel.clone(), resolved.clone())) {
+            self.travel_paths.push((rel, resolved));
         }
     }
 }
@@ -518,6 +532,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         credentials,
         results_bytes,
         refused: builder.refused,
+        travel_paths: builder.travel_paths,
     })
 }
 
@@ -781,11 +796,12 @@ pub fn write_archive_within(dir: &Path, out: &Path, limits: Limits) -> Result<Pa
     }
 
     // Verify with the opener's own checks before moving the archive to `out`.
-    if limits == Limits::ARCHIVE {
-        check_archive(temp.path())?;
-    } else {
-        check_archive_within(temp.path(), limits)?;
-    }
+    check_archive(temp.path(), &named, limits).map_err(|msg| {
+        msg.strip_suffix(" Nothing was unpacked.")
+            .map_or(msg.clone(), |prefix| {
+                format!("{prefix} Nothing was written.")
+            })
+    })?;
 
     temp.persist(out)
         .map_err(|e| format!("{}: {}", out.display(), e.error))?;
@@ -944,22 +960,25 @@ fn collect_archive_entries(
         )?;
     }
 
-    // 6. Every local source that travels.
-    for source in &share_plan.sources {
-        if source.fate != Fate::Travels {
+    // 6. Local sources that travel, stored under the lexical path the Protocol reads so an
+    //    in-folder symlink (or case-differing spelling) unpacks where the SQL expects it
+    //    (`an_in_folder_symlink_source_unpacks_and_runs_without_link_entries`).
+    let travels_resolved: HashSet<&Path> = share_plan
+        .sources
+        .iter()
+        .filter(|s| s.fate == Fate::Travels)
+        .filter_map(|s| s.path.as_deref())
+        .collect();
+    for (rel, resolved) in &share_plan.travel_paths {
+        if !travels_resolved.contains(resolved.as_path()) {
             continue;
         }
-        let Some(path) = source.path.as_ref() else {
-            continue;
-        };
-        let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let meta =
+            std::fs::metadata(resolved).map_err(|e| format!("{}: {e}", resolved.display()))?;
         if meta.is_dir() {
-            add_inside_dir(canonical_dir, path, false, excluded, entries)?;
+            add_inside_dir_at(canonical_dir, rel, resolved, false, excluded, entries)?;
         } else if meta.is_file() {
-            let rel = path
-                .strip_prefix(canonical_dir)
-                .map_err(|_| format!("{} is outside the Protocol's folder.", path.display()))?;
-            add_inside_file(canonical_dir, rel, path, excluded, entries)?;
+            add_inside_file(canonical_dir, rel, resolved, excluded, entries)?;
         }
     }
 
@@ -1012,9 +1031,34 @@ fn add_inside_dir(
     excluded: &HashSet<PathBuf>,
     entries: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(), String> {
+    let rel_prefix = dir_path
+        .strip_prefix(canonical_dir)
+        .map_err(|_| format!("{} is outside the Protocol's folder.", dir_path.display()))?;
+    add_inside_dir_at(
+        canonical_dir,
+        rel_prefix,
+        dir_path,
+        skip_hidden,
+        excluded,
+        entries,
+    )
+}
+
+/// Recursively add files under `dir_path` inside `canonical_dir`, storing each entry under
+/// `rel_prefix` in the archive so a symlinked in-folder directory unpacks at the path the Protocol
+/// names.
+fn add_inside_dir_at(
+    canonical_dir: &Path,
+    rel_prefix: &Path,
+    dir_path: &Path,
+    skip_hidden: bool,
+    excluded: &HashSet<PathBuf>,
+    entries: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<(), String> {
     let mut visited = HashSet::new();
     walk_inside_dir(
         canonical_dir,
+        rel_prefix,
         dir_path,
         skip_hidden,
         &mut visited,
@@ -1025,6 +1069,7 @@ fn add_inside_dir(
 
 fn walk_inside_dir(
     canonical_dir: &Path,
+    rel_prefix: &Path,
     dir_path: &Path,
     skip_hidden: bool,
     visited: &mut HashSet<PathBuf>,
@@ -1056,10 +1101,10 @@ fn walk_inside_dir(
     children.sort();
 
     for child in children {
-        let name = child
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let Some(file_name) = child.file_name() else {
+            continue;
+        };
+        let name = file_name.to_string_lossy();
         if skip_hidden && name.starts_with('.') {
             continue;
         }
@@ -1072,11 +1117,13 @@ fn walk_inside_dir(
                 child.display()
             ));
         }
+        let child_rel = rel_prefix.join(file_name);
         let child_meta =
             std::fs::metadata(&child).map_err(|e| format!("{}: {e}", child.display()))?;
         if child_meta.is_dir() {
             walk_inside_dir(
                 canonical_dir,
+                &child_rel,
                 &child,
                 skip_hidden,
                 visited,
@@ -1084,10 +1131,7 @@ fn walk_inside_dir(
                 entries,
             )?;
         } else if child_meta.is_file() {
-            let rel = child
-                .strip_prefix(canonical_dir)
-                .map_err(|_| format!("{} is outside the Protocol's folder.", child.display()))?;
-            add_inside_file(canonical_dir, rel, &child, excluded, entries)?;
+            add_inside_file(canonical_dir, &child_rel, &child, excluded, entries)?;
         }
     }
     Ok(())
@@ -1181,8 +1225,13 @@ fn collect_results_entries(
                 .prefix("brightfield-share-results-")
                 .tempdir()
                 .map_err(|e| format!("could not make a scratch folder for results: {e}"))?;
-            snapshot_tables(&db, &wanted, scratch.path(), false)
+            let skipped = snapshot_tables(&db, &wanted, scratch.path(), false)
                 .map_err(|problem| problem.message())?;
+            if let Some((table, reason)) = skipped.into_iter().next() {
+                return Err(format!(
+                    "Could not write shipped results for {table}: {reason}"
+                ));
+            }
             let mut files: Vec<PathBuf> = std::fs::read_dir(scratch.path())
                 .map_err(|e| format!("{}: {e}", scratch.path().display()))?
                 .flatten()
@@ -2297,6 +2346,17 @@ fn classify_source(
         Fate::BringIn
     };
 
+    if fate == Fate::Travels {
+        if let Some(rel) = fold_path(&candidate)
+            .strip_prefix(canonical_dir)
+            .ok()
+            .or_else(|| resolved.strip_prefix(canonical_dir).ok())
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            builder.push_travel_path(rel.to_path_buf(), resolved.clone());
+        }
+    }
+
     builder.push_local(SourceEntry {
         label,
         path: Some(resolved),
@@ -2317,7 +2377,11 @@ fn classify_glob_source(
     produced: &Produced,
     builder: &mut PlanBuilder,
 ) {
-    let (prefix, parts, matches) = expand_glob(canonical_dir, base, local_raw);
+    let (prefix, anchored_prefix, parts, matches) = expand_glob(canonical_dir, base, local_raw);
+    let lexical_prefix = fold_path(&anchored_prefix)
+        .strip_prefix(canonical_dir)
+        .ok()
+        .map(Path::to_path_buf);
     let mut kept = Vec::new();
     let mut dropped_produced = false;
     for matched in matches {
@@ -2326,7 +2390,16 @@ fn classify_glob_source(
             dropped_produced = true;
             continue;
         }
-        kept.push(resolved);
+        let lexical_rel = lexical_prefix
+            .as_ref()
+            .and_then(|lp| matched.strip_prefix(&prefix).ok().map(|tail| lp.join(tail)))
+            .or_else(|| {
+                resolved
+                    .strip_prefix(canonical_dir)
+                    .ok()
+                    .map(Path::to_path_buf)
+            });
+        kept.push((lexical_rel, resolved));
     }
 
     if kept.is_empty() {
@@ -2342,7 +2415,7 @@ fn classify_glob_source(
     }
 
     let mut any_outside = named_outside;
-    for resolved in kept {
+    for (lexical_rel, resolved) in kept {
         let (Some(bytes), dir_escapes) = measure_local_path(&resolved, canonical_dir) else {
             continue;
         };
@@ -2358,6 +2431,11 @@ fn classify_glob_source(
         } else {
             Fate::BringIn
         };
+        if fate == Fate::Travels {
+            if let Some(rel) = lexical_rel.filter(|p| !p.as_os_str().is_empty()) {
+                builder.push_travel_path(rel, resolved.clone());
+            }
+        }
         builder.push_local(SourceEntry {
             label,
             path: Some(resolved),
@@ -2542,7 +2620,7 @@ fn expand_glob(
     canonical_dir: &Path,
     base: &Path,
     local_raw: &str,
-) -> (PathBuf, Vec<String>, Vec<PathBuf>) {
+) -> (PathBuf, PathBuf, Vec<String>, Vec<PathBuf>) {
     let parsed = parse_local_path(local_raw);
     let mut rel_prefix = PathBuf::new();
     let mut parts = Vec::new();
@@ -2570,7 +2648,7 @@ fn expand_glob(
     };
     let resolved_prefix = resolve_with_symlinks(&anchored_prefix);
     if parts.is_empty() || !resolved_prefix.is_dir() {
-        return (resolved_prefix, parts, Vec::new());
+        return (resolved_prefix, anchored_prefix, parts, Vec::new());
     }
 
     let mut matches = Vec::new();
@@ -2585,7 +2663,7 @@ fn expand_glob(
     );
     matches.sort();
     matches.dedup();
-    (resolved_prefix, parts, matches)
+    (resolved_prefix, anchored_prefix, parts, matches)
 }
 
 /// Whether the relative path segments `path_parts` match the glob segments `pattern_parts`,

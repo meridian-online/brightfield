@@ -507,3 +507,90 @@ fn load_shipped_refuses_symlinks_escaping_the_protocol_folder() {
         .expect("escaping symlink as the only .results/ file is refused as NotRun");
     assert!(matches!(problem, OpenProblem::NotRun { .. }));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_in_folder_symlink_source_unpacks_and_runs_without_link_entries() {
+    let root = scratch();
+    let src = root.join("work/in_folder_symlink/linked");
+    write_file(&src.join("data/2026-11.csv"), measures_csv());
+    std::os::unix::fs::symlink(Path::new("2026-11.csv"), src.join("data/current.csv")).unwrap();
+    write_file(&src.join("raw/extra.csv"), measures_csv());
+    std::os::unix::fs::symlink(Path::new("raw"), src.join("linked")).unwrap();
+    write_file(
+        &src.join("models/01_measures.sql"),
+        b"\
+CREATE OR REPLACE TABLE measures AS
+SELECT * FROM read_csv('data/current.csv')
+UNION ALL
+SELECT * FROM read_csv('linked/extra.csv')
+UNION ALL
+SELECT * FROM read_csv('linked/*.csv');
+",
+    );
+    write_file(
+        &src.join("panels/overview.yaml"),
+        overview_panel().as_bytes(),
+    );
+    write_file(
+        &src.join(MANIFEST_FILENAME),
+        b"name: linked\nengine: duckdb\nsteps:\n  - name: measures\n    sql: models/01_measures.sql\n",
+    );
+    run_protocol(&src);
+
+    let zip_path = root.join("work/in_folder_symlink/linked.zip");
+    write_archive(&src, &zip_path).expect("in-folder symlink Protocol archives cleanly");
+
+    let (entries, any_symlink) = zip_entry_names(&zip_path);
+    assert!(!any_symlink, "archive must contain no symlink entries");
+    assert!(
+        entries.contains("linked/data/current.csv"),
+        "archive stores file symlink under SQL's path: {entries:?}"
+    );
+    assert!(
+        entries.contains("linked/linked/extra.csv"),
+        "archive stores linked-dir file under SQL's path: {entries:?}"
+    );
+
+    let unpacked =
+        protocol_archive::unpack(&zip_path, &root.join("work/in_folder_symlink/unpacked"))
+            .expect("opener unpacks archive");
+    let viewport = brightfield_shell::panel_tiles::viewport(egui::vec2(480.0, 320.0));
+    let shipped = load_shipped(&unpacked, viewport).expect("charts draw before Trust");
+    assert!(shipped.tiles.iter().all(|t| t.outcome.is_ok()));
+
+    // Running on the receiver succeeds because every path the SQL reads exists as a real file.
+    run_protocol(&unpacked);
+}
+
+#[test]
+fn a_panel_table_that_fails_to_snapshot_refuses_to_write_an_archive() {
+    let root = scratch();
+    let src = root.join("work/unwritable_results/broken");
+    let long = "é".repeat(100);
+    write_file(&src.join("data/measures.csv"), measures_csv());
+    write_file(
+        &src.join("models/01_measures.sql"),
+        format!(
+            "CREATE OR REPLACE TABLE \"{long}\" AS SELECT * FROM read_csv('data/measures.csv');\n"
+        )
+        .as_bytes(),
+    );
+    write_file(
+        &src.join("panels/overview.yaml"),
+        overview_panel()
+            .replace("from: measures", &format!("from: \"{long}\""))
+            .as_bytes(),
+    );
+    write_file(
+        &src.join(MANIFEST_FILENAME),
+        b"name: broken\nengine: duckdb\nsteps:\n  - name: measures\n    sql: models/01_measures.sql\n",
+    );
+    run_protocol(&src);
+
+    let out = root.join("work/unwritable_results/out/broken.zip");
+    let err = write_archive(&src, &out)
+        .expect_err("unwritable panel table refuses archiving instead of shipping missing results");
+    assert!(err.contains(&long), "error names the skipped table: {err}");
+    assert!(!out.exists(), "refused archive writes nothing at out");
+}
