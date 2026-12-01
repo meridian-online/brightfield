@@ -14,7 +14,7 @@ use brightfield_keys::ribbon::{
 };
 use brightfield_keys::{
     availability, fires, keys_label, registry, Availability, DispatchContext, KeyPlatform,
-    Situation,
+    Situation, VerbEntry,
 };
 
 use crate::operation_ui::{self, Start};
@@ -109,6 +109,33 @@ fn with_groups(
         .collect()
 }
 
+/// The key that performs `longname` where the keys are (`dispatch`), as its
+/// keycap reads on `platform`, or `None` when the registry lacks it or no
+/// binding fires there (`keycap_of_matches_ribbon_views_and_respects_dispatch`).
+#[must_use]
+pub fn keycap_of(
+    longname: &str,
+    dispatch: DispatchContext,
+    platform: KeyPlatform,
+) -> Option<String> {
+    let reg = registry();
+    let verb = reg.iter().find(|v| v.longname == longname)?;
+    verb_keycap(verb, dispatch, platform)
+}
+
+/// The keycap of `verb`'s first binding that fires where the keys are
+/// (`dispatch`), as `platform` writes it.
+fn verb_keycap(
+    verb: &VerbEntry,
+    dispatch: DispatchContext,
+    platform: KeyPlatform,
+) -> Option<String> {
+    verb.binding_specs
+        .iter()
+        .find(|b| fires(b.context, dispatch))
+        .map(|b| keys_label(b.keystrokes, platform))
+}
+
 /// Each command of `groups` read against what the window holds: its label, its
 /// keycap where the keys are (`dispatch`), and its sentence when `situation`
 /// does not meet its needs. A longname the registry lacks is left out.
@@ -127,11 +154,7 @@ pub fn ribbon_views(
                 .iter()
                 .filter_map(|entry| {
                     let verb = reg.iter().find(|v| v.longname == entry.longname)?;
-                    let keycap = verb
-                        .binding_specs
-                        .iter()
-                        .find(|b| fires(b.context, dispatch))
-                        .map(|b| keys_label(b.keystrokes, platform));
+                    let keycap = verb_keycap(verb, dispatch, platform);
                     let unavailable = match availability(verb, situation) {
                         Availability::Available => None,
                         Availability::Missing(sentence) => Some(sentence),
@@ -425,6 +448,57 @@ mod tests {
         assert!(!state.collapsed);
         assert!(!state.dropdown);
         assert_eq!(state.selected, RibbonPick::Stage(Stage::Connect));
+    }
+
+    #[test]
+    fn keycap_of_matches_ribbon_views_and_respects_dispatch() {
+        for dispatch in [
+            DispatchContext::CanvasFocused,
+            DispatchContext::GridFocused,
+            DispatchContext::OverlayOpen,
+        ] {
+            for stage in Stage::ALL {
+                let views = ribbon_views(
+                    &stage_commands(stage),
+                    &Situation::default(),
+                    dispatch,
+                    KeyPlatform::Mac,
+                );
+                for view in views.iter().flatten() {
+                    assert_eq!(
+                        keycap_of(view.longname, dispatch, KeyPlatform::Mac),
+                        view.keycap,
+                        "{} under {dispatch:?}",
+                        view.longname
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            keycap_of(
+                "filter-rows-at-cursor",
+                DispatchContext::GridFocused,
+                KeyPlatform::Mac
+            )
+            .as_deref(),
+            Some("W")
+        );
+        assert_eq!(
+            keycap_of(
+                "filter-rows-at-cursor",
+                DispatchContext::CanvasFocused,
+                KeyPlatform::Mac
+            ),
+            None
+        );
+        assert_eq!(
+            keycap_of(
+                "no-such-verb",
+                DispatchContext::CanvasFocused,
+                KeyPlatform::Mac
+            ),
+            None
+        );
     }
 
     #[test]
