@@ -2152,9 +2152,10 @@ impl LiveDashboard {
                 .session_mut()
                 .set_navigation_extent(old_k, NavigationExtent::default());
         }
-        // Swap selection state without executing every subscriber mark: the
-        // reload immediately retires derived state and the caller re-presents,
-        // so `present()` executes only the active marks on screen.
+        // Swap selection state without executing subscriber marks: the reload
+        // immediately retires derived state and the caller re-presents, so
+        // `present()` executes only the active marks on screen
+        // (`a_wide_table_scale_and_layout_switch_with_brush_queries_only_visible_tiles`).
         for (name, contrib, _) in &saved_selections {
             self.coordinator
                 .session_mut()
