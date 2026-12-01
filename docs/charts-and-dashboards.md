@@ -89,6 +89,15 @@ A dashboard it cannot rewrite is named in a warning, and the window still follow
 
 egui's key match would let a Shift through, so F2's handler refuses a shifted press, which leaves ⇧F2 to Rename chart. Check this on a real keyboard as well.
 
+## Standalone chart files (no Protocol behind them)
+
+A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `examples/dashboard.yaml` via the command line or `open_protocol_path`) holds no Protocol, no spine rows, and no table node (`CanvasHolds::Chart`). Hugh ruled on 2026-12-01 that live standalone charts still get their rows on the canvas on demand through Split (`⌘\`) because peeking at the data behind a chart is a much better first-hour experience than refusing it, and because `LiveDashboard` already holds the spec's tables live in DuckDB without synthesising a Protocol on open.
+
+- **On open:** A standalone chart opens as one chart pane (`split_open = false`, `canvas_panes().panes` empty), keeping authored specs and baselines unchanged. Protocol windows (including multi-step Protocols that open on the graph) still start with `split_open = true`.
+- **On Split (`⌘\`, menu, ribbon, or command palette):** When the standalone chart holds a live query session (`charts.doc.is_live()`), Split opens two panes with the same draggable divider (`canvas_pane_rects` / `drag_canvas_split`): the chart pane unchanged on the left (`draw_canvas_chart_pane`, preserving multi-plot specs with no shelf band), and the live `Data` grid on the right (`draw_canvas_standalone_split` at compact density, with brush cross-filtering, column resize, off-screen column readout, and the `where` / `order by` foot row).
+- **Closing the split:** Pressing Split again from either pane closes the grid back to the chart alone, moves `Workspace` focus off `DATA` back to `CHART`, and cancels any open foot-row prompt, since a standalone chart has no table node or Chart switcher to return from a lone grid.
+- **Boundaries kept:** Non-live (one-shot / still) standalone charts continue to refuse Split with `SPLIT_NEEDS`. No Protocol or spine nodes are synthesised on open, multi-table specs tabulate `LiveDashboard::rows_mark`, and Protocol-only commands (`Grid` `⌘⌥G`, `Save`, `Run`, `arc` operations) stay unavailable.
+
 ## Not done here
 
 - Adding a saved chart to a dashboard is its own command.

@@ -227,12 +227,21 @@ fn a_window_with_no_protocol_filters_rows_from_the_where_field() {
         .rows;
     assert_eq!(before, 16);
 
-    win.app
-        .chart_doc_mut()
-        .apply_grid_view(brightfield_engine::RowsView {
-            condition: Some("weight > 70".to_string()),
-            order: None,
-        });
+    win.focus_grid();
+    win.app.chart_doc_mut().grid_cursor =
+        Some(brightfield_shell::data_grid::GridCursor { row: 0, col: 2 });
+    win.settle();
+    win.press("w");
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .foot_asking()
+            .map(|(field, text)| (field, text.to_string())),
+        Some((FootField::Where, "\"group\" = 'A'".to_string())),
+        "{:?}",
+        win.app.operation_said()
+    );
+    win.key(egui::Key::Enter);
     win.settle();
     let after = win
         .app
@@ -240,7 +249,7 @@ fn a_window_with_no_protocol_filters_rows_from_the_where_field() {
         .grid_drawn()
         .expect("the filtered rows draw in the split")
         .rows;
-    assert_eq!(after, 9);
+    assert_eq!(after, 5);
     assert_eq!(win.app.operation_said(), None);
 }
 
