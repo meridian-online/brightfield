@@ -11,16 +11,25 @@
 //! missing local source) surface through [`SharePlan::blocker`].
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use arc::spec::MANIFEST_FILENAME;
+use brightfield_protocol::HistoryStore;
 
-use crate::own_files::SOURCES_FILE;
+use crate::discovery::MODEL_FILE;
+use crate::own_files::{relative_to, SOURCES_FILE};
 use crate::protocol_archive::{
     absolute_local, compares, escapes, file_literals, FILE_FUNCTIONS, MAX_CHECKED_TEXT,
 };
 use crate::protocol_panels::{panel_paths, parquet_name, protocol_tables, snapshot_tables};
+use crate::rename::{
+    format_json, rewrite_model_text, rewrite_package_json, rewrite_sources_json,
+    rewrite_sql_literals,
+};
+
+/// Folder inside a Protocol where Share copies brought-in outside source files.
+const DATA_DIR: &str = "data";
 
 /// A local file up to and including 10 MB travels with a shared Protocol; a larger one is refused.
 pub const SEED_LIMIT: u64 = 10 * 1024 * 1024;
@@ -497,6 +506,565 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         results_bytes,
         refused: builder.refused,
     })
+}
+
+/// One Protocol file whose text will change during [`bring_in`].
+struct PlannedEdit {
+    path: PathBuf,
+    before: String,
+    after: String,
+}
+
+/// Bring the small outside files in `files` into the Protocol folder `dir` under `data/` and
+/// rewrite every reference to them (and every absolute or escaping reference to a source already
+/// inside `dir`) to clean relative paths.
+///
+/// Before any file is copied or modified, every file whose text will change (`.sql` files,
+/// `.sources.json`, `datapackage.json` files, `model.ossie.yaml`, and operator inputs in
+/// `arcform.yaml`) is snapshotted into arc's per-file local history (`$ARCFORM_HISTORY_DIR` or
+/// `~/.arcform/history`), so each can be restored. Original files outside `dir` are never modified;
+/// name clashes under `data/` take `-2`, `-3`, and so on before the extension. Returns the
+/// canonical on-disk paths inside `dir` for the brought-in files in order.
+///
+/// # Errors
+///
+/// When `dir` is not a readable Protocol folder, any path in `files` cannot be found, names the
+/// Protocol folder itself, or exceeds [`SEED_LIMIT`], `data/` exists as a non-directory, a
+/// Protocol file cannot be read or parsed, arc's local history cannot record a pre-change
+/// snapshot, or copying/writing fails.
+pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let manifest_path = dir.join(MANIFEST_FILENAME);
+    if !manifest_path.is_file() {
+        return Err(format!(
+            "{} is not a Protocol: it has no {MANIFEST_FILENAME}",
+            dir.display()
+        ));
+    }
+    let canonical_dir = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let manifest = arc::spec::Manifest::load(&canonical_dir).map_err(|e| e.to_string())?;
+
+    let data_dir = canonical_dir.join(DATA_DIR);
+    if data_dir.exists() && !data_dir.is_dir() {
+        return Err(format!(
+            "{} already exists and is not a folder",
+            data_dir.display()
+        ));
+    }
+
+    // Validate every requested file and assign each outside file a free `data/<name>` path before
+    // mutating anything on disk.
+    let mut replacements: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut result_paths: Vec<PathBuf> = Vec::new();
+    let mut claimed_lower: HashSet<String> = HashSet::new();
+
+    for file in files {
+        let anchored = if file.is_absolute() {
+            file.clone()
+        } else {
+            canonical_dir.join(file)
+        };
+        let resolved = resolve_with_symlinks(&anchored);
+        if resolved == canonical_dir {
+            return Err(format!(
+                "{} is the Protocol folder itself and cannot be brought into {DATA_DIR}/.",
+                file.display()
+            ));
+        }
+        let (bytes, dir_escapes) = measure_local_path(&resolved, &canonical_dir);
+        let Some(bytes) = bytes else {
+            return Err(format!("{} can't be found.", file.display()));
+        };
+        if bytes > SEED_LIMIT {
+            let label = format_local_label(
+                &resolved,
+                &canonical_dir,
+                false,
+                &file.display().to_string(),
+            );
+            return Err(format!("{label} can't travel."));
+        }
+        if let Some(existing_rel) = replacements.get(&resolved) {
+            let dest = canonical_dir.join(existing_rel);
+            if !result_paths.contains(&dest) {
+                result_paths.push(dest);
+            }
+            continue;
+        }
+        if resolved.starts_with(&canonical_dir) && !dir_escapes {
+            let rel = resolved
+                .strip_prefix(&canonical_dir)
+                .map_err(|e| format!("{}: {e}", resolved.display()))?
+                .to_path_buf();
+            replacements.insert(resolved.clone(), rel);
+            result_paths.push(resolved);
+        } else {
+            let name = claim_data_name(&data_dir, &resolved, &mut claimed_lower)?;
+            let rel = Path::new(DATA_DIR).join(&name);
+            let dest = canonical_dir.join(&rel);
+            replacements.insert(resolved.clone(), rel);
+            copies.push((resolved, dest.clone()));
+            result_paths.push(dest);
+        }
+    }
+
+    let edits = plan_bring_in_edits(&canonical_dir, &manifest, &replacements)?;
+
+    // Record a pre-change checkpoint for every file that will change before creating `data/`,
+    // copying files, or overwriting any Protocol file.
+    let history = if edits.is_empty() {
+        None
+    } else {
+        let history = HistoryStore::Arcform.open().map_err(|e| e.to_string())?;
+        for edit in &edits {
+            history
+                .record_checkpoint_for_file(&edit.path, &edit.before)
+                .map_err(|e| {
+                    format!("could not snapshot {} in history: {e}", edit.path.display())
+                })?;
+        }
+        Some(history)
+    };
+
+    if !copies.is_empty() {
+        copy_brought_in_files(&data_dir, &copies)?;
+    }
+
+    for edit in &edits {
+        write_file_atomic(&edit.path, &edit.after)?;
+        if let Some(history) = &history {
+            history
+                .record_save_unmerged_for_file(&edit.path, &edit.after)
+                .map_err(|e| format!("could not record {} in history: {e}", edit.path.display()))?;
+        }
+    }
+
+    Ok(result_paths)
+}
+
+/// Claim a free filename inside `data_dir` for `source`, adding `-2`, `-3`, and so on before the
+/// extension when a file or directory of that name already exists on disk or was already claimed
+/// in this batch (compared case-insensitively for case-insensitive filesystems).
+fn claim_data_name(
+    data_dir: &Path,
+    source: &Path,
+    claimed_lower: &mut HashSet<String>,
+) -> Result<String, String> {
+    let file_name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{} has no file name", source.display()))?;
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name.clone());
+    let ext = source.extension().map(|e| e.to_string_lossy().into_owned());
+
+    let mut n = 1u64;
+    loop {
+        let candidate = if n == 1 {
+            file_name.clone()
+        } else if let Some(ext) = &ext {
+            format!("{stem}-{n}.{ext}")
+        } else {
+            format!("{stem}-{n}")
+        };
+        let lower = candidate.to_ascii_lowercase();
+        let taken = claimed_lower.contains(&lower)
+            || std::fs::symlink_metadata(data_dir.join(&candidate)).is_ok();
+        if !taken {
+            claimed_lower.insert(lower);
+            return Ok(candidate);
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+/// Copy each `(source, dest)` into `data_dir`, leaving originals unchanged. If a copy fails,
+/// remove the files created in this call (and `data_dir` itself if created here and empty) before
+/// returning the error.
+fn copy_brought_in_files(data_dir: &Path, copies: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    let created_data_dir = !data_dir.exists();
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+    let mut created: Vec<PathBuf> = Vec::new();
+    for (src, dest) in copies {
+        let copied = if src.is_dir() {
+            let mut visited = HashSet::new();
+            copy_dir_deref(src, dest, &mut visited)
+        } else {
+            std::fs::copy(src, dest)
+                .map(|_| ())
+                .map_err(|e| format!("{} -> {}: {e}", src.display(), dest.display()))
+        };
+        if let Err(err) = copied {
+            for path in created.iter().rev() {
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(path);
+                } else {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            if dest.is_dir() {
+                let _ = std::fs::remove_dir_all(dest);
+            } else {
+                let _ = std::fs::remove_file(dest);
+            }
+            if created_data_dir {
+                let _ = std::fs::remove_dir(data_dir);
+            }
+            return Err(err);
+        }
+        created.push(dest.clone());
+    }
+    Ok(())
+}
+
+/// Recursively copy a directory source into `dest`, dereferencing symlinks so no link entries land
+/// inside the Protocol's `data/` folder.
+fn copy_dir_deref(src: &Path, dest: &Path, visited: &mut HashSet<PathBuf>) -> Result<(), String> {
+    let canonical = src
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", src.display()))?;
+    if !visited.insert(canonical) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let entries = std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", src.display()))?;
+        let child_src = entry.path();
+        let child_dest = dest.join(entry.file_name());
+        let meta =
+            std::fs::metadata(&child_src).map_err(|e| format!("{}: {e}", child_src.display()))?;
+        if meta.is_dir() {
+            copy_dir_deref(&child_src, &child_dest, visited)?;
+        } else if meta.is_file() {
+            std::fs::copy(&child_src, &child_dest)
+                .map_err(|e| format!("{} -> {}: {e}", child_src.display(), child_dest.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Atomically replace `path` with `content` via a sibling temporary file, preserving existing
+/// file permissions when `path` is already present.
+fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let existing_perms = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let mut temp = tempfile::Builder::new()
+        .prefix(".bring-in-")
+        .tempfile_in(parent)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    temp.write_all(content.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    temp.flush()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(perms) = existing_perms {
+        let _ = std::fs::set_permissions(temp.path(), perms);
+    }
+    temp.persist(path)
+        .map_err(|e| format!("{}: {}", path.display(), e.error))?;
+    Ok(())
+}
+
+/// Compute the Protocol file edits needed to point brought-in sources and absolute or escaping
+/// inside sources at their clean relative paths inside `canonical_dir`.
+fn plan_bring_in_edits(
+    canonical_dir: &Path,
+    manifest: &arc::spec::Manifest,
+    replacements: &HashMap<PathBuf, PathBuf>,
+) -> Result<Vec<PlannedEdit>, String> {
+    let mut edits = Vec::new();
+
+    // 1. Every SQL file inside the Protocol folder (manifest step `sql:` paths + any other `.sql`
+    //    files in the folder).
+    let mut sql_paths: Vec<PathBuf> = Vec::new();
+    let mut seen_sql: HashSet<PathBuf> = HashSet::new();
+    for step in &manifest.steps {
+        if let Some(sql_rel) = step.sql.as_deref() {
+            if let Some(sql_path) = resolve_sql_file(canonical_dir, sql_rel) {
+                if sql_path.starts_with(canonical_dir) && seen_sql.insert(sql_path.clone()) {
+                    sql_paths.push(sql_path);
+                }
+            }
+        }
+    }
+    let mut extra_sql = Vec::new();
+    collect_files_by_predicate(canonical_dir, canonical_dir, &mut extra_sql, |path| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+    });
+    extra_sql.sort();
+    for sql_path in extra_sql {
+        let canonical = sql_path.canonicalize().unwrap_or(sql_path);
+        if canonical.starts_with(canonical_dir) && seen_sql.insert(canonical.clone()) {
+            sql_paths.push(canonical);
+        }
+    }
+    for sql_path in sql_paths {
+        let before = std::fs::read_to_string(&sql_path)
+            .map_err(|e| format!("{}: {e}", sql_path.display()))?;
+        let (after, changed) = rewrite_sql_literals(&before, |literal| {
+            rewrite_source_ref(literal, canonical_dir, Path::new(""), replacements)
+        });
+        if changed > 0 && after != before {
+            edits.push(PlannedEdit {
+                path: sql_path,
+                before,
+                after,
+            });
+        }
+    }
+
+    // 2. `.sources.json`
+    let sources_path = canonical_dir.join(SOURCES_FILE);
+    if sources_path.is_file() {
+        let before = std::fs::read_to_string(&sources_path)
+            .map_err(|e| format!("{}: {e}", sources_path.display()))?;
+        let (updated, _) = rewrite_sources_json(&before, &[("tables", "file")], |raw| {
+            rewrite_source_ref(raw, canonical_dir, Path::new(""), replacements)
+        })
+        .map_err(|e| format!("{}: {e}", sources_path.display()))?;
+        if let Some(value) = updated {
+            let after = format_json(&value)?;
+            if after != before {
+                edits.push(PlannedEdit {
+                    path: sources_path,
+                    before,
+                    after,
+                });
+            }
+        }
+    }
+
+    // 3. Every `datapackage.json` inside the Protocol folder.
+    let mut packages = Vec::new();
+    collect_files_by_predicate(canonical_dir, canonical_dir, &mut packages, |path| {
+        path.file_name().is_some_and(|n| n == PACKAGE_FILE)
+    });
+    packages.sort();
+    for package_path in packages {
+        let canonical = package_path.canonicalize().unwrap_or(package_path);
+        let before = std::fs::read_to_string(&canonical)
+            .map_err(|e| format!("{}: {e}", canonical.display()))?;
+        let rel_package = canonical.strip_prefix(canonical_dir).unwrap_or(&canonical);
+        let base = rel_package.parent().unwrap_or_else(|| Path::new(""));
+        let (updated, _) = rewrite_package_json(&before, |raw| {
+            rewrite_source_ref(raw, canonical_dir, base, replacements)
+        })
+        .map_err(|e| format!("{}: {e}", canonical.display()))?;
+        if let Some(value) = updated {
+            let after = format_json(&value)?;
+            if after != before {
+                edits.push(PlannedEdit {
+                    path: canonical,
+                    before,
+                    after,
+                });
+            }
+        }
+    }
+
+    // 4. `model.ossie.yaml`
+    let model_path = canonical_dir.join(MODEL_FILE);
+    if model_path.is_file() {
+        let before = std::fs::read_to_string(&model_path)
+            .map_err(|e| format!("{}: {e}", model_path.display()))?;
+        let (updated, _) = rewrite_model_text(&before, |raw| {
+            rewrite_source_ref(raw, canonical_dir, Path::new(""), replacements)
+        })
+        .map_err(|e| format!("{}: {e}", model_path.display()))?;
+        if let Some(after) = updated {
+            if after != before {
+                edits.push(PlannedEdit {
+                    path: model_path,
+                    before,
+                    after,
+                });
+            }
+        }
+    }
+
+    // 5. Operator step input paths in `arcform.yaml` (only touched when an operator step names a
+    //    path that needs rewriting).
+    let manifest_path = canonical_dir.join(MANIFEST_FILENAME);
+    if let Some(edit) = plan_manifest_operator_edit(&manifest_path, canonical_dir, replacements)? {
+        edits.push(edit);
+    }
+
+    Ok(edits)
+}
+
+/// Rewrite operator step input paths in `arcform.yaml` when any match `replacements` or name an
+/// inside source by an absolute or escaping path. Returns `None` when no operator input changes.
+fn plan_manifest_operator_edit(
+    manifest_path: &Path,
+    canonical_dir: &Path,
+    replacements: &HashMap<PathBuf, PathBuf>,
+) -> Result<Option<PlannedEdit>, String> {
+    let before = std::fs::read_to_string(manifest_path)
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let mut doc: serde_yaml::Value =
+        serde_yaml::from_str(&before).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let Some(steps) = doc
+        .get_mut("steps")
+        .and_then(serde_yaml::Value::as_sequence_mut)
+    else {
+        return Ok(None);
+    };
+
+    let mut changed = 0usize;
+    let rewrite_str = |val: &mut serde_yaml::Value| -> bool {
+        let Some(raw) = val.as_str() else {
+            return false;
+        };
+        if let Some(fixed) = rewrite_source_ref(raw, canonical_dir, Path::new(""), replacements) {
+            if fixed != raw {
+                *val = serde_yaml::Value::String(fixed);
+                return true;
+            }
+        }
+        false
+    };
+
+    for step in steps {
+        let op = step
+            .get("op")
+            .and_then(serde_yaml::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let op_base = op.split('@').next().unwrap_or(&op);
+        let Some(with) = step
+            .get_mut("with")
+            .and_then(serde_yaml::Value::as_mapping_mut)
+        else {
+            continue;
+        };
+
+        for key in [
+            "archive",
+            "model",
+            "parquet",
+            "schema",
+            "overrides",
+            "extension",
+        ] {
+            if let Some(val) = with.get_mut(serde_yaml::Value::String(key.to_string())) {
+                if rewrite_str(val) {
+                    changed += 1;
+                }
+            }
+        }
+
+        if op_base != "parquet_export" {
+            if let Some(val) = with.get_mut(serde_yaml::Value::String("input".to_string())) {
+                let should_check = val.as_str().is_some_and(|input| {
+                    matches!(op_base, "text_embed" | "umap_project")
+                        || looks_like_operator_file(canonical_dir, input)
+                });
+                if should_check && rewrite_str(val) {
+                    changed += 1;
+                }
+            }
+        }
+
+        if let Some(reads) = with.get_mut(serde_yaml::Value::String("reads".to_string())) {
+            if let serde_yaml::Value::Sequence(items) = reads {
+                for item in items {
+                    if rewrite_str(item) {
+                        changed += 1;
+                    }
+                }
+            } else if rewrite_str(reads) {
+                changed += 1;
+            }
+        }
+
+        if let Some(serde_yaml::Value::Sequence(inputs)) =
+            with.get_mut(serde_yaml::Value::String("inputs".to_string()))
+        {
+            for input in inputs {
+                if let Some(path_val) = input.get_mut("path") {
+                    if rewrite_str(path_val) {
+                        changed += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if changed == 0 {
+        return Ok(None);
+    }
+    let after = serde_yaml::to_string(&doc).map_err(|e| e.to_string())?;
+    if after == before {
+        return Ok(None);
+    }
+    Ok(Some(PlannedEdit {
+        path: manifest_path.to_path_buf(),
+        before,
+        after,
+    }))
+}
+
+/// Rewrite one raw source reference `raw` (anchored at `base` inside `canonical_dir`) if it names
+/// a file in `replacements` or names an existing source inside `canonical_dir` through an absolute
+/// or escaping path.
+fn rewrite_source_ref(
+    raw: &str,
+    canonical_dir: &Path,
+    base: &Path,
+    replacements: &HashMap<PathBuf, PathBuf>,
+) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let local_raw = match classify_uri(trimmed) {
+        SourceKind::Remote(_) | SourceKind::InMemory => return None,
+        SourceKind::Local(path) => path,
+    };
+    let catalog_prefix = &trimmed[..trimmed.len() - local_raw.len()];
+    let candidate = expand_local_path(local_raw, canonical_dir, base);
+    if !candidate.exists() && is_glob_pattern(local_raw) {
+        return None;
+    }
+    let resolved = resolve_with_symlinks(&candidate);
+
+    let target_rel = if let Some(rel_in_dir) = replacements.get(&resolved) {
+        format_relative_from_base(canonical_dir, base, rel_in_dir)?
+    } else {
+        let named_outside = absolute_local(local_raw) || escapes(base, local_raw);
+        if named_outside
+            && resolved != canonical_dir
+            && resolved.starts_with(canonical_dir)
+            && resolved.exists()
+        {
+            let rel_in_dir = resolved.strip_prefix(canonical_dir).ok()?;
+            format_relative_from_base(canonical_dir, base, rel_in_dir)?
+        } else {
+            return None;
+        }
+    };
+
+    let rewritten = format!("{catalog_prefix}{target_rel}");
+    (rewritten != raw).then_some(rewritten)
+}
+
+/// Format `rel_in_dir` (relative to `canonical_dir`) as a forward-slash relative path from `base`
+/// inside `canonical_dir`.
+fn format_relative_from_base(
+    canonical_dir: &Path,
+    base: &Path,
+    rel_in_dir: &Path,
+) -> Option<String> {
+    if base.as_os_str().is_empty() {
+        Some(display_forward_slash(rel_in_dir))
+    } else {
+        relative_to(&canonical_dir.join(rel_in_dir), &canonical_dir.join(base)).ok()
+    }
 }
 
 /// Check the manifest's `db:` path (the Protocol's working database).
