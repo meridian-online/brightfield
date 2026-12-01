@@ -4,7 +4,7 @@
 //! `nightly-gate` and `nightly-network` commit statuses, and its report on
 //! open-analytics as the `nightly-open-analytics` status.
 //!
-//! The order of a run: wait for the gate lock until 05:30 local time; find the
+//! The order of a run: wait for a free gate lane until 05:30 local time; find the
 //! pinned DuckDB CLI and the open-analytics checkout, going on without the
 //! checkout when it is missing; run the tree's `cargo xtask ci --nightly` with
 //! its output teed to a log; post the statuses; keep the `main-red`, `nightly-network` and `nightly-missing`
@@ -84,7 +84,7 @@ impl NightStage {
     /// public and the error behind it can carry the machine's paths.
     pub fn phrase(self) -> &'static str {
         match self {
-            NightStage::Lock => "the gate lock was still held at 05:30",
+            NightStage::Lock => "every gate lane was still held at 05:30",
             NightStage::DuckDb => "the pinned DuckDB CLI is missing",
             NightStage::Start => "could not start the nightly's run",
             NightStage::NoSummary => "the nightly's run left no summary",
@@ -93,7 +93,7 @@ impl NightStage {
     }
 }
 
-/// How long to wait for the gate lock when the local time is `now_local`
+/// How long to wait for a gate lane when the local time is `now_local`
 /// (hour, minute): until 05:30, no wait from then until noon, and from noon
 /// until the next day's 05:30, as `the_wait_ends_at_half_past_five` checks.
 pub fn deadline_after(now_local: (u32, u32)) -> Duration {
@@ -225,7 +225,10 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     let kata = OsStr::new("kata");
     let root = crate::repo_root();
     let day = today();
-    let stopped = |stage: NightStage, detail: &str| stop(kata, trial, &day, stage, detail);
+    let stopped = |stage: NightStage, detail: &str| {
+        let _backstop = backstop();
+        stop(kata, trial, &day, stage, detail)
+    };
     // A tree that is not the commit gives no verdict on it: refused before
     // anything is posted, as a stop before the steps.
     if let Err(code) = read_tree(&root, sha, |e| stopped(NightStage::Tree, e)) {
@@ -240,7 +243,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
             "HOME is not set, and the nightly keeps its lock, target and logs under it",
         );
     };
-    let gate_dir = home.join(".cache/meridian/gate");
+    let gate_dir = crate::lanes::gate_dir(&home);
     let logs = gate_dir.join("logs");
     if let Err(e) = fs::create_dir_all(&logs) {
         return stopped(
@@ -255,17 +258,22 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         ));
         USUAL_WAIT
     });
-    let _lock = match Lock::acquire_until(
-        &gate_dir,
+    let sha7: String = sha.chars().take(7).collect();
+    let deadline = SystemTime::now() + wait;
+    let lane = match crate::lanes::take(
+        &crate::lanes::lanes_dir(&home),
+        crate::lanes::lane_count(),
         Duration::from_secs(30),
-        SystemTime::now() + wait,
+        Some(deadline),
+        &format!("the nightly on {sha7}"),
         say,
     ) {
-        Ok(lock) => lock,
+        Ok(lane) => lane,
         Err(e) => return stopped(NightStage::Lock, &e),
     };
+    say(&format!("running in gate lane {}", lane.number));
+    crate::lanes::adopt_old_target(&gate_dir, &lane, &root, Some(deadline), say);
 
-    let sha7: String = sha.chars().take(7).collect();
     let log = logs.join(format!("nightly-{sha7}-{day}.log"));
     let scratch = Scratch {
         root: root.clone(),
@@ -275,8 +283,9 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     // A missing open-analytics checkout costs only the report on it: the run
     // goes ahead without one, and the report's step fails for want of it,
     // which posts on the report's own status and leaves the gate's alone.
+    let target = lane.target();
     let isolated =
-        |open_analytics| isolated_ci(&root, &root, &home, &gate_dir, &scratch.dir, open_analytics);
+        |open_analytics| isolated_ci(&root, &root, &home, &lane.dir, &scratch.dir, open_analytics);
     let unready = |unready| match unready {
         Unready::Scratch(e) | Unready::OpenAnalytics(e) => stopped(NightStage::Start, &e),
         Unready::DuckDb(e) => stopped(NightStage::DuckDb, &e),
@@ -334,11 +343,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         }
     };
     drop(scratch);
-    crate::prune::after_run(
-        &gate_dir.join("target"),
-        crate::prune::workspace_of(&root),
-        say,
-    );
+    crate::prune::after_run(&target, crate::prune::workspace_of(&root), say);
     let (mut gate, network) = statuses_of(verdict.as_ref(), took);
     let report_text = fs::read_to_string(&log).unwrap_or_else(|e| {
         say(&format!("cannot read {}: {e}", log.display()));
@@ -351,6 +356,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         ));
         gate = ("failure", EXITED_NON_ZERO.to_owned());
     }
+    let _backstop = backstop();
     report(
         OsStr::new("gh"),
         kata,
@@ -397,6 +403,20 @@ fn read_tree(
         check_tree(sha, &head, &changes)
     });
     checked.map_err(|e| refuse(&e))
+}
+
+/// The backstop lock, which the nightly's flag writes and status posts run
+/// under so that a gate reading the backstop meanwhile never races them; a
+/// lock that cannot be taken is said and gone without.
+fn backstop() -> Option<Lock> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    crate::lanes::backstop_lock(
+        &crate::lanes::gate_dir(Path::new(&home)),
+        "the nightly, posting its verdict",
+        say,
+    )
+    .map_err(|e| say(&format!("posting without the backstop lock: {e}")))
+    .ok()
 }
 
 /// Say why the nightly stopped before its steps, and raise `nightly-missing`
@@ -502,9 +522,8 @@ fn report(
 mod tests {
     use super::*;
     use crate::gate::read_summary;
-    use crate::isolate::Lock;
     use std::fs;
-    use std::time::{Duration, Instant, SystemTime};
+    use std::time::Duration;
 
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nightly-{tag}-{}", std::process::id()));
@@ -518,22 +537,6 @@ mod tests {
             .map(|(n, o)| format!(r#"{{"name":"{n}","outcome":"{o}"}}"#))
             .collect();
         format!(r#"{{"steps":[{}]}}"#, steps.join(","))
-    }
-
-    #[test]
-    fn a_lock_wait_past_the_deadline_gives_up() {
-        let dir = scratch("deadline");
-        let held = Lock::acquire(&dir, Duration::from_millis(10), |_| {}).unwrap();
-        let started = Instant::now();
-        let deadline = SystemTime::now() + Duration::from_millis(100);
-        let waited = Lock::acquire_until(&dir, Duration::from_millis(10), deadline, |_| {});
-        assert!(waited.is_err(), "acquired a lock another holds");
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "waited too long"
-        );
-        drop(held);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

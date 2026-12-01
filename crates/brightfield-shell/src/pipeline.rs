@@ -1230,6 +1230,8 @@ pub struct LiveDashboard {
     /// dashboard no data file was opened into; a region run then profiles the
     /// rows it reads.
     region_columns: Vec<KnownColumn>,
+    /// Whether the dashboard names saved charts, whose plots it does not edit.
+    names_charts: bool,
 }
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -1281,6 +1283,7 @@ impl LiveDashboard {
             mode: Mode::Light,
             regions: RegionsWorker::default(),
             region_columns: Vec::new(),
+            names_charts: false,
         })))
     }
 
@@ -1343,6 +1346,7 @@ impl LiveDashboard {
             mode: Mode::Light,
             regions: RegionsWorker::default(),
             region_columns: Vec::new(),
+            names_charts: false,
         })))
     }
 
@@ -1846,6 +1850,18 @@ impl LiveDashboard {
     /// The table's columns as the open profiled them, for the region names.
     pub fn set_region_columns(&mut self, columns: Vec<KnownColumn>) {
         self.region_columns = columns;
+    }
+
+    /// Record whether the dashboard names saved charts. Such a dashboard takes
+    /// no edits: its file holds an entry for a chart, not the plot's own text.
+    pub fn set_names_charts(&mut self, named: bool) {
+        self.names_charts = named;
+    }
+
+    /// Whether the dashboard names saved charts.
+    #[must_use]
+    pub fn names_charts(&self) -> bool {
+        self.names_charts
     }
 
     /// What [`Self::set_region_columns`] was last given.

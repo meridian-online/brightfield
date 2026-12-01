@@ -15,6 +15,12 @@ The ribbon is the window's row of commands for the stage of the work in hand. It
 - **A tab clicked on a collapsed ribbon drops that tab's commands** in a row under the title band, the window's width, in the design system's popover. Another tab moves the row to its commands, and the same tab again puts it away, as a menu title does. Escape or a press outside it puts it away too, and choosing a command puts it away and performs the command as the open row would. A tab's key does the same as its click.
 - **The collapse is remembered** in the layout file (`SavedLayout::ribbon_collapsed`), so the next launch opens the ribbon the way it was left. A file from before the field opens it open. The dropped row is not remembered.
 
+## Key tips while ⌥ is held
+
+- **Holding ⌥ alone puts each key on what it performs.** Each tab shows its key (⌥C, ⌥S, ⌥M, ⌥P, and ⌥X on the contextual tab) as a key tip, and each command on the row shows its keycap as a tip at the end of its label in place of the keycap it draws at rest. Nothing moves when the tips come and go. A collapsed ribbon shows its tabs' tips, and a dropped row its commands'. `brightfield_shell::ribbon::key_tips_shown` reads the modifiers; ⌥ with Shift, Cmd or Ctrl shows none.
+- **⌥ typed into a text field is the field's.** On macOS ⌥ types characters (⌥C types ç), so no tip shows and no tab opens while an egui text field has the keyboard, as the title band's Name and Location fields and the palette's query line do, or while an operation's field in place on a column header, or the shelf's column list (its query, or a typed row's field), takes the typing. Neither of those is an egui text field, so the window says so itself: each takes a key held with ⌥ along with the text it types, and the ribbon's tips stay off while it types. A key held with Cmd or Ctrl is still the window's.
+- A tip, like a keycap, is drawn only for a key that fires where the keys are now, so none shows while the mark's menus hold the keys.
+
 ## How a command reads
 
 `brightfield_shell::ribbon::ribbon_views` reads each command against the window: its label from the key registry, its icon, the keycap of its first binding that fires where the keys are now (`MeridianApp::dispatch_context`), and the sentence its declared needs give when the window does not meet them. A command whose key does not fire where the keys are shows no keycap, because a keycap that does nothing when pressed teaches the wrong key.
@@ -25,12 +31,12 @@ A click on a command goes the way a menu command goes: it joins the frame's requ
 
 - **Pointed at,** a greyed command opens its sentence in the reason popover under it.
 - **Its key pressed,** a greyed command's handler refuses it (`MeridianApp::refuse_key`). The handler performs nothing and notes nothing in `keys_answered`, and the sentence is shown for four seconds: under the command when the window drew it (on the row, or Run in the title band), under its stage's tab when only the tab is drawn, and in an Info toast when neither is, as on the front door. `tests/ribbon.rs` presses every Global key of a command that is greyed on the front door and checks its sentence reaches the screen.
+- **A canvas key is refused the same way on its own view.** The chart's and the model pane's bare keys (`u` and `e` on a chart, `y`, `r`, `z`, `i` and the shifted join and table keys on the model pane) say their sentence when their view is on the canvas and only what they act on is missing: a join or table picked, an edit to take back, a shelf. Hugh ruled this, for the reason that a key pressed on its own view is meant, so saying nothing makes it look broken. Over another view the key says nothing and passes on, since there the press is a stray one or another handler's key, and a sentence on every arrow over the graph would be noise. `u` is read off a chart too, so its refusal waits for a chart on the canvas. `Esc` with nothing selected stays silent, as it steps back through every layer of the window. A model key's refusal that is not a missing pick (a table not folded, say) stays the reshape's own Error toast.
 
 ## Rulings made in the build
 
 These were made while Hugh was away and can each be undone without changing what the ribbon offers.
 
-- **Only Global keys are refused this way.** Workspace keys are bare keys on the chart canvas (the arrows, `e`, `u`, `1` to `3`, `r`), and several are read by other handlers when their own command cannot act. Saying a sentence for each of them would put a popover or a toast on every arrow pressed over the graph, and could take a key another handler wants. They are left as they were.
 - **F2 on the front door still renames the row under the pointer,** though Rename the Protocol needs a Protocol open; it is refused only where it would act on nothing.
 - **⌘S is not refused while an operation is being made,** since Save keeps the operation first whatever else is left to write.
 - **The reason's time is the window's frame clock,** not the wall clock, so a test's frames decide when it comes down.

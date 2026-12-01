@@ -51,7 +51,7 @@ fn housing() -> std::path::PathBuf {
 
 /// The ledger strip's names in the order it draws them, and so the index each
 /// is clicked at.
-const LEDGER_NAMES: [&str; 4] = ["Log", "Quality", "Editor", "Versions"];
+const LEDGER_NAMES: [&str; 4] = ["Run log", "Problems", "Versions", "Editor"];
 
 /// The height every ledger pane opens at. A number and not the constant it
 /// came from, so a floor read off the declaration does not move with it.

@@ -402,17 +402,31 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::FileToReload
             | Condition::ShelfDrawn
             | Condition::NotRunning
-            | Condition::ChartReadsFocus
+            | Condition::RowsReachable
             | Condition::ProtocolSource
             | Condition::ViewRecorded
             | Condition::LoadedTable
-            | Condition::PlacesShown => true,
+            | Condition::PlacesShown
+            | Condition::ChartOpens
+            | Condition::DraftOpens => true,
+            Condition::ChartToRename => open_a_draft(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
                 keep_a_second_table(win)
             }
         },
     }
+}
+
+/// Open a new chart over the table or view in focus, as New chart does, so
+/// the canvas holds a chart a rename can name.
+fn open_a_draft(win: &mut Window) -> bool {
+    if win.app.draft().is_some() {
+        return true;
+    }
+    win.app.open_queue().ask_verb("new-chart");
+    win.settle();
+    win.app.draft().is_some()
 }
 
 /// Click the first column row the Outline drew under a table, which puts the
@@ -613,7 +627,7 @@ fn hold_a_selection(win: &mut Window) -> bool {
 /// Keep another column on x from the shelf, by its keys, and hand the keys
 /// back to the pane: `e`, `x`, a step of the list's cursor, `Enter`, then
 /// `Esc` until the band lets go.
-fn keep_a_column(win: &mut Window) -> bool {
+pub fn keep_a_column(win: &mut Window) -> bool {
     if win.app.chart_doc().last_shelf_edit().is_some() {
         return true;
     }
@@ -797,8 +811,8 @@ pub fn hold_keys(win: &mut Window, context: BindingContext, longname: &'static s
 }
 
 /// Where the ledger strip names the editor and the Versions panel.
-const EDITOR_AT: usize = 2;
-const VERSIONS_AT: usize = 3;
+const EDITOR_AT: usize = 3;
+const VERSIONS_AT: usize = 2;
 
 /// The front door: nothing open.
 pub fn door() -> Window {
@@ -840,6 +854,112 @@ fn data_file_of(stem: &str, file: &str) -> Window {
         win.said()
     );
     win
+}
+
+/// The table [`two_tables`] opens as, and the second table its last run made,
+/// each as the graph spells it.
+pub const TWO_TABLES_OPENED: &str = "asset.prices.prices";
+pub const TWO_TABLES_BANDS: &str = "asset.prices.price_bands";
+
+/// **A Protocol of two tables that has been run**: a folder holding the data
+/// file `prices.csv`, a manifest naming the database a run left, and that
+/// database with both `prices` and `price_bands` in it. The file opens as
+/// `prices`, with the chart and dashboard files of the folder hung on the
+/// graph after its own dashboard. Each of `files` is written into the folder
+/// first, with `{dir}` in its text spelling the folder.
+pub fn two_tables(stem: &str, files: &[(&str, &str)]) -> Window {
+    two_tables_in(stem, files, true)
+}
+
+/// The Protocol of [`two_tables`] as a data file opened and not yet saved:
+/// its folder holds the data file alone, with no manifest and no run, so no
+/// node but the table it opened as has rows to read.
+pub fn two_tables_unsaved(stem: &str) -> Window {
+    two_tables_in(stem, &[], false)
+}
+
+fn two_tables_in(stem: &str, files: &[(&str, &str)], saved: bool) -> Window {
+    let dir = scratch()
+        .join("input")
+        .join(format!("{}-{}", unique(stem), std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    std::fs::write(dir.join("prices.csv"), "price,beds\n10,1\n20,2\n30,3\n").expect("the table");
+    if saved {
+        std::fs::write(dir.join("arcform.yaml"), "name: prices\ndb: local.duckdb\n")
+            .expect("the manifest");
+        let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+        conn.execute_batch(
+            "CREATE TABLE prices AS SELECT * FROM (VALUES (10, 1), (20, 2), (30, 3)) t(price, beds);
+             CREATE TABLE price_bands AS SELECT * FROM (VALUES ('low', 7001), ('high', 7002)) t(band, total);",
+        )
+        .expect("the run's tables");
+        drop(conn);
+    }
+    for (rel, text) in files {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
+        let text = text.replace("{dir}", &dir.to_string_lossy());
+        std::fs::write(path, text).expect("the file writes");
+    }
+    let data = dir.join("prices.csv");
+    let mut boot = Boot::data_file(&data.to_string_lossy()).expect("the file opens");
+    let manifest = "name: prices\n\
+                    engine: duckdb\n\
+                    steps:\n  \
+                    - name: load\n    \
+                    sql: models/load.sql\n    \
+                    depends_on:\n      \
+                    - './prices.csv'\n    \
+                    produces:\n      \
+                    - prices\n  \
+                    - name: bands\n    \
+                    sql: models/bands.sql\n    \
+                    produces:\n      \
+                    - price_bands\n";
+    let models = [
+        (
+            "models/load.sql",
+            "CREATE OR REPLACE TABLE prices AS SELECT * FROM read_csv('./prices.csv');\n",
+        ),
+        (
+            "models/bands.sql",
+            "CREATE OR REPLACE TABLE price_bands AS SELECT 'low' AS band, 7001 AS total;\n",
+        ),
+    ];
+    let mut inputs = brightfield_shell::protocol::load_protocol_str(manifest, &models)
+        .unwrap_or_else(|e| panic!("the two-table manifest loads: {e}"));
+    let table = boot.protocol.table.clone().expect("the file holds a table");
+    assert_eq!(table, TWO_TABLES_OPENED);
+    inputs.hold_table(table);
+    inputs.add_chart_files(&brightfield_shell::chart_files::chart_files_in(
+        &dir,
+        Some("prices"),
+    ));
+    inputs.columns = std::mem::take(&mut boot.protocol.columns);
+    inputs.tiles = std::mem::take(&mut boot.protocol.tiles);
+    inputs.source = boot.protocol.source.take();
+    boot.protocol = inputs;
+    Window::open(boot)
+}
+
+/// Click the `grid` row under the spine's asset row labelled `node`.
+pub fn click_grid_under(win: &mut Window, node: &str) {
+    let rows = win.app.spine_rows().to_vec();
+    let at = rows
+        .iter()
+        .position(|row| row.role == SpineRole::Asset && row.label == node)
+        .unwrap_or_else(|| {
+            panic!(
+                "the rail drew no asset row labelled {node:?}: {:?}",
+                rows.iter().map(|r| (r.role, &r.label)).collect::<Vec<_>>()
+            )
+        });
+    let grid = rows
+        .get(at + 1)
+        .filter(|row| row.role == SpineRole::View && row.label == "grid")
+        .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
+    win.click(grid.rect.center());
 }
 
 /// The shipped crosswalk, with its graph on the canvas.

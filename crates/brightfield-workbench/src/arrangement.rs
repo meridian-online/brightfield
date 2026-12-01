@@ -551,20 +551,23 @@ pub const INSPECTOR: ItemId = ItemId::new("inspector");
 /// The inspector rail's panes: the one inspector.
 static INSPECTOR_PANES: &[ItemId] = &[INSPECTOR];
 
-/// The ledger rail's panes — the run record, the document that declares the
-/// Protocol the run came off, and the versions kept of the chart.
+/// The console's panes: the bottom rail, which this arrangement calls the
+/// ledger rail. The run record, the versions kept of the chart, and the
+/// document that declares it.
 ///
-/// *Log*, *Quality*, *Editor*, *Versions*, in that order, so the rail opens on
-/// *Log*: the selector's live index starts at zero and the strip's names are
-/// these panes' own `Subject` titles in declaration order. The step list is
-/// deliberately not here — the navigator spine lists the steps, and a rail
-/// repeating that list put the same one step on the screen twice. Nor is the
-/// grid: it lives on the canvas, beside the chart, as the split's second pane.
+/// *Run log*, *Problems*, *Versions*, *Editor*, in that order, so the console
+/// opens on the run log: the selector's live index starts at zero and the
+/// strip's names are these panes' own `Subject` titles in declaration order.
+/// The ids are the ones the panes had before they were the console's, so a
+/// layout saved then still names them. The step list is deliberately not here
+/// — the navigator spine lists the steps, and a rail repeating that list put
+/// the same one step on the screen twice. Nor is the grid: it lives on the
+/// canvas, beside the chart, as the split's second pane.
 static LEDGER_PANES: &[ItemId] = &[
     ItemId::new("protocol-log"),
     ItemId::new("protocol-quality"),
-    ItemId::new("spec-editor"),
     ItemId::new("chart-versions"),
+    ItemId::new("spec-editor"),
 ];
 
 /// The canvas's projections: the drawn reading of a step's output, one entry,

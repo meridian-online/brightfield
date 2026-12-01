@@ -1,0 +1,489 @@
+//! **Chart works over any table or view, and asks which when several read
+//! it.** Chart over a node no chart reads opens a draft on the suggestion
+//! four-square; over a node one chart reads it opens that chart; over a node
+//! several read it asks which, in the order the graph lists them, with New
+//! chart last. New chart opens the four-square whatever reads the node.
+//!
+//! A saved chart or dashboard opens from its file in the Protocol's folder,
+//! drawn beside the rows of the table it reads, over the rows of every table it
+//! reads: the held table's, and the others' from the Protocol's last run.
+
+#[path = "support/scenes.rs"]
+mod scenes;
+
+use brightfield_engine::RowsAudience;
+use brightfield_keys::activity::{NEW_CHART, SHOW_CHART};
+use brightfield_shell::window::{CanvasHolds, WHICH_CHART_NEW};
+
+const PLOT_OVER_PRICES: &str =
+    "plot:\n  - mark: dot\n    data: { from: prices }\n    x: price\n    y: beds\n";
+const PLOT_OVER_BANDS: &str =
+    "plot:\n  - mark: dot\n    data: { from: price_bands }\n    x: total\n    y: band\n";
+const DASHBOARD_NAMING_A: &str = "vconcat:\n  - chart: a\n";
+
+fn opened() -> String {
+    scenes::TWO_TABLES_OPENED.to_string()
+}
+
+fn generated() -> String {
+    brightfield_protocol::graph::generated_dashboard_id(&opened())
+}
+
+/// A window over the two tables with a chart `a` and a dashboard `d` naming it,
+/// both reading the opened table, and the opened table's grid on the canvas.
+fn three_readers(stem: &str) -> scenes::Window {
+    let mut win = scenes::two_tables(
+        stem,
+        &[
+            ("charts/a.yaml", PLOT_OVER_PRICES),
+            ("dashboards/d.yaml", DASHBOARD_NAMING_A),
+        ],
+    );
+    win.press("cmd-alt-g");
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::View { node, .. } if *node == opened()),
+        "the opened table's grid is not on the canvas: {:?}",
+        win.app.canvas_holds()
+    );
+    win
+}
+
+fn key(win: &mut scenes::Window, key: egui::Key) {
+    win.frame(egui::Modifiers::NONE, vec![scenes::press(key)]);
+    win.settle();
+}
+
+#[test]
+fn several_readers_ask_which_with_new_chart_last() {
+    let mut win = three_readers("several");
+    let proto = win.app.protocol_model().protocol.clone();
+    let readers = win.app.protocol_model().charts_reading(&opened());
+    assert_eq!(
+        readers,
+        [
+            generated(),
+            format!("chart.{proto}.a"),
+            format!("dashboard.{proto}.d"),
+        ]
+    );
+    let before = win.app.canvas_holds().clone();
+    win.press("cmd-alt-c");
+    assert_eq!(win.answered, [SHOW_CHART]);
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    assert_eq!(
+        win.app.which_chart_choices(),
+        Some(vec![
+            "prices · dashboard".to_string(),
+            "a · chart".to_string(),
+            "d · dashboard".to_string(),
+            WHICH_CHART_NEW.to_string(),
+        ])
+    );
+    assert!(
+        win.drawn.iter().any(|(_, t)| t == "a · chart"),
+        "the sheet drew no row for the chart"
+    );
+    assert_eq!(win.app.canvas_holds(), &before, "asking moved the canvas");
+
+    // Escape opens nothing.
+    key(&mut win, egui::Key::Escape);
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(win.app.canvas_holds(), &before);
+}
+
+#[test]
+fn choosing_a_saved_chart_opens_it_beside_its_rows_and_it_stays() {
+    let mut win = three_readers("choose");
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart = format!("chart.{proto}.a");
+    win.press("cmd-alt-c");
+    key(&mut win, egui::Key::ArrowDown);
+    key(&mut win, egui::Key::Enter);
+    for _ in 0..3 {
+        win.settle();
+    }
+    assert_eq!(win.app.open_overlay(), None);
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart.clone(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&chart));
+    let spec = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("the chart document names its file");
+    assert!(spec.ends_with("charts/a.yaml"), "{}", spec.display());
+    assert_eq!(win.app.chart_doc().composed.plots.len(), 1);
+    assert_eq!(win.app.chart_doc().stacked_tiles(), Some(0));
+    if !win.app.split_is_open() {
+        win.press("cmd-\\");
+    }
+    assert!(
+        win.app.split_partner().is_some(),
+        "the saved chart does not draw beside its table's rows"
+    );
+
+    // The table's own dashboard, chosen again, brings its page back.
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    key(&mut win, egui::Key::Enter);
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: generated(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    assert_eq!(win.app.protocol_model().held_chart(), Some(&generated()));
+    assert!(
+        !win.app
+            .chart_doc()
+            .spec_path
+            .as_ref()
+            .is_some_and(|p| p.ends_with("charts/a.yaml")),
+        "the chart document still holds the saved chart"
+    );
+}
+
+#[test]
+fn new_chart_last_in_the_sheet_opens_the_four_square() {
+    let mut win = three_readers("sheetnew");
+    win.press("cmd-alt-c");
+    for _ in 0..3 {
+        key(&mut win, egui::Key::ArrowDown);
+    }
+    key(&mut win, egui::Key::Enter);
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Draft { table: opened() },
+        "{}",
+        win.said()
+    );
+    assert!(win.app.four_square_cells().is_some());
+}
+
+#[test]
+fn new_chart_opens_the_four_square_over_a_node_a_chart_reads() {
+    let mut win = scenes::data_file();
+    let table = win.app.protocol_model().table().cloned().expect("a table");
+    assert_eq!(win.app.protocol_model().charts_reading(&table).len(), 1);
+    win.choose(NEW_CHART);
+    assert_eq!(win.applied, [NEW_CHART]);
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Draft {
+            table: table.clone()
+        },
+        "{}",
+        win.said()
+    );
+    assert!(win.app.four_square_cells().is_some());
+}
+
+#[test]
+fn new_chart_from_the_grid_opens_the_four_square() {
+    let mut win = scenes::data_file();
+    let table = win.app.protocol_model().table().cloned().expect("a table");
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-n");
+    assert_eq!(win.answered, [NEW_CHART]);
+    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Draft { table });
+}
+
+#[test]
+fn opening_a_chart_that_reads_two_tables_draws_both() {
+    // A dashboard naming two charts, one over the held table and one over the
+    // second table, which only the Protocol's last run holds.
+    let mut win = scenes::two_tables(
+        "twotables",
+        &[
+            ("charts/p.yaml", PLOT_OVER_PRICES),
+            ("charts/b.yaml", PLOT_OVER_BANDS),
+            (
+                "dashboards/both.yaml",
+                "hconcat:\n  - chart: p\n  - chart: b\n",
+            ),
+        ],
+    );
+    let proto = win.app.protocol_model().protocol.clone();
+    let both = format!("dashboard.{proto}.both");
+    let readers = win.app.protocol_model().charts_reading(&opened());
+    let at = readers
+        .iter()
+        .position(|r| *r == both)
+        .unwrap_or_else(|| panic!("the dashboard does not read the table: {readers:?}"));
+    win.press("cmd-alt-g");
+    win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    for _ in 0..at {
+        key(&mut win, egui::Key::ArrowDown);
+    }
+    key(&mut win, egui::Key::Enter);
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: both,
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    let doc = win.app.chart_doc();
+    assert_eq!(doc.composed.plots.len(), 2, "both named charts are drawn");
+    assert!(
+        doc.composed.mark_faults.is_empty(),
+        "{:?}",
+        doc.composed.mark_faults
+    );
+    let mut rows = |step| {
+        win.app
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("the dashboard has a live session")
+            .session()
+            .step_rows_count(step, RowsAudience::Reader)
+            .expect("the mark counts its rows")
+    };
+    assert_eq!(rows(0), 3, "the held table's chart draws its three rows");
+    assert_eq!(rows(1), 2, "the second table's chart draws its two rows");
+}
+
+/// Open the saved chart `a` of [`three_readers`] through the sheet.
+fn open_chart_a(win: &mut scenes::Window) -> String {
+    let proto = win.app.protocol_model().protocol.clone();
+    let chart = format!("chart.{proto}.a");
+    win.press("cmd-alt-c");
+    assert_eq!(win.app.open_overlay(), Some("which-chart"));
+    key(win, egui::Key::ArrowDown);
+    key(win, egui::Key::Enter);
+    win.settle();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Dashboard {
+            node: chart.clone(),
+            table: opened(),
+        },
+        "{}",
+        win.said()
+    );
+    chart
+}
+
+/// A folder's model with one of its tables open in the grid.
+fn model_table_in_the_grid() -> scenes::Window {
+    use brightfield_render::model_scene::Selection;
+    let mut win = scenes::own_files();
+    let dataset = win
+        .app
+        .model_pane_mut()
+        .and_then(|pane| pane.layout().cards.first().map(|card| card.dataset.clone()))
+        .expect("the model lists a table");
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset(dataset)));
+    win.settle();
+    assert!(win.app.is_model_behind_grid(), "the model is not waiting");
+    win
+}
+
+/// Over a folder's model, its tables' rows show no chart node of the graph:
+/// Chart is greyed there, and its key says why rather than doing nothing.
+#[test]
+fn chart_over_a_models_table_in_the_grid_is_greyed_and_its_key_says_why() {
+    use brightfield_keys::Availability;
+    let mut win = model_table_in_the_grid();
+    let Some(Availability::Missing(sentence)) = win.app.availability_of(SHOW_CHART) else {
+        panic!(
+            "Chart reads {:?} over the model's table",
+            win.app.availability_of(SHOW_CHART)
+        );
+    };
+    assert!(sentence.contains("Protocol's own"), "{sentence}");
+    let before = win.app.canvas_holds().clone();
+    let toasts = win.app.toasts().len();
+    win.press("cmd-alt-c");
+    assert!(!win.answered.contains(&SHOW_CHART), "{:?}", win.answered);
+    assert_eq!(win.app.canvas_holds(), &before);
+    assert!(win.app.toasts().len() > toasts, "nothing said why");
+}
+
+#[test]
+fn new_chart_over_a_models_table_is_greyed_and_its_key_says_why() {
+    use brightfield_keys::Availability;
+    let mut win = model_table_in_the_grid();
+    let Some(Availability::Missing(sentence)) = win.app.availability_of(NEW_CHART) else {
+        panic!(
+            "New chart reads {:?} over the model's table",
+            win.app.availability_of(NEW_CHART)
+        );
+    };
+    assert!(sentence.contains("Protocol's own"), "{sentence}");
+    let before = win.app.canvas_holds().clone();
+    let toasts = win.app.toasts().len();
+    win.press("cmd-alt-n");
+    assert!(!win.answered.contains(&NEW_CHART), "{:?}", win.answered);
+    assert_eq!(win.app.canvas_holds(), &before);
+    assert!(win.app.toasts().len() > toasts, "nothing said why");
+}
+
+/// A saved chart's edits are saved into its own file, which still reads its
+/// table by name, and never into the page of the table the Protocol opened as.
+#[test]
+fn a_saved_charts_edits_are_saved_to_its_own_file_and_not_the_page() {
+    let mut win = three_readers("savedsave");
+    open_chart_a(&mut win);
+    let dir = win
+        .app
+        .protocol_model()
+        .source()
+        .map(|s| s.dir.clone())
+        .expect("a folder");
+    let page = dir.join("dashboards").join("prices.yaml");
+    let chart = dir.join("charts").join("a.yaml");
+    let before = std::fs::read_to_string(&page).ok();
+    assert!(scenes::keep_a_column(&mut win), "no column was kept on a");
+    let ctx = win.ctx.clone();
+    let saved = win.app.save_protocol(&ctx);
+    assert!(matches!(saved, Some(Ok(_))), "{saved:?}: {}", win.said());
+    assert!(
+        !win.app.chart_doc().has_unsaved_work(),
+        "the saved chart's edits are still unsaved: {}",
+        win.said()
+    );
+    let text = std::fs::read_to_string(&chart).expect("the chart reads");
+    assert_ne!(text, PLOT_OVER_PRICES, "the chart's file was not written");
+    assert!(!text.contains("file:"), "the chart names a file:\n{text}");
+    assert!(text.contains("from: prices"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&page).ok(),
+        before,
+        "the table's page was written"
+    );
+    assert!(!dir.join("panels").exists(), "a Save wrote under panels/");
+}
+
+#[test]
+fn an_outside_edit_to_an_open_saved_chart_reads_it_again_over_its_rows() {
+    let mut win = three_readers("outside");
+    open_chart_a(&mut win);
+    let file = win
+        .app
+        .chart_doc()
+        .spec_path
+        .clone()
+        .expect("the chart names its file");
+    std::fs::write(
+        &file,
+        "vconcat:\n  - plot:\n      - mark: dot\n        data: { from: prices }\n        x: price\n        y: beds\n  \
+         - plot:\n      - mark: dot\n        data: { from: prices }\n        x: beds\n        y: price\n",
+    )
+    .expect("the outside edit");
+    let touched = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(touched))
+        .expect("the edit's time");
+    let read_again = |win: &scenes::Window| win.app.chart_doc().composed.plots.len() == 2;
+    for _ in 0..40 {
+        if read_again(&win) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    assert!(read_again(&win), "the edit was not read: {}", win.said());
+    for step in 0..2 {
+        let rows = win
+            .app
+            .chart_doc_mut()
+            .live_coordinator()
+            .expect("a live session")
+            .session()
+            .step_rows_count(step, RowsAudience::Reader)
+            .expect("the mark counts its rows");
+        assert_eq!(rows, 3, "the chart read again draws its table's rows");
+    }
+}
+
+/// A Protocol whose agent-written panels open as tiles: a folder with a
+/// manifest, a database its run left, and two panels reading its table.
+fn panel_tiles() -> scenes::Window {
+    let dir = scenes::scratch()
+        .join("input")
+        .join(format!("tiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).expect("a folder");
+    std::fs::create_dir_all(dir.join("panels")).expect("a folder");
+    std::fs::write(dir.join("tiny.csv"), "country,value\nA,1\nB,3\n").expect("the file");
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: tiny\nengine: duckdb\ndb: local.duckdb\nsteps:\n  - name: load\n    \
+         sql: models/load.sql\n    depends_on:\n      - tiny.csv\n    produces:\n      - tiny\n",
+    )
+    .expect("the manifest");
+    std::fs::write(
+        dir.join("models/load.sql"),
+        "CREATE OR REPLACE TABLE tiny AS SELECT * FROM read_csv('tiny.csv');\n",
+    )
+    .expect("the model");
+    let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
+    conn.execute_batch(
+        "CREATE TABLE tiny AS SELECT * FROM (VALUES ('A', 1), ('B', 3)) t(country, value);",
+    )
+    .expect("the run's table");
+    drop(conn);
+    for (file, mark) in [("bars.yaml", "barX"), ("dots.yaml", "dot")] {
+        std::fs::write(
+            dir.join("panels").join(file),
+            format!(
+                "plot:\n  - mark: {mark}\n    data: {{ from: tiny }}\n    x: value\n    y: country\n"
+            ),
+        )
+        .expect("the panel");
+    }
+    let manifest = dir.join("arcform.yaml");
+    let boot = brightfield_shell::window::Boot::open(
+        &manifest.to_string_lossy(),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("the tiles did not open: {e}"));
+    assert!(boot.panels.is_some(), "the Protocol did not open as tiles");
+    scenes::Window::open(boot)
+}
+
+/// Over a Protocol's panel tiles, Chart and New chart open nothing: each is
+/// greyed and its key says why rather than counting as answered.
+#[test]
+fn chart_over_panel_tiles_is_greyed_and_its_key_says_why() {
+    use brightfield_keys::Availability;
+    let mut win = panel_tiles();
+    for verb in [SHOW_CHART, NEW_CHART] {
+        assert!(
+            matches!(
+                win.app.availability_of(verb),
+                Some(Availability::Missing(_))
+            ),
+            "{verb} reads {:?} over the tiles",
+            win.app.availability_of(verb)
+        );
+    }
+    let toasts = win.app.toasts().len();
+    win.press("cmd-alt-c");
+    assert!(!win.answered.contains(&SHOW_CHART), "{:?}", win.answered);
+    assert!(win.app.toasts().len() > toasts, "nothing said why");
+}

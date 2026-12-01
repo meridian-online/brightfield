@@ -501,6 +501,9 @@ pub struct StripDrawn {
     /// so a name that would reach under it is dropped by the rule the control
     /// already imposes.
     pub summary: Option<egui::Rect>,
+    /// Where the trailing keycap drew, on a strip that was given one — see
+    /// [`Trailing::keycap`].
+    pub keycap: Option<egui::Rect>,
     /// Where the trailing action drew, on a strip that was given one — see
     /// [`StripAction`].
     pub action: Option<egui::Rect>,
@@ -530,15 +533,21 @@ pub struct StripDrawn {
 
 /// What a strip carries at its trailing end, left of its collapse control.
 ///
-/// Two things, both optional and both the caller's answer rather than this
-/// file's: a line of the rail's own content, and a verb that changes what that
-/// line says. `Trailing::default()` is a strip with neither, which is what
-/// the navigator and inspector rails draw.
+/// Three things, each optional and each the caller's answer rather than this
+/// file's: a line of the rail's own content, the key that opens and closes
+/// the rail, and a verb that changes what that line says.
+/// The navigator and inspector rails draw `Trailing::default()`, a strip with
+/// no summary, keycap or action.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Trailing<'a> {
     /// A line of the rail's own content, drawn in muted ink against the
     /// trailing end.
     pub summary: Option<&'a str>,
+    /// The key that opens and closes the rail, as its keycap reads, drawn as a
+    /// key chip after [`Self::summary`] and against the collapse control it
+    /// stands for. The caller passes one only where the key acts now, so a
+    /// keycap on the strip is always a key that works.
+    pub keycap: Option<&'a str>,
     /// A verb drawn as a control immediately before [`Self::summary`].
     pub action: Option<StripAction<'a>>,
 }
@@ -701,6 +710,20 @@ fn strip(
         room.max.x = square.left();
     }
 
+    // The keycap, against the control it opens and closes, so the key reads as
+    // the control's and the summary stays the line's last word before it.
+    let keycap = trailing.keycap.map(|key| {
+        let mut chip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("rail-keycap", rect.min.x as i32, rect.min.y as i32))
+                .max_rect(room.shrink2(egui::vec2(spacing::SPACE_4, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let drawn = meridian_egui::key_chip(&mut chip_ui, key).rect;
+        room.max.x = drawn.left() - spacing::SPACE_4;
+        drawn
+    });
+
     // The summary, against the trailing end of what the control left. Muted
     // ink and the same face as the names: it is what the rail is about rather
     // than one of the things it offers, so it must not read as a fourth name
@@ -805,6 +828,7 @@ fn strip(
         names: drawn,
         control,
         summary,
+        keycap,
         action,
         acted,
         picked,
@@ -925,6 +949,7 @@ pub fn rail_stub(
         names: Vec::new(),
         control: Some(square),
         summary: None,
+        keycap: None,
         action: None,
         acted: false,
         picked: None,
@@ -1128,6 +1153,8 @@ pub struct HeaderDrawn {
     /// Each crumb the header drew, by its label and where it landed, most
     /// general first. Empty when the header drew the title instead.
     pub crumbs: Vec<(String, egui::Rect)>,
+    /// Where the title was drawn, when the header drew it in place of crumbs.
+    pub title: Option<egui::Rect>,
     /// The linked crumb, where it was drawn and whether it was clicked.
     pub crumb_link: Option<(egui::Rect, bool)>,
     /// Where the activity switcher was drawn, when it was.
@@ -1139,6 +1166,21 @@ pub struct HeaderDrawn {
     pub activity: Option<Verb>,
     /// Where the size note was drawn, when it was.
     pub size_note: Option<egui::Rect>,
+}
+
+impl HeaderDrawn {
+    /// Where the header's leading end stops: the right edge of the furthest of
+    /// its title or crumbs and its switcher. A note drawn into the rest of the
+    /// band starts right of this, so it lands on none of them.
+    #[must_use]
+    pub fn leading_end(&self) -> Option<f32> {
+        self.title
+            .into_iter()
+            .chain(self.switcher)
+            .chain(self.crumbs.iter().map(|(_, rect)| *rect))
+            .map(|rect| rect.right())
+            .reduce(f32::max)
+    }
 }
 
 /// The pane header: icon, then the breadcrumb (or the title when there is no
@@ -1214,13 +1256,11 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         let galley =
             ui.painter()
                 .layout_no_wrap(subject.title.clone(), ui_font(), colour(sem.text.primary));
-        let width = galley.size().x;
-        ui.painter().galley(
-            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
-            galley,
-            colour(sem.text.primary),
-        );
-        x += width;
+        let size = galley.size();
+        let at = egui::pos2(x, rect.center().y - size.y / 2.0);
+        ui.painter().galley(at, galley, colour(sem.text.primary));
+        drawn.title = Some(egui::Rect::from_min_size(at, size));
+        x += size.x;
     } else {
         // The crumbs take what the switcher leaves: it is measured first, in
         // a pass that paints and senses nothing, and the crumb that would

@@ -28,6 +28,7 @@ mod duckdb_stamp;
 mod flags;
 mod gate;
 mod isolate;
+mod lanes;
 mod nightly;
 mod nightly_status;
 mod prune;
@@ -56,7 +57,7 @@ usage:
                                  or the run is on GitHub's runners
   cargo xtask ci --list          name every step, in order, with what it runs
   cargo xtask gate <pr>          run the full gate on a pull request merged with main, and post its verdict as the local-gate status
-  cargo xtask gate --prune       take the gate lock and prune the workspace's own artifacts from the gate's shared target directory, as every run does when it ends
+  cargo xtask gate --prune       take each gate lane in turn and prune the workspace's own artifacts from its target directory, as every run does for its lane when it ends
   cargo xtask nightly --sha <sha> [--trial]
                                  run the full gate with the nightly-only steps on this tree, whose head is the 40-character <sha>,
                                  and post the nightly-gate and nightly-network statuses; --trial raises and clears no Kata flag";
@@ -77,7 +78,7 @@ enum Invocation {
     },
     List,
     Gate(u64),
-    /// Take the gate lock and prune its shared target directory.
+    /// Take each gate lane in turn and prune its target directory.
     GatePrune,
     /// The nightly gate on `sha`, this tree's head; a `trial` touches no flag.
     Nightly {

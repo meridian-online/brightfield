@@ -1089,10 +1089,10 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
 
     /// Focus the editor pane over `win` and read the inspector rail's text.
     fn rail_text(win: &mut Window) -> Vec<String> {
-        // The Editor is the ledger rail's third name, after Log and Quality;
+        // The Editor is the console's fourth name, after Run log, Problems and Versions;
         // the pane has to DRAW before it opens a buffer, and it draws
         // when its tab is picked and not before.
-        win.pick_rail_tab(LEDGER_RAIL, 2);
+        win.pick_rail_tab(LEDGER_RAIL, 3);
         assert!(
             win.app.focus_pane(brightfield_workbench::PaneKey::new(
                 brightfield_shell::editor::EDITOR
@@ -1177,7 +1177,7 @@ fn the_inspector_rail_draws_no_save_while_the_palette_offers_one() {
 /// drives — not a bare pane mutated by hand.**
 ///
 /// Reaches the editor the way [`the_inspector_rail_draws_no_save_while_the_palette_offers_one`]
-/// does: `pick_rail_tab(LEDGER_RAIL, 2)` then `focus_pane`, both on a real
+/// does: `pick_rail_tab(LEDGER_RAIL, 3)` then `focus_pane`, both on a real
 /// `Window`. The buffer is dirtied through the same click-and-keystroke route
 /// a person's fingers take, not `buffer_mut` standing in for one, and the
 /// switch is `MeridianApp::open_data_file` — the front door's own entry
@@ -1201,7 +1201,7 @@ fn a_second_data_file_reopens_the_editor_pane_through_the_ledger_rail_and_abando
     // Reach the editor the way a person does: pick its tab on the ledger
     // rail, then focus it. `pick_rail_tab` alone is what makes the pane
     // draw and open January's spec on its first drawn frame.
-    win.pick_rail_tab(LEDGER_RAIL, 2);
+    win.pick_rail_tab(LEDGER_RAIL, 3);
     assert!(
         win.app.focus_pane(brightfield_workbench::PaneKey::new(
             brightfield_shell::editor::EDITOR
@@ -1269,7 +1269,7 @@ fn a_second_data_file_reopens_the_editor_pane_through_the_ledger_rail_and_abando
     // above stood in for, driven a second time.
     win.app.open_data_file(&ctx, &feb.to_string_lossy());
     win.settle();
-    win.pick_rail_tab(LEDGER_RAIL, 2);
+    win.pick_rail_tab(LEDGER_RAIL, 3);
     assert!(
         win.app.focus_pane(brightfield_workbench::PaneKey::new(
             brightfield_shell::editor::EDITOR
@@ -1906,7 +1906,7 @@ fn a_saved_protocol_is_remembered_as_never_run() {
 /// Written here rather than opened as a data file because **every one-step
 /// Protocol the rest of this suite has is the generated one**, whose step is
 /// `load`, of kind `sql`, at status `not run`. Against that fixture alone,
-/// `ledger_summary` could return the literal string `load · sql · not run` and
+/// `latest_log_entry` could return the literal string `load · sql · not run` and
 /// go unnoticed — measured: 92 tests stay green on that substitution. A step
 /// named and kinded differently is what tells a format from a constant.
 fn one_step_manifest(name: &str, with: &str) -> String {
@@ -2027,7 +2027,7 @@ fn the_ledger_strips_summary_reads_the_runs_state_and_not_a_literal() {
     }
 }
 
-/// **The ledger strip's names are Log, Quality, Editor and Versions, in that
+/// **The ledger strip's names are Run log, Problems, Versions and Editor, in that
 /// order, and Steps is not among them.**
 ///
 /// AC1, read off geometry rather than off a bag of strings: each name is
@@ -2049,7 +2049,10 @@ fn the_ledger_strip_names_the_run_record_and_not_the_steps() {
     let mut win =
         Window::over(Boot::data_file(&path.to_string_lossy()).expect("the file opens as a boot"));
 
-    for (index, want) in ["Log", "Quality", "Editor", "Versions"].iter().enumerate() {
+    for (index, want) in ["Run log", "Problems", "Versions", "Editor"]
+        .iter()
+        .enumerate()
+    {
         let rect = win
             .app
             .rail_name_rect(LEDGER_RAIL, index)
@@ -2114,13 +2117,13 @@ fn clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state() {
     for (index, title, line) in [
         (
             0,
-            "Log",
+            "Run log",
             "The last run's log appears here once the Protocol runs.",
         ),
         (
             1,
-            "Quality",
-            "The last run's quality output appears here, per step, once the \
+            "Problems",
+            "Each step the last run failed appears here, with why, once the \
              Protocol runs.",
         ),
     ] {

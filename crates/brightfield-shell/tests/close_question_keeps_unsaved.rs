@@ -45,7 +45,7 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
 /// The chart file as the question names it, relative to the Protocol's folder.
-const CHART_NAMED: &str = "panels/california_housing_sample.yaml";
+const CHART_NAMED: &str = "dashboards/california_housing_sample.yaml";
 
 /// The overlay's name for the question, as `MeridianApp::open_overlay` says it.
 const QUESTION: &str = "close-question";
@@ -54,7 +54,7 @@ const QUESTION: &str = "close-question";
 const QUESTION_AREA: &str = "bf-overlay-close-question";
 
 /// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 3;
+const VERSIONS_AT: usize = 2;
 
 /// The local time the newest version reads under the pinned clock, 14:02:50.
 const NEWEST_READS: i64 = 20_731 * 86_400 + 14 * 3_600 + 2 * 60 + 50;
@@ -174,7 +174,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// The root of the store the window records into, outside `folder`.
     history_root: PathBuf,
@@ -252,7 +252,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn arcform_file(&self) -> PathBuf {
@@ -496,7 +496,7 @@ impl Session {
         let name = self
             .app
             .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew a fourth name")
+            .expect("the ledger strip drew its Versions name")
             .center();
         self.click(name);
         self.settle();
@@ -693,7 +693,7 @@ fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
     s.save();
     s.put("median_income", ShelfChannel::X);
     let on_disk = files(&s.folder);
-    assert!(on_disk.contains_key(&format!("panels/{CHART_FILE}")));
+    assert!(on_disk.contains_key(&format!("dashboards/{CHART_FILE}")));
     assert!(on_disk.contains_key("arcform.yaml"));
     let before = s.entries();
     let logged = arc::spec::read_log(&s.folder).expect("the log reads");
@@ -732,7 +732,7 @@ fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
     let saved = std::fs::read_to_string(s.chart_file()).expect("the Save wrote the chart");
     assert_ne!(
         saved.as_bytes(),
-        on_disk[&format!("panels/{CHART_FILE}")].as_slice(),
+        on_disk[&format!("dashboards/{CHART_FILE}")].as_slice(),
         "the Save wrote no edit, so the comparison below compares nothing"
     );
     assert_eq!(kept, saved, "the version kept is not what Save writes");
@@ -884,7 +884,7 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
         );
         assert_eq!(files(&s.folder), on_disk, "{tag}: a file was written");
         assert!(
-            !s.folder.join("panels").exists(),
+            !s.folder.join("dashboards").exists(),
             "{tag}: a folder was left in the data folder"
         );
     }

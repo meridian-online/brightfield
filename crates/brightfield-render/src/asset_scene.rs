@@ -574,7 +574,7 @@ fn draw_node(
             );
             label_colour = palette.muted_label;
         }
-        AssetKind::Dashboard => {
+        AssetKind::Dashboard | AssetKind::Chart => {
             // A page silhouette: a card with a header rule across its top, the
             // band a composed page's panes hang under. The table's card is the
             // same size and a heavier ink; this one is drawn in the file's
@@ -595,17 +595,21 @@ fn draw_node(
                 None,
                 &card,
             );
-            let head = 7.0;
-            let mut rule = BezPath::new();
-            rule.move_to((x, y + head));
-            rule.line_to((x + w, y + head));
-            scene.stroke(
-                &Stroke::new(1.0),
-                Affine::IDENTITY,
-                palette.node_border,
-                None,
-                &rule,
-            );
+            // A chart is one plot, not a page of panes, so it keeps the card
+            // and leaves the band off.
+            if node.kind == AssetKind::Dashboard {
+                let head = 7.0;
+                let mut rule = BezPath::new();
+                rule.move_to((x, y + head));
+                rule.line_to((x + w, y + head));
+                scene.stroke(
+                    &Stroke::new(1.0),
+                    Affine::IDENTITY,
+                    palette.node_border,
+                    None,
+                    &rule,
+                );
+            }
         }
     }
     let label = fit_label(&node.label, w);

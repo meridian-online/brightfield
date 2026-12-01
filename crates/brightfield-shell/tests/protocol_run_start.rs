@@ -222,7 +222,7 @@ fn the_run_less_start_still_reports_every_step_as_never_run() {
 /// anywhere else on the window would satisfy a search of the frame's text and
 /// say nothing about the strip.
 ///
-/// Watched redden, two mutations. `MeridianApp::ledger_summary`'s run arm
+/// Watched redden, two mutations. `ProtocolModel::latest_log_entry`'s run arm
 /// deleted: the strip then draws no summary, and the expect on
 /// `rail_summary_rect` fails. `SpineRow`'s step arm built with
 /// `status_word(SeamStatus::NotRun)`, so a step row trails `not run` whatever
@@ -290,7 +290,7 @@ fn the_spine_and_the_ledger_strip_read_the_run_off_the_frame() {
 /// of — a data file opens as a Protocol of one step with no run, and its strip
 /// is the whole of the list it stands for.
 ///
-/// Watched redden, one mutation: `ledger_summary`'s run arm returning
+/// Watched redden, one mutation: `latest_log_entry`'s run arm returning
 /// unconditionally (`Some(format!("last run · {}", …))` over an `unwrap_or`
 /// default) — the one-step Protocol then draws a run line and this fails.
 #[test]

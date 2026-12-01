@@ -55,6 +55,10 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `toggle-outline-rail` | `cmd-b` | 4 / 2 / 5 | cmd-b = the left dock (Zed `workspace::ToggleLeftDock`, VS Code `toggleSidebarVisibility`); round-trip focus, never a numeric |
 | `toggle-inspector-rail` | `cmd-alt-b` | 3 / 3 / 4 | cmd-b is the left rail, so ⌘⌥B is the right one, as VS Code's secondary side bar is ⌘⌥B: hides the inspector and brings it back |
 | `split-canvas` | `cmd-\` | 3 / 4 / 5 | ⌘\ splits an editor in two in VS Code and Zed: splits the canvas into the node in focus and its other activity, and closes the pane without focus |
+| `toggle-console` | `cmd-j` | 4 / 2 / 5 | ⌘J is the bottom panel in VS Code and Zed: opens the console and puts it away to its one line |
+| `open-run-log` | `cmd-shift-l` | 3 / 4 / 2 | L for log: opens the console on the run log |
+| `open-run-quality` | `cmd-shift-m` | 3 / 2 / 5 | ⇧⌘M is Problems in VS Code: opens the console on the last run's problems |
+| `open-chart-versions` | `cmd-shift-y` | 2 / 2 / 3 | ⌘Y is history in Safari and Chrome, and Shift keeps it off redo: opens the console on the chart's versions |
 | `show-connect-tab` | `alt-c` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Connect tab |
 | `show-shape-tab` | `alt-s` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Shape tab |
 | `show-model-tab` | `alt-m` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Model tab |
@@ -63,6 +67,8 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `toggle-ribbon` | `alt-r` | 3 / 5 / 4 | ⌥ and R, beside the tabs' keys in the Office KeyTip move: collapses the ribbon to its tabs and opens it again |
 | `show-grid` | `cmd-alt-g` | 4 / 5 / 3 | ⌘⌥ and G for grid, since a bare g is the chart grammar's broadcast: shows the rows of the table or view in focus |
 | `show-chart` | `cmd-alt-c` | 4 / 5 / 3 | ⌘⌥ and C for chart, since a bare c is the chart grammar's and ⌥C the Connect tab: shows the chart that reads the table or view in focus |
+| `new-chart` | `cmd-alt-n` | 3 / 4 / 3 | ⌘⌥ and N for new, beside ⌘⌥C's Chart, since ⌘N alone is New Protocol: starts a new chart over the table or view in focus on the suggestion four-square |
+| `rename-chart` | `shift-f2` | 1 / 2 / 3 | ⇧F2, beside F2's rename of the Protocol, the rename key of Windows Explorer, VS Code and most file managers; global, since no text field reads a function key: renames the chart on the canvas, a saved chart's file and the dashboards that name it, or a new chart's name before its Save |
 | `relate` | `cmd-alt-m` | 3 / 4 / 3 | ⌘⌥ and M for model, since ⌥M alone is the Model tab: shows the model that relates the Protocol's sources |
 | `quick-open` | `cmd-p` | 4 / 4 / 5 | ⌘P, the quick open of code editors and browsers' address bars: opens any table or view of the Protocol by its DuckDB name, from whatever holds the canvas |
 | `next-place` | `cmd-shift-]` | 3 / 4 / 5 | ⇧⌘], a browser's next tab: makes the open place below the current one current |

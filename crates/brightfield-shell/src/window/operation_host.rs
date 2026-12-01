@@ -785,6 +785,17 @@ impl MeridianApp {
         true
     }
 
+    /// Whether an operation being made asks in place on a header, so its field
+    /// takes the typing though no egui text field has the keyboard.
+    pub(super) fn field_in_place_takes_typing(&self) -> bool {
+        self.overlay.is_none()
+            && self
+                .charts
+                .doc
+                .making()
+                .is_some_and(|making| making.spec.field.is_some())
+    }
+
     /// **The keys of an operation being made**, ahead of the grid's foot row
     /// and the handlers after it: Enter keeps and Esc drops. An operation that
     /// asks in place on a header takes the typing too: text goes into the
@@ -910,7 +921,9 @@ impl MeridianApp {
             }
             // A keystroke that makes text is the field's and no other handler's: its text
             // goes into the value, and its key press goes with it, so `o` typed into a name
-            // does not also sort the rows. A key held with Cmd, Ctrl or Alt is the window's.
+            // does not also sort the rows. ⌥ types characters on macOS, so a key held with ⌥
+            // alone is the field's too: ⌥C typed into a name opens no ribbon tab. A key held
+            // with Cmd or Ctrl is the window's.
             i.events.retain(|e| match e {
                 egui::Event::Text(typed) => {
                     if std::mem::take(&mut whole) {
@@ -923,7 +936,7 @@ impl MeridianApp {
                     pressed: true,
                     modifiers,
                     ..
-                } => modifiers.command || modifiers.ctrl || modifiers.alt || modifiers.mac_cmd,
+                } => modifiers.command || modifiers.ctrl || modifiers.mac_cmd,
                 _ => true,
             });
         });

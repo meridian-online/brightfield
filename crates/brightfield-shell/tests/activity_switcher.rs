@@ -5,10 +5,10 @@
 #[path = "support/scenes.rs"]
 mod scenes;
 
-use brightfield_keys::activity::{RELATE, SHOW_CHART, SHOW_GRID, SPLIT_CANVAS};
+use brightfield_keys::activity::{NEW_CHART, RELATE, SHOW_CHART, SHOW_GRID, SPLIT_CANVAS};
 use brightfield_keys::{Availability, Need};
 use brightfield_shell::node_activity::{offers, FocusedNode, NodeActivity};
-use brightfield_shell::protocol::{NodeView, SpineRole};
+use brightfield_shell::protocol::NodeView;
 use brightfield_shell::window::CanvasHolds;
 use brightfield_workbench::arrangement;
 
@@ -165,44 +165,40 @@ fn over_the_graph_with_nothing_selected_grid_and_chart_are_greyed_and_do_nothing
 }
 
 #[test]
-fn chart_over_a_node_no_chart_reads_is_greyed_on_the_menu_and_by_its_offer() {
-    let mut win = scenes::data_file();
-    let (table, _) = table_and_chart(&win);
-    assert!(win.graph_to_canvas(), "the graph did not take the canvas");
-    let assets: Vec<_> = win
-        .app
-        .spine_rows()
-        .iter()
-        .filter(|r| r.role == SpineRole::Asset)
-        .map(|r| r.rect.center())
-        .collect();
-    let mut found = false;
-    for at in assets {
-        win.click(at);
-        if !win.app.graph_on_canvas() {
-            assert!(win.graph_to_canvas());
-        }
-        match win.app.node_in_focus() {
-            Some(FocusedNode::Table(node)) if node != table => {
-                found = true;
-                break;
-            }
-            _ => {}
-        }
-    }
-    assert!(found, "no asset beside the table could be put in focus");
-    let sentence = "There is no chart to show for this node yet.";
-    assert_eq!(menu_missing(&win, SHOW_CHART).as_deref(), Some(sentence));
-    assert_eq!(menu_missing(&win, SHOW_GRID), None);
+fn chart_over_a_node_nothing_reads_opens_a_draft_on_the_four_square() {
+    let mut win = scenes::two_tables("nothing-reads", &[]);
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    let bands = scenes::TWO_TABLES_BANDS.to_string();
+    assert_eq!(
+        win.app.protocol_model().table(),
+        Some(&bands),
+        "the window did not move to the second table: {}",
+        win.said()
+    );
+    assert!(win.app.protocol_model().charts_reading(&bands).is_empty());
+    assert_eq!(menu_missing(&win, SHOW_CHART), None);
     let offered = offers(&win.app);
     let chart = offered
         .iter()
         .find(|o| o.activity == NodeActivity::Chart)
         .expect("a table is offered Chart");
-    assert_eq!(chart.unavailable.as_deref(), Some(sentence));
+    assert_eq!(chart.unavailable, None, "Chart is greyed over {bands}");
+
     win.press("cmd-alt-c");
-    assert_eq!(win.app.menu_said(), Some(sentence));
-    assert_eq!(win.app.canvas_holds(), &CanvasHolds::Graph);
+    assert_eq!(win.answered, [SHOW_CHART]);
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::Draft {
+            table: bands.clone()
+        },
+        "{}",
+        win.said()
+    );
+    assert!(
+        win.app.four_square_cells().is_some(),
+        "the draft over {bands} does not show the suggestion four-square"
+    );
 }
 
 #[test]
@@ -420,39 +416,27 @@ fn the_header_offers_grid_and_chart_with_their_keys() {
 
 #[test]
 fn an_activity_the_node_cannot_take_is_greyed_with_its_reason() {
-    let mut win = scenes::data_file();
-    let (table, _) = table_and_chart(&win);
-    assert!(win.graph_to_canvas(), "the graph did not take the canvas");
-    let assets: Vec<_> = win
-        .app
-        .spine_rows()
-        .iter()
-        .filter(|r| r.role == SpineRole::Asset)
-        .map(|r| r.rect.center())
-        .collect();
-    let mut other = None;
-    for at in assets {
-        win.click(at);
-        if !win.app.graph_on_canvas() {
-            assert!(win.graph_to_canvas());
-        }
-        if let Some(FocusedNode::Table(node)) = win.app.node_in_focus() {
-            if node != table {
-                other = Some(node);
-                break;
-            }
-        }
-    }
-    let other = other.expect("no asset beside the table could be put in focus");
-    win.press("cmd-alt-g");
+    // A data file opened and not saved has no folder, so no run of it can be
+    // read for a node other than the table it opened as.
+    let mut win = scenes::two_tables_unsaved("unsaved");
+    let table = win.app.protocol_model().table().cloned().expect("a table");
+    scenes::click_grid_under(&mut win, "price_bands");
+    win.settle();
+    let other = match win.app.canvas_holds() {
+        CanvasHolds::View { node, .. } if *node != table => node.clone(),
+        other => panic!("the canvas holds {other:?}, not price_bands' grid"),
+    };
     assert_eq!(
-        win.app.canvas_holds(),
-        &CanvasHolds::View {
-            node: other,
-            view: NodeView::Grid,
-        }
+        win.app.node_in_focus(),
+        Some(FocusedNode::Table(other.clone()))
     );
-    let sentence = "There is no chart to show for this node yet.";
+    let sentence = "Save the Protocol to chart this node.";
+    assert_eq!(menu_missing(&win, SHOW_CHART).as_deref(), Some(sentence));
+    assert_eq!(
+        menu_missing(&win, SHOW_GRID).as_deref(),
+        Some("Save the Protocol to see the rows of this node.")
+    );
+    assert_eq!(menu_missing(&win, NEW_CHART).as_deref(), Some(sentence));
     let (choices, _) = win
         .app
         .canvas_header()
@@ -474,6 +458,12 @@ fn an_activity_the_node_cannot_take_is_greyed_with_its_reason() {
     ));
     assert!(win.applied.is_empty(), "{:?}", win.applied);
     assert_eq!(win.app.canvas_holds(), &holds, "the canvas moved");
+
+    // Its key says the sentence and does nothing.
+    win.press("cmd-alt-c");
+    assert!(win.answered.is_empty(), "a refused key is not answered");
+    assert_eq!(win.app.menu_said(), Some(sentence));
+    assert_eq!(win.app.canvas_holds(), &holds);
 }
 
 #[test]
