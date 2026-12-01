@@ -106,7 +106,7 @@ pub fn exports_dir(protocol_dir: &Path) -> PathBuf {
     protocol_dir.join("exports")
 }
 
-/// Ask where to save a picture, blocking until the user chooses or cancels;
+/// Ask where to save a file, blocking until the user chooses or cancels;
 /// `None` when they cancel. Offers `name` in `dir`, or in the nearest folder
 /// above it that exists: nothing is made until a path is chosen, so a
 /// cancelled dialog leaves no empty `exports/` behind.
@@ -115,15 +115,36 @@ pub fn exports_dir(protocol_dir: &Path) -> PathBuf {
 /// in its module: the window raises it where `dialogs_allowed` says a person
 /// is in front of it.
 #[must_use]
-pub fn ask_save_path(dir: Option<&Path>, name: &str) -> Option<PathBuf> {
+pub fn ask_save_file(
+    dir: Option<&Path>,
+    name: &str,
+    title: &str,
+    filter_label: &str,
+    extensions: &[&str],
+) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new()
-        .set_title("Export chart as a picture")
-        .add_filter("PNG image", &["png"])
+        .set_title(title)
+        .add_filter(filter_label, extensions)
         .set_file_name(name);
     if let Some(existing) = dir.and_then(|d| d.ancestors().find(|a| a.is_dir())) {
         dialog = dialog.set_directory(existing);
     }
     dialog.save_file()
+}
+
+/// Ask where to save a picture, blocking until the user chooses or cancels;
+/// `None` when they cancel. Offers `name` in `dir`, or in the nearest folder
+/// above it that exists: nothing is made until a path is chosen, so a
+/// cancelled dialog leaves no empty `exports/` behind.
+#[must_use]
+pub fn ask_save_path(dir: Option<&Path>, name: &str) -> Option<PathBuf> {
+    ask_save_file(
+        dir,
+        name,
+        "Export chart as a picture",
+        "PNG image",
+        &["png"],
+    )
 }
 
 #[cfg(test)]

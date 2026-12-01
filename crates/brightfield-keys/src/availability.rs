@@ -143,6 +143,11 @@ pub enum Condition {
     /// yet, or a chart or dashboard saved in the Protocol's own folder, other
     /// than the dashboard of the table the Protocol opened as.
     ChartToRename,
+    /// The table or view in focus has rows from the Protocol's last run.
+    NodeRun,
+    /// The table or view in focus fits in one Excel worksheet alongside its
+    /// header row (at most 1,048,575 data rows).
+    RowsFitASheet,
 }
 
 impl Need {
@@ -248,6 +253,10 @@ impl Need {
             }
             Need::Condition(Condition::DraftOpens) => {
                 "{command} needs a table of the Protocol's own: the model and the panels start no chart."
+            }
+            Need::Condition(Condition::NodeRun) => "Run the Protocol to save its rows.",
+            Need::Condition(Condition::RowsFitASheet) => {
+                "This table has more rows than an Excel sheet holds; save it as CSV."
             }
         }
     }

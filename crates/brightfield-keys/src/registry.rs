@@ -406,6 +406,17 @@ const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
     "Relate needs two sources.",
 )];
+const NEEDS_SAVE_ROWS_CSV: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::NodeRows)),
+    Requirement::of(Need::Condition(Condition::Trusted)),
+    Requirement::of(Need::Condition(Condition::NodeRun)),
+];
+const NEEDS_SAVE_ROWS_EXCEL: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::NodeRows)),
+    Requirement::of(Need::Condition(Condition::Trusted)),
+    Requirement::of(Need::Condition(Condition::NodeRun)),
+    Requirement::of(Need::Condition(Condition::RowsFitASheet)),
+];
 
 /// Build the v1 command registry: each verb, built or reserved, as data.
 ///
@@ -911,6 +922,35 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Export the chart under the pointer as a PNG picture",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 4, motor_note: "cmd-shift-e = export (Figma); cmd-e is taken by toggle-focus" }),
+        },
+        // The rows of the focused table or view, saved from the last run's
+        // database as an Excel workbook or CSV. Unbound; reached from the
+        // command palettes.
+        VerbEntry {
+            longname: "save-rows-excel",
+            label: "Save as Excel",
+            needs: NEEDS_SAVE_ROWS_EXCEL,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Save the selected table's rows from the last run as an Excel workbook",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "save-rows-csv",
+            label: "Save as CSV",
+            needs: NEEDS_SAVE_ROWS_CSV,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Save the selected table's rows from the last run as a CSV file",
+            scores: None,
         },
         // ---- colour preview: transient, view-scoped, and reserved until the
         //      chart can be edited from the keys ----
@@ -2442,14 +2482,13 @@ pub struct HelpRow {
     pub reserved_reason: Option<ReservedReason>,
 }
 
-/// The help sheet: each built verb with its keys, help and scope. A reserved
-/// verb has no key to show and no handler to answer one, so the sheet leaves
-/// it out; [`palette_corpus`] still carries it, with its reason, for a palette
-/// that lists its altitude unrestricted.
+/// The help sheet: each built, bound verb with its keys, help and scope. A
+/// reserved or unbound verb has no key to show, so the sheet leaves it out;
+/// [`palette_corpus`] still carries it for the palette.
 #[must_use]
 pub fn help_sheet(reg: &[VerbEntry]) -> Vec<HelpRow> {
     reg.iter()
-        .filter(|v| !v.is_reserved())
+        .filter(|v| !v.is_reserved() && v.is_bound())
         .map(|v| HelpRow {
             longname: v.longname,
             keys: v.binding_specs.iter().map(|b| b.keystrokes).collect(),
@@ -2659,8 +2698,12 @@ mod tests {
                     v.longname
                 );
             } else {
-                assert!(v.is_bound(), "active {} is unbound", v.longname);
-                assert!(v.scores.is_some(), "bound {} is unscored", v.longname);
+                assert_eq!(
+                    v.is_bound(),
+                    v.scores.is_some(),
+                    "active {} must be scored iff bound",
+                    v.longname
+                );
                 assert!(
                     v.reserved_reason.is_none(),
                     "active {} has a reserved reason",
@@ -2714,6 +2757,8 @@ mod tests {
             "run-protocol",
             "copy-chart-picture",
             "export-chart-picture",
+            "save-rows-excel",
+            "save-rows-csv",
             "cycle-colour-scheme",
             "filter-view",
             "cross-filter-all",
@@ -2972,9 +3017,14 @@ mod tests {
         let corpus = palette_corpus(&reg);
         let help = help_sheet(&reg);
         // The palette enumerates the whole registry, reserved verbs included;
-        // the help sheet the built ones.
+        // the help sheet the built, bound ones.
         assert_eq!(corpus.len(), reg.len());
-        assert_eq!(help.len(), reg.iter().filter(|v| !v.is_reserved()).count());
+        assert_eq!(
+            help.len(),
+            reg.iter()
+                .filter(|v| !v.is_reserved() && v.is_bound())
+                .count()
+        );
         // The keymap contains only bound verbs' keystrokes.
         let bound_count: usize = reg.iter().map(|v| v.binding_specs.len()).sum();
         assert_eq!(keys.len(), bound_count);
@@ -3424,7 +3474,12 @@ mod tests {
         assert!(rows
             .iter()
             .all(|r| r.reserved_reason.is_none() && !r.keys.is_empty()));
-        assert_eq!(rows.len(), reg.iter().filter(|v| !v.is_reserved()).count());
+        assert_eq!(
+            rows.len(),
+            reg.iter()
+                .filter(|v| !v.is_reserved() && v.is_bound())
+                .count()
+        );
         assert!(rows.len() < reg.len(), "the registry reserves no verb");
     }
 
@@ -3447,11 +3502,11 @@ mod tests {
                 v.label
             );
             // Sentence case: after the first word, a capital opens a name
-            // (Protocol, Brightfield, Ossie) and nothing else.
+            // (Protocol, Brightfield, Ossie, Excel, CSV) and nothing else.
             for word in v.label.split(' ').skip(1) {
                 assert!(
                     !word.starts_with(char::is_uppercase)
-                        || ["Protocol", "Brightfield", "Ossie"].contains(&word),
+                        || ["Protocol", "Brightfield", "Ossie", "Excel", "CSV"].contains(&word),
                     "{}'s label {:?} is in title case",
                     v.longname,
                     v.label

@@ -3856,6 +3856,42 @@ impl ProtocolModel {
         self.assets.get(node).and_then(|meta| meta.row_count)
     }
 
+    /// Whether `node` is a tabular asset whose rows a non-preview run produced:
+    /// its asset was materialised (or measured when skipped as current) by a
+    /// recorded run, and its producing step is not a typed draft waiting to be
+    /// saved.
+    #[must_use]
+    pub fn node_has_run(&self, node: &AssetId) -> bool {
+        if self.run_is_preview() {
+            return false;
+        }
+        let Some(asset) = self.graph_collapsed.nodes.get(node) else {
+            return false;
+        };
+        if !asset.kind.is_tabular() {
+            return false;
+        }
+        if asset
+            .step
+            .as_deref()
+            .is_some_and(|step| self.typed.contains_key(step))
+        {
+            return false;
+        }
+        if self
+            .assets
+            .get(node)
+            .is_some_and(|meta| meta.materialized || meta.row_count.is_some())
+        {
+            return true;
+        }
+        asset.step.as_deref().is_some_and(|step| {
+            self.steps.get(step).is_some_and(|detail| {
+                run_state_recorded(Some(detail.state), detail.skip_reason_kind()) == RunState::Fresh
+            })
+        })
+    }
+
     /// The pane header's right end for `node`: its kind, then its rows when a
     /// run measured them or the session holds them (`held_rows`), such as
     /// "table · 19,028 rows".

@@ -413,7 +413,9 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::LoadedTable
             | Condition::PlacesShown
             | Condition::ChartOpens
-            | Condition::DraftOpens => true,
+            | Condition::DraftOpens
+            | Condition::NodeRun
+            | Condition::RowsFitASheet => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),
             Condition::AnotherTable | Condition::AnotherTableSharingAColumn => {
