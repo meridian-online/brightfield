@@ -328,7 +328,7 @@ impl ProtocolInputs {
     }
 
     /// Compare each SQL step's text on disk against the adopted run record's
-    /// recorded `sql_text` and mark modified steps (plus everything downstream)
+    /// recorded `sql_text` and mark modified steps and downstream dependents
     /// in [`Self::edits`].
     pub fn mark_stale_edits(&mut self, disk_sql: &BTreeMap<String, String>) {
         self.edits = EditOverlay::default();

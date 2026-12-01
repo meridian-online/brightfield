@@ -3,10 +3,10 @@
 //! When a canvas grid opens any table produced by a Protocol run, the rows and
 //! tiles come from the same [`LiveDashboard`] and [`Dashboard`] machinery as the
 //! opening data file. Rather than writing specs, charts or snapshots inside the
-//! Protocol folder or re-profiling the same step on every click back and forth,
+//! Protocol folder or re-profiling the same step on a click back and forth,
 //! [`TableSessions`] profiles each snapshotted table once into an 8-entry
 //! in-memory cache keyed by [`ProfileKey`] and keeps its temporary Parquet
-//! snapshots inside a per-process scratch directory outside every Protocol folder.
+//! snapshots inside a per-process scratch directory outside Protocol folders.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -71,8 +71,8 @@ pub(crate) struct CheckedOutSession {
 }
 
 /// Cached [`LiveDashboard`] sessions for ran step tables, plus the temporary
-/// directory holding their exported Parquet snapshots outside every Protocol
-/// folder.
+/// directory holding their exported Parquet snapshots outside Protocol
+/// folders.
 pub struct TableSessions {
     entries: Vec<SessionEntry>,
     type_source: Option<TypeSourceSpec>,
