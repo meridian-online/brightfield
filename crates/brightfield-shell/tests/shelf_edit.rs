@@ -102,10 +102,38 @@ struct Opened {
 }
 
 fn open(name: &str) -> Opened {
+    open_with(name, false)
+}
+
+/// Two countries as the backdrop reads them, around the fixture's points, in a
+/// file beside the table.
+fn countries_file(dir: &Path) -> PathBuf {
+    let path = dir.join("countries.csv");
+    let square = |lon0: f64, lon1: f64, lat0: f64, lat1: f64| {
+        format!(
+            "{{\"\"type\"\":\"\"Polygon\"\",\"\"coordinates\"\":[[[{lon0},{lat0}],[{lon1},{lat0}],[{lon1},{lat1}],[{lon0},{lat1}],[{lon0},{lat0}]]]}}"
+        )
+    };
+    let text = format!(
+        "iso_a3,name,geom\nUSA,United States,\"{}\"\nMEX,Mexico,\"{}\"\n",
+        square(-125.0, -117.0, 32.0, 42.0),
+        square(-117.0, -110.0, 25.0, 32.0)
+    );
+    std::fs::write(&path, text).expect("the countries write");
+    path
+}
+
+/// [`open`], with the map drawing the countries in [`countries_file`] behind
+/// its points when `countries`, as it does over a Protocol that holds them.
+fn open_with(name: &str, countries: bool) -> Opened {
     let dir = TempDir::new(name);
     let path = dir.0.join("housing.csv");
     std::fs::write(&path, csv()).expect("the fixture writes");
-    let mut file = data_file::open(path.to_str().expect("utf-8 path"))
+    let options = data_file::OpenOptions {
+        countries: countries.then(|| countries_file(&dir.0)),
+        ..data_file::OpenOptions::default()
+    };
+    let (mut file, _) = data_file::open_traced(path.to_str().expect("utf-8 path"), &options)
         .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
 
     let drawn: Vec<(&str, &str)> = file
@@ -1302,5 +1330,133 @@ fn the_highlighted_points_wear_the_ramp_and_the_ghost_points_keep_their_ink() {
         ghost_after * 10 >= ghost_before * 9,
         "the ghost layer kept {ghost_after} pixels of its ink with {VALUE} on colour and \
          {ghost_before} without: the column painted the ghost points too"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The countries behind the map go and come back with it
+// ---------------------------------------------------------------------------
+
+/// **A column that is not a coordinate, put on the map's x, takes the countries
+/// out with the projection**, in the same list of edits, so one `u` takes both
+/// back: the page draws no shape, and x spans that column's values. Putting
+/// the longitude back puts the countries back behind the points, and the spec
+/// is the generator's again. Save writes each of the edits into the file.
+#[test]
+fn a_column_off_the_pair_takes_the_countries_out_and_the_pair_brings_them_back() {
+    let o = open_with("countries", true);
+    assert_eq!(
+        layers(&o.generated, &o.hero, "x")
+            .iter()
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>(),
+        [MarkKind::Geo, MarkKind::Dot, MarkKind::Dot],
+        "the generated map draws the countries behind its points"
+    );
+    let mut spec = o.generated.clone();
+    let edits = put_column(&mut spec, &o.hero, PlotAxis::X, INCOME, &o.table)
+        .expect("the table has the column");
+    assert_eq!(
+        edits,
+        [
+            set(&o.hero, 1, "x", INCOME),
+            set(&o.hero, 2, "x", INCOME),
+            drop_projection(&o.hero),
+            ChartEdit::RemoveMark {
+                plot: o.hero.clone(),
+                mark_ordinal: 0,
+            },
+        ],
+        "the countries go in the same list as the projection"
+    );
+
+    let base = o.file.live.base_dir().map(Path::to_path_buf);
+    let ctx = egui::Context::default();
+    let app = window_over(spec.clone(), base.as_deref(), &ctx);
+    let hero = &app.chart_doc().composed.plots[0];
+    assert_eq!(
+        hero.marks,
+        [MarkKind::Dot, MarkKind::Dot],
+        "no shape is drawn"
+    );
+    let x = hero
+        .scales
+        .get(brightfield_render::channel::Channel::X)
+        .expect("the dot plot has an x scale");
+    let (lo, hi) = (
+        x.domain_min().expect("a numeric x domain"),
+        x.domain_max().expect("a numeric x domain"),
+    );
+    assert!(
+        lo >= 0.0 && hi <= 13.5 && lo < hi,
+        "the x axis spans [{lo}, {hi}], which is not {INCOME}'s 1..=12.5"
+    );
+
+    let back = put_column(&mut spec, &o.hero, PlotAxis::X, LON, &o.table)
+        .expect("the table has the column");
+    assert!(
+        back.iter().any(|e| matches!(
+            e,
+            ChartEdit::InsertMark {
+                mark_ordinal: 0,
+                ..
+            }
+        )),
+        "the countries come back with the pair: {back:?}"
+    );
+    assert_eq!(
+        spec, o.generated,
+        "the pair put back is the generator's map"
+    );
+
+    // Save writes the edits into the file's text, and the text reads back as
+    // the page.
+    let mut text = brightfield_spec::serialise_spec(&o.generated).expect("the spec writes");
+    let mut replayed = o.generated.clone();
+    for e in edits.iter().chain(&back) {
+        text = write_chart_edit(&text, e).unwrap_or_else(|r| panic!("{e:?}: {r}"));
+        edit::apply_for_fresh_load(&mut replayed, e).expect("each edit has its target");
+        assert_eq!(
+            parse_spec(&text, Format::Yaml)
+                .expect("the text parses")
+                .spec,
+            replayed,
+            "{e:?} wrote a file that reads back differently"
+        );
+    }
+}
+
+/// **A geo layer over the countries whose fill reads a column is the map's
+/// subject, not the land behind it**: a column put off the pair takes out the
+/// grey backdrop and leaves that layer where it is.
+#[test]
+fn a_data_filled_layer_over_the_countries_stays_when_the_pair_goes() {
+    let o = open_with("countries-filled", true);
+    let mut spec = o.generated.clone();
+    let filled = parse_spec(
+        "plot:\n  - mark: geo\n    data: { from: countries }\n    fill: iso_a3\n",
+        Format::Yaml,
+    )
+    .expect("the layer parses")
+    .spec;
+    let Some(Component::Plot(p)) = filled.root else {
+        panic!("a plot");
+    };
+    let layer = p.items.into_iter().next().expect("the layer");
+    plot_at_path_mut(&mut spec, &o.hero.0)
+        .expect("the hero")
+        .items
+        .insert(1, layer);
+
+    put_column(&mut spec, &o.hero, PlotAxis::X, INCOME, &o.table)
+        .expect("the table has the column");
+    let kinds: Vec<(MarkKind, String)> = layers(&spec, &o.hero, "fill")
+        .into_iter()
+        .filter(|(k, _)| *k == MarkKind::Geo)
+        .collect();
+    assert_eq!(
+        kinds,
+        [(MarkKind::Geo, "iso_a3".to_string())],
+        "the grey backdrop goes and the filled layer stays"
     );
 }

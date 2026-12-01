@@ -1534,3 +1534,74 @@ fn reloading_never_rewrites_the_protocols_manifest_while_its_loads_run() {
     assert!(win.said().contains("Could not open"), "{}", win.said());
     assert_eq!(std::fs::read(dir.join("arcform.yaml")).unwrap(), kept);
 }
+
+/// **A Protocol given a model file by a country join keeps its shape**: a CSV of countries opens
+/// as a Protocol of one source, a choropleth over its table joins it to the bundled countries and
+/// writes the join into a model file, and the folder still opens again on its table's grid and
+/// dashboard, not in the model pane a Protocol of several tables opens in. What it is, is the
+/// record of the sources its open found, which the model file does not change.
+#[test]
+fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
+    use brightfield_engine::{ColumnProfile, SemanticType};
+    use brightfield_shell::own_files;
+    let folder = input("countries-join");
+    let csv = folder.join("sales_by_country.csv");
+    std::fs::write(&csv, "country,amount\nFrance,3\nUK,5\nEIRE,2\nSpain,1\n").unwrap();
+
+    let mut win = Window::new();
+    win.open(&csv);
+    let protocol = win
+        .app
+        .own_protocol()
+        .cloned()
+        .unwrap_or_else(|| panic!("the CSV opened as a Protocol: {}", win.said()));
+    let dir = protocol.dir.clone();
+    assert_eq!(own_files::one_source_protocol_dir(&dir), Some(dir.clone()));
+    drop(win);
+
+    let column = |name: &str, type_name: &str| ColumnProfile {
+        name: name.to_string(),
+        type_name: type_name.to_string(),
+        non_null: 4,
+        nulls: 0,
+        distinct: 4,
+        min: None,
+        max: None,
+        semantic: SemanticType::NotAsked,
+        temporal: None,
+        top: None,
+        moments: None,
+    };
+    let table = format!("raw_{}", protocol.sources.tables[0].name);
+    brightfield_shell::chart_kinds::choose_choropleth(
+        &runner(),
+        Some(&dir),
+        &table,
+        &[column("country", "VARCHAR"), column("amount", "BIGINT")],
+        None,
+    )
+    .expect("the choropleth is chosen");
+    assert!(
+        dir.join("model.ossie.yaml").is_file(),
+        "the join is in a model file"
+    );
+    assert_eq!(own_files::one_source_protocol_dir(&dir), Some(dir.clone()));
+    assert_eq!(own_files::own_protocol_dir(&dir), None);
+
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &dir.to_string_lossy());
+    win.frame();
+    win.frame();
+    assert!(
+        win.app.model_pane().is_none(),
+        "the Protocol of one source opened in the model pane"
+    );
+    assert_eq!(
+        win.app.own_protocol().map(|p| p.dir.clone()),
+        Some(dir.clone()),
+        "it reopens as the Protocol of one source it is: {}",
+        win.said()
+    );
+    assert!(win.app.chart_doc().is_live(), "its dashboard is drawn");
+}

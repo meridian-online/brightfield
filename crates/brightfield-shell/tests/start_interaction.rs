@@ -347,6 +347,10 @@ fn swept_columns(kind: BrushKind, x: Option<&str>, y: Option<&str>) -> Vec<Optio
         BrushKind::IntervalX | BrushKind::PointX => vec![x],
         BrushKind::IntervalY | BrushKind::PointY => vec![y],
         BrushKind::IntervalXY | BrushKind::Point => vec![x, y],
+        // A click on a shape sweeps no axis: its clause names the column the
+        // Protocol's model matched the shapes from, which `choropleth_interaction.rs`
+        // drives.
+        BrushKind::Shape => Vec::new(),
     }
 }
 

@@ -1,0 +1,30 @@
+meta:
+  title: Choropleth in quantiles (inline GeoJSON)
+  description: >
+    A hermetic geo-mark demo of `colorScale: quantile`. Eight inline GeoJSON
+    rectangles are coloured by a skewed numeric `population`, cut at the data's
+    own quartiles (`colorN: 4`), so each of the four steps holds two regions
+    where a linear ramp would leave seven of them in its lowest colours. The
+    legend is four flat blocks with the value each begins at. No spatial
+    extension or network is needed.
+data:
+  regions:
+    - { name: west-a, population: 0.4, geom: '{"type":"Polygon","coordinates":[[[0,0],[10,0],[10,15],[0,15],[0,0]]]}' }
+    - { name: west-b, population: 1.2, geom: '{"type":"Polygon","coordinates":[[[10,0],[20,0],[20,15],[10,15],[10,0]]]}' }
+    - { name: mid-a, population: 2.5, geom: '{"type":"Polygon","coordinates":[[[20,0],[30,0],[30,15],[20,15],[20,0]]]}' }
+    - { name: mid-b, population: 3.1, geom: '{"type":"Polygon","coordinates":[[[30,0],[40,0],[40,15],[30,15],[30,0]]]}' }
+    - { name: mid-c, population: 14.0, geom: '{"type":"Polygon","coordinates":[[[0,15],[10,15],[10,30],[0,30],[0,15]]]}' }
+    - { name: mid-d, population: 38.0, geom: '{"type":"Polygon","coordinates":[[[10,15],[20,15],[20,30],[10,30],[10,15]]]}' }
+    - { name: east-a, population: 120.0, geom: '{"type":"Polygon","coordinates":[[[20,15],[30,15],[30,30],[20,30],[20,15]]]}' }
+    - { name: east-b, population: 610.0, geom: '{"type":"Polygon","coordinates":[[[30,15],[40,15],[40,30],[30,30],[30,15]]]}' }
+plot:
+  - mark: geo
+    data: { from: regions }
+    fill: population
+  - legend: color
+colorScale: quantile
+colorN: 4
+colorScheme: viridis
+title: Population, in quartiles
+width: 480
+height: 360

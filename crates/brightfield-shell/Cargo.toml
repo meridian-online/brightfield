@@ -58,6 +58,8 @@ arrow = { workspace = true }
 # --script ndjson parsing for the headless shot's scripted RawInput.
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The tables a map takes its outlines through a key from, keyed by table, as the SQL lowering reads them.
+indexmap = { workspace = true }
 # arc's manifest `Step`, built for a typed SQL step that no file holds yet;
 # the version arc and brightfield-protocol already pull in.
 serde_yaml = { workspace = true }

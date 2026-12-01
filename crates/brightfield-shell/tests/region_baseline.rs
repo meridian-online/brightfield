@@ -45,7 +45,8 @@ fn earthquake_dir() -> PathBuf {
 
 /// The earthquake start's panel over its table: the start's own model step
 /// (`models/02_earthquakes.sql`) as a `query:` source reading the start's
-/// Parquet, which is the table the panel reads once the start has run, as
+/// Parquet, which is the table the panel reads once the start has run, and its
+/// countries step as the source of the countries behind the map, as
 /// `tests/regions_overlay.rs` builds it.
 fn earthquake_panel() -> String {
     let dir = earthquake_dir();
@@ -64,7 +65,16 @@ fn earthquake_panel() -> String {
         .lines()
         .map(|line| format!("      {line}\n"))
         .collect();
-    format!("data:\n  earthquakes:\n    query: |\n{select}{panel}")
+    let countries = std::fs::read_to_string(dir.join("models/03_countries.sql"))
+        .expect("the countries step")
+        .trim()
+        .trim_start_matches("CREATE OR REPLACE TABLE \"countries\" AS")
+        .trim()
+        .replace(
+            "'data/boundaries/",
+            &format!("'{}/data/boundaries/", dir.display()),
+        );
+    format!("data:\n  earthquakes:\n    query: |\n{select}  countries:\n    query: {countries:?}\n{panel}")
 }
 
 /// The panel's hexbin layer on the map, as the panel writes it.

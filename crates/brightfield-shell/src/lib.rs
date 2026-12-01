@@ -106,6 +106,7 @@
 pub mod app;
 pub mod ask_grant;
 pub mod beyond_edition;
+pub mod boundaries;
 pub mod brand;
 pub mod canvas;
 pub mod capture;

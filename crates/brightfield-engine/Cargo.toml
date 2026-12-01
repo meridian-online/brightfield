@@ -29,6 +29,9 @@ brightfield-sql = { workspace = true }
 # the shell's `tests/front_door.rs` guards the starts, not this declaration.
 duckdb = { workspace = true, features = ["parquet"] }
 serde_json = { workspace = true }
+# The geo lowering's context takes its maps as `IndexMap`s, and a session holds
+# the tables its maps take their outlines through a key from as one.
+indexmap = { workspace = true }
 thiserror = { workspace = true }
 calamine = { workspace = true }
 # Keys the cache copy a split FineType extension is joined into by the hash of

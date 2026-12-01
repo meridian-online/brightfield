@@ -132,6 +132,34 @@ fn a_missing_column_is_its_tiles_message() {
     assert_draws(&panels, SINCE);
 }
 
+/// **A colour written as a CSS variable is a colour, not a column**: a mark stroked in
+/// `var(--plot-background)`, as the countries behind a map are, draws, though arc's panel check
+/// reads the value as a column the table does not have. A column the table lacks is still the
+/// tile's problem beside it.
+#[test]
+fn a_colour_written_as_a_css_variable_is_not_a_missing_column() {
+    let fixture = ran_fixture(CO2);
+    edit(
+        &fixture.dir.join(CHANGE),
+        "    fill: grouping\n",
+        "    fill: grouping\n    stroke: \"var(--plot-background)\"\n",
+    );
+    assert_draws(&loaded(&fixture.dir), CHANGE);
+
+    edit(
+        &fixture.dir.join(CHANGE),
+        "x: change_pct",
+        "x: change_percent",
+    );
+    assert_eq!(
+        problems(&loaded(&fixture.dir), CHANGE),
+        [PanelProblem::MissingColumn {
+            from: "co2_per_capita_change".into(),
+            column: "change_percent".into(),
+        }]
+    );
+}
+
 #[test]
 fn a_tile_holds_every_problem_in_its_panel() {
     let fixture = ran_fixture(CO2);

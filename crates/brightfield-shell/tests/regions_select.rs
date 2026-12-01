@@ -29,10 +29,14 @@ use brightfield_workbench::channel::ShelfChannel;
 /// The map's selection in the earthquake panel.
 const SELECTION: &str = "sel";
 
-/// The weekly bars' layer: the map's dot and hexbin layers come first. The
-/// bars highlight by the selection, so their query counts the selected rows
-/// of each week beside the week's own count.
-const WEEKLY_BARS: usize = 2;
+/// The weekly bars' layer: the map's countries, dot and hexbin layers come
+/// first. The bars highlight by the selection, so their query counts the
+/// selected rows of each week beside the week's own count.
+const WEEKLY_BARS: usize = 3;
+
+/// The map's grey dot layer, the one its regions describe: the countries
+/// behind it come first.
+const MAP_DOTS: usize = 1;
 
 /// The column a highlighting aggregate counts its selected rows in.
 const SELECTED_COUNT: &str = "__bf_selected_count";
@@ -45,7 +49,8 @@ fn start_dir() -> PathBuf {
 }
 
 /// The start's panel, unchanged, over its table: the start's own model step as
-/// a `query:` source reading the start's Parquet, as `tests/regions_overlay.rs`
+/// a `query:` source reading the start's Parquet, and its countries step as the
+/// source of the countries behind the map, as `tests/regions_overlay.rs`
 /// builds it.
 fn earthquake_spec() -> String {
     let dir = start_dir();
@@ -64,12 +69,21 @@ fn earthquake_spec() -> String {
         .lines()
         .map(|line| format!("      {line}\n"))
         .collect();
-    format!("data:\n  earthquakes:\n    query: |\n{select}{panel}")
+    let countries = std::fs::read_to_string(dir.join("models/03_countries.sql"))
+        .expect("the countries step")
+        .trim()
+        .trim_start_matches("CREATE OR REPLACE TABLE \"countries\" AS")
+        .trim()
+        .replace(
+            "'data/boundaries/",
+            &format!("'{}/data/boundaries/", dir.display()),
+        );
+    format!("data:\n  earthquakes:\n    query: |\n{select}  countries:\n    query: {countries:?}\n{panel}")
 }
 
 /// The panel with the map's hexbin layer taken out, so the map's frame follows
 /// a zoom. (The hexbin layer holds the drawn axes at its lattice's extent, as
-/// `tests/regions_overlay.rs` notes.) The weekly bars are then the second
+/// `tests/regions_overlay.rs` notes.) The weekly bars are then the third
 /// layer.
 fn earthquake_spec_without_hexbin() -> String {
     let spec = earthquake_spec();
@@ -298,7 +312,9 @@ impl Live {
             .live_coordinator()
             .expect("a live document")
             .session_mut();
-        let rows = session.region_rows_sql(0).expect("the dot layer's rows");
+        let rows = session
+            .region_rows_sql(MAP_DOTS)
+            .expect("the dot layer's rows");
         let batches = session
             .execute_uncached(&format!(
                 "SELECT count(*) FROM ({rows}) AS r WHERE {clause}"
@@ -500,8 +516,9 @@ fn an_axis_row_change_or_its_undo_drops_a_held_region_selection() {
 #[test]
 fn a_held_region_keeps_its_cells_after_a_zoom() {
     let mut live = Live::open("zoom", &earthquake_spec_without_hexbin());
-    // Without the hexbin layer the weekly bars are the second layer.
-    let bars = 1;
+    // Without the hexbin layer the weekly bars are the third layer, after the
+    // countries and the dots.
+    let bars = 2;
     live.click(live.region_point(0, 0));
     let held = live.held().expect("the click selected the region");
     let selected = live.selected_total(bars);

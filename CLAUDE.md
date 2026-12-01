@@ -42,4 +42,6 @@ Keep private planning identifiers out of code, commit messages, pull request tex
 
 `docs/map-regions.md` says how a plot's dense regions are found, named, drawn and selected, and why; read it before changing the region pipeline, its thresholds, its naming rules or the regions switch.
 
+`docs/maps.md` says where the bundled country boundaries come from, how the point-map backdrop works, how a choropleth joins, lowers, crossfilters and reports unmatched rows, and how `log` and `quantile` colour scales draw; read it before changing `boundaries.rs`, the point-map backdrop, keyed `geo` lowering, choropleth interaction or colour scales.
+
 `docs/telemetry.md` says how opt-in usage telemetry works, its consent and managed-preference rules, its transparency log and offline queue, the complete allowlisted event and property schema, and the Brightfield User-Agent; read it before adding, renaming or removing a telemetry event or changing consent or delivery behaviour.

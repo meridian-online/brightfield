@@ -188,6 +188,25 @@ pub struct DistinctValues {
     pub truncated: bool,
 }
 
+/// The rows of a table that matched no shape through its key, as
+/// [`Session::unmatched`] counts them: how many, and the values of the
+/// analyst's own column they hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Unmatched {
+    /// Every row whose key is null, over the whole table.
+    pub rows: u64,
+    /// Up to five of the values those rows hold, each with its count of rows,
+    /// most rows first and ties in the order of the value. A null or blank
+    /// value is named [`UNMATCHED_BLANK`].
+    pub top: Vec<(String, u64)>,
+}
+
+/// How [`Unmatched::top`] names a value that is null, or blank once trimmed.
+pub const UNMATCHED_BLANK: &str = "(blank)";
+
+/// How many values [`Unmatched::top`] holds at most.
+const UNMATCHED_TOP: usize = 5;
+
 /// Read one cell of an Arrow array as its native [`SpecValue`] variant —
 /// the typed bridge for [`Session::distinct_values`]. `None` for an Arrow
 /// type with no `SpecValue` mapping (the caller surfaces an honest error
@@ -284,9 +303,10 @@ use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::binding::{Binding, EmittedQuery, ParamValues};
 pub use brightfield_sql::emit::RowsAudience;
 use brightfield_sql::emit::{
-    collect_marks, emit_query_sampled, emit_rows_query, emit_sources, SourceKindTag,
+    collect_marks, emit_query_keyed, emit_rows_query, emit_sources, SourceKindTag,
 };
 use brightfield_sql::ir::{Predicate, SampleRate, SelectionPredicate};
+use brightfield_sql::lower::GeometryKey;
 use brightfield_sql::navigation_filter_pass::NavigationFilterPass;
 use brightfield_sql::passes::Pass;
 
@@ -1041,6 +1061,7 @@ impl Engine {
             scan_tally: RefCell::new(None),
             copy_budget_baseline,
             hidden_columns: BTreeSet::new(),
+            geometry_keys: indexmap::IndexMap::new(),
         };
 
         Ok(LoadResult {
@@ -1219,6 +1240,8 @@ pub struct Session {
     copy_budget_baseline: Option<(String, String)>,
     /// See [`Session::hidden_columns`].
     hidden_columns: BTreeSet<String>,
+    /// See [`Session::set_geometry_keys`].
+    geometry_keys: indexmap::IndexMap<String, GeometryKey>,
 }
 
 /// One navigable axis of a navigation extent: the column the gesture moved
@@ -2483,6 +2506,74 @@ impl Session {
         Ok(read_nearest(&batches, probe))
     }
 
+    /// **The rows of `table` that matched no shape**: those whose `key` is
+    /// null, counted over the whole table, with up to five of the values of
+    /// `source_column`, the analyst's own column, that they hold. See
+    /// [`Unmatched`] for the order.
+    ///
+    /// No selection, filter or sample applies: this says how much of the
+    /// table its join covers, not what the page has picked
+    /// (`the_note_ignores_a_brush`). Read from DuckDB directly and uncached,
+    /// as [`Self::distinct_values`] is.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::UnmatchedFailed`] when DuckDB refuses the read, such as
+    /// for a table or column that is not there. The session stays usable.
+    pub fn unmatched(
+        &self,
+        table: &str,
+        key: &str,
+        source_column: &str,
+    ) -> Result<Unmatched, EngineError> {
+        use duckdb::arrow::array::{Array, Int64Array, StringArray};
+        use duckdb::arrow::compute::cast;
+        use duckdb::arrow::datatypes::DataType;
+        let fail = |reason: String| EngineError::UnmatchedFailed {
+            table: table.to_string(),
+            reason,
+        };
+        let col = format!("CAST(\"{}\" AS VARCHAR)", escape_ident(source_column));
+        let sql = format!(
+            "SELECT value, n, CAST(sum(n) OVER () AS BIGINT) AS total FROM ( \
+             SELECT CASE WHEN trim({col}) = '' THEN NULL ELSE {col} END AS value, \
+             count(*) AS n FROM \"{table}\" WHERE \"{key}\" IS NULL GROUP BY 1 \
+             ) ORDER BY n DESC, value NULLS LAST LIMIT {UNMATCHED_TOP}",
+            table = escape_ident(table),
+            key = escape_ident(key),
+        );
+        let batches = self
+            .query_arrow_raw(&sql)
+            .map_err(|e| fail(e.to_string()))?;
+        let mut out = Unmatched::default();
+        for batch in &batches {
+            let column = |i: usize, to: &DataType| {
+                cast(batch.column(i), to).map_err(|e| fail(e.to_string()))
+            };
+            let values = column(0, &DataType::Utf8)?;
+            let counts = column(1, &DataType::Int64)?;
+            let totals = column(2, &DataType::Int64)?;
+            let (Some(values), Some(counts), Some(totals)) = (
+                values.as_any().downcast_ref::<StringArray>(),
+                counts.as_any().downcast_ref::<Int64Array>(),
+                totals.as_any().downcast_ref::<Int64Array>(),
+            ) else {
+                return Err(fail("the counts did not read as numbers".to_string()));
+            };
+            for row in 0..batch.num_rows() {
+                let value = if values.is_null(row) {
+                    UNMATCHED_BLANK.to_string()
+                } else {
+                    values.value(row).to_string()
+                };
+                let n = u64::try_from(counts.value(row)).unwrap_or(0);
+                out.rows = u64::try_from(totals.value(row)).unwrap_or(0);
+                out.top.push((value, n));
+            }
+        }
+        Ok(out)
+    }
+
     /// Execute `sql` and return its Arrow batches **without touching either
     /// cache**, recording one DuckDB execute.
     ///
@@ -2536,6 +2627,28 @@ impl Session {
             self.sql_cache = SqlCache::default();
         }
         self.sample = rate;
+    }
+
+    /// Name the tables whose geometry comes from another table through a key,
+    /// as the Protocol's model records them, so a `geo` layer over one of them
+    /// that aggregates groups its rows by the key and then attaches each shape
+    /// ([`brightfield_sql::lower::LowerCtx::geometry_keys`]). Every mark this
+    /// session emits after the call reads them. Empty, the default, emits
+    /// every query as it was before keys could be named.
+    pub fn set_geometry_keys(&mut self, keys: indexmap::IndexMap<String, GeometryKey>) {
+        if self.geometry_keys != keys {
+            // As for a new sample rate: the cached SQL was emitted under the
+            // old keys.
+            self.cache.clear();
+            self.sql_cache = SqlCache::default();
+        }
+        self.geometry_keys = keys;
+    }
+
+    /// The tables [`Session::set_geometry_keys`] named.
+    #[must_use]
+    pub fn geometry_keys(&self) -> &indexmap::IndexMap<String, GeometryKey> {
+        &self.geometry_keys
     }
 
     /// The rate this session is sampling at, if any.
@@ -2694,11 +2807,12 @@ impl Session {
             .filter(|&i| self.mark_plot_path(i).as_deref() == Some(plot))
             .filter_map(|index| {
                 let pass = self.navigation_pass(index)?;
-                let plan = brightfield_sql::emit::plan_for_mark(
+                let plan = brightfield_sql::emit::plan_for_mark_keyed(
                     &self.spec,
                     index,
                     selections_ref,
                     self.sample,
+                    &self.geometry_keys,
                 )
                 .ok()?;
                 let axes = pass.declined(&plan);
@@ -2724,7 +2838,15 @@ impl Session {
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, brightfield_sql::error::EmitError> {
         let passes = self.navigation_passes(index);
-        emit_query_sampled(&self.spec, index, params, selections, &passes, self.sample)
+        emit_query_keyed(
+            &self.spec,
+            index,
+            params,
+            selections,
+            &passes,
+            self.sample,
+            &self.geometry_keys,
+        )
     }
 
     /// What a sampled mark's plot needs to stay honest: the row count the
@@ -2793,11 +2915,18 @@ impl Session {
         // navigated plot whose extent appeared on only one side would answer it
         // by accident.
         let nav = self.navigation_passes(index);
-        let unsampled =
-            match emit_query_sampled(&self.spec, index, params, selections_ref, &nav, None) {
-                Ok(eq) => eq,
-                Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
-            };
+        let unsampled = match emit_query_keyed(
+            &self.spec,
+            index,
+            params,
+            selections_ref,
+            &nav,
+            None,
+            &self.geometry_keys,
+        ) {
+            Ok(eq) => eq,
+            Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
+        };
         // Did the rate reach this mark at all? Same emitter, same passes, one
         // with the rate and one without.
         match self.emit_for_mark(index, params, selections_ref) {
@@ -2981,8 +3110,16 @@ impl Session {
             // answer it by accident.
             let nav = self.navigation_passes(index);
             let emit = |rate| {
-                emit_query_sampled(&self.spec, index, params, selections_ref, &nav, rate)
-                    .map_err(|cause| EngineError::EmitFailed { cause })
+                emit_query_keyed(
+                    &self.spec,
+                    index,
+                    params,
+                    selections_ref,
+                    &nav,
+                    rate,
+                    &self.geometry_keys,
+                )
+                .map_err(|cause| EngineError::EmitFailed { cause })
             };
             // A mark this emitter cannot emit at all draws nothing, so it adds
             // nothing to the count — it will fail again at execution, where it
@@ -10124,9 +10261,16 @@ plot:
             Some(selections.as_slice())
         };
         let nav = session.navigation_passes(0);
-        emit_query_sampled(&session.spec, 0, None, selections_ref, &nav, None)
-            .expect("the fixture emits")
-            .sql
+        brightfield_sql::emit::emit_query_sampled(
+            &session.spec,
+            0,
+            None,
+            selections_ref,
+            &nav,
+            None,
+        )
+        .expect("the fixture emits")
+        .sql
     }
 
     /// **The cached answer is the measured answer, bit for bit.**

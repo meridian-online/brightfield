@@ -318,8 +318,10 @@ vocab_enum! {
         NearestY => ("nearestY", Unimplemented),
         // toggleX/toggleY wired end-to-end (2026-07-03): each becomes
         // a single-channel point selection (BrushKind::PointX/PointY) that drives
-        // an equality predicate through propagate_selection. `toggle` (both axes)
-        // stays Unimplemented until its value-pair producer + click gesture land.
+        // an equality predicate through propagate_selection. `toggle` on a plot
+        // holding a `geo` mark is a click on a shape, which the parser lets
+        // through without a warning; on any other plot it stays Unimplemented
+        // until its value-pair producer lands.
         Toggle => ("toggle", Unimplemented),
         ToggleX => ("toggleX", Implemented),
         ToggleY => ("toggleY", Implemented),
@@ -519,6 +521,22 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
     "aspectRatio",
 ];
 
+/// The mark option keys one kind of mark reads and the others do not, by the
+/// mark's name as a spec writes it: keys [`CONSUMED_MARK_OPTION_KEYS`] leaves
+/// out because the other kinds do not read them.
+///
+/// - `geo`: `strokeWidth` — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` into
+///   `ChannelMap::stroke_width`, and drawn by
+///   `brightfield_render::mark::GeoRenderer`, which outlines each shape at that
+///   width when the mark names a `stroke:` colour. The other marks draw their
+///   own widths, so on them the key is still reported.
+/// - `geo`: `tip` — read by `brightfield_shell::pipeline`'s shape layer, and
+///   shown by the window as the hovered shape's name and value. No other mark
+///   draws a tip, so on them the key is still reported.
+pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] =
+    &[("geo", &["strokeWidth", "tip"])];
+
 /// Whether a mark option key reaches a lowerer or a renderer.
 ///
 /// `false` means the key is carried through the AST intact and then dropped
@@ -526,6 +544,17 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 #[must_use]
 pub fn mark_option_is_consumed(key: &str) -> bool {
     CONSUMED_MARK_OPTION_KEYS.contains(&key)
+}
+
+/// Whether a mark option key reaches a lowerer or a renderer on the mark named
+/// `mark` (`dot`, `geo`): [`mark_option_is_consumed`], or a key that kind
+/// reads of its own ([`CONSUMED_MARK_OPTION_KEYS_BY_KIND`]).
+#[must_use]
+pub fn mark_option_is_consumed_by(mark: &str, key: &str) -> bool {
+    mark_option_is_consumed(key)
+        || CONSUMED_MARK_OPTION_KEYS_BY_KIND
+            .iter()
+            .any(|(kind, keys)| *kind == mark && keys.contains(&key))
 }
 
 /// The CSS Color Module Level 4 named colours **and their sRGB values**, plus
@@ -939,6 +968,16 @@ mod tests {
         }
     }
 
+    /// `strokeWidth` is read for a `geo` mark and for no other, so a `dot` that
+    /// writes it is still told it has no effect.
+    #[test]
+    fn stroke_width_is_read_on_geo_alone() {
+        assert!(mark_option_is_consumed_by("geo", "strokeWidth"));
+        assert!(!mark_option_is_consumed_by("dot", "strokeWidth"));
+        assert!(!mark_option_is_consumed("strokeWidth"));
+        assert!(mark_option_is_consumed_by("dot", "fill"));
+    }
+
     /// verification: every variant of every Kind enum exposes an
     /// `ImplStatus` via a `status()` method.
     #[test]
@@ -1022,8 +1061,9 @@ mod tests {
     /// cfs point-selection (2026-07-03). `toggleX`/`toggleY` are
     /// Implemented: each maps to a single-channel point selection
     /// (BrushKind::PointX/PointY) that drives an equality predicate through
-    /// propagate_selection. `toggle` (both axes) stays Unimplemented until its
-    /// value-pair producer + click gesture land.
+    /// propagate_selection. `toggle` stays Unimplemented as a kind: only on a
+    /// plot holding a `geo` mark does the parser let it through, as a click on
+    /// a shape.
     #[test]
     fn toggle_x_y_implemented_toggle_deferred() {
         assert_eq!(InteractorKind::ToggleX.status(), ImplStatus::Implemented);

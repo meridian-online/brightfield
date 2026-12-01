@@ -247,8 +247,24 @@ fn every_margin_legend_is_accurate_to_its_plots_displayed_scale() {
                     }
                 }
                 (Some(LegendSpec::Sequential { .. }), Some(Scale::Sequential { .. })) => {}
+                (Some(LegendSpec::Log { .. }), Some(Scale::LogSequential { .. })) => {}
+                (Some(LegendSpec::Steps { colours, edges }), Some(Scale::Quantile { .. })) => {
+                    assert_eq!(
+                        edges.len(),
+                        colours.len() + 1,
+                        "{name} plot {i}: a step's legend bounds each block"
+                    );
+                }
                 (None, None) => {}
-                (None, Some(Scale::Colour { .. } | Scale::Sequential { .. })) => {
+                (
+                    None,
+                    Some(
+                        Scale::Colour { .. }
+                        | Scale::Sequential { .. }
+                        | Scale::LogSequential { .. }
+                        | Scale::Quantile { .. },
+                    ),
+                ) => {
                     panic!("{name} plot {i}: a colour scale derived no legend")
                 }
                 (legend, scale) => {

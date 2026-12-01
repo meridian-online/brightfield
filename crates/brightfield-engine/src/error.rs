@@ -163,6 +163,17 @@ pub enum EngineError {
         cause: duckdb::Error,
     },
 
+    /// The count of a table's rows that matched no shape could not be read
+    /// ([`crate::Session::unmatched`]): a table or column that is not there,
+    /// or a read DuckDB refused.
+    #[error("the unmatched rows of {table} could not be counted: {reason}")]
+    UnmatchedFailed {
+        /// The table whose rows were counted.
+        table: String,
+        /// DuckDB's own words, or what did not read.
+        reason: String,
+    },
+
     /// A distinct-values options query failed (input widgets) —
     /// a bad column name, a vanished source, or a column type with no
     /// [`brightfield_spec::ast::SpecValue`] mapping. Per-input isolated:

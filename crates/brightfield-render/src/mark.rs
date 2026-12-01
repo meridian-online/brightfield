@@ -268,6 +268,15 @@ pub fn parse_colour_literal(s: &str) -> Option<Color> {
     ]))
 }
 
+/// Whether `s` is `var(--plot-background)`, Observable Plot's name for the page
+/// behind a plot, which a colour channel paints in the surface of the theme
+/// drawn ([`ChannelMap::colour_in`]). Spaces are not significant.
+#[must_use]
+pub fn names_plot_background(s: &str) -> bool {
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    compact == "var(--plot-background)"
+}
+
 /// Trait for per-mark-family rendering.
 ///
 /// Each implementation produces Vello scene fragments from Arrow data
@@ -742,7 +751,9 @@ fn resolve_position(scale: &Scale, value_f64: Option<f64>, value_str: Option<&st
         Scale::Colour { .. }
         | Scale::Sequential { .. }
         | Scale::Diverging { .. }
-        | Scale::Quantized { .. } => None,
+        | Scale::Quantized { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Quantile { .. } => None,
     }
 }
 
@@ -774,7 +785,7 @@ fn resolve_colour(
     row: usize,
 ) -> Color {
     let ink = scales.ink();
-    if let Some(constant) = channel_map.colour(Channel::Fill) {
+    if let Some(constant) = channel_map.colour_in(Channel::Fill, ink) {
         return constant;
     }
     if let Some(fill_col) = channel_map.get(Channel::Fill) {
@@ -810,8 +821,8 @@ fn resolve_colour(
 /// answering it from row 0 would be a guess wearing the clothes of a scale.
 fn constant_ink(channel_map: &ChannelMap, ink: ChartInk) -> Color {
     channel_map
-        .colour(Channel::Stroke)
-        .or_else(|| channel_map.colour(Channel::Fill))
+        .colour_in(Channel::Stroke, ink)
+        .or_else(|| channel_map.colour_in(Channel::Fill, ink))
         .unwrap_or(ink.mark_default)
 }
 
@@ -923,7 +934,11 @@ impl<'a> NumberFill<'a> {
         let ramp = scales.get(Channel::Fill).filter(|scale| {
             matches!(
                 scale,
-                Scale::Sequential { .. } | Scale::Diverging { .. } | Scale::Quantized { .. }
+                Scale::Sequential { .. }
+                    | Scale::Diverging { .. }
+                    | Scale::Quantized { .. }
+                    | Scale::LogSequential { .. }
+                    | Scale::Quantile { .. }
             )
         })?;
         Some(Self {
@@ -1011,6 +1026,22 @@ impl DotRenderer {
             scales.insert(Channel::Fill, ramp);
             return;
         }
+        // A log or quantile ramp is built from the rows drawn, widened over any
+        // earlier layer's ramp of its own kind; a ramp of the other kind another
+        // layer built stays.
+        let earlier = scales.get(Channel::Fill);
+        if let Some(fresh) = number_ramp_for(colour_scale, &values, scheme.stops(), earlier) {
+            match earlier {
+                Some(Scale::Linear { .. }) | None => scales.insert(Channel::Fill, fresh),
+                Some(existing)
+                    if std::mem::discriminant(existing) == std::mem::discriminant(&fresh) =>
+                {
+                    scales.insert(Channel::Fill, fresh);
+                }
+                Some(_) => {}
+            }
+            return;
+        }
         // The rows' own ends, as Mosaic draws a ramp: a legend whose low end is
         // zero for a column that never reaches it spends part of its colours on
         // values no row holds.
@@ -1034,6 +1065,25 @@ impl DotRenderer {
             Some(_) => return,
         };
         scales.insert(Channel::Fill, ramp);
+    }
+}
+
+/// The ramp a plot's `colorScale` builds from the number column it draws: the
+/// logarithmic one or the quantile one, over `stops`. `None` for the scales that
+/// are not built from the rows (linear, diverging), which keep their own paths.
+fn number_ramp_for(
+    colour_scale: ColourScale,
+    values: &[Option<f64>],
+    stops: Vec<[f32; 4]>,
+    earlier: Option<&Scale>,
+) -> Option<Scale> {
+    let drawn: Vec<f64> = values.iter().flatten().copied().collect();
+    match colour_scale {
+        ColourScale::Log => {
+            Scale::log_sequential(&drawn, stops).map(|fresh| fresh.log_widened_over(earlier))
+        }
+        ColourScale::Quantile { steps } => Scale::quantile_over(&drawn, earlier, &stops, steps),
+        ColourScale::Linear | ColourScale::Diverging { .. } => None,
     }
 }
 
@@ -1782,6 +1832,8 @@ impl MarkRenderer for LineRenderer {
                         Scale::Sequential { .. }
                             | Scale::Diverging { .. }
                             | Scale::Quantized { .. }
+                            | Scale::LogSequential { .. }
+                            | Scale::Quantile { .. }
                     )
                 });
                 // A NaN or infinite value has no place on the ramp and
@@ -4476,7 +4528,7 @@ fn resolve_stroke_colour(
     batch: &RecordBatch,
     row: usize,
 ) -> Color {
-    if let Some(constant) = channel_map.colour(Channel::Stroke) {
+    if let Some(constant) = channel_map.colour_in(Channel::Stroke, scales.ink()) {
         return constant;
     }
     if let Some(stroke_col) = channel_map.get(Channel::Stroke) {
@@ -5503,15 +5555,18 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 /// each feature — a numeric fill through the sequential ramp (choropleth), else
 /// the categorical colour path; a mark with NO fill strokes a basemap outline.
 ///
-/// v1 draws Polygon / MultiPolygon only (LineString / Point deferred). Geo is a
-/// STATIC, sole-in-plot mark (the `highlight` arg is ignored — no cross-filter
-/// dimming).
+/// v1 draws Polygon / MultiPolygon only (LineString / Point deferred). The
+/// `highlight` arg is ignored, so a selection dims no shape; a layer that
+/// reads one through `filterBy:` is re-queried under it instead, and a click
+/// on a shape is hit-tested through [`GeoFeatures`].
 ///
 /// **The projection is not a field here.** It reaches this renderer the way it
 /// reaches a projected `dot` — on the [`ChannelMap`], put there by
 /// `ChannelMap::from_mark_in` from the owning plot's `projectionType`. A geo
 /// mark on an unprojected plot draws the plate carrée, which
-/// `MarkProjection::of` supplies. That a geo mark and a dot mark on one plot
+/// `MarkProjection::of` supplies, and beside a layer that binds x and y it draws
+/// in that layer's scales rather than fitting its own
+/// ([`ChannelMap::draws_in_plot_scales`]). That a geo mark and a dot mark on one plot
 /// draw in the same coordinate system is held by
 /// `the_land_is_drawn_where_the_orthographic_puts_it` and
 /// `an_earthquake_lands_where_the_orthographic_puts_it` (brightfield-ui's
@@ -5520,36 +5575,40 @@ const GEO_STROKE_WIDTH: f64 = 0.75;
 pub struct GeoRenderer {
     /// Sequential scheme for a numeric `fill:` choropleth (default viridis).
     pub scheme: SequentialScheme,
+    /// How the choropleth's ramp is scaled: the plot's `colorScale`. `log` and
+    /// `quantile` build their own ramp from the values drawn; any other scale
+    /// keeps the zero-anchored sequential ramp.
+    pub colour_scale: ColourScale,
 }
 
-impl GeoRenderer {
-    /// The projected bounding box `(u_min, u_max, v_min, v_max)` over every
-    /// vertex of every feature, or `None` when the geometry column is absent /
-    /// empty / unparseable (the caller then synthesizes no scales).
-    fn projected_bbox(
-        &self,
-        batch: &RecordBatch,
-        projection: Projection,
-    ) -> Option<(f64, f64, f64, f64)> {
-        let geoms = column_as_string(batch, DEFAULT_GEOMETRY_COLUMN)?;
-        let (mut umin, mut umax) = (f64::INFINITY, f64::NEG_INFINITY);
-        let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
-        for geom in geoms.iter().flatten() {
-            for ring in parse_geojson_rings(geom) {
-                for (lon, lat) in ring {
-                    let Some((u, v)) = projection.project(lon, lat) else {
-                        continue;
-                    };
-                    umin = umin.min(u);
-                    umax = umax.max(u);
-                    vmin = vmin.min(v);
-                    vmax = vmax.max(v);
-                }
+/// The projected bounding box `(u_min, u_max, v_min, v_max)` of the features
+/// in a geo batch's [`DEFAULT_GEOMETRY_COLUMN`], or `None` when
+/// that column is absent / empty / unparseable (the caller then widens no
+/// scale). Under [`Projection::Equirectangular`] it is the box in degrees of
+/// longitude and latitude, which is what `crate::scale::infer_scales_multi`
+/// widens a cartesian plot's axes by for a `geo` layer drawn in its scales.
+pub(crate) fn geo_projected_bbox(
+    batch: &RecordBatch,
+    projection: Projection,
+) -> Option<(f64, f64, f64, f64)> {
+    let geoms = column_as_string(batch, DEFAULT_GEOMETRY_COLUMN)?;
+    let (mut umin, mut umax) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for geom in geoms.iter().flatten() {
+        for ring in parse_geojson_rings(geom) {
+            for (lon, lat) in ring {
+                let Some((u, v)) = projection.project(lon, lat) else {
+                    continue;
+                };
+                umin = umin.min(u);
+                umax = umax.max(u);
+                vmin = vmin.min(v);
+                vmax = vmax.max(v);
             }
         }
-        (umin.is_finite() && umax.is_finite() && vmin.is_finite() && vmax.is_finite())
-            .then_some((umin, umax, vmin, vmax))
     }
+    (umin.is_finite() && umax.is_finite() && vmin.is_finite() && vmax.is_finite())
+        .then_some((umin, umax, vmin, vmax))
 }
 
 impl MarkRenderer for GeoRenderer {
@@ -5570,61 +5629,38 @@ impl MarkRenderer for GeoRenderer {
         };
         let projection = channel_map.projection().unwrap_or_default();
 
-        // A `fill:` channel fills each feature (numeric → the ramp built by
-        // augment_scales; else the categorical colour path). No fill → a
-        // stroke-only basemap outline.
-        let has_fill = channel_map.get(Channel::Fill).is_some();
+        // A `fill:` channel or colour fills each feature (numeric → the ramp
+        // built by augment_scales; else the colour path, which takes a
+        // constant first). No fill → a stroke-only basemap outline.
+        // A constant that paints nothing (`none`, `transparent`) is no fill.
+        let has_fill = channel_map.get(Channel::Fill).is_some()
+            || channel_map
+                .colour(Channel::Fill)
+                .is_some_and(|c| c.components[3] > 0.0);
+        // A `stroke:` colour outlines each feature, over its fill when it has
+        // one, at the mark's `strokeWidth:`: a countries backdrop stroked in
+        // the page's own colour reads its borders as gaps.
+        let outline = channel_map.colour_in(Channel::Stroke, scales.ink());
         let fill_vals = channel_map
             .get(Channel::Fill)
             .and_then(|c| column_as_f64(batch, c));
         let fill_ramp = match scales.get(Channel::Fill) {
-            Some(scale @ Scale::Sequential { .. }) => Some(scale),
+            Some(
+                scale @ (Scale::Sequential { .. }
+                | Scale::LogSequential { .. }
+                | Scale::Quantile { .. }),
+            ) => Some(scale),
             _ => None,
         };
-        let stroke = kurbo::Stroke::new(GEO_STROKE_WIDTH);
+        let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
 
         for (row, geom) in geoms.iter().enumerate() {
-            let Some(text) = geom.as_deref() else {
+            let Some(path) = geom
+                .as_deref()
+                .and_then(|text| feature_path(text, projection, x_scale, y_scale))
+            else {
                 continue;
             };
-            let rings = parse_geojson_rings(text);
-            if rings.is_empty() {
-                continue;
-            }
-            let mut path = BezPath::new();
-            for ring in &rings {
-                // A ring is drawn whole or not at all. A projection with a
-                // horizon (orthographic, gnomonic) has no position for a vertex
-                // on the far side, and joining the vertices that remain draws a
-                // chord across the globe rather than the shape that was asked
-                // for. Proper clipping — cutting the ring at the horizon and
-                // closing it along the rim — is d3's `clipCircle`, and this
-                // build has no equivalent, so it declines rather than
-                // approximates. The three names this build recognised before the
-                // catalogue widened are total, so a spec naming one of those
-                // loses no ring; a spec naming `orthographic` was getting a
-                // plate carrée and now gets a globe, which is a changed picture
-                // and is the point of the change.
-                let Some(pixels) = ring
-                    .iter()
-                    .map(|(lon, lat)| {
-                        projection
-                            .project(*lon, *lat)
-                            .map(|(u, v)| (x_scale.map_f64(u), y_scale.map_f64(v)))
-                    })
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    continue;
-                };
-                let mut pts = pixels.into_iter();
-                if let Some((x0, y0)) = pts.next() {
-                    path.move_to((x0, y0));
-                    for (x, y) in pts {
-                        path.line_to((x, y));
-                    }
-                    path.close_path();
-                }
-            }
             if has_fill {
                 let colour = match (&fill_ramp, fill_vals.as_ref().and_then(|v| v[row])) {
                     (Some(ramp), Some(value)) => Color::new(ramp.map_continuous(value)),
@@ -5635,11 +5671,14 @@ impl MarkRenderer for GeoRenderer {
                     _ => resolve_colour(scales, channel_map, batch, row),
                 };
                 scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
+                if let Some(outline) = outline {
+                    scene.stroke(&stroke, Affine::IDENTITY, outline, None, &path);
+                }
             } else {
                 scene.stroke(
                     &stroke,
                     Affine::IDENTITY,
-                    scales.ink().geo_stroke,
+                    outline.unwrap_or(scales.ink().geo_stroke),
                     None,
                     &path,
                 );
@@ -5651,6 +5690,36 @@ impl MarkRenderer for GeoRenderer {
     /// (shared px-per-unit `k`, centred), and build the numeric-fill → colour
     /// ramp for a choropleth. There is no inferable positional column (the geom
     /// column is a string), so `merge_linear_scale` CREATES the x/y scales here.
+    ///
+    /// **A `geo` layer drawn in its plot's scales fits no domain of its own**
+    /// ([`ChannelMap::draws_in_plot_scales`]), held by
+    /// `a_geo_backdrop_leaves_fixed_axes_and_a_zoom_to_the_scatter`. There the plot's x and y are
+    /// cartesian axes another layer's longitude and latitude columns gave
+    /// domains, and the geometry's degrees are in the same units, so the shapes
+    /// draw through those scales as they stand: a grey countries layer behind
+    /// a scatter of earthquakes puts each tremor on its coast.
+    ///
+    /// **A `geo` backdrop behind other layers sets no extent** on a projected
+    /// plot either ([`ChannelMap::beside_cartesian_layers`]), held by
+    /// `a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`: the
+    /// points frame the map, and the land around them draws clipped to it. A
+    /// layer whose fill reads a column, an aggregate or a `$param`
+    /// ([`ChannelMap::fill_reads_data`]) is the map's subject and still frames
+    /// it (`a_data_filled_geo_layer_frames_the_plot_beside_points`,
+    /// `a_param_filled_geo_layer_frames_the_plot_beside_points`).
+    ///
+    /// **Several `geo` layers on a plot that names no projection share one
+    /// fit.** Each fits the box that holds its own geometry and, axis by axis,
+    /// the domain already on the plot (the layers before it, or a mark that
+    /// binds one axis only, such as a rule at a longitude), so the plot ends at
+    /// one px-per-degree on both axes whatever the order
+    /// (`two_geo_layers_on_a_bare_plot_share_one_aspect_fit`). Over a plot a
+    /// pan or zoom has navigated ([`ScaleSet::navigated`]) it fits the
+    /// navigated frame alone, widening its narrower axis as
+    /// [`DotRenderer::augment_scales`] does, so a zoom inside the shapes stays
+    /// inside them (`a_lone_geo_layer_zoomed_inside_its_shapes_stays_there`).
+    /// On a plot that names a projection and holds no other layer the fit
+    /// merges into whatever domain is already there.
     fn augment_scales(
         &self,
         scales: &mut ScaleSet,
@@ -5659,21 +5728,192 @@ impl MarkRenderer for GeoRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
-        if let Some(bbox) = self.projected_bbox(batch, channel_map.projection().unwrap_or_default())
-        {
-            let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
-            merge_linear_scale(scales, Channel::X, x0, x1, x_range);
-            merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
+        if !channel_map.draws_in_plot_scales() {
+            let projection = channel_map.projection().unwrap_or_default();
+            let unprojected = channel_map.mark_projection().on_the_plot().is_none();
+            let linear = |channel| match scales.get(channel) {
+                Some(Scale::Linear {
+                    domain_min,
+                    domain_max,
+                    ..
+                }) => Some((*domain_min, *domain_max)),
+                _ => None,
+            };
+            let (x_have, y_have) = (linear(Channel::X), linear(Channel::Y));
+            // A layer whose fill reads a column, an aggregate or a `$param` is
+            // the map's subject and frames it; one with a literal fill or none
+            // is the land behind the data, and leaves the frame to the data.
+            let behind_the_data = channel_map.beside_cartesian_layers()
+                && !channel_map.fill_reads_data()
+                && x_have.is_some()
+                && y_have.is_some();
+            let fitted = if behind_the_data {
+                None
+            } else if unprojected && scales.navigated() {
+                match (x_have, y_have) {
+                    (Some((x0, x1)), Some((y0, y1))) => Some((x0, x1, y0, y1)),
+                    _ => None,
+                }
+            } else if unprojected {
+                let union = |(lo, hi): (f64, f64), have: Option<(f64, f64)>| {
+                    have.map_or((lo, hi), |(a, b)| (lo.min(a), hi.max(b)))
+                };
+                geo_projected_bbox(batch, projection).map(|(u0, u1, v0, v1)| {
+                    let ((x0, x1), (y0, y1)) = (union((u0, u1), x_have), union((v0, v1), y_have));
+                    (x0, x1, y0, y1)
+                })
+            } else {
+                if let Some(bbox) = geo_projected_bbox(batch, projection) {
+                    let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
+                    merge_linear_scale(scales, Channel::X, x0, x1, x_range);
+                    merge_linear_scale(scales, Channel::Y, y0, y1, y_range);
+                }
+                None
+            };
+            if let Some(bbox) = fitted {
+                let ((x0, x1), (y0, y1)) = aspect_fit_domains(bbox, x_range, y_range);
+                for (channel, (lo, hi), range) in [
+                    (Channel::X, (x0, x1), x_range),
+                    (Channel::Y, (y0, y1), y_range),
+                ] {
+                    scales.insert(
+                        channel,
+                        Scale::Linear {
+                            domain_min: lo,
+                            domain_max: hi,
+                            range_start: range.0,
+                            range_end: range.1,
+                        },
+                    );
+                }
+            }
         }
-        build_geo_fill_ramp(scales, batch, channel_map, self.scheme);
+        build_geo_fill_ramp(scales, batch, channel_map, self.scheme, self.colour_scale);
     }
 
     /// Geo draws no cartesian frame — it projects its own coordinate space and
-    /// reads as a map. Unconditionally, unlike `DotRenderer`'s: a geo mark's
-    /// column is longitude/latitude geometry and has no cartesian reading, so
-    /// there is no unprojected case to keep axes for.
-    fn suppresses_frame(&self, _channel_map: &ChannelMap) -> bool {
-        true
+    /// reads as a map — except when it is drawn in its plot's cartesian scales
+    /// ([`ChannelMap::draws_in_plot_scales`]): a backdrop behind a scatter of
+    /// longitudes and latitudes leaves the scatter its axes and its labels, and
+    /// the plot's axis keys still apply
+    /// (`a_geo_backdrop_beside_a_scatter_keeps_the_plot_cartesian`).
+    fn suppresses_frame(&self, channel_map: &ChannelMap) -> bool {
+        !channel_map.draws_in_plot_scales()
+    }
+}
+
+/// The pixel path of one feature's GeoJSON text `text`, each ring projected
+/// through `projection` and mapped through the plot's scales, or `None` when
+/// the text holds no ring this build draws. What [`GeoRenderer::render`] fills
+/// or strokes, and what [`GeoFeatures::geo_feature_at`] tests a pointer
+/// against, so a click lands on the shape that is drawn.
+fn feature_path(
+    text: &str,
+    projection: Projection,
+    x_scale: &Scale,
+    y_scale: &Scale,
+) -> Option<BezPath> {
+    let rings = parse_geojson_rings(text);
+    if rings.is_empty() {
+        return None;
+    }
+    let mut path = BezPath::new();
+    for ring in &rings {
+        // A ring is drawn whole or not at all. A projection with a
+        // horizon (orthographic, gnomonic) has no position for a vertex
+        // on the far side, and joining the vertices that remain draws a
+        // chord across the globe rather than the shape that was asked
+        // for. Proper clipping — cutting the ring at the horizon and
+        // closing it along the rim — is d3's `clipCircle`, and this
+        // build has no equivalent, so it declines rather than
+        // approximates. The three names this build recognised before the
+        // catalogue widened are total, so a spec naming one of those
+        // loses no ring; a spec naming `orthographic` was getting a
+        // plate carrée and now gets a globe, which is a changed picture
+        // and is the point of the change.
+        let Some(pixels) = ring
+            .iter()
+            .map(|(lon, lat)| {
+                projection
+                    .project(*lon, *lat)
+                    .map(|(u, v)| (x_scale.map_f64(u), y_scale.map_f64(v)))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let mut pts = pixels.into_iter();
+        if let Some((x0, y0)) = pts.next() {
+            path.move_to((x0, y0));
+            for (x, y) in pts {
+                path.line_to((x, y));
+            }
+            path.close_path();
+        }
+    }
+    Some(path)
+}
+
+/// **The shapes a `geo` layer drew, as pixel paths**, for asking which of
+/// them a pointer is on: the hit-test a click on a choropleth and its tip
+/// read. Built from the same batch, channel map and scales the layer was drawn
+/// with, through the path [`GeoRenderer::render`] draws, so a shape is hit
+/// exactly where it is painted (`a_point_inside_a_drawn_shape_hits_its_row`).
+#[derive(Debug, Clone, Default)]
+pub struct GeoFeatures {
+    /// Each drawn feature's row of the batch, with its path in the plot's
+    /// pixels.
+    paths: Vec<(usize, BezPath)>,
+}
+
+impl GeoFeatures {
+    /// The features of `batch` as `channel_map` and `scales` draw them. Empty
+    /// when the plot has no positional scales or the batch no geometry.
+    #[must_use]
+    pub fn of(batch: &RecordBatch, channel_map: &ChannelMap, scales: &ScaleSet) -> Self {
+        let (Some(x_scale), Some(y_scale)) = (scales.get(Channel::X), scales.get(Channel::Y))
+        else {
+            return Self::default();
+        };
+        let Some(geoms) = column_as_string(batch, DEFAULT_GEOMETRY_COLUMN) else {
+            return Self::default();
+        };
+        let projection = channel_map.projection().unwrap_or_default();
+        let paths = geoms
+            .iter()
+            .enumerate()
+            .filter_map(|(row, geom)| {
+                let text = geom.as_deref()?;
+                Some((row, feature_path(text, projection, x_scale, y_scale)?))
+            })
+            .collect();
+        Self { paths }
+    }
+
+    /// The row of the feature under `px`, a point in the plot's pixels, or
+    /// `None` where no shape is drawn (`a_point_inside_a_drawn_shape_hits_its_row`). A hole in a shape is not the shape, as its fill
+    /// leaves it unpainted. Where two shapes overlap the one drawn last, on
+    /// top, is the one hit.
+    #[must_use]
+    pub fn geo_feature_at(&self, px: kurbo::Point) -> Option<usize> {
+        use kurbo::Shape;
+        self.paths
+            .iter()
+            .rev()
+            .find(|(_, path)| path.winding(px) != 0)
+            .map(|(row, _)| *row)
+    }
+
+    /// How many features were drawn.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.paths.len()
+    }
+
+    /// Whether no feature was drawn.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
     }
 }
 
@@ -5716,6 +5956,7 @@ fn build_geo_fill_ramp(
     batch: &RecordBatch,
     channel_map: &ChannelMap,
     scheme: SequentialScheme,
+    colour_scale: ColourScale,
 ) {
     let Some(fill_col) = channel_map.get(Channel::Fill) else {
         return;
@@ -5723,6 +5964,15 @@ fn build_geo_fill_ramp(
     let Some(vals) = column_as_f64(batch, fill_col) else {
         return; // Utf8 fill → categorical colour path, untouched.
     };
+    if let Some(ramp) = number_ramp_for(
+        colour_scale,
+        &vals,
+        scheme.stops(),
+        scales.get(Channel::Fill),
+    ) {
+        scales.insert(Channel::Fill, ramp);
+        return;
+    }
     let lo = vals.iter().flatten().cloned().fold(f64::INFINITY, f64::min);
     let hi = vals
         .iter()
@@ -5966,7 +6216,10 @@ pub fn configured_renderer(
             thresholds,
             bandwidth,
         })),
-        MarkKind::Geo => Some(Box::new(GeoRenderer { scheme })),
+        MarkKind::Geo => Some(Box::new(GeoRenderer {
+            scheme,
+            colour_scale: ColourScale::Linear,
+        })),
         _ => None,
     }
 }
@@ -5998,8 +6251,9 @@ pub fn default_renderers_at(
 /// plot wrote, which [`ColourScale::Diverging`] carries.
 ///
 /// A plot that draws `Linear` gets what [`default_renderers_at`] gives, byte for
-/// byte. Only the dot kinds read the scale: a raster, a heatmap, a cell and a
-/// hexbin keep the ramp they draw today under a diverging scale.
+/// byte. Only the dot kinds and a choropleth read the scale: a raster, a heatmap,
+/// a cell and a hexbin keep the ramp they draw today under a diverging, log or
+/// quantile scale, and a choropleth reads the log and the quantile scale only.
 #[must_use]
 pub fn default_renderers_scaled(
     scheme: SequentialScheme,
@@ -6015,6 +6269,12 @@ pub fn default_renderers_scaled(
                         colour_scale,
                     })
                 }
+                // A choropleth reads the two scales built from its rows, and
+                // keeps its own ramp under the rest.
+                MarkKind::Geo => Box::new(GeoRenderer {
+                    scheme,
+                    colour_scale,
+                }),
                 _ => configured_renderer(kind, scheme, None, None, None).unwrap_or(default),
             };
             (kind, renderer)
@@ -8326,6 +8586,32 @@ mod tests {
         assert_eq!(Projection::from(R::Albers), Projection::Albers);
     }
 
+    /// **A point inside a drawn shape hits its row, and a point outside every
+    /// shape, or in a shape's hole, hits none.** Two squares side by side, the
+    /// second with a hole wound the other way, as GeoJSON winds one: a point in
+    /// each solid part is that row.
+    #[test]
+    fn a_point_inside_a_drawn_shape_hits_its_row() {
+        const HOLED: &str = r#"{"type":"Polygon","coordinates":[[[20,0],[30,0],[30,10],[20,10],[20,0]],[[24,4],[24,6],[26,6],[26,4],[24,4]]]}"#;
+        let batch = geo_batch(vec![SQUARE, HOLED], None);
+        let cm = ChannelMap::new();
+        let (x_range, y_range) = ((0.0, 600.0), (400.0, 0.0));
+        let mut scales = infer_scales(&batch, &cm, x_range, y_range);
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+        let features = GeoFeatures::of(&batch, &cm, &scales);
+        assert_eq!(features.len(), 2);
+        let px = |lon: f64, lat: f64| {
+            kurbo::Point::new(
+                scales.get(Channel::X).unwrap().map_f64(lon),
+                scales.get(Channel::Y).unwrap().map_f64(lat),
+            )
+        };
+        assert_eq!(features.geo_feature_at(px(5.0, 5.0)), Some(0));
+        assert_eq!(features.geo_feature_at(px(22.0, 5.0)), Some(1));
+        assert_eq!(features.geo_feature_at(px(25.0, 5.0)), None, "the hole");
+        assert_eq!(features.geo_feature_at(px(15.0, 5.0)), None, "between");
+    }
+
     #[test]
     fn augment_scales_aspect_fits_and_suppresses_frame() {
         let batch = geo_batch(vec![SQUARE], None);
@@ -8429,6 +8715,283 @@ mod tests {
         // A Feature is unwrapped to its geometry.
         let feature = r#"{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]},"properties":{}}"#;
         assert_eq!(parse_geojson_rings(feature).len(), 1);
+    }
+
+    /// A one-row-per-point batch of `longitude` / `latitude`.
+    fn lon_lat_batch(points: &[(f64, f64)]) -> RecordBatch {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("longitude", DataType::Float64, false),
+            Field::new("latitude", DataType::Float64, false),
+        ]));
+        RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(
+                    points.iter().map(|p| p.0).collect::<Vec<_>>(),
+                )),
+                Arc::new(Float64Array::from(
+                    points.iter().map(|p| p.1).collect::<Vec<_>>(),
+                )),
+            ],
+        )
+        .unwrap()
+    }
+
+    /// The `(x_min, x_max, y_min, y_max)` pixel bounds of every point a
+    /// scene's paths pass through.
+    fn scene_pixel_bounds(scene: &Scene) -> (f64, f64, f64, f64) {
+        scene
+            .encoding()
+            .path_data
+            .chunks_exact(2)
+            .map(|pair| {
+                (
+                    f64::from(f32::from_bits(pair[0])),
+                    f64::from(f32::from_bits(pair[1])),
+                )
+            })
+            .fold(
+                (
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                ),
+                |(x0, x1, y0, y1), (x, y)| (x0.min(x), x1.max(x), y0.min(y), y1.max(y)),
+            )
+    }
+
+    /// A `geo` layer on a plot that names no projection draws in the plot's
+    /// own x and y scales, longitude on x and latitude on y, so a point at
+    /// London lands inside a rectangle drawn around London. Under
+    /// `xDomain: Fixed` the backdrop leaves x to the point layer, and the
+    /// unfixed y is the point layer's too: a backdrop sets no extent.
+    #[test]
+    fn geo_under_a_cartesian_plot_shares_its_scales() {
+        use crate::channel::MarkProjection;
+        use brightfield_spec::layout::FixedDomains;
+
+        let dots = lon_lat_batch(&[(-0.1, 51.5), (0.5, 52.0)]);
+        let mut dot_cm = ChannelMap::new();
+        dot_cm.insert(Channel::X, "longitude".to_string());
+        dot_cm.insert(Channel::Y, "latitude".to_string());
+        let rectangle =
+            r#"{"type":"Polygon","coordinates":[[[-2,50],[2,50],[2,53],[-2,53],[-2,50]]]}"#;
+        let geo = geo_batch(vec![rectangle], None);
+        let mut geo_cm = ChannelMap::new();
+        geo_cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        geo_cm.set_beside_cartesian_layers(true);
+        geo_cm.set_fixed_domains(FixedDomains {
+            x: true,
+            y: false,
+            colour: false,
+        });
+
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        let dot_alone = infer_scales(&dots, &dot_cm, x_range, y_range);
+
+        // The backdrop is the first layer, as the scene builders order it.
+        let mut scales = crate::scale::infer_scales_multi(
+            &[(&geo, &geo_cm), (&dots, &dot_cm)],
+            x_range,
+            y_range,
+        );
+        GeoRenderer::default().augment_scales(&mut scales, &geo, &geo_cm, x_range, y_range);
+        DotRenderer::default().augment_scales(&mut scales, &dots, &dot_cm, x_range, y_range);
+
+        assert_eq!(
+            format!("{:?}", scales.get(Channel::X)),
+            format!("{:?}", dot_alone.get(Channel::X)),
+            "a fixed x is the point layer's alone"
+        );
+        let Some(Scale::Linear {
+            domain_min,
+            domain_max,
+            ..
+        }) = scales.get(Channel::Y)
+        else {
+            panic!("a linear y scale");
+        };
+        let dot_y = match dot_alone.get(Channel::Y) {
+            Some(Scale::Linear {
+                domain_min,
+                domain_max,
+                ..
+            }) => (*domain_min, *domain_max),
+            other => panic!("a linear y scale: {other:?}"),
+        };
+        assert_eq!(
+            (*domain_min, *domain_max),
+            dot_y,
+            "an unfixed y is the point layer's too: the backdrop sets no extent"
+        );
+
+        let px = scales.get(Channel::X).unwrap().map_f64(-0.1);
+        let py = scales.get(Channel::Y).unwrap().map_f64(51.5);
+        let mut scene = Scene::new();
+        GeoRenderer::default().render(&mut scene, &geo, &geo_cm, &scales, None);
+        let (x0, x1, y0, y1) = scene_pixel_bounds(&scene);
+        assert!(
+            (x0..=x1).contains(&px) && (y0..=y1).contains(&py),
+            "the point ({px}, {py}) lies inside the rectangle's pixels \
+             x {x0}..{x1}, y {y0}..{y1}"
+        );
+    }
+
+    /// A `geo` layer with a constant `fill:` fills each shape in that colour, and
+    /// a constant `stroke:` outlines it over the fill at the mark's
+    /// `strokeWidth:`: the countries behind a map, filled in a quiet wash with
+    /// their borders in the page's colour.
+    #[test]
+    fn a_geo_fill_and_stroke_colour_fill_then_outline_each_shape() {
+        use crate::channel::MarkProjection;
+        let fill = parse_css_hex("#7f7a7530").expect("a hex colour");
+        let border = parse_css_hex("#fcfcfb").expect("a hex colour");
+        let word = |c: Color| {
+            let rgba = c.premultiply().to_rgba8();
+            u32::from_le_bytes([rgba.r, rgba.g, rgba.b, rgba.a])
+        };
+        let batch = geo_batch(vec![SQUARE], None);
+        let mut cm = ChannelMap::new();
+        cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        cm.insert_colour(Channel::Fill, fill);
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        let mut scales = ScaleSet::new();
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+
+        let mut filled = Scene::new();
+        GeoRenderer::default().render(&mut filled, &batch, &cm, &scales, None);
+        let words: Vec<u32> = filled.encoding().draw_data.clone();
+        assert_eq!(
+            words,
+            [word(fill)],
+            "one shape, filled in the constant and not outlined in the basemap ink"
+        );
+
+        cm.insert_colour(Channel::Stroke, border);
+        cm.set_stroke_width(0.5);
+        let mut outlined = Scene::new();
+        GeoRenderer::default().render(&mut outlined, &batch, &cm, &scales, None);
+        assert_eq!(
+            outlined.encoding().draw_data,
+            [word(fill), word(border)],
+            "the fill, then the outline over it"
+        );
+        assert!(
+            outlined
+                .encoding()
+                .styles
+                .iter()
+                .any(|style| (style.line_width - 0.5).abs() < 1e-6),
+            "the outline is drawn at the width the mark wrote"
+        );
+    }
+
+    /// `stroke: var(--plot-background)`, Observable Plot's own name for the page
+    /// behind the plot, strokes in the chart surface of the theme drawn: the
+    /// light surface in light and the dark surface in dark.
+    #[test]
+    fn a_stroke_of_the_plot_background_takes_the_themes_surface() {
+        use crate::channel::MarkProjection;
+        use brightfield_spec::ast::{Mark, SpecValue, ValueOrParamRef};
+        use brightfield_spec::vocab::ImplStatus;
+        let word = |c: Color| {
+            let rgba = c.premultiply().to_rgba8();
+            u32::from_le_bytes([rgba.r, rgba.g, rgba.b, rgba.a])
+        };
+        let mut mark = Mark {
+            kind: MarkKind::Geo,
+            status: ImplStatus::Implemented,
+            data: None,
+            options: Default::default(),
+        };
+        for (key, value) in [("fill", "#7f7a7530"), ("stroke", "var(--plot-background)")] {
+            mark.options.insert(
+                key.to_string(),
+                ValueOrParamRef::Value(SpecValue::String(value.to_string())),
+            );
+        }
+        let mut cm = ChannelMap::from_mark(&mark);
+        cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        let batch = geo_batch(vec![SQUARE], None);
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        for ink in [crate::ink::ChartInk::LIGHT, crate::ink::ChartInk::DARK] {
+            let mut scales = ScaleSet::in_ink(ink);
+            GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+            let mut scene = Scene::new();
+            GeoRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+            let words = scene.encoding().draw_data.clone();
+            assert_eq!(
+                words.last().copied(),
+                Some(word(ink.background)),
+                "the outline is this theme's surface: {words:?}"
+            );
+        }
+    }
+
+    /// A constant fill that paints nothing (`none`, `transparent`) is no fill:
+    /// the shapes draw as a basemap outline, as they do with no fill at all.
+    #[test]
+    fn a_geo_fill_of_none_draws_the_basemap_outline() {
+        use crate::channel::MarkProjection;
+        let word = |c: Color| {
+            let rgba = c.premultiply().to_rgba8();
+            u32::from_le_bytes([rgba.r, rgba.g, rgba.b, rgba.a])
+        };
+        let batch = geo_batch(vec![SQUARE], None);
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        for none in ["none", "transparent"] {
+            let mut cm = ChannelMap::new();
+            cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+            cm.insert_colour(
+                Channel::Fill,
+                parse_colour_literal(none).expect("a keyword"),
+            );
+            let mut scales = ScaleSet::new();
+            GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+            let mut scene = Scene::new();
+            GeoRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+            assert_eq!(
+                scene.encoding().draw_data,
+                [word(scales.ink().geo_stroke)],
+                "`fill: {none}` outlines the shape in the basemap ink"
+            );
+        }
+    }
+
+    /// A mark that binds one axis only (a rule at a longitude) on a geo-only
+    /// map keeps its extent: the geometry's box is joined to the domain on
+    /// that axis before the fit, not put in its place.
+    #[test]
+    fn a_geo_fit_keeps_a_one_axis_marks_extent() {
+        use crate::channel::MarkProjection;
+        let batch = geo_batch(vec![SQUARE], None);
+        let mut cm = ChannelMap::new();
+        cm.set_projection(MarkProjection::of_resolved(MarkKind::Geo, None));
+        let (x_range, y_range) = ((40.0, 600.0), (450.0, 20.0));
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: -50.0,
+                domain_max: -40.0,
+                range_start: x_range.0,
+                range_end: x_range.1,
+            },
+        );
+        GeoRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+        let Some(Scale::Linear {
+            domain_min,
+            domain_max,
+            ..
+        }) = scales.get(Channel::X)
+        else {
+            panic!("a linear x scale");
+        };
+        assert!(
+            *domain_min <= -50.0 + 1e-9 && *domain_max >= 10.0 - 1e-9,
+            "x {domain_min}..{domain_max} holds the rule and the square"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -10603,7 +11166,13 @@ mod tests {
             let mut cm = ChannelMap::new();
             cm.insert(Channel::Fill, col.to_string());
             let mut scales = ScaleSet::new();
-            build_geo_fill_ramp(&mut scales, &batch, &cm, SequentialScheme::Viridis);
+            build_geo_fill_ramp(
+                &mut scales,
+                &batch,
+                &cm,
+                SequentialScheme::Viridis,
+                ColourScale::Linear,
+            );
             match scales.get(Channel::Fill) {
                 Some(Scale::Sequential {
                     domain_min,
@@ -10615,5 +11184,81 @@ mod tests {
         };
         assert_eq!(ramp("f"), (-0.5, 999.99), "fixture check");
         assert_eq!(ramp("d"), ramp("f"));
+    }
+
+    // --- log and quantile ramps over more than one layer ---
+
+    fn fill_batch(values: &[f64]) -> RecordBatch {
+        use arrow::datatypes::{Field, Schema};
+        let schema = std::sync::Arc::new(Schema::new(vec![Field::new(
+            "v",
+            arrow::datatypes::DataType::Float64,
+            true,
+        )]));
+        RecordBatch::try_new(
+            schema,
+            vec![std::sync::Arc::new(arrow::array::Float64Array::from(
+                values.to_vec(),
+            ))],
+        )
+        .unwrap()
+    }
+
+    fn two_layer_fill(colour_scale: ColourScale, layers: &[&[f64]]) -> ScaleSet {
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::Fill, "v".to_string());
+        let mut scales = ScaleSet::new();
+        for values in layers {
+            DotRenderer::augment_fill_ramp(
+                SequentialScheme::Viridis,
+                colour_scale,
+                &mut scales,
+                &fill_batch(values),
+                &cm,
+            );
+        }
+        scales
+    }
+
+    #[test]
+    fn two_dot_layers_under_log_share_one_domain_over_both() {
+        let scales = two_layer_fill(ColourScale::Log, &[&[1.0, 10.0], &[100.0, 1000.0]]);
+        match scales.get(Channel::Fill) {
+            Some(Scale::LogSequential {
+                domain_min,
+                domain_max,
+                ..
+            }) => assert_eq!((*domain_min, *domain_max), (1.0, 1000.0)),
+            other => panic!("expected a log ramp, got {other:?}"),
+        }
+        // A layer with no positive value leaves the other's domain alone, in
+        // either order.
+        for layers in [
+            [&[0.0, -2.0][..], &[5.0, 500.0][..]],
+            [&[5.0, 500.0], &[0.0]],
+        ] {
+            let scales = two_layer_fill(ColourScale::Log, &layers);
+            assert_eq!(
+                scales.get(Channel::Fill).and_then(Scale::domain_min),
+                Some(5.0)
+            );
+            assert_eq!(
+                scales.get(Channel::Fill).and_then(Scale::domain_max),
+                Some(500.0)
+            );
+        }
+    }
+
+    #[test]
+    fn two_dot_layers_under_quantile_are_cut_over_both() {
+        let low: Vec<f64> = (1..=45).map(f64::from).collect();
+        let high: Vec<f64> = (46..=90).map(f64::from).collect();
+        let scales = two_layer_fill(ColourScale::Quantile { steps: 9 }, &[&low, &high]);
+        let scale = scales.get(Channel::Fill).expect("a fill scale");
+        let mut counts = [0usize; 9];
+        for v in low.iter().chain(&high) {
+            counts[scale.step_of(*v).expect("a step")] += 1;
+        }
+        assert_eq!(counts, [10; 9]);
     }
 }
