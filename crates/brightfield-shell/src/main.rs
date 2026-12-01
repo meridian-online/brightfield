@@ -1363,6 +1363,9 @@ fn main() -> Result<(), String> {
     // The folders the analyst granted, resolved and opened before anything reads a Protocol, so
     // the one the last launch ended on reopens without asking.
     brightfield_shell::grants::load_at_launch();
+    // Brightfield names itself on its own HTTP fetches and DuckDB engine reads, regardless of
+    // whether usage telemetry is enabled.
+    brightfield_shell::user_agent::install_for_engine();
     eframe::run_native(
         &title,
         options,

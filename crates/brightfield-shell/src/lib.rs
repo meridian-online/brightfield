@@ -205,6 +205,7 @@ pub mod title_band;
 pub mod trust;
 pub mod typed_card;
 pub mod typed_sql;
+pub mod user_agent;
 pub mod versions;
 pub mod watch;
 pub mod window;

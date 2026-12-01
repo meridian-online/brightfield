@@ -330,8 +330,10 @@ struct Probe {
 
 impl Probe {
     fn new() -> Self {
+        let conn = crate::open_in_memory_default_user_agent(duckdb::Config::default())
+            .map_err(|e| e.to_string());
         Probe {
-            conn: Connection::open_in_memory().map_err(|e| e.to_string()),
+            conn,
             loaded: HashSet::new(),
         }
     }
