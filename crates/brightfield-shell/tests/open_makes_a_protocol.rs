@@ -1568,6 +1568,8 @@ fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
         min: None,
         max: None,
         semantic: SemanticType::NotAsked,
+        temporal: None,
+        top: None,
         moments: None,
     };
     let table = format!("raw_{}", protocol.sources.tables[0].name);
