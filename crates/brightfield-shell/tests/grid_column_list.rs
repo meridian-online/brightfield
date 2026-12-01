@@ -17,7 +17,7 @@ use brightfield_shell::protocol::{NodeView, SpineRole};
 use brightfield_shell::run::Runner;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::window::{Boot, MeridianApp, SIDE_LIST_FROM, SIDE_LIST_WIDTH};
 
 const TRANSPOSED_SCREEN: egui::Rect = egui::Rect {
     min: egui::Pos2::ZERO,
@@ -218,14 +218,7 @@ impl Live {
         self.settle();
     }
 
-    fn scroll_grid_pane(&mut self, delta_y: f32, steps: usize) {
-        let grid_body = self
-            .app
-            .canvas_panes()
-            .pane("grid")
-            .expect("grid pane")
-            .body;
-        let over = grid_body.center();
+    fn scroll_at(&mut self, over: egui::Pos2, delta_y: f32, steps: usize) {
         self.run_shapes(vec![vec![egui::Event::PointerMoved(over)]]);
         for _ in 0..steps {
             self.run_shapes(vec![vec![egui::Event::MouseWheel {
@@ -236,6 +229,25 @@ impl Live {
             }]]);
         }
         self.settle();
+    }
+
+    fn scroll_grid_pane(&mut self, delta_y: f32, steps: usize) {
+        let grid_body = self
+            .app
+            .canvas_panes()
+            .pane("grid")
+            .expect("grid pane")
+            .body;
+        self.scroll_at(grid_body.center(), delta_y, steps);
+    }
+
+    fn click_first_grid(&mut self) {
+        let rows = self.app.spine_rows().to_vec();
+        let grid = rows
+            .iter()
+            .find(|r| r.role == SpineRole::View && r.label == "grid")
+            .expect("spine has a grid view row");
+        self.click(grid.rect.center());
     }
 
     fn click_grid_under(&mut self, node_name: &str) {
@@ -1123,4 +1135,457 @@ fn unpaired_hero_column_preserves_true_source_sequence_indices() {
             line.column
         );
     }
+}
+
+const WIDE_SPLIT_SCREEN: egui::Rect = egui::Rect {
+    min: egui::Pos2::ZERO,
+    max: egui::pos2(2200.0, 900.0),
+};
+
+#[test]
+fn a_wide_rows_pane_draws_the_list_beside_the_rows() {
+    // 1. Wide split dashboard (`grid_body.width() >= 900.0`) draws both the rows table and
+    // the 340pt side list along the trailing edge, and clicking a line opens a stacked chart row.
+    let mut live = Live::open_housing(WIDE_SPLIT_SCREEN);
+    assert_eq!(live.app.drawn_grid_layout(), GridLayout::Rows);
+    let grid_pane = *live
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("split dashboard drew grid pane");
+    assert!(
+        grid_pane.body.width() >= 900.0,
+        "expected wide grid body >= 900pt, got {}",
+        grid_pane.body.width()
+    );
+
+    let table = live
+        .doc()
+        .grid_drawn()
+        .expect("wide rows pane drew the table")
+        .clone();
+    assert_eq!(table.rows, 240);
+    assert!(
+        live.doc().grid_scale_switch.is_none(),
+        "Rows layout must not draw the scale switch in the pane header"
+    );
+
+    let list = live.list().clone();
+    let list_names: Vec<&str> = list.lines.iter().map(|l| l.column.as_str()).collect();
+    assert_eq!(list_names, housing_tile_order());
+    assert!(
+        (list.heading.rect.width() - 340.0).abs() < 1.0,
+        "expected 340pt side list width, got {}",
+        list.heading.rect.width()
+    );
+    assert!(
+        (list.heading.rect.right() - grid_pane.body.right()).abs() < 1.0,
+        "side list right {} should align with grid body right {}",
+        list.heading.rect.right(),
+        grid_pane.body.right()
+    );
+    for (_, cell_rect, clip_rect) in &table.header_cells {
+        let visible = cell_rect.intersect(*clip_rect);
+        assert!(
+            visible.right() <= list.heading.rect.left() + 1.0,
+            "rows header cell visible {visible:?} (cell {cell_rect:?}, clip {clip_rect:?}) overlapped side list {:?}",
+            list.heading.rect
+        );
+    }
+    if table.some_column_is_off_screen() {
+        let (_, note) = live
+            .app
+            .canvas_panes()
+            .rows_note
+            .clone()
+            .expect("off-screen columns should produce rows_note");
+        assert_eq!(
+            note,
+            format!("{} of {} columns", table.on_screen(), table.columns)
+        );
+    }
+
+    live.run_shapes(vec![Vec::new()]);
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "wide split rows with side list"),
+        None
+    );
+
+    // Clicking a line in the side list opens its chart row inline with receipt stacked above tile.
+    let income_line = live.line_of("median_income");
+    live.click(income_line.name_rect.center());
+    let opened = live
+        .list()
+        .open_rows
+        .first()
+        .expect("clicking side list line opened chart row")
+        .clone();
+    assert_eq!(opened.column, "median_income");
+    assert!(
+        opened.stacked,
+        "340pt side list chart row must stack receipt above tile"
+    );
+    assert!(
+        opened.receipt_rect.bottom() <= opened.tile_rect.top() + 0.5,
+        "stacked receipt {:?} should sit above tile {:?}",
+        opened.receipt_rect,
+        opened.tile_rect
+    );
+    let plot_idx = live.plot_index_of("median_income");
+    assert_eq!(live.app.composed_plot_rects()[plot_idx], opened.tile_rect);
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "wide split rows open row"),
+        None
+    );
+
+    // Second click closes it again.
+    let income_open = live.line_of("median_income");
+    live.click(income_open.name_rect.center());
+    assert!(live.list().open_rows.is_empty());
+
+    // 2. Spine NodeView::Grid at 1440x900 also has `body.width() >= 900.0` and draws the side list,
+    // including independent wheel scrolling between the rows table and the side list.
+    let dir = TempDir::new("wide-grid-scroll");
+    let csv = dir.0.join("tall_and_wide.csv");
+    let cols = 40usize;
+    let rows = 60usize;
+    let mut text = String::new();
+    for c in 0..cols {
+        if c > 0 {
+            text.push(',');
+        }
+        text.push_str(&format!("col_{c:02}"));
+    }
+    text.push('\n');
+    for r in 0..rows {
+        for c in 0..cols {
+            if c > 0 {
+                text.push(',');
+            }
+            let val = ((r + c * 3) % 30) + 1;
+            text.push_str(&format!("{val}"));
+        }
+        text.push('\n');
+    }
+    std::fs::write(&csv, text).expect("tall_and_wide csv writes");
+
+    let mut grid_live = Live::open_path(&csv, DEFAULT_SCREEN);
+    grid_live.click_first_grid();
+    assert_eq!(grid_live.app.canvas_holds().view(), Some(NodeView::Grid));
+    assert_eq!(grid_live.app.drawn_grid_layout(), GridLayout::Rows);
+
+    let node_pane = *grid_live
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("NodeView::Grid drew grid pane");
+    assert!(node_pane.body.width() >= 900.0);
+    let node_table_before = grid_live
+        .doc()
+        .grid_drawn()
+        .expect("NodeView::Grid drew rows table")
+        .clone();
+    let node_list_before = grid_live.list().clone();
+    assert!((node_list_before.heading.rect.width() - 340.0).abs() < 1.0);
+    assert_eq!(node_list_before.lines[0].column, "col_00");
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&grid_live.ctx, "NodeView::Grid side list"),
+        None
+    );
+
+    // Opening col_00 in NodeView::Grid stacks receipt above tile cleanly.
+    let first_line = grid_live.line_of("col_00");
+    grid_live.click(first_line.name_rect.center());
+    let first_open = grid_live
+        .list()
+        .open_rows
+        .first()
+        .expect("col_00 chart row opened")
+        .clone();
+    assert!(first_open.stacked);
+    grid_live.click(grid_live.line_of("col_00").name_rect.center());
+
+    // Wheel over the side list scrolls the side list without scrolling the rows table.
+    let list_before_tiles = grid_live.list().tiles_drawn.clone();
+    let min_row_before = node_table_before
+        .row_cells
+        .iter()
+        .map(|(r, ..)| *r)
+        .min()
+        .unwrap_or(0);
+    let side_center = egui::pos2(
+        node_list_before.heading.rect.center().x,
+        node_pane.body.center().y,
+    );
+    grid_live.scroll_at(side_center, -240.0, 5);
+    assert_ne!(
+        grid_live.list().tiles_drawn,
+        list_before_tiles,
+        "wheel over side list did not scroll side list"
+    );
+    let min_row_after_side_wheel = grid_live
+        .doc()
+        .grid_drawn()
+        .expect("rows")
+        .row_cells
+        .iter()
+        .map(|(r, ..)| *r)
+        .min()
+        .unwrap_or(0);
+    assert_eq!(
+        min_row_after_side_wheel, min_row_before,
+        "wheel over side list scrolled the rows table beside it"
+    );
+
+    // Wheel over the rows table scrolls the rows table without scrolling the side list.
+    let list_after_side_wheel = grid_live.list().tiles_drawn.clone();
+    let rows_center = egui::pos2(
+        egui::lerp(
+            node_pane.body.left()..=node_list_before.heading.rect.left(),
+            0.5,
+        ),
+        node_pane.body.center().y,
+    );
+    grid_live.scroll_at(rows_center, -300.0, 6);
+    assert_eq!(
+        grid_live.list().tiles_drawn,
+        list_after_side_wheel,
+        "wheel over rows table moved the side list"
+    );
+    let max_row_after_rows_wheel = grid_live
+        .doc()
+        .grid_drawn()
+        .expect("rows")
+        .row_cells
+        .iter()
+        .map(|(r, ..)| *r)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_row_after_rows_wheel > 15,
+        "wheel over rows table did not advance rows (max row = {max_row_after_rows_wheel})"
+    );
+}
+
+#[test]
+fn a_narrow_rows_pane_draws_rows_alone() {
+    assert!((SIDE_LIST_FROM - 900.0).abs() < f32::EPSILON);
+    assert!((SIDE_LIST_WIDTH - 340.0).abs() < f32::EPSILON);
+
+    let mut live = Live::open_housing(DEFAULT_SCREEN);
+    assert_eq!(live.app.drawn_grid_layout(), GridLayout::Rows);
+
+    let grid_pane = live
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("first screen drew grid pane");
+    assert!(
+        grid_pane.body.width() < SIDE_LIST_FROM,
+        "default split grid body should be < {SIDE_LIST_FROM}pt, got {}",
+        grid_pane.body.width()
+    );
+    assert!(live.doc().grid_drawn().is_some());
+    assert!(
+        live.doc().column_list_drawn.is_none(),
+        "narrow rows pane must not draw the side list"
+    );
+    assert!(live.doc().column_heading_strip.is_none());
+    assert!(live.doc().grid_scale_switch.is_none());
+
+    // Narrow NodeView::Grid below SIDE_LIST_FROM also draws rows alone without side list.
+    live.click_first_grid();
+    live.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1050.0, 900.0));
+    live.settle();
+    let narrow_node_pane = live
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("narrow NodeView::Grid drew grid pane");
+    assert!(
+        narrow_node_pane.body.width() < SIDE_LIST_FROM,
+        "narrow NodeView::Grid body should be < {SIDE_LIST_FROM}pt, got {}",
+        narrow_node_pane.body.width()
+    );
+    assert!(live.doc().grid_drawn().is_some());
+    assert!(
+        live.doc().column_list_drawn.is_none(),
+        "narrow NodeView::Grid must not draw the side list"
+    );
+}
+
+#[test]
+fn a_brush_on_the_side_list_narrows_the_rows_beside_it() {
+    let mut live = Live::open_housing(WIDE_SPLIT_SCREEN);
+    assert_eq!(live.app.drawn_grid_layout(), GridLayout::Rows);
+    assert_eq!(live.doc().grid_drawn().expect("rows").rows, 240);
+
+    let income = live.line_of("median_income");
+    live.brush(income.spark_rect, 0.30, 0.62);
+
+    assert!(
+        live.list().open_rows.is_empty(),
+        "brushing side-list sparkline must not toggle line open"
+    );
+    let (lo, hi) = committed_interval(live.doc(), "median_income");
+    let values = fixture_column("median_income");
+    let inside = values.iter().filter(|v| (lo..=hi).contains(v)).count();
+    assert!(inside > 0 && inside < 240);
+
+    assert_eq!(
+        live.doc().grid_drawn().expect("narrowed rows").rows,
+        inside as u64,
+        "rows beside side list did not narrow to selected count"
+    );
+    assert_eq!(
+        live.doc().composed.rows,
+        Some(brightfield_shell::pipeline::RowCount {
+            selected: inside as u64,
+            total: 240,
+        })
+    );
+
+    // Also test brushing the side list in spine NodeView::Grid (1440x900).
+    let mut node_live = Live::open_housing(DEFAULT_SCREEN);
+    node_live.click_first_grid();
+    assert_eq!(node_live.app.canvas_holds().view(), Some(NodeView::Grid));
+    assert_eq!(node_live.app.drawn_grid_layout(), GridLayout::Rows);
+    assert_eq!(node_live.doc().grid_drawn().expect("node rows").rows, 240);
+
+    let node_income = node_live.line_of("median_income");
+    node_live.brush(node_income.spark_rect, 0.30, 0.62);
+    let (n_lo, n_hi) = committed_interval(node_live.doc(), "median_income");
+    let n_inside = values.iter().filter(|v| (n_lo..=n_hi).contains(v)).count();
+    assert!(n_inside > 0 && n_inside < 240);
+    assert_eq!(
+        node_live
+            .doc()
+            .grid_drawn()
+            .expect("narrowed node rows")
+            .rows,
+        n_inside as u64,
+        "NodeView::Grid rows beside side list did not narrow to selected count"
+    );
+}
+
+#[test]
+fn the_side_list_follows_the_documents_sort() {
+    let mut live = Live::open_housing(WIDE_SPLIT_SCREEN);
+    assert_eq!(live.app.drawn_grid_layout(), GridLayout::Rows);
+
+    let initial: Vec<&str> = live
+        .list()
+        .lines
+        .iter()
+        .map(|l| l.column.as_str())
+        .collect();
+    assert_eq!(initial, housing_tile_order());
+
+    // Click `name` heading directly on the side list -> updates document sort and side list order.
+    let name_heading = live
+        .list()
+        .heading
+        .headings
+        .iter()
+        .find(|(f, _)| *f == SortField::Name)
+        .expect("Name heading")
+        .1;
+    live.click(name_heading.center());
+    assert_eq!(
+        live.app.grid_sort(),
+        brightfield_shell::app::GridSort {
+            field: SortField::Name,
+            descending: false,
+        }
+    );
+
+    let mut expected_alpha = housing_tile_order();
+    expected_alpha.sort_by_key(|c| c.to_ascii_lowercase());
+    let side_after_name: Vec<String> = live.list().lines.iter().map(|l| l.column.clone()).collect();
+    assert_eq!(side_after_name, expected_alpha);
+
+    // Switch to List mode -> keeps the same document sort, then sort by Median there.
+    live.throw(GridLayout::List);
+    assert_eq!(
+        live.app.grid_sort(),
+        brightfield_shell::app::GridSort {
+            field: SortField::Name,
+            descending: false,
+        }
+    );
+    let median_heading = live
+        .list()
+        .heading
+        .headings
+        .iter()
+        .find(|(f, _)| *f == SortField::Median)
+        .expect("Median heading")
+        .1;
+    live.click(median_heading.center());
+    let list_median_order: Vec<String> =
+        live.list().lines.iter().map(|l| l.column.clone()).collect();
+    assert_ne!(list_median_order, expected_alpha);
+
+    // Switch back to Rows -> side list follows the document's new Median sort.
+    live.throw(GridLayout::Rows);
+    let side_median_order: Vec<String> =
+        live.list().lines.iter().map(|l| l.column.clone()).collect();
+    assert_eq!(side_median_order, list_median_order);
+
+    // Also verify the side list shares the document's scale choice (`GridScale::Linear`).
+    let dir = TempDir::new("side-list-scale");
+    let csv = dir.0.join("skewed_side.csv");
+    let mut body = String::from("baseline,skewed,other\n");
+    for i in 0..80 {
+        let base = 10.0 + f64::from(i);
+        let skewed = match i {
+            78 => 5000.0,
+            79 => 10000.0,
+            _ => 1.0 + f64::from(i % 4),
+        };
+        let other = 20.0 + f64::from(i % 10);
+        body.push_str(&format!("{base:.1},{skewed:.1},{other:.1}\n"));
+    }
+    std::fs::write(&csv, body).expect("skewed_side csv writes");
+
+    let mut scale_live = Live::open_path(&csv, WIDE_SPLIT_SCREEN);
+    assert_eq!(scale_live.app.drawn_grid_layout(), GridLayout::Rows);
+    let skewed_plot = scale_live.plot_index_of("skewed");
+    assert!(
+        matches!(
+            scale_live.doc().composed.plots[skewed_plot]
+                .scales
+                .get(brightfield_render::channel::Channel::X),
+            Some(Scale::Log { .. })
+        ),
+        "side list under Auto should resolve skewed column to Log"
+    );
+
+    // Switch to List, pick Linear, then return to Rows -> side list shares Linear.
+    scale_live.throw(GridLayout::List);
+    let linear_rect = scale_live
+        .doc()
+        .grid_scale_switch
+        .as_ref()
+        .expect("List header drew scale switch")
+        .states
+        .iter()
+        .find(|(s, _)| *s == brightfield_shell::app::GridScale::Linear)
+        .expect("linear option")
+        .1;
+    scale_live.click(linear_rect.center());
+    scale_live.throw(GridLayout::Rows);
+    assert_eq!(
+        scale_live.app.grid_scale(),
+        brightfield_shell::app::GridScale::Linear
+    );
+    assert!(
+        matches!(
+            scale_live.doc().composed.plots[skewed_plot]
+                .scales
+                .get(brightfield_render::channel::Channel::X),
+            Some(Scale::Linear { .. })
+        ),
+        "side list did not share the document's remembered Linear scale"
+    );
 }
