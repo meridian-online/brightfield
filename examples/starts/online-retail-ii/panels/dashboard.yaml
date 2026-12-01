@@ -67,6 +67,8 @@ hconcat:
       - mark: geo
         data: { from: retail_orders_countries, filter: "iso_a3 <> 'ATA'", filterBy: $sel }
         fill: { count: }
+        stroke: "var(--plot-background)"
+        strokeWidth: 0.5
         tip: true
       - select: toggle
         as: $sel

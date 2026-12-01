@@ -293,6 +293,8 @@ fn choosing_it_writes_the_sources_the_join_and_a_plain_mosaic_plot() {
             .is_some_and(|m| m.contains_key("count")),
         "{block}"
     );
+    assert_eq!(layers[1]["stroke"], "var(--plot-background)");
+    assert_eq!(layers[1]["strokeWidth"], 0.5);
     assert_eq!(layers[1]["tip"], true);
     assert!(layers[1].get("geometry").is_none(), "the default geometry");
     assert_eq!(layers[2]["select"], "toggle");

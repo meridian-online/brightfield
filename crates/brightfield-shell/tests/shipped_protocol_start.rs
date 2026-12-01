@@ -978,7 +978,7 @@ const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::ONLINE_RETAIL,
         3,
-        "bb541feb90809cddf8499c6c5e5b8ffee6694a5eaa8428130aa5036669b7d056",
+        "30e01bedf39cdfc29eb908c59184077b31f0242018f20e030ee40f17cd982e9c",
     ),
     (
         starts::EPOCH_AI_MODELS,

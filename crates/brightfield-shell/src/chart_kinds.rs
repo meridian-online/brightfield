@@ -797,6 +797,8 @@ pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&
             let _ = writeln!(out, "      fill: {{ count: }}");
         }
     }
+    let _ = writeln!(out, "      stroke: \"{BACKDROP_STROKE}\"");
+    let _ = writeln!(out, "      strokeWidth: 0.5");
     let _ = writeln!(out, "      tip: true");
     let _ = writeln!(out, "    - select: toggle");
     let _ = writeln!(out, "      as: ${SELECTION}");
