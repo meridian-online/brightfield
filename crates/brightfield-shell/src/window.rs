@@ -20773,6 +20773,9 @@ impl MeridianApp {
         }
         if let Some(landing) = landing {
             self.land_shipped_run(ctx, landing, &finished);
+            if self.holds_protocol(&dir, &protocol) {
+                self.settle_console_log(pending.step_lines, &finished);
+            }
             // After the landing, which may have gone back to the door and so taken down the
             // banners of the document it left, or read the start's models again.
             self.say_refused(Ask::Now);
@@ -20788,18 +20791,7 @@ impl MeridianApp {
             }
             // A run landed, so the run records the rails read have moved.
             self.refresh_agent_protocol();
-            self.protocol.doc.model.clear_step_lines();
-            for line in pending.step_lines {
-                self.protocol.doc.model.push_step_line(line);
-            }
-            if finished.record.is_none() {
-                self.protocol
-                    .doc
-                    .model
-                    .set_unrecorded_run_log(finished.log.clone());
-            } else {
-                self.protocol.doc.model.set_run_log(finished.log.clone());
-            }
+            self.settle_console_log(pending.step_lines, &finished);
             // The refresh read the models again, so their refusals are read again too.
             self.say_refused(Ask::Now);
             self.note_run_refusal(&finished);
@@ -20862,16 +20854,25 @@ impl MeridianApp {
         // The Protocol was laid out again above, which read its refused models afresh, so the
         // run's own refusal is noted again on top of them.
         self.note_run_refusal(&finished);
+        self.settle_console_log(pending.step_lines, &finished);
+        ctx.request_repaint();
+    }
+
+    /// Put a finished run's live step lines ahead of its captured output on
+    /// the currently held Protocol model, ending the live streaming state.
+    fn settle_console_log(&mut self, step_lines: Vec<String>, finished: &crate::run::Finished) {
         self.protocol.doc.model.clear_step_lines();
-        for line in pending.step_lines {
+        for line in step_lines {
             self.protocol.doc.model.push_step_line(line);
         }
         if finished.record.is_none() {
-            self.protocol.doc.model.set_unrecorded_run_log(finished.log);
+            self.protocol
+                .doc
+                .model
+                .set_unrecorded_run_log(finished.log.clone());
         } else {
-            self.protocol.doc.model.set_run_log(finished.log);
+            self.protocol.doc.model.set_run_log(finished.log.clone());
         }
-        ctx.request_repaint();
     }
 
     /// Land a shipped Protocol start whose run has finished: on a success, its
