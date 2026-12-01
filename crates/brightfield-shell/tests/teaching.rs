@@ -287,3 +287,31 @@ fn a_command_chosen_from_the_mark_menu_teaches_its_key() {
         Some(format!("Zoom in \u{b7} next time, press {key}").as_str())
     );
 }
+
+#[test]
+fn a_refused_run_teaches_nothing() {
+    let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+    let inputs = brightfield_shell::protocol::load_protocol_offline(
+        spec.to_str().expect("utf-8 fixture path"),
+    )
+    .expect("load offline protocol");
+    let boot = brightfield_shell::window::Boot::protocol(
+        inputs,
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    );
+    let mut win = Window::open_with_runner(boot, None);
+
+    // Click Run in the title band with no runner configured: the run is
+    // refused and must not advertise its key in the status band.
+    let run = win.app.run_control_rect().expect("the title band drew Run");
+    win.click(run.center());
+    assert_eq!(win.app.teaching(), None);
+    assert_eq!(status_band_teaching_sentence(&win), None);
+
+    // The menu route through `apply` also refuses and teaches nothing.
+    win.choose("run-protocol");
+    assert_eq!(win.applied, Vec::<&str>::new());
+    assert_eq!(win.app.teaching(), None);
+}

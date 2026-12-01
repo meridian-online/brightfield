@@ -9957,8 +9957,9 @@ impl MeridianApp {
         // reason the band returns what was asked of it rather than doing it.
         if bar.run {
             let dispatch = self.dispatch_context();
-            self.run_protocol(&ctx);
-            self.teach_for_verb(&ctx, RUN_PROTOCOL, dispatch);
+            if self.run_protocol(&ctx) {
+                self.teach_for_verb(&ctx, RUN_PROTOCOL, dispatch);
+            }
         }
         if bar.activity {
             let dispatch = self.dispatch_context();
@@ -16006,7 +16007,7 @@ impl MeridianApp {
                 // worker and later replaces the Protocol document, none of
                 // which either document's model can do to itself.
                 Request::Verb(verb) if verb.as_str() == RUN_PROTOCOL => {
-                    self.run_protocol(ctx);
+                    taken = self.run_protocol(ctx);
                 }
                 // The ribbon's verbs are the window's: the ribbon is chrome, which
                 // neither document's model draws.
