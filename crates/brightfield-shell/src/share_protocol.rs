@@ -1,8 +1,8 @@
 //! What each of a Protocol's sources would do on another Mac.
 //!
-//! Before Share writes a Protocol archive, [`plan`] inspects every place the archive opener checks
-//! (the manifest's database, dotenv list, and step SQL paths, every `.sql` file's literals,
-//! `.sources.json`, and each `datapackage.json`, plus fetch operators) and classifies each source
+//! Before Share writes a Protocol archive, [`plan`] inspects the places the archive opener checks
+//! (the manifest's database, dotenv list, and step SQL paths, `.sql` file literals,
+//! `.sources.json`, and `datapackage.json` files, plus fetch operators) and classifies each source
 //! into a [`Fate`]: a remote [`Fate::Reference`] travels unchanged, a file inside the folder up to
 //! [`SEED_LIMIT`] [`Fate::Travels`], a small file outside the folder (or reached through an
 //! absolute path, `..`, or a symlink that leaves the folder) is [`Fate::BringIn`], and any local
@@ -429,9 +429,10 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
     }
 }
 
-/// Scan one SQL file for input sources and also check every literal `protocol_archive::file_literals`
-/// checks (such as `COPY ... TO`, `EXPORT DATABASE`, or named options carrying an outside path) so
-/// Share never approves a Protocol the archive opener would refuse.
+/// Scan one SQL file for input sources and also check literals `protocol_archive::file_literals`
+/// finds (such as `COPY ... TO`, `EXPORT DATABASE`, or named options carrying an outside path;
+/// `an_outside_copy_output_or_step_sql_is_a_blocker`) so Share refuses a Protocol the archive
+/// opener would refuse.
 fn collect_sql_file(
     canonical_dir: &Path,
     sql_path: &Path,
@@ -608,8 +609,8 @@ fn classify_uri(raw: &str) -> SourceKind<'_> {
 
 /// Classify a single source string `raw`, interpreted relative to `base` inside `canonical_dir`.
 ///
-/// `allow_missing_inside` is `true` only for the manifest's `db:` field, which names the
-/// Protocol's own working database and may not exist before its first run.
+/// `allow_missing_inside` is set for the manifest's `db:` field, which names the Protocol's own
+/// working database and may not exist before its first run.
 fn classify_source(
     canonical_dir: &Path,
     base: &Path,
