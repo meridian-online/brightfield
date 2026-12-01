@@ -408,10 +408,12 @@ const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
 )];
 const NEEDS_SAVE_ROWS_CSV: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::NodeRows)),
+    Requirement::of(Need::Condition(Condition::Trusted)),
     Requirement::of(Need::Condition(Condition::NodeRun)),
 ];
 const NEEDS_SAVE_ROWS_EXCEL: &[Requirement] = &[
     Requirement::of(Need::Selected(Selected::NodeRows)),
+    Requirement::of(Need::Condition(Condition::Trusted)),
     Requirement::of(Need::Condition(Condition::NodeRun)),
     Requirement::of(Need::Condition(Condition::RowsFitASheet)),
 ];
@@ -922,8 +924,8 @@ pub fn registry() -> Vec<VerbEntry> {
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 4, motor_note: "cmd-shift-e = export (Figma); cmd-e is taken by toggle-focus" }),
         },
         // The rows of the focused table or view, saved from the last run's
-        // database as an Excel workbook or CSV. Unbound; reached from Share
-        // and the palette.
+        // database as an Excel workbook or CSV. Unbound; reached from the
+        // command palettes.
         VerbEntry {
             longname: "save-rows-excel",
             label: "Save as Excel",

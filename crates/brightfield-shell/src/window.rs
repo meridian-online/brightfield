@@ -20925,6 +20925,20 @@ impl MeridianApp {
             ctx.request_repaint();
             return;
         };
+        // Exporting runs `COPY (SELECT * FROM <table>)` in DuckDB (and may
+        // load the `excel` extension), so an untrusted or restricted Protocol
+        // is refused before touching its database.
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        }
         let target = self
             .held_protocol_dir()
             .filter(|_| self.protocol.doc.model.node_has_run(&table_node))
@@ -27183,8 +27197,10 @@ mod tests {
             (COPY_CHART_PICTURE, Need::Selected(Selected::Chart)),
             (EXPORT_CHART_PICTURE, Need::Selected(Selected::Chart)),
             (SAVE_ROWS_CSV, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_CSV, Need::Condition(Condition::Trusted)),
             (SAVE_ROWS_CSV, Need::Condition(Condition::NodeRun)),
             (SAVE_ROWS_EXCEL, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::Trusted)),
             (SAVE_ROWS_EXCEL, Need::Condition(Condition::NodeRun)),
             (SAVE_ROWS_EXCEL, Need::Condition(Condition::RowsFitASheet)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),

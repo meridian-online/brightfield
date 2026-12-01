@@ -296,3 +296,66 @@ fn excel_waits_for_sheet_limit_while_csv_stays_available() {
         "XLSX_MAX_ROWS data rows fit an Excel sheet"
     );
 }
+
+#[test]
+fn a_restricted_protocol_refuses_to_save_rows_until_trusted() {
+    let dir = fixture_dir("restricted");
+    let exports = dir.join("out");
+    let csv = dir.join("harbour.csv");
+    std::fs::write(&csv, "station,reading\nnorth,12\nsouth,31\n").expect("fixture csv");
+
+    let mut win = window_over_data_file(&csv, exports.clone());
+    run_and_wait(&mut win);
+    assert_eq!(
+        win.app.availability_of(SAVE_ROWS_CSV),
+        Some(Availability::Available),
+        "trusted ran Protocol can save rows before untrusting"
+    );
+
+    // Keep an unsaved filter edit, then untrust and press Escape to stay on
+    // the table without reopening: the window still focuses the ran table
+    // (NodeRows and NodeRun are met), while Trusted is revoked.
+    win.choose("show-grid");
+    assert!(
+        scenes::arrange(&mut win, Need::Selected(Selected::GridCell)),
+        "could not click a cell in the grid"
+    );
+    win.press("w");
+    win.key(egui::Key::Enter);
+    win.settle();
+    win.choose("untrust-protocol");
+    win.key(egui::Key::Escape);
+    win.settle();
+
+    assert!(
+        win.app
+            .node_in_focus()
+            .as_ref()
+            .and_then(|f| f.table())
+            .is_some(),
+        "the untrusted Protocol still focuses its table"
+    );
+    assert_eq!(
+        win.app.availability_of(SAVE_ROWS_CSV),
+        Some(Availability::Missing(
+            "Save as CSV needs the Protocol trusted: trust it from the band over its canvas."
+                .to_owned()
+        ))
+    );
+    assert_eq!(
+        win.app.availability_of(SAVE_ROWS_EXCEL),
+        Some(Availability::Missing(
+            "Save as Excel needs the Protocol trusted: trust it from the band over its canvas."
+                .to_owned()
+        ))
+    );
+
+    // Performing either verb while untrusted refuses without writing anything.
+    win.choose(SAVE_ROWS_CSV);
+    win.choose(SAVE_ROWS_EXCEL);
+    assert!(
+        !exports.exists(),
+        "untrusted Protocol should write no files into {}",
+        exports.display()
+    );
+}
