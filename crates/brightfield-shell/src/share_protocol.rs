@@ -290,33 +290,71 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         check_manifest_db(&canonical_dir, db, &mut produced, &mut builder);
     }
 
-    // Walk manifest steps first: operator steps declare remote URLs and intermediate outputs, and
-    // SQL steps name their model files in execution order. Each step's `sql:` path is also checked
-    // against the Protocol folder, as `protocol_archive` checks it on unpack.
+    // Collect all SQL files upfront so cross-file writes to an attached inside database are visible
+    // when classifying an `ATTACH` in an earlier step.
+    let mut sql_texts: HashMap<PathBuf, String> = HashMap::new();
+    let mut step_sql_paths: Vec<Option<PathBuf>> = Vec::with_capacity(manifest.steps.len());
     let mut seen_sql = HashSet::new();
     for step in &manifest.steps {
-        collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
-        if let Some(sql_rel) = &step.sql {
-            check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
-            if let Some(sql_path) = resolve_sql_file(&canonical_dir, sql_rel) {
-                if seen_sql.insert(sql_path.clone()) {
-                    collect_sql_file(&canonical_dir, &sql_path, &mut produced, &mut builder)?;
-                }
+        let resolved_sql = step
+            .sql
+            .as_deref()
+            .and_then(|sql_rel| resolve_sql_file(&canonical_dir, sql_rel));
+        if let Some(sql_path) = &resolved_sql {
+            if seen_sql.insert(sql_path.clone()) {
+                let text = std::fs::read_to_string(sql_path)
+                    .map_err(|e| format!("{}: {e}", sql_path.display()))?;
+                sql_texts.insert(sql_path.clone(), text);
             }
         }
+        step_sql_paths.push(resolved_sql);
     }
 
-    // Also scan any remaining `.sql` files in the folder that the archive opener would inspect.
     let mut extra_sql = Vec::new();
     collect_files_by_predicate(&canonical_dir, &canonical_dir, &mut extra_sql, |path| {
         path.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
     });
     extra_sql.sort();
+    let mut remaining_sql = Vec::new();
     for sql_path in extra_sql {
         let canonical = sql_path.canonicalize().unwrap_or(sql_path);
         if seen_sql.insert(canonical.clone()) {
-            collect_sql_file(&canonical_dir, &canonical, &mut produced, &mut builder)?;
+            let text = std::fs::read_to_string(&canonical)
+                .map_err(|e| format!("{}: {e}", canonical.display()))?;
+            sql_texts.insert(canonical.clone(), text);
+            remaining_sql.push(canonical);
+        }
+    }
+
+    let all_sql: String = sql_texts
+        .values()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n;\n");
+
+    // Walk manifest steps in execution order: operator steps declare remote URLs, local inputs,
+    // and intermediate outputs, and SQL steps name their model files. Each step's `sql:` path is
+    // also checked against the Protocol folder, as `protocol_archive` checks it on unpack.
+    let mut processed_sql = HashSet::new();
+    for (step, sql_path) in manifest.steps.iter().zip(step_sql_paths) {
+        collect_operator_step(&canonical_dir, step, &mut produced, &mut builder);
+        if let Some(sql_rel) = &step.sql {
+            check_step_sql_path(&canonical_dir, sql_rel, &mut builder);
+        }
+        if let Some(sql_path) = sql_path {
+            if processed_sql.insert(sql_path.clone()) {
+                if let Some(text) = sql_texts.get(&sql_path) {
+                    collect_sql_text(&canonical_dir, text, &all_sql, &mut produced, &mut builder);
+                }
+            }
+        }
+    }
+
+    // Also scan any remaining `.sql` files in the folder that the archive opener would inspect.
+    for sql_path in remaining_sql {
+        if let Some(text) = sql_texts.get(&sql_path) {
+            collect_sql_text(&canonical_dir, text, &all_sql, &mut produced, &mut builder);
         }
     }
 
@@ -399,7 +437,8 @@ fn classify_credentials(canonical_dir: &Path, dotenvs: &[String]) -> Vec<Credent
     out
 }
 
-/// Record remote URLs and local intermediate outputs declared by an operator step's `with:`.
+/// Record remote URLs, local inputs, and local intermediate outputs declared by an operator step's
+/// `with:` (`operator_inputs_and_produces_are_classified`).
 fn collect_operator_step(
     canonical_dir: &Path,
     step: &arc::spec::Step,
@@ -429,29 +468,96 @@ fn collect_operator_step(
             builder.push_remote(base_url);
         }
     }
-    if let Some(archive) = with.get("archive").and_then(serde_yaml::Value::as_str) {
-        classify_source(canonical_dir, Path::new(""), archive, produced, builder);
+
+    // Operator script paths live in `arcform.yaml` rather than SQL, so an outside script cannot
+    // be brought into `data/` and is refused as a blocker.
+    if let Some(script) = with.get("script").and_then(serde_yaml::Value::as_str) {
+        let candidate = expand_local_path(script, canonical_dir, Path::new(""));
+        let outside = absolute_local(script)
+            || escapes(Path::new(""), script)
+            || !stays_inside_after_symlinks(canonical_dir, &candidate);
+        if outside {
+            builder.push_refused(format!("{script} is outside the Protocol's folder."));
+        } else {
+            classify_source(canonical_dir, Path::new(""), script, produced, builder);
+        }
+    }
+
+    for key in ["archive", "model", "parquet", "schema", "overrides"] {
+        if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
+            classify_source(canonical_dir, Path::new(""), path, produced, builder);
+        }
+    }
+
+    if let Some(reads) = with.get("reads") {
+        match reads {
+            serde_yaml::Value::String(path) => {
+                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+            }
+            serde_yaml::Value::Sequence(items) => {
+                for path in items.iter().filter_map(serde_yaml::Value::as_str) {
+                    classify_source(canonical_dir, Path::new(""), path, produced, builder);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(inputs) = with.get("inputs").and_then(serde_yaml::Value::as_sequence) {
+        for input in inputs {
+            if let Some(path) = input.get("path").and_then(serde_yaml::Value::as_str) {
+                classify_source(canonical_dir, Path::new(""), path, produced, builder);
+            }
+        }
     }
 
     for key in ["out", "to", "dest"] {
-        let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) else {
-            continue;
-        };
-        if matches!(classify_uri(target), SourceKind::Remote(_))
-            || absolute_local(target)
-            || escapes(Path::new(""), target)
-        {
-            continue;
+        if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
+            record_produced_target(
+                canonical_dir,
+                target,
+                key == "dest" && op_base == "archive_extract",
+                produced,
+            );
         }
-        let resolved = resolve_with_symlinks(&canonical_dir.join(target));
-        if !resolved.starts_with(canonical_dir) {
-            continue;
+    }
+
+    if let Some(produces) = with.get("produces") {
+        match produces {
+            serde_yaml::Value::String(target) => {
+                record_produced_target(canonical_dir, target, false, produced);
+            }
+            serde_yaml::Value::Sequence(items) => {
+                for target in items.iter().filter_map(serde_yaml::Value::as_str) {
+                    record_produced_target(canonical_dir, target, false, produced);
+                }
+            }
+            _ => {}
         }
-        if key == "dest" && (op_base == "archive_extract" || resolved.is_dir()) {
-            produced.dirs.push(resolved);
-        } else {
-            produced.files.insert(resolved);
-        }
+    }
+}
+
+/// Add an inside, non-remote operator output path to `produced`.
+fn record_produced_target(
+    canonical_dir: &Path,
+    target: &str,
+    force_dir: bool,
+    produced: &mut Produced,
+) {
+    if matches!(classify_uri(target), SourceKind::Remote(_))
+        || absolute_local(target)
+        || escapes(Path::new(""), target)
+    {
+        return;
+    }
+    let resolved = resolve_with_symlinks(&canonical_dir.join(target));
+    if !resolved.starts_with(canonical_dir) {
+        return;
+    }
+    if force_dir || resolved.is_dir() {
+        produced.dirs.push(resolved);
+    } else {
+        produced.files.insert(resolved);
     }
 }
 
@@ -474,15 +580,14 @@ fn resolve_sql_file(canonical_dir: &Path, sql_rel: &str) -> Option<PathBuf> {
 /// `EXPORT DATABASE`, or named options carrying an outside path;
 /// `an_outside_copy_output_or_step_sql_is_a_blocker`) so Share refuses a Protocol the archive
 /// opener would refuse.
-fn collect_sql_file(
+fn collect_sql_text(
     canonical_dir: &Path,
-    sql_path: &Path,
+    text: &str,
+    all_sql: &str,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
-) -> Result<(), String> {
-    let text =
-        std::fs::read_to_string(sql_path).map_err(|e| format!("{}: {e}", sql_path.display()))?;
-    let refs = sql_file_refs(&text);
+) {
+    let refs = sql_file_refs(text);
     let mut handled: HashSet<String> = HashSet::new();
 
     for file_ref in refs {
@@ -521,7 +626,7 @@ fn collect_sql_file(
                     &path,
                     read_only,
                     alias.as_deref(),
-                    &text,
+                    all_sql,
                     produced,
                     builder,
                 );
@@ -529,7 +634,7 @@ fn collect_sql_file(
         }
     }
 
-    for literal in file_literals(&text) {
+    for literal in file_literals(text) {
         if handled.contains(literal.as_str()) {
             continue;
         }
@@ -546,7 +651,6 @@ fn collect_sql_file(
             builder.push_refused(format!("{literal} is outside the Protocol's folder."));
         }
     }
-    Ok(())
 }
 
 /// Classify an `ATTACH` target: a writable inside database that does not yet exist or is written to
@@ -2463,6 +2567,82 @@ mod tests {
             ro_plan.blocker(),
             Some("data/missing.duckdb can't be found.".to_string())
         );
+    }
+
+    #[test]
+    fn operator_inputs_and_produces_are_classified() {
+        let temp = tempfile::tempdir().expect("tempdir");
+
+        // `uv@1` producing a Parquet file read by a later SQL step.
+        let prod_dir = temp.path().join("uv_produces_proto");
+        write_file(&prod_dir.join("scripts/build.py"), b"print('ok')\n");
+        write_file(&prod_dir.join("data/in.csv"), b"x\n1\n");
+        write_file(
+            &prod_dir.join("models/01_read.sql"),
+            b"SELECT * FROM read_parquet('build/summary.parquet');",
+        );
+        write_file(
+            &prod_dir.join("arcform.yaml"),
+            b"name: uv_produces_proto\nengine: duckdb\nsteps:\n  - name: run_uv\n    op: uv@1\n    with:\n      script: scripts/build.py\n      sha256: \"0000000000000000000000000000000000000000000000000000000000000000\"\n      reads:\n        - data/in.csv\n      produces:\n        - build/summary.parquet\n  - name: read_out\n    sql: models/01_read.sql\n",
+        );
+
+        let before_run = plan(&prod_dir).expect("plan succeeds before run");
+        assert_eq!(before_run.blocker(), None);
+        assert_eq!(before_run.sources.len(), 2);
+        assert_eq!(before_run.sources[0].label, "scripts/build.py");
+        assert_eq!(before_run.sources[0].fate, Fate::Travels);
+        assert_eq!(before_run.sources[1].label, "data/in.csv");
+        assert_eq!(before_run.sources[1].fate, Fate::Travels);
+
+        write_sized_file(&prod_dir.join("build/summary.parquet"), SEED_LIMIT + 1024);
+        let after_run = plan(&prod_dir).expect("plan succeeds after run");
+        assert_eq!(after_run.blocker(), None);
+        assert_eq!(after_run.sources.len(), 2);
+
+        // `uv@1` referencing a script outside the folder and a readable file outside the folder.
+        let outside_script = temp.path().join("scripts/emit.py");
+        let outside_lookup = temp.path().join("shared/lookup.csv");
+        write_file(&outside_script, b"print('hi')\n");
+        write_file(&outside_lookup, b"k,v\n1,a\n");
+
+        let outside_dir = temp.path().join("uv_outside_proto");
+        write_file(
+            &outside_dir.join("arcform.yaml"),
+            b"name: uv_outside_proto\nengine: duckdb\nsteps:\n  - name: run_uv\n    op: uv@1\n    with:\n      script: ../scripts/emit.py\n      sha256: \"0000000000000000000000000000000000000000000000000000000000000000\"\n      reads:\n        - ../shared/lookup.csv\n      produces:\n        - build/out.parquet\n",
+        );
+        let outside_plan = plan(&outside_dir).expect("plan succeeds");
+        assert_eq!(
+            outside_plan.blocker(),
+            Some("../scripts/emit.py is outside the Protocol's folder.".to_string())
+        );
+        assert_eq!(outside_plan.to_bring_in().len(), 1);
+        assert_eq!(outside_plan.to_bring_in()[0].label, "lookup.csv");
+    }
+
+    #[test]
+    fn a_writable_attached_inside_database_written_in_a_later_model_is_produced() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("cross_file_attach_proto");
+        write_sized_file(&dir.join("build/side.duckdb"), SEED_LIMIT + 1024);
+        make_protocol(
+            &dir,
+            "cross_file_attach_proto",
+            "",
+            &[
+                (
+                    "models/01_attach.sql",
+                    "ATTACH 'build/side.duckdb' AS side;",
+                ),
+                (
+                    "models/02_write.sql",
+                    "CREATE TABLE side.items AS SELECT 1 AS id;",
+                ),
+            ],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        assert!(result.sources.is_empty(), "sources: {:?}", result.sources);
     }
 
     #[test]
