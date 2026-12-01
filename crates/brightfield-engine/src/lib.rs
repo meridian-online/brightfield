@@ -941,7 +941,8 @@ impl Engine {
                 // back on with a `SET` before a reader that is not built in.
                 // Built-in core `INSTALL` statements were blanked out above, so
                 // a source carrying one still reads as one statement here and
-                // never reaches DuckDB's disabled installer.
+                // is not sent to DuckDB's disabled installer
+                // (`managed_refuses_install_and_load_of_anything_else`).
                 // DuckDB's own parser counts them, so no quoting hides one; a
                 // text that does not parse fails below, in DuckDB's words.
                 if let Ok(count) = probe_statement_count(&sql, "source") {

@@ -12,10 +12,11 @@
 //!
 //! A standalone `INSTALL <name>` or `INSTALL <name> FROM core` of an extension
 //! in [`BUILT_IN`] is skipped rather than refused ([`skip_built_in_installs`]),
-//! matching the rule arc applies before running a Protocol's SQL step. Any
-//! other install (`FORCE INSTALL`, another repository, a `VERSION` clause, a
-//! path, or an extension outside [`BUILT_IN`]), `UPDATE EXTENSIONS`, and a
-//! `LOAD` of anything outside [`BUILT_IN`] or from a file remain refused.
+//! matching the rule arc applies before running a Protocol's SQL step. Other
+//! installs (`FORCE INSTALL`, another repository, a `VERSION` clause, a path,
+//! or an extension outside [`BUILT_IN`]), `UPDATE EXTENSIONS`, and a `LOAD` of
+//! an extension outside [`BUILT_IN`] or from a file remain refused
+//! (`built_in_sessions_skip_core_installs_of_built_ins_and_refuse_others`).
 //!
 //! Which one a session gets follows the DuckDB the engine links, as
 //! [`Extensions::linked`] says, because "built in" is a fact about that library
@@ -135,8 +136,8 @@ impl ExtensionStatement {
     /// that is not skipped (an extension outside [`BUILT_IN`], `FORCE INSTALL`,
     /// another repository, a `VERSION` or other trailing clause, or a path),
     /// an `UPDATE EXTENSIONS`, and a `LOAD` of a file or of an extension that
-    /// is not built in. A `LOAD` of a built-in extension is allowed, and does
-    /// nothing, since it is already loaded.
+    /// is not built in (`built_in_sessions_skip_core_installs_of_built_ins_and_refuse_others`).
+    /// A `LOAD` of a built-in extension is allowed because it is already loaded.
     #[must_use]
     pub fn refused_when_built_in(&self) -> bool {
         match self.verb {
