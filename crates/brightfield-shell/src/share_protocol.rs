@@ -567,9 +567,24 @@ fn collect_operator_step(
         }
     }
 
-    for key in ["archive", "model", "parquet", "schema", "overrides"] {
+    for key in [
+        "archive",
+        "model",
+        "parquet",
+        "schema",
+        "overrides",
+        "extension",
+    ] {
         if let Some(path) = with.get(key).and_then(serde_yaml::Value::as_str) {
             classify_source(canonical_dir, Path::new(""), path, produced, builder);
+        }
+    }
+
+    // `input:` names either a table (for example `parquet_export`'s `input: edgar_gleif_out`) or
+    // a file path (for example `text_embed`/`umap_project`'s `input: build/corpus.parquet`).
+    if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
+        if looks_like_operator_file(canonical_dir, input) {
+            classify_source(canonical_dir, Path::new(""), input, produced, builder);
         }
     }
 
@@ -631,6 +646,14 @@ fn collect_operator_step(
             _ => {}
         }
     }
+}
+
+/// Whether an operator `input:` string looks like a file path or URI rather than a SQL table name.
+fn looks_like_operator_file(canonical_dir: &Path, text: &str) -> bool {
+    text.contains(['/', '\\'])
+        || Path::new(text).extension().is_some()
+        || url_scheme(text).is_some()
+        || canonical_dir.join(text).exists()
 }
 
 /// Add an inside, non-remote operator output path to `produced`.
@@ -1650,6 +1673,14 @@ fn walk_dir_size(
     total: &mut u64,
     escapes_dir: &mut bool,
 ) {
+    if *total > SEED_LIMIT {
+        return;
+    }
+    if visited.len() >= MAX_GLOB_DIRS {
+        // A directory tree larger than the walk cap cannot safely travel as a seed.
+        *total = SEED_LIMIT.saturating_add(1);
+        return;
+    }
     let Ok(canonical) = dir.canonicalize() else {
         return;
     };
@@ -1660,6 +1691,9 @@ fn walk_dir_size(
         return;
     };
     for entry in entries.flatten() {
+        if *total > SEED_LIMIT {
+            return;
+        }
         let path = entry.path();
         if let Ok(sym_meta) = std::fs::symlink_metadata(&path) {
             if sym_meta.file_type().is_symlink()
@@ -1673,6 +1707,9 @@ fn walk_dir_size(
         };
         if meta.is_file() {
             *total = total.saturating_add(meta.len());
+            if *total > SEED_LIMIT {
+                return;
+            }
         } else if meta.is_dir() {
             walk_dir_size(&path, canonical_dir, visited, total, escapes_dir);
         }
@@ -2127,7 +2164,10 @@ fn copy_tail_is_directory(chars: &[char], start: usize) -> bool {
                 .iter()
                 .flat_map(|ch| ch.to_lowercase())
                 .collect();
-            if word == "partition_by" || word == "per_thread_output" {
+            if matches!(
+                word.as_str(),
+                "partition_by" | "per_thread_output" | "file_size_bytes" | "row_groups_per_file"
+            ) {
                 return true;
             }
             continue;
@@ -3304,6 +3344,49 @@ mod tests {
         let after_run = plan(&dir).expect("plan succeeds after run");
         assert_eq!(after_run.blocker(), None);
         assert_eq!(after_run.sources.len(), 1);
+    }
+
+    #[test]
+    fn operator_extension_and_input_file_and_file_size_bytes_copy_are_handled() {
+        let temp = tempfile::tempdir().expect("tempdir");
+
+        // `text_embed@1` referencing a local extension over SEED_LIMIT blocks sharing.
+        let embed_dir = temp.path().join("embed_proto");
+        write_file(&embed_dir.join("data/corpus.parquet"), b"small");
+        write_sized_file(
+            &embed_dir.join("subtoken.duckdb_extension"),
+            SEED_LIMIT + 1024,
+        );
+        write_file(
+            &embed_dir.join("arcform.yaml"),
+            b"name: embed_proto\nengine: duckdb\nsteps:\n  - name: embed\n    op: text_embed@1\n    with:\n      input: data/corpus.parquet\n      out: build/embedded.parquet\n      extension: subtoken.duckdb_extension\n      text_column: body\n",
+        );
+        let embed_plan = plan(&embed_dir).expect("plan succeeds");
+        assert_eq!(
+            embed_plan.blocker(),
+            Some("subtoken.duckdb_extension can't travel.".to_string())
+        );
+
+        // `COPY ... TO 'build/out' (FILE_SIZE_BYTES '50MB')` read back as a glob does not block.
+        let split_dir = temp.path().join("split_copy_proto");
+        make_protocol(
+            &split_dir,
+            "split_copy_proto",
+            "",
+            &[
+                (
+                    "models/01_write.sql",
+                    "COPY (SELECT 1 AS a) TO 'build/out' (FORMAT parquet, FILE_SIZE_BYTES '50MB');",
+                ),
+                (
+                    "models/02_read.sql",
+                    "SELECT * FROM read_parquet('build/out/*.parquet');",
+                ),
+            ],
+        );
+        let split_plan = plan(&split_dir).expect("plan succeeds");
+        assert_eq!(split_plan.blocker(), None);
+        assert!(split_plan.sources.is_empty());
     }
 
     #[test]
