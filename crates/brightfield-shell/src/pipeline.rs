@@ -987,8 +987,7 @@ pub struct RowCount {
 /// A country join holds each row's code and no outline: a map over it takes each outline from the
 /// countries through the relationship the Protocol's model records
 /// ([`crate::boundaries::geometry_keys`]). With that relationship gone, or the model unreadable,
-/// the layer would read an outline column the table does not have
-/// (`a_choropleth_whose_join_lost_its_relationship_says_so`).
+/// the layer would read an outline column the table does not have.
 fn unkeyed_outline_fault(
     mark: &brightfield_spec::ast::Mark,
     keys: Option<&indexmap::IndexMap<String, brightfield_sql::lower::GeometryKey>>,
