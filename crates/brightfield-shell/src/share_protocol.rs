@@ -10,17 +10,18 @@
 //! (an outside `step.sql`, an outside `COPY ... TO` or `EXPORT DATABASE`, an outside glob, or a
 //! missing local source) surface through [`SharePlan::blocker`].
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 
-use arc::spec::MANIFEST_FILENAME;
+use arc::spec::{LOG_FILENAME, MANIFEST_FILENAME};
 use brightfield_protocol::HistoryStore;
 
 use crate::discovery::MODEL_FILE;
 use crate::own_files::{relative_to, SOURCES_FILE};
 use crate::protocol_archive::{
-    absolute_local, compares, escapes, file_literals, FILE_FUNCTIONS, MAX_CHECKED_TEXT,
+    absolute_local, check_archive, compares, escapes, file_literals, Limits, FILE_FUNCTIONS,
+    MAX_CHECKED_TEXT,
 };
 use crate::protocol_panels::{panel_paths, parquet_name, protocol_tables, snapshot_tables};
 use crate::rename::{
@@ -38,7 +39,19 @@ pub const SEED_LIMIT: u64 = 10 * 1024 * 1024;
 const PACKAGE_FILE: &str = "datapackage.json";
 
 /// Folder inside an archived Protocol that carries its panels' Parquet results.
-const RESULTS_DIR: &str = ".results";
+pub const RESULTS_DIR: &str = ".results";
+
+/// Folder holding a Protocol's SQL models.
+const MODELS_DIR: &str = "models";
+
+/// Folder holding a Protocol's panel specs.
+const PANELS_DIR: &str = "panels";
+
+/// Folder holding a Protocol's Frictionless data package definitions.
+const PACKAGES_DIR: &str = "packages";
+
+/// The Protocol's rendered markdown report.
+const REPORT_FILE: &str = "report.md";
 
 /// The maximum symlink hops followed when resolving a dangling symlink target.
 const MAX_SYMLINK_DEPTH: usize = 16;
@@ -110,6 +123,10 @@ pub struct SharePlan {
     /// Additional reasons the archive opener or Share refuses this Protocol (outside `step.sql`,
     /// outside SQL output paths, outside globs, or missing local sources).
     refused: Vec<String>,
+    /// Lexical relative paths inside the Protocol folder paired with their resolved on-disk
+    /// targets for travelling sources, so in-folder symlinks (and case-differing spellings) are
+    /// archived under the path the Protocol actually reads.
+    travel_paths: Vec<(PathBuf, PathBuf)>,
 }
 
 impl SharePlan {
@@ -163,6 +180,8 @@ struct PlanBuilder {
     indices: HashMap<SourceKey, usize>,
     refused: Vec<String>,
     refused_seen: HashSet<String>,
+    travel_paths: Vec<(PathBuf, PathBuf)>,
+    travel_seen: HashSet<(PathBuf, PathBuf)>,
 }
 
 impl PlanBuilder {
@@ -172,6 +191,8 @@ impl PlanBuilder {
             indices: HashMap::new(),
             refused: Vec::new(),
             refused_seen: HashSet::new(),
+            travel_paths: Vec::new(),
+            travel_seen: HashSet::new(),
         }
     }
 
@@ -222,6 +243,12 @@ impl PlanBuilder {
     fn push_refused(&mut self, reason: String) {
         if self.refused_seen.insert(reason.clone()) {
             self.refused.push(reason);
+        }
+    }
+
+    fn push_travel_path(&mut self, rel: PathBuf, resolved: PathBuf) {
+        if self.travel_seen.insert((rel.clone(), resolved.clone())) {
+            self.travel_paths.push((rel, resolved));
         }
     }
 }
@@ -505,6 +532,7 @@ pub fn plan(dir: &Path) -> Result<SharePlan, String> {
         credentials,
         results_bytes,
         refused: builder.refused,
+        travel_paths: builder.travel_paths,
     })
 }
 
@@ -642,6 +670,650 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     }
 
     Ok(result_paths)
+}
+
+/// Write the Protocol in `dir` as a shareable `.zip` archive at `out`, held to
+/// [`Limits::ARCHIVE`].
+///
+/// Refuses without writing a file at `out` when [`SharePlan::blocker`] is `Some` or
+/// [`SharePlan::to_bring_in`] is non-empty (`a_blocked_or_unbrought_protocol_writes_nothing`).
+/// The archive is built from an allow-list (`arcform.yaml`, manifest-named SQL files, `models/`,
+/// `panels/`, `report.md`, `packages/*/datapackage.json`, `.sources.json`, `model.ossie.yaml`,
+/// the provenance log, travelling sources, and `.results/`, excluding dotenv files and the
+/// working database; `an_archive_holds_only_what_the_allow_list_names`), wrapped in one
+/// top-level folder named after the Protocol, holding regular files only (no link entries), and
+/// verified with `protocol_archive::check_archive` before being moved to `out`.
+///
+/// # Errors
+///
+/// When `dir` is blocked or still has sources to bring in, exceeds the opener's entry or byte
+/// limits, fails the opener's own archive checks, or cannot be read or written.
+pub fn write_archive(dir: &Path, out: &Path) -> Result<PathBuf, String> {
+    write_archive_within(dir, out, Limits::ARCHIVE)
+}
+
+/// [`write_archive`], held to `limits`.
+///
+/// # Errors
+///
+/// As [`write_archive`], using `limits` in place of [`Limits::ARCHIVE`].
+pub fn write_archive_within(dir: &Path, out: &Path, limits: Limits) -> Result<PathBuf, String> {
+    let share_plan = plan(dir)?;
+    if let Some(reason) = share_plan.blocker() {
+        return Err(reason);
+    }
+    let unbrought = share_plan.to_bring_in();
+    if !unbrought.is_empty() {
+        let count = unbrought.len();
+        let noun = if count == 1 { "file" } else { "files" };
+        return Err(format!(
+            "Bring {count} outside {noun} into {} before sharing.",
+            share_plan.name
+        ));
+    }
+
+    let canonical_dir = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let manifest = arc::spec::Manifest::load(&canonical_dir).map_err(|e| e.to_string())?;
+    let excluded = collect_excluded_paths(&canonical_dir, &manifest);
+
+    let mut entries = ArchiveEntries::new();
+    collect_archive_entries(
+        &canonical_dir,
+        &manifest,
+        &share_plan,
+        &excluded,
+        &mut entries,
+    )?;
+    let _results_scratch = collect_results_entries(&canonical_dir, &mut entries)?;
+
+    // Check the opener's entry and uncompressed byte caps before creating or writing any file.
+    let named = out.file_name().map_or_else(
+        || out.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    if entries.by_rel.len() > limits.entries {
+        return Err(format!(
+            "{named} would hold {} entries, more than the {} an archive may hold.",
+            entries.by_rel.len(),
+            limits.entries
+        ));
+    }
+    let mut total_bytes: u64 = 0;
+    for src in entries.by_rel.values() {
+        let len = std::fs::metadata(src)
+            .map_err(|e| format!("{}: {e}", src.display()))?
+            .len();
+        total_bytes = total_bytes.saturating_add(len);
+        if total_bytes > limits.bytes {
+            return Err(format!(
+                "{named} would unpack to more than {}.",
+                crate::protocol::human_bytes(limits.bytes)
+            ));
+        }
+    }
+
+    let top = archive_top_name(&manifest.name, &canonical_dir);
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+
+    let mut temp = tempfile::Builder::new()
+        .prefix(".share-archive-")
+        .suffix(".zip")
+        .tempfile_in(parent)
+        .map_err(|e| {
+            format!(
+                "could not make a temporary archive in {}: {e}",
+                parent.display()
+            )
+        })?;
+
+    {
+        let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(temp.as_file_mut()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o644);
+        for (rel, src) in &entries.by_rel {
+            let entry_name = format!("{top}/{}", display_forward_slash(rel));
+            writer
+                .start_file(&entry_name, options)
+                .map_err(|e| format!("could not write {entry_name}: {e}"))?;
+            let mut file =
+                std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+            std::io::copy(&mut file, &mut writer)
+                .map_err(|e| format!("could not copy {} into archive: {e}", src.display()))?;
+        }
+        let mut buffered = writer
+            .finish()
+            .map_err(|e| format!("could not finish archive: {e}"))?;
+        buffered
+            .flush()
+            .map_err(|e| format!("could not flush archive: {e}"))?;
+    }
+
+    // Verify with the opener's own checks before moving the archive to `out`.
+    check_archive(temp.path(), &named, limits).map_err(|msg| {
+        msg.strip_suffix(" Nothing was unpacked.")
+            .map_or(msg.clone(), |prefix| {
+                format!("{prefix} Nothing was written.")
+            })
+    })?;
+
+    temp.persist(out)
+        .map_err(|e| format!("{}: {}", out.display(), e.error))?;
+    Ok(out.to_path_buf())
+}
+
+/// Top-level folder name inside the archive, keeping spaces and Unicode letters while stripping
+/// path separators, leading dots (which Finder hides and the opener refuses), or a drive prefix.
+fn archive_top_name(manifest_name: &str, canonical_dir: &Path) -> String {
+    let sanitize = |raw: &str| -> String {
+        let mut clean: String = raw
+            .trim()
+            .chars()
+            .map(|c| match c {
+                '/' | '\\' | '\0' => '-',
+                other => other,
+            })
+            .collect();
+        while clean.starts_with('.') {
+            clean.remove(0);
+        }
+        if clean.as_bytes().get(1) == Some(&b':') {
+            clean.replace_range(1..2, "-");
+        }
+        clean.trim().to_string()
+    };
+    let named = sanitize(manifest_name);
+    if !named.is_empty() {
+        return named;
+    }
+    if let Some(dir_name) = canonical_dir.file_name().and_then(|n| n.to_str()) {
+        let fallback = sanitize(dir_name);
+        if !fallback.is_empty() {
+            return fallback;
+        }
+    }
+    "protocol".to_string()
+}
+
+/// Paths inside `canonical_dir` excluded from archives
+/// (`an_archive_holds_only_what_the_allow_list_names`): declared dotenv files (credentials stay
+/// on this Mac) and local working databases (results travel as `.results/`).
+fn collect_excluded_paths(
+    canonical_dir: &Path,
+    manifest: &arc::spec::Manifest,
+) -> HashSet<PathBuf> {
+    let mut excluded = HashSet::new();
+    let mut insert_both = |candidate: PathBuf| {
+        excluded.insert(fold_path(&candidate));
+        excluded.insert(resolve_with_symlinks(&candidate));
+    };
+    for dotenv in &manifest.dotenv {
+        let candidate = expand_local_path(dotenv, canonical_dir, Path::new(""));
+        insert_both(candidate);
+    }
+    if let Some(db) = manifest.db.as_deref() {
+        if let SourceKind::Local(local_raw) = classify_uri(db.trim()) {
+            let candidate = expand_local_path(local_raw, canonical_dir, Path::new(""));
+            let mut wal = candidate.as_os_str().to_os_string();
+            wal.push(".wal");
+            insert_both(candidate);
+            insert_both(PathBuf::from(wal));
+        }
+    }
+    if let Ok(db) = arc::spec::protocol_db_path(canonical_dir) {
+        if db.starts_with(canonical_dir) {
+            let mut wal = db.as_os_str().to_os_string();
+            wal.push(".wal");
+            insert_both(db);
+            insert_both(PathBuf::from(wal));
+        }
+    }
+    excluded
+}
+
+/// Deterministic archive file map with an O(1) lower-case index so case-colliding spellings of
+/// the same canonical file collapse without scanning all entries, while distinct files whose paths
+/// differ only in case are refused naming both.
+struct ArchiveEntries {
+    by_rel: BTreeMap<PathBuf, PathBuf>,
+    by_lower: HashMap<String, PathBuf>,
+}
+
+impl ArchiveEntries {
+    fn new() -> Self {
+        Self {
+            by_rel: BTreeMap::new(),
+            by_lower: HashMap::new(),
+        }
+    }
+
+    fn insert(&mut self, rel: PathBuf, canonical: PathBuf) -> Result<(), String> {
+        let lower = display_forward_slash(&rel).to_lowercase();
+        if let Some(existing_rel) = self.by_lower.get(&lower) {
+            if self.by_rel.get(existing_rel) == Some(&canonical) {
+                return Ok(());
+            }
+            return Err(format!(
+                "{} and {} differ only in letter case, so both cannot be archived together.",
+                existing_rel.display(),
+                rel.display()
+            ));
+        }
+        self.by_lower.insert(lower, rel.clone());
+        self.by_rel.insert(rel, canonical);
+        Ok(())
+    }
+}
+
+/// Populate `entries` with every file on the share allow-list, excluding credentials and working
+/// databases and refusing any symlink under an allow-listed path that points outside the folder.
+fn collect_archive_entries(
+    canonical_dir: &Path,
+    manifest: &arc::spec::Manifest,
+    share_plan: &SharePlan,
+    excluded: &HashSet<PathBuf>,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
+    // 1. `arcform.yaml`
+    add_inside_file(
+        canonical_dir,
+        Path::new(MANIFEST_FILENAME),
+        &canonical_dir.join(MANIFEST_FILENAME),
+        excluded,
+        entries,
+    )?;
+
+    // 2. Every SQL file named by the manifest (steps and hooks) outside or inside `models/`.
+    let all_steps = manifest
+        .steps
+        .iter()
+        .chain(&manifest.hooks.on_init)
+        .chain(&manifest.hooks.on_success)
+        .chain(&manifest.hooks.on_failure)
+        .chain(&manifest.hooks.on_exit);
+    for step in all_steps {
+        let Some(sql_rel) = step.sql.as_deref() else {
+            continue;
+        };
+        if matches!(classify_uri(sql_rel), SourceKind::Remote(_)) {
+            continue;
+        }
+        let candidate = expand_local_path(sql_rel, canonical_dir, Path::new(""));
+        if !candidate.exists() {
+            continue;
+        }
+        let folded = fold_path(&candidate);
+        let rel = folded
+            .strip_prefix(canonical_dir)
+            .map_err(|_| format!("{sql_rel} is outside the Protocol's folder."))?;
+        add_inside_file(canonical_dir, rel, &candidate, excluded, entries)?;
+    }
+
+    // 3. `models/` and `panels/`
+    for folder in [MODELS_DIR, PANELS_DIR] {
+        let dir_path = canonical_dir.join(folder);
+        if std::fs::symlink_metadata(&dir_path).is_ok() {
+            add_inside_dir(canonical_dir, &dir_path, true, excluded, entries)?;
+        }
+    }
+
+    // 4. `report.md`, `.sources.json`, `model.ossie.yaml`, and the provenance log.
+    for file in [REPORT_FILE, SOURCES_FILE, MODEL_FILE, LOG_FILENAME] {
+        let path = canonical_dir.join(file);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            add_inside_file(canonical_dir, Path::new(file), &path, excluded, entries)?;
+        }
+    }
+
+    // 5. `packages/*/datapackage.json` (and a top-level `datapackage.json` if present).
+    let root_pkg = canonical_dir.join(PACKAGE_FILE);
+    if std::fs::symlink_metadata(&root_pkg).is_ok() {
+        add_inside_file(
+            canonical_dir,
+            Path::new(PACKAGE_FILE),
+            &root_pkg,
+            excluded,
+            entries,
+        )?;
+    }
+    let packages_dir = canonical_dir.join(PACKAGES_DIR);
+    if std::fs::symlink_metadata(&packages_dir).is_ok() {
+        let mut visited = HashSet::new();
+        collect_package_manifests(
+            canonical_dir,
+            &packages_dir,
+            &mut visited,
+            excluded,
+            entries,
+        )?;
+    }
+
+    // 6. Local sources that travel, stored under the lexical path the Protocol reads so an
+    //    in-folder symlink (or case-differing spelling) unpacks where the SQL expects it
+    //    (`an_in_folder_symlink_source_unpacks_and_runs_without_link_entries`).
+    let travels_resolved: HashSet<&Path> = share_plan
+        .sources
+        .iter()
+        .filter(|s| s.fate == Fate::Travels)
+        .filter_map(|s| s.path.as_deref())
+        .collect();
+    for (rel, resolved) in &share_plan.travel_paths {
+        if !travels_resolved.contains(resolved.as_path()) {
+            continue;
+        }
+        let meta =
+            std::fs::metadata(resolved).map_err(|e| format!("{}: {e}", resolved.display()))?;
+        if meta.is_dir() {
+            add_inside_dir_at(canonical_dir, rel, resolved, false, excluded, entries)?;
+        } else if meta.is_file() {
+            add_inside_file(canonical_dir, rel, resolved, excluded, entries)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Add one file inside `canonical_dir` at archive-relative path `rel`, skipping excluded files and
+/// refusing symlinks that point outside `canonical_dir`.
+fn add_inside_file(
+    canonical_dir: &Path,
+    rel: &Path,
+    on_disk: &Path,
+    excluded: &HashSet<PathBuf>,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
+    let sym =
+        std::fs::symlink_metadata(on_disk).map_err(|e| format!("{}: {e}", on_disk.display()))?;
+    if sym.file_type().is_symlink() && !stays_inside_after_symlinks(canonical_dir, on_disk) {
+        return Err(format!(
+            "{} links outside the Protocol's folder.",
+            rel.display()
+        ));
+    }
+    let canonical = on_disk
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", on_disk.display()))?;
+    if !canonical.starts_with(canonical_dir) {
+        return Err(format!(
+            "{} is outside the Protocol's folder.",
+            rel.display()
+        ));
+    }
+    if !canonical.is_file() {
+        return Ok(());
+    }
+    let folded = fold_path(&canonical_dir.join(rel));
+    if excluded.contains(&folded) || excluded.contains(&canonical) {
+        return Ok(());
+    }
+    entries.insert(rel.to_path_buf(), canonical)
+}
+
+/// Recursively add files under `dir_path` inside `canonical_dir`, skipping excluded files and
+/// refusing symlinks pointing outside `canonical_dir`.
+fn add_inside_dir(
+    canonical_dir: &Path,
+    dir_path: &Path,
+    skip_hidden: bool,
+    excluded: &HashSet<PathBuf>,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
+    let rel_prefix = dir_path
+        .strip_prefix(canonical_dir)
+        .map_err(|_| format!("{} is outside the Protocol's folder.", dir_path.display()))?;
+    add_inside_dir_at(
+        canonical_dir,
+        rel_prefix,
+        dir_path,
+        skip_hidden,
+        excluded,
+        entries,
+    )
+}
+
+/// Recursively add files under `dir_path` inside `canonical_dir`, storing each entry under
+/// `rel_prefix` in the archive so a symlinked in-folder directory unpacks at the path the Protocol
+/// names.
+fn add_inside_dir_at(
+    canonical_dir: &Path,
+    rel_prefix: &Path,
+    dir_path: &Path,
+    skip_hidden: bool,
+    excluded: &HashSet<PathBuf>,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
+    let mut visited = HashSet::new();
+    walk_inside_dir(
+        canonical_dir,
+        rel_prefix,
+        dir_path,
+        skip_hidden,
+        &mut visited,
+        excluded,
+        entries,
+    )
+}
+
+fn walk_inside_dir(
+    canonical_dir: &Path,
+    rel_prefix: &Path,
+    dir_path: &Path,
+    skip_hidden: bool,
+    visited: &mut HashSet<PathBuf>,
+    excluded: &HashSet<PathBuf>,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
+    let sym =
+        std::fs::symlink_metadata(dir_path).map_err(|e| format!("{}: {e}", dir_path.display()))?;
+    if sym.file_type().is_symlink() && !stays_inside_after_symlinks(canonical_dir, dir_path) {
+        return Err(format!(
+            "{} links outside the Protocol's folder.",
+            dir_path.display()
+        ));
+    }
+    let canonical = dir_path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir_path.display()))?;
+    if !canonical.starts_with(canonical_dir) || !canonical.is_dir() {
+        return Ok(());
+    }
+    if !visited.insert(canonical) {
+        return Ok(());
+    }
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir_path)
+        .map_err(|e| format!("{}: {e}", dir_path.display()))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{}: {e}", dir_path.display()))?;
+    children.sort();
+
+    for child in children {
+        let Some(file_name) = child.file_name() else {
+            continue;
+        };
+        let name = file_name.to_string_lossy();
+        if skip_hidden && name.starts_with('.') {
+            continue;
+        }
+        let child_sym =
+            std::fs::symlink_metadata(&child).map_err(|e| format!("{}: {e}", child.display()))?;
+        if child_sym.file_type().is_symlink() && !stays_inside_after_symlinks(canonical_dir, &child)
+        {
+            return Err(format!(
+                "{} links outside the Protocol's folder.",
+                child.display()
+            ));
+        }
+        let child_rel = rel_prefix.join(file_name);
+        let child_meta =
+            std::fs::metadata(&child).map_err(|e| format!("{}: {e}", child.display()))?;
+        if child_meta.is_dir() {
+            walk_inside_dir(
+                canonical_dir,
+                &child_rel,
+                &child,
+                skip_hidden,
+                visited,
+                excluded,
+                entries,
+            )?;
+        } else if child_meta.is_file() {
+            add_inside_file(canonical_dir, &child_rel, &child, excluded, entries)?;
+        }
+    }
+    Ok(())
+}
+
+/// Collect `datapackage.json` files beneath `packages/`, skipping unrelated files in `packages/`.
+fn collect_package_manifests(
+    canonical_dir: &Path,
+    dir_path: &Path,
+    visited: &mut HashSet<PathBuf>,
+    excluded: &HashSet<PathBuf>,
+    entries: &mut ArchiveEntries,
+) -> Result<(), String> {
+    let sym =
+        std::fs::symlink_metadata(dir_path).map_err(|e| format!("{}: {e}", dir_path.display()))?;
+    if sym.file_type().is_symlink() && !stays_inside_after_symlinks(canonical_dir, dir_path) {
+        return Err(format!(
+            "{} links outside the Protocol's folder.",
+            dir_path.display()
+        ));
+    }
+    let canonical = dir_path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir_path.display()))?;
+    if !canonical.starts_with(canonical_dir) || !canonical.is_dir() || !visited.insert(canonical) {
+        return Ok(());
+    }
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir_path)
+        .map_err(|e| format!("{}: {e}", dir_path.display()))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{}: {e}", dir_path.display()))?;
+    children.sort();
+
+    for child in children {
+        let name = child
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        let child_sym =
+            std::fs::symlink_metadata(&child).map_err(|e| format!("{}: {e}", child.display()))?;
+        if child_sym.file_type().is_symlink() && !stays_inside_after_symlinks(canonical_dir, &child)
+        {
+            return Err(format!(
+                "{} links outside the Protocol's folder.",
+                child.display()
+            ));
+        }
+        let child_meta =
+            std::fs::metadata(&child).map_err(|e| format!("{}: {e}", child.display()))?;
+        if child_meta.is_dir() {
+            collect_package_manifests(canonical_dir, &child, visited, excluded, entries)?;
+        } else if child_meta.is_file() && name == PACKAGE_FILE {
+            let rel = child
+                .strip_prefix(canonical_dir)
+                .map_err(|_| format!("{} is outside the Protocol's folder.", child.display()))?;
+            add_inside_file(canonical_dir, rel, &child, excluded, entries)?;
+        }
+    }
+    Ok(())
+}
+
+/// Snapshot the panels' tables from the last run's database into a scratch folder and add them
+/// under `.results/` in `entries`. When no database exists on disk yet, carries forward wanted
+/// Parquet tables already sitting in `canonical_dir/.results/`. Returns the scratch directory so
+/// its files stay alive until the archive is written.
+fn collect_results_entries(
+    canonical_dir: &Path,
+    entries: &mut ArchiveEntries,
+) -> Result<Option<tempfile::TempDir>, String> {
+    let paths = panel_paths(canonical_dir);
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let mut wanted = BTreeSet::new();
+    for path in &paths {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            wanted.extend(protocol_tables(&text));
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+
+    if let Ok(db) = arc::spec::protocol_db_path(canonical_dir) {
+        if db.is_file() {
+            let scratch = tempfile::Builder::new()
+                .prefix("brightfield-share-results-")
+                .tempdir()
+                .map_err(|e| format!("could not make a scratch folder for results: {e}"))?;
+            // Confine DuckDB to the database file and scratch folder so a view in an untrusted
+            // shipped database cannot read local files or the network while archiving
+            // (`write_archive_confines_database_views_from_reading_outside_files`).
+            let skipped = snapshot_tables(&db, &wanted, scratch.path(), true)
+                .map_err(|problem| problem.message())?;
+            if let Some((table, reason)) = skipped.into_iter().next() {
+                return Err(format!(
+                    "Could not write shipped results for {table}: {reason}"
+                ));
+            }
+            let mut files: Vec<PathBuf> = std::fs::read_dir(scratch.path())
+                .map_err(|e| format!("{}: {e}", scratch.path().display()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("parquet"))
+                })
+                .collect();
+            files.sort();
+            for file in files {
+                if let Some(name) = file.file_name() {
+                    entries.insert(Path::new(RESULTS_DIR).join(name), file)?;
+                }
+            }
+            return Ok(Some(scratch));
+        }
+    }
+
+    let existing_results = canonical_dir.join(RESULTS_DIR);
+    if std::fs::symlink_metadata(&existing_results).is_ok() {
+        if let Ok(canon_results) = existing_results.canonicalize() {
+            if canon_results.starts_with(canonical_dir) && canon_results.is_dir() {
+                let mut seen = HashSet::new();
+                for table in &wanted {
+                    let name = parquet_name(&table.to_lowercase());
+                    if !seen.insert(name.clone()) {
+                        continue;
+                    }
+                    let src = canon_results.join(&name);
+                    if std::fs::symlink_metadata(&src).is_ok() {
+                        add_inside_file(
+                            canonical_dir,
+                            &Path::new(RESULTS_DIR).join(&name),
+                            &src,
+                            &HashSet::new(),
+                            entries,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(None)
 }
 
 /// Claim a free filename inside `data_dir` for `source`, adding `-2`, `-3`, and so on before the
@@ -1710,6 +2382,17 @@ fn classify_source(
         Fate::BringIn
     };
 
+    if fate == Fate::Travels {
+        if let Some(rel) = fold_path(&candidate)
+            .strip_prefix(canonical_dir)
+            .ok()
+            .or_else(|| resolved.strip_prefix(canonical_dir).ok())
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            builder.push_travel_path(rel.to_path_buf(), resolved.clone());
+        }
+    }
+
     builder.push_local(SourceEntry {
         label,
         path: Some(resolved),
@@ -1730,7 +2413,11 @@ fn classify_glob_source(
     produced: &Produced,
     builder: &mut PlanBuilder,
 ) {
-    let (prefix, parts, matches) = expand_glob(canonical_dir, base, local_raw);
+    let (prefix, anchored_prefix, parts, matches) = expand_glob(canonical_dir, base, local_raw);
+    let lexical_prefix = fold_path(&anchored_prefix)
+        .strip_prefix(canonical_dir)
+        .ok()
+        .map(Path::to_path_buf);
     let mut kept = Vec::new();
     let mut dropped_produced = false;
     for matched in matches {
@@ -1739,7 +2426,16 @@ fn classify_glob_source(
             dropped_produced = true;
             continue;
         }
-        kept.push(resolved);
+        let lexical_rel = lexical_prefix
+            .as_ref()
+            .and_then(|lp| matched.strip_prefix(&prefix).ok().map(|tail| lp.join(tail)))
+            .or_else(|| {
+                resolved
+                    .strip_prefix(canonical_dir)
+                    .ok()
+                    .map(Path::to_path_buf)
+            });
+        kept.push((lexical_rel, resolved));
     }
 
     if kept.is_empty() {
@@ -1755,7 +2451,7 @@ fn classify_glob_source(
     }
 
     let mut any_outside = named_outside;
-    for resolved in kept {
+    for (lexical_rel, resolved) in kept {
         let (Some(bytes), dir_escapes) = measure_local_path(&resolved, canonical_dir) else {
             continue;
         };
@@ -1771,6 +2467,11 @@ fn classify_glob_source(
         } else {
             Fate::BringIn
         };
+        if fate == Fate::Travels {
+            if let Some(rel) = lexical_rel.filter(|p| !p.as_os_str().is_empty()) {
+                builder.push_travel_path(rel, resolved.clone());
+            }
+        }
         builder.push_local(SourceEntry {
             label,
             path: Some(resolved),
@@ -1830,7 +2531,10 @@ fn measure_results_bytes(canonical_dir: &Path) -> u64 {
         else {
             return 0;
         };
-        if snapshot_tables(&db, &wanted, scratch.path(), false).is_ok() {
+        // Confine DuckDB to the database file and scratch folder so a view in an untrusted
+        // shipped database cannot touch outside files or the network during planning
+        // (`write_archive_confines_database_views_from_reading_outside_files`).
+        if snapshot_tables(&db, &wanted, scratch.path(), true).is_ok() {
             return sum_parquet_files(scratch.path());
         }
         return 0;
@@ -1955,7 +2659,7 @@ fn expand_glob(
     canonical_dir: &Path,
     base: &Path,
     local_raw: &str,
-) -> (PathBuf, Vec<String>, Vec<PathBuf>) {
+) -> (PathBuf, PathBuf, Vec<String>, Vec<PathBuf>) {
     let parsed = parse_local_path(local_raw);
     let mut rel_prefix = PathBuf::new();
     let mut parts = Vec::new();
@@ -1983,7 +2687,7 @@ fn expand_glob(
     };
     let resolved_prefix = resolve_with_symlinks(&anchored_prefix);
     if parts.is_empty() || !resolved_prefix.is_dir() {
-        return (resolved_prefix, parts, Vec::new());
+        return (resolved_prefix, anchored_prefix, parts, Vec::new());
     }
 
     let mut matches = Vec::new();
@@ -1998,7 +2702,7 @@ fn expand_glob(
     );
     matches.sort();
     matches.dedup();
-    (resolved_prefix, parts, matches)
+    (resolved_prefix, anchored_prefix, parts, matches)
 }
 
 /// Whether the relative path segments `path_parts` match the glob segments `pattern_parts`,

@@ -452,19 +452,22 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
 }
 
 /// Open the Protocol in `dir` for its panels as a Protocol nobody has trusted opens: from the
-/// results it carries, the database its manifest's `db:` names inside its own folder, and nothing
-/// else.
+/// results it carries — the database its manifest's `db:` names inside its own folder, or the
+/// `.results/` Parquet files written beside its panels when no database sits inside the folder —
+/// and nothing else.
 ///
-/// The database is read with DuckDB confined to that file and the snapshot folder, with external
+/// A database is read with DuckDB confined to that file and the snapshot folder, with external
 /// access, the network and extension loading off, so a view in it that reads another file is
-/// refused rather than run. Each panel is composed confined to the snapshot. arc's panel check is
-/// not run, since it opens the database without that bound; a panel naming a table the snapshot
-/// lacks says so as its own problem.
+/// refused rather than run. Shipped `.results/` files are copied into the snapshot folder only
+/// when they stay inside the Protocol folder once links are followed. Each panel is composed
+/// confined to the snapshot. arc's panel check is not run, since it opens the database without
+/// that bound; a panel naming a table the snapshot lacks says so as its own problem.
 ///
 /// # Errors
 ///
 /// An [`OpenProblem`] when the folder does not open for its panels, and
-/// [`OpenProblem::NotRun`] for one that carries no database inside its folder.
+/// [`OpenProblem::NotRun`] for one that carries neither a database nor `.results/` Parquet files
+/// inside its folder.
 pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
     if !dir.join(MANIFEST_FILENAME).is_file() {
         return Err(OpenProblem::NotAProtocol(dir.to_path_buf()));
@@ -476,9 +479,6 @@ pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenPr
             dir: dir.to_path_buf(),
         });
     }
-    let db = shipped_database(dir, &manifest).ok_or_else(|| OpenProblem::NotRun {
-        dir: dir.to_path_buf(),
-    })?;
     let mut wanted = BTreeSet::new();
     for path in &paths {
         if let Some(panel) = std::fs::read_to_string(path)
@@ -496,7 +496,18 @@ pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenPr
                 "could not make a folder for the panels' tables: {e}"
             ))
         })?;
-    let skipped = snapshot_tables(&db, &wanted, tables.path(), true)?;
+    let (db, skipped) = if let Some(db) = shipped_database(dir, &manifest) {
+        let skipped = snapshot_tables(&db, &wanted, tables.path(), true)?;
+        (db, skipped)
+    } else if let Some(results_dir) = shipped_results_dir(dir) {
+        let skipped = copy_shipped_results(dir, &results_dir, &wanted, tables.path())?;
+        let db = arc::spec::protocol_db_path(dir).unwrap_or(results_dir);
+        (db, skipped)
+    } else {
+        return Err(OpenProblem::NotRun {
+            dir: dir.to_path_buf(),
+        });
+    };
     let run_id = arc::spec::run_tables(dir, None).ok().map(|run| run.run_id);
     let tiles = paths
         .iter()
@@ -545,6 +556,76 @@ pub fn shipped_database(dir: &Path, manifest: &arc::spec::Manifest) -> Option<Pa
     let root = dir.canonicalize().ok()?;
     let db = root.join(named).canonicalize().ok()?;
     (db.starts_with(&root) && db.is_file()).then_some(db)
+}
+
+/// The `.results/` folder inside `dir` once links are followed, when it sits inside `dir` and
+/// holds at least one regular `.parquet` file inside `dir`.
+fn shipped_results_dir(dir: &Path) -> Option<PathBuf> {
+    let root = dir.canonicalize().ok()?;
+    let results = root
+        .join(crate::share_protocol::RESULTS_DIR)
+        .canonicalize()
+        .ok()?;
+    if !results.starts_with(&root) || !results.is_dir() {
+        return None;
+    }
+    let has_parquet = std::fs::read_dir(&results).ok()?.flatten().any(|entry| {
+        let path = entry.path();
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("parquet"))
+            && path
+                .canonicalize()
+                .is_ok_and(|canon| canon.starts_with(&root) && canon.is_file())
+    });
+    has_parquet.then_some(results)
+}
+
+/// Copy each wanted table's shipped Parquet file from `results_dir` into `out`, verifying that
+/// each read stays inside `dir` once links are followed
+/// (`load_shipped_refuses_symlinks_escaping_the_protocol_folder`).
+fn copy_shipped_results(
+    dir: &Path,
+    results_dir: &Path,
+    wanted: &BTreeSet<String>,
+    out: &Path,
+) -> Result<BTreeMap<String, String>, OpenProblem> {
+    let root = dir.canonicalize().map_err(|e| {
+        OpenProblem::Arc(format!(
+            "could not read the Protocol's folder {}: {e}",
+            dir.display()
+        ))
+    })?;
+    let mut skipped = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for name in wanted {
+        let lowered = name.to_lowercase();
+        if !seen.insert(lowered.clone()) {
+            continue;
+        }
+        let file_name = parquet_name(&lowered);
+        let src = results_dir.join(&file_name);
+        if std::fs::symlink_metadata(&src).is_err() {
+            continue;
+        }
+        let Ok(canon) = src.canonicalize() else {
+            skipped.insert(
+                lowered,
+                "its shipped results file could not be read".to_string(),
+            );
+            continue;
+        };
+        if !canon.starts_with(&root) || !canon.is_file() {
+            skipped.insert(
+                lowered,
+                "reading outside the Protocol's folder is disabled by configuration".to_string(),
+            );
+            continue;
+        }
+        if let Err(e) = std::fs::copy(&canon, out.join(&file_name)) {
+            skipped.insert(lowered, format!("copying its shipped results: {e}"));
+        }
+    }
+    Ok(skipped)
 }
 
 /// `panel` with a `T: { file: <tables_dir>/t.parquet }` entry added to its
