@@ -3921,6 +3921,8 @@ pub struct MeridianApp {
     /// The preview run of a node no run reached, and what its pane says: see
     /// [`MeridianApp::preview_unreached`].
     node_preview: preview_run::NodePreview,
+    /// Cached per-table sessions for ran step tables and their temp snapshots.
+    table_sessions: crate::table_session::TableSessions,
     /// Where focus was before the navigator rail's toggle took it, so pressing
     /// that toggle again puts it back. `None` when the rail does not hold
     /// focus — see [`MeridianApp::toggle_navigator_focus`].
@@ -4761,6 +4763,7 @@ impl MeridianApp {
             unreached: None,
             move_refused: None,
             node_preview: preview_run::NodePreview::default(),
+            table_sessions: crate::table_session::TableSessions::new(),
             focus_return: None,
             home_button: None,
             controls: Vec::new(),
@@ -4999,6 +5002,7 @@ impl MeridianApp {
                 .find(|v| v.longname == RELOAD_DATA)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
         };
+        app.sync_table_sessions_type_source();
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
@@ -5303,6 +5307,15 @@ impl MeridianApp {
     /// `graph_on_canvas` being a latch rests on it: **the latch is reconciled
     /// where the documents change**, and the head of a frame is one such moment
     /// rather than the whole set of them.
+    fn sync_table_sessions_type_source(&mut self) {
+        if let Some(source) = self.protocol.doc.model.source() {
+            self.table_sessions.set_type_source(
+                source.type_source.clone(),
+                source.extension_directory.clone(),
+            );
+        }
+    }
+
     fn documents_changed(&mut self) {
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
@@ -5348,6 +5361,8 @@ impl MeridianApp {
         self.unreached = None;
         self.move_refused = None;
         self.node_preview.document_changed();
+        self.table_sessions.drop_all();
+        self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
         // Each document opens on its own page, which a data file's is the
         // split, whatever the last one was left as.
@@ -6235,10 +6250,23 @@ impl MeridianApp {
             }
             _ => None,
         };
+        let state_note = match holds {
+            CanvasHolds::View { node, .. }
+            | CanvasHolds::Dashboard { table: node, .. }
+            | CanvasHolds::Draft { table: node }
+                if self.tiles.is_none() && !self.model_behind_grid() =>
+            {
+                model
+                    .node_stale_state(node)
+                    .map(|state| (state.label().to_string(), state.tone()))
+            }
+            _ => None,
+        };
         NodeHeader {
             breadcrumb,
             activities,
             size_note,
+            state_note,
             titled: matches!(holds, CanvasHolds::Dashboard { .. }),
         }
     }
@@ -9174,16 +9202,11 @@ impl MeridianApp {
                         canvas_panes = panes;
                         run_in_full |= asked;
                     } else if canvas_holds.view() == Some(NodeView::Grid) {
-                        // **The table's grid, as the canvas.** One pane filling
-                        // the canvas body, drawn through the same `pane_frame`
-                        // the group's two panes are drawn through — so this
-                        // is the same object the grid pane is, given the whole
-                        // room instead of half of it.
-                        //
-                        // Everything the pane group sets up for a composed page
-                        // is unset here, because there is no page: no views to
-                        // clip it across, no height floor to grow it to, and no
-                        // wheel of the column's to take.
+                        // **The table's grid, as the canvas.** Either its rows
+                        // or, when toggled to Columns over a table with tiles,
+                        // the stacked column tiles and row summaries filling the
+                        // grid pane cleanly without writing anything into the
+                        // Protocol folder.
                         let mut body = ui.max_rect();
                         // Rows of a sampled run say so over the grid, with
                         // the run that reads the whole of them.
@@ -9195,25 +9218,110 @@ impl MeridianApp {
                             run_in_full |= draw_sample_band(ui, band, note, mode);
                             body.min.y = band.max.y;
                         }
-                        charts.doc.set_min_page_height(0.0);
-                        charts.doc.pane_views = None;
-                        charts.doc.wheel_taken = false;
-                        // The grid has the whole canvas here, so the band has
-                        // room for everything the contract gives it.
-                        charts.doc.grid_density = Some(GridDensity::Full);
-                        canvas_scroll = 0.0;
-                        canvas_panes = draw_canvas_grid_pane(
-                            ui,
-                            body,
-                            charts,
-                            ws,
-                            mode,
-                            focused,
-                            &grid_title,
-                            (!grid_typed).then_some(&mut head),
-                            &mut requests,
-                            affordances,
-                        );
+                        if let Some(tiles) = (!previewed
+                            && drawn_layout == crate::app::GridLayout::Columns)
+                            .then(|| charts.doc.stacked_tiles())
+                            .flatten()
+                        {
+                            let grid_subject = Subject::new(
+                                grid_title.clone(),
+                                brightfield_workbench::subject::Icon("table"),
+                                brightfield_keys::BindingContext::Workspace,
+                            );
+                            let (grid_body, _) = grid_pane_body(
+                                ui,
+                                body,
+                                grid_subject,
+                                (!grid_typed).then_some(&mut head),
+                                &mut requests,
+                                mode,
+                            );
+                            let floor =
+                                crate::dashboard::row_stack_extent(grid_body.height(), tiles);
+                            charts.doc.set_min_page_height(floor);
+                            let reach = (floor - grid_body.height()).max(0.0);
+                            let over_grid = ui.rect_contains_pointer(grid_body);
+                            charts.doc.wheel_taken = over_grid;
+                            let latched = charts.doc.gesture_latched;
+                            let wheel = if reach > 0.0 && over_grid && !latched {
+                                ui.input(|i| i.smooth_scroll_delta.y)
+                            } else {
+                                0.0
+                            };
+                            if !latched {
+                                canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
+                            }
+                            let hero_w = f32::from(
+                                u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX),
+                            );
+                            let gutter = f32::from(
+                                u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX),
+                            );
+                            let summaries =
+                                (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
+                            let tile_width = (grid_body.width() - summaries).max(1.0);
+                            let from_x = hero_w + gutter;
+                            charts.doc.set_page_widths(hero_w, tile_width);
+                            charts.doc.pane_views = Some(crate::app::PaneViews {
+                                first: egui::Rect::NOTHING,
+                                second: grid_body,
+                                by: canvas_scroll,
+                                from_x,
+                                split: crate::app::PaneSplit::Rehomed { lead: summaries },
+                            });
+                            let laid = egui::Rect::from_min_size(
+                                grid_body.min,
+                                egui::vec2(from_x + tile_width, grid_body.height()),
+                            );
+                            charts.doc.grid_density = None;
+                            draw_chart_body(
+                                ui,
+                                laid,
+                                grid_body,
+                                charts,
+                                ws,
+                                CHART,
+                                mode,
+                                focused,
+                                &mut requests,
+                                affordances,
+                            );
+                            charts.doc.transposed_rows =
+                                draw_row_summaries(ui, charts, grid_body, mode);
+                            let header = pane_header_of(body, grid_body);
+                            canvas_panes = CanvasPanes {
+                                panes: vec![CanvasPane {
+                                    name: "grid",
+                                    activity: crate::node_activity::NodeActivity::Grid,
+                                    rect: body,
+                                    header,
+                                    body: grid_body,
+                                }],
+                                page: charts.doc.raster_rect,
+                                ..CanvasPanes::default()
+                            };
+                        } else {
+                            charts.doc.transposed_rows.clear();
+                            charts.doc.set_min_page_height(0.0);
+                            charts.doc.pane_views = None;
+                            charts.doc.wheel_taken = false;
+                            // The grid has the whole canvas here, so the band has
+                            // room for everything the contract gives it.
+                            charts.doc.grid_density = Some(GridDensity::Full);
+                            canvas_scroll = 0.0;
+                            canvas_panes = draw_canvas_grid_pane(
+                                ui,
+                                body,
+                                charts,
+                                ws,
+                                mode,
+                                focused,
+                                &grid_title,
+                                (!grid_typed).then_some(&mut head),
+                                &mut requests,
+                                affordances,
+                            );
+                        }
                     } else {
                         let mut body = ui.max_rect();
                         // A tile open as the chart: the way back to every tile,
@@ -19664,6 +19772,17 @@ impl MeridianApp {
             .steps
             .iter()
             .find(|s| s.name.to_lowercase() == label)?;
+        if !model.is_typed(&step.name) {
+            if let Some(source) = model.source() {
+                let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+                if self
+                    .table_sessions
+                    .has_run_table(&source.dir, &step.name, confined)
+                {
+                    return None;
+                }
+            }
+        }
         // The steps the step reads, and theirs, back to the load, in the
         // order the manifest makes them.
         let chain = self.chain_over_model_tables(
@@ -20767,6 +20886,8 @@ impl MeridianApp {
                 // What the folder holds has changed, so a node whose preview
                 // failed or made no rows is asked for again.
                 self.node_preview.run_landed();
+                self.table_sessions.drop_all();
+                self.sync_table_sessions_type_source();
                 self.hold_moved_node(true);
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);

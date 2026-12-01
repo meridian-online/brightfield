@@ -672,6 +672,9 @@ pub struct Subject {
     /// What the pane's node is and how big, at the header's right end, such as
     /// "table · 19,028 rows".
     pub size_note: Option<String>,
+    /// Spine state words drawn beside the table name when the node's run
+    /// state warrants a warning (for example, stale after an upstream edit).
+    pub state_note: Option<(String, Tone)>,
     /// Whether the pane has unsaved edits.
     pub dirty: Dirty,
     /// Which keyboard context this pane resolves bindings in. The keyboard
@@ -706,6 +709,7 @@ impl Subject {
             breadcrumb: Vec::new(),
             activities: None,
             size_note: None,
+            state_note: None,
             dirty: Dirty::Clean,
             key_context,
             toolbar: Vec::new(),

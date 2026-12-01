@@ -72,10 +72,12 @@
 //! consumes. The `./` prefix is what makes the entry path-like, and the SQL
 //! spells the file the same way so both resolve to one node.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use brightfield_engine::ColumnProfile;
+use brightfield_engine::semantic::TypeSourceSpec;
+use brightfield_engine::{ColumnProfile, LoadOptions};
 use brightfield_protocol::graph::AssetId;
 
 use crate::dashboard::{ChosenBy, Dashboard};
@@ -227,6 +229,11 @@ pub struct OneStepProtocol {
     /// pane: a table's or a join's. Each keeps its chart apart from the Protocol's own panel
     /// ([`Self::chart_file`]). `None` for a file opened as itself.
     pub model_grid: Option<ModelGrid>,
+    /// Where FineType's semantic answers came from when the opening file was profiled. Carried into
+    /// ran step table sessions so opened step tables preserve the same FineType labels.
+    pub type_source: Option<TypeSourceSpec>,
+    /// DuckDB extension directory passed alongside [`Self::type_source`].
+    pub extension_directory: Option<PathBuf>,
 }
 
 /// Which of a model's rows a grid opened from the model pane copies.
@@ -302,6 +309,8 @@ impl OneStepProtocol {
             dir,
             spelled,
             model_grid: None,
+            type_source: LoadOptions::packaged().type_source,
+            extension_directory: None,
         }
     }
 
@@ -387,11 +396,12 @@ impl OneStepProtocol {
         &self,
         typed: &[crate::typed_sql::TypedStep],
     ) -> Result<ProtocolInputs, String> {
-        let mut inputs = self.folder_inputs(typed)?;
+        let (mut inputs, disk_sql) = self.folder_inputs_with_sql(typed)?;
         // By the name the folder's manifest declares, which a run records: this file's own name,
         // unless it is the grid copy in an own-files Protocol named otherwise.
         let protocol = inputs.protocol.clone();
         inputs.adopt_newest_run(&self.dir, &protocol);
+        inputs.mark_stale_edits(&disk_sql);
         Ok(inputs)
     }
 
@@ -406,12 +416,16 @@ impl OneStepProtocol {
     /// this file opens as its one step. A manifest of this file whose
     /// generated steps will not read opens as the one step too, with
     /// [`ProtocolInputs::folder_refused`] saying which step and why.
-    fn folder_inputs(
+    fn folder_inputs_with_sql(
         &self,
         typed: &[crate::typed_sql::TypedStep],
-    ) -> Result<ProtocolInputs, String> {
+    ) -> Result<(ProtocolInputs, BTreeMap<String, String>), String> {
         use crate::generated::{GeneratedProtocol, StepEffect};
         let (mut manifest, mut sources, mut generated, folder_refused) = self.declared()?;
+        let disk_sql: BTreeMap<String, String> = sources
+            .iter()
+            .filter_map(|(name, res)| res.as_ref().ok().map(|sql| (name.clone(), sql.clone())))
+            .collect();
         // A SQL step arc recorded stands on what it reads, as a typed one's
         // does below, whatever DuckDB syntax its statement is in: the graph is
         // handed its lineage model rather than the model on disk. So does a
@@ -454,7 +468,7 @@ impl OneStepProtocol {
         inputs.generated = generated;
         inputs.folder_refused = folder_refused;
         inputs.typed = typed.iter().map(|t| (t.name.clone(), t.rows)).collect();
-        Ok(inputs)
+        Ok((inputs, disk_sql))
     }
 
     /// The manifest the folder declares for this file, its models' text by
@@ -923,7 +937,7 @@ fn yaml_quoted(value: &str) -> String {
 /// and no pairing, not the map's — which is a different question, about the
 /// *tile*, not the *column*, and [`tiles_in_plot_order`] answers it directly
 /// through [`build_facts`] rather than through [`facts_for`].
-fn facts(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
+pub(crate) fn facts(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
     columns.iter().map(|p| facts_for(p, dashboard)).collect()
 }
 
@@ -1129,7 +1143,10 @@ pub fn header_name(name: &str, unit: Option<&str>) -> String {
 /// reads the kind back;
 /// `a_coordinate_columns_own_histogram_reports_its_own_reason_and_no_pair`
 /// below reads `because` and `paired`.
-fn tiles_in_plot_order(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
+pub(crate) fn tiles_in_plot_order(
+    columns: &[ColumnProfile],
+    dashboard: &Dashboard,
+) -> Vec<ColumnFacts> {
     dashboard
         .plot_order()
         .into_iter()

@@ -1166,16 +1166,19 @@ pub struct HeaderDrawn {
     pub activity: Option<Verb>,
     /// Where the size note was drawn, when it was.
     pub size_note: Option<egui::Rect>,
+    /// Where the stale state note was drawn beside the table name, when it was.
+    pub state_note: Option<egui::Rect>,
 }
 
 impl HeaderDrawn {
     /// Where the header's leading end stops: the right edge of the furthest of
-    /// its title or crumbs and its switcher. A note drawn into the rest of the
-    /// band starts right of this, so it lands on none of them.
+    /// its title or crumbs, its state note, and its switcher. A note drawn into
+    /// the rest of the band starts right of this, so it lands on none of them.
     #[must_use]
     pub fn leading_end(&self) -> Option<f32> {
         self.title
             .into_iter()
+            .chain(self.state_note)
             .chain(self.switcher)
             .chain(self.crumbs.iter().map(|(_, rect)| *rect))
             .map(|rect| rect.right())
@@ -1252,6 +1255,19 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         .width()
     });
 
+    let state_galley = subject.state_note.as_ref().map(|(words, tone)| {
+        let color = tone_colour(*tone, mode);
+        let galley = ui.painter().layout_no_wrap(
+            words.clone(),
+            egui::FontId::monospace(typography::UI_SIZE - 1.0),
+            color,
+        );
+        (galley, color)
+    });
+    let state_reserved = state_galley
+        .as_ref()
+        .map_or(0.0, |(g, _)| g.size().x + spacing::SPACE_3);
+
     if subject.breadcrumb.is_empty() {
         let galley =
             ui.painter()
@@ -1262,11 +1278,24 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         drawn.title = Some(egui::Rect::from_min_size(at, size));
         x += size.x;
     } else {
-        // The crumbs take what the switcher leaves: it is measured first, in
-        // a pass that paints and senses nothing, and the crumb that would
-        // run into it is cut short with an ellipsis.
-        let limit = right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4);
+        // The crumbs take what the switcher and state note leave: the switcher
+        // is measured first, in a pass that paints and senses nothing, and the
+        // crumb that would run into it is cut short with an ellipsis.
+        let limit =
+            right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4) - state_reserved;
         x = header_crumbs(ui, rect, x, limit, &subject.breadcrumb, mode, &mut drawn);
+    }
+
+    let switcher_reserved = switcher_width.map_or(0.0, |w| w + spacing::SPACE_4);
+    if let Some((galley, color)) = state_galley {
+        let size = galley.size();
+        let start = x + spacing::SPACE_3;
+        if start + size.x <= right_edge - switcher_reserved {
+            let at = egui::pos2(start, rect.center().y - size.y / 2.0);
+            ui.painter().galley(at, galley, color);
+            drawn.state_note = Some(egui::Rect::from_min_size(at, size));
+            x = start + size.x;
+        }
     }
 
     let right = right_edge;

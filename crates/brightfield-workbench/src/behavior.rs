@@ -137,6 +137,8 @@ pub struct NodeHeader {
     pub activities: Option<(Vec<crate::subject::ActivityChoice>, usize)>,
     /// The node's kind and size.
     pub size_note: Option<String>,
+    /// Stale spine state words shown beside the table name.
+    pub state_note: Option<(String, crate::subject::Tone)>,
     /// Whether the pane draws a part of the node, named by its own title. Its
     /// title then follows the node's crumbs as the last one, so the header
     /// still says which part, and which version of it, the pane shows.
@@ -154,6 +156,7 @@ impl NodeHeader {
         }
         subject.activities.clone_from(&self.activities);
         subject.size_note.clone_from(&self.size_note);
+        subject.state_note.clone_from(&self.state_note);
         subject
     }
 }

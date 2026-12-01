@@ -1,0 +1,734 @@
+//! Every ran step's table opens in the grid with its own rows, its own
+//! charts, its own crossfilter brush, and the opening file's type labels.
+//!
+//! A step whose run did not make its table keeps the first-page preview
+//! labelled as a preview with no row count claimed. A ran step whose run
+//! predates an edit upstream still opens and brushes the table the run made,
+//! and its pane header states its spine state beside the table name.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use brightfield_engine::semantic::{OpenTypeSource, TypeSource, TypeSourceSpec};
+use brightfield_engine::{RowsAudience, RowsView, SemanticType, ValueCheck};
+use brightfield_protocol::layout::Flow;
+use brightfield_shell::app::GridLayout;
+use brightfield_shell::column_header::GridDensity;
+use brightfield_shell::data_file::OpenOptions;
+use brightfield_shell::data_grid::{PREVIEW_COUNT, PREVIEW_LABEL, PREVIEW_ROWS};
+use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::{NodeView, SpineRole};
+use brightfield_shell::run::Runner;
+use brightfield_shell::spine::SpineState;
+use brightfield_shell::starts;
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
+use duckdb::arrow::array::Array;
+use duckdb::Connection;
+
+const FILTER_STEP: &str = "california_housing_filtered_by_house_age";
+const FILTER_CONDITION: &str = "house_age > 28";
+const SORT_STEP: &str = "california_housing_sorted_by_median_income";
+const SORT_ORDER: &str = "median_income DESC";
+const PATIENCE: Duration = Duration::from_secs(180);
+
+/// Tall enough that all nine columns of the housing table fit above the fold
+/// when drawn in the columns layout, as in `grid_transposed_layout.rs`.
+const TRANSPOSED_SCREEN: egui::Rect = egui::Rect {
+    min: egui::Pos2::ZERO,
+    max: egui::pos2(1440.0, 1344.0),
+};
+
+const DEFAULT_SCREEN: egui::Rect = egui::Rect {
+    min: egui::Pos2::ZERO,
+    max: egui::pos2(1440.0, 900.0),
+};
+
+fn runner() -> Runner {
+    Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
+}
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bf-grid-any-table-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temp directory for the fixture");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cold_cache() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NTH: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "bf-grid-any-table-cold-ext-{}-{}",
+        std::process::id(),
+        NTH.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("an empty extension directory");
+    dir
+}
+
+fn collect_text(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
+    match shape {
+        egui::Shape::Text(text) => out.push((text.pos, text.galley.text().to_owned())),
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_text(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+struct Window {
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Rect,
+    shapes: Vec<egui::epaint::ClippedShape>,
+    texts: Vec<(egui::Pos2, String)>,
+}
+
+impl Window {
+    fn over(boot: Boot) -> Self {
+        Self::over_at(boot, DEFAULT_SCREEN)
+    }
+
+    fn over_at(boot: Boot, screen: egui::Rect) -> Self {
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                .running_with(Some(runner())),
+            ctx: egui::Context::default(),
+            screen,
+            shapes: Vec::new(),
+            texts: Vec::new(),
+        };
+        win.settle();
+        win
+    }
+
+    fn run(&mut self, events: Vec<Vec<egui::Event>>) {
+        for frame in events {
+            let raw = egui::RawInput {
+                screen_rect: Some(self.screen),
+                events: frame,
+                ..Default::default()
+            };
+            let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            self.shapes = out.shapes;
+            self.texts = texts;
+        }
+    }
+
+    fn settle(&mut self) {
+        self.run(vec![Vec::new(), Vec::new(), Vec::new()]);
+    }
+
+    fn drew(&self, needle: &str) -> bool {
+        self.texts.iter().any(|(_, text)| text.contains(needle))
+    }
+
+    fn run_to_completion(&mut self) {
+        assert!(self.app.run_protocol(&self.ctx), "the run did not start");
+        let deadline = Instant::now() + PATIENCE;
+        while self.app.run_outstanding() {
+            assert!(Instant::now() < deadline, "the run did not land");
+            self.run(vec![Vec::new()]);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.settle();
+    }
+
+    fn click_grid_under(&mut self, node: &str) {
+        let rows = self.app.spine_rows().to_vec();
+        let at = rows
+            .iter()
+            .position(|row| row.role == SpineRole::Asset && row.label == node)
+            .unwrap_or_else(|| {
+                let drawn: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+                panic!("the rail drew no asset row labelled {node:?}: {drawn:?}")
+            });
+        let grid = rows
+            .get(at + 1)
+            .filter(|row| row.role == SpineRole::View && row.label == "grid")
+            .unwrap_or_else(|| panic!("no grid row stands under {node:?}"));
+        let centre = grid.rect.center();
+        self.run(vec![
+            vec![egui::Event::PointerMoved(centre)],
+            vec![button(centre, true), button(centre, false)],
+        ]);
+        self.settle();
+        self.wait_for_preview();
+    }
+
+    fn wait_for_preview(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self
+            .app
+            .chart_doc()
+            .grid_preview()
+            .is_some_and(|p| p.is_reading())
+        {
+            assert!(Instant::now() < deadline, "the preview never arrived");
+            std::thread::sleep(Duration::from_millis(5));
+            self.run(vec![Vec::new()]);
+        }
+        self.settle();
+    }
+
+    fn brush_tile(&mut self, plot_rect: egui::Rect, from: f32, to: f32) {
+        let y = plot_rect.center().y;
+        let start = egui::pos2(egui::lerp(plot_rect.left()..=plot_rect.right(), from), y);
+        let end = egui::pos2(egui::lerp(plot_rect.left()..=plot_rect.right(), to), y);
+        self.run(vec![
+            vec![egui::Event::PointerMoved(start)],
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            vec![egui::Event::PointerMoved(end)],
+            vec![egui::Event::PointerMoved(end), button(end, false)],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ]);
+    }
+}
+
+fn housing_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing.parquet")
+}
+
+fn housing_columns() -> Vec<String> {
+    let conn = Connection::open_in_memory().expect("duckdb opens");
+    let path = housing_path();
+    let sql = format!(
+        "SELECT * FROM read_parquet('{}') LIMIT 0",
+        path.display().to_string().replace('\'', "''")
+    );
+    let mut stmt = conn.prepare(&sql).expect("prepare");
+    let arrow = stmt.query_arrow([]).expect("arrow");
+    arrow
+        .get_schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect()
+}
+
+fn housing_filtered_count(extra_where: Option<&str>) -> u64 {
+    let conn = Connection::open_in_memory().expect("duckdb opens");
+    let path = housing_path();
+    let where_clause = match extra_where {
+        Some(extra) => format!("{FILTER_CONDITION} AND ({extra})"),
+        None => FILTER_CONDITION.to_string(),
+    };
+    let sql = format!(
+        "SELECT count(*) FROM read_parquet('{}') WHERE {where_clause}",
+        path.display().to_string().replace('\'', "''")
+    );
+    conn.query_row(&sql, [], |row| row.get::<_, i64>(0))
+        .expect("count")
+        .try_into()
+        .expect("non-negative count")
+}
+
+fn saved_housing_folder(root: &TempDir, condition: Option<&str>, order: Option<&str>) -> PathBuf {
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("the data file's folder");
+    let data = folder.join(starts::HOUSING_FILE);
+    std::fs::write(&data, include_bytes!("data/california_housing.parquet"))
+        .expect("the housing file writes");
+    let boot = Boot::data_file(&data.to_string_lossy()).expect("the housing file opens");
+    let mut win = Window::over(boot);
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: condition.map(str::to_owned),
+        order: order.map(str::to_owned),
+    });
+    win.settle();
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("the window has a Protocol to save")
+        .expect("the Save records");
+    folder
+}
+
+fn manifest(folder: &Path) -> String {
+    folder.join("arcform.yaml").to_string_lossy().into_owned()
+}
+
+fn reopen(folder: &Path, screen: egui::Rect) -> Window {
+    let boot = Boot::open(&manifest(folder), Flow::Vertical, None).expect("the folder opens");
+    Window::over_at(boot, screen)
+}
+
+fn files_under(root: &Path) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.insert(path);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_ran_steps_grid_scrolls_its_whole_table() {
+    let root = TempDir::new("whole-table");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.run_to_completion();
+
+    let expected = housing_filtered_count(None);
+    assert!(
+        expected > PREVIEW_ROWS,
+        "test fixture must exceed PREVIEW_ROWS ({PREVIEW_ROWS}); got {expected}"
+    );
+
+    let before_files = files_under(&folder);
+    win.click_grid_under(FILTER_STEP);
+
+    assert_eq!(
+        win.app.canvas_holds().view(),
+        Some(NodeView::Grid),
+        "clicking grid under ran step did not hold grid on canvas"
+    );
+    assert!(
+        win.app.chart_doc().grid_preview().is_none(),
+        "a ran step's grid must not stay in preview mode"
+    );
+    assert!(
+        !win.drew(PREVIEW_LABEL),
+        "a ran step's grid drew the preview label"
+    );
+
+    let drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the ran step's grid drew rows")
+        .clone();
+    assert_eq!(
+        drawn.rows, expected,
+        "grid row count {} does not equal step table count {expected}",
+        drawn.rows
+    );
+
+    // Scroll well past PREVIEW_ROWS into the ran step's table with real wheel
+    // events over the grid pane and confirm rows beyond the preview cap render.
+    let grid_body = win
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("grid pane drew")
+        .body;
+    let over = grid_body.center();
+    win.run(vec![vec![egui::Event::PointerMoved(over)]]);
+    for _ in 0..20 {
+        win.run(vec![vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            modifiers: egui::Modifiers::default(),
+            phase: egui::TouchPhase::Move,
+        }]]);
+    }
+    win.settle();
+
+    let scrolled = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the scrolled grid drew")
+        .clone();
+    assert!(
+        scrolled.row_cells.iter().any(|(r, ..)| *r > PREVIEW_ROWS),
+        "scrolling past PREVIEW_ROWS ({PREVIEW_ROWS}) only drew rows {:?}",
+        scrolled
+            .row_cells
+            .iter()
+            .map(|(r, ..)| *r)
+            .collect::<Vec<_>>()
+    );
+
+    // Viewing the ran step's grid wrote no chart, spec, snapshot, or layout
+    // into the Protocol folder.
+    assert_eq!(
+        files_under(&folder),
+        before_files,
+        "viewing a ran step's grid wrote files into the Protocol folder"
+    );
+}
+
+#[test]
+fn a_ran_steps_table_has_a_tile_per_column() {
+    let root = TempDir::new("tiles-per-column");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    win.click_grid_under(FILTER_STEP);
+    win.app.set_grid_layout(GridLayout::Columns);
+    win.settle();
+
+    assert_eq!(
+        win.app.drawn_grid_layout(),
+        GridLayout::Columns,
+        "ran step's grid did not enter columns layout"
+    );
+
+    let expected_columns = housing_columns();
+    let rows = win.app.chart_doc().transposed_rows.clone();
+    let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
+    assert_eq!(
+        row_names, expected_columns,
+        "columns layout on ran step drew {row_names:?}, expected {expected_columns:?}"
+    );
+
+    let rects = win.app.composed_plot_rects();
+    for cell in &rows {
+        assert!(
+            rects.iter().any(|rect| {
+                (rect.left() - cell.cell.right()).abs() < 1.0
+                    && (rect.top() - cell.cell.top()).abs() < 1.0
+                    && (rect.bottom() - cell.cell.bottom()).abs() < 1.0
+            }),
+            "no composed tile stands beside transposed row {:?} at {:?}",
+            cell.name,
+            cell.cell
+        );
+    }
+}
+
+#[test]
+fn a_brush_on_a_step_tables_tile_narrows_its_rows() {
+    let root = TempDir::new("brush-narrows");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    win.click_grid_under(FILTER_STEP);
+    win.app.set_grid_layout(GridLayout::Columns);
+    win.settle();
+
+    let total = housing_filtered_count(None);
+    let cell = win
+        .app
+        .chart_doc()
+        .transposed_rows
+        .iter()
+        .find(|r| r.name == "median_income")
+        .expect("transposed row for median_income")
+        .clone();
+    let plot_rect = win
+        .app
+        .composed_plot_rects()
+        .into_iter()
+        .find(|rect| {
+            (rect.left() - cell.cell.right()).abs() < 1.0
+                && (rect.top() - cell.cell.top()).abs() < 1.0
+                && (rect.bottom() - cell.cell.bottom()).abs() < 1.0
+        })
+        .expect("plot rect beside median_income");
+
+    win.brush_tile(plot_rect, 0.30, 0.62);
+
+    let doc = win.app.chart_doc_mut();
+    assert!(
+        doc.selection_active(),
+        "brushing the step table's tile did not activate selection"
+    );
+    let rows_count = doc.composed.rows.expect("composed row count after brush");
+    assert_eq!(rows_count.total, total);
+    assert!(
+        rows_count.selected > 0 && rows_count.selected < total,
+        "brush did not narrow selected rows ({} of {total})",
+        rows_count.selected
+    );
+
+    let mark = doc
+        .live_dashboard()
+        .expect("step session holds a live dashboard")
+        .rows_mark();
+    let grid_rows = doc
+        .live_coordinator()
+        .expect("step session holds a live coordinator")
+        .session()
+        .step_rows_count(mark, RowsAudience::Reader)
+        .expect("reader row count");
+    assert_eq!(grid_rows, rows_count.selected);
+
+    win.app.set_grid_layout(GridLayout::Rows);
+    win.settle();
+    let drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("narrowed grid drew rows");
+    assert_eq!(drawn.rows, rows_count.selected);
+}
+
+#[test]
+fn a_step_the_run_did_not_make_keeps_its_preview() {
+    let root = TempDir::new("not-reached");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
+    // Run the folder, then remove the sort table from the run's database so
+    // the filter step has a table and the sort step returns NodeRows::NotReached.
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.run_to_completion();
+
+    let db = arc::spec::protocol_db_path(&folder).expect("protocol db path");
+    if db.is_file() {
+        let conn = Connection::open(&db).expect("open run db");
+        conn.execute_batch(&format!("DROP TABLE IF EXISTS \"{SORT_STEP}\";"))
+            .expect("drop sort table");
+    }
+
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.click_grid_under(SORT_STEP);
+
+    assert!(
+        win.app.chart_doc().grid_preview().is_some(),
+        "a step the run did not make must stay on its preview"
+    );
+    assert!(
+        win.drew(PREVIEW_LABEL),
+        "expected preview label {PREVIEW_LABEL:?} when table was not made"
+    );
+    assert!(
+        win.drew(PREVIEW_COUNT),
+        "expected preview count notice {PREVIEW_COUNT:?}, claiming no full count"
+    );
+}
+
+/// Type source that returns FineType labels distinct from DuckDB storage types,
+/// proving `LoadOptions::type_source` travels from the opening file into step
+/// table profiling.
+struct EmailAndHousingTypes;
+
+impl TypeSource for EmailAndHousingTypes {
+    fn name(&self) -> &str {
+        "test-finetype"
+    }
+
+    fn typing_expr(&self, column: &str, duckdb_type: &str) -> Result<String, String> {
+        let label = match column {
+            "reply_to" => "identity.person.email",
+            "house_age" => "representation.numeric.integer_number",
+            _ if duckdb_type.eq_ignore_ascii_case("DOUBLE") => {
+                "representation.numeric.decimal_number"
+            }
+            _ => return Ok("CAST(NULL AS VARCHAR)".to_string()),
+        };
+        let escaped = column.replace('"', "\"\"");
+        Ok(format!(
+            "any_value('{label}') FILTER (WHERE \"{escaped}\" IS NOT NULL)"
+        ))
+    }
+
+    fn read_and_check(
+        &self,
+        _conn: &Connection,
+        _view: &str,
+        _column: &str,
+        cell: &dyn Array,
+        row: usize,
+    ) -> SemanticType {
+        let label = cell
+            .as_any()
+            .downcast_ref::<duckdb::arrow::array::StringArray>()
+            .filter(|a| !a.is_null(row))
+            .map(|a| a.value(row).to_string());
+        match label {
+            None => SemanticType::Unlabelled,
+            Some(label) => SemanticType::Labelled {
+                label,
+                confidence: 1.0,
+                check: ValueCheck::NoConstraint,
+            },
+        }
+    }
+}
+
+struct OpenEmailAndHousingTypes;
+
+impl OpenTypeSource for OpenEmailAndHousingTypes {
+    fn open(&self, _conn: &Connection) -> Result<Box<dyn TypeSource>, String> {
+        Ok(Box::new(EmailAndHousingTypes))
+    }
+}
+
+#[test]
+fn a_step_tables_columns_carry_finetype_labels() {
+    let root = TempDir::new("finetype-labels");
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let data = folder.join("housing_contacts.csv");
+    let mut csv = String::from("reply_to,house_age,median_income\n");
+    for i in 0..260 {
+        let age = 20 + (i % 30);
+        let inc = 2.0 + f64::from(i % 40) * 0.15;
+        csv.push_str(&format!("user{i}@example.com,{age},{inc:.2}\n"));
+    }
+    std::fs::write(&data, csv).expect("csv writes");
+
+    let options = OpenOptions {
+        type_source: Some(TypeSourceSpec::Other(Arc::new(OpenEmailAndHousingTypes))),
+        extension_directory: Some(cold_cache()),
+        ..OpenOptions::default()
+    };
+    let boot = Boot::data_file_with(&data.to_string_lossy(), &options).expect("opens with source");
+    let mut win = Window::over(boot);
+    win.app.chart_doc_mut().apply_grid_view(RowsView {
+        condition: Some(FILTER_CONDITION.to_string()),
+        order: None,
+    });
+    win.settle();
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("has protocol")
+        .expect("saved");
+    win.run_to_completion();
+
+    let step_table = "housing_contacts_filtered_by_house_age";
+    win.click_grid_under(step_table);
+
+    assert!(
+        win.app.chart_doc().grid_preview().is_none(),
+        "ran step should hold its own session rather than preview"
+    );
+
+    let reply_facts = win
+        .app
+        .protocol_model()
+        .columns()
+        .iter()
+        .find(|c| c.column == "reply_to")
+        .expect("step table carries reply_to column");
+    assert_eq!(
+        reply_facts.label.as_deref(),
+        Some("identity.person.email"),
+        "step table lost FineType label from opening type source"
+    );
+    assert_eq!(reply_facts.leaf, "email");
+    assert_ne!(reply_facts.leaf, reply_facts.storage);
+
+    let drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("grid drew the step table");
+    let band_cell = drawn
+        .band
+        .iter()
+        .find(|c| c.name == "reply_to")
+        .expect("header band drew reply_to");
+    assert_eq!(band_cell.density, GridDensity::Full);
+    assert_eq!(band_cell.leaf.as_deref(), Some("email"));
+    assert_eq!(band_cell.storage.as_deref(), Some("VARCHAR"));
+    assert!(
+        win.texts
+            .iter()
+            .any(|(pos, t)| band_cell.cell.contains(*pos) && t == "email"),
+        "painted header band for reply_to omitted FineType leaf 'email'"
+    );
+}
+
+#[test]
+fn a_ran_step_behind_an_upstream_edit_carries_its_spine_state_in_the_header() {
+    let root = TempDir::new("stale-upstream");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    // Edit the upstream filter step on disk so the downstream sort step's run
+    // now predates an edit upstream while its table still sits in the database.
+    let filter_model = std::fs::read_dir(folder.join("models"))
+        .expect("models directory")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains(FILTER_CONDITION)))
+        .expect("filter step model file");
+    let old_sql = std::fs::read_to_string(&filter_model).expect("filter model reads");
+    std::fs::write(
+        &filter_model,
+        old_sql.replace(FILTER_CONDITION, "house_age > 35"),
+    )
+    .expect("upstream edit writes");
+
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    let spine_step = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|row| row.role == SpineRole::Step && row.label == SORT_STEP)
+        .expect("spine row for sort step");
+    assert_eq!(
+        spine_step.state,
+        Some(SpineState::Stale),
+        "spine row did not mark downstream step stale after upstream edit"
+    );
+
+    win.click_grid_under(SORT_STEP);
+    assert!(
+        win.app.chart_doc().grid_preview().is_none(),
+        "stale ran step still opens its table rather than falling back to preview"
+    );
+
+    let header = win.app.pane_header().expect("grid pane drew a header");
+    let table_rect = header
+        .crumbs
+        .iter()
+        .find(|(label, _)| label == SORT_STEP)
+        .map(|(_, rect)| *rect)
+        .expect("pane header carries the step table name");
+    let band_rect = win.app.canvas_panes().panes[0].header;
+
+    let stale_words_beside_name = win.texts.iter().any(|(pos, text)| {
+        band_rect.contains(*pos) && pos.x >= table_rect.right() && text.contains("stale")
+    });
+    assert!(
+        stale_words_beside_name,
+        "pane header beside {SORT_STEP:?} did not draw spine stale state words; texts in band: {:?}",
+        win.texts
+            .iter()
+            .filter(|(pos, _)| band_rect.contains(*pos))
+            .collect::<Vec<_>>()
+    );
+}

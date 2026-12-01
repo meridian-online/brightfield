@@ -1979,6 +1979,12 @@ impl ChartDoc {
         self.live = Some(live);
     }
 
+    /// Take the live dashboard out of this document so it can be parked back in
+    /// the session cache when moving between nodes.
+    pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
+        self.live.take()
+    }
+
     /// Whether a live session is behind this document — whether gestures can
     /// re-query at all.
     #[must_use]

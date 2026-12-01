@@ -46,6 +46,9 @@ pub(super) struct Moved {
     /// draft chart over the node reads.
     rows: std::path::PathBuf,
     profiles: Vec<brightfield_engine::ColumnProfile>,
+    /// Cache key in [`TableSessions`] when the node opened via the step-table
+    /// session cache rather than a sampled preview.
+    session_key: Option<crate::column_profiles::ProfileKey>,
 }
 
 /// **The profiles of the held node's columns**: the moved-to node's, while the
@@ -67,6 +70,13 @@ const MOVE_BANNER: &str = "move-to-node";
 /// The banner that says the opened table's saved chart could not be read on
 /// the way back to it.
 const MOVE_CHART_BANNER: &str = "move-chart-unread";
+
+/// Prepared boot state for reopening the opening file's page on return.
+struct ReopenedPage {
+    boot: Boot,
+    unread: Option<(std::path::PathBuf, String)>,
+    chart: std::path::PathBuf,
+}
 
 impl MeridianApp {
     /// The table the file opened as: the held table, until the window moves
@@ -296,6 +306,45 @@ impl MeridianApp {
         self.settled_canvas = self.canvas_holds.clone();
     }
 
+    fn step_profile_key(
+        &self,
+        node: &AssetId,
+        label: &str,
+        file: &std::path::Path,
+    ) -> crate::column_profiles::ProfileKey {
+        let hash = self.protocol.doc.model.content_hash_of(node);
+        if let Some(source) = self.typed_source(None) {
+            return crate::column_profiles::ColumnProfiles::key(label, hash, &source);
+        }
+        let stamp = std::fs::metadata(file)
+            .ok()
+            .map(|meta| (meta.modified().ok(), meta.len()));
+        crate::column_profiles::ProfileKey {
+            table: label.to_string(),
+            content_hash: hash.map(str::to_owned),
+            chain: (label.to_string(), Vec::new()),
+            data: file.to_path_buf(),
+            files: vec![stamp],
+        }
+    }
+
+    fn park_moved_session(&mut self) {
+        let Some(key) = self
+            .moved
+            .as_ref()
+            .and_then(|moved| moved.session_key.as_ref())
+        else {
+            return;
+        };
+        if let Some(live) = self.charts.doc.take_live() {
+            let composed = std::mem::replace(
+                &mut self.charts.doc.composed,
+                crate::pipeline::Composed::empty(),
+            );
+            self.table_sessions.park_live(key, live, Some(composed));
+        }
+    }
+
     /// Hold `node`'s rows from the last run, answering `Ok(false)` when no run
     /// reached it. A sample that landed for it is that run: its rows are read
     /// from the sample's copy, and called a sample.
@@ -308,22 +357,26 @@ impl MeridianApp {
             return Ok(false);
         }
         let label = model.label_of(node).unwrap_or(node).to_string();
-        // The snapshot is judged by whether its file is there after the copy,
-        // so the copy an earlier move left is removed first.
-        let into = dir.join(crate::model_inspector::GRID_DIR);
-        std::fs::create_dir_all(&into)
-            .map_err(|e| format!("could not make {}: {e}", into.display()))?;
-        let _ = std::fs::remove_file(
-            into.join(crate::protocol_panels::parquet_name(&label.to_lowercase())),
-        );
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
         let landed = self.node_preview.take_landed(node);
-        let ran = landed
-            .as_ref()
-            .map_or(dir.as_path(), |(landed, _)| landed.folder());
-        let mut rows =
-            crate::node_rows::rows_from_run(ran, std::slice::from_ref(&label), &into, confined)?;
-        // The copy goes once its rows are read.
+        let mut rows = if let Some((ref landed_run, _)) = landed {
+            // A sampled preview writes its copy where sample-band tests expect it.
+            let into = dir.join(crate::model_inspector::GRID_DIR);
+            std::fs::create_dir_all(&into)
+                .map_err(|e| format!("could not make {}: {e}", into.display()))?;
+            let _ = std::fs::remove_file(
+                into.join(crate::protocol_panels::parquet_name(&label.to_lowercase())),
+            );
+            crate::node_rows::rows_from_run(
+                landed_run.folder(),
+                std::slice::from_ref(&label),
+                &into,
+                confined,
+            )?
+        } else {
+            // Ran step tables snapshot outside the Protocol folder cleanly.
+            self.table_sessions.snapshot_for(&dir, &label, confined)?
+        };
         // A copy that sampled no source holds whole rows, and is no sample.
         let sample = landed.map(|(_, urls)| urls).filter(|urls| !urls.is_empty());
         if let crate::node_rows::NodeRows::Ready {
@@ -346,16 +399,40 @@ impl MeridianApp {
         let Some((_, file)) = tables.first() else {
             return Ok(false);
         };
-        let mut opened = crate::data_file::open(&file.to_string_lossy())?;
-        // What a Save writes for these rows goes into the Protocol's folder,
-        // under the node's own name, never beside the copy.
-        opened.protocol.dir.clone_from(&dir);
-        opened.protocol.model_grid = None;
-        let columns = opened.protocol.columns.clone();
-        let tiles = opened.protocol.tiles.clone();
-        let profiles = opened.protocol.profiles.clone();
         let rows = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-        self.adopt_chart_of(Boot::of_opened_file(opened));
+        let (columns, tiles, profiles, session_key, boot) = if sample.is_some() {
+            let (type_source, extension_directory) = self.table_sessions.load_options();
+            let options = crate::data_file::OpenOptions {
+                type_source,
+                extension_directory,
+                ..crate::data_file::OpenOptions::default()
+            };
+            let mut opened = crate::data_file::open_traced(&file.to_string_lossy(), &options)?.0;
+            opened.protocol.dir.clone_from(&dir);
+            opened.protocol.model_grid = None;
+            let columns = opened.protocol.columns.clone();
+            let tiles = opened.protocol.tiles.clone();
+            let profiles = opened.protocol.profiles.clone();
+            (columns, tiles, profiles, None, Boot::of_opened_file(opened))
+        } else {
+            let key = self.step_profile_key(node, &label, file);
+            let checked = self.table_sessions.checkout_for(&key, file)?;
+            let boot = Boot {
+                live: Some(checked.live),
+                authored: checked.authored,
+                stacked_tiles: checked.stacked_tiles,
+                ..Boot::charts(checked.composed)
+            };
+            (
+                checked.columns,
+                checked.tiles,
+                checked.profiles,
+                Some(key),
+                boot,
+            )
+        };
+        self.park_moved_session();
+        self.adopt_chart_of(boot);
         let model = &mut self.protocol.doc.model;
         let (opened_as, opened_columns, opened_tiles) = match self.moved.take() {
             Some(moved) => (moved.opened_as, moved.opened_columns, moved.opened_tiles),
@@ -376,6 +453,7 @@ impl MeridianApp {
             sample,
             rows,
             profiles,
+            session_key,
         });
         self.wire_chart_columns();
         Ok(true)
@@ -392,39 +470,57 @@ impl MeridianApp {
             self.moved = Some(moved);
             return Ok(());
         }
-        if let Err(e) = self.open_the_page_again() {
-            self.moved = Some(moved);
-            return Err(e);
+        // Temporarily put `moved` back so parking can inspect `moved.session_key`,
+        // then restore `self.moved` on error if reopening fails.
+        self.moved = Some(moved);
+        let reopened = self.prepare_the_page_again();
+        match reopened {
+            Ok(page) => {
+                self.park_moved_session();
+                let moved = self.moved.take().expect("moved set above");
+                self.adopt_chart_of(page.boot);
+                self.finish_page_again_banners(page.unread, page.chart);
+                let model = &mut self.protocol.doc.model;
+                model.hold_node(
+                    moved.opened_as,
+                    moved.opened_columns,
+                    moved.opened_tiles,
+                    None,
+                );
+                let page = model.dashboard().cloned();
+                model.set_held_chart(page);
+                self.wire_chart_columns();
+                Ok(())
+            }
+            Err(e) => Err(e),
         }
-        let model = &mut self.protocol.doc.model;
-        model.hold_node(
-            moved.opened_as,
-            moved.opened_columns,
-            moved.opened_tiles,
-            None,
-        );
-        let page = model.dashboard().cloned();
-        model.set_held_chart(page);
-        self.wire_chart_columns();
-        Ok(())
     }
 
-    /// **Open the page of the table the file opened as again** in the chart
-    /// document: its saved chart when its folder holds one that reads, and its
-    /// generated dashboard otherwise. A saved chart that will not read is said
-    /// in a banner, and the generated dashboard is drawn.
-    pub(super) fn open_the_page_again(&mut self) -> Result<(), String> {
+    fn prepare_the_page_again(&self) -> Result<ReopenedPage, String> {
         let Some(source) = self.protocol.doc.model.source().cloned() else {
             return Err("the Protocol has no data file to open".to_string());
         };
-        let mut opened = crate::data_file::open(&source.data.to_string_lossy())?;
+        let options = crate::data_file::OpenOptions {
+            type_source: source.type_source.clone(),
+            extension_directory: source.extension_directory.clone(),
+            ..crate::data_file::OpenOptions::default()
+        };
+        let mut opened = crate::data_file::open_traced(&source.data.to_string_lossy(), &options)?.0;
         opened.protocol.dir.clone_from(&source.dir);
         let chart = opened.protocol.chart_file();
-        // A saved chart that will not read does not keep the table from
-        // opening: it opens on its generated dashboard, and a Save replaces
-        // the file, keeping its text as a version.
         let unread = Boot::read_saved_chart_tried(&mut opened).err();
-        self.adopt_chart_of(Boot::of_opened_file(opened));
+        Ok(ReopenedPage {
+            boot: Boot::of_opened_file(opened),
+            unread,
+            chart,
+        })
+    }
+
+    fn finish_page_again_banners(
+        &mut self,
+        unread: Option<(std::path::PathBuf, String)>,
+        chart: std::path::PathBuf,
+    ) {
         let banner = NotificationId::new(MOVE_CHART_BANNER);
         match unread {
             Some((tried, e)) => {
@@ -446,6 +542,17 @@ impl MeridianApp {
                 self.notifications.dismiss(banner);
             }
         }
+    }
+
+    /// **Open the page of the table the file opened as again** in the chart
+    /// document: its saved chart when its folder holds one that reads, and its
+    /// generated dashboard otherwise. A saved chart that will not read is said
+    /// in a banner, and the generated dashboard is drawn.
+    pub(super) fn open_the_page_again(&mut self) -> Result<(), String> {
+        let page = self.prepare_the_page_again()?;
+        self.park_moved_session();
+        self.adopt_chart_of(page.boot);
+        self.finish_page_again_banners(page.unread, page.chart);
         Ok(())
     }
 
@@ -501,6 +608,7 @@ impl MeridianApp {
         let reread = reread && own_copy && !self.charts.doc.has_unsaved_work();
         let model = &self.protocol.doc.model;
         if reread && model.is_viewable(&node) {
+            self.table_sessions.drop_all();
             match self.move_away(&node) {
                 Ok(true) => return,
                 Ok(false) => {}

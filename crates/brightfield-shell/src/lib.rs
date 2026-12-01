@@ -200,6 +200,7 @@ pub mod spine_pick;
 mod sql_ident;
 pub mod starts;
 pub mod startup;
+pub mod table_session;
 pub mod text_ink;
 pub mod title_band;
 pub mod trust;
