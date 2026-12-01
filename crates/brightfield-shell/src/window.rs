@@ -4200,7 +4200,7 @@ pub struct MeridianApp {
     /// Opt-in PostHog usage telemetry controller; inactive in harnesses unless attached via
     /// [`Self::with_telemetry`].
     telemetry: crate::telemetry::Telemetry,
-    /// True once the first window frame has drawn and [`Telemetry::start_after_first_frame`] ran.
+    /// True once the first window frame has drawn and [`crate::telemetry::Telemetry::start_after_first_frame`] ran.
     telemetry_first_frame_done: bool,
     /// Button rectangles `(Send usage, Don't send)` of the front-door telemetry card when shown.
     door_telemetry_rects: Option<(egui::Rect, egui::Rect)>,
