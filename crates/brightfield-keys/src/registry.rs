@@ -303,6 +303,8 @@ const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
     Need::Selected(Selected::Chart),
     "Open a chart to copy or export it as a picture.",
 )];
+const NEEDS_NODE_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selected::NodeRows))];
+const NEEDS_PROTOCOL: &[Requirement] = &[A_PROTOCOL];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
 const NEEDS_CHART: &[Requirement] = &[A_CHART];
 const NEEDS_SELECTION: &[Requirement] = &[
@@ -911,6 +913,62 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Export the chart under the pointer as a PNG picture",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 4, motor_note: "cmd-shift-e = export (Figma); cmd-e is taken by toggle-focus" }),
+        },
+        // Share's paid rows: each opens meridian.online's early-access page in
+        // the browser tagged with what the analyst asked for. Brightfield sends
+        // nothing itself and writes nothing of the Protocol, so View with no
+        // key binding.
+        VerbEntry {
+            longname: "early-access-publish",
+            label: "Keep it published",
+            needs: NEEDS_CHART,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for keeping a chart published",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "early-access-schedule",
+            label: "Send it on a schedule",
+            needs: NEEDS_NODE_ROWS,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for sending rows on a schedule",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "early-access-collaborate",
+            label: "Hosted protocols",
+            needs: NEEDS_PROTOCOL,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for hosted Protocols",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "early-access-dataset",
+            label: "Managed datasets",
+            needs: NEEDS_PROTOCOL,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for managed datasets",
+            scores: None,
         },
         // ---- colour preview: transient, view-scoped, and reserved until the
         //      chart can be edited from the keys ----
@@ -2442,14 +2500,13 @@ pub struct HelpRow {
     pub reserved_reason: Option<ReservedReason>,
 }
 
-/// The help sheet: each built verb with its keys, help and scope. A reserved
-/// verb has no key to show and no handler to answer one, so the sheet leaves
-/// it out; [`palette_corpus`] still carries it, with its reason, for a palette
-/// that lists its altitude unrestricted.
+/// The help sheet: each built, bound verb with its keys, help and scope.
+/// Reserved verbs and built commands with no key binding have no key to show,
+/// so the sheet leaves them out; [`palette_corpus`] still carries every verb.
 #[must_use]
 pub fn help_sheet(reg: &[VerbEntry]) -> Vec<HelpRow> {
     reg.iter()
-        .filter(|v| !v.is_reserved())
+        .filter(|v| !v.is_reserved() && v.is_bound())
         .map(|v| HelpRow {
             longname: v.longname,
             keys: v.binding_specs.iter().map(|b| b.keystrokes).collect(),
@@ -2659,8 +2716,12 @@ mod tests {
                     v.longname
                 );
             } else {
-                assert!(v.is_bound(), "active {} is unbound", v.longname);
-                assert!(v.scores.is_some(), "bound {} is unscored", v.longname);
+                assert_eq!(
+                    v.scores.is_some(),
+                    v.is_bound(),
+                    "built {} should be scored if and only if it is bound",
+                    v.longname
+                );
                 assert!(
                     v.reserved_reason.is_none(),
                     "active {} has a reserved reason",
@@ -2714,6 +2775,10 @@ mod tests {
             "run-protocol",
             "copy-chart-picture",
             "export-chart-picture",
+            "early-access-publish",
+            "early-access-schedule",
+            "early-access-collaborate",
+            "early-access-dataset",
             "cycle-colour-scheme",
             "filter-view",
             "cross-filter-all",
@@ -2972,9 +3037,14 @@ mod tests {
         let corpus = palette_corpus(&reg);
         let help = help_sheet(&reg);
         // The palette enumerates the whole registry, reserved verbs included;
-        // the help sheet the built ones.
+        // the help sheet lists the built verbs that bind a key.
         assert_eq!(corpus.len(), reg.len());
-        assert_eq!(help.len(), reg.iter().filter(|v| !v.is_reserved()).count());
+        assert_eq!(
+            help.len(),
+            reg.iter()
+                .filter(|v| !v.is_reserved() && v.is_bound())
+                .count()
+        );
         // The keymap contains only bound verbs' keystrokes.
         let bound_count: usize = reg.iter().map(|v| v.binding_specs.len()).sum();
         assert_eq!(keys.len(), bound_count);
@@ -3424,7 +3494,12 @@ mod tests {
         assert!(rows
             .iter()
             .all(|r| r.reserved_reason.is_none() && !r.keys.is_empty()));
-        assert_eq!(rows.len(), reg.iter().filter(|v| !v.is_reserved()).count());
+        assert_eq!(
+            rows.len(),
+            reg.iter()
+                .filter(|v| !v.is_reserved() && v.is_bound())
+                .count()
+        );
         assert!(rows.len() < reg.len(), "the registry reserves no verb");
     }
 

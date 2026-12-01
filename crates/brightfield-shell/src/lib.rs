@@ -193,6 +193,7 @@ pub mod representation;
 pub mod resample;
 pub mod ribbon;
 pub mod run;
+pub mod share_door;
 pub mod share_protocol;
 pub mod shelf;
 pub mod shelf_edit;

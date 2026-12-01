@@ -16107,6 +16107,24 @@ impl MeridianApp {
                         self.chart_picture(ctx, verb.as_str());
                     }
                 }
+                // Share's paid rows open meridian.online's early-access page in
+                // the default browser tagged with what the analyst asked for.
+                // Brightfield sends nothing itself.
+                Request::Verb(verb)
+                    if crate::share_door::Want::from_verb(verb.as_str()).is_some() =>
+                {
+                    let want =
+                        crate::share_door::Want::from_verb(verb.as_str()).expect("matched above");
+                    match self.availability_of(verb.as_str()) {
+                        Some(brightfield_keys::Availability::Missing(sentence)) => {
+                            self.toasts.push(Toast::new(Severity::Info, sentence));
+                            taken = false;
+                        }
+                        _ => {
+                            ctx.open_url(egui::OpenUrl::new_tab(crate::share_door::door_url(want)));
+                        }
+                    }
+                }
                 // undo is the window's: the kept columns it takes back are the
                 // chart document's, and the band and an open list that follow
                 // the page are the window's. The graph has none, so there the
@@ -26981,6 +26999,22 @@ mod tests {
             (crate::protocol::ORGANISE_JOINS, Need::Sources(2)),
             (COPY_CHART_PICTURE, Need::Selected(Selected::Chart)),
             (EXPORT_CHART_PICTURE, Need::Selected(Selected::Chart)),
+            (
+                crate::share_door::Want::Publish.verb(),
+                Need::Selected(Selected::Chart),
+            ),
+            (
+                crate::share_door::Want::Schedule.verb(),
+                Need::Selected(Selected::NodeRows),
+            ),
+            (
+                crate::share_door::Want::Collaborate.verb(),
+                Need::Selected(Selected::Protocol),
+            ),
+            (
+                crate::share_door::Want::Dataset.verb(),
+                Need::Selected(Selected::Protocol),
+            ),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];

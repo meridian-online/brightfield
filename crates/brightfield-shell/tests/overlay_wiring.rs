@@ -865,6 +865,39 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 );
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
+                let want =
+                    brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");
+                let dir = save_fixture_dir();
+                let csv = dir.join("harbour.csv");
+                std::fs::write(
+                    &csv,
+                    "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
+                )
+                .expect("the fixture writes");
+                let mut win = Window::open(
+                    Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
+                );
+                win.settle();
+                win.commands.clear();
+                confirm_chart_verb(&mut win, verb);
+                let opened: Vec<_> = win
+                    .commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        egui::OutputCommand::OpenUrl(open) => Some(open.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    opened,
+                    vec![egui::OpenUrl::new_tab(
+                        brightfield_shell::share_door::door_url(want)
+                    )],
+                    "{verb} did not open its door URL"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {
                 let dir = save_fixture_dir();
                 let csv = dir.join("harbour.csv");
