@@ -606,7 +606,8 @@ fn place_colour_legend(
 
 /// One step along `route` in a parsed YAML tree. A [`PathPart::Named`] step
 /// resolves only when one sequence item carries that `name`, matching arc's own
-/// refusal on a miss or duplicate.
+/// refusal on a miss or duplicate
+/// (`named_path_part_resolves_only_a_unique_match`).
 fn step_yaml<'a>(node: &'a serde_yaml::Value, part: &PathPart) -> Option<&'a serde_yaml::Value> {
     match part {
         PathPart::Key(k) => node.get(k.as_str()),
@@ -827,5 +828,21 @@ vconcat:
         .expect("the arm answers");
 
         assert_eq!(written, BELOW);
+    }
+
+    #[test]
+    fn named_path_part_resolves_only_a_unique_match() {
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "steps:\n  - name: load\n    value: 1\n  - name: dup\n    value: 2\n  - name: dup\n    value: 3\n",
+        )
+        .expect("parses");
+        let steps = step_yaml(&doc, &PathPart::from("steps")).expect("steps sequence");
+        let load = step_yaml(steps, &PathPart::Named("load".to_string())).expect("unique match");
+        assert_eq!(
+            load.get("value").and_then(serde_yaml::Value::as_i64),
+            Some(1)
+        );
+        assert!(step_yaml(steps, &PathPart::Named("missing".to_string())).is_none());
+        assert!(step_yaml(steps, &PathPart::Named("dup".to_string())).is_none());
     }
 }
