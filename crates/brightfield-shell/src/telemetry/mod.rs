@@ -383,6 +383,9 @@ impl Telemetry {
 
     /// Explorer chose **Don't send** on the front-door card: record `Disabled`
     /// with no install ID, keeping capture off and closing the card for good.
+    /// If a sibling window already opted in while this card was on screen,
+    /// delegates to [`Self::opt_out`] so unsent queued events are deleted and
+    /// the opt-out marker is written (`sibling_decline_after_opt_in_runs_full_opt_out_cleanup`).
     /// Leaves cached consent unchanged if `preferences.json` cannot be written
     /// (`unreadable_preferences_keeps_consent_unchanged_and_returns_error`).
     pub fn decline(&self) -> Result<(), String> {
@@ -391,6 +394,9 @@ impl Telemetry {
         };
         if cfg.managed_off {
             return Ok(());
+        }
+        if load_state(&cfg.config_dir).consent == ConsentChoice::Enabled {
+            return self.opt_out();
         }
         clear_install_id_and_disable(&cfg.config_dir)?;
         let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());

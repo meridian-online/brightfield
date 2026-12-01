@@ -607,3 +607,36 @@ fn unreadable_preferences_keeps_consent_unchanged_and_returns_error() {
     );
     t2.shutdown();
 }
+
+#[test]
+fn sibling_decline_after_opt_in_runs_full_opt_out_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let unused = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let w1 = Telemetry::open(test_config(dir.path(), format!("http://{unused}"), false));
+    let w2 = Telemetry::open(test_config(dir.path(), format!("http://{unused}"), false));
+
+    // Window 1 opts in and queues an event while offline; Window 2 still holds
+    // a stale Undecided front-door card and clicks Don't send.
+    w1.opt_in().unwrap();
+    w1.record(UsageEvent::ChartExported);
+    assert!(dir.path().join(TELEMETRY_DIR_NAME).join("queue").exists());
+
+    w2.decline().unwrap();
+    assert_eq!(w2.consent_state(), ConsentState::Disabled);
+    assert_eq!(w2.install_id(), None);
+    assert!(
+        !dir.path().join(TELEMETRY_DIR_NAME).join("queue").exists(),
+        "stale sibling decline must clear queued events under the old install ID"
+    );
+    let log_text = std::fs::read_to_string(w2.log_path().unwrap()).unwrap();
+    assert!(
+        log_text.contains("# sending turned off at "),
+        "stale sibling decline must append the opt-out marker to telemetry.log:\n{log_text}"
+    );
+
+    w1.shutdown();
+    w2.shutdown();
+}

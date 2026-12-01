@@ -17563,9 +17563,11 @@ impl MeridianApp {
                 self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
             OpenRequest::Link(link) => self.begin_link(ctx, &link),
-            OpenRequest::AddSource(path) => self.add_sources(ctx, &[path], None),
-            OpenRequest::AddSources(paths) => self.add_sources(ctx, &paths, None),
-            OpenRequest::AddJoined(paths, joins) => self.add_sources(ctx, &paths, Some(&joins)),
+            OpenRequest::AddSource(path) => self.add_sources(ctx, &[path], None, how),
+            OpenRequest::AddSources(paths) => self.add_sources(ctx, &paths, None, how),
+            OpenRequest::AddJoined(paths, joins) => {
+                self.add_sources(ctx, &paths, Some(&joins), how)
+            }
         }
     }
 
@@ -18101,7 +18103,8 @@ impl MeridianApp {
             if self.protocol_taking_sources().is_none() {
                 self.say_sources_refused(ctx);
             } else if let Some(request) = OpenRequest::of_sources(dropped) {
-                self.open_queue.push(request);
+                self.open_queue
+                    .push_with_how(request, crate::telemetry::events::OpenHow::Drop);
             }
             return;
         };
@@ -18125,7 +18128,10 @@ impl MeridianApp {
                 ),
             );
         }
-        self.open_queue.push(OpenRequest::Path(protocol));
+        self.open_queue.push_with_how(
+            OpenRequest::Path(protocol),
+            crate::telemetry::events::OpenHow::Drop,
+        );
     }
 
     /// **Add what `paths` hold to the open Protocol as sources**, together, kept at once. Asked
@@ -18148,6 +18154,7 @@ impl MeridianApp {
         ctx: &egui::Context,
         paths: &[PathBuf],
         joins: Option<&[crate::own_files::AcceptedJoin]>,
+        how: crate::telemetry::events::OpenHow,
     ) {
         let Some(first) = paths.first() else {
             return;
@@ -18158,7 +18165,7 @@ impl MeridianApp {
                 .installed_extensions
                 .clone()
                 .unwrap_or_else(crate::data_file::installed_extensions);
-            self.open_paths_knowing(ctx, paths.to_vec(), &installed);
+            self.open_paths_knowing_how(ctx, paths.to_vec(), &installed, how);
             return;
         }
         let held = self
@@ -18244,17 +18251,21 @@ impl MeridianApp {
             );
         }
         if protocol.sources.tables.len() > 1 {
-            self.open_model_pane(ctx, protocol, runner, true);
+            self.open_model_pane_with(ctx, protocol, runner, true, false);
         } else {
             match crate::data_file::open_one_table(&protocol) {
                 Ok(opened) => {
-                    self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reopen)
+                    self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
                 }
                 Err(e) => {
                     self.say_open_failed(ctx, &chosen, e);
                     return;
                 }
             }
+        }
+        for path in paths {
+            self.telemetry_open_how = how;
+            self.record_telemetry_file_opened(path);
         }
         let what = if paths.len() > 1 {
             format!("{} and {} more", display_name(first), paths.len() - 1)
