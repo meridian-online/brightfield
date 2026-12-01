@@ -682,7 +682,7 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 /// the provenance log, travelling sources, and `.results/`, excluding dotenv files and the
 /// working database; `an_archive_holds_only_what_the_allow_list_names`), wrapped in one
 /// top-level folder named after the Protocol, holding regular files only (no link entries), and
-/// verified with [`crate::protocol_archive::check_archive`] before being moved to `out`.
+/// verified with `protocol_archive::check_archive` before being moved to `out`.
 ///
 /// # Errors
 ///
@@ -718,7 +718,7 @@ pub fn write_archive_within(dir: &Path, out: &Path, limits: Limits) -> Result<Pa
     let manifest = arc::spec::Manifest::load(&canonical_dir).map_err(|e| e.to_string())?;
     let excluded = collect_excluded_paths(&canonical_dir, &manifest);
 
-    let mut entries: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    let mut entries = ArchiveEntries::new();
     collect_archive_entries(
         &canonical_dir,
         &manifest,
@@ -733,15 +733,15 @@ pub fn write_archive_within(dir: &Path, out: &Path, limits: Limits) -> Result<Pa
         || out.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
-    if entries.len() > limits.entries {
+    if entries.by_rel.len() > limits.entries {
         return Err(format!(
             "{named} would hold {} entries, more than the {} an archive may hold.",
-            entries.len(),
+            entries.by_rel.len(),
             limits.entries
         ));
     }
     let mut total_bytes: u64 = 0;
-    for src in entries.values() {
+    for src in entries.by_rel.values() {
         let len = std::fs::metadata(src)
             .map_err(|e| format!("{}: {e}", src.display()))?
             .len();
@@ -777,7 +777,7 @@ pub fn write_archive_within(dir: &Path, out: &Path, limits: Limits) -> Result<Pa
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .unix_permissions(0o644);
-        for (rel, src) in &entries {
+        for (rel, src) in &entries.by_rel {
             let entry_name = format!("{top}/{}", display_forward_slash(rel));
             writer
                 .start_file(&entry_name, options)
@@ -877,6 +877,40 @@ fn collect_excluded_paths(
     excluded
 }
 
+/// Deterministic archive file map with an O(1) lower-case index so case-colliding spellings of
+/// the same canonical file collapse without scanning all entries, while distinct files whose paths
+/// differ only in case are refused naming both.
+struct ArchiveEntries {
+    by_rel: BTreeMap<PathBuf, PathBuf>,
+    by_lower: HashMap<String, PathBuf>,
+}
+
+impl ArchiveEntries {
+    fn new() -> Self {
+        Self {
+            by_rel: BTreeMap::new(),
+            by_lower: HashMap::new(),
+        }
+    }
+
+    fn insert(&mut self, rel: PathBuf, canonical: PathBuf) -> Result<(), String> {
+        let lower = display_forward_slash(&rel).to_lowercase();
+        if let Some(existing_rel) = self.by_lower.get(&lower) {
+            if self.by_rel.get(existing_rel) == Some(&canonical) {
+                return Ok(());
+            }
+            return Err(format!(
+                "{} and {} differ only in letter case, so both cannot be archived together.",
+                existing_rel.display(),
+                rel.display()
+            ));
+        }
+        self.by_lower.insert(lower, rel.clone());
+        self.by_rel.insert(rel, canonical);
+        Ok(())
+    }
+}
+
 /// Populate `entries` with every file on the share allow-list, excluding credentials and working
 /// databases and refusing any symlink under an allow-listed path that points outside the folder.
 fn collect_archive_entries(
@@ -884,7 +918,7 @@ fn collect_archive_entries(
     manifest: &arc::spec::Manifest,
     share_plan: &SharePlan,
     excluded: &HashSet<PathBuf>,
-    entries: &mut BTreeMap<PathBuf, PathBuf>,
+    entries: &mut ArchiveEntries,
 ) -> Result<(), String> {
     // 1. `arcform.yaml`
     add_inside_file(
@@ -992,7 +1026,7 @@ fn add_inside_file(
     rel: &Path,
     on_disk: &Path,
     excluded: &HashSet<PathBuf>,
-    entries: &mut BTreeMap<PathBuf, PathBuf>,
+    entries: &mut ArchiveEntries,
 ) -> Result<(), String> {
     let sym =
         std::fs::symlink_metadata(on_disk).map_err(|e| format!("{}: {e}", on_disk.display()))?;
@@ -1018,22 +1052,7 @@ fn add_inside_file(
     if excluded.contains(&folded) || excluded.contains(&canonical) {
         return Ok(());
     }
-    let rel_lower = display_forward_slash(rel).to_lowercase();
-    if let Some((existing_rel, existing_canon)) = entries
-        .iter()
-        .find(|(k, _)| display_forward_slash(k).to_lowercase() == rel_lower)
-    {
-        if *existing_canon == canonical {
-            return Ok(());
-        }
-        return Err(format!(
-            "{} and {} differ only in letter case, so both cannot be archived together.",
-            existing_rel.display(),
-            rel.display()
-        ));
-    }
-    entries.insert(rel.to_path_buf(), canonical);
-    Ok(())
+    entries.insert(rel.to_path_buf(), canonical)
 }
 
 /// Recursively add files under `dir_path` inside `canonical_dir`, skipping excluded files and
@@ -1043,7 +1062,7 @@ fn add_inside_dir(
     dir_path: &Path,
     skip_hidden: bool,
     excluded: &HashSet<PathBuf>,
-    entries: &mut BTreeMap<PathBuf, PathBuf>,
+    entries: &mut ArchiveEntries,
 ) -> Result<(), String> {
     let rel_prefix = dir_path
         .strip_prefix(canonical_dir)
@@ -1067,7 +1086,7 @@ fn add_inside_dir_at(
     dir_path: &Path,
     skip_hidden: bool,
     excluded: &HashSet<PathBuf>,
-    entries: &mut BTreeMap<PathBuf, PathBuf>,
+    entries: &mut ArchiveEntries,
 ) -> Result<(), String> {
     let mut visited = HashSet::new();
     walk_inside_dir(
@@ -1088,7 +1107,7 @@ fn walk_inside_dir(
     skip_hidden: bool,
     visited: &mut HashSet<PathBuf>,
     excluded: &HashSet<PathBuf>,
-    entries: &mut BTreeMap<PathBuf, PathBuf>,
+    entries: &mut ArchiveEntries,
 ) -> Result<(), String> {
     let sym =
         std::fs::symlink_metadata(dir_path).map_err(|e| format!("{}: {e}", dir_path.display()))?;
@@ -1157,7 +1176,7 @@ fn collect_package_manifests(
     dir_path: &Path,
     visited: &mut HashSet<PathBuf>,
     excluded: &HashSet<PathBuf>,
-    entries: &mut BTreeMap<PathBuf, PathBuf>,
+    entries: &mut ArchiveEntries,
 ) -> Result<(), String> {
     let sym =
         std::fs::symlink_metadata(dir_path).map_err(|e| format!("{}: {e}", dir_path.display()))?;
@@ -1217,7 +1236,7 @@ fn collect_package_manifests(
 /// its files stay alive until the archive is written.
 fn collect_results_entries(
     canonical_dir: &Path,
-    entries: &mut BTreeMap<PathBuf, PathBuf>,
+    entries: &mut ArchiveEntries,
 ) -> Result<Option<tempfile::TempDir>, String> {
     let paths = panel_paths(canonical_dir);
     if paths.is_empty() {
@@ -1262,7 +1281,7 @@ fn collect_results_entries(
             files.sort();
             for file in files {
                 if let Some(name) = file.file_name() {
-                    entries.insert(Path::new(RESULTS_DIR).join(name), file);
+                    entries.insert(Path::new(RESULTS_DIR).join(name), file)?;
                 }
             }
             return Ok(Some(scratch));
