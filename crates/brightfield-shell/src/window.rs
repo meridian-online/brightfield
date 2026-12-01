@@ -936,11 +936,11 @@ pub fn chart_toolbar_band(composed: &Composed) -> f32 {
 /// outwards from the DAG exactly as [`chart_window_size`] is read outwards from
 /// the dashboard.
 ///
-/// Two differences from the chart's, and both are properties of this surface
-/// rather than adjustments: the graph has a bare-key grammar and the chart
-/// projections do not, so this window gives up the hint band as well; and the
-/// graph canvas draws a head band naming what is on it, which the chart canvas
-/// does not. Together they are the `Surface` term `chrome_budget` takes.
+/// One difference from the chart's, and it is a property of this surface
+/// rather than an adjustment: the graph canvas draws a head band naming what is
+/// on it, which the chart canvas does not. That is the `Surface` term
+/// `chrome_budget` takes; the status band (which now carries the graph's key
+/// line) is shared by both surfaces.
 ///
 /// Every other term is shared, because both windows are laid out by the same
 /// arrangement: the bands and rails come out of the axes first and the canvas
@@ -5195,7 +5195,7 @@ impl MeridianApp {
     /// clicks the chip and holds the pair apart.
     ///
     /// Everything that follows the graph reads this and therefore follows the
-    /// chip: the bare-key grammar feed, the key-hint band, the status rail's
+    /// chip: the bare-key grammar feed, the status band's centre key line and
     /// choice of which document's panes to report, the canvas head's counts,
     /// the window title and the title band's flow toggle. That is the point —
     /// the graph on the canvas is the graph on the canvas however it got there,
@@ -8071,11 +8071,7 @@ impl MeridianApp {
                     .feed_events(&events, canvas_node.as_ref());
                 self.take_pane_keys_answered();
             }
-            if let Some(addr) = self.protocol.doc.model.take_yank_request() {
-                ctx.copy_text(addr.clone());
-                self.graph_yank = Some(addr);
-                chrome::reset_status_transient(&ctx, GRAPH_YANK_STATUS_ID);
-            }
+            self.take_graph_yank(&ctx, true);
             if self.protocol.doc.model.yank_flash().is_none() {
                 self.graph_yank = None;
             }
@@ -15130,15 +15126,13 @@ impl MeridianApp {
             };
 
         let selection = if graph_on_canvas {
-            self.protocol
-                .doc
-                .model
-                .selected_column()
+            let model = &self.protocol.doc.model;
+            (model.selected() == model.table())
+                .then(|| model.selected_column())
+                .flatten()
                 .map(|col| format!("column {col}"))
                 .or_else(|| {
-                    self.protocol
-                        .doc
-                        .model
+                    model
                         .is_drilled()
                         .then(|| "focused - Esc to widen".to_string())
                 })
@@ -15402,6 +15396,10 @@ impl MeridianApp {
             chrome::StatusCentre::None
         };
 
+        if self.charts.doc.take_editor_saved() {
+            chrome::reset_status_transient(ui.ctx(), "editor-saved");
+        }
+
         let mut band_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(inner_rect)
@@ -15412,6 +15410,18 @@ impl MeridianApp {
         self.rail.rect = Some(outer_rect);
         for verb in self.rail.dismissed.clone() {
             requests.push(Request::Verb(verb));
+        }
+    }
+
+    /// Copy any pending graph yank request to the clipboard and, when the graph
+    /// holds the canvas, show it as a fresh transient notice in the status band.
+    fn take_graph_yank(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if let Some(addr) = self.protocol.doc.model.take_yank_request() {
+            ctx.copy_text(addr.clone());
+            if graph_on_canvas {
+                self.graph_yank = Some(addr);
+                chrome::reset_status_transient(ctx, GRAPH_YANK_STATUS_ID);
+            }
         }
     }
 
@@ -15580,9 +15590,7 @@ impl MeridianApp {
                         .doc
                         .model
                         .dispatch(verb.as_str(), canvas_node.as_ref());
-                    if let Some(addr) = self.protocol.doc.model.take_yank_request() {
-                        ctx.copy_text(addr);
-                    }
+                    self.take_graph_yank(ctx, graph_on_canvas);
                 }
                 // open-home is the window's verb, not either document's, so
                 // it is handled before the branch rather than inside it. The
@@ -26298,6 +26306,38 @@ plot:
         assert!(
             !lead.contains("column x"),
             "a Grid view of a table other than the chart's must not carry the chart's selected column; got {lead:?}"
+        );
+    }
+
+    #[test]
+    fn the_graph_lead_does_not_repeat_a_charts_selected_column_on_another_node() {
+        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
+            .expect("load offline protocol");
+        let composed = crate::pipeline::compose_spec(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/dashboard.yaml")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("compose");
+        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
+        boot.composed = composed;
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        app.charts.doc.select_column("x");
+        app.protocol.doc.model.set_selected_column(Some("x"));
+        app.canvas_holds = CanvasHolds::Graph;
+        assert_ne!(
+            app.protocol.doc.model.selected(),
+            app.protocol.doc.model.table()
+        );
+
+        let lead = app.status_lead();
+        assert!(
+            !lead.contains("column x"),
+            "on the graph, a non-table node must not carry the chart's selected column; got {lead:?}"
         );
     }
 

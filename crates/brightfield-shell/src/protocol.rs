@@ -6598,14 +6598,15 @@ impl Item<ProtocolDoc> for InspectorPane {
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         let facts = doc.model.inspector(doc.canvas_holds.node());
         let mode = cx.mode;
-        // The hint band draws while the graph is on the canvas, and the key feed
-        // runs under that condition plus no overlay open. With an overlay open the
-        // hint band still reads `y yank` and this clause is still drawn while the
-        // key goes to the overlay: the same exposure for both, kept deliberately so
-        // the two say the same thing. `CanvasHolds::Graph` is the latched form of
-        // the graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
-        // at the head of a frame and then mirrors it onto this document, and the
-        // mirror is the assignment beside that call rather than something
+        // The status band carries the graph's key grammar while the graph is on
+        // the canvas, and the key feed runs under that condition plus no
+        // overlay open. With an overlay open the status band still reads
+        // `y yank` and this clause is still drawn while the key goes to the
+        // overlay: the same exposure for both, kept deliberately so the two say
+        // the same thing. `CanvasHolds::Graph` is the latched form of the
+        // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
+        // at the head of a frame and then mirrors it onto this document, and
+        // the mirror is the assignment beside that call rather than something
         // `reconcile_canvas_holds` does — that method writes the window's own
         // field. `a_windows_latched_canvas_agrees_with_the_derived_answer`
         // pins the latch against the derived answer on a manifest window and on
