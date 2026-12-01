@@ -382,7 +382,7 @@ fn the_transposed_grid_draws_one_row_per_tile_column_in_tile_order() {
         before.len()
     );
 
-    live.throw(GridLayout::Columns);
+    live.throw(GridLayout::Charts);
 
     // The picture beside `population`'s numbers is `population`'s tile, at the
     // bins the column drew before the throw. First, because it is the claim a
@@ -445,7 +445,7 @@ fn the_transposed_grid_draws_one_row_per_tile_column_in_tile_order() {
 #[test]
 fn every_transposed_row_states_the_numbers_the_band_states() {
     let mut live = Live::open();
-    live.throw(GridLayout::Columns);
+    live.throw(GridLayout::Charts);
 
     let rows = live.rows();
     assert_eq!(
@@ -534,7 +534,7 @@ fn the_layout_switch_reads_its_two_states_and_takes_the_pane_both_ways() {
         .iter()
         .map(|(state, _)| state.word())
         .collect();
-    assert_eq!(words, vec!["rows", "columns"]);
+    assert_eq!(words, vec!["rows", "list", "charts"]);
     for (state, rect) in &switch.states {
         assert!(
             switch.rect.contains_rect(*rect),
@@ -559,7 +559,7 @@ fn the_layout_switch_reads_its_two_states_and_takes_the_pane_both_ways() {
     // The words a stranger reads, off the frame.
     let painted = live.hover_shapes(switch.rect.center());
     let texts: Vec<String> = shape_texts(&painted);
-    for word in ["rows", "columns"] {
+    for word in ["rows", "list", "charts"] {
         assert!(
             texts.iter().any(|t| t == word),
             "the band painted no {word:?}; it painted {texts:?}"
@@ -573,9 +573,9 @@ fn the_layout_switch_reads_its_two_states_and_takes_the_pane_both_ways() {
     );
 
     // Out to the columns…
-    live.throw(GridLayout::Columns);
-    assert_eq!(live.app.grid_layout(), GridLayout::Columns);
-    assert_eq!(live.switch().active, GridLayout::Columns);
+    live.throw(GridLayout::Charts);
+    assert_eq!(live.app.grid_layout(), GridLayout::Charts);
+    assert_eq!(live.switch().active, GridLayout::Charts);
     assert_eq!(live.rows().len(), tile_order().len());
 
     // …and back, by a second click on the rect this frame recorded.
@@ -646,7 +646,7 @@ fn throwing_the_layout_switch_draws_the_same_two_panes_at_the_same_rects() {
          below changes nothing and the comparison is empty"
     );
 
-    live.throw(GridLayout::Columns);
+    live.throw(GridLayout::Charts);
     let transposed = pane_boxes(&live);
     assert_eq!(
         live.rows().len(),
@@ -722,7 +722,7 @@ fn a_transposed_row_clears_its_own_floor() {
         egui::Pos2::ZERO,
         egui::vec2(1440.0, 900.0),
     )));
-    live.throw(GridLayout::Columns);
+    live.throw(GridLayout::Charts);
 
     let rows = live.rows();
     assert_eq!(rows.len(), tile_order().len());
@@ -874,7 +874,7 @@ fn committed_interval(doc: &ChartDoc, column: &str) -> (f64, f64) {
 #[test]
 fn a_brush_on_the_latitude_row_narrows_the_grid_the_count_and_the_other_rows() {
     let mut live = Live::open();
-    live.throw(GridLayout::Columns);
+    live.throw(GridLayout::Charts);
 
     let (_, brushed, _) = live.row("latitude");
     let (_, other, _) = live.row("population");
@@ -961,7 +961,7 @@ fn a_brush_on_the_latitude_row_narrows_the_grid_the_count_and_the_other_rows() {
 #[test]
 fn a_brush_on_a_transposed_row_narrows_the_grid_the_count_and_the_other_rows() {
     let mut live = Live::open();
-    live.throw(GridLayout::Columns);
+    live.throw(GridLayout::Charts);
 
     let (_, brushed, _) = live.row("median_income");
     let (_, other, _) = live.row("population");
@@ -1033,4 +1033,202 @@ fn a_brush_on_a_transposed_row_narrows_the_grid_the_count_and_the_other_rows() {
         "population's histogram drew the identical bins before and after the \
          sweep — the brush on the row did not reach the other marks"
     );
+}
+
+#[test]
+fn the_switch_offers_rows_list_charts() {
+    let mut live = Live::open();
+
+    assert_eq!(live.app.grid_layout(), GridLayout::Rows);
+    assert!(live.rows().is_empty());
+
+    let switch = live.switch();
+    assert_eq!(switch.active, GridLayout::Rows);
+    let words: Vec<&str> = switch
+        .states
+        .iter()
+        .map(|(state, _)| state.word())
+        .collect();
+    assert_eq!(words, vec!["rows", "list", "charts"]);
+
+    let painted = live.hover_shapes(switch.rect.center());
+    let texts: Vec<String> = shape_texts(&painted);
+    for word in ["rows", "list", "charts"] {
+        assert!(
+            texts.iter().any(|t| t == word),
+            "the band painted no {word:?}; it painted {texts:?}"
+        );
+    }
+
+    live.throw(GridLayout::List);
+    assert_eq!(live.app.grid_layout(), GridLayout::List);
+    assert_eq!(live.switch().active, GridLayout::List);
+    assert!(GridLayout::List.is_columns());
+    assert_eq!(live.rows().len(), tile_order().len());
+
+    live.throw(GridLayout::Charts);
+    assert_eq!(live.app.grid_layout(), GridLayout::Charts);
+    assert_eq!(live.switch().active, GridLayout::Charts);
+    assert!(GridLayout::Charts.is_columns());
+    assert_eq!(live.rows().len(), tile_order().len());
+
+    live.throw(GridLayout::Rows);
+    assert_eq!(live.app.grid_layout(), GridLayout::Rows);
+    assert_eq!(live.switch().active, GridLayout::Rows);
+    assert!(!GridLayout::Rows.is_columns());
+    assert!(live.rows().is_empty());
+}
+
+#[test]
+fn each_document_keeps_its_own_sort_and_scale() {
+    use brightfield_protocol::layout::Flow;
+    use brightfield_shell::one_step::OneStepProtocol;
+    use brightfield_shell::startup::{default_layout, opening_boot};
+    use brightfield_workbench::persist::{
+        self, GridScale, GridSort, LoadOutcome, SortField, LAYOUT_FILE,
+    };
+
+    struct CleanDir(std::path::PathBuf);
+    impl Drop for CleanDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let cfg_root = HOME.get_or_init(|| {
+        let base = std::env::temp_dir().join(format!("bf-transposed-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for sub in ["config", "protocols"] {
+            std::fs::create_dir_all(base.join(sub)).expect("scratch home");
+        }
+        std::env::set_var(
+            brightfield_shell::startup::CONFIG_DIR_VAR,
+            base.join("config"),
+        );
+        std::env::set_var(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            base.join("protocols"),
+        );
+        base
+    });
+    let _ = cfg_root;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let root = CleanDir(
+        std::env::temp_dir().join(format!("bf-grid-sort-scale-{}-{nanos}", std::process::id())),
+    );
+    let dir_a = root.0.join("doc-a");
+    let dir_b = root.0.join("doc-b");
+    let cfg_dir = root.0.join("config");
+    std::fs::create_dir_all(&dir_a).expect("dir_a");
+    std::fs::create_dir_all(&dir_b).expect("dir_b");
+    std::fs::create_dir_all(&cfg_dir).expect("cfg_dir");
+
+    let csv_a = dir_a.join("housing_a.csv");
+    let csv_b = dir_b.join("housing_b.csv");
+    std::fs::copy(housing(), &csv_a).expect("copy csv_a");
+    std::fs::copy(housing(), &csv_b).expect("copy csv_b");
+
+    let sort_a = GridSort {
+        field: SortField::Median,
+        descending: true,
+    };
+    let scale_a = GridScale::Log;
+    let sort_b = GridSort {
+        field: SortField::Name,
+        descending: false,
+    };
+    let scale_b = GridScale::Symlog;
+
+    let mut win_a = MeridianApp::headless_with_layout(
+        Boot::data_file(&csv_a.to_string_lossy()).expect("open a"),
+        default_layout(),
+        Mode::Light,
+    );
+    let ctx_a = egui::Context::default();
+    win_a.set_grid_layout(GridLayout::List);
+    win_a.set_grid_sort(sort_a);
+    win_a.set_grid_scale(scale_a);
+    win_a
+        .save_protocol(&ctx_a)
+        .expect("has protocol")
+        .expect("save a");
+    let layout_path = cfg_dir.join(LAYOUT_FILE);
+    win_a
+        .flush_layout(&layout_path)
+        .expect("flush a")
+        .expect("write a");
+    let (after_a, outcome) = persist::load(&layout_path, default_layout);
+    assert_eq!(outcome, LoadOutcome::Restored);
+
+    let mut win_b = MeridianApp::headless_with_layout(
+        Boot::data_file(&csv_b.to_string_lossy()).expect("open b"),
+        after_a,
+        Mode::Light,
+    );
+    let ctx_b = egui::Context::default();
+    win_b.set_grid_layout(GridLayout::Charts);
+    win_b.set_grid_sort(sort_b);
+    win_b.set_grid_scale(scale_b);
+    win_b
+        .save_protocol(&ctx_b)
+        .expect("has protocol")
+        .expect("save b");
+    win_b
+        .flush_layout(&layout_path)
+        .expect("flush b")
+        .expect("write b");
+
+    let (restored, outcome) = persist::load(&layout_path, default_layout);
+    assert_eq!(outcome, LoadOutcome::Restored);
+
+    let manifest_a = OneStepProtocol::manifest_path_in(&dir_a);
+    let manifest_b = OneStepProtocol::manifest_path_in(&dir_b);
+    let spelled_a = manifest_a.to_str().expect("utf-8 a").to_string();
+    let spelled_b = manifest_b.to_str().expect("utf-8 b").to_string();
+
+    let mut reopened =
+        MeridianApp::headless_with_layout(Boot::empty(), restored.clone(), Mode::Light);
+    let rctx = egui::Context::default();
+    assert_eq!(reopened.grid_layout(), GridLayout::Rows);
+    assert_eq!(reopened.grid_sort(), GridSort::default());
+    assert_eq!(reopened.grid_scale(), GridScale::Auto);
+
+    reopened.open_protocol_path(&rctx, &spelled_a);
+    assert_eq!(reopened.grid_layout(), GridLayout::List);
+    assert_eq!(reopened.grid_sort(), sort_a);
+    assert_eq!(reopened.grid_scale(), scale_a);
+
+    reopened.open_protocol_path(&rctx, &spelled_b);
+    assert_eq!(reopened.grid_layout(), GridLayout::Charts);
+    assert_eq!(reopened.grid_sort(), sort_b);
+    assert_eq!(reopened.grid_scale(), scale_b);
+
+    // Updating sort and scale on an already-remembered document without a second Save
+    // persists across switching away and back.
+    let updated_sort_b = GridSort {
+        field: SortField::Valid,
+        descending: true,
+    };
+    reopened.set_grid_sort(updated_sort_b);
+    reopened.set_grid_scale(GridScale::Linear);
+    reopened.open_protocol_path(&rctx, &spelled_a);
+    assert_eq!(reopened.grid_layout(), GridLayout::List);
+    assert_eq!(reopened.grid_sort(), sort_a);
+    assert_eq!(reopened.grid_scale(), scale_a);
+
+    reopened.open_protocol_path(&rctx, &spelled_b);
+    assert_eq!(reopened.grid_layout(), GridLayout::Charts);
+    assert_eq!(reopened.grid_sort(), updated_sort_b);
+    assert_eq!(reopened.grid_scale(), GridScale::Linear);
+
+    // Direct command-line launch onto A's saved path also restores A's sort and scale.
+    let boot_a = opening_boot(Some(&spelled_a), None, Flow::Vertical, None).expect("boot a");
+    let direct_a = MeridianApp::headless_with_layout(boot_a, restored, Mode::Light);
+    assert_eq!(direct_a.grid_layout(), GridLayout::List);
+    assert_eq!(direct_a.grid_sort(), sort_a);
+    assert_eq!(direct_a.grid_scale(), scale_a);
 }

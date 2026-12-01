@@ -425,12 +425,12 @@ fn a_ran_steps_table_has_a_tile_per_column() {
     win.run_to_completion();
 
     win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Columns);
+    win.app.set_grid_layout(GridLayout::Charts);
     win.settle();
 
     assert_eq!(
         win.app.drawn_grid_layout(),
-        GridLayout::Columns,
+        GridLayout::Charts,
         "ran step's grid did not enter columns layout"
     );
 
@@ -465,7 +465,7 @@ fn a_brush_on_a_step_tables_tile_narrows_its_rows() {
     win.run_to_completion();
 
     win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Columns);
+    win.app.set_grid_layout(GridLayout::Charts);
     win.settle();
 
     let total = housing_filtered_count(None);
@@ -787,10 +787,10 @@ fn a_step_table_without_coordinates_draws_all_tiles_including_the_first() {
 
     let step = "metrics_filtered_by_house_age";
     win.click_grid_under(step);
-    win.app.set_grid_layout(GridLayout::Columns);
+    win.app.set_grid_layout(GridLayout::Charts);
     win.settle();
 
-    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Columns);
+    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Charts);
     let rows = win.app.chart_doc().transposed_rows.clone();
     let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
     assert_eq!(
@@ -852,12 +852,12 @@ fn a_one_column_step_table_stays_in_columns_layout_with_its_tile() {
 
     let step = "single_filtered_by_house_age";
     win.click_grid_under(step);
-    win.app.set_grid_layout(GridLayout::Columns);
+    win.app.set_grid_layout(GridLayout::Charts);
     win.settle();
 
     assert_eq!(
         win.app.drawn_grid_layout(),
-        GridLayout::Columns,
+        GridLayout::Charts,
         "1-tile table must draw in Columns mode rather than falling back to Rows"
     );
     let rows = win.app.chart_doc().transposed_rows.clone();
@@ -884,7 +884,7 @@ fn clear_selection_toolbar_sits_above_row_zero_without_overlap() {
     win.run_to_completion();
 
     win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Columns);
+    win.app.set_grid_layout(GridLayout::Charts);
     win.settle();
 
     let row0_before = win.app.chart_doc().transposed_rows[0].clone();
@@ -961,7 +961,7 @@ fn returning_after_a_saved_chart_over_a_step_restores_its_generated_session() {
     win.run_to_completion();
 
     win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Columns);
+    win.app.set_grid_layout(GridLayout::Charts);
     win.settle();
     let expected_cols = housing_columns();
     assert_eq!(
@@ -998,7 +998,7 @@ fn returning_after_a_saved_chart_over_a_step_restores_its_generated_session() {
         "returning to step A grid must restore its generated session rather than saved chart"
     );
     assert!(win.app.chart_doc().spec_path.is_none());
-    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Columns);
+    assert_eq!(win.app.drawn_grid_layout(), GridLayout::Charts);
     assert_eq!(
         win.app
             .chart_doc()
@@ -1018,7 +1018,7 @@ fn brushing_a_step_and_switching_nodes_preserves_selection_active_and_escape() {
     win.run_to_completion();
 
     win.click_grid_under(FILTER_STEP);
-    win.app.set_grid_layout(GridLayout::Columns);
+    win.app.set_grid_layout(GridLayout::Charts);
     win.settle();
 
     let total = housing_filtered_count(None);

@@ -3873,14 +3873,24 @@ pub struct MeridianApp {
     /// pane moves it, and a frame on the chart's page that draws no split, or
     /// any frame off that page, puts it back on the chart.
     split_focus: crate::node_activity::NodeActivity,
-    /// **Which way the grid pane draws the file** — its rows, or its columns
-    /// as rows. See [`crate::app::GridLayout`].
+    /// **Which way the grid pane draws the file** — its rows, its column
+    /// list, or its columns as chart rows. See [`crate::app::GridLayout`].
     ///
     /// Latched here rather than on the document for the reason
     /// [`Self::canvas_holds`] is: it is a reader's choice, thrown by a control
     /// on the pane's own header band, and no document records it. A file opens
     /// on its rows.
     grid_layout: crate::app::GridLayout,
+    /// **How the columns view orders its columns**, shared across the list,
+    /// the chart rows, and the side list, and remembered per document.
+    grid_sort: crate::app::GridSort,
+    /// **Which x scale the columns view applies**, shared across the columns
+    /// view and the side list, and remembered per document.
+    grid_scale: crate::app::GridScale,
+    /// The remembered-layout id of the currently open document, when the
+    /// route that opened or saved it has one, so view changes update its
+    /// [`Recent`] entry as well.
+    open_doc_id: Option<String>,
     /// **What the canvas holds** — the graph, one view of one node, or a chart
     /// that is nobody's view.
     ///
@@ -4661,10 +4671,9 @@ impl MeridianApp {
         // front door itself, a shipped fixture, a headless capture — opens on
         // the default; a document this file has no row for does the same,
         // because `grid_layout_of` answers `None` for one.
-        let grid_layout = opened_id
+        let (grid_layout, grid_sort, grid_scale) = opened_id
             .as_deref()
-            .and_then(|id| layout.live().grid_layout_of(id))
-            .unwrap_or_default();
+            .map_or_else(Default::default, |id| read_grid_view(layout.live(), id));
 
         // The restored tab strip is the authority over the model's default,
         // not the other way round. `ProtocolModel` boots with its sheet shut,
@@ -4753,6 +4762,9 @@ impl MeridianApp {
             canvas_scroll: 0.0,
             canvas_split,
             grid_layout,
+            grid_sort,
+            grid_scale,
+            open_doc_id: opened_id,
             // Reconciled from the documents on the next line, so the latch is
             // right before the first frame — a test that asks what a fresh
             // window holds should not have to draw one first.
@@ -6531,7 +6543,66 @@ impl MeridianApp {
             }
             self.restore_rail_after_ask();
         }
+        if self.grid_layout != layout {
+            self.grid_layout = layout;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    /// How the columns view orders its columns for the open document.
+    #[must_use]
+    pub const fn grid_sort(&self) -> crate::app::GridSort {
+        self.grid_sort
+    }
+
+    /// Set the columns view sort for the open document and record it on its
+    /// remembered entry when one exists.
+    pub fn set_grid_sort(&mut self, sort: crate::app::GridSort) {
+        if self.grid_sort != sort {
+            self.grid_sort = sort;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    /// Which x scale the columns view applies for the open document.
+    #[must_use]
+    pub const fn grid_scale(&self) -> crate::app::GridScale {
+        self.grid_scale
+    }
+
+    /// Set the columns view x scale for the open document and record it on its
+    /// remembered entry when one exists.
+    pub fn set_grid_scale(&mut self, scale: crate::app::GridScale) {
+        if self.grid_scale != scale {
+            self.grid_scale = scale;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    fn sync_open_doc_grid_view(&mut self) {
+        if let Some(id) = self.open_doc_id.as_deref() {
+            self.layout.live_mut().record_grid_view(
+                id,
+                self.grid_layout,
+                self.grid_sort,
+                self.grid_scale,
+            );
+        }
+    }
+
+    fn restore_grid_view(&mut self, id: &str) {
+        let (layout, sort, scale) = read_grid_view(self.layout.live(), id);
         self.grid_layout = layout;
+        self.grid_sort = sort;
+        self.grid_scale = scale;
+        self.open_doc_id = Some(id.to_string());
+    }
+
+    fn reset_grid_view(&mut self) {
+        self.grid_layout = Default::default();
+        self.grid_sort = Default::default();
+        self.grid_scale = Default::default();
+        self.open_doc_id = None;
     }
 
     /// **The layout the grid is drawn in**, which can differ from the one
@@ -9219,7 +9290,7 @@ impl MeridianApp {
                             body.min.y = band.max.y;
                         }
                         if !previewed
-                            && drawn_layout == crate::app::GridLayout::Columns
+                            && drawn_layout.is_columns()
                             && !charts.doc.tile_columns().is_empty()
                         {
                             let has_map_hero = charts
@@ -9417,8 +9488,7 @@ impl MeridianApp {
                         // And with the split closed, the hero has the canvas
                         // to itself, whichever way the grid reads.
                         let grid_here = canvas_draws_grid;
-                        let transposed =
-                            grid_here && drawn_layout == crate::app::GridLayout::Columns;
+                        let transposed = grid_here && drawn_layout.is_columns();
                         if grid_here {
                             charts.doc.grid_density =
                                 (stacked.is_some() && !transposed).then_some(GridDensity::Compact);
@@ -9526,6 +9596,7 @@ impl MeridianApp {
                                     focused,
                                     canvas_scroll,
                                     split,
+                                    drawn_layout,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
@@ -16043,6 +16114,7 @@ impl MeridianApp {
         // folder's Protocols does not open the last one again from the door.
         self.own_protocol = None;
         self.browser_requested = false;
+        self.reset_grid_view();
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
         // Going Home is a document swap, so the fetched files go with the
@@ -16489,6 +16561,7 @@ impl MeridianApp {
         self.tiles = None;
         self.model = None;
         self.landing = None;
+        self.reset_grid_view();
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
         self.remote_files = None;
@@ -16519,9 +16592,16 @@ impl MeridianApp {
         // row for the Protocol the window is.
         let name = self.subject_name();
         let run = self.recorded_run_state();
-        self.layout
-            .live_mut()
-            .remember(id, &name, run, self.grid_layout, now_secs());
+        self.restore_grid_view(id);
+        self.layout.live_mut().remember(
+            id,
+            &name,
+            run,
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            now_secs(),
+        );
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),
@@ -16622,6 +16702,7 @@ impl MeridianApp {
         self.landing = None;
         // What arrives is not the restricted Protocol; `open_restricted` marks it again after.
         self.restricted = None;
+        self.open_doc_id = boot.opened_id.clone();
         let open_panel = boot.open_panel;
         self.queue_open_later(boot.open_later.take());
         self.own_protocol = None;
@@ -18859,17 +18940,26 @@ impl MeridianApp {
     /// model pane, which shows no grid, leaves the window's own alone.
     fn remember_own_protocol(&mut self, dir: &std::path::Path, restore: bool) {
         let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
-        let grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
+        let (grid_layout, grid_sort, grid_scale) = read_grid_view(self.layout.live(), &id);
         if restore {
             self.grid_layout = grid_layout;
+            self.grid_sort = grid_sort;
+            self.grid_scale = grid_scale;
+            self.open_doc_id = Some(id.clone());
             self.split_open = true;
         }
         let run = crate::door_tree::run_state(dir);
         // And what the next launch reopens, as it was last saved.
         self.layout.live_mut().reopen_protocol_at(dir);
-        self.layout
-            .live_mut()
-            .remember(&id, &display_name(dir), run, grid_layout, now_secs());
+        self.layout.live_mut().remember(
+            &id,
+            &display_name(dir),
+            run,
+            grid_layout,
+            grid_sort,
+            grid_scale,
+            now_secs(),
+        );
     }
 
     /// Raise the banner that names what did not follow `to`, done, when anything did not: the
@@ -19462,11 +19552,15 @@ impl MeridianApp {
                 // `path` is spelled against this process's working
                 // directory — relative when the data file was opened by a
                 // relative path — and the next launch starts in another.
+                let id = remembered_id(&path.to_string_lossy());
+                self.open_doc_id = Some(id.clone());
                 self.layout.live_mut().remember(
-                    &remembered_id(&path.to_string_lossy()),
+                    &id,
                     &name,
                     run,
                     self.grid_layout,
+                    self.grid_sort,
+                    self.grid_scale,
                     now_secs(),
                 );
                 self.save_chart_beside_protocol(&source);
@@ -21105,9 +21199,16 @@ impl MeridianApp {
         let name = self.protocol.doc.model.protocol.clone();
         let run = self.recorded_run_state();
         let id = remembered_id(&spec);
-        self.layout
-            .live_mut()
-            .remember(&id, &name, run, self.grid_layout, now_secs());
+        self.restore_grid_view(&id);
+        self.layout.live_mut().remember(
+            &id,
+            &name,
+            run,
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            now_secs(),
+        );
         let opened = if beyond.is_some() {
             format!(
                 "Opened {}, restricted: this edition can't run it",
@@ -21432,12 +21533,18 @@ impl MeridianApp {
         // it. A document this file has no row for opens on its rows, which is
         // what `GridLayout::default()` is.
         let id = remembered_id(path);
-        self.grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
+        self.restore_grid_view(&id);
         // The Protocol opens on its own page, which is the split.
         self.split_open = true;
-        self.layout
-            .live_mut()
-            .remember(&id, &name, run, self.grid_layout, now_secs());
+        self.layout.live_mut().remember(
+            &id,
+            &name,
+            run,
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            now_secs(),
+        );
         self.toasts.push(Toast::new(
             Severity::Success,
             format!("Opened {}", self.title()),
@@ -21792,6 +21899,8 @@ impl MeridianApp {
                         name: display_name(dir),
                         run: *run,
                         grid_layout: Default::default(),
+                        grid_sort: Default::default(),
+                        grid_scale: Default::default(),
                         opened_at: 0,
                     };
                     self.door_row(ui, width, &recent, now, Some(*depth), sem, requests);
@@ -22909,8 +23018,25 @@ fn own_protocol_recent(dir: &std::path::Path, id: String) -> Recent {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         run: RunState::NeverRun,
         grid_layout: Default::default(),
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
         opened_at,
     }
+}
+
+fn read_grid_view(
+    layout: &brightfield_workbench::persist::SavedLayout,
+    id: &str,
+) -> (
+    crate::app::GridLayout,
+    crate::app::GridSort,
+    crate::app::GridScale,
+) {
+    (
+        layout.grid_layout_of(id).unwrap_or_default(),
+        layout.grid_sort_of(id).unwrap_or_default(),
+        layout.grid_scale_of(id).unwrap_or_default(),
+    )
 }
 
 /// The words over the door's Recents, drawn when the tree is drawn beneath them.
@@ -24145,6 +24271,7 @@ fn draw_transposed_pane_group(
     focused: Option<PaneKey>,
     scroll: f32,
     split: f32,
+    layout: crate::app::GridLayout,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
@@ -24204,13 +24331,7 @@ fn draw_transposed_pane_group(
     charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, 1, mode);
 
     let grid_header = pane_header_of(grid_rect, grid_body);
-    let picked = record_layout_switch(
-        ui,
-        charts,
-        grid_header,
-        crate::app::GridLayout::Columns,
-        mode,
-    );
+    let picked = record_layout_switch(ui, charts, grid_header, layout, mode);
     let panes = CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -24807,24 +24928,13 @@ fn band_note(ui: &egui::Ui, band: egui::Rect, text: &str, mode: Mode) -> egui::R
     egui::Rect::from_min_size(at, size)
 }
 
-/// The two states the grid pane's layout switch offers, in the order they are
-/// drawn — the one a file opens on first.
-const GRID_LAYOUTS: [crate::app::GridLayout; 2] = [
-    crate::app::GridLayout::Rows,
-    crate::app::GridLayout::Columns,
-];
-
-/// What stands between the two words. The scale switch's own separator, so two
+/// What stands between the words. The scale switch's own separator, so two
 /// controls a reader meets on one screen read as one kind of control.
 const LAYOUT_STATE_SEPARATOR: &str = "\u{b7}";
 
-/// The words the switch offers on hover: what the pane draws either way.
-///
-/// It says what the control does rather than what it is, because *rows* and
-/// *columns* are the words on the band and a tooltip repeating them tells a
-/// stranger nothing they can act on.
+/// The words the switch offers on hover: what the pane draws.
 fn layout_switch_hover() -> String {
-    "grid: the file's rows, or its columns as rows".to_string()
+    "grid: rows, the column list, or chart rows".to_string()
 }
 
 /// **Draw the grid pane's layout switch on its header band and return what it
@@ -24850,7 +24960,10 @@ fn draw_layout_switch(
     Option<crate::app::GridLayout>,
 )> {
     let hover = layout_switch_hover();
-    let states: Vec<_> = GRID_LAYOUTS.iter().map(|l| (*l, l.word())).collect();
+    let states: Vec<_> = crate::app::GridLayout::ALL
+        .iter()
+        .map(|l| (*l, l.word()))
+        .collect();
     let (rect, states, picked) = draw_word_switch(
         ui,
         band,

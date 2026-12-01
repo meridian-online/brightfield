@@ -883,7 +883,7 @@ fn a_field_not_drawn_last_frame_holds_no_keys() {
     assert!(win.doc().grid_foot().holds_keys());
 
     win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Columns);
+        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     win.settle();
     assert!(
         win.doc().foot_drawn().is_none(),
@@ -911,7 +911,7 @@ fn w_and_o_ask_nothing_in_the_columns_layout() {
     let mut win = Window::housing();
     win.press_cell(2, HOUSE_AGE);
     win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Columns);
+        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     win.settle();
     let collapsed = win.app.rail_is_collapsed(INSPECTOR_RAIL);
     let pane = win.app.inspector_sections().to_vec();

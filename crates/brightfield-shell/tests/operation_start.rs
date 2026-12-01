@@ -172,7 +172,7 @@ fn a_key_off_a_cell_says_why_instead_of_nothing() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.cursor_on("house_age");
     win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Columns);
+        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     win.settle();
     win.press("w");
     assert_eq!(win.app.chart_doc().foot_asking(), None);

@@ -372,7 +372,7 @@ impl Window {
             .expect("the grid pane's header band drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Columns)
+            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
             .expect("the switch offers a columns state")
             .1
             .center();
@@ -381,7 +381,7 @@ impl Window {
         self.settle();
         assert_eq!(
             self.app.grid_layout(),
-            brightfield_shell::app::GridLayout::Columns,
+            brightfield_shell::app::GridLayout::Charts,
             "the click at {at:?} did not throw the switch, so no tile past the \
              hero is on screen"
         );
@@ -1346,6 +1346,8 @@ fn going_home_takes_the_save_offer_with_the_start() {
         "signals-dashboard",
         RunState::NeverRun,
         brightfield_workbench::GridLayout::Rows,
+        Default::default(),
+        Default::default(),
         1,
     );
     let mut win = Window::with_layout(
@@ -2534,7 +2536,7 @@ fn a_document_saved_transposed_reopens_transposed() {
     reopened.settle();
     assert_eq!(
         reopened.app.grid_layout(),
-        brightfield_workbench::GridLayout::Columns,
+        brightfield_workbench::GridLayout::Charts,
         "the document was saved with the grid transposed and reopened on its \
          rows — the layout the reader left it in did not survive the save"
     );
@@ -2583,7 +2585,9 @@ fn each_remembered_document_restores_its_own_grid_layout() {
         &spelled_a,
         "A",
         RunState::NeverRun,
-        brightfield_workbench::GridLayout::Columns,
+        brightfield_workbench::GridLayout::Charts,
+        Default::default(),
+        Default::default(),
         1_000,
     );
     layout.remember(
@@ -2591,6 +2595,8 @@ fn each_remembered_document_restores_its_own_grid_layout() {
         "B",
         RunState::NeverRun,
         brightfield_workbench::GridLayout::Rows,
+        Default::default(),
+        Default::default(),
         2_000,
     );
 
@@ -2600,7 +2606,7 @@ fn each_remembered_document_restores_its_own_grid_layout() {
     win.settle();
     assert_eq!(
         win.app.grid_layout(),
-        brightfield_workbench::GridLayout::Columns,
+        brightfield_workbench::GridLayout::Charts,
         "A was saved transposed and opened on its rows — the row a click on \
          A's own front-door entry takes did not restore A's own layout"
     );
@@ -2644,7 +2650,9 @@ fn a_launch_over_a_saved_path_opens_on_its_own_grid_layout() {
         &spelled,
         "Harbour",
         RunState::NeverRun,
-        brightfield_workbench::GridLayout::Columns,
+        brightfield_workbench::GridLayout::Charts,
+        Default::default(),
+        Default::default(),
         1_000,
     );
 
@@ -2654,7 +2662,7 @@ fn a_launch_over_a_saved_path_opens_on_its_own_grid_layout() {
 
     assert_eq!(
         win.app.grid_layout(),
-        brightfield_workbench::GridLayout::Columns,
+        brightfield_workbench::GridLayout::Charts,
         "a launch straight onto a saved path opened on its rows — the args \
          route does not consult the layout saved for the document it was \
          told to open"

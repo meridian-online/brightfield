@@ -139,7 +139,7 @@ impl Live {
             .expect("the grid pane's header band drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
+            .find(|(state, _)| *state == GridLayout::Charts)
             .expect("the switch offers a columns state")
             .1
             .center();
@@ -147,7 +147,7 @@ impl Live {
         self.settle();
         assert_eq!(
             self.app.grid_layout(),
-            GridLayout::Columns,
+            GridLayout::Charts,
             "the click at {at:?} did not throw the switch"
         );
     }

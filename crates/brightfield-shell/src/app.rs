@@ -476,7 +476,7 @@ pub struct HoverReadout {
 /// cannot be typed by a crate that does not exist from where it is written.
 /// One enum, one serialised spelling, and the canvas goes on reading it under
 /// the name it always used.
-pub use brightfield_workbench::persist::GridLayout;
+pub use brightfield_workbench::persist::{GridLayout, GridScale, GridSort, SortField};
 
 /// **The grid pane's layout switch, as the last frame drew it.**
 ///

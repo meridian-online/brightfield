@@ -802,7 +802,7 @@ fn pane_rects(
     }
     assert_eq!(
         app.grid_layout(),
-        brightfield_shell::app::GridLayout::Columns,
+        brightfield_shell::app::GridLayout::Charts,
         "the click at {at:?} did not throw the layout switch, so the page \
          below is the one that fits its pane and the scroll claims would pass \
          for want of a page"
@@ -822,7 +822,7 @@ fn transposed_state_rect(app: &brightfield_shell::window::MeridianApp) -> egui::
         .expect("the grid pane's header band drew a layout switch")
         .states
         .iter()
-        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Columns)
+        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
         .expect("the switch offers a transposed state")
         .1
 }
@@ -1947,7 +1947,7 @@ fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
         .expect("the grid pane's header band drew a layout switch")
         .states
         .iter()
-        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Columns)
+        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
         .expect("the switch offers a columns state")
         .1
         .center();
@@ -1970,7 +1970,7 @@ fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
 
     assert_eq!(
         app.grid_layout(),
-        brightfield_shell::app::GridLayout::Columns,
+        brightfield_shell::app::GridLayout::Charts,
         "the scripted click at {at:?} did not throw the layout switch, so the \
          capture below is a photograph of the untransposed grid"
     );
