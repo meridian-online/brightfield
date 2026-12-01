@@ -4194,7 +4194,7 @@ pub struct MeridianApp {
     telemetry_first_frame_done: bool,
     /// Button rectangles `(Send usage, Don't send)` of the front-door telemetry card when shown.
     door_telemetry_rects: Option<(egui::Rect, egui::Rect)>,
-    /// How the next opened file arrived (picker, drop, finder, recent, cli, start).
+    /// How the next opened file arrived (picker, drop, finder, recent, cli).
     telemetry_open_how: crate::telemetry::events::OpenHow,
     /// A front-door row whose name is open for typing, by its id, with what the field holds.
     door_rename: Option<PlaceEdit>,
@@ -20888,6 +20888,7 @@ impl MeridianApp {
             );
         }
         self.note_run_refusal(&finished);
+        self.record_telemetry_protocol_run(&dir, &finished);
         self.toasts.push(Toast::new(severity, said));
         ctx.request_repaint();
         landed

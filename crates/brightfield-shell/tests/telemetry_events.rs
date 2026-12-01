@@ -439,3 +439,52 @@ fn which_protocol_sheet_preserves_picker_open_how() {
 
     win.app.shutdown_telemetry();
 }
+
+#[test]
+fn model_pane_whole_run_emits_protocol_run() {
+    let _guard = serial();
+    let server = CaptureServer::start();
+    let dir = tempfile::tempdir().unwrap();
+
+    let pair = dir.path().join("model_pair");
+    std::fs::create_dir_all(&pair).unwrap();
+    std::fs::write(pair.join("alpha.csv"), "a_code,a_val\nA1,10\nA2,20\n").unwrap();
+    std::fs::write(pair.join("beta.csv"), "b_code,b_val\nB1,30\nB2,40\n").unwrap();
+
+    let cfg_dir = dir.path().join("cfg");
+    let t = telemetry_for(&cfg_dir, server.url());
+    t.opt_in().unwrap();
+    let mut win = WindowHarness::new(t, dir.path());
+
+    // Open the two-CSV folder into the model pane, wait for discovery, then trigger a whole run.
+    win.queue.push(OpenRequest::Path(pair));
+    win.step();
+    win.app
+        .model_pane_mut()
+        .expect("the folder opens into the model pane")
+        .finish_discovery();
+    win.step();
+    win.queue.ask_verb("run-protocol");
+    win.step();
+    assert!(
+        win.app.model_pane_run().is_some(),
+        "expected model pane whole run to land (overlay={:?})",
+        win.app.open_overlay()
+    );
+    win.app.telemetry().flush();
+
+    let captured = server.events();
+    let runs: Vec<&Value> = captured
+        .iter()
+        .filter(|e| e["event"].as_str() == Some("protocol_run"))
+        .collect();
+    assert_eq!(
+        runs.len(),
+        1,
+        "expected model pane whole run to emit exactly one protocol_run, got {captured:#?}"
+    );
+    assert_eq!(runs[0]["properties"]["outcome"].as_str(), Some("succeeded"));
+    assert_eq!(runs[0]["properties"]["rerun"].as_bool(), Some(false));
+
+    win.app.shutdown_telemetry();
+}

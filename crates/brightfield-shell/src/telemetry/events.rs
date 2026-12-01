@@ -120,7 +120,6 @@ pub enum OpenHow {
     Picker,
     Drop,
     Finder,
-    Start,
     Cli,
     Recent,
 }
@@ -131,7 +130,6 @@ impl OpenHow {
             Self::Picker => "picker",
             Self::Drop => "drop",
             Self::Finder => "finder",
-            Self::Start => "start",
             Self::Cli => "cli",
             Self::Recent => "recent",
         }

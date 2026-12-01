@@ -445,9 +445,15 @@ impl Telemetry {
         let Some(cfg) = &self.inner.config else {
             return;
         };
-        if cfg.managed_off || cfg.api_key.is_none() {
+        if cfg.managed_off
+            || cfg.api_key.is_none()
+            || self.cached_consent_state() != ConsentState::Enabled
+        {
             return;
         }
+        // Re-check disk only when cached consent is Enabled so opt-out in a
+        // sibling window stops recording immediately without paying disk I/O
+        // for undecided or declined users.
         let persisted = load_state(&cfg.config_dir);
         if persisted.consent != ConsentChoice::Enabled {
             return;

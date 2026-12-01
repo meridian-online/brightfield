@@ -62,7 +62,7 @@ Brightfield ships 12 typed, allowlisted events. Every event name and property va
 | Event | When it fires | Properties |
 |---|---|---|
 | `app_launched` | Once per session when Brightfield starts with usage sending enabled. | None |
-| `file_opened` | When a local or remote file opens successfully. | `format` (`csv`, `tsv`, `parquet`, `json`, `ndjson`, `xlsx`, `duckdb`, `sqlite`, `yaml`, `zip`, `other`), `how` (`picker`, `drop`, `finder`, `start`, `cli`, `recent`), `size_band` (`<1mb`, `1mb-10mb`, `10mb-100mb`, `100mb-1gb`, `>=1gb`, `unknown`) |
+| `file_opened` | When a local or remote file opens successfully. | `format` (`csv`, `tsv`, `parquet`, `json`, `ndjson`, `xlsx`, `duckdb`, `sqlite`, `yaml`, `zip`, `other`), `how` (`picker`, `drop`, `finder`, `cli`, `recent`), `size_band` (`<1mb`, `1mb-10mb`, `10mb-100mb`, `100mb-1gb`, `>=1gb`, `unknown`) |
 | `start_taken` | When the explorer opens one of Brightfield's bundled starts. | `start_id` (published start catalogue ID) |
 | `stage_opened` | When the explorer switches to a ribbon stage tab. | `stage` (`connect`, `shape`, `model`, `publish`) |
 | `chart_made` | When a chart is drawn or created. | `mark_type` (Mosaic mark wire name, for example `barY`, `lineY`, `dot`) |
