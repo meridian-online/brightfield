@@ -89,7 +89,8 @@ pub enum Drawn {
     Bar {
         /// The lower limit of the range.
         lower: f64,
-        /// The upper limit of the range (the data bound when known, else the schema upper limit).
+        /// The upper limit of the range (the smaller of the data bound and the
+        /// schema upper limit when both are known, otherwise whichever one is known).
         upper: f64,
         /// Whether the bar's axis is linear or logarithmic.
         scale: Scale,
