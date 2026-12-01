@@ -509,11 +509,19 @@ fn unkeyed_dev_build_sends_nothing_even_when_enabled() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = test_config(dir.path(), server.url(), false);
     cfg.api_key = None;
-    let t = Telemetry::open(cfg);
-    t.opt_in();
-    t.start_after_first_frame();
-    t.record(UsageEvent::ChartExported);
-    t.flush();
+    let dev = Telemetry::open(cfg);
+    dev.opt_in();
+    dev.start_after_first_frame();
+    dev.record(UsageEvent::ChartExported);
+    dev.flush();
     assert_eq!(server.request_count(), 0);
-    t.shutdown();
+    assert!(!dev.has_log());
+    dev.shutdown();
+
+    // A later keyed release build on the same config dir must not find any
+    // queued events left behind by the unkeyed dev build.
+    let keyed = Telemetry::open(test_config(dir.path(), server.url(), false));
+    keyed.flush();
+    assert_eq!(server.request_count(), 0);
+    keyed.shutdown();
 }

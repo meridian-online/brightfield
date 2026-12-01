@@ -13,6 +13,7 @@ pub mod log;
 pub mod queue;
 pub mod sender;
 pub mod state;
+pub mod ui;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -244,7 +245,7 @@ impl Telemetry {
         rt.started = true;
         drop(rt);
 
-        if self.consent_state() != ConsentState::Enabled {
+        if self.consent_state() != ConsentState::Enabled || cfg.api_key.is_none() {
             return;
         }
 
@@ -362,14 +363,15 @@ impl Telemetry {
         }
     }
 
-    /// Record one allowlisted usage event if consent is currently `Enabled`.
-    /// Writes the event to the disk outbox and transparency log immediately,
-    /// then wakes the delivery worker.
+    /// Record one allowlisted usage event if consent is currently `Enabled` and
+    /// this build carries a capture key. Unkeyed development/CI builds return
+    /// early without writing to `telemetry.log` or the disk outbox
+    /// (`unkeyed_dev_build_sends_nothing_even_when_enabled`).
     pub fn record(&self, event: UsageEvent) {
         let Some(cfg) = &self.inner.config else {
             return;
         };
-        if cfg.managed_off {
+        if cfg.managed_off || cfg.api_key.is_none() {
             return;
         }
         let persisted = load_state(&cfg.config_dir);
@@ -476,8 +478,9 @@ impl Telemetry {
         }
     }
 
-    /// Clean exit: remove this process's crash sentinel, attempt one quick
-    /// drain if enabled, and join the background worker thread.
+    /// Clean exit: remove this process's crash sentinel and join the background
+    /// delivery worker without blocking on the network. Any unsent events stay
+    /// in the disk outbox for the next launch.
     pub fn shutdown(&self) {
         let worker = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());

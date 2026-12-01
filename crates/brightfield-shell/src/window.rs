@@ -4163,6 +4163,13 @@ pub struct MeridianApp {
     /// Whether the last frame drew the door, so the first frame that draws it again rereads what
     /// it lists.
     door_was_live: bool,
+    /// Opt-in PostHog usage telemetry controller; inactive in harnesses unless attached via
+    /// [`Self::with_telemetry`].
+    telemetry: crate::telemetry::Telemetry,
+    /// True once the first window frame has drawn and [`Telemetry::start_after_first_frame`] ran.
+    telemetry_first_frame_done: bool,
+    /// Button rectangles `(Send usage, Don't send)` of the front-door telemetry card when shown.
+    door_telemetry_rects: Option<(egui::Rect, egui::Rect)>,
     /// A front-door row whose name is open for typing, by its id, with what the field holds.
     door_rename: Option<PlaceEdit>,
     /// The id of the front-door row whose rename field was opened for, kept beside it.
@@ -4822,6 +4829,9 @@ impl MeridianApp {
             door_tree: None,
             door_runs: std::collections::HashMap::new(),
             door_was_live: false,
+            telemetry: crate::telemetry::Telemetry::inactive(),
+            telemetry_first_frame_done: false,
+            door_telemetry_rects: None,
             door_rename: None,
             door_rename_id: None,
             door_rename_in_tree: false,
@@ -9792,6 +9802,10 @@ impl MeridianApp {
 
         self.keyboard_held = ctx.memory(|m| m.focused().is_some());
         self.sweep();
+        if !self.telemetry_first_frame_done {
+            self.telemetry_first_frame_done = true;
+            self.telemetry.start_after_first_frame();
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -13116,6 +13130,12 @@ impl MeridianApp {
                 // The default-app button is the Mac's, and says why where this launch cannot
                 // press it.
                 let default_app = cfg!(target_os = "macos").then(crate::default_app::available);
+                let telemetry_pref = self.telemetry.is_configured().then(|| {
+                    crate::preferences::TelemetryPreference {
+                        consent: self.telemetry.consent_state(),
+                        has_log: self.telemetry.has_log(),
+                    }
+                });
                 let chrome = ModalChrome::new().title("Preferences").esc_hint("close");
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
                     crate::preferences::body(
@@ -13125,6 +13145,7 @@ impl MeridianApp {
                         overridden,
                         default_app.as_ref(),
                         &trusted_folders,
+                        telemetry_pref,
                     )
                 });
                 preferences_action = shown.inner;
@@ -13239,6 +13260,20 @@ impl MeridianApp {
                 }
             }
             Some(crate::preferences::PreferencesAction::MakeDefault) => self.make_default_app(ctx),
+            Some(crate::preferences::PreferencesAction::EnableTelemetry) => {
+                self.telemetry.opt_in();
+                ctx.request_repaint();
+            }
+            Some(crate::preferences::PreferencesAction::DisableTelemetry) => {
+                self.telemetry.opt_out();
+                ctx.request_repaint();
+            }
+            Some(crate::preferences::PreferencesAction::OpenTelemetryDocs) => {
+                ctx.open_url(egui::OpenUrl::new_tab(crate::telemetry::TELEMETRY_DOCS_URL));
+            }
+            Some(crate::preferences::PreferencesAction::OpenTelemetryLog) => {
+                self.open_telemetry_log();
+            }
             None => {}
         }
         if let Some(answer) = default_app_answer {
@@ -18221,6 +18256,45 @@ impl MeridianApp {
         }
     }
 
+    /// Attach an opt-in usage telemetry controller to this window.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: crate::telemetry::Telemetry) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    /// Borrow this window's usage telemetry controller.
+    pub fn telemetry(&self) -> &crate::telemetry::Telemetry {
+        &self.telemetry
+    }
+
+    /// Cleanly stop the telemetry worker and remove this session's crash sentinel.
+    pub fn shutdown_telemetry(&mut self) {
+        self.telemetry.shutdown();
+    }
+
+    /// Button rectangles `(Send usage, Don't send)` of the front-door telemetry
+    /// card on the most recent frame, or `None` when the card was not drawn.
+    pub fn door_telemetry_rects(&self) -> Option<(egui::Rect, egui::Rect)> {
+        self.door_telemetry_rects
+    }
+
+    fn open_telemetry_log(&self) {
+        if !self.dialogs_allowed {
+            return;
+        }
+        let Some(path) = self.telemetry.log_path() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(path).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+
     /// **Ask once whether to make Brightfield the default app**, at this window's first free
     /// moment, where `from_the_app` says this launch can ask macOS and the Preferences file keeps
     /// no answer ([`crate::default_app::due`]). `main` passes whether macOS can be asked
@@ -21524,6 +21598,29 @@ impl MeridianApp {
                         self.door_help = Some(help.rect);
                         if help.clicked() {
                             open_help = true;
+                        }
+
+                        self.door_telemetry_rects = None;
+                        if self.telemetry.shows_front_door_card() {
+                            ui.add_space(spacing::SECTION_GAP);
+                            let card = crate::telemetry::ui::front_door_card(ui, width);
+                            self.door_telemetry_rects = Some((card.send_rect, card.dont_send_rect));
+                            match card.action {
+                                Some(crate::telemetry::ui::TelemetryCardAction::SendUsage) => {
+                                    self.telemetry.opt_in();
+                                    ui.ctx().request_repaint();
+                                }
+                                Some(crate::telemetry::ui::TelemetryCardAction::DontSend) => {
+                                    self.telemetry.decline();
+                                    ui.ctx().request_repaint();
+                                }
+                                Some(crate::telemetry::ui::TelemetryCardAction::SeeWhatsSent) => {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                        crate::telemetry::TELEMETRY_DOCS_URL,
+                                    ));
+                                }
+                                None => {}
+                            }
                         }
 
                         // The morph, and the whole of it: which section leads.

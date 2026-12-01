@@ -383,12 +383,26 @@ fn drain_once(client: &posthog::Client, config: &SenderConfig, queue: &DiskQueue
                     return false;
                 }
             }
-            Err(_) => {
-                // Transient network error or unavailable host: keep queued for retry.
-                return false;
+            Err(err) => {
+                if is_retryable_error(&err) {
+                    // Transient network error or rate limit / 5xx: keep queued for retry.
+                    return false;
+                }
+                // Terminal client rejection (400/401/402/413/serialization): drop batch
+                // so a bad batch or rotated key does not wedge newer events forever.
+                queue.remove(&ids);
             }
         }
     }
+}
+
+fn is_retryable_error(err: &posthog::Error) -> bool {
+    matches!(
+        err,
+        posthog::Error::Connection(_)
+            | posthog::Error::RateLimit
+            | posthog::Error::ServerError { .. }
+    )
 }
 
 /// Render a [`QueuedEvent`] into the canonical wire-matching JSON line written
