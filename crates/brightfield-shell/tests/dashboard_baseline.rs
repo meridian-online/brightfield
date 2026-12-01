@@ -2077,7 +2077,7 @@ fn the_transposed_dashboard_dark_baseline() {
 // ---------------------------------------------------------------------------
 
 /// The script that switches the grid pane to [`GridLayout::List`] at
-/// [`SHORT_WINDOW`] and verifies that all nine lines of [`housing`] are drawn
+/// [`SHORT_WINDOW`] and verifies that the nine lines of [`housing`] are drawn
 /// before any snapshot is taken.
 fn list_script(mode: Mode) -> Vec<Vec<egui::Event>> {
     let path = housing();
