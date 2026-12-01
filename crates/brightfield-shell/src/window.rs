@@ -5853,11 +5853,7 @@ impl MeridianApp {
     /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
     fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
         let Some(source) = self.typed_source(None) else {
-            return ProfileRead::Failed(
-                "Brightfield reads the columns of a step's table in a Protocol made from a \
-                 data file."
-                    .to_string(),
-            );
+            return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
         };
         let model = &self.protocol.doc.model;
         let hash = model
@@ -6636,16 +6632,26 @@ impl MeridianApp {
         self.drawn_as(self.grid_layout)
     }
 
-    /// The layout the grid would be drawn in were `layout` chosen.
-    fn drawn_as(&self, layout: crate::app::GridLayout) -> crate::app::GridLayout {
-        if self.making_grid_step().is_some()
-            || matches!(self.overlay, Some(Overlay::Statement(_)))
+    /// Whether the grid is currently showing rows for a draft operation or a
+    /// live SQL statement rather than the held table or an unrun step preview.
+    fn has_typed_grid_rows(&self) -> bool {
+        self.making_grid_step().is_some()
             || self
                 .charts
                 .doc
                 .grid_preview()
                 .is_some_and(crate::data_grid::GridPreview::is_typed)
-        {
+            || (matches!(self.overlay, Some(Overlay::Statement(_)))
+                && self
+                    .typed
+                    .as_ref()
+                    .and_then(|typed| typed.shown())
+                    .is_some_and(|answer| self.typed_where(answer).is_none()))
+    }
+
+    /// The layout the grid would be drawn in were `layout` chosen.
+    fn drawn_as(&self, layout: crate::app::GridLayout) -> crate::app::GridLayout {
+        if self.has_typed_grid_rows() {
             return crate::app::GridLayout::Rows;
         }
         if self.preview_request().is_some() {
@@ -9624,6 +9630,7 @@ impl MeridianApp {
                                 body,
                                 charts,
                                 &held_table,
+                                has_preview,
                                 preview_source.as_ref(),
                                 ws,
                                 mode,
@@ -24397,6 +24404,11 @@ fn draw_hero_pane_body(
 /// that column brushing waits until the step has run.
 const UNRUN_BRUSH_NOTICE: &str = "Run the step to brush its columns";
 
+/// Message shown when preview column profiling is requested outside a
+/// data-file Protocol.
+const PREVIEW_REQUIRES_DATA_FILE: &str =
+    "Brightfield reads the columns of a step's table in a Protocol made from a data file.";
+
 /// Reserve a one-band notice strip at the top of `rect` and hand back `(band, rest)`.
 fn split_unrun_notice_band(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
     let band_h = crate::panel_tiles::back_band_height().min(rect.height().max(0.0));
@@ -25708,10 +25720,7 @@ fn draw_preview_columns_pane(
             true,
             Some(ui.ctx().clone()),
         ),
-        None => PreviewProfilesRead::Failed(
-            "Brightfield reads the columns of a step's table in a Protocol made from a              data file."
-                .to_string(),
-        ),
+        None => PreviewProfilesRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string()),
     };
 
     let picked_sort = match read {
@@ -26568,6 +26577,7 @@ fn draw_canvas_grid_pane(
     rect: egui::Rect,
     charts: &mut ChartView,
     table: &[brightfield_engine::ColumnProfile],
+    has_preview: bool,
     preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
     ws: &Workspace,
     mode: Mode,
@@ -26605,62 +26615,68 @@ fn draw_canvas_grid_pane(
         .is_some_and(|p| p.page().is_some());
     let show_side_list = offer_switches
         && body.width() >= SIDE_LIST_FROM
-        && (preview_source.is_none() || preview_ready);
+        && (!has_preview || (preview_source.is_some() && preview_ready));
     let picked_sort = if show_side_list {
         *side_list_drawn = true;
         let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(body);
-        let picked_sort = if let Some((key, source)) = preview_source {
-            clear_live_chart_surface(&mut charts.doc);
-            draw_preview_side_list_in_rows_pane(
-                ui,
-                side_rect,
-                key,
-                source,
-                charts,
-                mode,
-                side_scroll,
-                scale,
-                sort,
-                open_columns,
-            )
-        } else {
-            let has_map_hero = charts
-                .doc
-                .tile_columns()
-                .first()
-                .is_some_and(|c| c.paired.is_some());
-            let skip = usize::from(has_map_hero);
-            let hero_w = f32::from(u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX));
-            let gutter =
-                f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-            let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
-            draw_side_list_in_rows_pane(
-                ui,
-                SideListConfig {
-                    first_body: egui::Rect::NOTHING,
-                    laid_min: side_rect.min,
-                    laid_clip: side_rect,
+        let picked_sort = match (has_preview, preview_source) {
+            (true, Some((key, source))) => {
+                clear_live_chart_surface(&mut charts.doc);
+                draw_preview_side_list_in_rows_pane(
+                    ui,
                     side_rect,
-                    hero_w,
-                    from_x,
-                    has_hero: false,
-                    skip,
-                    stack_columns: !has_map_hero,
-                    carve_toolbar: true,
-                    table,
-                },
-                charts,
-                ws,
-                CHART,
-                mode,
-                focused,
-                side_scroll,
-                scale,
-                sort,
-                open_columns,
-                requests,
-                affordances,
-            )
+                    key,
+                    source,
+                    charts,
+                    mode,
+                    side_scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                )
+            }
+            // Reachable only if `show_side_list` preconditions drift; keep preview side-list guarded.
+            (true, None) => None,
+            (false, _) => {
+                let has_map_hero = charts
+                    .doc
+                    .tile_columns()
+                    .first()
+                    .is_some_and(|c| c.paired.is_some());
+                let skip = usize::from(has_map_hero);
+                let hero_w =
+                    f32::from(u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX));
+                let gutter =
+                    f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+                let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
+                draw_side_list_in_rows_pane(
+                    ui,
+                    SideListConfig {
+                        first_body: egui::Rect::NOTHING,
+                        laid_min: side_rect.min,
+                        laid_clip: side_rect,
+                        side_rect,
+                        hero_w,
+                        from_x,
+                        has_hero: false,
+                        skip,
+                        stack_columns: !has_map_hero,
+                        carve_toolbar: true,
+                        table,
+                    },
+                    charts,
+                    ws,
+                    CHART,
+                    mode,
+                    focused,
+                    side_scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                    requests,
+                    affordances,
+                )
+            }
         };
         draw_side_list_divider(ui, body, divider_x, mode);
         draw_chart_body(
@@ -26677,7 +26693,7 @@ fn draw_canvas_grid_pane(
         );
         picked_sort
     } else {
-        if preview_source.is_none() {
+        if !has_preview {
             charts
                 .doc
                 .set_plot_placements(wide_hero_placements_for(&charts.doc, false));
@@ -26732,7 +26748,7 @@ fn draw_canvas_grid_pane(
                 body,
             }],
             rows_note,
-            page: (show_side_list && preview_source.is_none())
+            page: (show_side_list && !has_preview)
                 .then_some(charts.doc.raster_rect)
                 .flatten(),
             ..CanvasPanes::default()
@@ -28624,5 +28640,109 @@ plot:
         assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
         assert_eq!(unlabelled_band.type_rects, None);
         assert_eq!(unlabelled_band.parts.kind, Some(type_rect));
+    }
+
+    #[test]
+    fn preview_grid_pane_without_preview_source_does_not_draw_live_side_list() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+        assert!(
+            !app.charts.doc.tile_columns().is_empty(),
+            "opening fixture needs tile columns so live fallback would be visible"
+        );
+        app.charts
+            .doc
+            .show_typed_preview(crate::data_grid::GridPreview::of_typed(
+                "preview_step".to_owned(),
+                crate::data_grid::GridPage {
+                    window: 0..0,
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+            ));
+        let stale_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 60.0));
+        app.charts.doc.raster_rect = Some(stale_rect);
+        app.charts.doc.rehomed_plots = vec![Some(stale_rect)];
+
+        let table = node_move::held_profiles(app.moved.as_ref(), &app.protocol.doc.model).to_vec();
+        let ws = app.layout.live().workspace.clone();
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut side_scroll = 0.0;
+        let mut side_list_drawn = false;
+        let mut open_columns = BTreeSet::new();
+        let mut requests = Vec::new();
+        let mut affordances = Vec::new();
+        let mut panes_out = None;
+
+        let _ = ctx.run_ui(raw, |ui| {
+            let (panes, _, _) = draw_canvas_grid_pane(
+                ui,
+                ui.max_rect(),
+                &mut app.charts,
+                &table,
+                true,
+                None,
+                &ws,
+                Mode::Light,
+                None,
+                "Grid \u{b7} preview_step",
+                crate::app::GridLayout::Rows,
+                crate::app::GridScale::Auto,
+                crate::app::GridSort::default(),
+                &mut side_scroll,
+                &mut side_list_drawn,
+                &mut open_columns,
+                true,
+                None,
+                &mut requests,
+                &mut affordances,
+            );
+            panes_out = Some(panes);
+        });
+
+        let panes = panes_out.expect("pane drawn");
+        assert!(!side_list_drawn);
+        assert!(panes.page.is_none());
+        assert!(app.charts.doc.rehomed_plots.is_empty());
+        assert!(app.charts.doc.column_list_drawn.is_none());
+        assert!(app.charts.doc.raster_rect.is_none());
+    }
+
+    #[test]
+    fn drawn_as_keeps_columns_layout_when_statement_overlay_has_no_typed_rows() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+        app.set_grid_layout(crate::app::GridLayout::List);
+        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::List);
+
+        app.overlay = Some(Overlay::Statement(StatementCard::new(String::new(), None)));
+        assert_eq!(
+            app.drawn_grid_layout(),
+            crate::app::GridLayout::List,
+            "opening the statement overlay before typed rows land must preserve List"
+        );
+
+        app.charts
+            .doc
+            .show_typed_preview(crate::data_grid::GridPreview::of_typed(
+                "query_step".to_owned(),
+                crate::data_grid::GridPage {
+                    window: 0..0,
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+            ));
+        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::Rows);
     }
 }
