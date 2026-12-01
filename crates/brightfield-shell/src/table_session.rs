@@ -305,8 +305,9 @@ impl TableSessions {
     ///
     /// Cached per `(dir, table, confined)` against the manifest and run database
     /// metadata so steady-state frames avoid manifest parsing and DuckDB reads.
-    /// While a run is in progress (`run_in_flight`), only already-cached ready
-    /// snapshots are consulted so nothing probes or exports mid-run.
+    /// While `run_in_flight` is set, cached ready probes are checked without
+    /// opening DuckDB or parsing the manifest mid-run, as held by
+    /// `has_run_table_skips_probing_while_a_run_is_in_flight`.
     pub(crate) fn has_run_table(
         &self,
         dir: &Path,
