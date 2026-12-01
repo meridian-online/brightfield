@@ -52,9 +52,17 @@
 //! UI thread ([`Descriptions`]), because it cannot change while arc's pin is
 //! fixed. With no runner, or a describe that fails, the foot row still asks
 //! and the operation panel says why it has nothing to show.
+//!
+//! **An operator step's values are asked of arc per Protocol revision**
+//! ([`describe_step`] and [`StepDescriptions`]): `arc step describe <step>`
+//! returns the operator's description, each value set or in force, any data
+//! bound worked out on the step's input, and what the step reads and writes
+//! by role. Because editing the manifest or running the Protocol can change
+//! those values and bounds, each ask carries a revision and an answer for an
+//! older revision is dropped rather than returned.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
@@ -812,22 +820,326 @@ fn own_file(dir: &Path, relative: &str) -> Option<std::path::PathBuf> {
         .then(|| dir.join(path))
 }
 
-/// Where one description stands, as [`Descriptions::get`] reports it.
+/// What `arc step describe` says about one operator step of a Protocol:
+/// the operator's summary, every value the operator takes (what the step
+/// sets, what is in force, its range, choices, end labels and any data
+/// bound), and what the step reads and writes by role.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepValues {
+    /// The step's name in `arcform.yaml`.
+    pub step: String,
+    /// The operator's name, such as `umap_project`.
+    pub operator: String,
+    /// One sentence saying what the operator does.
+    pub summary: String,
+    /// The values the operator takes, in the order of `serde_json::Map`
+    /// (arc's order when the build enables `preserve_order`, else by key).
+    pub values: Vec<StepValue>,
+    /// What the step reads, by role, with the value given in `with:`.
+    pub reads: Vec<RoleGiven>,
+    /// What the step writes, by role, with the value given in `with:`.
+    pub writes: Vec<RoleGiven>,
+}
+
+/// One value an operator takes, alongside what a step sets and what arc
+/// works out will be in force when it runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepValue {
+    /// The key under `with:`, such as `neighbors`.
+    pub key: String,
+    /// The first sentence of arc's description of the value.
+    pub sentence: String,
+    /// The rest of arc's description after the first sentence, when there is more.
+    pub more: Option<String>,
+    /// The value the step sets in `with:`, or `None` when left out.
+    pub set: Option<serde_json::Value>,
+    /// The value arc will run with (the set value, or the default bounded by the data).
+    pub in_force: Option<serde_json::Value>,
+    /// Numeric limits from the operator's JSON Schema, when it states a lower limit.
+    pub range: Option<Range>,
+    /// The options of an `enum` value, in arc's order; empty when not a choice.
+    pub choices: Vec<String>,
+    /// Two words naming the low and high ends of a range (`x-ends`), when arc gives them.
+    pub ends: Option<(String, String)>,
+    /// A data-dependent upper limit worked out on the input the step reads, when applicable.
+    pub bound: Option<Bound>,
+    /// arc's refusal sentence when the set value exceeds `bound`.
+    pub past_bound: Option<String>,
+}
+
+/// Numeric limits declared on a parameter's JSON Schema.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    /// The lower limit (`minimum`).
+    pub lower: f64,
+    /// The upper limit (`maximum` or `exclusiveMaximum`), when the schema states one.
+    pub upper: Option<f64>,
+    /// Whether `upper` comes from `exclusiveMaximum` rather than `maximum`.
+    pub upper_exclusive: bool,
+}
+
+/// A data-dependent upper limit arc works out on a step's input file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bound {
+    /// The upper limit worked out from the input's rows, or `None` when it could not be counted.
+    pub at_most: Option<u64>,
+    /// The row count of the input file, or `None` when it could not be counted.
+    pub rows: Option<u64>,
+    /// The input path the step names for the bounded role.
+    pub path: String,
+    /// The step in the Protocol that writes `path`, when one does.
+    pub writer: Option<String>,
+    /// Whether a run would run `writer` now: `Some(true)` when stale, `Some(false)` when clean,
+    /// or `None` when no step writes `path` or a precondition or locked run state leaves it
+    /// undecided.
+    pub writer_stale: Option<bool>,
+    /// Why the bound could not be counted (for example a remote URL or glob), when `at_most` is
+    /// `None`.
+    pub reason: Option<String>,
+}
+
+/// One role a step reads or writes, with the path or columns the step gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoleGiven {
+    /// The role's name, such as `input`, `columns` or `fit`.
+    pub name: String,
+    /// What kind of thing the role names, such as `file` or `column`.
+    pub kind: String,
+    /// Whether the operator requires the role.
+    pub required: bool,
+    /// The value written under the role's key in `with:`, or `None` when left out.
+    pub given: Option<serde_json::Value>,
+}
+
+/// Split `raw` into its first sentence and the remainder after it, if any.
+///
+/// A sentence ends at `.`, `?` or `!` followed by whitespace, skipping
+/// `e.g.` and `i.e.` so abbreviations do not cut a sentence in half.
+fn split_first_sentence(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    for (i, ch) in trimmed.char_indices() {
+        if !matches!(ch, '.' | '?' | '!') {
+            continue;
+        }
+        let next = i + ch.len_utf8();
+        let Some(after) = trimmed.get(next..) else {
+            continue;
+        };
+        if !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        if ch == '.' && ends_with_abbreviation(&trimmed[..=i]) {
+            continue;
+        }
+        let rest = after.trim_start();
+        if rest.is_empty() {
+            return (trimmed.to_string(), None);
+        }
+        return (trimmed[..=i].to_string(), Some(rest.to_string()));
+    }
+    (trimmed.to_string(), None)
+}
+
+fn ends_with_abbreviation(prefix: &str) -> bool {
+    for abbr in ["e.g.", "i.e."] {
+        if prefix.len() < abbr.len() {
+            continue;
+        }
+        let start = prefix.len() - abbr.len();
+        if !prefix.is_char_boundary(start) {
+            continue;
+        }
+        if prefix[start..].eq_ignore_ascii_case(abbr) {
+            let before = prefix[..start].chars().next_back();
+            if before.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | ',' | ';')) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn range_of(property: &serde_json::Value) -> Option<Range> {
+    let lower = property
+        .get("minimum")
+        .and_then(serde_json::Value::as_f64)?;
+    let (upper, upper_exclusive) = match (
+        property.get("maximum").and_then(serde_json::Value::as_f64),
+        property
+            .get("exclusiveMaximum")
+            .and_then(serde_json::Value::as_f64),
+    ) {
+        (Some(max), Some(ex)) if ex <= max => (Some(ex), true),
+        (Some(max), _) => (Some(max), false),
+        (None, Some(ex)) => (Some(ex), true),
+        (None, None) => (None, false),
+    };
+    Some(Range {
+        lower,
+        upper,
+        upper_exclusive,
+    })
+}
+
+fn ends_of(property: &serde_json::Value) -> Option<(String, String)> {
+    let items = property.get("x-ends")?.as_array()?;
+    if items.len() != 2 {
+        return None;
+    }
+    Some((
+        items[0].as_str()?.to_string(),
+        items[1].as_str()?.to_string(),
+    ))
+}
+
+fn bound_of(entry: &serde_json::Value) -> Option<Bound> {
+    let obj = entry.get("bound")?.as_object()?;
+    Some(Bound {
+        at_most: obj.get("at_most").and_then(serde_json::Value::as_u64),
+        rows: obj.get("rows").and_then(serde_json::Value::as_u64),
+        path: obj
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        writer: obj
+            .get("writer")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        writer_stale: obj.get("writer_stale").and_then(serde_json::Value::as_bool),
+        reason: obj
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+fn roles_given(
+    description: &serde_json::Value,
+    direction: &str,
+    roles: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Vec<RoleGiven> {
+    description
+        .get(direction)
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|r| {
+                    let name = text(r, "name");
+                    let given = roles
+                        .and_then(|map| map.get(&name))
+                        .filter(|v| !v.is_null())
+                        .cloned();
+                    RoleGiven {
+                        name,
+                        kind: text(r, "kind"),
+                        required: r
+                            .get("required")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        given,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_step_values(step: &str, stdout: &str) -> Result<StepValues, String> {
+    let value: serde_json::Value = serde_json::from_str(stdout)
+        .map_err(|e| format!("arc's description of step {step} did not read as JSON: {e}"))?;
+    if !value.is_object() {
+        return Err(format!(
+            "arc's description of step {step} was not a JSON object"
+        ));
+    }
+    let description = value.get("description").unwrap_or(&serde_json::Value::Null);
+    let roles = value.get("roles").and_then(serde_json::Value::as_object);
+    let value_entries = value.get("values").and_then(serde_json::Value::as_object);
+
+    let values = description
+        .pointer("/parameters/properties")
+        .and_then(serde_json::Value::as_object)
+        .map(|props| {
+            props
+                .iter()
+                .map(|(key, prop)| {
+                    let (sentence, more) = split_first_sentence(&text(prop, "description"));
+                    let entry = value_entries
+                        .and_then(|map| map.get(key))
+                        .unwrap_or(&serde_json::Value::Null);
+                    StepValue {
+                        key: key.clone(),
+                        sentence,
+                        more,
+                        set: entry.get("set").filter(|v| !v.is_null()).cloned(),
+                        in_force: entry.get("in_force").filter(|v| !v.is_null()).cloned(),
+                        range: range_of(prop),
+                        choices: strings(prop, "enum"),
+                        ends: ends_of(prop),
+                        bound: bound_of(entry),
+                        past_bound: entry
+                            .get("past_bound")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(StepValues {
+        step: text(&value, "step"),
+        operator: text(&value, "operator"),
+        summary: text(description, "summary"),
+        values,
+        reads: roles_given(description, "reads", roles),
+        writes: roles_given(description, "writes", roles),
+    })
+}
+
+/// What `arc step describe` says about the operator step `step` of the
+/// Protocol in `dir`: the operator's description, each value set or in force,
+/// any data bound worked out on its input, and its read and write roles
+/// (`the_runner_answers_for_the_fixture` in `tests/step_values_read.rs`).
+///
+/// # Errors
+///
+/// arc's stderr without its `error: ` prefix when it refuses (a missing step,
+/// a non-operator step, an unknown operator, or a Protocol that does not load),
+/// or why the runner could not be started or its answer read.
+pub fn describe_step(runner: &Runner, dir: &Path, step: &str) -> Result<StepValues, String> {
+    // No `--dir`: the child stands in `dir`, and arc's default is its working
+    // directory. Passing `dir` too would resolve a relative one twice.
+    let out = arc_with_args(runner, dir, &["step", "describe", step]);
+    if !out.succeeded {
+        return Err(refusal(&out.stderr));
+    }
+    parse_step_values(step, &out.stdout)
+}
+
+/// Where one description stands, as [`Descriptions::get`] and
+/// [`StepDescriptions::get`] report it.
 #[derive(Debug, PartialEq, Eq)]
-pub enum DescriptionState<'a> {
+pub enum DescriptionState<'a, T = OperationDescription> {
     /// The child has been asked and has not answered. A caller draws nothing
     /// for it yet and asks again on a later frame.
     Pending,
     /// arc's description.
-    Ready(&'a OperationDescription),
+    Ready(&'a T),
     /// Why there is none: arc's refusal, or why the runner could not be
-    /// started. Kept for the session, so a missing runner is not started again.
+    /// started. Kept for the session in [`Descriptions`], or for the revision
+    /// in [`StepDescriptions`].
     Failed(&'a str),
 }
 
-enum Entry {
-    Asked(Receiver<Result<OperationDescription, String>>),
-    Answered(Result<OperationDescription, String>),
+enum Entry<T> {
+    Asked(Receiver<Result<T, String>>),
+    Answered(Result<T, String>),
 }
 
 /// The descriptions fetched this session, one per operation.
@@ -842,7 +1154,7 @@ enum Entry {
 /// A child that hangs stays [`DescriptionState::Pending`] while the window goes on drawing.
 #[derive(Default)]
 pub struct Descriptions {
-    by_name: BTreeMap<String, Entry>,
+    by_name: BTreeMap<String, Entry<OperationDescription>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -900,6 +1212,111 @@ impl Descriptions {
     }
 }
 
+struct StepEntry {
+    revision: u64,
+    state: Entry<StepValues>,
+}
+
+/// The operator step descriptions fetched for open Protocols, keyed by
+/// `(dir, step)` and tagged with the revision they were asked under.
+///
+/// Unlike [`Descriptions`], a step's values change when the manifest is edited
+/// or a run finishes, so each call passes a `revision` the window bumps on
+/// those events. An entry asked under any other revision, whether still in
+/// flight or already settled, is dropped and asked again
+/// (`an_answer_for_an_older_revision_is_not_given` in
+/// `tests/step_values_read.rs`).
+#[derive(Default)]
+pub struct StepDescriptions {
+    entries: BTreeMap<(PathBuf, String), StepEntry>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for StepDescriptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepDescriptions")
+            .field(
+                "asked",
+                &self
+                    .entries
+                    .iter()
+                    .map(|((dir, step), entry)| (dir, step, entry.revision))
+                    .collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl StepDescriptions {
+    /// A cache that calls `wake` from the worker when an answer arrives.
+    #[must_use]
+    pub fn with_wake(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            wake: Some(Arc::new(wake)),
+        }
+    }
+
+    /// The state of `step`'s values in `dir` at `revision`, starting a worker
+    /// ask when no entry matches that revision.
+    pub fn get(
+        &mut self,
+        runner: &Runner,
+        dir: &Path,
+        step: &str,
+        revision: u64,
+    ) -> DescriptionState<'_, StepValues> {
+        let key = (dir.to_path_buf(), step.to_string());
+        let stale = self
+            .entries
+            .get(&key)
+            .is_none_or(|entry| entry.revision != revision);
+        if stale {
+            self.entries.remove(&key);
+            let (tx, rx) = mpsc::channel();
+            let runner = runner.clone();
+            let dir = dir.to_path_buf();
+            let name = step.to_string();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                if let (Ok(()), Some(wake)) = (tx.send(describe_step(&runner, &dir, &name)), wake) {
+                    wake();
+                }
+            });
+            self.entries.insert(
+                key,
+                StepEntry {
+                    revision,
+                    state: Entry::Asked(rx),
+                },
+            );
+            return DescriptionState::Pending;
+        }
+        let entry = self.entries.get_mut(&key).expect("checked present");
+        if let Entry::Asked(rx) = &entry.state {
+            match rx.try_recv() {
+                Ok(answer) => entry.state = Entry::Answered(answer),
+                Err(TryRecvError::Empty) => return DescriptionState::Pending,
+                Err(TryRecvError::Disconnected) => {
+                    entry.state = Entry::Answered(Err(format!(
+                        "the ask for step {step} stopped without an answer"
+                    )));
+                }
+            }
+        }
+        match &entry.state {
+            Entry::Answered(Ok(values)) => DescriptionState::Ready(values),
+            Entry::Answered(Err(err)) => DescriptionState::Failed(err),
+            Entry::Asked(_) => DescriptionState::Pending,
+        }
+    }
+
+    /// Drop every cached and in-flight step description.
+    pub fn forget(&mut self) {
+        self.entries.clear();
+    }
+}
+
 #[cfg(test)]
 mod removal_tests {
     use super::*;
@@ -944,6 +1361,277 @@ mod removal_tests {
         assert_eq!(
             delete_entries(&before, &ids(&["a", "c", "d", "x", "y"])),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod step_values_tests {
+    use super::*;
+
+    const UMAP_STEP_JSON: &str = r#"{
+        "step": "project",
+        "operator": "umap_project",
+        "version": "1.0.0",
+        "description": {
+            "long_name": "umap_project",
+            "summary": "Reduce numeric columns to a 2D map with UMAP.",
+            "reads": [
+                { "name": "input", "kind": "file", "required": true, "description": "Input Parquet." },
+                { "name": "columns", "kind": "column", "list": true, "required": true, "description": "Columns to project." },
+                { "name": "fit", "kind": "file", "required": false, "description": "Existing fit." }
+            ],
+            "writes": [
+                { "name": "out", "kind": "file", "required": true, "description": "Output Parquet." },
+                { "name": "fit", "kind": "file", "required": false, "description": "Saved fit." }
+            ],
+            "parameters": {
+                "properties": {
+                    "neighbors": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "default": 15,
+                        "x-at-most": { "rows_of": "input", "minus": 1, "bounds_default": true },
+                        "x-ends": ["local", "global"],
+                        "description": "UMAP n_neighbors: low reads local structure, high reads global. At most one below the input's row count."
+                    },
+                    "min_dist": {
+                        "type": "number",
+                        "minimum": 0,
+                        "exclusiveMaximum": 1,
+                        "default": 0.1,
+                        "x-ends": ["packed", "spread"],
+                        "description": "UMAP min_dist: how tightly points may pack."
+                    },
+                    "metric": {
+                        "type": "string",
+                        "enum": ["euclidean", "cosine"],
+                        "default": "euclidean",
+                        "description": "How the distance between two rows is measured. Cosine suits L2-normalised vectors."
+                    }
+                }
+            }
+        },
+        "roles": {
+            "input": "build/in.parquet",
+            "columns": ["x", "y"],
+            "out": "maps/out.parquet",
+            "fit": null
+        },
+        "values": {
+            "neighbors": {
+                "set": null,
+                "in_force": 15,
+                "bound": {
+                    "at_most": 47,
+                    "role": "input",
+                    "path": "build/in.parquet",
+                    "rows": 48,
+                    "writer": "write_input",
+                    "writer_stale": false,
+                    "reason": null
+                },
+                "past_bound": null
+            },
+            "min_dist": {
+                "set": null,
+                "in_force": 0.1,
+                "bound": null,
+                "past_bound": null
+            },
+            "metric": {
+                "set": "cosine",
+                "in_force": "cosine",
+                "bound": null,
+                "past_bound": null
+            }
+        }
+    }"#;
+
+    #[test]
+    fn a_umap_steps_values_read_from_arcs_answer() {
+        let parsed = parse_step_values("project", UMAP_STEP_JSON).expect("answer parses");
+        assert_eq!(parsed.step, "project");
+        assert_eq!(parsed.operator, "umap_project");
+        assert_eq!(
+            parsed.summary,
+            "Reduce numeric columns to a 2D map with UMAP."
+        );
+
+        let keys: Vec<&str> = parsed.values.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(keys, ["neighbors", "min_dist", "metric"]);
+
+        let neighbors = &parsed.values[0];
+        assert_eq!(
+            neighbors.sentence,
+            "UMAP n_neighbors: low reads local structure, high reads global."
+        );
+        assert_eq!(
+            neighbors.more.as_deref(),
+            Some("At most one below the input's row count.")
+        );
+        assert_eq!(neighbors.set, None);
+        assert_eq!(neighbors.in_force, Some(serde_json::json!(15)));
+        assert_eq!(
+            neighbors.range,
+            Some(Range {
+                lower: 2.0,
+                upper: None,
+                upper_exclusive: false,
+            })
+        );
+        assert_eq!(
+            neighbors.ends,
+            Some(("local".to_string(), "global".to_string()))
+        );
+        assert_eq!(
+            neighbors.bound,
+            Some(Bound {
+                at_most: Some(47),
+                rows: Some(48),
+                path: "build/in.parquet".to_string(),
+                writer: Some("write_input".to_string()),
+                writer_stale: Some(false),
+                reason: None,
+            })
+        );
+        assert_eq!(neighbors.past_bound, None);
+
+        let min_dist = &parsed.values[1];
+        assert_eq!(
+            min_dist.sentence,
+            "UMAP min_dist: how tightly points may pack."
+        );
+        assert_eq!(min_dist.more, None);
+        assert_eq!(min_dist.set, None);
+        assert_eq!(min_dist.in_force, Some(serde_json::json!(0.1)));
+        assert_eq!(
+            min_dist.range,
+            Some(Range {
+                lower: 0.0,
+                upper: Some(1.0),
+                upper_exclusive: true,
+            })
+        );
+        assert!(min_dist.choices.is_empty());
+        assert_eq!(
+            min_dist.ends,
+            Some(("packed".to_string(), "spread".to_string()))
+        );
+        assert_eq!(min_dist.bound, None);
+
+        let metric = &parsed.values[2];
+        assert_eq!(
+            metric.sentence,
+            "How the distance between two rows is measured."
+        );
+        assert_eq!(
+            metric.more.as_deref(),
+            Some("Cosine suits L2-normalised vectors.")
+        );
+        assert_eq!(metric.set, Some(serde_json::json!("cosine")));
+        assert_eq!(metric.in_force, Some(serde_json::json!("cosine")));
+        assert_eq!(metric.range, None);
+        assert_eq!(metric.choices, ["euclidean", "cosine"]);
+        assert_eq!(metric.ends, None);
+        assert_eq!(metric.bound, None);
+        assert_eq!(metric.past_bound, None);
+    }
+
+    #[test]
+    fn fit_is_read_and_written_and_not_given() {
+        let parsed = parse_step_values("project", UMAP_STEP_JSON).expect("answer parses");
+        assert_eq!(
+            parsed.reads,
+            vec![
+                RoleGiven {
+                    name: "input".to_string(),
+                    kind: "file".to_string(),
+                    required: true,
+                    given: Some(serde_json::json!("build/in.parquet")),
+                },
+                RoleGiven {
+                    name: "columns".to_string(),
+                    kind: "column".to_string(),
+                    required: true,
+                    given: Some(serde_json::json!(["x", "y"])),
+                },
+                RoleGiven {
+                    name: "fit".to_string(),
+                    kind: "file".to_string(),
+                    required: false,
+                    given: None,
+                },
+            ]
+        );
+        assert_eq!(
+            parsed.writes,
+            vec![
+                RoleGiven {
+                    name: "out".to_string(),
+                    kind: "file".to_string(),
+                    required: true,
+                    given: Some(serde_json::json!("maps/out.parquet")),
+                },
+                RoleGiven {
+                    name: "fit".to_string(),
+                    kind: "file".to_string(),
+                    required: false,
+                    given: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn bound_reads_undecided_writer_stale_and_past_bound() {
+        let raw = r#"{
+            "step": "project",
+            "operator": "umap_project",
+            "version": "1.0.0",
+            "description": {
+                "summary": "UMAP.",
+                "reads": [],
+                "writes": [],
+                "parameters": {
+                    "properties": {
+                        "neighbors": {
+                            "type": "integer",
+                            "minimum": 2,
+                            "description": "Count of neighbors, e.g. 15. Past-bound values are refused."
+                        }
+                    }
+                }
+            },
+            "roles": {},
+            "values": {
+                "neighbors": {
+                    "set": 48,
+                    "in_force": 48,
+                    "bound": {
+                        "at_most": 47,
+                        "role": "input",
+                        "path": "build/in.parquet",
+                        "rows": 48,
+                        "writer": "write_input",
+                        "writer_stale": null,
+                        "reason": null
+                    },
+                    "past_bound": "neighbors is 48, at most 47 for 48 rows"
+                }
+            }
+        }"#;
+        let parsed = parse_step_values("project", raw).expect("answer parses");
+        let neighbors = &parsed.values[0];
+        assert_eq!(neighbors.sentence, "Count of neighbors, e.g. 15.");
+        assert_eq!(
+            neighbors.more.as_deref(),
+            Some("Past-bound values are refused.")
+        );
+        assert_eq!(neighbors.bound.as_ref().and_then(|b| b.writer_stale), None);
+        assert_eq!(
+            neighbors.past_bound.as_deref(),
+            Some("neighbors is 48, at most 47 for 48 rows")
         );
     }
 }
