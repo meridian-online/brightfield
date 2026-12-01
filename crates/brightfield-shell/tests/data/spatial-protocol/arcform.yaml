@@ -1,0 +1,10 @@
+name: spatial-sample
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: regions
+    sql: models/regions.sql
+    description: Parse inline GeoJSON polygons and measure areas, centroids and buffer intersections with DuckDB spatial
+  - name: hub_summary
+    sql: models/hub_summary.sql
+    description: Summarise region counts and areas by whether they intersect the central hub buffer

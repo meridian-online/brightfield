@@ -174,20 +174,42 @@ fn loading_spatial_and_excel_is_not() {
     assert_eq!(found(&dir, Edition::Managed), None);
 }
 
-/// The managed edition's DuckDB is built without its extension installer, so an `INSTALL` fails
-/// there even for an extension it has built in, and would otherwise fail part way through a run.
+/// A standalone `INSTALL x` or `INSTALL x FROM core` of a built-in extension is skipped by arc
+/// when running on the managed edition's DuckDB, so a Protocol carrying it opens runnable. Other
+/// installs (`FORCE INSTALL`, another repository, a `VERSION` clause) and `UPDATE EXTENSIONS`
+/// stay beyond the managed edition.
 #[test]
-fn installing_a_built_in_extension_is_beyond_it() {
+fn installing_a_built_in_from_core_is_runnable_while_force_other_repos_and_updates_are_beyond_it() {
     let dir = protocol(
         "install_built_in",
         UNBUNDLED,
         &[(
             "models/cells.sql",
-            "INSTALL spatial;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+            "INSTALL spatial;\nINSTALL spatial FROM core;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
         )],
     );
-    let b = found(&dir, Edition::Managed).expect("the install is found");
-    assert_eq!(b.reason, Reason::Install("spatial".into()));
+    assert_eq!(found(&dir, Edition::Managed), None);
+
+    for (name, sql) in [
+        (
+            "force_install_built_in",
+            "FORCE INSTALL spatial;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+        ),
+        (
+            "install_built_in_community",
+            "INSTALL spatial FROM community;\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+        ),
+        (
+            "install_built_in_version",
+            "INSTALL spatial VERSION 'v1.0.0';\nLOAD spatial;\nCREATE OR REPLACE TABLE cells AS SELECT 1 AS x;\n",
+        ),
+    ] {
+        let dir = protocol(name, UNBUNDLED, &[("models/cells.sql", sql)]);
+        let b = found(&dir, Edition::Managed)
+            .unwrap_or_else(|| panic!("{name} should be beyond the managed edition"));
+        assert_eq!(b.reason, Reason::Install("spatial".into()), "{name}");
+    }
+
     let dir = protocol(
         "update_extensions",
         UNBUNDLED,
@@ -344,9 +366,19 @@ fn every_other_shipped_protocol_opens_unrestricted() {
             checked.push(dir);
         }
     }
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/shipped-protocol");
-    let manifest = Manifest::load(&fixture).expect("the fixture loads");
-    assert_eq!(beyond_edition(&fixture, &manifest, Edition::Managed), None);
+    for fixture_name in ["shipped-protocol", "spatial-protocol"] {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(fixture_name);
+        let manifest =
+            Manifest::load(&fixture).unwrap_or_else(|e| panic!("{} loads: {e}", fixture.display()));
+        assert_eq!(
+            beyond_edition(&fixture, &manifest, Edition::Managed),
+            None,
+            "{}",
+            fixture.display()
+        );
+    }
     assert!(
         checked.len() >= 6,
         "the shipped Protocols were found: {checked:?}"

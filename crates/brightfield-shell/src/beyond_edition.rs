@@ -14,9 +14,10 @@
 //! - an operator that starts a program from outside the app, such as `uv` for the operators that
 //!   run a pinned Python script, with one exception: FineType's CLI, which the managed edition
 //!   ships as a helper of its own, so arc's FineType operators run;
-//! - a step that installs a DuckDB extension, whatever its name, since the managed edition's DuckDB
-//!   is built without its extension installer and refuses it (`docs/managed-duckdb.md`), or that
-//!   updates extensions, which the engine's rule refuses as it would download code;
+//! - a step that installs a DuckDB extension other than a standalone `INSTALL <name>` or
+//!   `INSTALL <name> FROM core` of an extension built into the app (which arc skips before running
+//!   the step against the managed DuckDB, leaving the Protocol file unchanged; `docs/managed-duckdb.md`),
+//!   or that runs `FORCE INSTALL` or `UPDATE EXTENSIONS`, which would download code;
 //! - a step that loads a DuckDB extension the app does not have built in, or loads one from a file.
 //!
 //! The lifecycle hooks are steps too, and are asked about the same way, after the steps.
@@ -53,15 +54,17 @@ pub enum Reason {
     /// A DuckDB extension the app does not have built in, as the step names it: a name, or the
     /// path of a file the step loads one from.
     Extension(String),
-    /// A DuckDB extension the step installs, as it names it, which the app's DuckDB refuses even
-    /// for one it has built in.
+    /// A DuckDB extension install that arc does not skip and the app's DuckDB refuses (an
+    /// extension that is not built in, a repository other than `core`, `FORCE INSTALL`, a
+    /// `VERSION` clause, or a file path).
     Install(String),
     /// An `UPDATE EXTENSIONS`, which would download every installed extension again.
     UpdateExtensions,
 }
 
-/// The DuckDB extensions built into the managed edition, which a step may load but not install:
-/// the engine's list, since the engine reads with the same library.
+/// The DuckDB extensions built into the managed edition, which a step may load (and whose
+/// standalone `INSTALL <name>` / `INSTALL <name> FROM core` arc skips): the engine's list, since
+/// the engine reads with the same library.
 pub use brightfield_engine::extensions::BUILT_IN as BUILT_IN_EXTENSIONS;
 
 /// The program FineType's operators start, which the managed edition ships as a helper.
@@ -237,10 +240,11 @@ fn is_assignment(word: &str) -> bool {
 }
 
 /// Why the managed edition cannot run `sql`, from its first statement the engine's rule for a
-/// source's SQL refuses: any `INSTALL`, which the edition's DuckDB, built without its installer,
-/// refuses too; an `UPDATE EXTENSIONS`, which would download code; and a `LOAD` of a bare name not
-/// in [`BUILT_IN_EXTENSIONS`] or of any file path, since that DuckDB loads no extension from a
-/// file. Comments are not read.
+/// source's SQL refuses: any `INSTALL` that arc does not skip for a built-in extension (an
+/// unbundled extension, `FORCE INSTALL`, another repository, a `VERSION` clause, or a file path);
+/// an `UPDATE EXTENSIONS`, which would download code; and a `LOAD` of a bare name not in
+/// [`BUILT_IN_EXTENSIONS`] or of any file path, since that DuckDB loads no extension from a file.
+/// Comments are not read.
 fn sql_extension_beyond(sql: &str) -> Option<Reason> {
     use brightfield_engine::extensions::{refused_when_built_in, Verb};
     refused_when_built_in(sql).map(|s| match s.verb {
@@ -278,14 +282,23 @@ mod tests {
     }
 
     #[test]
-    fn any_install_or_update_is_beyond_it_and_a_built_in_load_is_not() {
-        assert_eq!(
-            sql_extension_beyond("INSTALL Spatial; LOAD spatial;"),
-            Some(Reason::Install("Spatial".to_string()))
-        );
+    fn core_install_of_a_built_in_is_allowed_while_force_other_repos_and_updates_are_beyond_it() {
+        assert_eq!(sql_extension_beyond("INSTALL Spatial; LOAD spatial;"), None);
         assert_eq!(
             sql_extension_beyond("LOAD excel; INSTALL json FROM core;"),
-            Some(Reason::Install("json".to_string()))
+            None
+        );
+        assert_eq!(
+            sql_extension_beyond("FORCE INSTALL spatial; LOAD spatial;"),
+            Some(Reason::Install("spatial".to_string()))
+        );
+        assert_eq!(
+            sql_extension_beyond("INSTALL spatial FROM community;"),
+            Some(Reason::Install("spatial".to_string()))
+        );
+        assert_eq!(
+            sql_extension_beyond("INSTALL spatial VERSION 'v1.0.0';"),
+            Some(Reason::Install("spatial".to_string()))
         );
         assert_eq!(
             sql_extension_beyond("update extensions;"),
