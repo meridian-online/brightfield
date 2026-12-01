@@ -116,8 +116,9 @@ need_python() {
 # run record's `run.engine.skipped_installs` is dropped and file-provenance
 # fields (`repository`, `version`, `sha256`) on `run.engine.extensions` entries
 # for those extensions alone are cleared (keeping `name`), while a companion
-# file `skipped.txt` records the actual skipped extensions so the caller verifies
-# release skipped none and managed skipped the expected ones.
+# file `skipped-extensions.txt` written into OUT's parent directory records the
+# actual skipped extensions so the caller verifies release skipped none and
+# managed skipped the expected ones.
 normalise() {
   need_python
   local runs="$1" out="$2" expected_skips=""

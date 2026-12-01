@@ -294,8 +294,9 @@ fn is_name_token(word: &str) -> bool {
 }
 
 /// Whether `word` names the `core` repository in `INSTALL <name> FROM core`:
-/// bare `core` or identifier-quoted `"core"` / `` `core` `` (case-insensitive),
-/// never a single-quoted string literal like `'core'` or another repository.
+/// bare `core` or identifier-quoted `"core"` / `` `core` `` (case-sensitive,
+/// matching arc's `repo == "core"` check), not `CORE`, a single-quoted
+/// string literal like `'core'`, or another repository.
 fn is_core_repository(word: &str) -> bool {
     if word.starts_with('\'') {
         return false;
@@ -303,7 +304,7 @@ fn is_core_repository(word: &str) -> bool {
     if word.starts_with(['"', '`']) && !is_name_token(word) {
         return false;
     }
-    unquote(word).eq_ignore_ascii_case("core")
+    unquote(word) == "core"
 }
 
 /// A word without matching single, double, or backtick quotes around it.
@@ -527,7 +528,7 @@ mod tests {
             "LOAD excel; LOAD 'spatial'",
             "INSTALL spatial; LOAD spatial;",
             "INSTALL SPATIAL FROM core; LOAD spatial;",
-            "INSTALL /* ext */ spatial FROM CORE;",
+            "INSTALL /* ext */ spatial FROM core;",
             "INSTALL \"spatial\"; INSTALL `sqlite`; INSTALL 'spatial' FROM core;",
             "LOAD excel; INSTALL excel",
         ] {
@@ -538,6 +539,8 @@ mod tests {
         for (sql, verb, target) in [
             ("INSTALL h3", Verb::Install, "h3"),
             ("INSTALL h3 FROM core", Verb::Install, "h3"),
+            ("INSTALL spatial FROM CORE", Verb::Install, "spatial"),
+            ("INSTALL spatial FROM \"Core\"", Verb::Install, "spatial"),
             ("INSTALL spatial FROM community", Verb::Install, "spatial"),
             (
                 "INSTALL spatial FROM core_nightly",
