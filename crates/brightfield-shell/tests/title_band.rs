@@ -472,3 +472,78 @@ fn the_title_bands_name_offers_the_spec_file_on_hover() {
     let name = spec.file_name().expect("a file name").to_string_lossy();
     assert_eq!(win.app.document_source_about().as_deref(), Some(&*name));
 }
+
+/// On a narrow window over the graph, the flow toggle gives way before the
+/// Protocol's name field loses the room the title band keeps for it, and comes
+/// back once the band is wide enough for both.
+#[test]
+fn on_a_narrow_graph_window_the_flow_toggle_does_not_take_the_name_fields_room() {
+    let mut win = scenes::data_file();
+    assert!(win.graph_to_canvas(), "the graph took the canvas");
+    let wide = win.screen;
+    let flow_toggle = |win: &Window| {
+        win.app
+            .named_controls()
+            .iter()
+            .find(|c| c.name.starts_with("flow:"))
+            .map(|c| c.rect)
+    };
+    assert!(
+        flow_toggle(&win).is_some(),
+        "a wide graph window draws the flow toggle"
+    );
+
+    for width in (560..=1100).step_by(30) {
+        win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 820.0));
+        win.settle();
+        let band = win.app.region_rect(TITLE_BAND).expect("the title band");
+        let run = win.app.run_control_rect().expect("Run");
+        let place = win.app.title_place_rects().expect("the place");
+        let name = place.name.unwrap_or_else(|| {
+            panic!("the Protocol's name field vanished at width {width}: {place:?}")
+        });
+        assert!(
+            band.contains_rect(name),
+            "name at {name:?} left the band {band:?} at width {width}"
+        );
+        assert!(
+            name.right() <= run.left(),
+            "name at {name:?} reaches Run at {run:?} at width {width}"
+        );
+        for (pick, tab) in win.app.ribbon_tab_rects() {
+            assert!(
+                tab.right() <= name.left(),
+                "{pick:?} at {tab:?} reaches name at {name:?} at width {width}"
+            );
+        }
+        if let Some(toggle) = flow_toggle(&win) {
+            assert!(
+                name.right() <= toggle.left(),
+                "name at {name:?} reaches flow toggle at {toggle:?} at width {width}"
+            );
+            assert!(
+                toggle.right() <= run.left(),
+                "flow toggle at {toggle:?} reaches Run at {run:?} at width {width}"
+            );
+        }
+    }
+
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 820.0));
+    win.settle();
+    assert_eq!(
+        flow_toggle(&win),
+        None,
+        "at 560pt the flow toggle gives way to keep the name field's room"
+    );
+    assert!(
+        win.app.title_place_rects().and_then(|p| p.name).is_some(),
+        "at 560pt the name field stays drawn"
+    );
+
+    win.screen = wide;
+    win.settle();
+    assert!(
+        flow_toggle(&win).is_some(),
+        "the flow toggle did not come back on a wide graph window"
+    );
+}

@@ -10514,16 +10514,11 @@ impl MeridianApp {
     /// The key that performs `longname` where the keys are now, as its keycap
     /// reads.
     fn keycap_of(&self, longname: &str) -> Option<String> {
-        let dispatch = self.dispatch_context();
-        brightfield_keys::registry()
-            .iter()
-            .find(|v| v.longname == longname)?
-            .binding_specs
-            .iter()
-            .find(|b| brightfield_keys::fires(b.context, dispatch))
-            .map(|b| {
-                brightfield_keys::keys_label(b.keystrokes, brightfield_keys::KeyPlatform::host())
-            })
+        crate::ribbon::keycap_of(
+            longname,
+            self.dispatch_context(),
+            brightfield_keys::KeyPlatform::host(),
+        )
     }
 
     /// The greyed command's sentence a refused key put up, while it is up.
@@ -14926,17 +14921,23 @@ impl MeridianApp {
                     .push(chrome::NamedControl::labelled(drawn.rect, RUN_LABEL));
                 right = drawn.rect.left() - spacing::SPACE_4;
             }
+            // The Protocol's name field keeps its room: on a narrow window the right-hand group
+            // gives way before it and the tabs are cut before it goes. The Location field and
+            // the activity area give way first.
+            let name_width = place.as_deref().map_or(0.0, |dir| {
+                let editing = edit.as_ref().is_some_and(|e| e.field == PlaceField::Name);
+                name_field_width(ui, dir, editing)
+            });
+            let keep = if place.is_some() {
+                name_width + spacing::SPACE_6
+            } else {
+                0.0
+            };
             // The tabs follow the name, short of Run: a tab cut at Run's edge takes no pointer.
             // Everything else the band draws is laid out from their right end.
             let mut lead_end = name.right();
             if let Some(tabs) = &tabs {
                 let left = name.right() + spacing::SPACE_6;
-                // The Protocol's name field keeps its room: on a narrow window the tabs are cut
-                // before it goes. The Location field and the activity area give way first.
-                let keep = place.as_deref().map_or(0.0, |dir| {
-                    let editing = edit.as_ref().is_some_and(|e| e.field == PlaceField::Name);
-                    name_field_width(ui, dir, editing) + spacing::SPACE_6
-                });
                 let room = (right - left - keep).max(0.0);
                 let width = tabs_width.map_or(room, |w| w.min(room));
                 let drawn = title_tabs_ui(ui, band, left, width, tabs);
@@ -14959,13 +14960,18 @@ impl MeridianApp {
                 renderer.as_deref(),
                 toggle.as_ref().map(|(t, _)| t.as_str()),
             );
-            let group = (renderer.is_some() || toggle.is_some()) && right - lead_end >= wanted;
+            // The right-hand group draws only when what stands after the tabs still leaves the
+            // Protocol's name field its kept width and the gap on either side.
+            let end_with_group = right - (wanted + spacing::SPACE_6);
+            let group = (renderer.is_some() || toggle.is_some())
+                && if place.is_some() {
+                    end_with_group - (lead_end + spacing::SPACE_6) >= name_width
+                } else {
+                    right - lead_end >= wanted
+                };
             // The Protocol's place stands left of Run, and of the right-hand group when that is
             // drawn.
-            let mut end = right;
-            if group {
-                end -= wanted + spacing::SPACE_6;
-            }
+            let end = if group { end_with_group } else { right };
             let mut stretch_end = end;
             if let Some(dir) = place.as_deref() {
                 let area = egui::Rect::from_min_max(
