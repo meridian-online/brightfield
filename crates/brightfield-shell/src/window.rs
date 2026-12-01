@@ -26635,7 +26635,7 @@ fn draw_canvas_grid_pane(
                     open_columns,
                 )
             }
-            // Reachable only if `show_side_list` preconditions drift; keep preview side-list guarded.
+            // Preview grids without `preview_source` stay off the live side list (`preview_grid_pane_without_preview_source_does_not_draw_live_side_list`).
             (true, None) => None,
             (false, _) => {
                 let has_map_hero = charts
