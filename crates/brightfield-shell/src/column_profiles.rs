@@ -432,7 +432,7 @@ impl ColumnProfiles {
 }
 
 /// Build full column profiles and dashboard omission/coordinate metadata once on
-/// the worker thread so preview column lists never re-run [`Dashboard::of`] on UI frames.
+/// the worker thread so preview column lists reuse them on UI frames.
 fn preview_table_profile(
     data: &std::path::Path,
     profiles: Vec<ColumnProfile>,
