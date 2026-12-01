@@ -135,8 +135,8 @@ fn runnable_shapes_succeed_and_only_refused_fails_order_validation() {
         "change_before_create must pass load validation and reach step execution: {change_stderr}"
     );
 
-    // `refused` is refused before any step runs because `summarise_orders` reads
-    // `orders`, which only the later step `load_orders` creates.
+    // `refused` fails before any step runs because `summarise_orders` reads
+    // `orders`, which the later step `load_orders` creates.
     let refused_dir = hand_written::fixture(hand_written::REFUSED);
     let refused_db = tempfile::TempDir::new().expect("temp db dir");
     let refused_out = run_pinned_arc(refused_dir.path(), refused_db.path(), &["run"]);

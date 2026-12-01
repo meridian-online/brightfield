@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The eight shapes that arc loads cleanly (every fixture except [`REFUSED`]).
+/// The eight standard fixture shapes, leaving out [`REFUSED`].
 pub const STANDARD_SHAPES: &[&str] = &[
     "several_statements",
     "op_fetch_and_export",
@@ -21,11 +21,11 @@ pub const STANDARD_SHAPES: &[&str] = &[
     "change_before_create",
 ];
 
-/// The shape whose step order arc refuses: a step reads a table only a later
-/// step creates.
+/// The shape whose step order arc refuses: a step reads a table created by a
+/// later step.
 pub const REFUSED: &str = "refused";
 
-/// Every committed hand-written fixture shape.
+/// The nine committed hand-written fixture shapes.
 pub const ALL_SHAPES: &[&str] = &[
     "several_statements",
     "op_fetch_and_export",
