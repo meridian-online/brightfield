@@ -95,10 +95,11 @@ pub const CHART_PALETTE_VERBS: &[&str] = &[
     crate::window::EXPORT_CHART_PICTURE,
 ];
 
-/// The two chart palette verbs that act on the Protocol behind the chart:
-/// `save-spec` writes it (`MeridianApp::save_protocol`) and `run-protocol` runs
-/// what Save writes (`MeridianApp::run_protocol`). Each declares that it needs
-/// a Protocol to act on, so over a chart spec or a shipped start its row is
+/// The chart palette verbs that act on the Protocol behind the chart:
+/// `save-spec` writes it (`MeridianApp::save_protocol`), `run-protocol` runs
+/// what Save writes (`MeridianApp::run_protocol`), and `save-rows-excel` and
+/// `save-rows-csv` copy the focused table's rows out of the last run's
+/// database. Each declares its needs, so where those are unmet its row is
 /// greyed with that sentence
 /// (`the_chart_palette_greys_save_where_there_is_nothing_to_save`).
 ///
@@ -106,7 +107,12 @@ pub const CHART_PALETTE_VERBS: &[&str] = &[
 /// that list for the pane entries it may draw, and the entry a pane declares
 /// for `save-spec` is the editor's own buffer save, a different write under the
 /// same verb name (`inspector::dispatchable`).
-const PROTOCOL_CHART_VERBS: &[&str] = &["save-spec", crate::window::RUN_PROTOCOL];
+const PROTOCOL_CHART_VERBS: &[&str] = &[
+    "save-spec",
+    crate::window::RUN_PROTOCOL,
+    crate::window::SAVE_ROWS_EXCEL,
+    crate::window::SAVE_ROWS_CSV,
+];
 
 /// **Whether `text` on the chart palette's query line is a statement** rather
 /// than a search: its first word, after leading whitespace, is `select`,
@@ -1798,7 +1804,10 @@ mod tests {
     fn the_sheet_covers_the_built_verbs_and_reads_in_groups() {
         let mut sheet = HelpSheet::new();
         sheet.update_query("");
-        let built = registry().iter().filter(|v| !v.is_reserved()).count();
+        let built = registry()
+            .iter()
+            .filter(|v| !v.is_reserved() && v.is_bound())
+            .count();
         assert_eq!(sheet.match_count(), built);
         // A row with no key would list a command no key reaches.
         for i in 0..sheet.match_count() {

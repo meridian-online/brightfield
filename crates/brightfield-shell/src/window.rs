@@ -691,12 +691,40 @@ pub const COPY_CHART_PICTURE: &str = "copy-chart-picture";
 /// [`COPY_CHART_PICTURE`] is.
 pub const EXPORT_CHART_PICTURE: &str = "export-chart-picture";
 
+/// The `save-rows-excel` verb's longname, spelled once for the window's
+/// dispatch and the palette.
+pub const SAVE_ROWS_EXCEL: &str = "save-rows-excel";
+
+/// The `save-rows-csv` verb's longname, spelled once as [`SAVE_ROWS_EXCEL`] is.
+pub const SAVE_ROWS_CSV: &str = "save-rows-csv";
+
 /// A picture the export verb drew, held for the save dialog that runs after
 /// the frame: the pixels, the folder the dialog opens in and the name it offers.
 struct PictureToSave {
     image: image::RgbaImage,
     dir: Option<PathBuf>,
     stem: String,
+}
+
+/// A table's rows a save verb asked for, held for the save dialog that runs
+/// after the frame: the last run's database, the table name, the format, the
+/// folder the dialog opens in and the file name it offers.
+struct RowsToSave {
+    db: PathBuf,
+    table: String,
+    format: crate::export::DataFormat,
+    dir: Option<PathBuf>,
+    file_name: String,
+}
+
+/// The default file name offered when saving `table`'s rows in `format`: the
+/// node's table name with the format's extension, with any path separator
+/// replaced so the name stays inside the chosen folder.
+fn rows_file_name(table: &str, format: crate::export::DataFormat) -> String {
+    let cleaned = table.trim().replace(['/', '\\'], "-");
+    let stem = cleaned.trim_start_matches('.');
+    let stem = if stem.is_empty() { "table" } else { stem };
+    format!("{stem}.{}", format.extension())
 }
 
 /// One gallery card's outer width.
@@ -4424,13 +4452,17 @@ pub struct MeridianApp {
     /// frame: the dialog blocks, so it may not run inside the layout pass. Raised
     /// where [`Self::dialogs_allowed`] says a person is there to answer it.
     picture_to_save: Option<PictureToSave>,
+    /// A table's rows a save verb asked for, waiting for the save dialog after
+    /// the frame on the same terms as [`Self::picture_to_save`].
+    rows_to_save: Option<RowsToSave>,
     /// The plot the pointer was on the last frame no overlay was open: what a
     /// picture verb is about, so one confirmed in the palette is about the plot
     /// the pointer was on before the palette opened over it.
     hovered_plot: Option<usize>,
-    /// Where the export verb saves without asking, when a suite set it with
-    /// [`Self::exporting_pictures_to`]: a folder no dialog is raised over.
-    pictures_dir: Option<PathBuf>,
+    /// Where export verbs save without asking, when a suite set it with
+    /// [`Self::exporting_files_to`]: one folder for pictures, rows and archives,
+    /// with no dialog raised over it.
+    exports_dir: Option<PathBuf>,
     /// The `undo` keystroke token, read off the registry at boot — same rule as
     /// [`Self::home_binding`]. The Workspace's: the shelf's own `u` and `⌘Z`
     /// are resolved by [`crate::shelf::undoes`] and the list.
@@ -5038,8 +5070,9 @@ impl MeridianApp {
             }),
             places: crate::spine::OpenPlaces::default(),
             picture_to_save: None,
+            rows_to_save: None,
             hovered_plot: None,
-            pictures_dir: None,
+            exports_dir: None,
             nav_bindings: navigation_bindings(),
             grid_bindings: grid_bindings(),
             versions_hold: false,
@@ -6849,13 +6882,21 @@ impl MeridianApp {
         self
     }
 
+    /// Save each exported file — picture, table rows or Protocol archive — into
+    /// `dir` under the name the save dialog would offer, without raising the
+    /// dialog: a suite's way to read back what an export verb wrote.
+    #[must_use]
+    pub fn exporting_files_to(mut self, dir: PathBuf) -> Self {
+        self.exports_dir = Some(dir);
+        self
+    }
+
     /// Save each exported picture into `dir` under the name the dialog would
     /// offer, without raising the dialog: a suite's way to read back what the
     /// export verb wrote.
     #[must_use]
-    pub fn exporting_pictures_to(mut self, dir: PathBuf) -> Self {
-        self.pictures_dir = Some(dir);
-        self
+    pub fn exporting_pictures_to(self, dir: PathBuf) -> Self {
+        self.exporting_files_to(dir)
     }
 
     /// Give this window the program its Run control hands a run to.
@@ -9904,6 +9945,32 @@ impl MeridianApp {
                 }
             }
         }
+        if let Some(rows) = self.rows_to_save.take() {
+            if self.dialogs_allowed {
+                let (title, filter, ext) = match rows.format {
+                    crate::export::DataFormat::Xlsx => {
+                        ("Save table as Excel", "Excel workbook", ["xlsx"].as_slice())
+                    }
+                    crate::export::DataFormat::Csv => {
+                        ("Save table as CSV", "CSV file", ["csv"].as_slice())
+                    }
+                    crate::export::DataFormat::Parquet => (
+                        "Save table as Parquet",
+                        "Parquet file",
+                        ["parquet"].as_slice(),
+                    ),
+                };
+                if let Some(path) = crate::chart_picture::ask_save_file(
+                    rows.dir.as_deref(),
+                    &rows.file_name,
+                    title,
+                    filter,
+                    ext,
+                ) {
+                    self.save_rows(&ctx, &rows.db, &rows.table, rows.format, &path);
+                }
+            }
+        }
         // Taken whether or not a dialog may be raised, so an ask a headless window cannot answer
         // does not carry over to the next frame. The frame's requests are applied above this, but
         // a palette choice is applied later, in `overlay_ui` below, so an ask chosen from the
@@ -12731,6 +12798,24 @@ impl MeridianApp {
             Condition::ChartOpens,
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
+        let focused_table = focus.as_ref().and_then(|f| f.table());
+        let node_run = focused_table
+            .is_some_and(|node| self.held_protocol_dir().is_some() && protocol.node_has_run(node));
+        let table_rows = focused_table.and_then(|node| protocol.node_row_count(node));
+        let fits_sheet = table_rows.is_none_or(crate::export::fits_a_sheet);
+        when(node_run, Condition::NodeRun);
+        when(fits_sheet, Condition::RowsFitASheet);
+        let mut instead = Vec::new();
+        if let (Some(node), Some(rows)) = (
+            focused_table,
+            table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),
+        ) {
+            let table = protocol.node_label(node);
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::RowsFitASheet),
+                format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+            ));
+        }
 
         // Counted from the model the window holds, on the canvas or waiting
         // behind a table's grid, as `open_organise_joins` reads it.
@@ -12750,7 +12835,7 @@ impl MeridianApp {
                 Vec::new()
             },
             conditions,
-            instead: Vec::new(),
+            instead,
         }
     }
 
@@ -16106,6 +16191,17 @@ impl MeridianApp {
                     } else {
                         self.chart_picture(ctx, verb.as_str());
                     }
+                }
+                // The row-save verbs are the window's: they copy the focused
+                // table's whole output out of the last run's database as Excel
+                // or CSV, and where the file goes is the window's to say.
+                Request::Verb(verb) if matches!(verb.as_str(), SAVE_ROWS_EXCEL | SAVE_ROWS_CSV) => {
+                    let format = if verb.as_str() == SAVE_ROWS_EXCEL {
+                        crate::export::DataFormat::Xlsx
+                    } else {
+                        crate::export::DataFormat::Csv
+                    };
+                    self.save_node_rows(ctx, verb.as_str(), format);
                 }
                 // undo is the window's: the kept columns it takes back are the
                 // chart document's, and the band and an open list that follow
@@ -20797,12 +20893,117 @@ impl MeridianApp {
             ));
         } else {
             let (dir, stem) = self.picture_destination(plot);
-            if let Some(into) = self.pictures_dir.clone() {
+            if let Some(into) = self.exports_dir.clone() {
                 self.save_picture(ctx, &image, &into.join(format!("{stem}.png")));
             } else {
                 self.picture_to_save = Some(PictureToSave { image, dir, stem });
             }
         }
+        ctx.request_repaint();
+    }
+
+    /// Save the focused table's whole output from the last run's database as
+    /// Excel or CSV, raising the save panel in the Protocol's `exports/`
+    /// folder (or writing straight into [`Self::exports_dir`] in headless
+    /// tests). Refuses with the verb's declared sentence when no table is in
+    /// focus, the node has not run, or an Excel export exceeds the sheet limit.
+    fn save_node_rows(
+        &mut self,
+        ctx: &egui::Context,
+        longname: &str,
+        format: crate::export::DataFormat,
+    ) {
+        let focus = self.node_in_focus();
+        let Some(table_node) = focus.as_ref().and_then(|f| f.table()).cloned() else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Selected(brightfield_keys::Selected::NodeRows),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        let target = self
+            .held_protocol_dir()
+            .filter(|_| self.protocol.doc.model.node_has_run(&table_node))
+            .and_then(|dir| {
+                let manifest = arc::spec::Manifest::load(&dir).ok()?;
+                let db = crate::node_rows::run_database(&dir, &manifest)?;
+                Some((dir, db))
+            });
+        let Some((dir, db)) = target else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::NodeRun),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        let table = self.protocol.doc.model.node_label(&table_node).to_string();
+        if format == crate::export::DataFormat::Xlsx {
+            if let Some(rows) = self
+                .protocol
+                .doc
+                .model
+                .node_row_count(&table_node)
+                .filter(|&rows| !crate::export::fits_a_sheet(rows))
+            {
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!(
+                        "{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."
+                    ),
+                ));
+                ctx.request_repaint();
+                return;
+            }
+        }
+        let file_name = rows_file_name(&table, format);
+        if let Some(into) = self.exports_dir.clone() {
+            self.save_rows(ctx, &db, &table, format, &into.join(&file_name));
+        } else {
+            self.rows_to_save = Some(RowsToSave {
+                db,
+                table,
+                format,
+                dir: Some(crate::chart_picture::exports_dir(&dir)),
+                file_name,
+            });
+        }
+        ctx.request_repaint();
+    }
+
+    /// Write `table` from `db` to `path` in `format` and say where it went, or
+    /// why not.
+    fn save_rows(
+        &mut self,
+        ctx: &egui::Context,
+        db: &Path,
+        table: &str,
+        format: crate::export::DataFormat,
+        path: &Path,
+    ) {
+        if self
+            .gone_protocol_dir()
+            .is_some_and(|gone| path.starts_with(&gone))
+        {
+            self.say_if_the_folder_is_gone(ctx);
+            return;
+        }
+        let written = crate::export::export_table(db, table, format, path);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.toasts.push(match written {
+            Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
+            Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
+        });
         ctx.request_repaint();
     }
 
@@ -26981,6 +27182,11 @@ mod tests {
             (crate::protocol::ORGANISE_JOINS, Need::Sources(2)),
             (COPY_CHART_PICTURE, Need::Selected(Selected::Chart)),
             (EXPORT_CHART_PICTURE, Need::Selected(Selected::Chart)),
+            (SAVE_ROWS_CSV, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_CSV, Need::Condition(Condition::NodeRun)),
+            (SAVE_ROWS_EXCEL, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::NodeRun)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::RowsFitASheet)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];

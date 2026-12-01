@@ -95,7 +95,7 @@ pub fn rows_from_run(
 /// The database a run of the Protocol in `dir` left, when it is there: the one
 /// its manifest's `db:` names inside the folder, or, for a manifest that names
 /// none, the working database arc keeps for the folder.
-fn run_database(dir: &Path, manifest: &arc::spec::Manifest) -> Option<PathBuf> {
+pub(crate) fn run_database(dir: &Path, manifest: &arc::spec::Manifest) -> Option<PathBuf> {
     if manifest.db.is_some() {
         return shipped_database(dir, manifest);
     }
