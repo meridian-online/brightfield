@@ -5073,6 +5073,8 @@ impl MeridianApp {
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
+        // A standalone chart opens as one pane; a Protocol opens split.
+        app.split_open = !app.is_standalone_chart();
         // The two rails' state before the first frame, from the document this
         // window was built over — the same derivation `documents_changed`
         // runs on a later document swap.
@@ -5420,9 +5422,9 @@ impl MeridianApp {
         self.move_refused = None;
         self.node_preview.document_changed();
         self.reconcile_canvas_holds();
-        // Each document opens on its own page, which a data file's is the
-        // split, whatever the last one was left as.
-        self.split_open = true;
+        // Each document opens on its own page: a Protocol starts split, and a
+        // standalone chart starts as one pane until Split is asked for.
+        self.split_open = !self.is_standalone_chart();
         self.split_focus = crate::node_activity::NodeActivity::Chart;
         // The ledger and inspector rails' collapsed default, and which
         // inspector pane the caret opens on — re-derived here so a document
@@ -8909,14 +8911,15 @@ impl MeridianApp {
             let mut canvas_split = self.canvas_split;
             let mut picks = RegionPicks::default();
             // **Whether the canvas draws the grid this frame**: as the node's
-            // grid view, or beside the hero while the canvas is split and holds
-            // the pane group. Every other frame it draws nowhere.
+            // grid view, beside the hero while a Protocol chart or panel is
+            // split, or beside a live standalone chart once Split is opened.
+            let standalone_split = self.standalone_split_open();
             let canvas_draws_grid = !graph_on_canvas
                 && unheld.is_none()
                 && ((canvas_holds.view() == Some(NodeView::Grid) && grid_unheld.is_none())
                     || (self.split_open
                         && projections[projection].item == CHART
-                        && self.charts.doc.stacked_tiles().is_some()));
+                        && (self.charts.doc.stacked_tiles().is_some() || standalone_split)));
             self.charts.doc.begin_grid_frame();
             // The panel file of the tile open as the chart document, when one
             // is: the canvas draws the way back to every tile above it.
@@ -9563,6 +9566,28 @@ impl MeridianApp {
                                 grid_layout = next;
                                 canvas_scroll = 0.0;
                             }
+                        } else if standalone_split && item == CHART {
+                            charts.doc.set_min_page_height(0.0);
+                            charts.doc.pane_views = None;
+                            charts.doc.wheel_taken = false;
+                            charts.doc.grid_density = Some(GridDensity::Compact);
+                            canvas_scroll = 0.0;
+                            let split = canvas_split;
+                            canvas_panes = draw_canvas_standalone_split(
+                                ui,
+                                body,
+                                charts,
+                                ws,
+                                item,
+                                mode,
+                                focused,
+                                &headed,
+                                split,
+                                &mut head,
+                                &mut requests,
+                                affordances,
+                            );
+                            canvas_split = drag_canvas_split(ui, body, split);
                         } else {
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
@@ -11255,6 +11280,27 @@ impl MeridianApp {
         }
     }
 
+    /// Whether the canvas holds a standalone chart opened with no Protocol
+    /// behind it (not a Protocol's panel tile).
+    fn is_standalone_chart(&self) -> bool {
+        matches!(self.canvas_holds, CanvasHolds::Chart) && self.tiles.is_none()
+    }
+
+    /// Whether the canvas holds a live standalone chart whose rows Split can
+    /// show beside it.
+    fn standalone_chart_can_split(&self) -> bool {
+        self.is_standalone_chart()
+            && self.charts.doc.is_live()
+            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model_behind_grid()
+    }
+
+    /// Whether a live standalone chart is currently split with its rows on the
+    /// canvas.
+    fn standalone_split_open(&self) -> bool {
+        self.split_open && self.standalone_chart_can_split()
+    }
+
     /// The activity the canvas's pane with focus shows: in a split, the pane
     /// a press last landed in. `None` while the canvas holds no node's pane:
     /// the graph, the tiles, a bare chart.
@@ -11293,6 +11339,24 @@ impl MeridianApp {
             return false;
         }
         use crate::node_activity::NodeActivity;
+        // A live standalone chart has no Protocol table node for a lone grid,
+        // so Split toggles its live rows beside the chart and back to one pane.
+        if self.standalone_split_open() {
+            self.split_open = false;
+            self.split_focus = NodeActivity::Chart;
+            let _ = self.charts.doc.foot_cancel();
+            if self.ws().focus() == Some(PaneKey::new(DATA)) {
+                self.ws_mut().set_focus(PaneKey::new(CHART));
+            }
+            ctx.request_repaint();
+            return true;
+        }
+        if self.standalone_chart_can_split() {
+            self.split_open = true;
+            self.split_focus = NodeActivity::Chart;
+            ctx.request_repaint();
+            return true;
+        }
         if let Some(grid) = self.split_partner() {
             // The chart's pane has focus: the rows beside it close, and the
             // chart's page stays alone until it is split again. The grid's has
@@ -22043,8 +22107,8 @@ impl MeridianApp {
         // what `GridLayout::default()` is.
         let id = remembered_id(path);
         self.grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
-        // The Protocol opens on its own page, which is the split.
-        self.split_open = true;
+        // A Protocol opens split; a standalone chart opens as one pane.
+        self.split_open = !self.is_standalone_chart();
         self.layout
             .live_mut()
             .remember(&id, &name, run, self.grid_layout, now_secs());
@@ -24675,7 +24739,35 @@ fn draw_canvas_pane_group(
     // …and what the grid could not fit, inside what that control leaves of
     // the band. Read off the cells the table drew — this frame's — rather than
     // off the widths it was handed.
-    let rows_note = charts
+    let rows_note = grid_rows_note(ui, charts, grid_header, grid_right, mode);
+    let panes = CanvasPanes {
+        panes: vec![
+            map_pane,
+            CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect: grid_rect,
+                header: grid_header,
+                body: grid_body,
+            },
+        ],
+        rows_note,
+        page: charts.doc.raster_rect,
+        headers: Vec::new(),
+    };
+    (panes, picked)
+}
+
+/// Paint the trailing off-screen column count in the grid pane's header band
+/// when some columns did not fit on screen.
+fn grid_rows_note(
+    ui: &egui::Ui,
+    charts: &ChartView,
+    grid_header: egui::Rect,
+    grid_right: Option<f32>,
+    mode: Mode,
+) -> Option<(egui::Rect, String)> {
+    charts
         .doc
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
@@ -24693,14 +24785,84 @@ fn draw_canvas_pane_group(
         // Left out, as the lone grid's is, rather than drawn over its own
         // header's title, crumbs or switcher.
         .filter(|(band, text)| grid_right.is_none() || band_note_fits(ui, *band, text))
-        .map(|(band, text)| (band_note(ui, band, &text, mode), text));
-    let panes = CanvasPanes {
+        .map(|(band, text)| (band_note(ui, band, &text, mode), text))
+}
+
+/// Draw a live standalone chart split beside its rows: the chart pane in the
+/// leading half through `draw_canvas_chart_pane`, and `DATA` in the trailing
+/// half through `grid_pane_body` and `draw_chart_body`.
+#[allow(clippy::too_many_arguments)]
+fn draw_canvas_standalone_split(
+    ui: &mut egui::Ui,
+    body: egui::Rect,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    headed: &std::collections::HashSet<egui_tiles::TileId>,
+    split: f32,
+    head: &mut CanvasHeader<'_>,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> CanvasPanes {
+    let rects = canvas_pane_rects(body, split);
+    draw_canvas_chart_pane(
+        ui,
+        rects.hero,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        headed,
+        head,
+        requests,
+        affordances,
+    );
+    let chart_header = egui::Rect::from_min_size(
+        rects.hero.min,
+        egui::vec2(rects.hero.width(), chrome::header_band_height()),
+    );
+    let chart_body = egui::Rect::from_min_max(
+        egui::pos2(rects.hero.left(), chart_header.bottom()),
+        rects.hero.max,
+    );
+
+    let grid_subject = Subject::new(
+        grid_pane_title(&charts.doc),
+        brightfield_workbench::subject::Icon("table"),
+        brightfield_keys::BindingContext::Workspace,
+    );
+    let (grid_body, grid_right) =
+        grid_pane_body(ui, rects.grid, grid_subject, None, requests, mode);
+    draw_chart_body(
+        ui,
+        grid_body,
+        grid_body,
+        charts,
+        ws,
+        DATA,
+        mode,
+        focused,
+        requests,
+        affordances,
+    );
+    let grid_header = pane_header_of(rects.grid, grid_body);
+    let rows_note = grid_rows_note(ui, charts, grid_header, grid_right, mode);
+    CanvasPanes {
         panes: vec![
-            map_pane,
+            CanvasPane {
+                name: "map",
+                activity: crate::node_activity::NodeActivity::Chart,
+                rect: rects.hero,
+                header: chart_header,
+                body: chart_body,
+            },
             CanvasPane {
                 name: "grid",
                 activity: crate::node_activity::NodeActivity::Grid,
-                rect: grid_rect,
+                rect: rects.grid,
                 header: grid_header,
                 body: grid_body,
             },
@@ -24708,8 +24870,7 @@ fn draw_canvas_pane_group(
         rows_note,
         page: charts.doc.raster_rect,
         headers: Vec::new(),
-    };
-    (panes, picked)
+    }
 }
 
 /// **The canvas with the grid transposed**: the hero pane, and beside it one
