@@ -24454,8 +24454,14 @@ fn draw_row_summaries(
             [cell.right_top(), cell.right_bottom()],
             egui::Stroke::new(1.0, frame.separator),
         );
-        let receipt_drawn =
-            crate::receipt::draw_receipt(&painter, receipt_rect, profile, glyph, mode);
+        let receipt_drawn = crate::receipt::draw_receipt_titled(
+            &painter,
+            receipt_rect,
+            profile,
+            &column.header_name(),
+            glyph,
+            mode,
+        );
         drawn.push(band_drawn_of_receipt(
             i,
             column,
@@ -24535,6 +24541,11 @@ fn band_drawn_of_receipt(
             distinct: moments.distinct,
             distinct_text: format!("{} distinct", val("distinct")),
         });
+    let type_text = crate::receipt::type_label(profile).to_owned();
+    let is_labelled = matches!(
+        profile.semantic,
+        brightfield_engine::SemanticType::Labelled { .. }
+    );
     crate::column_header::ColumnBandDrawn {
         column: column_index,
         parts: crate::column_header::BandParts {
@@ -24550,7 +24561,7 @@ fn band_drawn_of_receipt(
         icon: None,
         cell,
         clip,
-        extent: frame.extent(),
+        extent: crate::receipt::receipt_extent(),
         valid: profile.non_null,
         invalid: 0,
         missing: profile.nulls,
@@ -24561,12 +24572,12 @@ fn band_drawn_of_receipt(
         rug_alphas: Vec::new(),
         range,
         range_rects: drawn.range_rects,
-        leaf: Some(crate::receipt::type_label(profile).to_owned()),
-        storage: Some(profile.type_name.clone()),
-        type_rects: drawn.type_rect.map(|r| (r, r)),
+        leaf: Some(type_text.clone()),
+        storage: (!is_labelled).then_some(type_text),
+        type_rects: None,
         bars: Vec::new(),
         stats,
-        stacked: cell.height(),
+        stacked: drawn.stacked,
         distinct: None,
         distinct_text: None,
         distinct_rect: None,
@@ -26647,5 +26658,77 @@ plot:
             root.join("other").join("x.yaml").to_string_lossy(),
             "a `..` after a link is the parent of the link's target"
         );
+    }
+
+    #[test]
+    fn receipt_fallback_and_drawn_record_reflect_what_was_painted() {
+        let col = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 50,
+            nulls: 5,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let fallback = fallback_profile(&col);
+        assert_eq!(
+            crate::receipt::receipt_lines(&fallback),
+            vec![
+                ("distinct", "\u{2014}".to_owned()),
+                ("top", "\u{2014}".to_owned()),
+                ("valid", "90%".to_owned()),
+            ]
+        );
+
+        let frame = crate::column_header::column_header_frame(
+            crate::column_header::GridDensity::Row,
+            Mode::Light,
+        );
+        let cell = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                crate::receipt::RECEIPT_WIDTH,
+                crate::receipt::receipt_extent(),
+            ),
+        );
+        let type_rect = egui::Rect::from_min_size(egui::pos2(8.0, 20.0), egui::vec2(40.0, 12.0));
+        let drawn = crate::receipt::ReceiptDrawn {
+            name_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(8.0, 4.0),
+                egui::vec2(60.0, 14.0),
+            )),
+            type_rect: Some(type_rect),
+            range_rects: None,
+            entries: Vec::new(),
+            stacked: 75.0,
+        };
+
+        let labelled_band =
+            band_drawn_of_receipt(0, &col, &fallback, "A", cell, cell, &frame, &drawn);
+        assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
+        assert_eq!(labelled_band.storage, None);
+        assert_eq!(labelled_band.type_rects, None);
+        assert_eq!(labelled_band.parts.kind, Some(type_rect));
+        assert_eq!(labelled_band.extent, crate::receipt::receipt_extent());
+        assert_eq!(labelled_band.stacked, 75.0);
+
+        let mut unlabelled = fallback;
+        unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
+        let unlabelled_band =
+            band_drawn_of_receipt(0, &col, &unlabelled, "A", cell, cell, &frame, &drawn);
+        assert_eq!(unlabelled_band.leaf.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.type_rects, None);
+        assert_eq!(unlabelled_band.parts.kind, Some(type_rect));
     }
 }

@@ -468,8 +468,13 @@ fn every_transposed_row_states_the_numbers_the_band_states() {
             "#"
         };
         assert_eq!(row.glyph, want, "{name} drew glyph {:?}", row.glyph);
-        assert!(row.leaf.is_some(), "{name} stated no finetype leaf");
-        assert!(row.storage.is_some(), "{name} stated no storage type");
+        assert!(row.leaf.is_some(), "{name} stated no type");
+        assert!(
+            row.storage.is_none() || row.storage.as_deref() == row.leaf.as_deref(),
+            "{name} recorded a second storage type {:?} beside single type {:?}",
+            row.storage,
+            row.leaf
+        );
         assert!(row.range.is_some(), "{name} stated no range");
         assert_eq!(
             row.valid + row.invalid + row.missing,
@@ -705,10 +710,10 @@ fn pane_boxes(live: &Live) -> Vec<(String, egui::Rect, egui::Rect)> {
 /// instead of quietly overprinting a row.
 #[test]
 fn a_transposed_row_clears_its_own_floor() {
-    use brightfield_shell::column_header::{column_header_frame, GridDensity};
     use brightfield_shell::dashboard::{MIN_COLUMN_TILE_HEIGHT, MIN_ROW_HEIGHT};
+    use brightfield_shell::receipt::receipt_extent;
 
-    let numbers = column_header_frame(GridDensity::Row, Mode::Light).extent();
+    let numbers = receipt_extent();
     assert!(
         MIN_ROW_HEIGHT >= numbers,
         "a row's floor is {MIN_ROW_HEIGHT} points and its numbers stack to \
@@ -738,6 +743,13 @@ fn a_transposed_row_clears_its_own_floor() {
              floor",
             row.name,
             plot.height()
+        );
+        assert!(
+            row.stacked > 0.0 && row.stacked <= row.extent,
+            "{}'s receipt stacked {} points, outside 0..={}",
+            row.name,
+            row.stacked,
+            row.extent
         );
     }
     let pane = live

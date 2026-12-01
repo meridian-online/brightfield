@@ -38,14 +38,26 @@ const TYPE_ROW: f32 = 13.0;
 const STAT_ROW: f32 = 14.0;
 const STAT_FONT_SIZE: f32 = typography::UI_SIZE - 2.0;
 
+const NUMERIC_LINE_COUNT: usize = 11;
+#[allow(clippy::cast_precision_loss)]
+const MAX_STAT_ROWS: f32 = NUMERIC_LINE_COUNT.div_ceil(2) as f32;
+
+/// Vertical extent of the tallest compact receipt (numeric: 11 entries across
+/// 6 two-column rows) plus both vertical insets, in logical points.
+#[must_use]
+pub const fn receipt_extent() -> f32 {
+    2.0 * INSET_Y + HEADER_ROW + TYPE_ROW + SECTION_GAP + MAX_STAT_ROWS * STAT_ROW
+}
+
 const US_PER_HOUR: i128 = 3_600 * 1_000_000;
 const TWO_HOURS_US: i128 = 2 * US_PER_HOUR;
 const TWO_DAYS_US: i128 = 48 * US_PER_HOUR;
 
-/// What [`draw_receipt`] painted, in window-space logical points.
+/// What [`draw_receipt`] and [`draw_receipt_titled`] painted, in window-space
+/// logical points.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReceiptDrawn {
-    /// Where the column's name was painted.
+    /// Where the column's heading was painted.
     pub name_rect: Option<egui::Rect>,
     /// Where the single type string was painted.
     pub type_rect: Option<egui::Rect>,
@@ -53,6 +65,9 @@ pub struct ReceiptDrawn {
     pub range_rects: Option<(egui::Rect, egui::Rect)>,
     /// Each `(label, value, label_rect, value_rect)` drawn in the two-column grid.
     pub entries: Vec<(&'static str, String, egui::Rect, egui::Rect)>,
+    /// Vertical distance painted inside the content box from `inner.top()` to
+    /// the cursor after the last painted row.
+    pub stacked: f32,
 }
 
 /// How finely a temporal column's values should be printed given its span.
@@ -149,10 +164,21 @@ fn opt_stat(v: Option<f64>) -> String {
     v.map_or_else(dash, format_statistic)
 }
 
+fn distinct_text(non_null: u64, distinct: u64) -> String {
+    if distinct == 0 && non_null > 0 {
+        dash()
+    } else {
+        thousands(distinct)
+    }
+}
+
 fn is_temporal_type(duckdb_type: &str) -> bool {
     let upper = duckdb_type.trim().to_ascii_uppercase();
     let base = upper.split('(').next().unwrap_or(&upper).trim();
-    base.starts_with("TIMESTAMP") || base.starts_with("TIME") || base.starts_with("DATE")
+    base.starts_with("TIMESTAMP")
+        || base.starts_with("DATETIME")
+        || base.starts_with("TIME")
+        || base.starts_with("DATE")
 }
 
 /// The lower and upper bounds of `profile`, formatted at the resolution its span fits.
@@ -200,7 +226,10 @@ pub fn receipt_lines(profile: &ColumnProfile) -> Vec<(&'static str, String)> {
             ("median", format_value(moments.median)),
             ("mean", format_statistic(moments.mean)),
             ("sd", opt_stat(moments.sd)),
-            ("distinct", thousands(moments.distinct)),
+            (
+                "distinct",
+                distinct_text(profile.non_null, moments.distinct),
+            ),
             ("valid", valid),
         ];
     }
@@ -215,12 +244,18 @@ pub fn receipt_lines(profile: &ColumnProfile) -> Vec<(&'static str, String)> {
             ("p25", format_temporal(&temporal.p25, res)),
             ("p75", format_temporal(&temporal.p75, res)),
             ("median", format_temporal(&temporal.median, res)),
-            ("distinct", thousands(profile.distinct)),
+            (
+                "distinct",
+                distinct_text(profile.non_null, profile.distinct),
+            ),
             ("valid", valid),
         ];
     }
     vec![
-        ("distinct", thousands(profile.distinct)),
+        (
+            "distinct",
+            distinct_text(profile.non_null, profile.distinct),
+        ),
         ("top", profile.top.clone().unwrap_or_else(dash)),
         ("valid", valid),
     ]
@@ -263,6 +298,19 @@ pub fn draw_receipt(
     glyph: &str,
     mode: Mode,
 ) -> ReceiptDrawn {
+    draw_receipt_titled(painter, rect, profile, &profile.name, glyph, mode)
+}
+
+/// Paint `profile`'s compact receipt into `rect` with `heading` (such as a
+/// representation-qualified `ColumnFacts::header_name`) on the first line.
+pub fn draw_receipt_titled(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    profile: &ColumnProfile,
+    heading: &str,
+    glyph: &str,
+    mode: Mode,
+) -> ReceiptDrawn {
     let mut drawn = ReceiptDrawn::default();
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return drawn;
@@ -279,7 +327,7 @@ pub fn draw_receipt(
     }
     let mut y = inner.top();
 
-    // 1. Header row: glyph + column name.
+    // 1. Header row: glyph + column heading.
     let mut name_left = inner.left();
     if !glyph.is_empty() {
         let glyph_galley = painter.layout_no_wrap(glyph.to_owned(), type_font(), muted);
@@ -289,7 +337,7 @@ pub fn draw_receipt(
     }
     let name_room = (inner.right() - name_left).max(0.0);
     if name_room > 0.0 {
-        let name_galley = text_ink::fit(painter, &profile.name, name_font(), name_room, primary);
+        let name_galley = text_ink::fit(painter, heading, name_font(), name_room, primary);
         let name_pos = egui::pos2(name_left, y + (HEADER_ROW - name_galley.size().y) / 2.0);
         let name_rect = egui::Rect::from_min_size(name_pos, name_galley.size());
         painter.galley(name_pos, name_galley, primary);
@@ -358,6 +406,8 @@ pub fn draw_receipt(
         }
         y += STAT_ROW;
     }
+
+    drawn.stacked = y - inner.top();
 
     let min_rect = drawn
         .entries
@@ -772,5 +822,129 @@ mod tests {
             ..all_null
         };
         assert_eq!(valid_share_text(&zero_rows), "\u{2014}");
+    }
+
+    #[test]
+    fn titled_receipt_paints_representation_unit_suffix() {
+        let ctx = egui::Context::default();
+        crate::design::apply(&ctx, Mode::Light);
+
+        let profile = numeric_profile("price", "DOUBLE", (10.0, 250.0), (85.0, 92.4, 41.2), 64);
+        let box_rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(RECEIPT_WIDTH, receipt_extent()),
+        );
+        let mut drawn = ReceiptDrawn::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(box_rect),
+                ..Default::default()
+            },
+            |ui| {
+                let painter = ui.painter().with_clip_rect(box_rect);
+                drawn = draw_receipt_titled(
+                    &painter,
+                    box_rect,
+                    &profile,
+                    "price · $",
+                    "#",
+                    Mode::Light,
+                );
+            },
+        );
+        let name_rect = drawn.name_rect.expect("titled receipt drew a heading");
+        let texts = text_ink::flattened_text(&out.shapes);
+        assert!(
+            texts
+                .iter()
+                .any(|dt| name_rect.intersects(dt.ink) && dt.text == "price · $"),
+            "titled receipt heading omitted unit suffix: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn is_temporal_type_includes_datetime_and_unknown_distinct_renders_dash() {
+        assert!(is_temporal_type("DATETIME"));
+        assert!(is_temporal_type("datetime64"));
+
+        let dt = ColumnProfile {
+            name: "created_at".to_owned(),
+            type_name: "DATETIME".to_owned(),
+            non_null: 20,
+            nulls: 0,
+            distinct: 20,
+            min: Some("2024-01-01 08:15:30".to_owned()),
+            max: Some("2024-12-31 19:45:10".to_owned()),
+            semantic: SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        assert_eq!(
+            range_text(&dt),
+            ("2024-01-01".to_owned(), "2024-12-31".to_owned())
+        );
+
+        let fallback_text = ColumnProfile {
+            name: "note".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 40,
+            nulls: 0,
+            distinct: 0,
+            min: None,
+            max: None,
+            semantic: SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        assert_eq!(
+            receipt_lines(&fallback_text),
+            vec![
+                ("distinct", "\u{2014}".to_owned()),
+                ("top", "\u{2014}".to_owned()),
+                ("valid", "100%".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn receipt_extent_matches_tallest_receipt_stacked_height() {
+        let ctx = egui::Context::default();
+        crate::design::apply(&ctx, Mode::Light);
+
+        let extent = receipt_extent();
+        assert!(
+            crate::dashboard::MIN_ROW_HEIGHT >= extent,
+            "MIN_ROW_HEIGHT ({}) must clear receipt_extent ({extent})",
+            crate::dashboard::MIN_ROW_HEIGHT
+        );
+
+        let profile = numeric_profile(
+            "median_income",
+            "DOUBLE",
+            (0.93, 9.41),
+            (3.53, 3.87, 1.90),
+            238,
+        );
+        let box_rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(RECEIPT_WIDTH, extent));
+        let mut drawn = ReceiptDrawn::default();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(box_rect),
+                ..Default::default()
+            },
+            |ui| {
+                let painter = ui.painter().with_clip_rect(box_rect);
+                drawn = draw_receipt(&painter, box_rect, &profile, "#", Mode::Light);
+            },
+        );
+        let expected_stacked = extent - 2.0 * INSET_Y;
+        assert!(
+            (drawn.stacked - expected_stacked).abs() < 0.01,
+            "drawn.stacked ({}) did not match receipt_extent() - 2*INSET_Y ({expected_stacked})",
+            drawn.stacked
+        );
     }
 }

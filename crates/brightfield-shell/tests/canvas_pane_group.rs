@@ -3442,52 +3442,24 @@ fn the_transposed_grid_draws_a_row_for_every_column_of_the_table() {
     );
 }
 
-/// **Every transposed row states its column's finetype leaf and its storage
-/// type, in the ink the reader can see — its leaf at its own end of the row
-/// and its storage type at the other, not one covering for the other's
-/// absence.**
+/// **A transposed row states its column's single type label (its FineType
+/// leaf when labelled, else its DuckDB storage type) inside the ink rect the
+/// receipt records in `parts.kind`.**
 ///
-/// Read as **text off the frame's galleys**, inside each end's own rect, and
-/// each string is checked to be non-empty before it is looked for: the failure
-/// this exists for is the row density quietly dropping down to the compact
-/// branch, which draws no leaf and no storage row, and leaves
-/// `ColumnBandDrawn` reporting a cell that is there. A presence-only check —
-/// "the band drew its cells" — is green over that, and was: the first half
-/// of this work shipped one.
-///
-/// **Each end is read inside its own [`ColumnBandDrawn::type_rects`] rect**,
-/// not anywhere in the row's cell. On this build — no FineType bundle, so
-/// `ColumnFacts::leaf` falls back to the storage type — the two strings are
-/// the same word, and a check that asks "is this string somewhere in the
-/// cell" cannot tell a cell that drew both from one that drew the storage
-/// type at both ends, or once, with no text at the leaf's own position. The
-/// leading rect and the trailing rect are what let the two questions be asked
-/// apart: is the leaf's string among the text painted at the leading edge,
-/// and separately, is the storage type's among what is painted at the
-/// trailing edge. `drawn_cells_in` respects clip rects on top, so what is
-/// counted is what reaches the reader rather than what the painter was
-/// handed.
-///
-/// Watched redden, two mutations. Narrowing `GridDensity::is_full` to
-/// `matches!(self, Self::Full)` — the branch that decides whether a
-/// transposed row states these two facts — fails at the first row's
-/// leading edge with `type_rects` absent. Changing `draw_column_band`'s
-/// `TwoEndedRow` for this row to `leading: ""` — a row that draws its storage
-/// type and not its leaf, while `ColumnFacts` and `ColumnBandDrawn::leaf`
-/// still carry the real one — fails at the first row's leading edge too, with
-/// no paint there to contain it; the prior form of this test, which
-/// looked for each string anywhere in the whole cell, stayed green over that
-/// change on this fixture because the trailing edge's storage-type text
-/// happens to equal the string the leading check was also looking for.
+/// The receipt renders the type once rather than as a two-ended `(leaf,
+/// storage)` row, so `ColumnBandDrawn::type_rects` stays absent,
+/// `ColumnBandDrawn::leaf` carries the drawn label, and `ColumnBandDrawn::storage`
+/// is omitted when a FineType leaf differs from storage or repeats the same
+/// type string when unlabelled.
 #[test]
 fn every_transposed_row_states_its_leaf_and_its_storage_type() {
     let (mut app, ctx, raw) = settled_window_transposed(TRANSPOSED_SCREEN);
     let rows = app.chart_doc().transposed_rows.clone();
-    let facts: Vec<(String, String)> = app
+    let facts: Vec<(bool, String, String)> = app
         .chart_doc()
         .tile_columns()
         .iter()
-        .map(|c| (c.leaf.clone(), c.storage.clone()))
+        .map(|c| (c.label.is_some(), c.leaf.clone(), c.storage.clone()))
         .collect();
     assert_eq!(
         rows.len(),
@@ -3497,7 +3469,7 @@ fn every_transposed_row_states_its_leaf_and_its_storage_type() {
         fixture_columns().len()
     );
     for row in &rows {
-        let (leaf, storage) = facts
+        let (is_labelled, leaf, storage) = facts
             .get(row.column)
             .unwrap_or_else(|| panic!("row {} names a tile the document has", row.column));
         assert!(
@@ -3516,29 +3488,32 @@ fn every_transposed_row_states_its_leaf_and_its_storage_type() {
             row.clip,
             row.cell
         );
-        let (leaf_rect, storage_rect) = row.type_rects.unwrap_or_else(|| {
+        assert!(
+            row.type_rects.is_none(),
+            "the transposed row for {} recorded two-ended type_rects {:?} \
+             instead of the receipt's single type line",
+            row.name,
+            row.type_rects
+        );
+        let type_rect = row.parts.kind.unwrap_or_else(|| {
             panic!(
-                "the transposed row for {} recorded no leaf/storage row, so it \
-                 drew at a density other than the full one",
+                "the transposed row for {} recorded no single type rect in parts.kind",
                 row.name
             )
         });
-        let leading = drawn_cells_in(&mut app, &ctx, &raw, leaf_rect);
+        let painted = drawn_cells_in(&mut app, &ctx, &raw, type_rect);
         assert!(
-            leading.iter().any(|(_, t)| t.contains(leaf.as_str())),
-            "the transposed row for {} drew {leading:?} at its leading edge \
-             {leaf_rect:?}, and its finetype leaf {leaf:?} is not among them \
-             — the row states its storage type and not what its column means",
+            painted.iter().any(|(_, t)| t.contains(leaf.as_str())),
+            "the transposed row for {} drew {painted:?} inside type rect \
+             {type_rect:?}, and its receipt type {leaf:?} is not among them",
             row.name
         );
-        let trailing = drawn_cells_in(&mut app, &ctx, &raw, storage_rect);
-        assert!(
-            trailing.iter().any(|(_, t)| t.contains(storage.as_str())),
-            "the transposed row for {} drew {trailing:?} at its trailing edge \
-             {storage_rect:?}, and its storage type {storage:?} is not among \
-             them",
-            row.name
-        );
+        assert_eq!(row.leaf.as_deref(), Some(leaf.as_str()));
+        if *is_labelled {
+            assert_eq!(row.storage, None);
+        } else {
+            assert_eq!(row.storage.as_deref(), Some(storage.as_str()));
+        }
     }
 }
 
