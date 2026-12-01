@@ -113,10 +113,15 @@ pub struct Window {
 impl Window {
     /// A window over `boot`, settled.
     pub fn open(boot: Boot) -> Self {
+        Self::open_with_runner(boot, Some(runner()))
+    }
+
+    /// A window over `boot` given `runner`, settled.
+    pub fn open_with_runner(boot: Boot, runner: Option<Runner>) -> Self {
         scratch();
         let mut win = Self {
             app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-                .running_with(Some(runner()))
+                .running_with(runner)
                 .keeping_history(Some(brightfield_protocol::HistoryStore::At(
                     scratch().join("versions"),
                 ))),

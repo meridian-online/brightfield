@@ -93,3 +93,25 @@ fn tailing_reader_picks_up_appends_and_buffers_partial_lines() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn fold_tracks_finish_order_and_step_durations() {
+    let content = "\
+{\"step\":\"tally\",\"state\":\"running\",\"ts\":\"2026-07-18T10:01:07.000Z\"}\n\
+{\"step\":\"tally\",\"state\":\"success\",\"ts\":\"2026-07-18T10:01:08.200Z\"}\n\
+{\"step\":\"load\",\"state\":\"failed\",\"duration_sec\":0.45,\"ts\":\"2026-07-18T10:01:09.000Z\"}\n\
+{\"step\":\"export\",\"state\":\"skipped\",\"ts\":\"2026-07-18T10:01:09.000Z\"}\n\
+{\"step\":\"live\",\"state\":\"running\",\"ts\":\"2026-07-18T10:01:10.000Z\"}\n";
+    let state = fold_stream(content);
+
+    // Finish order is arrival order, not alphabetical; a running step is not finished.
+    assert_eq!(state.finished, vec!["tally", "load", "export"]);
+    assert_eq!(
+        state.steps["tally"].started_ts.as_deref(),
+        Some("2026-07-18T10:01:07.000Z")
+    );
+    assert_eq!(state.steps["tally"].duration_ms, Some(1200));
+    assert_eq!(state.steps["load"].duration_ms, Some(450));
+    assert_eq!(state.steps["export"].duration_ms, None);
+    assert_eq!(state.steps["live"].duration_ms, None);
+}
