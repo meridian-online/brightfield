@@ -105,8 +105,8 @@ use crate::overlays::{
 use crate::panel_tiles::{PanelTiles, TilesAction};
 use crate::pipeline::Composed;
 use crate::protocol::{
-    hint_ui, load_protocol_offline, mono_font, protocol_registry, ui_font, NodeView, ProtocolDoc,
-    ProtocolInputs, ProtocolModel, SpineRole, SpineRow, CANVAS as PROTOCOL_CANVAS,
+    graph_grammar_line, load_protocol_offline, mono_font, protocol_registry, ui_font, NodeView,
+    ProtocolDoc, ProtocolInputs, ProtocolModel, SpineRole, SpineRow, CANVAS as PROTOCOL_CANVAS,
     INSPECTOR as PROTOCOL_INSPECTOR, LOG, OUTLINE, QUALITY, STEPS,
 };
 use crate::protocol_panels::{OpenProblem, ProtocolPanels};
@@ -818,26 +818,21 @@ fn window_around(composed: &Composed, page_h: f32) -> (f32, f32) {
 /// real frame out at this size and reads the box the canvas pane was handed.
 ///
 /// `surface` is which occupant the window is being sized for, and it decides
-/// two terms rather than one. Both are properties of the occupant rather than
-/// of the arrangement, which is why they are the caller's to state:
-///
-/// - the **key-hint band**, which the graph draws because it has a bare-key
-///   grammar and the chart projections do not;
-/// - the **canvas head band**, at [`chrome::rail_selector_height`] because that
-///   is the split the graph canvas is drawn with — one measure, read from the
-///   function that performs the split rather than restated as a second number.
-///   The chart canvas is drawn with no split and carries no such term: each
-///   pane of its group has its own header band, which names its node.
+/// the **canvas head band**, at [`chrome::rail_selector_height`], because that
+/// is the split the graph canvas is drawn with — one measure, read from the
+/// function that performs the split rather than restated as a second number.
+/// The chart canvas is drawn with no split and carries no such term: each pane
+/// of its group has its own header band, which names its node.
 fn chrome_budget(surface: Surface) -> (f32, f32) {
     let plan = arrangement::default_arrangement();
     let across = rail_default(plan.expect_region(arrangement::NAVIGATOR_RAIL))
         + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL));
     let mut down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
+        + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_default(plan.expect_region(arrangement::LEDGER_RAIL));
     if surface == Surface::Graph {
-        down += band_extent(plan.expect_region(arrangement::HINT_BAND))
-            + chrome::rail_selector_height();
+        down += chrome::rail_selector_height();
     }
     (across, down)
 }
@@ -856,6 +851,7 @@ fn boot_tile_body(count: usize) -> egui::Vec2 {
         + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL));
     let down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
+        + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL));
     crate::panel_tiles::body_for_canvas(egui::vec2(w - across, h - down), count)
 }
@@ -906,10 +902,9 @@ fn panel_tiles_of(
 /// reader.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
-    /// The canvas holds the chart: no key-hint band, and no head band of its
-    /// own above the panes.
+    /// The canvas holds the chart: no head band of its own above the panes.
     Chart,
-    /// The canvas holds the asset graph: both.
+    /// The canvas holds the asset graph: a head band above the graph.
     Graph,
 }
 
@@ -8262,6 +8257,25 @@ impl MeridianApp {
         } else {
             None
         };
+        // The status band is a fixed bottom band, added before the ledger rail
+        // so it spans full width along the window's foot on every workspace
+        // frame. Its panel reserves the band and paints `band_frame`; its text
+        // is drawn into `status_inner` after the panes finish so same-frame
+        // updates (grid cursor, shelf edits, brush selection) appear without a
+        // one-frame lag.
+        let status_slot = if !door {
+            let status = plan.expect_region(arrangement::STATUS_BAND);
+            let drawn = Panel::bottom(panel_id(status, false))
+                .resizable(false)
+                .exact_size(band_extent(status))
+                .frame(chrome::region_frame(status.frame, ui, mode))
+                .show(ui, |ui| ui.max_rect());
+            self.regions.push((status.id, drawn.response.rect));
+            Some((drawn.response.rect, drawn.inner))
+        } else {
+            None
+        };
+
         if door {
             // ---- the navigator rail, on the door.
             //
@@ -8552,22 +8566,6 @@ impl MeridianApp {
             let mut crumb_back = false;
             let node_header = self.canvas_header();
             let graph_counts = self.header_counts();
-
-            // The key-hint band belongs to a key grammar, so it is drawn where
-            // there is one. The chart projections have no bare-key grammar, and
-            // `chart_window_size` has no term for this band —
-            // `the_window_it_asks_for_fits_the_raster_it_presents` is the
-            // assertion that keeps it honest about that.
-            if graph_on_canvas {
-                let hint = plan.expect_region(arrangement::HINT_BAND);
-                let model = &self.protocol.doc.model;
-                let drawn = Panel::bottom(panel_id(hint, false))
-                    .resizable(false)
-                    .exact_size(band_extent(hint))
-                    .frame(chrome::region_frame(hint.frame, ui, mode))
-                    .show(ui, |ui| hint_ui(ui, model, mode));
-                self.regions.push((hint.id, drawn.response.rect));
-            }
 
             let ledger = plan.expect_region(arrangement::LEDGER_RAIL);
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
@@ -8887,16 +8885,9 @@ impl MeridianApp {
                 .show(ui, |ui| {
                     let collapse = rail_collapse(ledger, ledger_collapsed);
                     if ledger_collapsed {
-                        // Collapsed, this rail is its own strip — names live,
-                        // and no body under it to put a pane in. Handed the
-                        // whole rect rather than the head of it: what the
-                        // arrangement declares this rail collapses to is the
-                        // strip *plus* clearance for the status rail's floating
-                        // band, and `collapsed_rail` is what draws both as one
-                        // object. Handing it the split head instead left the
-                        // clearance in the region frame's panel fill, which is
-                        // a second fill under the strip on every frame the
-                        // status rail has nothing to say.
+                        // Collapsed, this rail is its own selector strip —
+                        // names live, and no body under it to put a pane in —
+                        // sitting above the fixed bottom status band.
                         ledger_strip = Some(chrome::collapsed_rail(
                             ui,
                             ui.max_rect(),
@@ -9605,7 +9596,7 @@ impl MeridianApp {
             Some(crate::protocol::SpineAsk::Table(_)) => {}
             None => {}
         }
-        self.status_rail_ui(&ctx, graph_on_canvas, &mut requests);
+        self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));
 
         // The commands chosen from a menu since the last frame, applied with
@@ -15075,52 +15066,133 @@ impl MeridianApp {
         bar
     }
 
-    /// The status rail: the workbench widget, drawn at last — the contract
-    /// tests spent several releases noting it was "drawn by nothing", and
-    /// this is the something.
+    /// The leading summary the status band always opens with:
+    /// `"{node} · {activity} · {selection}"` (omitting the selection clause
+    /// when nothing is selected), for example `"ranking · Grid · column installs_30d"`.
+    /// Empty on the front door.
+    #[must_use]
+    pub fn status_lead(&self) -> String {
+        if self.front_door_is_live() {
+            return String::new();
+        }
+        let graph_on_canvas = self.graph_on_canvas();
+        let (node, activity): (String, &'static str) =
+            if self.model.as_ref().is_some_and(ModelDoc::shown) {
+                (self.subject_title(), "Model")
+            } else if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.as_deref()) {
+                (showing.to_string(), "Grid")
+            } else if let Some(tiles) = &self.tiles {
+                let open = tiles.panels().and_then(|panels| {
+                    let tile = panels.tiles.get(tiles.selected()?)?;
+                    Some(crate::panel_tiles::panel_name(&tile.file))
+                });
+                match open {
+                    Some(panel) => (panel, "Chart"),
+                    None => (tiles.name().to_string(), "Panels"),
+                }
+            } else if let Some(empty) = &self.empty_protocol {
+                (display_name(&empty.dir), "Protocol")
+            } else {
+                let model = &self.protocol.doc.model;
+                match &self.canvas_holds {
+                    CanvasHolds::View { node, view } => {
+                        let act = match view {
+                            NodeView::Grid => "Grid",
+                        };
+                        (model.node_label(node).to_string(), act)
+                    }
+                    CanvasHolds::Dashboard { node, .. } => {
+                        (model.node_label(node).to_string(), "Chart")
+                    }
+                    CanvasHolds::Draft { table } => (model.node_label(table).to_string(), "Chart"),
+                    CanvasHolds::Graph => {
+                        let node = model
+                            .selected()
+                            .map(|id| model.node_label(id).to_string())
+                            .unwrap_or_else(|| self.subject_title());
+                        let act = if model.show_sheet() { "Steps" } else { "Graph" };
+                        (node, act)
+                    }
+                    CanvasHolds::Chart => (self.subject_title(), "Chart"),
+                }
+            };
+
+        let selection = if graph_on_canvas {
+            self.protocol
+                .doc
+                .model
+                .selected_column()
+                .map(|col| format!("column {col}"))
+                .or_else(|| {
+                    self.protocol
+                        .doc
+                        .model
+                        .is_drilled()
+                        .then(|| "focused - Esc to widen".to_string())
+                })
+        } else {
+            self.charts
+                .doc
+                .grid_drawn()
+                .and_then(|t| t.cursor.as_ref())
+                .and_then(|c| c.column.as_deref())
+                .or_else(|| self.charts.doc.selected_column_name())
+                .or_else(|| self.protocol.doc.model.selected_column())
+                .map(|col| format!("column {col}"))
+        };
+
+        match selection {
+            Some(sel) => format!("{node} \u{b7} {activity} \u{b7} {sel}"),
+            None => format!("{node} \u{b7} {activity}"),
+        }
+    }
+
+    /// The count clause the status band's right end carries beside `idle` or
+    /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
+    fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
+        if graph_on_canvas {
+            return Some(self.protocol.doc.model.graph_counts());
+        }
+        if let Some(rows) = self.charts.doc.composed.rows {
+            return Some(if rows.selected == rows.total {
+                rows_count_words(rows.total)
+            } else {
+                format!(
+                    "{} of {} rows",
+                    brightfield_model::profile_model::thousands(rows.selected),
+                    brightfield_model::profile_model::thousands(rows.total),
+                )
+            });
+        }
+        if let Some(table) = self.charts.doc.grid_drawn() {
+            return Some(rows_count_words(table.rows));
+        }
+        if let Some(node) = self.canvas_holds.node() {
+            if let Some(rows) = self.protocol.doc.model.node_row_count(node) {
+                return Some(rows_count_words(rows));
+            }
+        }
+        composed_count_words(&self.charts.doc.composed)
+    }
+
+    /// The status band: a fixed bottom band naming where the window is at the
+    /// left, optional key grammar or teaching message in the centre, and
+    /// counts plus whether the engine is idle or working at the right.
     ///
-    /// The float itself is [`chrome::status_rail_overlay`]'s — the bottom
-    /// edge, a foreground layer, nothing when there is nothing to say (and
-    /// the note there on why floating rather than a bottom panel). What this
-    /// method owns is the *content*:
-    ///
-    /// - the status lines of **every pane reading the document the canvas
-    ///   holds**, as declared on its own [`Subject`] — minus its activity
-    ///   reports. Not only the focused pane's: a window nobody has clicked in
-    ///   still has to say what its panes declare, or every honesty affordance
-    ///   living on the rail (a navigation refusal, an unrescoped-mark notice)
-    ///   is declared and never seen until the user happens to click inside the
-    ///   pane that raised it — the test
-    ///   `a_panes_notice_reaches_the_rail_before_anything_is_focused` holds
-    ///   this;
-    /// - **one** activity indicator, composed from *every* pane's subject
-    ///   across *both* documents — in-flight work anywhere in the window is
-    ///   the window's to report, and two panes querying at once say
-    ///   "querying…" once;
-    /// - when neither of those has anything to say and a chart is open, the
-    ///   idle line [`idle_status_entry`] composes from the loaded dashboard —
-    ///   so an idle window with a chart open is never a silent rail. Live
-    ///   activity always wins the slot: the branch below only runs when the
-    ///   indicator composed to `None` — the test
-    ///   `an_idle_chart_window_names_what_it_loaded` holds the idle line,
-    ///   and `activity_reaches_the_rail_as_the_one_indicator` holds
-    ///   precedence;
-    /// - while a selection is held and no activity is in flight, the selected count
-    ///   [`selected_rows_status_entry`] composes, right after the predicate
-    ///   readout — the readout keeps the idle line off the band, and the
-    ///   count is the first thing an analyst checks after a brush. The test
-    ///   `a_held_selection_keeps_the_selected_count_beside_the_readout` holds
-    ///   it.
-    ///
-    /// Dismissal verbs the rail's entries declare are routed into the same
-    /// request queue as pane requests — the rail can offer nothing a pane
-    /// could not.
+    /// Drawn into the bottom `Panel` reserved ahead of `LEDGER_RAIL` via
+    /// [`chrome::status_band`]. Dismissal verbs the band's entries declare are
+    /// routed into the same request queue as pane requests.
     fn status_rail_ui(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        slot: Option<(egui::Rect, egui::Rect)>,
         graph_on_canvas: bool,
         requests: &mut Vec<Request>,
     ) {
+        let Some((outer_rect, inner_rect)) = slot else {
+            self.rail = chrome::StatusDrawn::default();
+            return;
+        };
         let mode = self.mode;
         let chart_subjects: Vec<Subject> = self
             .charts
@@ -15161,31 +15233,50 @@ impl MeridianApp {
                 );
             }
         }
-        if let Some(indicator) =
+        let count = self.status_count(graph_on_canvas);
+        if let Some(mut indicator) =
             ActivityIndicator::compose(chart_subjects.iter().chain(protocol_subjects.iter()))
         {
+            indicator.text = match count {
+                Some(c) => format!("{c} \u{b7} working"),
+                None => "working".to_string(),
+            };
             entries.push(indicator);
-        } else if entries.is_empty() && !graph_on_canvas {
-            if let Some(idle) = idle_status_entry(&self.charts.doc.composed) {
-                entries.push(idle);
-            }
-        } else if !graph_on_canvas {
-            // A held selection puts its predicate on the band, which keeps the
-            // idle line off it — and the idle line was the only place the
-            // selected count was said, so it vanished exactly when it stopped
-            // equalling the total. The count goes back on beside the predicate
-            // instead, read off the same composition. Only with no activity
-            // running, as the idle line: while a query is in flight the count
-            // belongs to the picture before it.
-            if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
-                if let Some(count) = selected_rows_status_entry(&self.charts.doc.composed) {
-                    entries.insert(at + 1, count);
+        } else {
+            if !graph_on_canvas {
+                // While a selection is held and no activity is in flight, keep
+                // the selected count right beside the predicate readout.
+                if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
+                    if let Some(selected) = selected_rows_status_entry(&self.charts.doc.composed) {
+                        entries.insert(at + 1, selected);
+                    }
                 }
             }
+            let text = match count {
+                Some(c) => format!("{c} \u{b7} idle"),
+                None => "idle".to_string(),
+            };
+            entries.push(StatusEntry {
+                id: IDLE_STATUS_ID,
+                side: StatusSide::Trailing,
+                text,
+                tone: Tone::Neutral,
+                hide: HideAffordance::WithRail,
+            });
         }
-        // The last kept column is named after the idle line, which keeps the
-        // row count at the head of what the band says, and a click on it takes
-        // the column back.
+        if graph_on_canvas {
+            if let Some(addr) = self.protocol.doc.model.yank_flash() {
+                entries.push(StatusEntry {
+                    id: GRAPH_YANK_STATUS_ID,
+                    side: StatusSide::Leading,
+                    text: format!("yanked {addr}"),
+                    tone: Tone::Accent,
+                    hide: HideAffordance::Transient { ms: 2000 },
+                });
+            }
+        }
+        // The last kept column is named after the pane entries, and a click on
+        // it takes the column back.
         if !graph_on_canvas {
             if let Some(edit) = last_shelf_edit_status_entry(&self.charts.doc) {
                 entries.push(edit);
@@ -15200,44 +15291,54 @@ impl MeridianApp {
                 });
             }
         }
-        // The cursor's address leads the band, after the idle line is decided
-        // so that line still stands beside it: where the reader is in the
-        // table is not news the idle line gives way to.
+        // Existing leading entries follow `status_lead`: insert them in order
+        // ahead of pane entries, then put `status_lead` at index 0.
         if !graph_on_canvas {
             if let Some(address) = grid_cursor_status_entry(&self.charts.doc) {
                 entries.insert(0, address);
             }
         }
-        // The field of the grid's foot row being edited leads it: what the
-        // comparison is, or why DuckDB refused the text.
         if !graph_on_canvas {
             if let Some(foot) = grid_foot_status_entry(&self.charts.doc) {
                 entries.insert(0, foot);
             }
         }
-        // An operation leads it: what it needs to start, why its draft is refused, or what it
-        // reads and makes.
         if let Some(operation) = self.operation_status_entry() {
             entries.insert(0, operation);
         }
-        // A saved version drawn in place of the chart leads it: the picture is
-        // not the chart's own, and the band says so and names the two keys.
         if !graph_on_canvas {
             if let Some(shown) = version_shown_status_entry(&self.charts.doc) {
                 entries.insert(0, shown);
             }
         }
-
-        // The band's height comes off the region, like every other region's
-        // extent in this draw path. `overlay_extent` panics on a region that
-        // is not declared as one, so a status band respelled as a fixed band
-        // stops the window rather than quietly drawing at a measure the
-        // arrangement no longer names.
-        let status = arrangement::default_arrangement().expect_region(arrangement::STATUS_BAND);
-        self.rail = chrome::status_rail_overlay(ctx, &entries, overlay_extent(status), mode);
-        if let Some(rect) = self.rail.rect {
-            self.regions.push((status.id, rect));
+        let lead = self.status_lead();
+        if !lead.is_empty() {
+            entries.insert(
+                0,
+                StatusEntry {
+                    id: STATUS_LEAD_ID,
+                    side: StatusSide::Leading,
+                    text: lead,
+                    tone: Tone::Neutral,
+                    hide: HideAffordance::WithRail,
+                },
+            );
         }
+
+        let centre = if graph_on_canvas {
+            chrome::StatusCentre::Grammar(graph_grammar_line(&self.protocol.doc.model))
+        } else {
+            chrome::StatusCentre::None
+        };
+
+        let mut band_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        band_ui.shrink_clip_rect(inner_rect);
+        self.rail = chrome::status_band(&mut band_ui, &entries, centre, mode);
+        self.rail.rect = Some(outer_rect);
         for verb in self.rail.dismissed.clone() {
             requests.push(Request::Verb(verb));
         }
@@ -22281,22 +22382,60 @@ pub const VERSION_SHOWN_STATUS_ID: &str = "version-shown";
 /// the cursor's address by.
 pub const GRID_CURSOR_STATUS_ID: &str = "grid-cursor";
 
-/// The stable id [`idle_status_entry`] writes, and the one
-/// [`status_rail_ui`](MeridianApp::status_rail_ui) reads back for the test
-/// that pins it — distinct from the rail's other declared ids, so a rail
-/// carrying this entry is unambiguous about what it is.
+/// The stable id for the status band's leading node/activity/selection line.
+pub const STATUS_LEAD_ID: &str = "status-lead";
+
+/// The stable id for a transient graph yank confirmation in the status band.
+const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
+
+/// The stable id for the status band's trailing count and idle line.
 const IDLE_STATUS_ID: &str = "chart-idle";
+
+/// Format a row count with thousands grouping, singular for 1.
+fn rows_count_words(n: u64) -> String {
+    if n == 1 {
+        "1 row".to_string()
+    } else {
+        format!("{} rows", brightfield_model::profile_model::thousands(n))
+    }
+}
+
+/// The count clause read off a composed chart alone: its row count when the
+/// composition carries one, else its sample or mark count.
+fn composed_count_words(composed: &Composed) -> Option<String> {
+    if let Some(rows) = composed.rows {
+        return Some(if rows.selected == rows.total {
+            rows_count_words(rows.total)
+        } else {
+            format!(
+                "{} of {} rows",
+                brightfield_model::profile_model::thousands(rows.selected),
+                brightfield_model::profile_model::thousands(rows.total),
+            )
+        });
+    }
+    if composed.plots.is_empty() {
+        return None;
+    }
+    let marks: usize = composed.plots.iter().map(|plot| plot.marks.len()).sum();
+    Some(
+        match composed.plots.iter().find_map(|plot| plot.sample.as_ref()) {
+            Some(sample) if sample.of > sample.drawn => {
+                format!("{} of {} rows sampled", sample.drawn, sample.of)
+            }
+            _ => plural(marks, "mark", "marks"),
+        },
+    )
+}
 
 /// The stable id `selected_rows_status_entry` writes — the handle a test
 /// reads the selected count by while a selection is held.
 pub const SELECTED_ROWS_STATUS_ID: &str = "chart-selected-rows";
 
 /// How many rows a held selection admits, said beside the predicate readout:
-/// `1,204 of 16,640 rows selected`. The same two figures the idle line leads
-/// with, from the same [`crate::pipeline::Composed::rows`], so the band says
-/// the count whether or not a predicate has displaced the idle line. `None`
-/// when the composition carries no row count — a spec without the ghost/subset
-/// device has no count to report.
+/// `1,204 of 16,640 rows selected`. The same two figures from
+/// [`crate::pipeline::Composed::rows`], so the band says the count beside the
+/// predicate. `None` when the composition carries no row count.
 fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
     let rows = composed.rows?;
     Some(StatusEntry {
@@ -22307,59 +22446,6 @@ fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
             brightfield_model::profile_model::thousands(rows.selected),
             brightfield_model::profile_model::thousands(rows.total),
         ),
-        tone: Tone::Neutral,
-        hide: HideAffordance::WithRail,
-    })
-}
-
-/// What a settled chart window says about itself when nothing is running and
-/// no pane has anything more specific to report — the answer to *"is the app
-/// finished thinking, and what did it load?"*, said once the rail would
-/// otherwise be silent.
-///
-/// Built from `Composed`, the data the window already holds from composing
-/// the spec — no live query of its own, no new vocabulary: the same
-/// [`StatusEntry`] carrier the rail's other declared lines use, the row count
-/// the compose call already read off the engine via `step_rows_count` when
-/// this composition was built ([`crate::pipeline::Composed::rows`]), and the
-/// same sample fact a sampled plot already carries in
-/// [`crate::pipeline::PlotHandle::sample`]. `None` for an empty document
-/// (`Composed::empty()`) — the front door's own empty state already says the
-/// document is empty, and a second empty-state line here would repeat it in
-/// fainter ink.
-///
-/// **The row count leads when there is one.** `composed.rows` is `Some` for
-/// a document whose marks contain the ghost/subset device — a histogram,
-/// point-map or scatter tile earns one, a dashboard built from just
-/// time-bars or ranked-bars tiles does not, and neither does a hand-authored
-/// single-layer plot — and it is what a sceptical analyst checks first after
-/// a brush, ahead of "loaded" and ahead of how many marks are on screen. The
-/// two selected/total figures came straight off DuckDB's own `count(*)`, not
-/// off a file's metadata, so `16,640 of 16,640 rows` names the table the
-/// engine just counted, not a Parquet row-group header repeated back.
-fn idle_status_entry(composed: &Composed) -> Option<StatusEntry> {
-    if composed.plots.is_empty() {
-        return None;
-    }
-    let marks: usize = composed.plots.iter().map(|plot| plot.marks.len()).sum();
-    let loaded = match composed.plots.iter().find_map(|plot| plot.sample.as_ref()) {
-        Some(sample) if sample.of > sample.drawn => {
-            format!("loaded · {} of {} rows sampled", sample.drawn, sample.of)
-        }
-        _ => format!("loaded · {}", plural(marks, "mark", "marks")),
-    };
-    let text = match composed.rows {
-        Some(rows) => format!(
-            "{} of {} rows · {loaded}",
-            brightfield_model::profile_model::thousands(rows.selected),
-            brightfield_model::profile_model::thousands(rows.total),
-        ),
-        None => loaded,
-    };
-    Some(StatusEntry {
-        id: IDLE_STATUS_ID,
-        side: StatusSide::Trailing,
-        text,
         tone: Tone::Neutral,
         hide: HideAffordance::WithRail,
     })
@@ -22609,24 +22695,6 @@ fn rail_min(region: &Region) -> f32 {
     match region.extent {
         arrangement::Extent::Rail { min, .. } => min,
         other => panic!("{} is drawn as a rail but declared {other:?}", region.id),
-    }
-}
-
-/// The extent a floating region was declared at.
-///
-/// # Panics
-///
-/// If the region is not an overlay — as [`band_extent`]. A region the draw
-/// path floats while the arrangement calls it something else is the same
-/// structural mistake, and honouring it silently is how the two answers drift
-/// apart.
-fn overlay_extent(region: &Region) -> f32 {
-    match region.extent {
-        arrangement::Extent::Overlay(size) => size,
-        other => panic!(
-            "{} is drawn as an overlay but declared {other:?}",
-            region.id
-        ),
     }
 }
 
@@ -26089,18 +26157,16 @@ plot:
     y: { count: }
 "#;
         let composed = crate::pipeline::compose_spec_str(spec, None).expect("compose");
-        let entry = idle_status_entry(&composed).expect("a loaded chart always says something");
+        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
         assert_eq!(
-            entry.text, "1,234 of 1,234 rows · loaded · 2 marks",
-            "the row count leads, comma-grouped, ahead of what used to be \
-             the whole line"
+            text, "1,234 rows",
+            "the row count leads, comma-grouped, when the document carries one"
         );
     }
 
     /// The row count is absent, not zero and not guessed, for a document
-    /// whose marks carry no `filterBy:` at all — the idle line falls back to
-    /// exactly its pre-card wording, so a hand-authored single-layer plot is
-    /// unaffected by this seam.
+    /// whose marks carry no `filterBy:` at all — the count falls back to the
+    /// mark count, so a hand-authored single-layer plot still reports a figure.
     #[test]
     fn the_idle_line_keeps_its_old_wording_with_no_ghost_subset_device() {
         let spec = r#"
@@ -26119,8 +26185,8 @@ plot:
             composed.rows.is_none(),
             "no filterBy: mark anywhere in this spec"
         );
-        let entry = idle_status_entry(&composed).expect("a loaded chart always says something");
-        assert_eq!(entry.text, "loaded · 1 mark");
+        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
+        assert_eq!(text, "1 mark");
     }
 
     /// **The id a document opened from a path is remembered under has no `.`

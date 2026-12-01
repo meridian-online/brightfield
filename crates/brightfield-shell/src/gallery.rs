@@ -749,10 +749,9 @@ impl Component for StatusPillDemo {
 /// `ChartDoc` behind it, just the same `StatusEntry` carrier.
 const STATUS_RAIL_IDLE_PROBE: &str = "loaded · 2 marks";
 
-/// `status_rail` / `status_rail_overlay` — the bottom-edge band a pane's
-/// `Subject.status` composes into: leading facts at the left (a held
-/// selection), standing state at the right (the idle line, an activity
-/// report). Live on the shipping window — see `window::status_rail_ui`.
+/// `status_band` — the fixed bottom band carrying the window's lead, optional
+/// centre line, and right-end count and engine state. Live on the shipping
+/// window — see `window::status_rail_ui`.
 struct StatusRailDemo;
 
 impl Component for StatusRailDemo {
@@ -769,7 +768,7 @@ impl Component for StatusRailDemo {
             // composite of two ladder values, not a single named rung, so
             // this list has no rung to measure it against.
             height: GateHeight::Intrinsic(
-                "the rail's band is ROW_GRID + 2·SPACE_2, a composite the \
+                "the status band is ROW_GRID + 2·SPACE_2, a composite the \
                  named-rung ladder has no single entry for",
             ),
             actuation: None,
@@ -799,7 +798,19 @@ impl Component for StatusRailDemo {
                 hide: HideAffordance::WithRail,
             },
         ];
-        chrome::status_rail(ui, &entries, mode);
+        chrome::band_frame(ui).show(ui, |ui| {
+            let height = chrome::status_rail_height() - 2.0 * meridian_design::spacing::SPACE_1;
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), height),
+                egui::Sense::hover(),
+            );
+            let mut band = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            chrome::status_band(&mut band, &entries, chrome::StatusCentre::None, mode);
+        });
     }
 }
 
