@@ -1095,24 +1095,7 @@ fn each_document_keeps_its_own_sort_and_scale() {
         }
     }
 
-    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-    let cfg_root = HOME.get_or_init(|| {
-        let base = std::env::temp_dir().join(format!("bf-transposed-home-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        for sub in ["config", "protocols"] {
-            std::fs::create_dir_all(base.join(sub)).expect("scratch home");
-        }
-        std::env::set_var(
-            brightfield_shell::startup::CONFIG_DIR_VAR,
-            base.join("config"),
-        );
-        std::env::set_var(
-            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
-            base.join("protocols"),
-        );
-        base
-    });
-    let _ = cfg_root;
+    hermetic_transposed_home();
 
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1231,4 +1214,109 @@ fn each_document_keeps_its_own_sort_and_scale() {
     assert_eq!(direct_a.grid_layout(), GridLayout::List);
     assert_eq!(direct_a.grid_sort(), sort_a);
     assert_eq!(direct_a.grid_scale(), scale_a);
+}
+
+fn hermetic_transposed_home() {
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let base = std::env::temp_dir().join(format!("bf-transposed-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for sub in ["config", "protocols"] {
+            std::fs::create_dir_all(base.join(sub)).expect("scratch home");
+        }
+        std::env::set_var(
+            brightfield_shell::startup::CONFIG_DIR_VAR,
+            base.join("config"),
+        );
+        std::env::set_var(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            base.join("protocols"),
+        );
+        base
+    });
+}
+
+#[test]
+fn opening_a_fresh_file_resets_layout_sort_and_scale() {
+    use brightfield_shell::one_step::OneStepProtocol;
+    use brightfield_shell::startup::default_layout;
+    use brightfield_workbench::persist::{GridScale, GridSort, SortField};
+
+    hermetic_transposed_home();
+
+    struct CleanDir(std::path::PathBuf);
+    impl Drop for CleanDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let root = CleanDir(std::env::temp_dir().join(format!(
+        "bf-grid-fresh-reset-{}-{nanos}",
+        std::process::id()
+    )));
+    let dir_a = root.0.join("doc-a");
+    let dir_fresh = root.0.join("fresh");
+    std::fs::create_dir_all(&dir_a).expect("dir_a");
+    std::fs::create_dir_all(&dir_fresh).expect("dir_fresh");
+
+    let csv_a = dir_a.join("housing_a.csv");
+    let csv_fresh = dir_fresh.join("fresh.csv");
+    std::fs::copy(housing(), &csv_a).expect("copy csv_a");
+    std::fs::copy(housing(), &csv_fresh).expect("copy csv_fresh");
+
+    let sort_a = GridSort {
+        field: SortField::Median,
+        descending: true,
+    };
+
+    let mut win = MeridianApp::headless_with_layout(
+        Boot::data_file(&csv_a.to_string_lossy()).expect("open a"),
+        default_layout(),
+        Mode::Light,
+    );
+    let ctx = egui::Context::default();
+    win.set_grid_layout(GridLayout::List);
+    win.set_grid_sort(sort_a);
+    win.set_grid_scale(GridScale::Log);
+    win.save_protocol(&ctx)
+        .expect("has protocol")
+        .expect("save a");
+
+    // Open a fresh data file into the same window: must not inherit A's layout, sort, or scale.
+    win.open_data_file(&ctx, &csv_fresh.to_string_lossy());
+    assert_eq!(
+        win.grid_layout(),
+        GridLayout::Rows,
+        "fresh file inherited previous document's layout"
+    );
+    assert_eq!(
+        win.grid_sort(),
+        GridSort::default(),
+        "fresh file inherited previous document's sort"
+    );
+    assert_eq!(
+        win.grid_scale(),
+        GridScale::Auto,
+        "fresh file inherited previous document's scale"
+    );
+
+    // Saving the fresh file records defaults, leaving A's saved view untouched.
+    win.save_protocol(&ctx)
+        .expect("has protocol")
+        .expect("save fresh");
+    let manifest_a = OneStepProtocol::manifest_path_in(&dir_a);
+    win.open_protocol_path(&ctx, &manifest_a.to_string_lossy());
+    assert_eq!(win.grid_layout(), GridLayout::List);
+    assert_eq!(win.grid_sort(), sort_a);
+    assert_eq!(win.grid_scale(), GridScale::Log);
+
+    let manifest_fresh = OneStepProtocol::manifest_path_in(&dir_fresh);
+    win.open_protocol_path(&ctx, &manifest_fresh.to_string_lossy());
+    assert_eq!(win.grid_layout(), GridLayout::Rows);
+    assert_eq!(win.grid_sort(), GridSort::default());
+    assert_eq!(win.grid_scale(), GridScale::Auto);
 }

@@ -16492,6 +16492,7 @@ impl MeridianApp {
                 flow,
                 ..Boot::empty()
             });
+            self.restore_grid_view(id);
             self.landing = Some(PendingLanding {
                 id,
                 dir: dir.to_path_buf(),
@@ -16512,6 +16513,7 @@ impl MeridianApp {
             }
         };
         self.adopt_boot(boot);
+        self.restore_grid_view(id);
         let Some(tiles) = self.tiles.as_ref() else {
             self.back_to_the_door();
             self.refuse_start(
@@ -16702,7 +16704,11 @@ impl MeridianApp {
         self.landing = None;
         // What arrives is not the restricted Protocol; `open_restricted` marks it again after.
         self.restricted = None;
-        self.open_doc_id = boot.opened_id.clone();
+        if let Some(id) = boot.opened_id.clone() {
+            self.restore_grid_view(&id);
+        } else {
+            self.reset_grid_view();
+        }
         let open_panel = boot.open_panel;
         self.queue_open_later(boot.open_later.take());
         self.own_protocol = None;
@@ -19269,6 +19275,15 @@ impl MeridianApp {
                 let chart = opened.protocol.chart_file();
                 let unread = Boot::read_saved_chart_tried(&mut opened).err();
                 self.adopt_boot(Boot::of_opened_file(opened));
+                let id = remembered_id(
+                    &model
+                        .doc
+                        .protocol
+                        .dir
+                        .join(arc::spec::MANIFEST_FILENAME)
+                        .to_string_lossy(),
+                );
+                self.restore_grid_view(&id);
                 let unread_banner = NotificationId::new("model-grid-chart-unread");
                 match unread {
                     Some((tried, e)) => {
@@ -19451,7 +19466,17 @@ impl MeridianApp {
             }
             return;
         }
+        let preserved = (
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            self.open_doc_id.clone(),
+        );
         self.open_data_file(ctx, &path.to_string_lossy());
+        self.grid_layout = preserved.0;
+        self.grid_sort = preserved.1;
+        self.grid_scale = preserved.2;
+        self.open_doc_id = preserved.3;
     }
 
     /// Write `source`'s declaration where Save and Run write it, and answer its manifest's path.
