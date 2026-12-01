@@ -1656,7 +1656,7 @@ fn composed_scale_type(plot: &PlotHandle, axis: PlotAxis) -> ScaleType {
 /// columns rather than from the tile's declared shape, so a generator that
 /// emitted the device transposed puts the switch on the transposed axis
 /// instead of writing `xScale` at a `y` axis's bins.
-fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
+pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
     if plot.x_column.as_deref() == Some(column) {
         Some(PlotAxis::X)
     } else if plot.y_column.as_deref() == Some(column) {
@@ -2270,6 +2270,11 @@ fn draw_scale_switches(
         let tile = crate::app::plot_window_rect(page, views, plot);
         #[allow(clippy::cast_possible_truncation)]
         let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+        if views.is_some_and(|view| {
+            matches!(view.split, crate::app::PaneSplit::Rehomed { .. }) && view.second_draws(centre)
+        }) {
+            continue;
+        }
         let clip = match views {
             Some(view) if view.second_draws(centre) => view.second,
             Some(view) => view.first,

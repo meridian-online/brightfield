@@ -8897,6 +8897,7 @@ impl MeridianApp {
             let mut pane_pressed: Option<crate::node_activity::NodeActivity> = None;
             let mut canvas_scroll = self.canvas_scroll;
             let mut grid_layout = self.grid_layout;
+            let mut grid_scale = self.grid_scale;
             // Any document with no tile column draws its grid as a table
             // whichever layout is chosen (see `drawn_grid_layout`).
             let drawn_layout = self.drawn_grid_layout();
@@ -9303,6 +9304,12 @@ impl MeridianApp {
                             if charts.doc.set_column_stack(!has_map_hero) {
                                 ui.ctx().request_repaint();
                             }
+                            if charts
+                                .doc
+                                .sync_grid_scales(Some((grid_scale, skip, &held_table)))
+                            {
+                                ui.ctx().request_repaint();
+                            }
                             let grid_subject = Subject::new(
                                 grid_title.clone(),
                                 brightfield_workbench::subject::Icon("table"),
@@ -9398,6 +9405,7 @@ impl MeridianApp {
                             if charts.doc.set_column_stack(false) {
                                 ui.ctx().request_repaint();
                             }
+                            charts.doc.sync_grid_scales(None);
                             charts.doc.transposed_rows.clear();
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
@@ -9584,7 +9592,7 @@ impl MeridianApp {
                                 Some((chart, grid)) => (chart, Some(grid)),
                                 None => (&mut head, None),
                             };
-                            let (mut drawn, picked) = if transposed {
+                            let (mut drawn, picked, picked_scale) = if transposed {
                                 draw_transposed_pane_group(
                                     ui,
                                     body,
@@ -9597,13 +9605,14 @@ impl MeridianApp {
                                     canvas_scroll,
                                     split,
                                     drawn_layout,
+                                    grid_scale,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
                                     affordances,
                                 )
                             } else {
-                                draw_canvas_pane_group(
+                                let (panes, picked) = draw_canvas_pane_group(
                                     ui,
                                     body,
                                     charts,
@@ -9619,7 +9628,8 @@ impl MeridianApp {
                                     grid_head,
                                     &mut requests,
                                     affordances,
-                                )
+                                );
+                                (panes, picked, None)
                             };
                             if let Some((chart, grid)) = split_heads {
                                 drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
@@ -9673,7 +9683,12 @@ impl MeridianApp {
                                 grid_layout = next;
                                 canvas_scroll = 0.0;
                             }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
                         } else {
+                            charts.doc.sync_grid_scales(None);
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
                             charts.doc.wheel_taken = false;
@@ -9740,6 +9755,7 @@ impl MeridianApp {
             self.canvas_panes = canvas_panes;
             self.canvas_scroll = canvas_scroll;
             self.take_grid_layout(grid_layout, Some(ui.ctx()));
+            self.set_grid_scale(grid_scale);
             self.canvas_split = canvas_split;
             // …and into the arrangement the shell saves, in the same
             // sentence. A drag that moved the edge and stopped there would be
@@ -15513,6 +15529,14 @@ impl MeridianApp {
         }
         let doc = &self.charts.doc;
         if let Some(switch) = &doc.grid_layout_switch {
+            controls.extend(
+                switch
+                    .states
+                    .iter()
+                    .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
+            );
+        }
+        if let Some(switch) = &doc.grid_scale_switch {
             controls.extend(
                 switch
                     .states
@@ -23550,6 +23574,7 @@ fn draw_canvas_chart_pane(
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    charts.doc.sync_grid_scales(None);
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;
@@ -24126,6 +24151,7 @@ fn draw_canvas_pane_group(
         brightfield_keys::BindingContext::Workspace,
     );
 
+    charts.doc.sync_grid_scales(None);
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     head.keep(hero_head, requests);
@@ -24297,11 +24323,16 @@ fn draw_transposed_pane_group(
     scroll: f32,
     split: f32,
     layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> (CanvasPanes, Option<crate::app::GridLayout>) {
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+) {
     let rects = canvas_pane_rects(body, split);
     let (map_rect, grid_rect) = (rects.hero, rects.grid);
     let hero = charts.doc.tile_columns().first().cloned();
@@ -24310,11 +24341,26 @@ fn draw_transposed_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
+    let layout_words: Vec<&str> = crate::app::GridLayout::ALL
+        .iter()
+        .map(|l| l.word())
+        .collect();
+    let scale_words: Vec<&str> = crate::app::GridScale::ALL
+        .iter()
+        .map(|s| s.word())
+        .collect();
+    let switches_reserve = word_switch_width(ui, &layout_words)
+        + spacing::SPACE_3
+        + word_switch_width(ui, &scale_words)
+        + 3.0 * spacing::SPACE_4;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let reserve_pts = switches_reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16;
     let grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
-    );
+    )
+    .with_trailing_reserve(reserve_pts);
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     head.keep(hero_head, requests);
@@ -24323,8 +24369,12 @@ fn draw_transposed_pane_group(
     // the untransposed layout's order and for the same reason: this pane draws
     // part of the page, so its fill and its header band have to be down before
     // the texture lands on them.
-    let (grid_body, _) = grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
+    let (grid_body, grid_right) =
+        grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
 
+    if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
+        ui.ctx().request_repaint();
+    }
     let summaries = (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
     let tile_width = (grid_body.width() - summaries).max(1.0);
     charts.doc.set_page_widths(map_body.width(), tile_width);
@@ -24356,7 +24406,19 @@ fn draw_transposed_pane_group(
     charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, 1, mode, table);
 
     let grid_header = pane_header_of(grid_rect, grid_body);
-    let picked = record_layout_switch(ui, charts, grid_header, layout, mode);
+    let mut layout_band = grid_header;
+    if let Some(right) = grid_right {
+        layout_band.min.x = (right + spacing::SPACE_4).min(layout_band.max.x);
+    }
+    let picked = record_layout_switch(ui, charts, layout_band, layout, mode);
+    let mut scale_band = band_less_switch(
+        grid_header,
+        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
+    );
+    if let Some(right) = grid_right {
+        scale_band.min.x = (right + spacing::SPACE_4).min(scale_band.max.x);
+    }
+    let picked_scale = record_grid_scale_switch(ui, charts, scale_band, scale, mode);
     let panes = CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -24381,7 +24443,7 @@ fn draw_transposed_pane_group(
         page: charts.doc.raster_rect,
         headers: Vec::new(),
     };
-    (panes, picked)
+    (panes, picked, picked_scale)
 }
 
 /// **The numbers beside each transposed row**, drawn as a compact receipt and
@@ -24762,6 +24824,21 @@ fn record_layout_switch(
     let drawn = draw_layout_switch(ui, band, layout, mode);
     let picked = drawn.as_ref().and_then(|(_, picked)| *picked);
     charts.doc.grid_layout_switch = drawn.map(|(record, _)| record);
+    picked
+}
+
+/// Draw the grid pane's scale switch (`auto · linear · log · symlog`) on
+/// `band`, record it on the document, and return any choice clicked this frame.
+fn record_grid_scale_switch(
+    ui: &mut egui::Ui,
+    charts: &mut ChartView,
+    band: egui::Rect,
+    scale: crate::app::GridScale,
+    mode: Mode,
+) -> Option<crate::app::GridScale> {
+    let drawn = draw_grid_scale_switch(ui, band, scale, mode);
+    let picked = drawn.as_ref().and_then(|(_, picked)| *picked);
+    charts.doc.grid_scale_switch = drawn.map(|(record, _)| record);
     picked
 }
 
@@ -25158,6 +25235,58 @@ fn draw_layout_switch(
 /// short or too narrow to hold it.
 /// What [`draw_word_switch`] drew: the control's rect, each state's rect, and
 /// the state a click picked this frame.
+fn grid_scale_switch_hover() -> String {
+    "x scale for columns: auto, linear, log, or symlog".to_string()
+}
+
+fn draw_grid_scale_switch(
+    ui: &mut egui::Ui,
+    band: egui::Rect,
+    active: crate::app::GridScale,
+    mode: Mode,
+) -> Option<(
+    crate::app::GridScaleSwitchDrawn,
+    Option<crate::app::GridScale>,
+)> {
+    let hover = grid_scale_switch_hover();
+    let states: Vec<_> = crate::app::GridScale::ALL
+        .iter()
+        .map(|s| (*s, s.word()))
+        .collect();
+    let (rect, states, picked) =
+        draw_word_switch(ui, band, &states, active, "grid-scale-switch", &hover, mode)?;
+    Some((
+        crate::app::GridScaleSwitchDrawn {
+            rect,
+            states,
+            active,
+            hover,
+        },
+        picked,
+    ))
+}
+
+fn word_switch_layout(painter: &egui::Painter, labels: &[&str]) -> (f32, Vec<f32>, f32) {
+    let font = ui_font();
+    let gap = spacing::SPACE_1;
+    let width_of = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let separator = width_of(LAYOUT_STATE_SEPARATOR);
+    let widths: Vec<f32> = labels.iter().map(|l| width_of(l)).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let states_less_one = labels.len().saturating_sub(1) as f32;
+    let total = widths.iter().sum::<f32>() + (separator + gap * 2.0) * states_less_one;
+    (total, widths, separator)
+}
+
+fn word_switch_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    word_switch_layout(ui.painter(), labels).0
+}
+
 type WordSwitch<T> = (egui::Rect, Vec<(T, egui::Rect)>, Option<T>);
 
 #[allow(clippy::too_many_arguments)]
@@ -25176,18 +25305,8 @@ fn draw_word_switch<T: Copy + PartialEq>(
     let font = ui_font();
     let gap = spacing::SPACE_1;
     let painter = ui.painter().clone();
-    let width_of = |text: &str| {
-        painter
-            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
     let labels: Vec<&str> = offered.iter().map(|(_, word)| *word).collect();
-    let separator = width_of(LAYOUT_STATE_SEPARATOR);
-    let widths: Vec<f32> = labels.iter().map(|l| width_of(l)).collect();
-    #[allow(clippy::cast_precision_loss)]
-    let states_less_one = (labels.len() - 1) as f32;
-    let total = widths.iter().sum::<f32>() + (separator + gap * 2.0) * states_less_one;
+    let (total, widths, separator) = word_switch_layout(&painter, &labels);
     let height = control::HEIGHT_XS.min(band.height());
     if total + spacing::SPACE_4 > band.width() || band.height() <= 0.0 {
         return None;

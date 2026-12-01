@@ -21,7 +21,6 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::EDITOR;
 use brightfield_shell::watch::WatchRole;
@@ -213,26 +212,6 @@ impl Session {
         }
     }
 
-    /// Put the grid in its columns layout, where each histogram tile is on
-    /// screen with its switch.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Charts);
-    }
-
     /// The state `column`'s tile is drawn on, read off the composed plot.
     fn active(&self, column: &str) -> ScaleType {
         self.app
@@ -244,27 +223,25 @@ impl Session {
             .active
     }
 
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self
             .app
             .chart_doc()
             .scale_switches
             .iter()
             .find(|s| s.column == column)
             .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
+        self.settle();
         assert!(
             self.marked(),
-            "the click at {at:?} did not throw {column}'s switch: the title is {:?}",
+            "setting {column}'s x scale to {kind:?} left the title unmarked: {:?}",
             self.app.title()
         );
     }
@@ -329,7 +306,6 @@ fn absolute(path: &Path) -> PathBuf {
 /// closed.
 fn saved_with_log(name: &str, columns: &[&str]) -> Session {
     let mut session = Session::open(name);
-    session.transpose();
     for column in columns {
         session.throw(column, ScaleType::Log);
     }
@@ -399,8 +375,7 @@ fn a_reopened_protocol_draws_the_tile_on_the_scale_its_save_wrote() {
         "Save did not write the scale the test then looks for"
     );
 
-    let mut reopened = saved.reopen();
-    reopened.transpose();
+    let reopened = saved.reopen();
 
     assert_eq!(
         reopened.active("population"),
@@ -433,7 +408,6 @@ fn a_front_door_row_for_a_saved_protocol_draws_the_saved_chart() {
     let ctx = window.ctx.clone();
     window.app.open_protocol_path(&ctx, &manifest);
     window.settle();
-    window.transpose();
 
     assert_eq!(
         window.active("population"),
@@ -467,7 +441,6 @@ fn the_reopened_document_names_the_chart_file_and_the_editor_shows_its_text() {
     assert!(typed.contains(NOTE));
 
     let mut reopened = saved.reopen();
-    reopened.transpose();
 
     let named = reopened
         .app
@@ -521,7 +494,6 @@ fn a_switch_thrown_after_the_reopen_changes_one_line_of_the_same_file() {
     type_a_note_into(&saved);
 
     let mut reopened = saved.reopen();
-    reopened.transpose();
     assert_eq!(
         reopened.active("population"),
         ScaleType::Log,
@@ -596,8 +568,7 @@ fn a_saved_protocol_with_no_chart_file_opens_with_a_generated_dashboard() {
     let files = saved.files();
     assert!(!files.iter().any(|f| f.starts_with("dashboards")));
 
-    let mut reopened = saved.reopen();
-    reopened.transpose();
+    let reopened = saved.reopen();
 
     assert_eq!(reopened.active("population"), ScaleType::Linear);
     assert_eq!(reopened.active("house_age"), ScaleType::Linear);

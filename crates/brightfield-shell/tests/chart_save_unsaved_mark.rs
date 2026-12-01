@@ -36,6 +36,50 @@ fn housing_boot() -> Boot {
     Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()))
 }
 
+fn no_coord_housing_boot(name: &str) -> (std::path::PathBuf, Boot) {
+    let dir = scratch_dir(name);
+    let raw = std::fs::read_to_string(housing()).expect("housing csv reads");
+    let mut lines = raw.lines();
+    let header: Vec<&str> = lines
+        .next()
+        .expect("header")
+        .split(',')
+        .map(str::trim)
+        .collect();
+    let idx = |col: &str| header.iter().position(|c| *c == col).expect("column");
+    let order = [
+        idx("population"),
+        idx("median_income"),
+        idx("house_age"),
+        idx("avg_rooms"),
+        idx("avg_bedrooms"),
+        idx("avg_occupancy"),
+        idx("median_house_value"),
+    ];
+    let mut out = String::new();
+    let row_fmt = |cols: &[&str], buf: &mut String| {
+        for (k, &i) in order.iter().enumerate() {
+            if k > 0 {
+                buf.push(',');
+            }
+            buf.push_str(cols[i].trim());
+        }
+        buf.push('\n');
+    };
+    row_fmt(&header, &mut out);
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').collect();
+        row_fmt(&cols, &mut out);
+    }
+    let data = dir.join("california_housing_sample.csv");
+    std::fs::write(&data, out).expect("write hero fixture");
+    let boot = Boot::data_file(data.to_str().expect("utf-8 path")).expect("open hero fixture");
+    (dir, boot)
+}
+
 /// The authored grouped histogram, the only shape that draws a normalise
 /// control — see `tests/tile_normalise_switch.rs`.
 fn grouped_boot() -> Boot {
@@ -250,9 +294,9 @@ fn clean_title(live: &Live) -> String {
 /// title, and the mark is the constant after the subject the title had.
 #[test]
 fn throwing_a_tiles_scale_switch_marks_the_title() {
-    let mut live = Live::open(housing_boot());
+    let (dir, boot) = no_coord_housing_boot("marks-title");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
     let before = clean_title(&live);
 
     live.switch_to("population", ScaleType::Log);
@@ -262,6 +306,7 @@ fn throwing_a_tiles_scale_switch_marks_the_title() {
         marked(&before),
         "the switch changed the chart and the title says nothing"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **The OS window's title follows the mark.** The top bar reads the title
@@ -269,9 +314,9 @@ fn throwing_a_tiles_scale_switch_marks_the_title() {
 /// opener that pushes one, so the window has to push it again itself.
 #[test]
 fn throwing_a_switch_re_titles_the_os_window() {
-    let mut live = Live::open(housing_boot());
+    let (dir, boot) = no_coord_housing_boot("retitles-os");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
     let before = clean_title(&live);
     live.titles.clear();
 
@@ -283,6 +328,7 @@ fn throwing_a_switch_re_titles_the_os_window() {
         "the OS window was asked for {:?} and the mark never reached it",
         live.titles
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **AC1, on the y axis.** The generated tiles bin their x axis, so no click
@@ -408,7 +454,13 @@ fn opening_brushing_and_moving_focus_leave_the_title_unmarked() {
     live.transpose();
     let before = clean_title(&live);
 
-    let plot = live.plot_of("population");
+    let plot = live
+        .app
+        .chart_doc()
+        .tile_columns()
+        .iter()
+        .position(|c| c.column == "population")
+        .expect("population tile");
     live.brush(plot, 0.2, 0.6);
     live.settle();
     assert!(
@@ -495,9 +547,9 @@ fn writing_the_value_the_spec_already_holds_leaves_the_title_unmarked() {
 /// window starts clean and the mark does not follow the switch across files.
 #[test]
 fn opening_a_data_file_after_an_edit_starts_unmarked() {
-    let mut live = Live::open(housing_boot());
+    let (dir, boot) = no_coord_housing_boot("starts-unmarked");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
     live.switch_to("population", ScaleType::Log);
     assert!(
         live.app.title().ends_with(UNSAVED_MARK),
@@ -511,6 +563,7 @@ fn opening_a_data_file_after_an_edit_starts_unmarked() {
         "the document was replaced and the title still says unsaved: {:?}",
         live.app.title()
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// An applied grid view is a change the file does not hold, so the title says

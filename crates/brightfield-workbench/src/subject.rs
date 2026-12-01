@@ -685,6 +685,10 @@ pub struct Subject {
     pub toolbar: Vec<ToolbarEntry>,
     /// The status lines this pane raises.
     pub status: Vec<StatusEntry>,
+    /// Width at the header's trailing end (in logical points) reserved for
+    /// pane-level switches so leading breadcrumbs truncate cleanly before
+    /// colliding with them.
+    pub trailing_reserve: u16,
     /// `Some` means there is nothing to show: the shell paints it and does
     /// **not** call [`crate::Item::ui`] — an empty state that is not a branch
     /// inside the pane's draw code, and so not one anybody can forget to
@@ -714,8 +718,16 @@ impl Subject {
             key_context,
             toolbar: Vec::new(),
             status: Vec::new(),
+            trailing_reserve: 0,
             empty_state: None,
         }
+    }
+
+    /// Reserve `width` logical points at the header's trailing end when laying out breadcrumbs.
+    #[must_use]
+    pub const fn with_trailing_reserve(mut self, width: u16) -> Self {
+        self.trailing_reserve = width;
+        self
     }
 
     /// Add a toolbar control.

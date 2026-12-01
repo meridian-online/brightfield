@@ -1278,11 +1278,15 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         drawn.title = Some(egui::Rect::from_min_size(at, size));
         x += size.x;
     } else {
-        // The crumbs take what the switcher and state note leave: the switcher
-        // is measured first, in a pass that paints and senses nothing, and the
-        // crumb that would run into it is cut short with an ellipsis.
-        let limit =
+        // The crumbs take what the switcher, state note and any trailing controls
+        // leave: the switcher is measured first, in a pass that paints and
+        // senses nothing, and the crumb that would run into them is cut short
+        // with an ellipsis while still keeping a readable stub.
+        let trailing_reserve = f32::from(subject.trailing_reserve);
+        let normal_limit =
             right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4) - state_reserved;
+        let limit =
+            (normal_limit - trailing_reserve).max((x + spacing::SPACE_4 * 2.0).min(normal_limit));
         x = header_crumbs(ui, rect, x, limit, &subject.breadcrumb, mode, &mut drawn);
     }
 
@@ -1290,7 +1294,7 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
     if let Some((galley, color)) = state_galley {
         let size = galley.size();
         let start = x + spacing::SPACE_3;
-        if start + size.x <= right_edge - switcher_reserved {
+        if start + size.x <= right_edge - f32::from(subject.trailing_reserve) - switcher_reserved {
             let at = egui::pos2(start, rect.center().y - size.y / 2.0);
             ui.painter().galley(at, galley, color);
             drawn.state_note = Some(egui::Rect::from_min_size(at, size));

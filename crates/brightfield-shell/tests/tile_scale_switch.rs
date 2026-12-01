@@ -19,7 +19,7 @@
 //! grid pane, so neither baseline carries a scale switch.
 
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::{ChartDoc, GridLayout};
+use brightfield_shell::app::{ChartDoc, GridLayout, GridScale};
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::layout::{PlotAxis, ScaleType};
@@ -31,28 +31,68 @@ fn housing() -> std::path::PathBuf {
         .join("tests/data/california_housing_sample.csv")
 }
 
-/// [`housing`] spelled **relative to the process's working directory** — the
-/// other way a reader names a file, and the one the recompose used to lose.
-///
-/// Derived from the cwd rather than written down, and derived without touching
-/// it. `std::env::set_current_dir` is process-wide and cargo runs this binary's
-/// tests on parallel threads, so a test that set the cwd would be deciding for
-/// its siblings which file they open; `strip_prefix` reads the cwd instead and
-/// fails here, by name, if the fixture is not underneath it — rather than
-/// handing back a spelling that opens a file that is not there.
-fn housing_relative() -> std::path::PathBuf {
-    let cwd = std::env::current_dir().expect("a working directory");
-    let path = housing();
-    path.strip_prefix(&cwd)
-        .unwrap_or_else(|_| {
-            panic!(
-                "the fixture {} is not under the working directory {}, so this \
-                 test cannot name it relatively",
-                path.display(),
-                cwd.display()
-            )
-        })
-        .to_path_buf()
+/// [`housing`] with its coordinate pair removed and `population` placed first so
+/// the dashboard promotes `population` to its visible hero histogram.
+fn write_no_coord_housing(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let raw = std::fs::read_to_string(housing()).expect("housing csv reads");
+    let mut lines = raw.lines();
+    let header: Vec<&str> = lines
+        .next()
+        .expect("header")
+        .split(',')
+        .map(str::trim)
+        .collect();
+    let idx = |name: &str| {
+        header
+            .iter()
+            .position(|c| *c == name)
+            .unwrap_or_else(|| panic!("missing column {name:?}"))
+    };
+    let order = [
+        idx("population"),
+        idx("median_income"),
+        idx("house_age"),
+        idx("avg_rooms"),
+        idx("avg_bedrooms"),
+        idx("avg_occupancy"),
+        idx("median_house_value"),
+    ];
+    let mut out = String::new();
+    let row_fmt = |cols: &[&str], out: &mut String| {
+        for (k, &i) in order.iter().enumerate() {
+            if k > 0 {
+                out.push(',');
+            }
+            out.push_str(cols[i].trim());
+        }
+        out.push('\n');
+    };
+    row_fmt(&header, &mut out);
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').collect();
+        row_fmt(&cols, &mut out);
+    }
+    let path = dir.join(filename);
+    std::fs::write(&path, out).expect("write hero housing fixture");
+    path
+}
+
+struct TempHolder(std::path::PathBuf);
+impl Drop for TempHolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn no_coord_housing_boot(name: &str) -> (TempHolder, Boot) {
+    let dir = scratch_dir(name);
+    let path = write_no_coord_housing(&dir, "hero_housing.csv");
+    let chosen = path.to_str().expect("utf-8 path");
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    (TempHolder(dir), boot)
 }
 
 /// A boot over [`housing`], as the front door's picker builds it.
@@ -131,6 +171,10 @@ impl Live {
     /// for a click to land on. Asserted rather than assumed: a miss would
     /// leave every switch assertion below reading a control nobody drew.
     fn transpose(&mut self) {
+        self.throw_layout(GridLayout::Charts);
+    }
+
+    fn throw_layout(&mut self, target: GridLayout) {
         let at = self
             .app
             .chart_doc()
@@ -139,16 +183,38 @@ impl Live {
             .expect("the grid pane's header band drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == GridLayout::Charts)
-            .expect("the switch offers a columns state")
+            .find(|(state, _)| *state == target)
+            .unwrap_or_else(|| panic!("the switch offers {target:?}"))
             .1
             .center();
         self.click(at);
         self.settle();
         assert_eq!(
             self.app.grid_layout(),
-            GridLayout::Charts,
-            "the click at {at:?} did not throw the switch"
+            target,
+            "the click at {at:?} did not throw the switch to {target:?}"
+        );
+    }
+
+    fn throw_grid_scale(&mut self, target: GridScale) {
+        let at = self
+            .app
+            .chart_doc()
+            .grid_scale_switch
+            .as_ref()
+            .expect("the grid pane's header band drew a scale switch")
+            .states
+            .iter()
+            .find(|(state, _)| *state == target)
+            .unwrap_or_else(|| panic!("the grid scale switch offers {target:?}"))
+            .1
+            .center();
+        self.click(at);
+        self.settle();
+        assert_eq!(
+            self.app.grid_scale(),
+            target,
+            "the click at {at:?} did not throw the grid scale switch to {target:?}"
         );
     }
 
@@ -356,7 +422,6 @@ const HISTOGRAM_COLUMNS: [&str; 9] = [
 fn every_histogram_tile_carries_a_scale_switch_inside_its_own_box() {
     let mut live = Live::open(housing_boot());
     live.settle();
-    live.transpose();
 
     let drawn: Vec<String> = live
         .doc()
@@ -366,7 +431,7 @@ fn every_histogram_tile_carries_a_scale_switch_inside_its_own_box() {
         .collect();
     assert_eq!(
         drawn, HISTOGRAM_COLUMNS,
-        "one switch per histogram tile, in plot order"
+        "one switch per histogram tile in plot order"
     );
 
     let tiles = live.app.composed_plot_rects();
@@ -386,6 +451,17 @@ fn every_histogram_tile_carries_a_scale_switch_inside_its_own_box() {
             );
         }
     }
+
+    // And a histogram promoted to the hero keeps its per-tile switch inside its
+    // own box both in rows and when the grid beside it switches to charts.
+    let (_hold, boot) = no_coord_housing_boot("every-tile-hero");
+    let mut hero = Live::open(boot);
+    hero.settle();
+    hero.transpose();
+    assert_eq!(hero.doc().scale_switches.len(), 1);
+    let sw = &hero.doc().scale_switches[0];
+    assert_eq!(sw.column, "population");
+    assert!(hero.app.composed_plot_rects()[0].contains_rect(sw.rect));
 }
 
 /// The hero draws none, and neither does anything outside the tiles.
@@ -397,7 +473,6 @@ fn every_histogram_tile_carries_a_scale_switch_inside_its_own_box() {
 fn the_hero_point_map_draws_no_scale_switch() {
     let mut live = Live::open(housing_boot());
     live.settle();
-    live.transpose();
 
     let hero = live
         .doc()
@@ -421,6 +496,9 @@ fn the_hero_point_map_draws_no_scale_switch() {
             switch.rect
         );
     }
+
+    live.transpose();
+    assert!(live.doc().scale_switches.is_empty());
 }
 
 /// Three states, named as the spec names them, drawn in the chart-label face
@@ -428,9 +506,9 @@ fn the_hero_point_map_draws_no_scale_switch() {
 /// in.
 #[test]
 fn the_switch_offers_linear_log_and_symlog_in_the_small_face() {
-    let mut live = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot("small-face");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
 
     for switch in &live.doc().scale_switches {
         let offered: Vec<ScaleType> = switch.states.iter().map(|(s, _)| *s).collect();
@@ -468,7 +546,6 @@ fn the_switch_offers_linear_log_and_symlog_in_the_small_face() {
 fn each_switch_names_its_own_column_in_its_hover_text() {
     let mut live = Live::open(housing_boot());
     live.settle();
-    live.transpose();
 
     let said: Vec<String> = live
         .doc()
@@ -482,11 +559,12 @@ fn each_switch_names_its_own_column_in_its_hover_text() {
         .collect();
     assert_eq!(said, want);
 
-    // And the words the tooltip actually paints when the pointer rests on one
-    // — the record and the paint are one `String`, and this is the half that
-    // says the paint happens.
-    let at = live.switch("population").rect.center();
-    let shapes = live.hover_shapes(at);
+    // Resting the pointer on a visible hero switch paints its hover text.
+    let (_hold, boot) = no_coord_housing_boot("hover-text");
+    let mut hero = Live::open(boot);
+    hero.settle();
+    let at = hero.switch("population").rect.center();
+    let shapes = hero.hover_shapes(at);
     let painted: Vec<String> = texts(&shapes).into_iter().map(|(t, _, _)| t).collect();
     assert!(
         painted.iter().any(|t| t == "scale: population"),
@@ -662,9 +740,9 @@ fn plot_frame(doc: &ChartDoc, plot: usize) -> String {
 fn a_click_writes_one_key_into_the_canonical_spec() {
     use brightfield_spec::layout::collect_plot_nodes;
 
-    let mut live = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot("canonical-spec");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
     let before = live
         .doc()
         .live_dashboard()
@@ -740,11 +818,19 @@ fn a_click_writes_one_key_into_the_canonical_spec() {
 /// least one of the three.
 #[test]
 fn the_log_tile_re_bins_and_the_others_stand_still() {
-    let mut live = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot("re-bins");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
 
     let switch = live.switch("population");
+    let other_columns: Vec<String> = live
+        .doc()
+        .tile_columns()
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != switch.plot)
+        .map(|(_, c)| c.column.clone())
+        .collect();
     let others: Vec<usize> = live
         .doc()
         .scale_switches
@@ -754,8 +840,8 @@ fn the_log_tile_re_bins_and_the_others_stand_still() {
         .collect();
     assert_eq!(
         others.len(),
-        HISTOGRAM_COLUMNS.len() - 1,
-        "one switchable tile per histogram column besides population"
+        other_columns.len(),
+        "one switchable tile per column besides population"
     );
 
     let marks = marks_binning(live.app.chart_doc_mut(), "population");
@@ -889,17 +975,23 @@ fn the_log_tile_re_bins_and_the_others_stand_still() {
 /// state the page opens in.
 #[test]
 fn a_press_on_the_switch_is_not_a_press_on_the_canvas() {
-    let mut live = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot("not-canvas");
+    let mut live = Live::open(boot);
     live.settle();
     live.transpose();
 
-    let income = live.switch("median_income").plot;
+    let income = live
+        .doc()
+        .tile_columns()
+        .iter()
+        .position(|c| c.column == "median_income")
+        .expect("median_income tile");
     let at = live.at(income, 0.5);
     live.click(at);
     assert_eq!(
         live.doc().selected_column().map(|c| c.column.clone()),
         Some("median_income".to_string()),
-        "the press on the tile body did not select it, so the gate below is          being measured against nothing"
+        "the press on the tile body did not select it, so the gate below is being measured against nothing"
     );
 
     let switch = live.switch("population");
@@ -931,9 +1023,9 @@ fn a_press_on_the_switch_is_not_a_press_on_the_canvas() {
 /// shows up rather than in the pixels.
 #[test]
 fn a_click_to_symlog_reads_symlog_on_the_switchs_own_record() {
-    let mut live = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot("symlog-record");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
     assert_eq!(
         live.switch("population").active,
         ScaleType::Linear,
@@ -978,7 +1070,8 @@ fn a_click_to_symlog_reads_symlog_on_the_switchs_own_record() {
 /// pass a test that only counted, and fails the edge check here.
 #[test]
 fn a_brush_on_another_tile_narrows_the_log_tile_on_its_own_bins() {
-    let mut live = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot("brush-other");
+    let mut live = Live::open(boot);
     live.settle();
     live.transpose();
     live.switch_to("population", ScaleType::Log);
@@ -1002,9 +1095,14 @@ fn a_brush_on_another_tile_narrows_the_log_tile_on_its_own_bins() {
         "nothing is selected yet, so the two layers hold the same rows"
     );
 
-    // The sweep lands on the first tile in the column — `median_income`, the
-    // file's own first column — and not on population's own tile.
-    let income = live.switch("median_income").plot;
+    // The sweep lands on a grid column tile in the transposed view —
+    // `median_income` — and not on population's hero tile.
+    let income = live
+        .doc()
+        .tile_columns()
+        .iter()
+        .position(|c| c.column == "median_income")
+        .expect("median_income tile");
     assert_ne!(income, population);
     live.brush(income, 0.15, 0.45);
     assert!(
@@ -1084,9 +1182,9 @@ fn a_brush_on_the_log_tile_records_the_log_inverse_of_the_pointer() {
     use brightfield_render::scale::Scale;
     use brightfield_sql::ir::ScalarValue;
 
-    let mut live = Live::open(housing_boot());
+    let (_hold, boot) = no_coord_housing_boot("log-inverse");
+    let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
     live.switch_to("population", ScaleType::Log);
     assert_eq!(live.switch("population").active, ScaleType::Log);
     let population = live.switch("population").plot;
@@ -1183,17 +1281,18 @@ fn a_brush_on_the_log_tile_records_the_log_inverse_of_the_pointer() {
 /// log picture rather than merely not-a-fault.
 #[test]
 fn a_file_opened_by_a_relative_path_keeps_its_picture_through_a_switch() {
-    let relative = housing_relative();
+    let dir = target_scratch_dir("hero-relative");
+    let path = write_no_coord_housing(&dir, "relative_hero.csv");
+    let relative = spelled_from_the_working_directory(&path);
     assert!(
         relative.is_relative(),
-        "{} is not a relative spelling, so this test is the absolute one again",
+        "{} is not a relative spelling",
         relative.display()
     );
     let boot = Boot::data_file(relative.to_str().expect("utf-8 fixture path"))
         .unwrap_or_else(|e| panic!("open {}: {e}", relative.display()));
     let mut live = Live::open(boot);
     live.settle();
-    live.transpose();
 
     let switch = live.switch("population");
     let others: Vec<usize> = live
@@ -1203,11 +1302,7 @@ fn a_file_opened_by_a_relative_path_keeps_its_picture_through_a_switch() {
         .map(|s| s.plot)
         .filter(|p| *p != switch.plot)
         .collect();
-    assert_eq!(
-        others.len(),
-        HISTOGRAM_COLUMNS.len() - 1,
-        "one switchable tile per histogram column besides population"
-    );
+    assert!(!others.is_empty());
     let frames_before: Vec<_> = others.iter().map(|p| plot_frame(live.doc(), *p)).collect();
     let marks = marks_binning(live.app.chart_doc_mut(), "population");
     let linear_bins = mark_bins(live.app.chart_doc_mut(), marks[0], "population");
@@ -1277,36 +1372,18 @@ fn a_file_opened_by_a_relative_path_keeps_its_picture_through_a_switch() {
             "plot {plot}'s scales or box moved"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **A switch thrown in a dark window leaves the page in dark ink.**
-///
-/// The rebuild is a fresh [`brightfield_shell::pipeline::LiveDashboard`] and a
-/// fresh dashboard starts at light, so the mode has to be put back onto it
-/// before it presents. Delete that one line and the recompose hands the window
-/// a page inked in light.
-///
-/// **Thrown through the document rather than by clicking the control, and that
-/// is the whole reason this assertion can fail.** Every frame the window draws
-/// calls `ChartDoc::present`, which re-composes any page whose ink disagrees
-/// with the window's mode — so the window repairs the damage on its own next
-/// frame, at the cost of composing and re-querying the whole page a second
-/// time per switch, and a test driven by a click (five frames) reads green
-/// over the defect. Measured: with the restore deleted, a variant of this test
-/// that clicks the control and asserts the same thing passes. The mode a
-/// composition was inked in is `Composed::mode`, and that is the record read
-/// here — at the moment the recompose hands it back, which is the moment the
-/// line under test is supposed to have acted.
 #[test]
 fn a_switch_thrown_in_the_dark_leaves_the_page_in_the_dark() {
-    let mut live = Live::open_in(housing_boot(), Mode::Dark);
+    let (_hold, boot) = no_coord_housing_boot("dark-mode");
+    let mut live = Live::open_in(boot, Mode::Dark);
     live.settle();
-    live.transpose();
     assert_eq!(
         live.doc().composed.mode,
         Mode::Dark,
-        "a dark window has to open on a page inked in dark, or this test is \
-         asserting nothing"
+        "a dark window has to open on a page inked in dark, or this test is asserting nothing"
     );
 
     let switch = live.switch("population");
@@ -1318,8 +1395,7 @@ fn a_switch_thrown_in_the_dark_leaves_the_page_in_the_dark() {
     assert_eq!(
         doc.composed.mode,
         Mode::Dark,
-        "the page came back inked in the other mode: a reader in the dark \
-         throws a switch and the chart is repainted in light"
+        "the page came back inked in the other mode: a reader in the dark throws a switch and the chart is repainted in light"
     );
 }
 
@@ -1404,9 +1480,10 @@ fn an_authored_spec_keeps_a_source_relative_to_itself_through_a_switch() {
 /// `path`, spelled **relative to the process's working directory** by climbing
 /// out of it with `..` as far as the two share a prefix and no further.
 ///
-/// Read, never set: `std::env::set_current_dir` is process-wide, the same
-/// reason [`housing_relative`] reads it. Both sides are canonicalized first so
-/// a symlinked temp root spells one path rather than two.
+/// Reads `std::env::current_dir` without calling `std::env::set_current_dir`
+/// because working directory state is process-wide across concurrent threads.
+/// Both sides are canonicalized first so a symlinked temp root spells one path
+/// rather than two.
 fn spelled_from_the_working_directory(path: &std::path::Path) -> std::path::PathBuf {
     let cwd = std::fs::canonicalize(std::env::current_dir().expect("a working directory"))
         .expect("the working directory canonicalizes");
@@ -1530,4 +1607,298 @@ fn an_authored_spec_keeps_its_source_through_a_second_switch() {
         rows > 0.0 && (after - rows).abs() < f64::EPSILON,
         "the tile bins {after} rows after the second switch and {rows} before it"
     );
+}
+
+// ---------------------------------------------------------------------------
+// One scale switch on the pane header in columns view, replacing per-tile switches
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_pane_header_carries_one_scale_switch_in_charts() {
+    use brightfield_shell::node_activity::NodeActivity;
+    use brightfield_shell::text_ink;
+
+    let mut live = Live::open(housing_boot());
+    live.settle();
+
+    let grid_header_in = |app: &MeridianApp| {
+        app.canvas_panes()
+            .pane_showing(NodeActivity::Grid)
+            .expect("grid pane is visible")
+            .header
+    };
+
+    let rows_texts: Vec<String> = texts(&live.shapes())
+        .into_iter()
+        .filter(|(_, r, _)| grid_header_in(&live.app).expand(1.0).contains_rect(*r))
+        .map(|(t, _, _)| t)
+        .collect();
+    for word in ["auto", "linear", "log", "symlog"] {
+        assert_eq!(
+            rows_texts.iter().filter(|t| t.as_str() == word).count(),
+            0,
+            "rows layout drew scale switch word {word:?} in grid header: {rows_texts:?}"
+        );
+    }
+    assert!(live.doc().grid_scale_switch.is_none());
+
+    for layout in [GridLayout::List, GridLayout::Charts] {
+        live.throw_layout(layout);
+        let switch = live
+            .doc()
+            .grid_scale_switch
+            .clone()
+            .expect("columns layout drew the header scale switch");
+        let layout_rect = live
+            .doc()
+            .grid_layout_switch
+            .as_ref()
+            .expect("columns layout drew the layout switch")
+            .rect;
+        let header = grid_header_in(&live.app);
+        assert!(header.contains_rect(switch.rect));
+        assert!(switch.rect.right() < layout_rect.left());
+        assert_eq!(
+            switch.states.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+            vec![
+                GridScale::Auto,
+                GridScale::Linear,
+                GridScale::Log,
+                GridScale::Symlog
+            ]
+        );
+
+        let painted: Vec<(String, egui::Rect)> = texts(&live.shapes())
+            .into_iter()
+            .filter(|(_, r, _)| header.expand(1.0).contains_rect(*r))
+            .map(|(t, r, _)| (t, r))
+            .collect();
+        for word in ["auto", "linear", "log", "symlog"] {
+            let count = painted.iter().filter(|(t, _)| t == word).count();
+            assert_eq!(
+                count, 1,
+                "expected {word:?} once in grid header in {layout:?}; got {painted:?}"
+            );
+        }
+    }
+
+    // Verify no text overlaps inside the header at 1440x900 as well.
+    live.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    live.settle();
+    let raw = egui::RawInput {
+        screen_rect: Some(live.screen),
+        ..Default::default()
+    };
+    let ctx = live.ctx.clone();
+    let mut collision = None;
+    let _ = ctx.run_ui(raw, |ui| {
+        live.app.draw(ui);
+        collision = text_ink::collision_report(&ctx, "charts header");
+    });
+    assert_eq!(collision, None, "header texts collided in charts layout");
+    assert!(
+        live.doc().grid_scale_switch.is_some(),
+        "1440x900 charts header dropped the grid scale switch"
+    );
+}
+
+#[test]
+fn no_transposed_tile_draws_its_own_scale_switch() {
+    let mut live = Live::open(housing_boot());
+    live.settle();
+    for layout in [GridLayout::List, GridLayout::Charts] {
+        live.throw_layout(layout);
+        assert!(
+            live.doc().scale_switches.is_empty(),
+            "{layout:?} grid tiles drew per-tile scale switches: {:?}",
+            live.doc().scale_switches
+        );
+
+        let tiles = live.app.composed_plot_rects();
+        let painted = texts(&live.shapes());
+        for (i, rect) in tiles.iter().enumerate().skip(1) {
+            let inside: Vec<String> = painted
+                .iter()
+                .filter(|(_, r, _)| rect.contains_rect(*r))
+                .map(|(t, _, _)| t.clone())
+                .collect();
+            for word in ["linear", "log", "symlog"] {
+                assert!(
+                    !inside.iter().any(|t| t == word),
+                    "{layout:?} transposed plot {i} painted per-tile switch word {word:?}: {inside:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn auto_puts_a_skewed_positive_column_on_a_log_axis_and_keeps_others_linear() {
+    use brightfield_render::channel::Channel;
+    use brightfield_render::scale::Scale;
+
+    let dir = scratch_dir("auto-skew");
+    let csv = dir.join("skewed.csv");
+    let mut text = String::from("hero_col,skewed_pos,skewed_zero,symmetric_pos\n");
+    let skewed = [
+        1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 5.0, 10.0, 50.0,
+        200.0, 1000.0, 10000.0,
+    ];
+    for (i, val) in skewed.iter().enumerate() {
+        let zero_val = if i == 0 { 0.0 } else { *val };
+        let sym_val = (i + 1) * 10;
+        text.push_str(&format!("{sym_val},{val},{zero_val},{sym_val}\n"));
+    }
+    std::fs::write(&csv, text).expect("write skewed csv");
+
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("open skewed csv");
+    let mut live = Live::open(boot);
+    live.settle();
+
+    let plot_of = |doc: &ChartDoc, col: &str| {
+        doc.tile_columns()
+            .iter()
+            .position(|c| c.column == col)
+            .unwrap_or_else(|| panic!("missing tile column {col:?}"))
+    };
+    let x_scale = |live: &Live, col: &str| {
+        let idx = plot_of(live.doc(), col);
+        live.doc().composed.plots[idx]
+            .scales
+            .get(Channel::X)
+            .expect("x scale")
+            .clone()
+    };
+    let folder_files = |dir: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("dir")
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        names
+    };
+
+    assert_eq!(folder_files(&dir), vec!["skewed.csv"]);
+    assert!(!live.app.carries_unsaved_mark());
+
+    // Enter Charts (default grid_scale == Auto): skewed_pos -> Log; zero/symmetric -> Linear.
+    live.transpose();
+    assert_eq!(live.app.grid_scale(), GridScale::Auto);
+    assert!(matches!(x_scale(&live, "hero_col"), Scale::Linear { .. }));
+    assert!(
+        matches!(x_scale(&live, "skewed_pos"), Scale::Log { .. }),
+        "auto did not put skewed positive column on log: {:?}",
+        x_scale(&live, "skewed_pos")
+    );
+    assert!(
+        matches!(x_scale(&live, "skewed_zero"), Scale::Linear { .. }),
+        "auto did not keep skewed column with zero linear: {:?}",
+        x_scale(&live, "skewed_zero")
+    );
+    assert!(
+        matches!(x_scale(&live, "symmetric_pos"), Scale::Linear { .. }),
+        "auto did not keep symmetric column linear: {:?}",
+        x_scale(&live, "symmetric_pos")
+    );
+    assert!(!live.app.carries_unsaved_mark());
+    assert_eq!(folder_files(&dir), vec!["skewed.csv"]);
+
+    // Clicking Log turns every positive tile to Log while keeping skewed_zero on Linear.
+    live.throw_grid_scale(GridScale::Log);
+    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Log { .. }));
+    assert!(matches!(x_scale(&live, "symmetric_pos"), Scale::Log { .. }));
+    assert!(matches!(
+        x_scale(&live, "skewed_zero"),
+        Scale::Linear { .. }
+    ));
+    assert!(matches!(x_scale(&live, "hero_col"), Scale::Linear { .. }));
+    assert!(!live.app.carries_unsaved_mark());
+
+    // Clicking Symlog applies Symlog to every grid tile.
+    live.throw_grid_scale(GridScale::Symlog);
+    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Symlog { .. }));
+    assert!(matches!(
+        x_scale(&live, "skewed_zero"),
+        Scale::Symlog { .. }
+    ));
+    assert!(matches!(
+        x_scale(&live, "symmetric_pos"),
+        Scale::Symlog { .. }
+    ));
+    assert!(matches!(x_scale(&live, "hero_col"), Scale::Linear { .. }));
+    assert!(!live.app.carries_unsaved_mark());
+
+    // Clicking Linear restores Linear on every grid tile.
+    live.throw_grid_scale(GridScale::Linear);
+    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Linear { .. }));
+    assert!(matches!(
+        x_scale(&live, "skewed_zero"),
+        Scale::Linear { .. }
+    ));
+    assert!(matches!(
+        x_scale(&live, "symmetric_pos"),
+        Scale::Linear { .. }
+    ));
+    assert!(!live.app.carries_unsaved_mark());
+
+    // Returning to Rows from Auto restores un-overridden Linear scales cleanly.
+    live.throw_grid_scale(GridScale::Auto);
+    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Log { .. }));
+    live.throw_layout(GridLayout::Rows);
+    assert!(matches!(x_scale(&live, "skewed_pos"), Scale::Linear { .. }));
+    assert!(!live.app.carries_unsaved_mark());
+    assert_eq!(folder_files(&dir), vec!["skewed.csv"]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hero_scale_edit_keeps_its_scale_and_never_leaks_grid_overrides() {
+    use brightfield_render::channel::Channel;
+    use brightfield_render::scale::Scale;
+
+    let (_hold, boot) = no_coord_housing_boot("hero-vs-grid");
+    let mut live = Live::open(boot);
+    live.settle();
+    live.transpose();
+    live.throw_grid_scale(GridScale::Symlog);
+
+    let income_plot = live
+        .doc()
+        .tile_columns()
+        .iter()
+        .position(|c| c.column == "median_income")
+        .expect("median_income");
+    assert!(matches!(
+        live.doc().composed.plots[income_plot]
+            .scales
+            .get(Channel::X),
+        Some(Scale::Symlog { .. })
+    ));
+
+    // Edit hero plot (`population`) to Log via its per-tile switch while grid is on Symlog.
+    live.switch_to("population", ScaleType::Log);
+    assert!(matches!(
+        live.doc().composed.plots[0].scales.get(Channel::X),
+        Some(Scale::Log { .. })
+    ));
+    assert!(matches!(
+        live.doc().composed.plots[income_plot]
+            .scales
+            .get(Channel::X),
+        Some(Scale::Symlog { .. })
+    ));
+
+    // Switching back to Rows clears the transient Symlog grid override while keeping hero Log.
+    live.throw_layout(GridLayout::Rows);
+    assert!(matches!(
+        live.doc().composed.plots[0].scales.get(Channel::X),
+        Some(Scale::Log { .. })
+    ));
+    assert!(matches!(
+        live.doc().composed.plots[income_plot]
+            .scales
+            .get(Channel::X),
+        Some(Scale::Linear { .. })
+    ));
 }

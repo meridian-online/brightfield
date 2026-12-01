@@ -54,7 +54,7 @@
 //! declare one now, and [`brightfield_workbench::audit`] is what makes that true
 //! rather than remembered.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_engine::coordinator::{Coordinator, Interaction};
 use brightfield_engine::nearest::{NearestProbe, NearestRead};
@@ -496,6 +496,19 @@ pub struct LayoutSwitchDrawn {
     pub active: GridLayout,
     /// The words the control offers on hover, verbatim. The same `String` is
     /// handed to the tooltip, so the two cannot drift.
+    pub hover: String,
+}
+
+/// **The grid pane's scale switch, as the last frame drew it.**
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridScaleSwitchDrawn {
+    /// The control's outer rect — the box the hover text is offered over.
+    pub rect: egui::Rect,
+    /// One entry per offered state, in draw order, each paired with its hit rect.
+    pub states: Vec<(GridScale, egui::Rect)>,
+    /// The choice active in the columns view this frame.
+    pub active: GridScale,
+    /// Hover tooltip text matching what was registered for the control.
     pub hover: String,
 }
 
@@ -991,6 +1004,10 @@ pub struct ChartDoc {
     /// control that is no longer there, and names one in
     /// [`MeridianApp::named_controls`](crate::window::MeridianApp::named_controls).
     pub grid_layout_switch: Option<LayoutSwitchDrawn>,
+    /// The grid pane header's scale switch (`auto · linear · log · symlog`),
+    /// drawn in columns views (`List` and `Charts`) and cleared at the head of
+    /// each frame in [`Self::begin_controls_frame`].
+    pub grid_scale_switch: Option<GridScaleSwitchDrawn>,
     /// **What the transposed layout's rows stated**, in tile order, one entry
     /// per row the last frame drew.
     ///
@@ -1673,6 +1690,7 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
+            grid_scale_switch: None,
             transposed_rows: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1763,6 +1781,7 @@ impl ChartDoc {
             preview_reads: crate::data_grid::PreviewReads::default(),
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
+            grid_scale_switch: None,
             transposed_rows: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
@@ -1904,6 +1923,7 @@ impl ChartDoc {
         self.grid_foot = crate::grid_foot::FootState::default();
         self.grid_preview = None;
         self.grid_layout_switch = None;
+        self.grid_scale_switch = None;
         self.transposed_rows = Vec::new();
         self.gesture_latched = false;
         self.gesture_ink = None;
@@ -3175,7 +3195,8 @@ impl ChartDoc {
             return false;
         };
         let stacked = live.is_column_stacked();
-        let mut spec = live.spec().clone();
+        let mut spec = live.spec_without_grid_scales();
+        let clean_before = spec.clone();
         let edit = edit(path);
         if let Err(reason) = edit::apply(&mut spec, &edit) {
             self.interaction_fault = Some(ChartFault {
@@ -3187,7 +3208,7 @@ impl ChartDoc {
         // A pick of the state already showing writes the value the spec holds,
         // and that is not an edit: it rebuilds the page and leaves the file
         // exactly as it was.
-        let changed = spec != *live.spec();
+        let changed = spec != clean_before;
         match self.rebuild(spec, stacked) {
             Ok((live, composed)) => {
                 self.live = Some(live);
@@ -3347,14 +3368,14 @@ impl ChartDoc {
             (Some(preview), _) => preview.kept.1.plots.get(plot).map(|h| {
                 (
                     ComponentPath(h.path.clone()),
-                    preview.kept.0.spec().clone(),
+                    preview.kept.0.spec_without_grid_scales(),
                     preview.kept.0.is_column_stacked(),
                 )
             }),
             (None, Some(live)) => self.composed.plots.get(plot).map(|h| {
                 (
                     ComponentPath(h.path.clone()),
-                    live.spec().clone(),
+                    live.spec_without_grid_scales(),
                     live.is_column_stacked(),
                 )
             }),
@@ -3437,15 +3458,15 @@ impl ChartDoc {
             self.drop_shelf_preview();
             return false;
         }
-        let before = preview.kept.0.spec();
+        let before = preview.kept.0.spec_without_grid_scales();
         let stacked = preview.kept.0.is_column_stacked();
         let words = format!(
             "{}{}",
-            Self::shelf_words(plot, channel, &preview.kept.1, before, column),
-            self.range_note(plot, channel, &preview.kept.1, before, &preview.edits)
+            Self::shelf_words(plot, channel, &preview.kept.1, &before, column),
+            self.range_note(plot, channel, &preview.kept.1, &before, &preview.edits)
         );
         self.shelf_undo.push(
-            before.clone(),
+            before,
             KeptShelfEdit {
                 words,
                 added: preview.edits.len(),
@@ -3492,7 +3513,7 @@ impl ChartDoc {
             return false;
         };
         let stacked = live.is_column_stacked();
-        let before = live.spec().clone();
+        let before = live.spec_without_grid_scales();
         let (spec, applied) = match Self::axis_row_written(&before, &path, edit) {
             Ok(Some(written)) => written,
             Ok(None) => return false,
@@ -4249,7 +4270,7 @@ impl ChartDoc {
         let Some(shown) = self.version_shown.take() else {
             return false;
         };
-        let before = shown.kept.0.spec().clone();
+        let before = shown.kept.0.spec_without_grid_scales();
         let stacked = shown.kept.0.is_column_stacked();
         let words = format!(
             "stepped back to the version {} at {}",
@@ -4325,6 +4346,7 @@ impl ChartDoc {
         self.controls.clear();
         self.column_bar = None;
         self.grid_layout_switch = None;
+        self.grid_scale_switch = None;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {
@@ -5101,6 +5123,63 @@ impl ChartDoc {
             }
             Err(e) => {
                 eprintln!("warning: column stack reshape re-composite failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// Synchronise the ephemeral x-scale overrides on binned histogram tiles
+    /// drawn in the grid's columns view. Passing `None` restores any prior
+    /// transient overrides without mutating saved specs or pending edits.
+    pub fn sync_grid_scales(&mut self, view: Option<(GridScale, usize, &[ColumnProfile])>) -> bool {
+        if self.drawn_over.is_some() || self.tile_columns.is_empty() || self.version_shown.is_some()
+        {
+            return false;
+        }
+        let Some(live) = self.live.as_mut() else {
+            return false;
+        };
+        if live.names_charts() {
+            return false;
+        }
+        let mut targets = BTreeMap::new();
+        if let Some((chosen, skip, table)) = view {
+            for (i, facts) in self.tile_columns.iter().enumerate().skip(skip) {
+                if facts.tile.as_deref() != Some(crate::chart_kinds::BINNED_HISTOGRAM.as_str()) {
+                    continue;
+                }
+                let Some(plot) = self.composed.plots.get(i) else {
+                    continue;
+                };
+                let Some(axis) = crate::chart_item::binned_axis(plot, &facts.column) else {
+                    continue;
+                };
+                let Some(key) = plot_scale_key(axis) else {
+                    continue;
+                };
+                let moments = table
+                    .iter()
+                    .find(|p| p.name == facts.column)
+                    .and_then(|p| p.moments.as_ref())
+                    .or(facts.moments.as_ref());
+                let resolved = crate::grid_scale::resolve(chosen, moments);
+                targets.insert((plot.path.clone(), key.to_string()), resolved.scale);
+            }
+        }
+        if !live.apply_grid_scales(&targets) {
+            return false;
+        }
+        self.activity.begin(Activity::EngineQuery);
+        let presented = live.present();
+        self.activity.end(Activity::EngineQuery);
+        match presented {
+            Ok(composed) => {
+                self.composed = composed;
+                self.canvas.invalidate();
+                true
+            }
+            Err(e) => {
+                eprintln!("warning: grid scale re-composite failed: {e}");
                 false
             }
         }

@@ -580,7 +580,12 @@ fn a_press_on_the_regions_switch_is_not_a_press_on_the_canvas() {
     let mut live = Live::housing();
     live.transpose();
     let plot = regions_plot(&live);
-    let other = live.doc().scale_switches[0].plot;
+    let other = live
+        .doc()
+        .tile_columns()
+        .iter()
+        .position(|c| c.paired.is_none())
+        .expect("a transposed histogram tile");
     let rect = live.app.composed_plot_rects()[other];
     live.click(egui::pos2(rect.center().x, rect.center().y));
     let selected = live.doc().selected_column().map(|c| c.column.clone());

@@ -266,48 +266,25 @@ impl Session {
         }
     }
 
-    /// Put the grid in its columns layout, the one where each histogram tile is
-    /// on screen with its switch.
-    fn transpose(&mut self) {
-        use brightfield_shell::app::GridLayout;
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Charts)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Charts);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self
             .app
             .chart_doc()
             .scale_switches
             .iter()
             .find(|s| s.column == column)
             .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
+        self.settle();
         assert!(
             self.marked(),
-            "the click at {at:?} did not throw {column}'s switch: the title is {:?}",
+            "setting {column}'s x scale left the title unmarked: {:?}",
             self.app.title()
         );
     }
@@ -558,7 +535,6 @@ fn record_texts() -> Texts {
     s.put("median_income", ShelfChannel::X);
     s.save();
     let x_moved = s.chart_text();
-    s.transpose();
     s.throw("population", ScaleType::Log);
     s.save();
     let scale_switched = s.chart_text();
@@ -636,7 +612,6 @@ fn the_ledger_strip_names_four_panels() {
 #[test]
 fn after_two_saves_with_an_edit_between_the_panel_lists_two_rows_newest_first_under_a_header() {
     let mut s = Session::open("ac2");
-    s.transpose();
     s.save();
     s.throw("population", ScaleType::Log);
     s.save();

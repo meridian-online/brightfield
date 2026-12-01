@@ -28,7 +28,7 @@
 //! single ~2048-row chunk draws all its rows, and an assembly that cannot
 //! proceed fails loudly by name rather than silently drawing the first chunk.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use arrow::record_batch::RecordBatch;
@@ -71,12 +71,12 @@ use brightfield_render::selection::{
 };
 use brightfield_render::{grow_margins_at, resolve_titles};
 use brightfield_spec::analysis::{
-    analyse_spec, build_brushable_bindings, BrushKind, ChannelField, ComponentPath,
+    analyse_spec, build_brushable_bindings, BrushKind, ChannelField, ComponentPath, SpecAnalysis,
 };
 use brightfield_spec::ast::{
     Component, ConcatNode, MarkData, ParamNode, PlotNode, SpaceNode, SpecValue,
 };
-use brightfield_spec::edit::{colour_legend_placement, LegendPlacement};
+use brightfield_spec::edit::{colour_legend_placement, plot_at_path_mut, LegendPlacement};
 use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
     param_held_colour_warnings, placed_plots, plot_label, read_domains_in, resolve_axis_ends_in,
@@ -84,7 +84,7 @@ use brightfield_spec::layout::{
     resolve_colour_scale_diverging, resolve_colour_scheme_name, resolve_fixed_domains,
     resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset,
     resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse,
-    DomainReading, DomainReadings, PlotAxis, Rect, StackOffset, TickCounts, TickFormats,
+    DomainReading, DomainReadings, PlotAxis, Rect, ScaleType, StackOffset, TickCounts, TickFormats,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, ParseWarning, Spec};
@@ -1236,6 +1236,9 @@ pub struct LiveDashboard {
     names_charts: bool,
     /// Whether this dashboard's live spec is currently stacked by [`Self::set_column_stack`].
     column_stacked: bool,
+    /// Ephemeral per-tile scale values before the grid's columns view overrode them,
+    /// keyed by `(plot_path, scale_attr)`. `None` records that no attribute stood there.
+    grid_scale_saved: BTreeMap<(String, String), Option<SpecValue>>,
 }
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -1289,6 +1292,7 @@ impl LiveDashboard {
             region_columns: Vec::new(),
             names_charts: false,
             column_stacked: false,
+            grid_scale_saved: BTreeMap::new(),
         })))
     }
 
@@ -1353,6 +1357,7 @@ impl LiveDashboard {
             region_columns: Vec::new(),
             names_charts: false,
             column_stacked: false,
+            grid_scale_saved: BTreeMap::new(),
         })))
     }
 
@@ -1572,11 +1577,102 @@ impl LiveDashboard {
                 }
             }
         }
+        self.grid_scale_saved = std::mem::take(&mut self.grid_scale_saved)
+            .into_iter()
+            .map(|((path, key), prev)| ((remap.get(&path).cloned().unwrap_or(path), key), prev))
+            .collect();
         self.regions.stop_all();
         for path in &old_paths {
             self.regions.forget(path);
         }
 
+        self.reload_preserving_state(new_spec, analysis, Some(&remap));
+        self.column_stacked = stack;
+        Some(remap)
+    }
+
+    /// A clone of the live spec with transient columns-view scale overrides
+    /// restored so persistent chart edits remain independent of ephemeral grid state.
+    pub(crate) fn spec_without_grid_scales(&self) -> Spec {
+        let mut spec = self.spec.clone();
+        for ((path, key), prev) in &self.grid_scale_saved {
+            if let Some(plot) = plot_at_path_mut(&mut spec, path) {
+                restore_plot_attr(plot, key, prev.clone());
+            }
+        }
+        spec
+    }
+
+    /// Apply or restore ephemeral scale overrides for column tiles in memory
+    /// without recording document edits or writing any file.
+    pub(crate) fn apply_grid_scales(
+        &mut self,
+        targets: &BTreeMap<(String, String), ScaleType>,
+    ) -> bool {
+        if targets.is_empty() && self.grid_scale_saved.is_empty() {
+            return false;
+        }
+        let mut new_spec = self.spec.clone();
+        let mut next_saved = self.grid_scale_saved.clone();
+        let mut changed = false;
+
+        let stale: Vec<(String, String)> = next_saved
+            .keys()
+            .filter(|k| !targets.contains_key(*k))
+            .cloned()
+            .collect();
+        for key in stale {
+            if let Some(prev) = next_saved.remove(&key) {
+                if let Some(plot) = plot_at_path_mut(&mut new_spec, &key.0) {
+                    changed |= restore_plot_attr(plot, &key.1, prev);
+                }
+            }
+        }
+
+        for ((path, key), &scale) in targets {
+            let Some(plot) = plot_at_path_mut(&mut new_spec, path) else {
+                continue;
+            };
+            let current = plot.attributes.get(key).cloned();
+            let baseline = next_saved
+                .entry((path.clone(), key.clone()))
+                .or_insert_with(|| current.clone())
+                .clone();
+            let desired = match scale {
+                ScaleType::Log => Some(SpecValue::String("log".to_string())),
+                ScaleType::Symlog => Some(SpecValue::String("symlog".to_string())),
+                ScaleType::Linear => match &baseline {
+                    None => None,
+                    Some(SpecValue::String(s)) if s == "linear" => baseline.clone(),
+                    Some(_) => Some(SpecValue::String("linear".to_string())),
+                },
+            };
+            if current != desired {
+                changed |= restore_plot_attr(plot, key, desired.clone());
+            }
+            if desired == baseline {
+                next_saved.remove(&(path.clone(), key.clone()));
+            }
+        }
+
+        if !changed {
+            self.grid_scale_saved = next_saved;
+            return false;
+        }
+        let Ok(analysis) = analyse_spec(&new_spec) else {
+            return false;
+        };
+        self.grid_scale_saved = next_saved;
+        self.reload_preserving_state(new_spec, analysis, None);
+        true
+    }
+
+    fn reload_preserving_state(
+        &mut self,
+        new_spec: Spec,
+        analysis: SpecAnalysis,
+        remap: Option<&HashMap<String, String>>,
+    ) {
         let saved_nav: Vec<(String, NavigationExtent)> = self
             .coordinator
             .session()
@@ -1604,14 +1700,16 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(new_spec.clone(), analysis);
         for (old_k, extent) in saved_nav {
-            let next_k = remap.get(&old_k).cloned().unwrap_or(old_k);
+            let next_k = remap
+                .and_then(|map| map.get(&old_k).cloned())
+                .unwrap_or(old_k);
             self.coordinator
                 .session_mut()
                 .set_navigation_extent(&next_k, extent);
         }
         for (name, contrib, pred) in saved_selections {
             let next_contrib = remap
-                .get(&contrib.0)
+                .and_then(|map| map.get(&contrib.0))
                 .map_or(contrib, |next| ComponentPath(next.clone()));
             let _ = self
                 .coordinator
@@ -1620,9 +1718,7 @@ impl LiveDashboard {
         }
 
         self.spec = new_spec;
-        self.column_stacked = stack;
         self.hide_raw_columns();
-        Some(remap)
     }
 
     /// Composite the CURRENT materialisation into a dashboard scene — the first
@@ -2216,6 +2312,19 @@ fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
     plot.attributes
         .insert("width".to_string(), SpecValue::Float(points));
     true
+}
+
+fn restore_plot_attr(plot: &mut PlotNode, key: &str, value: Option<SpecValue>) -> bool {
+    match value {
+        Some(val) => {
+            if plot.attributes.get(key) == Some(&val) {
+                return false;
+            }
+            plot.attributes.insert(key.to_string(), val);
+            true
+        }
+        None => plot.attributes.shift_remove(key).is_some(),
+    }
 }
 
 fn set_declared_size(plot: &mut PlotNode, width: u32, height: u32) {
