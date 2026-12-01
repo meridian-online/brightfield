@@ -133,11 +133,11 @@ pub fn is_statement(text: &str) -> bool {
 }
 
 /// The verbs the chart palette lists, in declaration order — what the
-/// restricted palette is built from. The ribbon's verbs and `split-canvas` come
-/// after the operations', and are apart from [`CHART_PALETTE_VERBS`] for the
-/// reason `PROTOCOL_CHART_VERBS` is: the inspector rail reads that list for
-/// pane entries, and `split-canvas` and the ribbon are the window's own
-/// intercepts, not a pane's.
+/// restricted palette is built from. The ribbon's verbs, `split-canvas` and
+/// the early-access door verbs come after the operations', and are apart
+/// from [`CHART_PALETTE_VERBS`] for the reason `PROTOCOL_CHART_VERBS` is: the
+/// inspector rail reads that list for pane entries, and those commands are the
+/// window's own intercepts, not a pane's.
 #[must_use]
 pub fn chart_palette_verbs() -> Vec<&'static str> {
     let operations: Vec<&'static str> = crate::operation_ui::built().map(|ui| ui.verb).collect();
@@ -147,6 +147,7 @@ pub fn chart_palette_verbs() -> Vec<&'static str> {
         .chain(&operations)
         .chain(&[brightfield_keys::activity::SPLIT_CANVAS])
         .chain(&brightfield_keys::ribbon::RIBBON_VERBS)
+        .chain(&crate::share_door::VERBS)
         .copied()
         .collect()
 }
@@ -1847,7 +1848,10 @@ mod tests {
     fn the_sheet_filters_without_losing_its_grouping() {
         let mut sheet = HelpSheet::new();
         sheet.update_query("drill");
-        let full = registry().iter().filter(|v| !v.is_reserved()).count();
+        let full = registry()
+            .iter()
+            .filter(|v| !v.is_reserved() && v.is_bound())
+            .count();
         let hits = sheet.match_count();
         assert!(hits > 0, "nothing matched a real verb fragment");
         assert!(

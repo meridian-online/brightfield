@@ -303,6 +303,8 @@ const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
     Need::Selected(Selected::Chart),
     "Open a chart to copy or export it as a picture.",
 )];
+const NEEDS_NODE_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selected::NodeRows))];
+const NEEDS_PROTOCOL: &[Requirement] = &[A_PROTOCOL];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
 const NEEDS_CHART: &[Requirement] = &[A_CHART];
 const NEEDS_SELECTION: &[Requirement] = &[
@@ -950,6 +952,63 @@ pub fn registry() -> Vec<VerbEntry> {
             status: VerbStatus::Built,
             reserved_reason: None,
             help: "Save the selected table's rows from the last run as a CSV file",
+            scores: None,
+        },
+        // Early-access door commands: each opens meridian.online's early-access
+        // page in the browser tagged with what the analyst asked for.
+        // Brightfield sends nothing itself and writes nothing of the Protocol,
+        // so View with no key binding. The two Protocol-level commands also
+        // apply at Protocol so the graph palette reaches them.
+        VerbEntry {
+            longname: "early-access-publish",
+            label: "Keep it published",
+            needs: NEEDS_CHART,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for keeping a chart published",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "early-access-schedule",
+            label: "Send it on a schedule",
+            needs: NEEDS_NODE_ROWS,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for sending rows on a schedule",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "early-access-collaborate",
+            label: "Hosted protocols",
+            needs: NEEDS_PROTOCOL,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for hosted Protocols",
+            scores: None,
+        },
+        VerbEntry {
+            longname: "early-access-dataset",
+            label: "Managed datasets",
+            needs: NEEDS_PROTOCOL,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the early-access page for managed datasets",
             scores: None,
         },
         // ---- colour preview: transient, view-scoped, and reserved until the
@@ -2759,6 +2818,10 @@ mod tests {
             "export-chart-picture",
             "save-rows-excel",
             "save-rows-csv",
+            "early-access-publish",
+            "early-access-schedule",
+            "early-access-collaborate",
+            "early-access-dataset",
             "cycle-colour-scheme",
             "filter-view",
             "cross-filter-all",

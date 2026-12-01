@@ -95,6 +95,8 @@ struct Window {
     screen: egui::Rect,
     /// The text the frame before drew.
     texts: Vec<text_ink::DrawnText>,
+    /// Platform commands emitted across frames.
+    commands: Vec<egui::OutputCommand>,
 }
 
 impl Window {
@@ -104,6 +106,7 @@ impl Window {
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             texts: Vec::new(),
+            commands: Vec::new(),
         };
         win.settle();
         win
@@ -167,6 +170,7 @@ impl Window {
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             texts: Vec::new(),
+            commands: Vec::new(),
         };
         win.settle();
         win.app
@@ -197,10 +201,11 @@ impl Window {
             ..Default::default()
         };
         let mut texts = Vec::new();
-        let _ = self.ctx.run_ui(raw, |ui| {
+        let out = self.ctx.run_ui(raw, |ui| {
             self.app.draw(ui);
             texts = text_ink::frame_text(ui.ctx());
         });
+        self.commands.extend(out.platform_output.commands);
         self.texts = texts;
     }
 
@@ -1291,6 +1296,20 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     at.confirm_leaving(verb),
                     Some("preferences"),
                     "{verb} opened no Preferences sheet"
+                );
+            }
+            verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
+                let want =
+                    brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");
+                let mut at = Window::crosswalk();
+                at.commands.clear();
+                at.confirm(verb);
+                assert_eq!(
+                    at.commands,
+                    vec![egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab(
+                        brightfield_shell::share_door::door_url(want)
+                    ))],
+                    "{verb} did not open its door URL"
                 );
             }
             verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {
