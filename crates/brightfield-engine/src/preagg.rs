@@ -171,10 +171,9 @@ impl Session {
     }
 
     /// Derive / refresh cube serves scoped to `only_marks` when `Some`. Stale
-    /// serves for all subscribers are cleared cleanly without running builds
-    /// for off-screen marks, and cube pre-builds are skipped when the active
-    /// target count exceeds [`CUBE_CAP`] so earlier TEMP tables are not evicted
-    /// before execution.
+    /// serves for subscribers are cleared without building cubes for excluded
+    /// marks, and upfront cube pre-builds are skipped when active targets exceed
+    /// [`CUBE_CAP`] so earlier TEMP tables are not evicted before execution.
     pub(crate) fn preagg_prepare_for(
         &mut self,
         name: &str,

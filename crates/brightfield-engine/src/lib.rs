@@ -1732,7 +1732,7 @@ impl Session {
     }
 
     /// Apply a selection update to `selection_state` and prepare pre-aggregation
-    /// serves only for `only_marks`, deferring query execution to the caller.
+    /// serves scoped to `only_marks`, deferring query execution to the caller.
     pub fn prepare_selection_for(
         &mut self,
         name: &str,
@@ -1767,7 +1767,7 @@ impl Session {
     }
 
     /// Apply a settled navigation extent to `plot` and refresh its cube serves
-    /// only when one of `plot`'s marks is present in `only_marks`.
+    /// when one of `plot`'s marks appears in `only_marks`.
     pub fn prepare_navigation_for(
         &mut self,
         plot: &str,

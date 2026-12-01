@@ -194,9 +194,9 @@ impl Coordinator {
         self.session.interrupt_handle()
     }
 
-    /// Update the coordinator's interaction state and prepare any eligible
-    /// pre-aggregation cubes only for `only_marks`, deferring query execution
-    /// to selective presentation paths (such as wide column lists).
+    /// Update the coordinator's interaction state and prepare eligible
+    /// pre-aggregation cubes for `only_marks`, deferring query execution to
+    /// selective presentation paths (such as wide column lists).
     pub fn apply_state_for(
         &mut self,
         interaction: Interaction,

@@ -1245,7 +1245,7 @@ pub struct LiveDashboard {
     /// `None` records that no attribute stood there.
     grid_scale_saved: BTreeMap<(String, String), Option<SpecValue>>,
     /// Per-plot placement override for scoped partial composition in list/wide
-    /// grid modes. `None` composes every plot from the spec layout.
+    /// grid modes (`None` uses the full spec layout).
     plot_placements: Option<Vec<PlotPlacement>>,
     /// Uncapped per-mark SQL-keyed result cache used during scoped composition
     /// so unchanged ghost/contributor marks and previously queried visible marks
