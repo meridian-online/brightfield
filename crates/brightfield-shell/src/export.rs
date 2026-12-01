@@ -5,7 +5,7 @@
 //! `export-pdf` and `export-png` read the Parquet snapshot
 //! [`crate::protocol_panels::load`] makes. `export-data` and [`export_table`]
 //! attach the Protocol's database read-only, copy the requested table out, and
-//! detach it, so the database is never held open across exports.
+//! detach before returning so the handle is released after each export.
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
@@ -366,8 +366,9 @@ fn export_png(
 const EXPORT_ATTACHED: &str = "__export";
 
 /// The SQL that makes DuckDB's `excel` extension ready for `extensions`:
-/// `INSTALL` and `LOAD` in the full edition, and nothing in the managed one
-/// where `excel` is compiled in and `INSTALL` is refused.
+/// `INSTALL` and `LOAD` in the full edition, and an empty string in the
+/// managed one where `excel` is compiled in
+/// (`excel_load_sql_installs_only_when_installable`).
 fn excel_load_sql(extensions: brightfield_engine::Extensions) -> &'static str {
     if extensions.installs() {
         "INSTALL excel; LOAD excel;"
@@ -380,9 +381,9 @@ fn excel_load_sql(extensions: brightfield_engine::Extensions) -> &'static str {
 /// returning `out` on success.
 ///
 /// Opens an in-memory DuckDB, attaches `db` read-only, copies `table` out, and
-/// detaches before returning so `db` is never held open. For
-/// [`DataFormat::Xlsx`], checks the row count against [`XLSX_MAX_ROWS`] before
-/// loading the `excel` extension or touching `out`.
+/// detaches before returning. For [`DataFormat::Xlsx`], checks the row count
+/// against [`XLSX_MAX_ROWS`] before loading the `excel` extension or touching
+/// `out` (`export_table_refuses_a_table_over_the_sheet_limit`).
 ///
 /// # Errors
 ///
