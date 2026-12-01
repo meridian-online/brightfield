@@ -213,6 +213,29 @@ impl WindowHarness {
             });
         }
     }
+
+    fn press_key(&mut self, key: egui::Key) {
+        self.time += 0.016;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            time: Some(self.time),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(input, |ui| {
+            self.app.draw(ui);
+        });
+        self.step();
+    }
 }
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -355,6 +378,64 @@ fn enabled_window_emits_expected_events_and_leaks_no_private_sentinels() {
             );
         }
     }
+
+    win.app.shutdown_telemetry();
+}
+
+#[test]
+fn which_protocol_sheet_preserves_picker_open_how() {
+    let _guard = serial();
+    let server = CaptureServer::start();
+    let dir = tempfile::tempdir().unwrap();
+
+    // Create a two-table folder so opening it makes a multi-table Protocol reading `left.csv`.
+    let pair = dir.path().join("pair");
+    std::fs::create_dir_all(&pair).unwrap();
+    let left = pair.join("left.csv");
+    std::fs::write(&left, "id,name\n1,Ada\n2,Bo\n").unwrap();
+    std::fs::write(pair.join("right.csv"), "id,left_id\n10,1\n11,2\n").unwrap();
+
+    let cfg_dir = dir.path().join("cfg");
+    let t = telemetry_for(&cfg_dir, server.url());
+    t.opt_in().unwrap();
+    let mut win = WindowHarness::new(t, dir.path());
+
+    // First open the folder (registers the multi-table Protocol in recents).
+    win.queue.push(OpenRequest::Path(pair));
+    win.step();
+
+    // Now open `left.csv` tagged as Picker: because it belongs to a multi-table
+    // Protocol, Brightfield raises the Which Protocol sheet.
+    win.queue.push_with_how(
+        OpenRequest::Path(left),
+        brightfield_shell::telemetry::events::OpenHow::Picker,
+    );
+    win.step();
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("which-protocol"),
+        "expected Which Protocol sheet to open for a file in a multi-table Protocol"
+    );
+
+    // Choose "New Protocol" (the last row) and press Enter.
+    win.press_key(egui::Key::ArrowDown);
+    win.press_key(egui::Key::Enter);
+    win.app.telemetry().flush();
+
+    let captured = server.events();
+    let picker_csv_opens: Vec<&Value> = captured
+        .iter()
+        .filter(|e| {
+            e["event"].as_str() == Some("file_opened")
+                && e["properties"]["how"].as_str() == Some("picker")
+                && e["properties"]["format"].as_str() == Some("csv")
+        })
+        .collect();
+    assert_eq!(
+        picker_csv_opens.len(),
+        1,
+        "expected Which Protocol sheet answer to preserve how='picker', got {captured:#?}"
+    );
 
     win.app.shutdown_telemetry();
 }

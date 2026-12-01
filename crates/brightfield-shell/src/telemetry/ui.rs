@@ -13,7 +13,8 @@ pub const CARD_HEADING: &str = "Help shape Brightfield";
 /// Body copy shown on both the front-door card and the Preferences Usage section.
 pub const CARD_BODY: &str = "Send Meridian what you do here, such as which stages you use and \
     whether a chart got made, under a random ID for this Mac that isn't tied to you. Never your \
-    files, column names, data or location. Nothing is sent unless you choose Send usage.";
+    files, column names, data, or precise location (only your Mac's region setting). Nothing is \
+    sent unless you choose Send usage.";
 
 /// Label of the opt-in button.
 pub const SEND_USAGE_LABEL: &str = "Send usage";

@@ -401,18 +401,19 @@ impl Telemetry {
     /// Explorer turned usage sending off: persist `Disabled` (clearing the
     /// install ID), stop the sender worker without blocking the UI thread on
     /// an in-flight request, delete unsent queued events and crash sentinels,
-    /// and append the timestamped opt-out line to `telemetry.log`.
+    /// and append the timestamped opt-out line to `telemetry.log`. Returns an
+    /// error without mutating state or appending an opt-out line if
+    /// `preferences.json` cannot be written
+    /// (`unreadable_preferences_keeps_consent_unchanged_and_returns_error`).
     pub fn opt_out(&self) -> Result<(), String> {
         let Some(cfg) = &self.inner.config else {
             return Ok(());
         };
-        let save_result = clear_install_id_and_disable(&cfg.config_dir);
+        clear_install_id_and_disable(&cfg.config_dir)?;
 
         let worker = {
             let mut rt = self.inner.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            if save_result.is_ok() {
-                rt.cached_consent = Some(ConsentState::Disabled);
-            }
+            rt.cached_consent = Some(ConsentState::Disabled);
             if let Some(sentinel) = rt.sentinel.take() {
                 sentinel.clean_exit();
             }
@@ -433,7 +434,7 @@ impl Telemetry {
                 rt.cached_has_log = true;
             }
         }
-        save_result
+        Ok(())
     }
 
     /// Record one allowlisted usage event if consent is currently `Enabled` and

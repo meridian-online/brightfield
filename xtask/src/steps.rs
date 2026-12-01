@@ -353,7 +353,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "telemetry-docs-selftest",
-        runs: "python3 -B -m unittest scripts/test_check_telemetry.py",
+        runs: "./scripts/test_check_telemetry.py",
         only_in_ci: None,
         only_at_night: None,
         run: |c| c.python_script("scripts/test_check_telemetry.py", &[]),

@@ -588,4 +588,22 @@ fn unreadable_preferences_keeps_consent_unchanged_and_returns_error() {
         "{ not valid json"
     );
     t.shutdown();
+
+    // When preferences.json becomes unreadable after opt_in, opt_out returns
+    // Err, keeps cached consent Enabled, and writes no opt-out line to the log.
+    let dir2 = tempfile::tempdir().unwrap();
+    let t2 = Telemetry::open(test_config(dir2.path(), server.url(), false));
+    t2.opt_in().unwrap();
+    t2.record(UsageEvent::ChartExported);
+    t2.flush();
+    std::fs::write(dir2.path().join("preferences.json"), "{ corrupted").unwrap();
+
+    assert!(t2.opt_out().is_err());
+    assert_eq!(t2.cached_consent_state(), ConsentState::Enabled);
+    let log_text = std::fs::read_to_string(t2.log_path().unwrap()).unwrap();
+    assert!(
+        !log_text.contains("# sending turned off at "),
+        "failed opt_out must not write an opt-out marker to telemetry.log:\n{log_text}"
+    );
+    t2.shutdown();
 }

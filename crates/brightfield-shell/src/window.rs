@@ -2467,6 +2467,8 @@ struct WhichProtocolSheet {
     selected: usize,
     /// Where each row was drawn on the last frame.
     rows: Vec<egui::Rect>,
+    /// Arrival method of the open request that raised this sheet.
+    how: crate::telemetry::events::OpenHow,
 }
 
 /// The Which Protocol sheet's last row, which makes a new Protocol of the file as an open with no
@@ -12882,7 +12884,7 @@ impl MeridianApp {
         let mut kept: Option<(TypedAnswer, Option<String>)> = None;
         let mut where_kept: Option<String> = None;
         let mut make_in: Option<NewProtocolPlace> = None;
-        let mut which_open: Option<PathBuf> = None;
+        let mut which_open: Option<(PathBuf, crate::telemetry::events::OpenHow)> = None;
         let mut which_chart = None;
         let mut preferences_action = None;
         // The folders the Preferences sheet listed as trusted this frame, which its Remove names
@@ -13107,10 +13109,11 @@ impl MeridianApp {
                     which_protocol_body(ui, sheet)
                 });
                 if enter || shown.inner {
-                    which_open = Some(match sheet.choices.get(sheet.selected) {
+                    let target = match sheet.choices.get(sheet.selected) {
                         Some(choice) => choice.dir.clone(),
                         None => sheet.file.clone(),
-                    });
+                    };
+                    which_open = Some((target, sheet.how));
                     close = true;
                 } else {
                     close = shown.dismissed;
@@ -13280,15 +13283,11 @@ impl MeridianApp {
         if let Some(answer) = which_chart {
             self.answer_which_chart(ctx, answer);
         }
-        if let Some(path) = which_open {
+        if let Some((path, how)) = which_open {
             if path.is_dir() {
-                self.open_known(ctx, path, crate::telemetry::events::OpenHow::Recent);
+                self.open_known(ctx, path, how);
             } else {
-                self.leave_to_make_a_protocol(
-                    ctx,
-                    crate::open_queue::OpenRequest::Path(path),
-                    crate::telemetry::events::OpenHow::Recent,
-                );
+                self.leave_to_make_a_protocol(ctx, crate::open_queue::OpenRequest::Path(path), how);
             }
         }
         match make_in {
@@ -17382,6 +17381,7 @@ impl MeridianApp {
                             choices,
                             selected: 0,
                             rows: Vec::new(),
+                            how,
                         }));
                         ctx.request_repaint();
                     }
