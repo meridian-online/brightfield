@@ -314,6 +314,7 @@ impl TableSessions {
         table: &str,
         confined: bool,
         run_in_flight: bool,
+        keep_snapshot: Option<&Path>,
     ) -> bool {
         if run_in_flight {
             let lower = table.to_lowercase();
@@ -326,7 +327,7 @@ impl TableSessions {
             );
         }
         matches!(
-            self.probe_run_table_full(dir, table, confined),
+            self.probe_run_table_full(dir, table, confined, keep_snapshot),
             ProbeOutcome::Ready(_)
         )
     }
@@ -338,8 +339,9 @@ impl TableSessions {
         dir: &Path,
         table: &str,
         confined: bool,
+        keep_snapshot: Option<&Path>,
     ) -> Result<NodeRows, String> {
-        match self.probe_run_table_full(dir, table, confined) {
+        match self.probe_run_table_full(dir, table, confined, keep_snapshot) {
             ProbeOutcome::Ready(path) => Ok(NodeRows::Ready {
                 tables: vec![(table.to_string(), path)],
                 sample: false,
@@ -380,7 +382,46 @@ impl TableSessions {
         Ok(self.entries.len() - 1)
     }
 
-    fn probe_run_table_full(&self, dir: &Path, table: &str, confined: bool) -> ProbeOutcome {
+    fn snapshot_in_use(&self, snapshot: &Path, keep_snapshot: Option<&Path>) -> bool {
+        if keep_snapshot.is_some_and(|keep| same_snapshot_path(keep, snapshot)) {
+            return true;
+        }
+        self.entries
+            .iter()
+            .any(|entry| same_snapshot_path(&entry.snapshot, snapshot))
+    }
+
+    fn store_probe(
+        &self,
+        key: (PathBuf, String, bool),
+        probe: RunProbe,
+        keep_snapshot: Option<&Path>,
+    ) -> ProbeOutcome {
+        let next = probe.outcome.clone();
+        let prev = self.run_probes.borrow_mut().insert(key, probe);
+        if let Some(RunProbe {
+            outcome: ProbeOutcome::Ready(old_path),
+            ..
+        }) = prev
+        {
+            let same = matches!(
+                &next,
+                ProbeOutcome::Ready(new_path) if same_snapshot_path(new_path, &old_path)
+            );
+            if !same && !self.snapshot_in_use(&old_path, keep_snapshot) {
+                self.remove_snapshot_if_managed(&old_path);
+            }
+        }
+        next
+    }
+
+    fn probe_run_table_full(
+        &self,
+        dir: &Path,
+        table: &str,
+        confined: bool,
+        keep_snapshot: Option<&Path>,
+    ) -> ProbeOutcome {
         let lower = table.to_lowercase();
         let manifest_path = dir.join(arc::spec::MANIFEST_FILENAME);
         let manifest_stamp = stamp_of(&manifest_path);
@@ -402,49 +443,46 @@ impl TableSessions {
         }
 
         if manifest_stamp.is_none() {
-            let outcome = ProbeOutcome::NotReached(None);
-            self.run_probes.borrow_mut().insert(
+            return self.store_probe(
                 probe_key,
                 RunProbe {
                     manifest: None,
                     db_path: None,
                     db: None,
-                    outcome: outcome.clone(),
+                    outcome: ProbeOutcome::NotReached(None),
                 },
+                keep_snapshot,
             );
-            return outcome;
         }
 
         #[cfg(test)]
         self.manifest_loads.set(self.manifest_loads.get() + 1);
         let Ok(manifest) = arc::spec::Manifest::load(dir) else {
-            let outcome = ProbeOutcome::NotReached(None);
-            self.run_probes.borrow_mut().insert(
+            return self.store_probe(
                 probe_key,
                 RunProbe {
                     manifest: manifest_stamp,
                     db_path: None,
                     db: None,
-                    outcome: outcome.clone(),
+                    outcome: ProbeOutcome::NotReached(None),
                 },
+                keep_snapshot,
             );
-            return outcome;
         };
 
         let (db_path, db_usable) = resolve_database(dir, &manifest);
         let db_stamp = db_path.as_deref().and_then(stamp_of);
         if !db_usable || db_stamp.is_none() {
-            let outcome = ProbeOutcome::NotReached(None);
-            self.run_probes.borrow_mut().insert(
+            return self.store_probe(
                 probe_key,
                 RunProbe {
                     manifest: manifest_stamp,
                     db_path,
                     db: db_stamp,
-                    outcome: outcome.clone(),
+                    outcome: ProbeOutcome::NotReached(None),
                 },
+                keep_snapshot,
             );
-            return outcome;
         }
 
         let gen_dir = match self.new_export_dir(dir) {
@@ -477,16 +515,16 @@ impl TableSessions {
             }
         };
 
-        self.run_probes.borrow_mut().insert(
+        self.store_probe(
             probe_key,
             RunProbe {
                 manifest: manifest_stamp,
                 db_path,
                 db: db_stamp,
-                outcome: outcome.clone(),
+                outcome,
             },
-        );
-        outcome
+            keep_snapshot,
+        )
     }
 
     fn new_export_dir(&self, dir: &Path) -> Result<PathBuf, String> {
@@ -546,6 +584,15 @@ fn stamp_of(path: &Path) -> Option<FileStamp> {
     std::fs::metadata(path)
         .ok()
         .map(|meta| (meta.modified().ok(), meta.len()))
+}
+
+fn same_snapshot_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
 }
 
 fn resolve_database(dir: &Path, manifest: &arc::spec::Manifest) -> (Option<PathBuf>, bool) {
@@ -821,7 +868,7 @@ mod tests {
         std::fs::create_dir_all(&cold).unwrap();
         sessions.set_type_source(None, Some(cold));
 
-        assert!(sessions.has_run_table(&protocol, "out_tbl", false, false));
+        assert!(sessions.has_run_table(&protocol, "out_tbl", false, false, None));
         assert!(!protocol.join(".grid").exists());
 
         let snapshot_dir = sessions
@@ -831,8 +878,9 @@ mod tests {
             .expect("temp root created");
         assert!(snapshot_dir.exists());
 
-        let NodeRows::Ready { tables, .. } =
-            sessions.snapshot_for(&protocol, "out_tbl", false).unwrap()
+        let NodeRows::Ready { tables, .. } = sessions
+            .snapshot_for(&protocol, "out_tbl", false, None)
+            .unwrap()
         else {
             panic!("expected cached Ready snapshot");
         };
@@ -892,19 +940,23 @@ mod tests {
         let sessions = TableSessions::new();
 
         // Missing DB still caches after one manifest parse.
-        assert!(!sessions.has_run_table(&protocol, "missing", false, false));
+        assert!(!sessions.has_run_table(&protocol, "missing", false, false, None));
         assert_eq!(sessions.manifest_loads.get(), 1);
         assert_eq!(sessions.export_calls.get(), 0);
-        assert!(!sessions.has_run_table(&protocol, "missing", false, false));
+        assert!(!sessions.has_run_table(&protocol, "missing", false, false, None));
         assert_eq!(sessions.manifest_loads.get(), 1);
         assert_eq!(sessions.export_calls.get(), 0);
 
         // Creating a corrupt DB caches the resulting Err against (manifest, db) stamps.
         std::fs::write(protocol.join("local.duckdb"), b"not a duckdb database").unwrap();
-        assert!(sessions.snapshot_for(&protocol, "broken", false).is_err());
+        assert!(sessions
+            .snapshot_for(&protocol, "broken", false, None)
+            .is_err());
         assert_eq!(sessions.manifest_loads.get(), 2);
         assert_eq!(sessions.export_calls.get(), 1);
-        assert!(sessions.snapshot_for(&protocol, "broken", false).is_err());
+        assert!(sessions
+            .snapshot_for(&protocol, "broken", false, None)
+            .is_err());
         assert_eq!(sessions.manifest_loads.get(), 2);
         assert_eq!(sessions.export_calls.get(), 1);
 
@@ -920,7 +972,7 @@ mod tests {
         drop(conn);
 
         let first = sessions
-            .snapshot_for(&protocol, "uncopyable", false)
+            .snapshot_for(&protocol, "uncopyable", false, None)
             .expect("not reached cleanly");
         let NodeRows::NotReached { reasons, .. } = &first else {
             panic!("expected NotReached, got {first:?}");
@@ -929,7 +981,7 @@ mod tests {
         assert_eq!(sessions.export_calls.get(), 2);
 
         let second = sessions
-            .snapshot_for(&protocol, "uncopyable", false)
+            .snapshot_for(&protocol, "uncopyable", false, None)
             .expect("cached not reached");
         assert_eq!(second, first);
         assert_eq!(sessions.manifest_loads.get(), 3);
@@ -952,13 +1004,13 @@ mod tests {
         .unwrap();
 
         let sessions = TableSessions::new();
-        assert!(!sessions.has_run_table(&protocol, "out_tbl", false, true));
+        assert!(!sessions.has_run_table(&protocol, "out_tbl", false, true, None));
         assert_eq!(sessions.manifest_loads.get(), 0);
         assert_eq!(sessions.export_calls.get(), 0);
 
-        assert!(sessions.has_run_table(&protocol, "out_tbl", false, false));
+        assert!(sessions.has_run_table(&protocol, "out_tbl", false, false, None));
         assert_eq!(sessions.export_calls.get(), 1);
-        assert!(sessions.has_run_table(&protocol, "out_tbl", false, true));
+        assert!(sessions.has_run_table(&protocol, "out_tbl", false, true, None));
         assert_eq!(sessions.export_calls.get(), 1);
     }
 
@@ -981,14 +1033,16 @@ mod tests {
         .unwrap();
 
         let mut sessions = TableSessions::new();
-        let NodeRows::Ready { tables: t_a, .. } =
-            sessions.snapshot_for(&protocol, "out_a", false).unwrap()
+        let NodeRows::Ready { tables: t_a, .. } = sessions
+            .snapshot_for(&protocol, "out_a", false, None)
+            .unwrap()
         else {
             panic!("expected out_a Ready");
         };
         let snap_a_gen1 = t_a[0].1.clone();
-        let NodeRows::Ready { tables: t_b, .. } =
-            sessions.snapshot_for(&protocol, "out_b", false).unwrap()
+        let NodeRows::Ready { tables: t_b, .. } = sessions
+            .snapshot_for(&protocol, "out_b", false, None)
+            .unwrap()
         else {
             panic!("expected out_b Ready");
         };
@@ -1003,8 +1057,9 @@ mod tests {
         assert!(!snap_b.exists(), "unreferenced snapshot should be deleted");
 
         // Next export writes to a fresh generation path rather than overwriting `snap_a_gen1`.
-        let NodeRows::Ready { tables: t_a2, .. } =
-            sessions.snapshot_for(&protocol, "out_a", false).unwrap()
+        let NodeRows::Ready { tables: t_a2, .. } = sessions
+            .snapshot_for(&protocol, "out_a", false, None)
+            .unwrap()
         else {
             panic!("expected second out_a Ready");
         };
@@ -1012,6 +1067,123 @@ mod tests {
         assert_ne!(snap_a_gen2, snap_a_gen1);
         assert!(snap_a_gen1.is_file());
         assert!(snap_a_gen2.is_file());
+    }
+
+    #[test]
+    fn reprobing_after_stamp_change_removes_superseded_generation_folders() {
+        let tmp = TempDir::new("reprobe-prune");
+        let protocol = tmp.path().join("proto");
+        std::fs::create_dir_all(&protocol).unwrap();
+        let conn = duckdb::Connection::open(protocol.join("local.duckdb")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE out_tbl AS SELECT * FROM (VALUES (1, 10), (2, 20), (3, 30)) AS t(a, b);",
+        )
+        .unwrap();
+        drop(conn);
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: []\n",
+        )
+        .unwrap();
+
+        let mut sessions = TableSessions::new();
+        let cold = tmp.path().join("cold_ext");
+        std::fs::create_dir_all(&cold).unwrap();
+        sessions.set_type_source(None, Some(cold));
+
+        let NodeRows::Ready { tables: first, .. } = sessions
+            .snapshot_for(&protocol, "out_tbl", false, None)
+            .unwrap()
+        else {
+            panic!("expected Ready gen1");
+        };
+        let gen1 = first[0].1.clone();
+        let gen1_dir = gen1.parent().unwrap().to_path_buf();
+        let cache_dir = gen1_dir.parent().unwrap().to_path_buf();
+        assert!(gen1.is_file());
+
+        // Change manifest size so stamp changes without a run landing; repeated re-probes prune old `gen-*`.
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: [] # edited\n",
+        )
+        .unwrap();
+        let NodeRows::Ready { tables: second, .. } = sessions
+            .snapshot_for(&protocol, "out_tbl", false, None)
+            .unwrap()
+        else {
+            panic!("expected Ready gen2");
+        };
+        let gen2 = second[0].1.clone();
+        assert_ne!(gen2, gen1);
+        assert!(gen2.is_file());
+        assert!(
+            !gen1_dir.exists(),
+            "superseded unreferenced generation folder {} was not pruned",
+            gen1_dir.display()
+        );
+        let dirs: Vec<_> = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(dirs, vec![gen2.parent().unwrap().to_path_buf()]);
+
+        // A snapshot still passed as `keep_snapshot` stays on disk across stamp change.
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: [] # kept\n",
+        )
+        .unwrap();
+        assert!(sessions.has_run_table(&protocol, "out_tbl", false, false, Some(&gen2)));
+        assert!(gen2.is_file(), "kept snapshot must remain on disk");
+        let NodeRows::Ready { tables: third, .. } = sessions
+            .snapshot_for(&protocol, "out_tbl", false, Some(&gen2))
+            .unwrap()
+        else {
+            panic!("expected cached Ready gen3");
+        };
+        let gen3 = third[0].1.clone();
+        assert!(gen3.is_file());
+
+        // A snapshot referenced by a cached `SessionEntry` also stays on disk across stamp change.
+        let key_gen3 = test_key("out_tbl", &gen3);
+        sessions.session_for(&key_gen3, &gen3).expect("cache gen3");
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: [] # cached\n",
+        )
+        .unwrap();
+        let NodeRows::Ready { tables: fourth, .. } = sessions
+            .snapshot_for(&protocol, "out_tbl", false, None)
+            .unwrap()
+        else {
+            panic!("expected Ready gen4");
+        };
+        let gen4 = fourth[0].1.clone();
+        assert!(
+            gen3.is_file(),
+            "snapshot referenced by cached SessionEntry must stay on disk"
+        );
+        // Once `SessionEntry` no longer pins anything and the table is dropped, the active Ready
+        // snapshot (`gen4`) is removed when replaced by `NotReached`.
+        sessions.entries.clear();
+        let conn = duckdb::Connection::open(protocol.join("local.duckdb")).unwrap();
+        conn.execute_batch("DROP TABLE out_tbl;").unwrap();
+        drop(conn);
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: [] # dropped\n",
+        )
+        .unwrap();
+        let after_drop = sessions
+            .snapshot_for(&protocol, "out_tbl", false, None)
+            .unwrap();
+        assert!(matches!(after_drop, NodeRows::NotReached { .. }));
+        assert!(
+            !gen4.exists(),
+            "old Ready snapshot should be cleaned up once table is no longer Ready"
+        );
     }
 
     #[test]

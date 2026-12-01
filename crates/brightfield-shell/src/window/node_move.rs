@@ -396,7 +396,9 @@ impl MeridianApp {
             )?
         } else {
             // Ran step tables snapshot outside the Protocol folder cleanly.
-            self.table_sessions.snapshot_for(&dir, &label, confined)?
+            let keep = self.moved.as_ref().map(|m| m.rows.clone());
+            self.table_sessions
+                .snapshot_for(&dir, &label, confined, keep.as_deref())?
         };
         // A copy that sampled no source holds whole rows, and is no sample.
         let sample = landed.map(|(_, urls)| urls).filter(|urls| !urls.is_empty());

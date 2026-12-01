@@ -1507,6 +1507,20 @@ impl LiveDashboard {
         news
     }
 
+    /// Whether this dashboard's live spec is currently shaped as the uniform
+    /// stacked single-column `vconcat` created by [`Self::set_column_stack`].
+    #[must_use]
+    pub(crate) fn is_column_stacked(&self) -> bool {
+        let Some(Component::VConcat(col)) = self.spec.root.as_ref() else {
+            return false;
+        };
+        col.items.len() >= 2
+            && col
+                .items
+                .iter()
+                .all(|item| matches!(item, Component::Plot(_)))
+    }
+
     /// Reshape a multi-plot generated dashboard between its hero-plus-column
     /// `hconcat` layout and a uniform single `vconcat` of the plots (including
     /// plot 0) so columns mode over tables without a separate hero pane shows
@@ -2294,6 +2308,45 @@ fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component>
             ],
         }))
     }
+}
+
+/// Map a plot path from the stacked `vconcat` column form back to its
+/// canonical unstacked `hconcat` plot path.
+#[must_use]
+pub(crate) fn canonical_path_for_stacked(path: &str) -> String {
+    let Some(idx_str) = path
+        .strip_prefix("root/vconcat[")
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
+        return path.to_string();
+    };
+    let Ok(index) = idx_str.parse::<usize>() else {
+        return path.to_string();
+    };
+    if index == 0 {
+        "root/hconcat[0]/vconcat[0]".to_string()
+    } else {
+        format!("root/hconcat[2]/vconcat[{}]", index - 1)
+    }
+}
+
+/// Map a plot path from the canonical unstacked `hconcat` form to the live
+/// stacked `vconcat` plot path when [`LiveDashboard::is_column_stacked`] holds.
+#[must_use]
+pub(crate) fn stacked_path_for_canonical(path: &str) -> String {
+    if path == "root/hconcat[0]/vconcat[0]" {
+        return "root/vconcat[0]".to_string();
+    }
+    let Some(idx_str) = path
+        .strip_prefix("root/hconcat[2]/vconcat[")
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
+        return path.to_string();
+    };
+    let Ok(index) = idx_str.parse::<usize>() else {
+        return path.to_string();
+    };
+    format!("root/vconcat[{}]", index + 1)
 }
 
 /// The spacer that holds the hero short of the page's height, in a spec shaped

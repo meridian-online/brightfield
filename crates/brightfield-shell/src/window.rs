@@ -19804,11 +19804,13 @@ impl MeridianApp {
         if !model.is_typed(&step.name) {
             if let Some(source) = model.source() {
                 let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+                let keep = self.moved_rows().map(|(path, _)| path);
                 if self.table_sessions.has_run_table(
                     &source.dir,
                     &step.name,
                     confined,
                     self.run_in_progress(),
+                    keep,
                 ) {
                     return None;
                 }
