@@ -127,7 +127,7 @@ fn runnable_shapes_succeed_and_only_refused_fails_order_validation() {
         "change_before_create should fail at execution when orders does not exist"
     );
     assert!(
-        !change_stderr.contains("produced by later step"),
+        !change_stderr.contains("dependency order violation"),
         "change_before_create must not be refused for dependency order: {change_stderr}"
     );
     assert!(
@@ -146,10 +146,11 @@ fn runnable_shapes_succeed_and_only_refused_fails_order_validation() {
         "refused fixture must be refused by the pinned arc"
     );
     assert!(
-        refused_stderr.contains("summarise_orders")
-            && refused_stderr.contains("orders")
-            && refused_stderr.contains("load_orders"),
-        "refused stderr should name the reader, asset and later producer: {refused_stderr}"
+        refused_stderr.contains(
+            "dependency order violation: step 'summarise_orders' reads asset 'orders' \
+             but 'orders' is produced by step 'load_orders'"
+        ),
+        "refused stderr should report the dependency order violation: {refused_stderr}"
     );
     assert!(
         !refused_dir.path().join("build/.arcform/runs").exists(),
