@@ -1442,7 +1442,7 @@ pub enum OwnKind {
 
 /// The own-files Protocol `path` names, the folder itself or its `arcform.yaml`, with its shape:
 /// `None` unless the folder holds a manifest and the record of the sources an open found
-/// ([`SOURCES_FILE`]), which [`create_empty`] and an open of files write and an agent's Protocol
+/// (`SOURCES_FILE`), which [`create_empty`] and an open of files write and an agent's Protocol
 /// or a shipped start does not
 /// (`a_model_file_without_a_record_of_sources_is_not_listed`).
 ///

@@ -120,9 +120,9 @@ impl MarkLower for SimpleLowerer {
 /// Two paths, chosen by whether `fill` (or else `r`) is an aggregate.
 ///
 /// **An aggregate** groups in SQL. With no key declared for the mark's table
-/// in [`LowerCtx::geometry_keys`], [`portable_geo_plan`] groups the rows by
+/// in [`LowerCtx::geometry_keys`], `portable_geo_plan` groups the rows by
 /// their geometry and leaves out rows whose geometry is null. With one,
-/// [`keyed_geo_plan`] groups the rows by the key and attaches each shape from
+/// `keyed_geo_plan` groups the rows by the key and attaches each shape from
 /// the shapes table.
 ///
 /// **No aggregate** keeps the row-level form, a near-clone of

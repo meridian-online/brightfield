@@ -580,7 +580,7 @@ pub fn point_map_tile(lon: &str, lat: &str, indent: usize) -> String {
 
 /// The option a point map is built with when the Protocol it reads holds the
 /// countries table ([`crate::boundaries::COUNTRIES`]): the map then draws them
-/// behind its points ([`backdrop_layer`]).
+/// behind its points (`backdrop_layer`).
 ///
 /// An option no control declares, so the chart pane never shows it: the
 /// generator sets it from what the Protocol holds, and a map built without it
@@ -661,7 +661,7 @@ pub const POINT_MAP_PROJECTION: &str = "equirectangular";
 /// shares its box out by. See [`crate::dashboard::HERO_WIDTH`].
 ///
 /// With `backdrop` the countries are drawn first, behind both dot layers
-/// ([`backdrop_layer`]); its value is whether the points reach below
+/// (`backdrop_layer`); its value is whether the points reach below
 /// [`ANTARCTIC_LATITUDE`].
 #[must_use]
 pub fn point_map_tile_sized(
@@ -761,12 +761,12 @@ fn choropleth() -> ChartKind<String> {
 }
 
 /// A choropleth over the join `join` as a self-contained block: one plot of
-/// the countries behind ([`backdrop_layer`], Antarctica left out), then a
+/// the countries behind (`backdrop_layer`, Antarctica left out), then a
 /// `geo` layer over the joined table filled by its rows through the page's
 /// selection, Antarctica left out of it too by the same filter on the join's
 /// key, which Brightfield's lowering applies to the shapes as well. The layer
 /// is filled by a count, or by the sum of `measure` when one is given, with a
-/// tip, and a `select: toggle` into [`SELECTION`].
+/// tip, and a `select: toggle` into `SELECTION`.
 ///
 /// The block writes no attribute of Brightfield's own, but only Brightfield
 /// draws it: the joined table holds each row's code and not its outline, which
@@ -830,7 +830,7 @@ pub struct ChoroplethOffer {
 const CHOROPLETH_COMMAND: &str = "A choropleth";
 
 /// The choropleth offered over a table of `columns`, or `None` when no column
-/// holds countries ([`crate::dashboard::country_column`]).
+/// holds countries (`crate::dashboard::country_column`).
 ///
 /// `protocol` is the folder of the Protocol the table is in, when it is one a
 /// form may add a step to, as a Save records a form's step into. With none,
