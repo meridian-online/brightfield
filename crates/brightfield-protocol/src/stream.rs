@@ -116,7 +116,7 @@ impl StreamState {
             };
             let is_terminal = state != "running";
             let duration_ms = if is_terminal {
-                millis(raw.duration_sec)
+                crate::contract_graph::millis(raw.duration_sec)
                     .or_else(|| elapsed_ms(started_ts.as_deref(), raw.ts.as_deref()))
             } else {
                 None
@@ -137,14 +137,6 @@ impl StreamState {
         }
         false
     }
-}
-
-/// A recorded number of seconds as whole milliseconds; `None` for missing,
-/// negative or non-finite values.
-fn millis(seconds: Option<f64>) -> Option<u64> {
-    let seconds = seconds.filter(|s| s.is_finite() && *s >= 0.0)?;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Some((seconds * 1000.0).round() as u64)
 }
 
 /// Milliseconds from `started` to `finished`, when both parse as RFC 3339

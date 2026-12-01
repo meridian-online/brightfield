@@ -7171,7 +7171,7 @@ fn status_word(s: SeamStatus) -> &'static str {
 /// completion, so real runs produce `"{step} · {word}"` until `arc` emits
 /// timing on the stream).
 ///
-/// Uses [`status_word`] for the state word and [`crate::spine::duration_text`]
+/// Uses `status_word` for the state word and [`crate::spine::duration_text`]
 /// for the duration. Returns `None` while the step is still `"running"`.
 #[must_use]
 pub fn format_step_line(
