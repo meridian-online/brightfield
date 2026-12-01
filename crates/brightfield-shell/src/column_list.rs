@@ -33,6 +33,8 @@ const LINE_FONT_SIZE: f32 = typography::UI_SIZE - 1.0;
 /// Per-column tile metadata indexed by column name for [`draw_column_list`].
 #[derive(Clone, Debug)]
 pub struct TileEntry<'a> {
+    /// 1-based sequence index in the source table (`None` uses `column_index + 1`).
+    pub source_index: Option<usize>,
     /// Index of the column's plot in [`crate::app::ChartDoc::composed`], if a
     /// live tile was generated for it.
     pub plot_index: Option<usize>,
@@ -55,6 +57,7 @@ pub struct TileEntry<'a> {
 impl Default for TileEntry<'_> {
     fn default() -> Self {
         Self {
+            source_index: None,
             plot_index: None,
             heading: None,
             glyph: "",
@@ -299,6 +302,33 @@ pub fn plan_list_layout(
     }
 }
 
+/// Compute vertical scroll reach for a list viewport of `size` points without
+/// allocating per-line items.
+#[must_use]
+pub(crate) fn list_scroll_reach(
+    size: egui::Vec2,
+    columns: &[ColumnProfile],
+    order: &[usize],
+    open: &BTreeSet<String>,
+) -> f32 {
+    let width = size.x.max(0.0);
+    let height = size.y.max(0.0);
+    let heading_h = HEADING_HEIGHT.min(height);
+    let list_h = (height - heading_h).max(0.0);
+    let row_h = row_height_for_width(width);
+    let mut cursor = 0.0_f32;
+    for &col_idx in order {
+        let Some(profile) = columns.get(col_idx) else {
+            continue;
+        };
+        cursor += LINE_HEIGHT;
+        if open.contains(&profile.name) {
+            cursor += row_h;
+        }
+    }
+    (cursor - list_h).max(0.0)
+}
+
 /// Recorded geometry of a single painted 30-point column line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListLineDrawn {
@@ -503,6 +533,33 @@ pub fn draw_column_list_at(
     mode: Mode,
 ) -> ListDraw {
     let plan = plan_list_layout(rect, columns, order, open, scroll);
+    draw_column_list_planned(
+        ui,
+        &plan,
+        columns,
+        tiles,
+        open,
+        sort,
+        scale,
+        brush_enabled,
+        mode,
+    )
+}
+
+/// Draw the sortable heading strip and scrollable column list from a
+/// precomputed [`ListPlan`], returning [`ListOutcome`] and [`ColumnListDrawn`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_column_list_planned(
+    ui: &mut egui::Ui,
+    plan: &ListPlan,
+    columns: &[ColumnProfile],
+    tiles: &TileIndex<'_>,
+    open: &mut BTreeSet<String>,
+    sort: GridSort,
+    scale: GridScale,
+    brush_enabled: bool,
+    mode: Mode,
+) -> ListDraw {
     let (heading, clicked_sort) =
         draw_heading_strip_recorded(ui, plan.heading_rect, &SORT_FIELDS, sort, mode);
 
@@ -634,7 +691,10 @@ pub fn draw_column_list_at(
             let primary_ink = chrome::colour(sem.text.primary);
             let numeric_like = profile.moments.is_some() || profile.temporal.is_some();
 
-            let index_text = format!("{}", item.column_index + 1);
+            let sequence_index = entry
+                .and_then(|e| e.source_index)
+                .unwrap_or(item.column_index + 1);
+            let index_text = format!("{sequence_index}");
             paint_fitted_text(
                 &line_painter,
                 item.slots.index,
@@ -702,7 +762,7 @@ pub fn draw_column_list_at(
 
             drawn_lines.push(ListLineDrawn {
                 column: profile.name.clone(),
-                index: item.column_index + 1,
+                index: sequence_index,
                 line_rect: item.line_rect,
                 index_rect: item.slots.index,
                 glyph_rect: item.slots.glyph,
@@ -1057,5 +1117,62 @@ mod tests {
             text_ink::collision_report(&ctx, "column_list narrow 340pt"),
             None
         );
+    }
+
+    #[test]
+    fn source_index_override_keeps_unshifted_sequence_numbers() {
+        let cols = vec![
+            numeric_profile("first", 1.0, 2.0, 3.0),
+            numeric_profile("third", 10.0, 20.0, 30.0),
+        ];
+        let mut tiles = TileIndex::new();
+        tiles.insert(
+            "first",
+            TileEntry {
+                source_index: Some(1),
+                plot_index: Some(1),
+                glyph: "#",
+                ..Default::default()
+            },
+        );
+        tiles.insert(
+            "third",
+            TileEntry {
+                source_index: Some(3),
+                plot_index: Some(2),
+                glyph: "#",
+                ..Default::default()
+            },
+        );
+        let order = [0, 1];
+        let mut open = BTreeSet::new();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 320.0));
+        let ctx = egui::Context::default();
+        let mut drawn = None;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ui| {
+                drawn = Some(draw_column_list_at(
+                    ui,
+                    rect,
+                    &cols,
+                    &tiles,
+                    &order,
+                    &mut open,
+                    GridSort::default(),
+                    GridScale::Auto,
+                    false,
+                    0.0,
+                    Mode::Light,
+                ));
+            },
+        );
+        let drawn = drawn.expect("drawn").drawn;
+        assert_eq!(drawn.lines.len(), 2);
+        assert_eq!(drawn.lines[0].index, 1);
+        assert_eq!(drawn.lines[1].index, 3);
     }
 }

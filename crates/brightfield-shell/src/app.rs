@@ -5129,13 +5129,24 @@ impl ChartDoc {
         self.column_tile_height = height;
     }
 
+    /// Whether this document is a live generated tile grid rather than a
+    /// non-tile, saved `drawn_over`, or historical `version_shown` view.
+    #[must_use]
+    pub(crate) fn supports_plot_placements(&self) -> bool {
+        !self.tile_columns.is_empty() && self.drawn_over.is_none() && self.version_shown.is_none()
+    }
+
     /// Set partial/re-homed per-plot placements for scoped list/wide-grid
     /// compositions (`None` restores standard full composition).
     pub(crate) fn set_plot_placements(
         &mut self,
         placements: Option<Vec<crate::pipeline::PlotPlacement>>,
     ) {
-        self.plot_placements = placements;
+        self.plot_placements = if self.supports_plot_placements() {
+            placements
+        } else {
+            None
+        };
     }
 
     /// Window-space rect where plot `index` is drawn, respecting per-plot
@@ -5244,11 +5255,13 @@ impl ChartDoc {
     /// any prior transient overrides without mutating saved specs or pending edits.
     pub fn sync_grid_scales(&mut self, view: Option<(GridScale, usize, &[ColumnProfile])>) -> bool {
         if self.drawn_over.is_some() || self.version_shown.is_some() {
+            self.plot_placements = None;
             return false;
         }
         if view.is_none() && self.tile_columns.len() <= crate::pipeline::WIDE_GRID_TILE_LIMIT {
             self.plot_placements = None;
         } else if view.is_some() && self.tile_columns.is_empty() {
+            self.plot_placements = None;
             return false;
         }
         let Some(live) = self.live.as_mut() else {
@@ -6601,5 +6614,44 @@ vconcat:
             ShelfChannels::of_plot(saved_plot).map(|c| c.colour),
             Some(Binding::Column("income".to_string()))
         );
+    }
+
+    #[test]
+    fn sync_grid_scales_clears_plot_placements_when_drawn_over_version_or_tiles_disallow() {
+        let mut doc = ChartDoc::empty();
+        doc.plot_placements = Some(vec![crate::pipeline::PlotPlacement::Hero]);
+        assert!(!doc.supports_plot_placements());
+        assert!(!doc.sync_grid_scales(None));
+        assert!(doc.plot_placements.is_none());
+
+        doc.tile_columns = vec![crate::one_step::facts_of_column(
+            &brightfield_engine::ColumnProfile {
+                name: "x".to_string(),
+                type_name: "DOUBLE".to_string(),
+                non_null: 10,
+                nulls: 0,
+                distinct: 5,
+                min: None,
+                max: None,
+                semantic: brightfield_engine::SemanticType::NotAsked,
+                temporal: None,
+                top: None,
+                moments: None,
+            },
+        )];
+        assert!(doc.supports_plot_placements());
+        doc.set_plot_placements(Some(vec![crate::pipeline::PlotPlacement::Hero]));
+        assert!(doc.plot_placements.is_some());
+
+        doc.drawn_over = Some(crate::dashboard_file::DrawnOver {
+            charts_dir: std::path::PathBuf::new(),
+            rows: Vec::new(),
+        });
+        assert!(!doc.supports_plot_placements());
+        assert!(!doc.sync_grid_scales(None));
+        assert!(doc.plot_placements.is_none());
+
+        doc.set_plot_placements(Some(vec![crate::pipeline::PlotPlacement::Hero]));
+        assert!(doc.plot_placements.is_none());
     }
 }

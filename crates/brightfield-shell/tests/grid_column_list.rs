@@ -896,3 +896,211 @@ fn a_fresh_documents_columns_view_opens_on_the_list() {
     assert_eq!(proto_live.list().lines.len(), 9);
     assert_eq!(files_under(&folder), before);
 }
+
+#[test]
+fn an_authored_and_versioned_dashboard_with_over_24_plots_composes_all_plots() {
+    use brightfield_protocol::chart_history::LocalHistory;
+    use brightfield_protocol::HistoryStore;
+    use brightfield_workbench::arrangement::LEDGER_RAIL;
+    use std::fmt::Write as _;
+
+    hermetic_home();
+    let dir = TempDir::new("over-24-authored-versioned");
+
+    // 1. Authored multi-plot dashboard with 26 plots (`tile_columns().is_empty()`).
+    let authored_path = dir.0.join("authored_26.yaml");
+    let data_rel = housing_csv();
+    let cols = [
+        "longitude",
+        "latitude",
+        "house_age",
+        "avg_rooms",
+        "avg_bedrooms",
+        "population",
+        "median_income",
+        "median_house_value",
+    ];
+    let mut yaml = format!(
+        "data:\n  housing:\n    file: \"{}\"\nvconcat:\n",
+        data_rel.display()
+    );
+    for row in 0..5 {
+        yaml.push_str("  - hconcat:\n");
+        let count = if row < 4 { 5 } else { 6 };
+        for col in 0..count {
+            let idx = row * 5 + col;
+            let field = cols[idx % cols.len()];
+            let _ = writeln!(
+                yaml,
+                "      - plot:\n          - mark: rectY\n            data: {{ from: housing }}\n            x: {{ bin: {field} }}\n            y: {{ count: }}\n        width: 240\n        height: 180"
+            );
+        }
+    }
+    std::fs::write(&authored_path, yaml).expect("authored spec writes");
+
+    let authored_boot =
+        Boot::open(&authored_path.to_string_lossy(), Flow::Vertical, None).expect("authored opens");
+    let mut authored = Live {
+        app: MeridianApp::headless(authored_boot, Mode::Light),
+        ctx: egui::Context::default(),
+        screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1400.0)),
+    };
+    authored.settle();
+
+    assert!(authored.doc().tile_columns().is_empty());
+    assert_eq!(authored.doc().composed.plots.len(), 26);
+    for (i, plot) in authored.doc().composed.plots.iter().enumerate() {
+        assert!(
+            plot.rect.width > 1.0 && plot.rect.height > 1.0,
+            "authored plot {i} truncated to zero rect: {:?}",
+            plot.rect
+        );
+    }
+
+    // 2. Saved version (`version_shown.is_some()`) on a 26-column generated dashboard.
+    let folder = dir.0.join("wide-versions");
+    std::fs::create_dir_all(&folder).expect("wide folder");
+    let wide_csv = folder.join("wide_26.csv");
+    let mut csv = String::new();
+    for c in 0..26 {
+        if c > 0 {
+            csv.push(',');
+        }
+        let _ = write!(csv, "c{c:02}");
+    }
+    csv.push('\n');
+    for r in 0..40 {
+        for c in 0..26 {
+            if c > 0 {
+                csv.push(',');
+            }
+            let val = f64::from((r * (c + 3) + c * 7) % 100) + f64::from(r) * 0.5;
+            let _ = write!(csv, "{val:.1}");
+        }
+        csv.push('\n');
+    }
+    std::fs::write(&wide_csv, csv).expect("wide csv writes");
+
+    let history_root = dir.0.join(".arcform").join("history");
+    let wide_boot = Boot::data_file(&wide_csv.to_string_lossy()).expect("wide data opens");
+    let mut versioned = Live {
+        app: MeridianApp::headless(wide_boot, Mode::Light)
+            .keeping_history(Some(HistoryStore::At(history_root.clone()))),
+        ctx: egui::Context::default(),
+        screen: TRANSPOSED_SCREEN,
+    };
+    versioned.settle();
+
+    let manifest = versioned
+        .app
+        .save_protocol(&versioned.ctx)
+        .expect("protocol saves")
+        .expect("manifest path");
+    let chart_file = manifest
+        .parent()
+        .expect("protocol folder")
+        .join("dashboards")
+        .join("wide_26.yaml");
+    let saved_yaml = std::fs::read_to_string(&chart_file).expect("saved dashboard reads");
+    let previous_yaml = saved_yaml.replacen("c00", "c00 prior", 1);
+    LocalHistory::at_root(&history_root)
+        .record_checkpoint_for_file(&chart_file, &previous_yaml)
+        .expect("version records");
+    versioned.app.chart_doc_mut().versions_mut().invalidate();
+
+    let versions_tab = versioned
+        .app
+        .rail_name_rect(LEDGER_RAIL, 2)
+        .expect("Versions tab rect")
+        .center();
+    versioned.click(versions_tab);
+    let versions_panel = versioned
+        .app
+        .region_rect(LEDGER_RAIL)
+        .expect("ledger rail rect")
+        .center();
+    versioned.click(versions_panel);
+    assert!(versioned.app.chart_doc_mut().move_version_cursor(true));
+    assert!(versioned.doc().shown_version().is_some());
+    versioned.settle();
+    assert!(
+        versioned.doc().shown_version().is_some(),
+        "Versions focus should keep version preview active across frames"
+    );
+
+    assert_eq!(versioned.doc().composed.plots.len(), 26);
+    for (i, plot) in versioned.doc().composed.plots.iter().enumerate() {
+        assert!(
+            plot.rect.width > 1.0 && plot.rect.height > 1.0,
+            "versioned plot {i} in Rows truncated to zero rect: {:?}",
+            plot.rect
+        );
+    }
+
+    // Leave version preview, switch to List, then focus Versions and preview the version in List mode.
+    versioned.app.chart_doc_mut().return_to_now();
+    versioned.settle();
+    versioned.throw(GridLayout::List);
+    let versions_panel = versioned
+        .app
+        .region_rect(LEDGER_RAIL)
+        .expect("ledger rail rect")
+        .center();
+    versioned.click(versions_panel);
+    assert!(versioned.app.chart_doc_mut().move_version_cursor(true));
+    versioned.settle();
+    assert!(versioned.doc().shown_version().is_some());
+
+    assert_eq!(versioned.doc().composed.plots.len(), 26);
+    for (i, plot) in versioned.doc().composed.plots.iter().enumerate() {
+        assert!(
+            plot.rect.width > 1.0 && plot.rect.height > 1.0,
+            "versioned plot {i} in List truncated to zero rect: {:?}",
+            plot.rect
+        );
+    }
+}
+
+#[test]
+fn unpaired_hero_column_preserves_true_source_sequence_indices() {
+    let dir = TempDir::new("unpaired-hero-seq");
+    let csv = dir.0.join("unpaired.csv");
+    let mut text = String::from("lead_const,hero_metric,third_metric,fourth_category\n");
+    for i in 0..40 {
+        let hero = 10.0 + f64::from(i) * 1.5;
+        let third = 500.0 + f64::from(i * 4);
+        let fourth = match i % 4 {
+            0 => "north",
+            1 => "south",
+            2 => "east",
+            _ => "west",
+        };
+        text.push_str(&format!("constant,{hero:.1},{third:.1},{fourth}\n"));
+    }
+    std::fs::write(&csv, text).expect("unpaired csv writes");
+
+    let mut live = Live::open_path(&csv, TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+
+    let list = live.list().clone();
+    let names: Vec<&str> = list.lines.iter().map(|l| l.column.as_str()).collect();
+    let indices: Vec<usize> = list.lines.iter().map(|l| l.index).collect();
+    assert_eq!(names, vec!["lead_const", "third_metric", "fourth_category"]);
+    assert_eq!(indices, vec![1, 3, 4]);
+
+    let shapes = live.run_shapes(vec![Vec::new()]);
+    let mut painted = Vec::new();
+    for s in &shapes {
+        collect_texts(&s.shape, &mut painted);
+    }
+    for (line, expected) in list.lines.iter().zip(["1", "3", "4"]) {
+        assert!(
+            painted
+                .iter()
+                .any(|(t, r)| t == expected && line.index_rect.intersects(*r)),
+            "expected painted index {expected:?} in {:?} for {}",
+            line.index_rect,
+            line.column
+        );
+    }
+}

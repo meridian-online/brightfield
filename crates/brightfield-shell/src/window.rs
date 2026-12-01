@@ -9368,17 +9368,15 @@ impl MeridianApp {
                                 };
                                 let open_columns =
                                     node_grid_open_columns.entry(node_key).or_default();
-                                let (profiles, tile_indices) =
-                                    columns_pane_profiles(&charts.doc, skip, &held_table);
-                                let order = crate::column_order::ordered(&profiles, grid_sort);
-                                let reach = crate::column_list::plan_list_layout(
-                                    rows_body,
-                                    &profiles,
+                                let columns = columns_pane_profiles(&charts.doc, skip, &held_table);
+                                let order =
+                                    crate::column_order::ordered(&columns.profiles, grid_sort);
+                                let reach = crate::column_list::list_scroll_reach(
+                                    rows_body.size(),
+                                    &columns.profiles,
                                     &order,
                                     open_columns,
-                                    0.0,
-                                )
-                                .scroll_reach;
+                                );
                                 let over_grid = ui.rect_contains_pointer(rows_body);
                                 charts.doc.wheel_taken = over_grid;
                                 let latched = charts.doc.gesture_latched;
@@ -9392,25 +9390,18 @@ impl MeridianApp {
                                 }
                                 let plan = crate::column_list::plan_list_layout(
                                     rows_body,
-                                    &profiles,
+                                    &columns.profiles,
                                     &order,
                                     open_columns,
                                     canvas_scroll,
                                 );
-                                let plot_len = charts
-                                    .doc
-                                    .composed
-                                    .plots
-                                    .len()
-                                    .max(charts.doc.tile_columns().len());
-                                let (_, placements) = build_list_placements(
-                                    plot_len,
+                                let (rehomed, placements) = list_rehomed_and_placements(
+                                    &charts.doc,
                                     false,
-                                    &tile_indices,
+                                    &columns.tile_indices,
                                     &plan,
-                                    true,
                                 );
-                                charts.doc.set_plot_placements(Some(placements));
+                                charts.doc.set_plot_placements(placements);
                                 if charts.doc.set_column_stack(!has_map_hero) {
                                     ui.ctx().request_repaint();
                                 }
@@ -9437,8 +9428,11 @@ impl MeridianApp {
                                     canvas_scroll,
                                     grid_scale,
                                     grid_sort,
-                                    skip,
-                                    &held_table,
+                                    PreparedList {
+                                        columns: &columns,
+                                        plan: &plan,
+                                        rehomed,
+                                    },
                                     open_columns,
                                     true,
                                     &mut requests,
@@ -9474,13 +9468,13 @@ impl MeridianApp {
                                 if !latched {
                                     canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
                                 }
-                                let (profiles, tile_indices) =
-                                    columns_pane_profiles(&charts.doc, skip, &held_table);
-                                let order = crate::column_order::ordered(&profiles, grid_sort);
+                                let columns = columns_pane_profiles(&charts.doc, skip, &held_table);
+                                let order =
+                                    crate::column_order::ordered(&columns.profiles, grid_sort);
                                 let charts_placements = build_charts_placements(
                                     &charts.doc,
                                     false,
-                                    &tile_indices,
+                                    &columns.tile_indices,
                                     &order,
                                     rows_body,
                                     canvas_scroll,
@@ -9512,8 +9506,7 @@ impl MeridianApp {
                                     canvas_scroll,
                                     grid_scale,
                                     grid_sort,
-                                    skip,
-                                    &held_table,
+                                    &columns,
                                     &mut requests,
                                     affordances,
                                 )
@@ -9553,17 +9546,9 @@ impl MeridianApp {
                                 ..CanvasPanes::default()
                             };
                         } else {
-                            let plot_len = charts
-                                .doc
-                                .composed
-                                .plots
-                                .len()
-                                .max(charts.doc.tile_columns().len());
                             charts
                                 .doc
-                                .set_plot_placements(crate::pipeline::wide_hero_placements(
-                                    plot_len, false,
-                                ));
+                                .set_plot_placements(wide_hero_placements_for(&charts.doc, false));
                             if charts.doc.set_column_stack(false) {
                                 ui.ctx().request_repaint();
                             }
@@ -9687,29 +9672,24 @@ impl MeridianApp {
                             let rects = canvas_pane_rects(body, split);
                             let inset =
                                 chrome::header_band_height() + 2.0 * chrome::pane_content_inset();
-                            let (floor, reach) = if transposed {
+                            let ((floor, reach), prepared_list) = if transposed {
                                 let pane_w = (rects.grid.width()
                                     - 2.0 * chrome::pane_content_inset())
                                 .max(1.0);
                                 let rows_room = (rects.grid.height() - inset).max(0.0);
                                 if drawn_layout == crate::app::GridLayout::List {
                                     charts.doc.set_column_tile_height(None);
-                                    let (profiles, _) =
+                                    let columns =
                                         columns_pane_profiles(&charts.doc, 1, &held_table);
-                                    let order = crate::column_order::ordered(&profiles, grid_sort);
-                                    let list_rect = egui::Rect::from_min_size(
-                                        egui::Pos2::ZERO,
+                                    let order =
+                                        crate::column_order::ordered(&columns.profiles, grid_sort);
+                                    let reach = crate::column_list::list_scroll_reach(
                                         egui::vec2(pane_w, rows_room),
-                                    );
-                                    let reach = crate::column_list::plan_list_layout(
-                                        list_rect,
-                                        &profiles,
+                                        &columns.profiles,
                                         &order,
                                         &dashboard_open_columns,
-                                        0.0,
-                                    )
-                                    .scroll_reach;
-                                    (0.0, reach)
+                                    );
+                                    ((0.0, reach), Some((columns, order)))
                                 } else {
                                     let row_count = transposed_row_count(
                                         charts.doc.tile_columns(),
@@ -9723,10 +9703,10 @@ impl MeridianApp {
                                     let reach = crate::column_rows::scroll_reach(
                                         pane_w, rows_room, row_count,
                                     );
-                                    (min_page, reach)
+                                    ((min_page, reach), None)
                                 }
                             } else {
-                                (0.0, 0.0)
+                                ((0.0, 0.0), None)
                             };
                             charts.doc.set_min_page_height(floor);
                             // **The wheel belongs to the pane under the
@@ -9796,6 +9776,7 @@ impl MeridianApp {
                                     drawn_layout,
                                     grid_scale,
                                     grid_sort,
+                                    prepared_list,
                                     &mut dashboard_open_columns,
                                     hero_head,
                                     grid_head,
@@ -9884,17 +9865,9 @@ impl MeridianApp {
                                 ui.ctx().request_repaint();
                             }
                         } else {
-                            let plot_len = charts
-                                .doc
-                                .composed
-                                .plots
-                                .len()
-                                .max(charts.doc.tile_columns().len());
                             charts
                                 .doc
-                                .set_plot_placements(crate::pipeline::wide_hero_placements(
-                                    plot_len, true,
-                                ));
+                                .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
                             charts.doc.sync_grid_scales(None);
                             charts.doc.set_column_tile_height(None);
                             charts.doc.set_min_page_height(0.0);
@@ -23790,15 +23763,9 @@ fn draw_canvas_chart_pane(
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
-    let plot_len = charts
-        .doc
-        .composed
-        .plots
-        .len()
-        .max(charts.doc.tile_columns().len());
     charts
         .doc
-        .set_plot_placements(crate::pipeline::wide_hero_placements(plot_len, true));
+        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
     charts.doc.sync_grid_scales(None);
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
@@ -24383,15 +24350,9 @@ fn draw_canvas_pane_group(
         ));
     }
 
-    let plot_len = charts
-        .doc
-        .composed
-        .plots
-        .len()
-        .max(charts.doc.tile_columns().len());
     charts
         .doc
-        .set_plot_placements(crate::pipeline::wide_hero_placements(plot_len, true));
+        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
     charts.doc.sync_grid_scales(None);
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
@@ -24565,20 +24526,54 @@ fn transposed_row_count(
     }
 }
 
+struct PaneColumns {
+    profiles: Vec<brightfield_engine::ColumnProfile>,
+    tile_indices: Vec<Option<usize>>,
+    /// 1-based sequence index in the source table for each profile.
+    source_indices: Vec<usize>,
+}
+
+struct PreparedList<'a> {
+    columns: &'a PaneColumns,
+    plan: &'a crate::column_list::ListPlan,
+    rehomed: Vec<Option<egui::Rect>>,
+}
+
+fn wide_hero_placements_for(
+    doc: &ChartDoc,
+    has_hero: bool,
+) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+    if !doc.supports_plot_placements() {
+        return None;
+    }
+    crate::pipeline::wide_hero_placements(doc.tile_columns().len(), has_hero)
+}
+
 fn columns_pane_profiles(
     doc: &ChartDoc,
     skip: usize,
     table: &[brightfield_engine::ColumnProfile],
-) -> (Vec<brightfield_engine::ColumnProfile>, Vec<Option<usize>>) {
+) -> PaneColumns {
     let tiles = doc.tile_columns();
     if table.is_empty() {
-        let mut profs = Vec::with_capacity(tiles.len().saturating_sub(skip));
-        let mut idxs = Vec::with_capacity(tiles.len().saturating_sub(skip));
+        let paired_hero = tiles.first().is_some_and(|c| c.paired.is_some());
+        let cap = tiles.len().saturating_sub(skip);
+        let mut profiles = Vec::with_capacity(cap);
+        let mut tile_indices = Vec::with_capacity(cap);
+        let mut source_indices = Vec::with_capacity(cap);
         for (i, col) in tiles.iter().enumerate().skip(skip) {
-            profs.push(fallback_profile(col));
-            idxs.push(Some(i));
+            profiles.push(fallback_profile(col));
+            tile_indices.push(Some(i));
+            // A paired hero at plot 0 shares source columns with following tiles;
+            // an unpaired hero consumes its own source slot ahead of later tiles.
+            let seq = if skip == 1 && paired_hero { i } else { i + 1 };
+            source_indices.push(seq);
         }
-        return (profs, idxs);
+        return PaneColumns {
+            profiles,
+            tile_indices,
+            source_indices,
+        };
     }
 
     let hero_col = (skip == 1)
@@ -24594,16 +24589,22 @@ fn columns_pane_profiles(
     for (i, c) in tiles.iter().enumerate().skip(skip) {
         tile_by_col.entry(c.column.as_str()).or_insert(i);
     }
-    let mut profs = Vec::with_capacity(table.len());
-    let mut idxs = Vec::with_capacity(table.len());
-    for profile in table {
+    let mut profiles = Vec::with_capacity(table.len());
+    let mut tile_indices = Vec::with_capacity(table.len());
+    let mut source_indices = Vec::with_capacity(table.len());
+    for (source_pos, profile) in table.iter().enumerate() {
         if hero_col.is_some_and(|h| h == profile.name) {
             continue;
         }
-        profs.push(profile.clone());
-        idxs.push(tile_by_col.get(profile.name.as_str()).copied());
+        profiles.push(profile.clone());
+        tile_indices.push(tile_by_col.get(profile.name.as_str()).copied());
+        source_indices.push(source_pos + 1);
     }
-    (profs, idxs)
+    PaneColumns {
+        profiles,
+        tile_indices,
+        source_indices,
+    }
 }
 
 struct PreparedColumnMeta<'a> {
@@ -24644,14 +24645,12 @@ fn build_list_placements(
     has_hero: bool,
     tile_indices: &[Option<usize>],
     plan: &crate::column_list::ListPlan,
-    brush_enabled: bool,
 ) -> (Vec<Option<egui::Rect>>, Vec<crate::pipeline::PlotPlacement>) {
     let mut rehomed = vec![None; plot_len];
     let mut placements = vec![crate::pipeline::PlotPlacement::Skip; plot_len];
     if has_hero && plot_len > 0 {
         placements[0] = crate::pipeline::PlotPlacement::Hero;
     }
-    let _ = brush_enabled;
     for item in &plan.items {
         let Some(Some(plot_idx)) = tile_indices.get(item.column_index).copied() else {
             continue;
@@ -24682,6 +24681,23 @@ fn build_list_placements(
     (rehomed, placements)
 }
 
+fn list_rehomed_and_placements(
+    doc: &ChartDoc,
+    has_hero: bool,
+    tile_indices: &[Option<usize>],
+    plan: &crate::column_list::ListPlan,
+) -> (
+    Vec<Option<egui::Rect>>,
+    Option<Vec<crate::pipeline::PlotPlacement>>,
+) {
+    if !doc.supports_plot_placements() {
+        return (Vec::new(), None);
+    }
+    let plot_len = doc.tile_columns().len();
+    let (rehomed, placements) = build_list_placements(plot_len, has_hero, tile_indices, plan);
+    (rehomed, Some(placements))
+}
+
 fn build_charts_placements(
     doc: &ChartDoc,
     has_hero: bool,
@@ -24690,7 +24706,10 @@ fn build_charts_placements(
     rows_area: egui::Rect,
     scroll: f32,
 ) -> Option<Vec<crate::pipeline::PlotPlacement>> {
-    let plot_len = doc.composed.plots.len().max(doc.tile_columns().len());
+    if !doc.supports_plot_placements() {
+        return None;
+    }
+    let plot_len = doc.tile_columns().len();
     if plot_len <= crate::pipeline::WIDE_GRID_TILE_LIMIT {
         return None;
     }
@@ -24746,30 +24765,20 @@ fn draw_list_columns_pane(
     scroll: f32,
     scale: crate::app::GridScale,
     sort: crate::app::GridSort,
-    skip: usize,
-    table: &[brightfield_engine::ColumnProfile],
+    prepared_list: PreparedList<'_>,
     open_columns: &mut std::collections::BTreeSet<String>,
     brush_enabled: bool,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> Option<crate::app::GridSort> {
-    let (profiles, tile_indices) = columns_pane_profiles(&charts.doc, skip, table);
-    let order = crate::column_order::ordered(&profiles, sort);
-    let plan =
-        crate::column_list::plan_list_layout(pane_area, &profiles, &order, open_columns, scroll);
-    let plot_len = charts
-        .doc
-        .composed
-        .plots
-        .len()
-        .max(charts.doc.tile_columns().len());
-    let (rehomed, _placements) = build_list_placements(
-        plot_len,
-        first_body.is_positive(),
-        &tile_indices,
-        &plan,
-        brush_enabled,
-    );
+    let PreparedList {
+        columns,
+        plan,
+        rehomed,
+    } = prepared_list;
+    let profiles = &columns.profiles;
+    let tile_indices = &columns.tile_indices;
+    let source_indices = &columns.source_indices;
 
     let tile_w = crate::column_rows::tile_width_for_width(plan.list_area.width());
     charts.doc.set_page_widths(hero_w, tile_w);
@@ -24803,19 +24812,25 @@ fn draw_list_columns_pane(
     let facts_map = charts.doc.column_facts();
     let prepared: Vec<PreparedColumnMeta<'_>> = profiles
         .iter()
-        .zip(&tile_indices)
+        .zip(tile_indices)
         .map(|(profile, &tile_idx)| {
             prepare_column_meta(profile, tile_idx, facts_map.get(&profile.name))
         })
         .collect();
     let mut tile_index = crate::column_list::TileIndex::new();
-    for ((profile, &tile_idx), meta) in profiles.iter().zip(&tile_indices).zip(&prepared) {
+    for (((profile, &tile_idx), &source_idx), meta) in profiles
+        .iter()
+        .zip(tile_indices)
+        .zip(source_indices)
+        .zip(&prepared)
+    {
         let plot = tile_idx.and_then(|idx| charts.doc.composed.plots.get(idx));
         #[allow(clippy::cast_possible_truncation)]
         let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
         tile_index.insert(
             profile.name.as_str(),
             crate::column_list::TileEntry {
+                source_index: Some(source_idx),
                 plot_index: tile_idx,
                 heading: meta.heading.as_deref(),
                 glyph: meta.glyph,
@@ -24830,17 +24845,15 @@ fn draw_list_columns_pane(
     }
 
     let open_before = open_columns.clone();
-    let list_draw = crate::column_list::draw_column_list_at(
+    let list_draw = crate::column_list::draw_column_list_planned(
         ui,
-        pane_area,
-        &profiles,
+        plan,
+        profiles,
         &tile_index,
-        &order,
         open_columns,
         sort,
         scale,
         brush_enabled,
-        scroll,
         mode,
     );
     if *open_columns != open_before {
@@ -24904,8 +24917,7 @@ fn draw_charts_columns_pane(
     scroll: f32,
     scale: crate::app::GridScale,
     sort: crate::app::GridSort,
-    skip: usize,
-    table: &[brightfield_engine::ColumnProfile],
+    columns: &PaneColumns,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) -> Option<crate::app::GridSort> {
@@ -24928,8 +24940,9 @@ fn draw_charts_columns_pane(
     let picked_sort = clicked_field.map(|field| crate::column_order::clicked(sort, field));
     let effective_sort = picked_sort.unwrap_or(sort);
 
-    let (profiles, tile_indices) = columns_pane_profiles(&charts.doc, skip, table);
-    let order = crate::column_order::ordered(&profiles, effective_sort);
+    let profiles = &columns.profiles;
+    let tile_indices = &columns.tile_indices;
+    let order = crate::column_order::ordered(profiles, effective_sort);
     let row_w = rows_area.width();
     let row_h = crate::column_rows::row_height_for_width(row_w);
     let tile_w = crate::column_rows::tile_width_for_width(row_w);
@@ -24945,7 +24958,8 @@ fn draw_charts_columns_pane(
         .plots
         .len()
         .max(charts.doc.tile_columns().len());
-    let wide_table = plot_len > crate::pipeline::WIDE_GRID_TILE_LIMIT;
+    let wide_table = charts.doc.supports_plot_placements()
+        && charts.doc.tile_columns().len() > crate::pipeline::WIDE_GRID_TILE_LIMIT;
     let mut rehomed = vec![None; plot_len];
     let mut row_rects = Vec::with_capacity(order.len());
     for (pos, &col_idx) in order.iter().enumerate() {
@@ -25075,6 +25089,7 @@ fn draw_transposed_pane_group(
     layout: crate::app::GridLayout,
     scale: crate::app::GridScale,
     sort: crate::app::GridSort,
+    prepared_list: Option<(PaneColumns, Vec<usize>)>,
     open_columns: &mut std::collections::BTreeSet<String>,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
@@ -25115,23 +25130,21 @@ fn draw_transposed_pane_group(
     let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
     let from_x = map_body.width() + gutter;
     let picked_sort = if layout == crate::app::GridLayout::List {
-        let (profiles, tile_indices) = columns_pane_profiles(&charts.doc, 1, table);
-        let order = crate::column_order::ordered(&profiles, sort);
+        let (columns, order) = prepared_list.unwrap_or_else(|| {
+            let columns = columns_pane_profiles(&charts.doc, 1, table);
+            let order = crate::column_order::ordered(&columns.profiles, sort);
+            (columns, order)
+        });
         let plan = crate::column_list::plan_list_layout(
             grid_body,
-            &profiles,
+            &columns.profiles,
             &order,
             open_columns,
             scroll,
         );
-        let plot_len = charts
-            .doc
-            .composed
-            .plots
-            .len()
-            .max(charts.doc.tile_columns().len());
-        let (_, placements) = build_list_placements(plot_len, true, &tile_indices, &plan, true);
-        charts.doc.set_plot_placements(Some(placements));
+        let (rehomed, placements) =
+            list_rehomed_and_placements(&charts.doc, true, &columns.tile_indices, &plan);
+        charts.doc.set_plot_placements(placements);
         if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
             ui.ctx().request_repaint();
         }
@@ -25151,8 +25164,11 @@ fn draw_transposed_pane_group(
             scroll,
             scale,
             sort,
-            1,
-            table,
+            PreparedList {
+                columns: &columns,
+                plan: &plan,
+                rehomed,
+            },
             open_columns,
             true,
             requests,
@@ -25164,10 +25180,16 @@ fn draw_transposed_pane_group(
             egui::pos2(grid_body.left(), grid_body.top() + heading_h),
             grid_body.max,
         );
-        let (profiles, tile_indices) = columns_pane_profiles(&charts.doc, 1, table);
-        let order = crate::column_order::ordered(&profiles, sort);
-        let charts_placements =
-            build_charts_placements(&charts.doc, true, &tile_indices, &order, rows_area, scroll);
+        let columns = columns_pane_profiles(&charts.doc, 1, table);
+        let order = crate::column_order::ordered(&columns.profiles, sort);
+        let charts_placements = build_charts_placements(
+            &charts.doc,
+            true,
+            &columns.tile_indices,
+            &order,
+            rows_area,
+            scroll,
+        );
         charts.doc.set_plot_placements(charts_placements);
         if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
             ui.ctx().request_repaint();
@@ -25188,8 +25210,7 @@ fn draw_transposed_pane_group(
             scroll,
             scale,
             sort,
-            1,
-            table,
+            &columns,
             requests,
             affordances,
         )
