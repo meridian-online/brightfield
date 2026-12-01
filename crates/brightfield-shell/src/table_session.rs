@@ -397,12 +397,31 @@ impl TableSessions {
 
     fn ensure_entry(&mut self, key: &ProfileKey, snapshot: &Path) -> Result<usize, String> {
         if let Some(pos) = self.entries.iter().position(|entry| entry.key == *key) {
-            let last = self.entries.len() - 1;
-            if pos != last {
-                let entry = self.entries.remove(pos);
-                self.entries.push(entry);
+            if same_snapshot_path(&self.entries[pos].snapshot, snapshot) {
+                let last = self.entries.len() - 1;
+                if pos != last {
+                    let entry = self.entries.remove(pos);
+                    self.entries.push(entry);
+                }
+                return Ok(last);
             }
-            return Ok(last);
+            let built = build_entry(
+                key,
+                snapshot,
+                &self.type_source,
+                &self.extension_directory,
+                self.catalogue.as_deref(),
+            )?;
+            let stale = self.entries.remove(pos);
+            let stale_snapshot = stale.snapshot.clone();
+            drop(stale);
+            self.entries.push(built);
+            if !self.snapshot_in_use(&stale_snapshot, None)
+                && !self.probe_references_snapshot(&stale_snapshot)
+            {
+                self.remove_snapshot_if_managed(&stale_snapshot);
+            }
+            return Ok(self.entries.len() - 1);
         }
         let built = build_entry(
             key,
@@ -416,6 +435,15 @@ impl TableSessions {
         }
         self.entries.push(built);
         Ok(self.entries.len() - 1)
+    }
+
+    fn probe_references_snapshot(&self, snapshot: &Path) -> bool {
+        self.run_probes.borrow().values().any(|probe| {
+            matches!(
+                &probe.outcome,
+                ProbeOutcome::Ready(path) if same_snapshot_path(path, snapshot)
+            )
+        })
     }
 
     fn snapshot_in_use(&self, snapshot: &Path, keep_snapshot: Option<&Path>) -> bool {
@@ -1258,5 +1286,97 @@ mod tests {
             .entries
             .iter()
             .any(|e| e.key == test_key("step_1", &snapshot)));
+    }
+
+    #[test]
+    fn checkout_for_rebuilds_and_prunes_when_key_matches_a_newer_snapshot() {
+        let tmp = TempDir::new("checkout-newer-snapshot");
+        let protocol = tmp.path().join("proto");
+        std::fs::create_dir_all(&protocol).unwrap();
+        let db_path = protocol.join("local.duckdb");
+        let conn = duckdb::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE out_tbl AS SELECT * FROM (VALUES (1, 10), (2, 20)) AS t(a, b);",
+        )
+        .unwrap();
+        drop(conn);
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: []\n",
+        )
+        .unwrap();
+
+        let mut sessions = TableSessions::new();
+        let cold = tmp.path().join("cold_ext");
+        std::fs::create_dir_all(&cold).unwrap();
+        sessions.set_type_source(None, Some(cold));
+
+        // Simulate a typed-source ProfileKey that does not include the run database or snapshot path.
+        let stable_key = ProfileKey {
+            table: "out_tbl".into(),
+            content_hash: None,
+            chain: ("out_tbl".into(), Vec::new()),
+            data: protocol.join("input.csv"),
+            files: Vec::new(),
+        };
+
+        let NodeRows::Ready { tables: first, .. } = sessions
+            .snapshot_for(&protocol, "out_tbl", false, None)
+            .unwrap()
+        else {
+            panic!("expected Ready gen1");
+        };
+        let gen1 = first[0].1.clone();
+        let gen1_dir = gen1.parent().unwrap().to_path_buf();
+        let checked1 = sessions
+            .checkout_for(&stable_key, &gen1)
+            .expect("checkout gen1");
+        assert_eq!(checked1.profiles[0].non_null, 2);
+        assert_eq!(checked1.profiles[0].max.as_deref(), Some("2"));
+        sessions.park_live(
+            &stable_key,
+            checked1.live,
+            Some(checked1.composed),
+            Vec::new(),
+        );
+
+        // External run updates the database with different rows; manifest comment guarantees a new stamp.
+        let conn = duckdb::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE OR REPLACE TABLE out_tbl AS
+             SELECT * FROM (VALUES (10, 100), (20, 200), (30, 300), (40, 400)) AS t(a, b);",
+        )
+        .unwrap();
+        drop(conn);
+        std::fs::write(
+            protocol.join("arcform.yaml"),
+            "name: proto\ndb: local.duckdb\nsteps: [] # rerun\n",
+        )
+        .unwrap();
+
+        let NodeRows::Ready { tables: second, .. } = sessions
+            .snapshot_for(&protocol, "out_tbl", false, None)
+            .unwrap()
+        else {
+            panic!("expected Ready gen2");
+        };
+        let gen2 = second[0].1.clone();
+        assert_ne!(gen2, gen1);
+        assert!(
+            gen1.is_file(),
+            "old snapshot stays on disk while cached entry still points at it"
+        );
+
+        let checked2 = sessions
+            .checkout_for(&stable_key, &gen2)
+            .expect("checkout gen2");
+        assert_eq!(sessions.entries_len(), 1);
+        assert_eq!(checked2.profiles[0].non_null, 4);
+        assert_eq!(checked2.profiles[0].max.as_deref(), Some("40"));
+        assert!(
+            !gen1_dir.exists(),
+            "superseded generation folder {} should be pruned after replacement",
+            gen1_dir.display()
+        );
     }
 }
