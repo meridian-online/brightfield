@@ -1008,6 +1008,9 @@ pub struct ChartDoc {
     /// drawn in columns views (`List` and `Charts`) and cleared at the head of
     /// each frame in [`Self::begin_controls_frame`].
     pub grid_scale_switch: Option<GridScaleSwitchDrawn>,
+    /// **Sortable heading strip** drawn above the column list or chart rows on
+    /// the last frame, in window-space logical points.
+    pub column_heading_strip: Option<crate::column_rows::HeadingStripDrawn>,
     /// **What the transposed layout's rows stated**, in tile order, one entry
     /// per row the last frame drew.
     ///
@@ -1017,6 +1020,14 @@ pub struct ChartDoc {
     /// numbers. Empty on a frame that drew the file's rows instead, and
     /// emptied rather than left standing for the reason above.
     pub transposed_rows: Vec<crate::column_header::ColumnBandDrawn>,
+    /// **Full chart-row geometry** recorded by `column_rows` on the last frame,
+    /// in the active sort order.
+    pub column_rows_drawn: Vec<crate::column_rows::ChartRowDrawn>,
+    /// **Per-plot re-homed target rects** in window coordinates for plots drawn
+    /// inside `pane_views.second` in sorted or custom row layouts. Indexed
+    /// identically to `composed.plots`. When empty, `PaneViews::moved` applies
+    /// uniformly as before.
+    pub rehomed_plots: Vec<Option<egui::Rect>>,
     /// **Which density the grid pane's column header band draws at**, or
     /// `None` for the plain header this module drew before the band existed.
     ///
@@ -1276,6 +1287,7 @@ pub struct ChartDoc {
     /// have a height floor: the page grows past the pane and the canvas
     /// scrolls it. See [`crate::dashboard::row_stack_extent`].
     min_page_height: f32,
+    column_tile_height: Option<f32>,
     /// How this document's picture was chosen, when a chart kind chose it —
     /// see [`Authored`]. Written by the open-a-data-file path, cleared by
     /// [`ChartDoc::open`] with the rest of the outgoing document's state.
@@ -1691,7 +1703,10 @@ impl ChartDoc {
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
             grid_scale_switch: None,
+            column_heading_strip: None,
             transposed_rows: Vec::new(),
+            column_rows_drawn: Vec::new(),
+            rehomed_plots: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
             wheel_taken: false,
@@ -1708,6 +1723,7 @@ impl ChartDoc {
             interval_slider_rects: Vec::new(),
             stacked_tiles: None,
             min_page_height: 0.0,
+            column_tile_height: None,
             page_widths: (
                 crate::dashboard::HERO_WIDTH as f32,
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1782,7 +1798,10 @@ impl ChartDoc {
             operation: crate::operation_panel::OperationState::default(),
             grid_layout_switch: None,
             grid_scale_switch: None,
+            column_heading_strip: None,
             transposed_rows: Vec::new(),
+            column_rows_drawn: Vec::new(),
+            rehomed_plots: Vec::new(),
             gesture_latched: false,
             gesture_ink: None,
             wheel_taken: false,
@@ -1799,6 +1818,7 @@ impl ChartDoc {
             interval_slider_rects: Vec::new(),
             stacked_tiles: None,
             min_page_height: 0.0,
+            column_tile_height: None,
             page_widths: (
                 crate::dashboard::HERO_WIDTH as f32,
                 crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1902,6 +1922,7 @@ impl ChartDoc {
         // outgoing dashboard's two panes.
         self.stacked_tiles = None;
         self.min_page_height = 0.0;
+        self.column_tile_height = None;
         self.page_widths = (
             crate::dashboard::HERO_WIDTH as f32,
             crate::dashboard::COLUMN_TILE_WIDTH as f32,
@@ -1924,7 +1945,10 @@ impl ChartDoc {
         self.grid_preview = None;
         self.grid_layout_switch = None;
         self.grid_scale_switch = None;
+        self.column_heading_strip = None;
         self.transposed_rows = Vec::new();
+        self.column_rows_drawn = Vec::new();
+        self.rehomed_plots = Vec::new();
         self.gesture_latched = false;
         self.gesture_ink = None;
         // …and the readout named a row of the replaced document's table. Left
@@ -3041,7 +3065,8 @@ impl ChartDoc {
         let bound = live.set_hero_bound(f64::from((page - room).max(0.0)));
         let widths =
             live.set_page_widths(f64::from(self.page_widths.0), f64::from(self.page_widths.1));
-        if !live.set_viewport(box_) && !bound && !widths {
+        let tile_height = live.set_column_tile_height(self.column_tile_height.map(f64::from));
+        if !live.set_viewport(box_) && !bound && !widths && !tile_height {
             return false;
         }
         self.activity.begin(Activity::EngineQuery);
@@ -4321,6 +4346,8 @@ impl ChartDoc {
     pub fn begin_grid_frame(&mut self) {
         self.table_drawn = None;
         self.tables_filed = 0;
+        self.column_rows_drawn.clear();
+        self.rehomed_plots.clear();
     }
 
     /// Where the inspector's Column section drew the selected column's
@@ -4347,6 +4374,7 @@ impl ChartDoc {
         self.column_bar = None;
         self.grid_layout_switch = None;
         self.grid_scale_switch = None;
+        self.column_heading_strip = None;
         // A band the last frame did not draw holds no keys this frame, however
         // it held them when it was last drawn.
         if self.grid_foot.drawn.take().is_none() {
@@ -5082,6 +5110,63 @@ impl ChartDoc {
         self.min_page_height = height;
     }
 
+    /// Hold each column tile at `height` during layout when `Some`, or restore
+    /// proportional stretching when `None`.
+    pub fn set_column_tile_height(&mut self, height: Option<f32>) {
+        self.column_tile_height = height;
+    }
+
+    /// Window-space rect where plot `index` is drawn, respecting per-plot
+    /// re-homing in [`Self::rehomed_plots`] when active.
+    #[must_use]
+    pub fn plot_window_rect_at(
+        &self,
+        page: egui::Rect,
+        index: usize,
+        plot: &crate::pipeline::PlotHandle,
+    ) -> egui::Rect {
+        if let Some(Some(rect)) = self.rehomed_plots.get(index) {
+            return *rect;
+        }
+        plot_window_rect(page, self.pane_views, plot)
+    }
+
+    /// Page-to-window translation for pointer position `at`, accounting for
+    /// per-plot re-homing in [`Self::rehomed_plots`] when active.
+    #[must_use]
+    pub fn page_offset_at(
+        &self,
+        page: egui::Rect,
+        latched: Option<egui::Vec2>,
+        at: Option<egui::Pos2>,
+    ) -> Option<egui::Vec2> {
+        if let Some(by) = latched {
+            return Some(by);
+        }
+        if !self.rehomed_plots.is_empty() {
+            if let Some(views) = self.pane_views {
+                let at = at?;
+                if views.second.contains(at) {
+                    for (i, target) in self.rehomed_plots.iter().enumerate() {
+                        let Some(target_rect) = target else {
+                            continue;
+                        };
+                        if target_rect.contains(at) {
+                            let plot = self.composed.plots.get(i)?;
+                            #[allow(clippy::cast_possible_truncation)]
+                            let raster_plot_min =
+                                page.min + egui::vec2(plot.rect.x as f32, plot.rect.y as f32);
+                            return Some(target_rect.min - raster_plot_min);
+                        }
+                    }
+                    return None;
+                }
+                return views.first.contains(at).then_some(egui::Vec2::ZERO);
+            }
+        }
+        page_offset(self.pane_views, page, latched, at)
+    }
+
     /// Lay the page's hero out `hero` points wide and its tiles `tile` points
     /// wide, as declared widths a constrained `hconcat` shares its residual by
     /// — the pair [`Self::reflow_to`] writes on the live spec.
@@ -5128,9 +5213,9 @@ impl ChartDoc {
         }
     }
 
-    /// Synchronise the ephemeral x-scale overrides on binned histogram tiles
-    /// drawn in the grid's columns view. Passing `None` restores any prior
-    /// transient overrides without mutating saved specs or pending edits.
+    /// Synchronise ephemeral x-scale overrides and x-axis title suppression on
+    /// column tiles drawn in the grid's columns view. Passing `None` restores
+    /// any prior transient overrides without mutating saved specs or pending edits.
     pub fn sync_grid_scales(&mut self, view: Option<(GridScale, usize, &[ColumnProfile])>) -> bool {
         if self.drawn_over.is_some() || self.tile_columns.is_empty() || self.version_shown.is_some()
         {
@@ -5145,12 +5230,18 @@ impl ChartDoc {
         let mut targets = BTreeMap::new();
         if let Some((chosen, skip, table)) = view {
             for (i, facts) in self.tile_columns.iter().enumerate().skip(skip) {
-                if facts.tile.as_deref() != Some(crate::chart_kinds::BINNED_HISTOGRAM.as_str()) {
-                    continue;
-                }
                 let Some(plot) = self.composed.plots.get(i) else {
                     continue;
                 };
+                targets.insert(
+                    (plot.path.clone(), "xLabel".to_string()),
+                    crate::pipeline::GridAttrTarget::Value(Some(
+                        brightfield_spec::ast::SpecValue::Null,
+                    )),
+                );
+                if facts.tile.as_deref() != Some(crate::chart_kinds::BINNED_HISTOGRAM.as_str()) {
+                    continue;
+                }
                 let Some(axis) = crate::chart_item::binned_axis(plot, &facts.column) else {
                     continue;
                 };
@@ -5163,7 +5254,10 @@ impl ChartDoc {
                     .and_then(|p| p.moments.as_ref())
                     .or(facts.moments.as_ref());
                 let resolved = crate::grid_scale::resolve(chosen, moments);
-                targets.insert((plot.path.clone(), key.to_string()), resolved.scale);
+                targets.insert(
+                    (plot.path.clone(), key.to_string()),
+                    crate::pipeline::GridAttrTarget::Scale(resolved.scale),
+                );
             }
         }
         if !live.apply_grid_scales(&targets) {

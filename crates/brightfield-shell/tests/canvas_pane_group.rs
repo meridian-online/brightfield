@@ -563,17 +563,23 @@ fn the_grid_holds_one_row_per_column_at_one_height_inside_the_pane() {
             columns.body.right()
         );
     }
+    let heading_h = brightfield_shell::column_rows::HEADING_HEIGHT;
+    let under_h = brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
     assert!(
-        (first.top() - columns.body.top()).abs() < 1.0,
-        "the first row's picture starts at {} where the grid pane's content \
-         rect starts at {} — the stack does not begin at the pane's head",
+        (first.top() - (columns.body.top() + heading_h)).abs() < 1.0,
+        "the first row's picture starts at {} where the rows area below the \
+         heading strip starts at {} — the stack does not begin beneath the heading",
         first.top(),
-        columns.body.top()
+        columns.body.top() + heading_h
     );
     assert!(
-        first.height() >= MIN_ROW_HEIGHT - 0.5,
-        "the grid's rows drew {} points high, under the {MIN_ROW_HEIGHT} \
-         point floor, so the page did not grow to hold them",
+        first.height() >= brightfield_shell::dashboard::MIN_COLUMN_TILE_HEIGHT - 0.5,
+        "the grid's tiles drew {} points high, under the tile floor",
+        first.height()
+    );
+    assert!(
+        (first.height() + under_h - MIN_ROW_HEIGHT).abs() < 1.0,
+        "tile height {} + under-tile {under_h} != {MIN_ROW_HEIGHT}",
         first.height()
     );
 }
@@ -601,29 +607,24 @@ fn the_column_scrolls_when_its_tiles_reach_their_floor() {
     let placed = app.composed_plot_rects();
     let stacked = &placed[1..];
     assert_eq!(stacked.len(), fixture_columns().len());
+    let tile_floor = MIN_ROW_HEIGHT - brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
     for (i, tile) in stacked.iter().enumerate() {
         assert!(
-            (tile.height() - MIN_ROW_HEIGHT).abs() < 1.0,
-            "tile {i} drew {} points high where the floor is \
-             {MIN_ROW_HEIGHT} — the column compressed instead of the \
-             page growing",
+            (tile.height() - tile_floor).abs() < 1.0,
+            "tile {i} drew {} points high where the row tile height is \
+             {tile_floor} — the column compressed instead of scrolling",
             tile.height()
         );
     }
-    let spanned = stacked
-        .iter()
-        .map(egui::Rect::bottom)
-        .fold(f32::NEG_INFINITY, f32::max)
-        - stacked
-            .iter()
-            .map(egui::Rect::top)
-            .fold(f32::INFINITY, f32::min);
+    #[allow(clippy::cast_precision_loss)]
+    let spanned = stacked.len() as f32 * MIN_ROW_HEIGHT;
+    let rows_room = columns.body.height() - brightfield_shell::column_rows::HEADING_HEIGHT;
     assert!(
-        spanned > columns.body.height() + 1.0,
-        "the column spans {spanned} points inside a pane {} points tall, so \
+        spanned > rows_room + 1.0,
+        "the rows stack {spanned} points inside a rows area {} points tall, so \
          nothing was scrolled past and this window is not the one this test \
          is about",
-        columns.body.height()
+        rows_room
     );
 }
 
@@ -1382,17 +1383,12 @@ fn the_columns_scroll_stops_at_the_end_of_its_page() {
         .pane("grid")
         .expect("the grid pane drew")
         .body;
-    let page = before
-        .chart_doc()
-        .raster_rect
-        .expect("the page was laid out");
-    let reach = page.height() - columns.height();
+    let row_count = before.chart_doc().transposed_rows.len();
+    let reach =
+        brightfield_shell::column_rows::scroll_reach(columns.width(), columns.height(), row_count);
     assert!(
         reach > 0.0,
-        "the page is {} points tall and the grid pane's content rect {} — \
-         nothing hangs below the fold at this window, so there is no ceiling \
-         to reach",
-        page.height(),
+        "the rows ({row_count}) inside grid pane {} have zero scroll reach",
         columns.height()
     );
 
@@ -1419,14 +1415,14 @@ fn the_columns_scroll_stops_at_the_end_of_its_page() {
         .composed_plot_rects()
         .last()
         .expect("the composition placed its tiles");
+    let last_row_bottom = last.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT;
     assert!(
-        (last.bottom() - columns.bottom()).abs() < 0.5,
-        "scrolled to the end, the last tile's bottom is at {} and the column \
+        (last_row_bottom - columns.bottom()).abs() < 0.5,
+        "scrolled to the end, the last row's bottom is at {last_row_bottom} and the column \
          pane's content rect ends at {} — the column tore away from the foot \
          of the pane and left {} points of it blank",
-        last.bottom(),
         columns.bottom(),
-        columns.bottom() - last.bottom()
+        columns.bottom() - last_row_bottom
     );
 }
 
@@ -1477,8 +1473,11 @@ fn a_sweep_on_the_column_panes_header_band_lands_on_no_tile() {
             "the column did not scroll, so the band and the page's top are the \
              same place and this test is about neither"
         );
-        let from = egui::pos2(body.center().x - 40.0, y);
-        let to = egui::pos2(body.center().x + 40.0, y);
+        let tile_cx = body.left()
+            + brightfield_shell::receipt::RECEIPT_WIDTH
+            + (body.width() - brightfield_shell::receipt::RECEIPT_WIDTH) / 2.0;
+        let from = egui::pos2(tile_cx - 40.0, y);
+        let to = egui::pos2(tile_cx + 40.0, y);
         frame(
             &mut app,
             vec![

@@ -1236,9 +1236,23 @@ pub struct LiveDashboard {
     names_charts: bool,
     /// Whether this dashboard's live spec is currently stacked by [`Self::set_column_stack`].
     column_stacked: bool,
-    /// Ephemeral per-tile scale values before the grid's columns view overrode them,
-    /// keyed by `(plot_path, scale_attr)`. `None` records that no attribute stood there.
+    /// Optional uniform pixel height for column tiles when the grid's columns
+    /// view draws fixed chart rows.
+    column_tile_height: Option<f64>,
+    /// Ephemeral per-tile attributes (`xScale`, `yScale`, `xLabel`) before the
+    /// grid's columns view overrode them, keyed by `(plot_path, attr_key)`.
+    /// `None` records that no attribute stood there.
     grid_scale_saved: BTreeMap<(String, String), Option<SpecValue>>,
+}
+
+/// Target value for an ephemeral grid columns-view attribute override.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GridAttrTarget {
+    /// Override `xScale`/`yScale` to `ScaleType`, preserving absent baseline
+    /// when `Linear`.
+    Scale(ScaleType),
+    /// Override a plot attribute (such as `xLabel: null`) explicitly.
+    Value(Option<SpecValue>),
 }
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -1292,6 +1306,7 @@ impl LiveDashboard {
             region_columns: Vec::new(),
             names_charts: false,
             column_stacked: false,
+            column_tile_height: None,
             grid_scale_saved: BTreeMap::new(),
         })))
     }
@@ -1357,6 +1372,7 @@ impl LiveDashboard {
             region_columns: Vec::new(),
             names_charts: false,
             column_stacked: false,
+            column_tile_height: None,
             grid_scale_saved: BTreeMap::new(),
         })))
     }
@@ -1529,6 +1545,17 @@ impl LiveDashboard {
         self.column_stacked = stacked;
     }
 
+    /// Hold each column tile at `height` in logical points during layout when
+    /// `Some`, or restore proportional stretching when `None`.
+    pub(crate) fn set_column_tile_height(&mut self, height: Option<f64>) -> bool {
+        let normalized = height.filter(|h| h.is_finite() && *h > 0.0);
+        if self.column_tile_height == normalized {
+            return false;
+        }
+        self.column_tile_height = normalized;
+        true
+    }
+
     /// Reshape a multi-plot generated dashboard between its hero-plus-column
     /// `hconcat` layout and a uniform single `vconcat` of the plots (including
     /// plot 0) so columns mode over tables without a separate hero pane shows
@@ -1603,11 +1630,11 @@ impl LiveDashboard {
         spec
     }
 
-    /// Apply or restore ephemeral scale overrides for column tiles in memory
-    /// without recording document edits or writing any file.
+    /// Apply or restore ephemeral scale and label overrides for column tiles in
+    /// memory without recording document edits or writing any file.
     pub(crate) fn apply_grid_scales(
         &mut self,
-        targets: &BTreeMap<(String, String), ScaleType>,
+        targets: &BTreeMap<(String, String), GridAttrTarget>,
     ) -> bool {
         if targets.is_empty() && self.grid_scale_saved.is_empty() {
             return false;
@@ -1629,7 +1656,7 @@ impl LiveDashboard {
             }
         }
 
-        for ((path, key), &scale) in targets {
+        for ((path, key), target) in targets {
             let Some(plot) = plot_at_path_mut(&mut new_spec, path) else {
                 continue;
             };
@@ -1638,14 +1665,17 @@ impl LiveDashboard {
                 .entry((path.clone(), key.clone()))
                 .or_insert_with(|| current.clone())
                 .clone();
-            let desired = match scale {
-                ScaleType::Log => Some(SpecValue::String("log".to_string())),
-                ScaleType::Symlog => Some(SpecValue::String("symlog".to_string())),
-                ScaleType::Linear => match &baseline {
-                    None => None,
-                    Some(SpecValue::String(s)) if s == "linear" => baseline.clone(),
-                    Some(_) => Some(SpecValue::String("linear".to_string())),
+            let desired = match target {
+                GridAttrTarget::Scale(scale) => match scale {
+                    ScaleType::Log => Some(SpecValue::String("log".to_string())),
+                    ScaleType::Symlog => Some(SpecValue::String("symlog".to_string())),
+                    ScaleType::Linear => match &baseline {
+                        None => None,
+                        Some(SpecValue::String(s)) if s == "linear" => baseline.clone(),
+                        Some(_) => Some(SpecValue::String("linear".to_string())),
+                    },
                 },
+                GridAttrTarget::Value(val) => val.clone(),
             };
             if current != desired {
                 changed |= restore_plot_attr(plot, key, desired.clone());
@@ -1755,8 +1785,19 @@ impl LiveDashboard {
         // drives a brush through exactly this second call and reads a moved
         // count back.
         let rows = compute_row_count(self.coordinator.session(), &self.spec);
-        let mut composed = compose_from_results(
+        let layout_spec = self.column_tile_height.and_then(|tile_h| {
+            (self.viewport.height > 0.0).then(|| {
+                spec_with_column_tile_height(
+                    &self.spec,
+                    self.column_stacked,
+                    tile_h,
+                    self.viewport.height,
+                )
+            })
+        });
+        let mut composed = compose_from_results_with_layout(
             &self.spec,
+            layout_spec.as_ref(),
             results,
             &facts,
             &self.view_extents,
@@ -1823,6 +1864,8 @@ impl LiveDashboard {
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
         self.column_stacked = false;
+        self.column_tile_height = None;
+        self.grid_scale_saved.clear();
         self.hide_raw_columns();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
@@ -2292,15 +2335,16 @@ impl LiveDashboard {
     }
 }
 
-/// Write `points` as a plot's declared width, and say whether the value moved
-/// — the numeric comparison [`LiveDashboard::set_page_widths`] needs.
+/// Write `points` as a plot's declared `key` (`"width"` or `"height"`), and
+/// say whether the value moved — the numeric comparison
+/// [`LiveDashboard::set_page_widths`] needs.
 ///
 /// The two arms are the layout's own: `brightfield_spec::layout` reads a
-/// declared width as an integer or as a float and defaults where it is
+/// declared dimension as an integer or as a float and defaults where it is
 /// neither, so a comparison that tested the `SpecValue` for equality would
 /// call an unchanged 620 news on the frame after the first write.
-fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
-    let current = match plot.attributes.get("width") {
+fn set_declared_dimension(plot: &mut PlotNode, key: &str, points: f64) -> bool {
+    let current = match plot.attributes.get(key) {
         #[allow(clippy::cast_precision_loss)]
         Some(SpecValue::Integer(n)) => Some(*n as f64),
         Some(SpecValue::Float(f)) => Some(*f),
@@ -2310,8 +2354,82 @@ fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
         return false;
     }
     plot.attributes
-        .insert("width".to_string(), SpecValue::Float(points));
+        .insert(key.to_string(), SpecValue::Float(points));
     true
+}
+
+fn set_declared_width(plot: &mut PlotNode, points: f64) -> bool {
+    set_declared_dimension(plot, "width", points)
+}
+
+fn set_column_item_height(item: &mut Component, height: f64) {
+    match item {
+        Component::Plot(plot) => {
+            set_declared_dimension(plot, "height", height);
+        }
+        Component::VConcat(concat) => {
+            for child in &mut concat.items {
+                set_column_item_height(child, height);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_tile_height_to_vconcat(col: &mut ConcatNode, tile_h: f64, viewport_h: f64) {
+    let mut count = 0usize;
+    for item in &mut col.items {
+        if is_column_plot_item(item) {
+            set_column_item_height(item, tile_h);
+            count += 1;
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let excess = (viewport_h - count as f64 * tile_h).max(0.0);
+    if excess > 0.0 {
+        col.items.push(Component::VSpace(SpaceNode {
+            value: SpecValue::Float(excess),
+        }));
+    }
+}
+
+/// Clone `spec` for layout only, holding each column tile at `tile_h` and
+/// padding the column container with a trailing `vspace` if `viewport_h`
+/// exceeds the stack so no tile stretches taller than `tile_h`.
+fn spec_with_column_tile_height(
+    spec: &Spec,
+    column_stacked: bool,
+    tile_h: f64,
+    viewport_h: f64,
+) -> Spec {
+    let mut cloned = spec.clone();
+    match cloned.root.as_mut() {
+        Some(Component::HConcat(row)) if !column_stacked => {
+            if let Some(Component::VConcat(col)) = row.items.last_mut() {
+                apply_tile_height_to_vconcat(col, tile_h, viewport_h);
+            }
+        }
+        Some(Component::VConcat(col)) if column_stacked => {
+            apply_tile_height_to_vconcat(col, tile_h, viewport_h);
+        }
+        Some(Component::VConcat(col)) if col.items.len() == 1 => {
+            if let Some(Component::HConcat(row)) = col.items.first_mut() {
+                if !row.items.is_empty() && row.items.iter().all(is_column_plot_item) {
+                    for item in &mut row.items {
+                        set_column_item_height(item, tile_h);
+                    }
+                    let excess = (viewport_h - tile_h).max(0.0);
+                    if excess > 0.0 {
+                        col.items.push(Component::VSpace(SpaceNode {
+                            value: SpecValue::Float(excess),
+                        }));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    cloned
 }
 
 fn restore_plot_attr(plot: &mut PlotNode, key: &str, value: Option<SpecValue>) -> bool {
@@ -2818,6 +2936,35 @@ fn compose_from_results(
     extents: &ViewExtents,
     beyond_frame: &[bool],
     pins: &mut PlotPins,
+    right_legends: &mut Option<Vec<String>>,
+    viewport: Rect,
+    mode: Mode,
+    session: Option<&Session>,
+) -> Result<Composed, String> {
+    compose_from_results_with_layout(
+        spec,
+        None,
+        results,
+        facts,
+        extents,
+        beyond_frame,
+        pins,
+        right_legends,
+        viewport,
+        mode,
+        session,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_from_results_with_layout(
+    spec: &Spec,
+    layout_spec: Option<&Spec>,
+    results: Vec<Result<Vec<RecordBatch>, EngineError>>,
+    facts: &[Option<MarkFacts>],
+    extents: &ViewExtents,
+    beyond_frame: &[bool],
+    pins: &mut PlotPins,
     // The plots the last composition drew a legend at the right of, read as
     // this one's first guess and written with its answer; `None` guesses from
     // the file. See `LiveDashboard::right_legends`.
@@ -2888,7 +3035,7 @@ fn compose_from_results(
     // staying placed, empty, keeps `plots`/`groups` at one index apiece.
     let any_real_batch = batches.iter().any(Option::is_some);
 
-    let placed = placed_plots(spec, viewport);
+    let placed = placed_plots(layout_spec.unwrap_or(spec), viewport);
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let brushable = build_brushable_bindings(spec);

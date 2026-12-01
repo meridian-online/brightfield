@@ -118,6 +118,7 @@ pub mod column_header;
 pub mod column_order;
 pub mod column_profiles;
 pub mod column_record;
+pub mod column_rows;
 pub mod dashboard;
 pub mod dashboard_file;
 pub mod data_file;

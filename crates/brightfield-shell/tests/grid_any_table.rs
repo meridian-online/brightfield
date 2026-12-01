@@ -448,13 +448,54 @@ fn a_ran_steps_table_has_a_tile_per_column() {
             rects.iter().any(|rect| {
                 (rect.left() - cell.cell.right()).abs() < 1.0
                     && (rect.top() - cell.cell.top()).abs() < 1.0
-                    && (rect.bottom() - cell.cell.bottom()).abs() < 1.0
+                    && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
+                        - cell.cell.bottom())
+                    .abs()
+                        < 1.0
             }),
             "no composed tile stands beside transposed row {:?} at {:?}",
             cell.name,
             cell.cell
         );
     }
+
+    // NodeView::Grid Columns mode also draws the sortable heading strip and
+    // quartile ladders, and sorts rows and tiles identically on heading click.
+    let strip = win
+        .app
+        .chart_doc()
+        .column_heading_strip
+        .clone()
+        .expect("step grid Columns mode draws a heading strip");
+    let drawn_rows = win.app.chart_doc().column_rows_drawn.clone();
+    assert!(drawn_rows
+        .iter()
+        .all(|r| r.value_strip.is_some() && r.quartile_ladder.is_some()));
+    let name_pos = strip
+        .headings
+        .iter()
+        .find(|(f, _)| *f == brightfield_shell::app::SortField::Name)
+        .expect("Name heading")
+        .1
+        .center();
+    win.run(vec![
+        vec![egui::Event::PointerMoved(name_pos)],
+        vec![egui::Event::PointerMoved(name_pos), button(name_pos, true)],
+        vec![egui::Event::PointerMoved(name_pos), button(name_pos, false)],
+        Vec::new(),
+        Vec::new(),
+    ]);
+    win.settle();
+    let mut alpha = expected_columns;
+    alpha.sort_by_key(|c| c.to_ascii_lowercase());
+    let sorted_names: Vec<String> = win
+        .app
+        .chart_doc()
+        .column_rows_drawn
+        .iter()
+        .map(|r| r.column.clone())
+        .collect();
+    assert_eq!(sorted_names, alpha);
 }
 
 #[test]
@@ -484,7 +525,10 @@ fn a_brush_on_a_step_tables_tile_narrows_its_rows() {
         .find(|rect| {
             (rect.left() - cell.cell.right()).abs() < 1.0
                 && (rect.top() - cell.cell.top()).abs() < 1.0
-                && (rect.bottom() - cell.cell.bottom()).abs() < 1.0
+                && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
+                    - cell.cell.bottom())
+                .abs()
+                    < 1.0
         })
         .expect("plot rect beside median_income");
 
@@ -806,7 +850,10 @@ fn a_step_table_without_coordinates_draws_all_tiles_including_the_first() {
             rects.iter().any(|rect| {
                 (rect.left() - cell.cell.right()).abs() < 1.0
                     && (rect.top() - cell.cell.top()).abs() < 1.0
-                    && (rect.bottom() - cell.cell.bottom()).abs() < 1.0
+                    && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
+                        - cell.cell.bottom())
+                    .abs()
+                        < 1.0
             }),
             "row {i} ({:?}) at {:?} had no matching tile in {rects:?}",
             cell.name,
@@ -862,17 +909,29 @@ fn a_one_column_step_table_stays_in_columns_layout_with_its_tile() {
     );
     let rows = win.app.chart_doc().transposed_rows.clone();
     let row_names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-    assert_eq!(row_names, vec!["house_age"]);
+    assert_eq!(row_names, vec!["tag", "house_age"]);
+    let drawn_rows = win.app.chart_doc().column_rows_drawn.clone();
+    assert!(
+        drawn_rows[0]
+            .omission
+            .as_deref()
+            .is_some_and(|r| r.contains("one distinct value")),
+        "expected omission reason on 1-value column: {:?}",
+        drawn_rows[0].omission
+    );
 
     let rects = win.app.composed_plot_rects();
     assert_eq!(rects.len(), 1);
     assert!(
-        (rects[0].left() - rows[0].cell.right()).abs() < 1.0
-            && (rects[0].top() - rows[0].cell.top()).abs() < 1.0
-            && (rects[0].bottom() - rows[0].cell.bottom()).abs() < 1.0,
-        "single tile {:?} does not align with row 0 {:?}",
+        (rects[0].left() - rows[1].cell.right()).abs() < 1.0
+            && (rects[0].top() - rows[1].cell.top()).abs() < 1.0
+            && (rects[0].bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
+                - rows[1].cell.bottom())
+            .abs()
+                < 1.0,
+        "single tile {:?} does not align with house_age row {:?}",
         rects[0],
-        rows[0].cell
+        rows[1].cell
     );
 }
 

@@ -106,6 +106,7 @@ impl Live {
     /// scroll claim is read in, where nine rows at their floor outreach the
     /// pane.
     fn open_at(screen: Option<egui::Rect>) -> Self {
+        hermetic_transposed_home();
         let path = housing();
         let chosen = path.to_str().expect("utf-8 fixture path");
         let boot =
@@ -252,7 +253,10 @@ impl Live {
             .find(|(_, rect)| {
                 (rect.left() - cell.cell.right()).abs() < 1.0
                     && (rect.top() - cell.cell.top()).abs() < 1.0
-                    && (rect.bottom() - cell.cell.bottom()).abs() < 1.0
+                    && (rect.bottom() + brightfield_shell::column_rows::UNDER_TILE_HEIGHT
+                        - cell.cell.bottom())
+                    .abs()
+                        < 1.0
             })
             .map(|(i, rect)| (i, *rect))
             .unwrap_or_else(|| {
@@ -738,8 +742,15 @@ fn a_transposed_row_clears_its_own_floor() {
     for row in &rows {
         let (_, plot) = live.beside(row);
         assert!(
-            plot.height() >= MIN_ROW_HEIGHT - 0.5,
+            row.cell.height() >= MIN_ROW_HEIGHT - 0.5,
             "{}'s row was drawn {} points tall, under the {MIN_ROW_HEIGHT}-point \
+             floor",
+            row.name,
+            row.cell.height()
+        );
+        assert!(
+            plot.height() >= MIN_COLUMN_TILE_HEIGHT - 0.5,
+            "{}'s tile was drawn {} points tall, under the {MIN_COLUMN_TILE_HEIGHT}-point \
              floor",
             row.name,
             plot.height()
@@ -1335,4 +1346,485 @@ fn opening_a_fresh_file_resets_layout_sort_and_scale() {
     assert_eq!(win.grid_layout(), GridLayout::Rows);
     assert_eq!(win.grid_sort(), GridSort::default());
     assert_eq!(win.grid_scale(), GridScale::Auto);
+}
+
+// ---------------------------------------------------------------------------
+// Chart rows: heading strip, sort order, value strip, quartile ladder, scale note
+// ---------------------------------------------------------------------------
+
+impl Live {
+    fn throw_scale(&mut self, scale: brightfield_shell::app::GridScale) {
+        let at = self
+            .doc()
+            .grid_scale_switch
+            .as_ref()
+            .expect("the grid pane header drew a scale switch")
+            .states
+            .iter()
+            .find(|(drawn, _)| *drawn == scale)
+            .unwrap_or_else(|| panic!("the scale switch offers no {scale:?} state"))
+            .1
+            .center();
+        self.click(at);
+        self.settle();
+    }
+
+    fn heading_rect(&self, field: brightfield_shell::app::SortField) -> egui::Rect {
+        let strip = self
+            .doc()
+            .column_heading_strip
+            .as_ref()
+            .expect("charts mode drew a heading strip");
+        strip
+            .headings
+            .iter()
+            .find(|(f, _)| *f == field)
+            .unwrap_or_else(|| panic!("heading strip has no {field:?} heading"))
+            .1
+    }
+
+    fn click_heading(&mut self, field: brightfield_shell::app::SortField) {
+        let at = self.heading_rect(field).center();
+        self.click(at);
+        self.settle();
+    }
+
+    fn shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            ..Default::default()
+        };
+        self.ctx.run_ui(raw, |ui| self.app.draw(ui)).shapes
+    }
+}
+
+#[test]
+fn charts_mode_draws_a_row_per_column_in_sort_order() {
+    use brightfield_shell::app::{GridSort, SortField};
+    use brightfield_shell::column_rows::{HEADING_HEIGHT, LADDER_HEIGHT, STRIP_HEIGHT};
+
+    let mut live = Live::open();
+    live.throw(GridLayout::Charts);
+
+    let strip = live
+        .doc()
+        .column_heading_strip
+        .as_ref()
+        .expect("charts mode drew a sortable heading strip")
+        .clone();
+    let grid_body = live
+        .app
+        .canvas_panes()
+        .pane("grid")
+        .expect("grid pane drew")
+        .body;
+    assert!(
+        (strip.rect.top() - grid_body.top()).abs() < 1.0,
+        "heading strip {:?} must sit at top of grid body {grid_body:?}",
+        strip.rect
+    );
+    assert!(
+        (strip.rect.height() - HEADING_HEIGHT).abs() < 1.0,
+        "heading strip height {} != {HEADING_HEIGHT}",
+        strip.rect.height()
+    );
+    let fields: Vec<SortField> = strip.headings.iter().map(|(f, _)| *f).collect();
+    assert_eq!(
+        fields,
+        vec![
+            SortField::Index,
+            SortField::Name,
+            SortField::Valid,
+            SortField::Median,
+            SortField::Range,
+        ]
+    );
+
+    let shapes = live.shapes();
+    let painted = shape_texts(&shapes);
+    for word in ["index", "name", "valid", "median", "range"] {
+        assert!(
+            painted.iter().any(|t| t == word),
+            "heading strip painted no {word:?} in {painted:?}"
+        );
+    }
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "charts mode initial"),
+        None
+    );
+
+    let drawn_rows = live.doc().column_rows_drawn.clone();
+    let row_names: Vec<String> = drawn_rows.iter().map(|r| r.column.clone()).collect();
+    assert_eq!(row_names, tile_order());
+
+    // Every row has a value strip, a quartile ladder, no x-axis title on its tile,
+    // and its tile beside the receipt.
+    let plot_rects = live.app.composed_plot_rects();
+    for row in &drawn_rows {
+        let value_strip = row
+            .value_strip
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} drew no value strip", row.column));
+        assert!(
+            (value_strip.rect.height() - STRIP_HEIGHT).abs() < 0.5,
+            "{} value strip height {} != {STRIP_HEIGHT}",
+            row.column,
+            value_strip.rect.height()
+        );
+        assert!(
+            value_strip.ticks > 0,
+            "{} value strip had 0 ticks",
+            row.column
+        );
+        let ladder = row
+            .quartile_ladder
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} drew no quartile ladder", row.column));
+        assert!(
+            (ladder.rect.height() - LADDER_HEIGHT).abs() < 0.5,
+            "{} ladder height {} != {LADDER_HEIGHT}",
+            row.column,
+            ladder.rect.height()
+        );
+        assert!(
+            value_strip.rect.top() >= row.tile_rect.bottom() - 0.5
+                && ladder.rect.top() >= value_strip.rect.bottom() - 0.5
+                && ladder.rect.bottom() <= row.row_rect.bottom() + 0.5,
+            "{}: tile={:?}, strip={:?}, ladder={:?}, row={:?}",
+            row.column,
+            row.tile_rect,
+            value_strip.rect,
+            ladder.rect,
+            row.row_rect
+        );
+
+        let plot_idx = live
+            .doc()
+            .composed
+            .plots
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, p)| p.x_column.as_deref() == Some(row.column.as_str()))
+            .map(|(idx, _)| idx)
+            .unwrap_or_else(|| panic!("no plot for {}", row.column));
+        assert_eq!(
+            plot_rects[plot_idx], row.tile_rect,
+            "composed plot rect for {} disagrees with row tile_rect",
+            row.column
+        );
+        assert_eq!(
+            live.doc().composed.plots[plot_idx]
+                .axes
+                .x
+                .and_then(|x| x.title),
+            None,
+            "{} chart row should draw no x-axis title",
+            row.column
+        );
+    }
+
+    // Setting sort to Median ascending reorders BOTH the rows and the placed tile rects.
+    let expected_sorted = vec![
+        "longitude",
+        "avg_bedrooms",
+        "median_house_value",
+        "avg_occupancy",
+        "median_income",
+        "avg_rooms",
+        "house_age",
+        "latitude",
+        "population",
+    ];
+    live.app.set_grid_sort(GridSort {
+        field: SortField::Median,
+        descending: false,
+    });
+    live.settle();
+    let sorted_rows = live.doc().column_rows_drawn.clone();
+    let sorted_names: Vec<String> = sorted_rows.iter().map(|r| r.column.clone()).collect();
+    assert_eq!(sorted_names, expected_sorted);
+    let tops: Vec<f32> = sorted_rows.iter().map(|r| r.row_rect.top()).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]));
+    let sorted_plot_rects = live.app.composed_plot_rects();
+    for row in &sorted_rows {
+        let plot_idx = live
+            .doc()
+            .composed
+            .plots
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, p)| p.x_column.as_deref() == Some(row.column.as_str()))
+            .map(|(idx, _)| idx)
+            .unwrap();
+        assert_eq!(sorted_plot_rects[plot_idx], row.tile_rect);
+    }
+}
+
+#[test]
+fn a_heading_click_sorts_and_a_second_reverses() {
+    use brightfield_shell::app::{GridSort, SortField};
+
+    let mut live = Live::open();
+    live.throw(GridLayout::Charts);
+
+    let mut alpha = tile_order();
+    alpha.sort_by_key(|name| name.to_ascii_lowercase());
+
+    live.click_heading(SortField::Name);
+    assert_eq!(
+        live.app.grid_sort(),
+        GridSort {
+            field: SortField::Name,
+            descending: false,
+        }
+    );
+    let asc: Vec<String> = live
+        .doc()
+        .column_rows_drawn
+        .iter()
+        .map(|r| r.column.clone())
+        .collect();
+    assert_eq!(asc, alpha);
+
+    // Brushing a row while sorted still targets that column and narrows the grid.
+    let (_, income_plot, _) = live.row("median_income");
+    live.brush(income_plot, 0.30, 0.62);
+    let (lo, hi) = committed_interval(live.doc(), "median_income");
+    let inside = fixture_column("median_income")
+        .into_iter()
+        .filter(|v| (lo..=hi).contains(v))
+        .count();
+    assert!(inside > 0 && inside < 240);
+    assert_eq!(
+        live.doc().composed.rows,
+        Some(brightfield_shell::pipeline::RowCount {
+            selected: inside as u64,
+            total: 240,
+        })
+    );
+
+    live.click_heading(SortField::Name);
+    assert_eq!(
+        live.app.grid_sort(),
+        GridSort {
+            field: SortField::Name,
+            descending: true,
+        }
+    );
+    let mut rev_alpha = alpha;
+    rev_alpha.reverse();
+    let desc: Vec<String> = live
+        .doc()
+        .column_rows_drawn
+        .iter()
+        .map(|r| r.column.clone())
+        .collect();
+    assert_eq!(desc, rev_alpha);
+}
+
+#[test]
+fn sorting_on_index_restores_source_order() {
+    use brightfield_shell::app::{GridSort, SortField};
+
+    let mut live = Live::open();
+    live.throw(GridLayout::Charts);
+
+    live.click_heading(SortField::Name);
+    assert_ne!(
+        live.doc()
+            .column_rows_drawn
+            .iter()
+            .map(|r| r.column.clone())
+            .collect::<Vec<_>>(),
+        tile_order()
+    );
+
+    live.click_heading(SortField::Index);
+    assert_eq!(
+        live.app.grid_sort(),
+        GridSort {
+            field: SortField::Index,
+            descending: false,
+        }
+    );
+    let restored: Vec<String> = live
+        .doc()
+        .column_rows_drawn
+        .iter()
+        .map(|r| r.column.clone())
+        .collect();
+    assert_eq!(restored, tile_order());
+}
+
+#[test]
+fn a_row_carries_a_quartile_ladder_at_the_profiles_quartiles() {
+    use brightfield_render::channel::Channel;
+    use brightfield_shell::app::GridScale;
+
+    let mut live = Live::open();
+    live.throw(GridLayout::Charts);
+
+    let check_column = |live: &Live, col: &str| {
+        let row = live
+            .doc()
+            .column_rows_drawn
+            .iter()
+            .find(|r| r.column == col)
+            .unwrap_or_else(|| panic!("no drawn row for {col}"))
+            .clone();
+        let ladder = row
+            .quartile_ladder
+            .as_ref()
+            .unwrap_or_else(|| panic!("no quartile ladder for {col}"));
+        let facts = live
+            .doc()
+            .column_facts()
+            .get(col)
+            .unwrap_or_else(|| panic!("no facts for {col}"))
+            .clone();
+        let moments = facts
+            .moments
+            .as_ref()
+            .unwrap_or_else(|| panic!("no moments for {col}"));
+        let plot_idx = live
+            .doc()
+            .composed
+            .plots
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, p)| p.x_column.as_deref() == Some(col))
+            .map(|(i, _)| i)
+            .unwrap_or_else(|| panic!("no plot for {col}"));
+        let scale = live.doc().composed.plots[plot_idx]
+            .scales
+            .get(Channel::X)
+            .unwrap_or_else(|| panic!("no x scale for {col}"));
+        let expected_x = |v: f64| row.tile_rect.left() + scale.map_f64(v) as f32;
+
+        let p5 = moments.p5.expect("p5");
+        let p25 = moments.lower_quartile.expect("p25");
+        let p75 = moments.upper_quartile.expect("p75");
+        let p95 = moments.p95.expect("p95");
+        assert!((ladder.p5_x.expect("p5_x") - expected_x(p5)).abs() < 1.0);
+        assert!((ladder.p25_x.expect("p25_x") - expected_x(p25)).abs() < 1.0);
+        assert!((ladder.median_x.expect("median_x") - expected_x(moments.median)).abs() < 1.0);
+        assert!((ladder.p75_x.expect("p75_x") - expected_x(p75)).abs() < 1.0);
+        assert!((ladder.p95_x.expect("p95_x") - expected_x(p95)).abs() < 1.0);
+        assert!(ladder.p5_x.unwrap() <= ladder.p25_x.unwrap() + 0.1);
+        assert!(ladder.p25_x.unwrap() <= ladder.median_x.unwrap() + 0.1);
+        assert!(ladder.median_x.unwrap() <= ladder.p75_x.unwrap() + 0.1);
+        assert!(ladder.p75_x.unwrap() <= ladder.p95_x.unwrap() + 0.1);
+    };
+
+    check_column(&live, "median_income");
+    live.throw_scale(GridScale::Log);
+    check_column(&live, "population");
+    live.throw_scale(GridScale::Symlog);
+    check_column(&live, "longitude");
+}
+
+#[test]
+fn a_log_row_names_its_scale() {
+    use brightfield_shell::app::GridScale;
+
+    hermetic_transposed_home();
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("bf-log-row-scale-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let csv = dir.join("skewed.csv");
+    let mut rows = String::from("baseline,skewed,signed\n");
+    for i in 0..80 {
+        let base = 10.0 + f64::from(i);
+        let skewed = match i {
+            78 => 5000.0,
+            79 => 10000.0,
+            _ => 1.0 + f64::from(i % 4),
+        };
+        let signed = f64::from(i) - 30.0;
+        rows.push_str(&format!("{base:.1},{skewed:.1},{signed:.1}\n"));
+    }
+    std::fs::write(&csv, rows).expect("csv writes");
+
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("skewed csv opens");
+    let mut live = Live {
+        app: MeridianApp::headless(boot, Mode::Light),
+        ctx: egui::Context::default(),
+        screen: TRANSPOSED_SCREEN,
+    };
+    live.settle();
+    live.throw(GridLayout::Charts);
+
+    // Under auto, skewed positive `skewed` has skew > 3 and says "log x", while `signed` is linear with no note.
+    let skewed_row = live
+        .doc()
+        .column_rows_drawn
+        .iter()
+        .find(|r| r.column == "skewed")
+        .expect("skewed row")
+        .clone();
+    let (note, note_rect) = skewed_row
+        .scale_note
+        .clone()
+        .expect("skewed under auto names log x");
+    assert_eq!(note, "log x");
+    assert!(skewed_row.row_rect.contains_rect(note_rect));
+    let signed_auto = live
+        .doc()
+        .column_rows_drawn
+        .iter()
+        .find(|r| r.column == "signed")
+        .expect("signed row");
+    assert_eq!(signed_auto.scale_note, None);
+
+    let auto_shapes = live.shapes();
+    assert!(
+        shape_texts(&auto_shapes).iter().any(|t| t == "log x"),
+        "expected painted \"log x\" scale note"
+    );
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "auto log x"),
+        None
+    );
+
+    // Under explicit Log, `signed` (with negatives/zero) falls back and says "linear: has zeros or negatives".
+    live.throw_scale(GridScale::Log);
+    let signed_log = live
+        .doc()
+        .column_rows_drawn
+        .iter()
+        .find(|r| r.column == "signed")
+        .expect("signed row")
+        .clone();
+    let (fallback_note, fallback_rect) = signed_log
+        .scale_note
+        .clone()
+        .expect("signed under log names linear fallback");
+    assert_eq!(fallback_note, "linear: has zeros or negatives");
+    assert!(signed_log.row_rect.contains_rect(fallback_rect));
+    let skewed_under_log = live
+        .doc()
+        .column_rows_drawn
+        .iter()
+        .find(|r| r.column == "skewed")
+        .expect("skewed row");
+    assert_eq!(skewed_under_log.scale_note, None);
+
+    let log_shapes = live.shapes();
+    assert!(
+        shape_texts(&log_shapes)
+            .iter()
+            .any(|t| t == "linear: has zeros or negatives"),
+        "expected painted fallback scale note"
+    );
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "log fallback note"),
+        None
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -6484,13 +6484,13 @@ impl MeridianApp {
         let Some(page) = self.charts.doc.raster_rect else {
             return Vec::new();
         };
-        let view = self.charts.doc.pane_views;
         self.charts
             .doc
             .composed
             .plots
             .iter()
-            .map(|plot| crate::app::plot_window_rect(page, view, plot))
+            .enumerate()
+            .map(|(i, plot)| self.charts.doc.plot_window_rect_at(page, i, plot))
             .collect()
     }
 
@@ -8897,6 +8897,7 @@ impl MeridianApp {
             let mut pane_pressed: Option<crate::node_activity::NodeActivity> = None;
             let mut canvas_scroll = self.canvas_scroll;
             let mut grid_layout = self.grid_layout;
+            let mut grid_sort = self.grid_sort;
             let mut grid_scale = self.grid_scale;
             // Any document with no tile column draws its grid as a table
             // whichever layout is chosen (see `drawn_grid_layout`).
@@ -9230,6 +9231,7 @@ impl MeridianApp {
                         // the whole canvas. Both documents are empty, so no
                         // grid and no page stands here.
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         canvas_scroll = 0.0;
                         let area = ui.max_rect();
                         tile_action = tiles.ui(
@@ -9244,6 +9246,7 @@ impl MeridianApp {
                         // standing from a previous frame is what a stale one
                         // looks like.
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         let (head, body) = chrome::rail_split(ui.max_rect());
                         canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
                         draw_protocol_pane(
@@ -9260,6 +9263,7 @@ impl MeridianApp {
                         );
                     } else if let Some((label, activity, says)) = &unheld {
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         canvas_scroll = 0.0;
                         let (panes, asked) = draw_unheld_pane(
                             ui,
@@ -9300,7 +9304,9 @@ impl MeridianApp {
                                 .first()
                                 .is_some_and(|c| c.paired.is_some());
                             let skip = usize::from(has_map_hero);
-                            let row_count = charts.doc.tile_columns().len().saturating_sub(skip);
+                            let tiled_count = charts.doc.tile_columns().len().saturating_sub(skip);
+                            let row_count =
+                                transposed_row_count(charts.doc.tile_columns(), &held_table, skip);
                             if charts.doc.set_column_stack(!has_map_hero) {
                                 ui.ctx().request_repaint();
                             }
@@ -9332,9 +9338,8 @@ impl MeridianApp {
                             let gutter = f32::from(
                                 u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX),
                             );
-                            let summaries =
-                                (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
-                            let tile_width = (grid_body.width() - summaries).max(1.0);
+                            let tile_width =
+                                crate::column_rows::tile_width_for_width(grid_body.width());
                             let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
                             let laid_width = from_x + tile_width;
                             let toolbar_h = crate::chart_item::ChartItem::header_height(
@@ -9350,10 +9355,17 @@ impl MeridianApp {
                                 ),
                                 grid_body.max,
                             );
-                            let floor =
-                                crate::dashboard::row_stack_extent(rows_body.height(), row_count);
-                            charts.doc.set_min_page_height(floor);
-                            let reach = (floor - rows_body.height()).max(0.0);
+                            let tile_h =
+                                crate::column_rows::tile_height_for_width(rows_body.width());
+                            #[allow(clippy::cast_precision_loss)]
+                            let min_page = (tiled_count as f32 * tile_h).ceil();
+                            charts.doc.set_min_page_height(min_page);
+                            charts.doc.set_column_tile_height(Some(tile_h));
+                            let reach = crate::column_rows::scroll_reach(
+                                rows_body.width(),
+                                rows_body.height(),
+                                row_count,
+                            );
                             let over_grid = ui.rect_contains_pointer(rows_body);
                             charts.doc.wheel_taken = over_grid;
                             let latched = charts.doc.gesture_latched;
@@ -9365,33 +9377,32 @@ impl MeridianApp {
                             if !latched {
                                 canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
                             }
-                            charts.doc.set_page_widths(hero_w, tile_width);
-                            charts.doc.pane_views = Some(crate::app::PaneViews {
-                                first: egui::Rect::NOTHING,
-                                second: rows_body,
-                                by: canvas_scroll,
-                                from_x,
-                                split: crate::app::PaneSplit::Rehomed { lead: summaries },
-                            });
-                            let laid = egui::Rect::from_min_size(
-                                grid_body.min,
-                                egui::vec2(laid_width, grid_body.height()),
-                            );
                             charts.doc.grid_density = None;
-                            draw_chart_body(
+                            let picked_sort = draw_charts_columns_pane(
                                 ui,
-                                laid,
+                                egui::Rect::NOTHING,
+                                grid_body.min,
                                 grid_body,
+                                rows_body,
+                                from_x,
+                                hero_w,
                                 charts,
                                 ws,
                                 CHART,
                                 mode,
                                 focused,
+                                canvas_scroll,
+                                grid_scale,
+                                grid_sort,
+                                skip,
+                                &held_table,
                                 &mut requests,
                                 affordances,
                             );
-                            charts.doc.transposed_rows =
-                                draw_row_summaries(ui, charts, rows_body, skip, mode, &held_table);
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
                             let header = pane_header_of(body, grid_body);
                             let room = grid_trailing_room(header, grid_right, grid_size_note);
                             let (picked, picked_scale) = draw_grid_header_switches(
@@ -9427,6 +9438,7 @@ impl MeridianApp {
                                 ui.ctx().request_repaint();
                             }
                             charts.doc.sync_grid_scales(None);
+                            charts.doc.set_column_tile_height(None);
                             charts.doc.transposed_rows.clear();
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
@@ -9538,39 +9550,31 @@ impl MeridianApp {
                             // standing they would report a layout the reader
                             // has already switched away from.
                             charts.doc.transposed_rows.clear();
+                            charts.doc.set_column_tile_height(None);
                         }
                         if let Some(tiles) = stacked {
                             let split = canvas_split;
                             let rects = canvas_pane_rects(body, split);
-                            // **The page's height floor, and the scroll that
-                            // buys it, which the transposed layout has and
-                            // the other does not.** The rows do not
-                            // compress past `MIN_ROW_HEIGHT`, so a grid pane
-                            // too short for them composes a taller page and
-                            // moves it; the page is the taller of that stack
-                            // and the room the hero is composed in, which are
-                            // the two terms `reflow_to` takes a maximum of,
-                            // and the pane that scrolls it is the grid.
-                            //
-                            // Untransposed there is nothing to scroll: the
-                            // page is the hero and the hero is bounded to the
-                            // pane it is drawn in, so the floor is zero, the
-                            // reach is zero and the wheel stays the chart's.
                             let inset =
                                 chrome::header_band_height() + 2.0 * chrome::pane_content_inset();
-                            let toolbar = chart_toolbar_band(&charts.doc.composed);
-                            let (floor, content_h) = if transposed {
-                                let rows_room = rects.grid.height() - inset;
-                                (
-                                    crate::dashboard::row_stack_extent(rows_room, tiles)
-                                        .max(rects.hero.height() - inset - toolbar),
-                                    rows_room,
-                                )
+                            let (floor, reach) = if transposed {
+                                let pane_w = (rects.grid.width()
+                                    - 2.0 * chrome::pane_content_inset())
+                                .max(1.0);
+                                let rows_room = (rects.grid.height() - inset).max(0.0);
+                                let row_count =
+                                    transposed_row_count(charts.doc.tile_columns(), &held_table, 1);
+                                let tile_h = crate::column_rows::tile_height_for_width(pane_w);
+                                charts.doc.set_column_tile_height(Some(tile_h));
+                                #[allow(clippy::cast_precision_loss)]
+                                let min_page = (tiles as f32 * tile_h).ceil();
+                                let reach =
+                                    crate::column_rows::scroll_reach(pane_w, rows_room, row_count);
+                                (min_page, reach)
                             } else {
                                 (0.0, 0.0)
                             };
                             charts.doc.set_min_page_height(floor);
-                            let reach = (floor - content_h).max(0.0);
                             // **The wheel belongs to the pane under the
                             // pointer, and to one of them.** Over the rows it
                             // scrolls them, and the chart's own wheel zoom
@@ -9623,7 +9627,7 @@ impl MeridianApp {
                                 Some((chart, grid)) => (chart, Some(grid)),
                                 None => (&mut head, None),
                             };
-                            let (mut drawn, picked, picked_scale) = if transposed {
+                            let (mut drawn, picked, picked_scale, picked_sort) = if transposed {
                                 draw_transposed_pane_group(
                                     ui,
                                     body,
@@ -9637,6 +9641,7 @@ impl MeridianApp {
                                     split,
                                     drawn_layout,
                                     grid_scale,
+                                    grid_sort,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
@@ -9660,7 +9665,7 @@ impl MeridianApp {
                                     &mut requests,
                                     affordances,
                                 );
-                                (panes, picked, None)
+                                (panes, picked, None, None)
                             };
                             if let Some((chart, grid)) = split_heads {
                                 drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
@@ -9718,8 +9723,13 @@ impl MeridianApp {
                                 grid_scale = next;
                                 ui.ctx().request_repaint();
                             }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
                         } else {
                             charts.doc.sync_grid_scales(None);
+                            charts.doc.set_column_tile_height(None);
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
                             charts.doc.wheel_taken = false;
@@ -9786,6 +9796,7 @@ impl MeridianApp {
             self.canvas_panes = canvas_panes;
             self.canvas_scroll = canvas_scroll;
             self.take_grid_layout(grid_layout, Some(ui.ctx()));
+            self.set_grid_sort(grid_sort);
             self.set_grid_scale(grid_scale);
             self.canvas_split = canvas_split;
             // …and into the arrangement the shell saves, in the same
@@ -15575,6 +15586,11 @@ impl MeridianApp {
                     .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
             );
         }
+        if let Some(strip) = &doc.column_heading_strip {
+            controls.extend(strip.headings.iter().map(|(field, rect)| {
+                chrome::NamedControl::labelled(*rect, crate::column_rows::heading_label(*field))
+            }));
+        }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
         if let Some(band) = &self.charts.shelf.drawn {
@@ -20173,9 +20189,9 @@ impl MeridianApp {
     fn plot_under(&self, at: egui::Pos2) -> Option<usize> {
         let doc = &self.charts.doc;
         let page = doc.raster_rect?;
-        let by = crate::app::page_offset(doc.pane_views, page, None, Some(at))?;
+        let by = doc.page_offset_at(page, None, Some(at))?;
         let moved = page.translate(by);
-        if !moved.contains(at) {
+        if !moved.expand(0.5).contains(at) {
             return None;
         }
         let local = at - moved.min;
@@ -24340,6 +24356,252 @@ fn draw_canvas_pane_group(
 /// reaches past the hero pane's right edge by a row's worth of histogram,
 /// which is the part the pane beside it draws. `clip` is the two panes'
 /// union, so nothing is painted outside them however wide the box is.
+fn transposed_row_count(
+    tile_columns: &[crate::one_step::ColumnFacts],
+    table: &[brightfield_engine::ColumnProfile],
+    skip: usize,
+) -> usize {
+    if table.is_empty() {
+        return tile_columns.len().saturating_sub(skip);
+    }
+    let hero_col = (skip == 1)
+        .then(|| {
+            tile_columns
+                .first()
+                .filter(|c| c.paired.is_none())
+                .map(|c| c.column.as_str())
+        })
+        .flatten();
+    match hero_col {
+        Some(hero) => table.iter().filter(|p| p.name != hero).count(),
+        None => table.len(),
+    }
+}
+
+/// Shared columns-view chart-row painter for both the split dashboard's grid
+/// pane and the navigator spine's grid view.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn draw_charts_columns_pane(
+    ui: &mut egui::Ui,
+    first_body: egui::Rect,
+    laid_min: egui::Pos2,
+    laid_clip: egui::Rect,
+    pane_area: egui::Rect,
+    from_x: f32,
+    hero_w: f32,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    scroll: f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    skip: usize,
+    table: &[brightfield_engine::ColumnProfile],
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::app::GridSort> {
+    let heading_h = crate::column_rows::HEADING_HEIGHT.min(pane_area.height());
+    let heading_rect =
+        egui::Rect::from_min_size(pane_area.min, egui::vec2(pane_area.width(), heading_h));
+    let rows_area = egui::Rect::from_min_max(
+        egui::pos2(pane_area.left(), heading_rect.bottom()),
+        pane_area.max,
+    );
+
+    let (heading_drawn, clicked_field) = crate::column_rows::draw_heading_strip_recorded(
+        ui,
+        heading_rect,
+        &crate::column_rows::SORT_FIELDS,
+        sort,
+        mode,
+    );
+    charts.doc.column_heading_strip = Some(heading_drawn);
+    let picked_sort = clicked_field.map(|field| crate::column_order::clicked(sort, field));
+    let effective_sort = picked_sort.unwrap_or(sort);
+
+    let (profiles, tile_indices): (Vec<brightfield_engine::ColumnProfile>, Vec<Option<usize>>) =
+        if table.is_empty() {
+            let mut profs = Vec::new();
+            let mut idxs = Vec::new();
+            for (i, col) in charts.doc.tile_columns().iter().enumerate().skip(skip) {
+                profs.push(fallback_profile(col));
+                idxs.push(Some(i));
+            }
+            (profs, idxs)
+        } else {
+            let hero_col = (skip == 1)
+                .then(|| {
+                    charts
+                        .doc
+                        .tile_columns()
+                        .first()
+                        .filter(|c| c.paired.is_none())
+                        .map(|c| c.column.as_str())
+                })
+                .flatten();
+            let mut profs = Vec::new();
+            let mut idxs = Vec::new();
+            for profile in table {
+                if hero_col.is_some_and(|h| h == profile.name) {
+                    continue;
+                }
+                let tile_idx = charts
+                    .doc
+                    .tile_columns()
+                    .iter()
+                    .enumerate()
+                    .skip(skip)
+                    .find(|(_, c)| c.column == profile.name)
+                    .map(|(i, _)| i);
+                profs.push(profile.clone());
+                idxs.push(tile_idx);
+            }
+            (profs, idxs)
+        };
+
+    let order = crate::column_order::ordered(&profiles, effective_sort);
+    let row_w = rows_area.width();
+    let row_h = crate::column_rows::row_height_for_width(row_w);
+    let tile_w = crate::column_rows::tile_width_for_width(row_w);
+    let lead_w = if row_w < crate::receipt::RECEIPT_WIDTH + crate::column_rows::MIN_TILE_WIDTH {
+        0.0
+    } else {
+        crate::receipt::RECEIPT_WIDTH
+    };
+
+    let plot_len = charts
+        .doc
+        .composed
+        .plots
+        .len()
+        .max(charts.doc.tile_columns().len());
+    let mut rehomed = vec![None; plot_len];
+    let mut row_rects = Vec::with_capacity(order.len());
+    for (pos, &col_idx) in order.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let row_top = rows_area.top() + pos as f32 * row_h - scroll;
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(rows_area.left(), row_top),
+            egui::vec2(row_w, row_h),
+        );
+        let slots = crate::column_rows::row_slots(row_rect);
+        if let Some(plot_idx) = tile_indices[col_idx] {
+            if plot_idx < rehomed.len() {
+                rehomed[plot_idx] = Some(slots.tile);
+            }
+        }
+        row_rects.push(row_rect);
+    }
+
+    charts.doc.set_page_widths(hero_w, tile_w);
+    charts.doc.rehomed_plots = rehomed;
+    charts.doc.pane_views = Some(crate::app::PaneViews {
+        first: first_body,
+        second: rows_area,
+        by: scroll,
+        from_x,
+        split: crate::app::PaneSplit::Rehomed { lead: lead_w },
+    });
+    let laid_h = if !first_body.is_positive() {
+        (pane_area.max.y - laid_min.y).max(1.0)
+    } else {
+        first_body.height()
+    };
+    let laid = egui::Rect::from_min_size(laid_min, egui::vec2(from_x + tile_w, laid_h));
+    draw_chart_body(
+        ui,
+        laid,
+        laid_clip,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        requests,
+        affordances,
+    );
+
+    let facts_map = charts.doc.column_facts();
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    let mut drawn_bands = Vec::with_capacity(order.len());
+    let mut drawn_rows = Vec::with_capacity(order.len());
+    let mut rows_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rows_area)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    rows_ui.shrink_clip_rect(rows_area);
+    let row_clip = rows_ui.clip_rect();
+    for (&col_idx, &row_rect) in order.iter().zip(&row_rects) {
+        let profile = &profiles[col_idx];
+        let tile_idx = tile_indices[col_idx];
+        let facts = facts_map.get(&profile.name);
+        let heading = facts.map(crate::one_step::ColumnFacts::header_name);
+        let glyph = facts.map_or_else(
+            || if profile.moments.is_some() { "#" } else { "" },
+            crate::column_header::glyph_for,
+        );
+        let is_histogram = facts
+            .and_then(|f| f.tile.as_deref())
+            .is_some_and(|t| t == crate::chart_kinds::BINNED_HISTOGRAM.as_str());
+        let resolved = if tile_idx.is_some() && is_histogram {
+            crate::grid_scale::resolve(scale, profile.moments.as_ref())
+        } else {
+            crate::grid_scale::Resolved {
+                scale: brightfield_spec::layout::ScaleType::Linear,
+                note: None,
+            }
+        };
+        let plot = tile_idx.and_then(|idx| charts.doc.composed.plots.get(idx));
+        let plot_x_scale = plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X));
+        #[allow(clippy::cast_possible_truncation)]
+        let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
+        let divisor = facts
+            .and_then(|f| f.representation.scale.as_ref())
+            .map_or(1.0, |s| s.divisor);
+        let omission = if tile_idx.is_none() {
+            Some(facts.map_or("no tile", |f| f.because.as_str()))
+        } else {
+            None
+        };
+        let mut tile_rect_out = egui::Rect::NOTHING;
+        let row_ctx = crate::column_rows::ChartRowContext {
+            column: profile,
+            heading: heading.as_deref(),
+            glyph,
+            resolved: &resolved,
+            plot_x_scale,
+            plot_x_start,
+            divisor,
+            omission,
+        };
+        let row_drawn = crate::column_rows::draw_chart_row_with(
+            &mut rows_ui,
+            row_rect,
+            &row_ctx,
+            &mut tile_rect_out,
+            mode,
+        );
+        drawn_bands.push(band_drawn_of_receipt(
+            tile_idx.unwrap_or(0),
+            &profile.name,
+            profile,
+            glyph,
+            row_drawn.receipt_rect,
+            row_clip,
+            &frame,
+            &row_drawn.receipt,
+        ));
+        drawn_rows.push(row_drawn);
+    }
+    charts.doc.transposed_rows = drawn_bands;
+    charts.doc.column_rows_drawn = drawn_rows;
+    picked_sort
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_transposed_pane_group(
     ui: &mut egui::Ui,
@@ -24354,6 +24616,7 @@ fn draw_transposed_pane_group(
     split: f32,
     layout: crate::app::GridLayout,
     scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
@@ -24362,6 +24625,7 @@ fn draw_transposed_pane_group(
     CanvasPanes,
     Option<crate::app::GridLayout>,
     Option<crate::app::GridScale>,
+    Option<crate::app::GridSort>,
 ) {
     let rects = canvas_pane_rects(body, split);
     let (map_rect, grid_rect) = (rects.hero, rects.grid);
@@ -24392,35 +24656,29 @@ fn draw_transposed_pane_group(
     if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
         ui.ctx().request_repaint();
     }
-    let summaries = (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
-    let tile_width = (grid_body.width() - summaries).max(1.0);
-    charts.doc.set_page_widths(map_body.width(), tile_width);
     let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
     let from_x = map_body.width() + gutter;
-    charts.doc.pane_views = Some(crate::app::PaneViews {
-        first: map_body,
-        second: grid_body,
-        by: scroll,
-        from_x,
-        split: crate::app::PaneSplit::Rehomed { lead: summaries },
-    });
-    let laid = egui::Rect::from_min_size(
-        map_body.min,
-        egui::vec2(from_x + tile_width, map_body.height()),
-    );
-    draw_chart_body(
+    let picked_sort = draw_charts_columns_pane(
         ui,
-        laid,
+        map_body,
+        map_body.min,
         map_body.union(grid_body),
+        grid_body,
+        from_x,
+        map_body.width(),
         charts,
         ws,
         item,
         mode,
         focused,
+        scroll,
+        scale,
+        sort,
+        1,
+        table,
         requests,
         affordances,
     );
-    charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, 1, mode, table);
 
     let grid_header = pane_header_of(grid_rect, grid_body);
     let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
@@ -24450,99 +24708,7 @@ fn draw_transposed_pane_group(
         page: charts.doc.raster_rect,
         headers: Vec::new(),
     };
-    (panes, picked, picked_scale)
-}
-
-/// **The numbers beside each transposed row**, drawn as a compact receipt and
-/// reported in tile order — one cell per tile column, the map's pair excluded
-/// as it is from the column beside the hero.
-///
-/// Each cell paints through [`crate::receipt::draw_receipt`] at up to
-/// [`crate::receipt::RECEIPT_WIDTH`] points wide, reading the column's
-/// [`brightfield_engine::ColumnProfile`] from `table` (falling back to the
-/// tile's [`crate::one_step::ColumnFacts`] when no profile entry is present).
-/// The box it paints into is derived from the tile's **drawn** rect — the
-/// pane's leading edge across to where the histogram starts, at the
-/// histogram's own top and bottom — so the numbers move with the picture under
-/// a scroll instead of being laid out twice.
-///
-/// One cell per tiled column, whether or not the scroll has carried it past
-/// the pane's foot: the painter is clipped to the pane, so a row below the
-/// fold paints outside no frame, and the record reads as *where each column
-/// is* with the clip [`crate::column_header::ColumnBandDrawn`] carries
-/// beside it saying how much of it reaches the reader.
-fn draw_row_summaries(
-    ui: &egui::Ui,
-    charts: &ChartView,
-    rows_body: egui::Rect,
-    skip: usize,
-    mode: Mode,
-    table: &[brightfield_engine::ColumnProfile],
-) -> Vec<crate::column_header::ColumnBandDrawn> {
-    let Some(page) = charts.doc.raster_rect else {
-        return Vec::new();
-    };
-    let views = charts.doc.pane_views;
-    let frame =
-        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
-    let painter = ui.painter().with_clip_rect(rows_body);
-    let mut drawn = Vec::new();
-    for (i, column) in charts.doc.tile_columns().iter().enumerate().skip(skip) {
-        let Some(plot) = charts.doc.composed.plots.get(i) else {
-            continue;
-        };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        let cell = egui::Rect::from_min_max(
-            egui::pos2(rows_body.left(), tile.top()),
-            egui::pos2(tile.left(), tile.bottom()),
-        );
-        if cell.width() <= 0.0 {
-            continue;
-        }
-        let fallback;
-        let profile = match table.iter().find(|p| p.name == column.column) {
-            Some(p) => p,
-            None => {
-                fallback = fallback_profile(column);
-                &fallback
-            }
-        };
-        let glyph = crate::column_header::glyph_for(column);
-        let receipt_rect = egui::Rect::from_min_size(
-            cell.min,
-            egui::vec2(
-                cell.width().min(crate::receipt::RECEIPT_WIDTH),
-                cell.height(),
-            ),
-        );
-        painter.line_segment(
-            [cell.left_bottom(), cell.right_bottom()],
-            egui::Stroke::new(1.0, frame.rule),
-        );
-        painter.line_segment(
-            [cell.right_top(), cell.right_bottom()],
-            egui::Stroke::new(1.0, frame.separator),
-        );
-        let receipt_drawn = crate::receipt::draw_receipt_titled(
-            &painter,
-            receipt_rect,
-            profile,
-            &column.header_name(),
-            glyph,
-            mode,
-        );
-        drawn.push(band_drawn_of_receipt(
-            i,
-            column,
-            profile,
-            glyph,
-            cell,
-            painter.clip_rect(),
-            &frame,
-            &receipt_drawn,
-        ));
-    }
-    drawn
+    (panes, picked, picked_scale, picked_sort)
 }
 
 fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine::ColumnProfile {
@@ -24571,7 +24737,7 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
 #[allow(clippy::too_many_arguments)]
 fn band_drawn_of_receipt(
     column_index: usize,
-    column: &crate::one_step::ColumnFacts,
+    name: &str,
     profile: &brightfield_engine::ColumnProfile,
     glyph: &str,
     cell: egui::Rect,
@@ -24622,7 +24788,7 @@ fn band_drawn_of_receipt(
             kind: drawn.type_rect,
             missing: valid_rect,
         },
-        name: column.column.clone(),
+        name: name.to_owned(),
         glyph: glyph.to_owned(),
         density: frame.density,
         title: None,
@@ -26933,7 +27099,7 @@ plot:
         };
 
         let labelled_band =
-            band_drawn_of_receipt(0, &col, &fallback, "A", cell, cell, &frame, &drawn);
+            band_drawn_of_receipt(0, &col.column, &fallback, "A", cell, cell, &frame, &drawn);
         assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
         assert_eq!(labelled_band.storage, None);
         assert_eq!(labelled_band.type_rects, None);
@@ -26944,7 +27110,7 @@ plot:
         let mut unlabelled = fallback;
         unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
         let unlabelled_band =
-            band_drawn_of_receipt(0, &col, &unlabelled, "A", cell, cell, &frame, &drawn);
+            band_drawn_of_receipt(0, &col.column, &unlabelled, "A", cell, cell, &frame, &drawn);
         assert_eq!(unlabelled_band.leaf.as_deref(), Some("VARCHAR"));
         assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
         assert_eq!(unlabelled_band.type_rects, None);
