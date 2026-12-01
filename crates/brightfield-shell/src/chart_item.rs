@@ -86,7 +86,7 @@ use crate::window::HERO_PLOT;
 /// when it draws the line.
 ///
 /// **Not a replacement key.** Nothing dedups status entries by id:
-/// [`chrome::status_rail`] draws every entry it is handed, in order. A redrawn
+/// [`chrome::status_band`] draws every entry it is handed, in order. A redrawn
 /// brush cannot stack a second readout beside the first because [`Subject`] is
 /// rebuilt from scratch each time [`Item::subject`] is called — it takes
 /// `&self` and `&ChartDoc`, starts from an empty [`Subject`], and adds this

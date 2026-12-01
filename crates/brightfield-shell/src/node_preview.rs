@@ -33,12 +33,7 @@ pub const NOT_SAMPLEABLE: &str =
 /// catalogue marks as ingress (`Operator::ingress` in arc's `operator.rs`, at
 /// the revision `Cargo.toml` pins). The catalogue is private to arc, so the
 /// names are kept here, and a bump of arc that adds one adds it here.
-pub const NETWORK_OPS: &[&str] = &[
-    "http_fetch",
-    "opendal_fetch",
-    "html_link_discover",
-    "gleif_ra_fetch",
-];
+pub const NETWORK_OPS: &[&str] = &["http_fetch", "opendal_fetch", "html_link_discover", "dlt"];
 
 /// Whether the `op:` reference `op` (`name` or `name@<version>`) names an
 /// operator that reads over the network ([`NETWORK_OPS`]).
@@ -396,7 +391,12 @@ pub fn sample_run(
         .map_err(|e| format!("could not copy the Protocol to sample it: {e}"))?;
 
     if !fetches.is_empty() {
-        let conn = duckdb::Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let ua = crate::user_agent::brightfield_user_agent();
+        let conn = brightfield_engine::open_in_memory_with_user_agent(
+            duckdb::Config::default(),
+            Some(&ua),
+        )
+        .map_err(|e| e.to_string())?;
         // The bundled DuckDB installs the reader of web addresses as it is
         // first needed; the managed edition's has it built in.
         let httpfs = if brightfield_engine::Extensions::linked().installs() {
@@ -554,7 +554,7 @@ mod tests {
                 source: "https://h/list.csv".to_string()
             }
         );
-        assert!(is_network_op("gleif_ra_fetch@1"));
+        assert!(is_network_op("dlt@1"));
         assert!(!is_network_op("parquet_export"));
     }
 

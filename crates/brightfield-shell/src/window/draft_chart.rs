@@ -231,11 +231,15 @@ impl MeridianApp {
     /// The draft is edited: a cell was picked or a column landed. The
     /// four-square gives way to the chart, and the draft is unsaved.
     fn mark_draft_edited(&mut self) {
+        let newly_made = self.charts.draft.as_ref().is_some_and(|d| !d.picked);
         if let Some(draft) = self.charts.draft.as_mut() {
             draft.picked = true;
         }
         self.charts.four_square = None;
         self.charts.doc.mark_draft_edited();
+        if newly_made {
+            self.record_telemetry_chart_made_current();
+        }
     }
 
     /// **Load `text` as the draft's page**, drawn as one plot for a chart and

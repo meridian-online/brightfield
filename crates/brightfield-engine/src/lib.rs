@@ -75,6 +75,48 @@ impl std::fmt::Display for BatchAssemblyError {
 
 impl std::error::Error for BatchAssemblyError {}
 
+static DEFAULT_USER_AGENT: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Set the default DuckDB `custom_user_agent` applied to network-capable
+/// connections opened by this engine (for example `brightfield/0.1.9 (macos-aarch64)`).
+pub fn set_default_user_agent(user_agent: String) {
+    if let Ok(mut guard) = DEFAULT_USER_AGENT.write() {
+        *guard = Some(user_agent);
+    }
+}
+
+/// Read the configured default DuckDB `custom_user_agent`, if any.
+pub fn default_user_agent() -> Option<String> {
+    DEFAULT_USER_AGENT
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Open an in-memory DuckDB connection from `config`, setting DuckDB's
+/// `custom_user_agent` option before the database starts when `user_agent` is
+/// supplied. DuckDB refuses to change `custom_user_agent` after open, so it
+/// must be applied through `Config::with`.
+pub fn open_in_memory_with_user_agent(
+    config: duckdb::Config,
+    user_agent: Option<&str>,
+) -> Result<Connection, duckdb::Error> {
+    let config = match user_agent {
+        Some(ua) if !ua.is_empty() => config.with("custom_user_agent", ua)?,
+        _ => config,
+    };
+    Connection::open_in_memory_with_flags(config)
+}
+
+/// Open an in-memory DuckDB connection from `config` carrying the process-wide
+/// default User-Agent registered via [`set_default_user_agent`], if any.
+pub fn open_in_memory_default_user_agent(
+    config: duckdb::Config,
+) -> Result<Connection, duckdb::Error> {
+    let ua = default_user_agent();
+    open_in_memory_with_user_agent(config, ua.as_deref())
+}
+
 /// Assemble a query's result chunks into the single [`RecordBatch`] a mark
 /// draws, or `None` if the query returned nothing. A DuckDB result arrives as
 /// one chunk per ~2048 rows; renderers and the cross-filter coordinator want one
@@ -520,14 +562,15 @@ impl Engine {
             .type_source
             .as_ref()
             .is_some_and(|spec| spec.needs_unsigned_extensions_for(options.extensions));
-        let conn = if relax_signatures {
+        let config = if relax_signatures {
             duckdb::Config::default()
                 .allow_unsigned_extensions()
-                .and_then(Connection::open_in_memory_with_flags)
+                .map_err(|e| EngineError::ConnectionFailed { cause: e })?
         } else {
-            Connection::open_in_memory()
-        }
-        .map_err(|e| EngineError::ConnectionFailed { cause: e })?;
+            duckdb::Config::default()
+        };
+        let conn = open_in_memory_default_user_agent(config)
+            .map_err(|e| EngineError::ConnectionFailed { cause: e })?;
 
         // Where DuckDB is allowed to put what will not fit in memory, chosen
         // rather than inherited. An in-memory database defaults
@@ -10304,5 +10347,20 @@ plot:
             "the second call re-ran statements: {:#?}",
             session.executed_sql()
         );
+    }
+
+    #[test]
+    fn open_in_memory_with_user_agent_sets_duckdb_custom_user_agent() {
+        let conn = open_in_memory_with_user_agent(
+            duckdb::Config::default(),
+            Some("brightfield/0.1.9 (macos-aarch64)"),
+        )
+        .expect("open duckdb with custom_user_agent");
+        let got: String = conn
+            .query_row("SELECT current_setting('custom_user_agent')", [], |row| {
+                row.get(0)
+            })
+            .expect("query custom_user_agent");
+        assert_eq!(got, "brightfield/0.1.9 (macos-aarch64)");
     }
 }

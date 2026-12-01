@@ -41,3 +41,5 @@ Keep private planning identifiers out of code, commit messages, pull request tex
 `docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, and Rename chart; read it before changing any of these.
 
 `docs/map-regions.md` says how a plot's dense regions are found, named, drawn and selected, and why; read it before changing the region pipeline, its thresholds, its naming rules or the regions switch.
+
+`docs/telemetry.md` says how opt-in usage telemetry works, its consent and managed-preference rules, its transparency log and offline queue, the complete allowlisted event and property schema, and the Brightfield User-Agent; read it before adding, renaming or removing a telemetry event or changing consent or delivery behaviour.

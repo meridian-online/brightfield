@@ -887,6 +887,7 @@ fn fetch(
     wake: &(impl Fn() + Send + 'static),
 ) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
+        .user_agent(&crate::user_agent::brightfield_user_agent())
         .redirects(0)
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout_read(silence)

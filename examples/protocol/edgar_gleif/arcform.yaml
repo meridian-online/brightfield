@@ -5,7 +5,7 @@
 # ALL-CONFIG. Every step is a first-class `sql:` model or a typed `op:` operator (the
 # arcform catalog) — there are NO opaque `command:`/`sh -c` steps. The retired
 # scripts/*.sh + scripts/describe.py did fetch/unzip/paginate/describe as bash; those
-# are now the http_fetch / archive_extract / gleif_ra_fetch / datapackage_describe /
+# are now the http_fetch / archive_extract / dlt / datapackage_describe /
 # parquet_export operators. This manifest REFERENCES them by name@version; their code
 # lives in the arcform repo (the engine + operator catalog), not here.
 #
@@ -71,10 +71,24 @@ steps:
     # GLEIF entities registered at SEC EDGAR (RA000665): LEI + registeredAs (numeric CIK
     # for operating cos, S…/C… series/class for funds) + entity.category. Cursor-paged
     # (GLEIF caps offset paging at 10k; RA000665 has ~27k) — the operator delegates
-    # paging to dlt. See arcform gleif_ra_fetch.
-    op: gleif_ra_fetch@1
+    # paging to dlt. See arcform dlt.
+    op: dlt@1
     with:
-      ra: RA000665
+      source:
+        client:
+          base_url: https://api.gleif.org/api/v1/
+          headers:
+            User-Agent: "Meridian Protocol (open-analytics; research@meridian.online)"
+          paginator: { type: json_link, next_url_path: links.next }
+        resources:
+          - name: lei_records
+            endpoint:
+              path: lei-records
+              data_selector: data
+              params:
+                "filter[entity.registeredAt]": RA000665
+                "page[size]": 200
+                "page[cursor]": "*"
       out: build/gleif_ra_sec.csv
 
   # ── SEC Form N-CEN (the annual fund filing — most direct fund-LEI authority) ────
@@ -165,10 +179,14 @@ steps:
     # from their producers); produces build/resolved.parquet. ~4h full-corpus job, so
     # retry is pinned to 1 (a mid-run failure/timeout is retryable in the substrate — a
     # cap stops the engine re-attempting a 4h job).
-    op: splink_resolve@1
+    op: splink@1
     with:
-      edgar: build/sec_entities.parquet
-      gleif: build/gleif.parquet
+      inputs:
+        - role: edgar
+          path: build/sec_entities.parquet
+        - role: gleif
+          path: build/gleif.parquet
+      model: models/edgar_gleif_model.json
       out: build/resolved.parquet
     retry:
       max_attempts: 1

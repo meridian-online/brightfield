@@ -110,7 +110,7 @@ pub struct StepView {
 
 /// A recorded number of seconds as whole milliseconds: `None` for a missing,
 /// negative or non-finite value, which no timing can be drawn from.
-fn millis(seconds: Option<f64>) -> Option<u64> {
+pub(crate) fn millis(seconds: Option<f64>) -> Option<u64> {
     let seconds = seconds.filter(|s| s.is_finite() && *s >= 0.0)?;
     // A value past what a u64 of milliseconds holds saturates, and the
     // timings that add these saturate too.

@@ -713,12 +713,13 @@ fn every_regions_drawn_extent_is_the_one_it_declares() {
 
     // A sweep that compared almost nothing would satisfy every assertion
     // above. The canvas is drawn by every window in the corpus — the door
-    // stands in it when there is no document — and the status band floats on
-    // at least the one that has something to say.
+    // stands in it when there is no document — and no shipped region floats
+    // (`no_shipped_region_floats`).
     assert!(
-        fixed >= 20 && canvases >= 6 && overlays >= 1,
+        fixed >= 20 && canvases >= 6 && overlays == 0,
         "the sweep compared {fixed} fixed extents, {canvases} canvases and \
-         {overlays} floating bands; it is not reading the corpus"
+         {overlays} floating bands; expected at least 20 fixed, 6 canvases and \
+         0 floating bands"
     );
 }
 

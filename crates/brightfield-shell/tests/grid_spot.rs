@@ -449,7 +449,7 @@ fn no_chrome_ink_is_drawn_inside_the_heros_data_area() {
             }
             let status = win.rect(STATUS_BAND);
             let said = win.words_in(status);
-            let count = format!("{rows} of {rows} rows");
+            let count = format!("{rows} rows");
             assert!(
                 said.contains(&count),
                 "{file}: the status band reads {said:?}, \

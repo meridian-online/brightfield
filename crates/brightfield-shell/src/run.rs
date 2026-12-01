@@ -497,6 +497,54 @@ pub fn whole_run_paths_newest_first(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Read the UTC calendar date recorded in a run contract (`started_at` or
+/// `finished_at`), falling back to the file's modification time.
+fn record_utc_date(path: &Path) -> Option<chrono::NaiveDate> {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Ok(contract) = serde_json::from_str::<brightfield_protocol::Contract>(&text) {
+            for ts in [
+                contract.run.started_at.as_deref(),
+                contract.run.finished_at.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
+                    return Some(dt.with_timezone(&chrono::Utc).date_naive());
+                }
+            }
+        }
+    }
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).date_naive())
+}
+
+/// Whether `dir`'s whole-run records show a prior run on an earlier UTC
+/// calendar day than `current_record` (or today UTC when `current_record` has
+/// no timestamp). Preview runs are excluded.
+#[must_use]
+pub fn has_run_on_earlier_day(dir: &Path, current_record: Option<&Path>) -> bool {
+    let reference_date = current_record
+        .and_then(record_utc_date)
+        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+    let current_canon = current_record.and_then(|p| p.canonicalize().ok());
+    whole_run_paths_newest_first(dir).into_iter().any(|path| {
+        if let Some(curr) = current_record {
+            if path == curr {
+                return false;
+            }
+            if let (Some(ref a), Ok(b)) = (&current_canon, path.canonicalize()) {
+                if *a == b {
+                    return false;
+                }
+            }
+        }
+        record_utc_date(&path).is_some_and(|date| date < reference_date)
+    })
+}
+
 /// What a finished run hands back to the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finished {
@@ -1285,5 +1333,43 @@ echo "${PATH:-unset}|${HOME}|$(pwd -P)|$1 $2 $3 $4|$5|$init|${DUCKDB_AGENT_MODE:
             "of two new streams, the newer"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn has_run_on_earlier_day_distinguishes_same_day_and_prior_day_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = runs_dir(dir.path());
+        std::fs::create_dir_all(&runs).unwrap();
+
+        let write_contract = |name: &str, started_at: &str| -> PathBuf {
+            let p = runs.join(format!("{name}.json"));
+            let body = format!(
+                r#"{{"contract_version":"b5/1","run":{{"run_id":"{name}","protocol":{{"name":"p"}},"started_at":"{started_at}","outcome":"success"}},"assets":[],"steps":[]}}"#
+            );
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+
+        let first = write_contract("run-1", "2026-12-01T01:00:00Z");
+        assert!(!has_run_on_earlier_day(dir.path(), Some(&first)));
+
+        let second_same_day = write_contract("run-2", "2026-12-01T09:00:00Z");
+        assert!(!has_run_on_earlier_day(dir.path(), Some(&second_same_day)));
+
+        // A preview run on an earlier day must not count as a rerun.
+        let preview_earlier = write_contract("run-preview", "2026-11-30T10:00:00Z");
+        mark_preview(
+            dir.path(),
+            &Finished {
+                record: Some(preview_earlier),
+                log: String::new(),
+                succeeded: true,
+            },
+        );
+        assert!(!has_run_on_earlier_day(dir.path(), Some(&second_same_day)));
+
+        // A whole run on an earlier UTC calendar day marks this run as a rerun.
+        let _prior_whole = write_contract("run-0", "2026-11-30T23:59:00Z");
+        assert!(has_run_on_earlier_day(dir.path(), Some(&second_same_day)));
     }
 }

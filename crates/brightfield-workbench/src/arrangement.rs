@@ -45,9 +45,8 @@
 //! - [`Extent::Remainder`] is the canvas: whatever the bands and rails leave.
 //!
 //! [`Extent::Overlay`] is the fourth, and it floats rather than taking room
-//! from a sibling — see its own docs, and
-//! [`crate::chrome::status_rail_overlay`], which draws the status band that
-//! way. `the_overlay_region_takes_no_space_and_the_rest_do` holds the split.
+//! from a sibling — see its own docs. No shipped region floats today;
+//! `no_shipped_region_floats` holds that invariant.
 //!
 //! # Collapsing is a second question, so it is a second field
 //!
@@ -68,16 +67,11 @@
 //! drift this module exists to end.
 //!
 //! What stays behind is declared per region rather than taken from one
-//! constant, and the shipped arrangement uses two different measures for it.
-//! A side rail collapses along its *width*, so [`chrome::rail_selector_height`]
-//! of width leaves a stub with room for the control that reopens it and none
-//! for a name. The ledger collapses along its *height*, where the same measure
-//! leaves its selector strip whole — names drawn and live — and then has to
-//! clear the [`Extent::Overlay`] band the status rail floats in, because that
-//! layer is anchored to the window's bottom edge and this rail is the
-//! bottom-most panel on the surface with no hint band. A control under it
-//! cannot be clicked; the declaration is what says how far to get out of its
-//! way. `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it` and
+//! constant. Each rail collapses to [`chrome::rail_selector_height`] along its
+//! own axis: a side rail leaves a stub with room for the control that reopens
+//! it, and the bottom ledger rail leaves its selector strip whole — names drawn
+//! and live — sitting above the fixed bottom status band.
+//! `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it` and
 //! `the_navigator_rail_collapses_from_its_strip_and_reopens` are the two ends
 //! of that, drawn.
 //!
@@ -125,18 +119,6 @@ pub const TITLE_BAND_HEIGHT: f32 =
 pub const WINDOW_CONTROLS_INSET: f32 = meridian_design::spacing::SPACE_9
     + meridian_design::spacing::SPACE_7
     + meridian_design::spacing::CONTROL_GAP;
-
-/// The hint band's height in logical points: the key grammar of the surface
-/// that has one.
-///
-/// The same rung as [`TITLE_BAND_HEIGHT`], and deliberately not the shorter
-/// band the frame drew. `Panel::exact_size` clamps the rect a band *reports*
-/// while its content goes on occupying what it wanted, so a band pinned
-/// shorter than its content hands its sibling less than the window arithmetic
-/// subtracted. The hint row was measured at 29 logical points when the shell's
-/// `BAR_HEIGHT` was written, which is above the 26 the frame asked for and
-/// below this.
-pub const HINT_BAND_HEIGHT: f32 = TITLE_BAND_HEIGHT;
 
 /// The ribbon band's height in logical points: the selected tab's commands,
 /// under the title band that draws the tabs.
@@ -203,9 +185,7 @@ impl std::fmt::Display for RegionId {
 pub const TITLE_BAND: RegionId = RegionId::new("title-band");
 /// The ribbon band — the commands of the ribbon tab the title band selects.
 pub const RIBBON_BAND: RegionId = RegionId::new("ribbon-band");
-/// The hint band — the key grammar, on a surface that has one.
-pub const HINT_BAND: RegionId = RegionId::new("hint-band");
-/// The status band — what the window is doing.
+/// The status band — where the window is, what it can teach, and what it is doing.
 pub const STATUS_BAND: RegionId = RegionId::new("status-band");
 /// The navigator rail — the protocol spine.
 pub const NAVIGATOR_RAIL: RegionId = RegionId::new("navigator-rail");
@@ -620,16 +600,8 @@ static SPINE_LEFT: Arrangement = Arrangement {
         Region {
             id: STATUS_BAND,
             edge: Edge::Bottom,
-            extent: Extent::Overlay(chrome::status_rail_height()),
-            occupant: Occupant::Chrome("what the window is doing"),
-            collapse: Collapse::Fixed,
-            frame: RegionFrame::Overlay,
-        },
-        Region {
-            id: HINT_BAND,
-            edge: Edge::Bottom,
-            extent: Extent::Band(HINT_BAND_HEIGHT),
-            occupant: Occupant::Chrome("the key grammar of the surface that has one"),
+            extent: Extent::Band(chrome::status_rail_height()),
+            occupant: Occupant::Chrome("where the window is, key grammar, and engine state"),
             collapse: Collapse::Fixed,
             frame: RegionFrame::Band,
         },
@@ -641,18 +613,7 @@ static SPINE_LEFT: Arrangement = Arrangement {
                 min: LEDGER_RAIL_MIN_HEIGHT,
             },
             occupant: Occupant::Panes(LEDGER_PANES),
-            // The strip, plus the band the status rail floats in. The two side
-            // rails collapse to the strip measure alone; this one cannot,
-            // because `STATUS_BAND` above is an `Extent::Overlay` anchored to
-            // the window's bottom edge and this rail is the bottom-most panel
-            // on the surface that draws no hint band. Collapsed to the strip
-            // measure alone, the whole strip lands under that layer: measured
-            // on a 1386 by 588 window, the rail drew at y 564..588 and
-            // `Context::layer_id_at` answered the status rail's own layer at
-            // every name in it, so the one control left to reopen from could
-            // not be clicked. `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it`
-            // is that click.
-            collapse: Collapse::To(chrome::rail_selector_height() + chrome::status_rail_height()),
+            collapse: Collapse::To(chrome::rail_selector_height()),
             frame: RegionFrame::Rail,
         },
         Region {
@@ -1079,9 +1040,9 @@ mod tests {
     fn the_audit_refuses_a_region_with_no_frame() {
         static REGIONS: &[Region] = &[
             region(
-                HINT_BAND,
+                STATUS_BAND,
                 Edge::Bottom,
-                Extent::Band(HINT_BAND_HEIGHT),
+                Extent::Band(chrome::status_rail_height()),
                 Collapse::Fixed,
                 RegionFrame::Unstyled,
             ),
@@ -1100,18 +1061,13 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_region_takes_no_space_and_the_rest_do() {
-        let arrangement = default_arrangement();
-        let status = arrangement.expect_region(STATUS_BAND);
-        assert!(!status.extent.takes_space());
-        for region in arrangement.regions {
-            if region.id != STATUS_BAND {
-                assert!(
-                    region.extent.takes_space(),
-                    "{} floats, which was not declared",
-                    region.id
-                );
-            }
+    fn no_shipped_region_floats() {
+        for region in default_arrangement().regions {
+            assert!(
+                region.extent.takes_space(),
+                "{} floats; every shipped region takes its own space",
+                region.id
+            );
         }
     }
 }
