@@ -1,4 +1,4 @@
-//! Drawing an operator step's values, ranges, choices and roles in the inspector.
+//! Drawing helpers for an operator step's values, ranges, choices and roles.
 //!
 //! Consumes [`StepValues`] answered by `arc step describe` and renders each
 //! parameter from its schema shape alone:
@@ -11,6 +11,10 @@
 //!   force filled;
 //! - a plain row otherwise, with lists and nested objects indented beneath
 //!   their key.
+//!
+//! Not yet wired into the inspector's Step section: a follow-up change connects
+//! [`draw_step_values`] to [`crate::operation::StepDescriptions`] in the
+//! inspector pane.
 
 use brightfield_workbench::chrome;
 use brightfield_workbench::subject::Tone;
@@ -36,8 +40,8 @@ const MORE_LABEL: &str = "More";
 
 /// Clear horizontal gap kept between the two ends of a bar's word row and number row.
 ///
-/// Sized at `spacing::SPACE_3` (8 pt), which clears `text_ink::MIN_OVERLAP` so adjacent
-/// end labels can never register as a text collision.
+/// Sized at `spacing::SPACE_3` (8 pt), which clears `text_ink::MIN_OVERLAP`,
+/// verified by the compile-time assertion below.
 const END_GAP: f32 = spacing::SPACE_3;
 const _: () = assert!(END_GAP >= text_ink::MIN_OVERLAP);
 
@@ -138,7 +142,8 @@ pub fn mark_at(value: f64, lower: f64, upper: f64, scale: Scale) -> f32 {
 
 /// Decide how `value` is drawn from its schema shape and worked data bound.
 ///
-/// A bar's upper limit is `bound.at_most` when known, else `range.upper`.
+/// A bar's upper limit is `bound.at_most` when known, capped by `range.upper`
+/// when the schema also declares one, else `range.upper`.
 #[must_use]
 pub fn drawn_as(value: &StepValue) -> Drawn {
     if !value.choices.is_empty() {
@@ -146,12 +151,16 @@ pub fn drawn_as(value: &StepValue) -> Drawn {
     }
     if let Some(range) = value.range {
         #[allow(clippy::cast_precision_loss)]
-        let upper = value
+        let bound_upper = value
             .bound
             .as_ref()
             .and_then(|b| b.at_most)
-            .map(|n| n as f64)
-            .or(range.upper);
+            .map(|n| n as f64);
+        let upper = match (bound_upper, range.upper) {
+            (Some(bound_max), Some(schema_max)) => Some(bound_max.min(schema_max)),
+            (Some(bound_max), None) => Some(bound_max),
+            (None, schema_max) => schema_max,
+        };
         if let Some(upper) = upper {
             if range.lower.is_finite() && upper.is_finite() && upper >= range.lower {
                 return Drawn::Bar {
@@ -304,10 +313,11 @@ fn draw_value(ui: &mut egui::Ui, step: &str, value: &StepValue, mode: Mode) {
 
 /// Draw a read-only range bar with its end words (above) and end numbers (below).
 ///
-/// The bar uses [`egui::Sense::empty()`] so it senses neither drag nor hover.
-/// End words are omitted whenever both cannot fit across the available width
-/// with at least [`END_GAP`] between them; the end numbers always render
-/// through [`text_ink::row_ends`] so they cannot collide even in a very narrow rail.
+/// The bar uses [`egui::Sense::empty()`] so it senses neither drag nor hover
+/// (`bar_senses_neither_hover_nor_drag`). End words are omitted when both do
+/// not fit across the available width with at least [`END_GAP`] between them;
+/// the end numbers render through [`text_ink::row_ends`]
+/// (`narrow_bar_drops_end_words_before_numbers`).
 fn draw_bar(
     ui: &mut egui::Ui,
     value: &StepValue,
@@ -398,7 +408,7 @@ fn draw_bar(
         }
     }
 
-    // 3. End numbers, fitted through `text_ink::row_ends` so they never collide.
+    // 3. End numbers, fitted through `text_ink::row_ends`.
     let lo_text = format_limit(lower);
     let hi_text = format_limit(upper);
     let num_h = ui
@@ -433,10 +443,18 @@ fn draw_bar(
 /// may change when its writer is stale.
 fn draw_bound_note(ui: &mut egui::Ui, bound: &Bound, mode: Mode) {
     let note = if bound.at_most.is_none() {
-        match (&bound.writer, &bound.reason) {
-            (Some(writer), _) => Some(known_once(writer)),
-            (None, Some(reason)) if !reason.is_empty() => Some(reason.clone()),
-            (None, _) => None,
+        if bound.writer_stale != Some(false) {
+            match (&bound.writer, &bound.reason) {
+                (Some(writer), _) => Some(known_once(writer)),
+                (None, Some(reason)) if !reason.is_empty() => Some(reason.clone()),
+                (None, _) => None,
+            }
+        } else {
+            bound
+                .reason
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .map(str::to_string)
         }
     } else if bound.writer_stale == Some(true) {
         bound.writer.as_deref().map(may_change)
@@ -732,7 +750,7 @@ mod tests {
                 rows: at_most.map(|n| n + 1),
                 path: "build/in.parquet".to_string(),
                 writer: Some("write_input".to_string()),
-                writer_stale: Some(false),
+                writer_stale: Some(at_most.is_none()),
                 reason: at_most
                     .is_none()
                     .then(|| "build/in.parquet does not exist yet".to_string()),
@@ -916,6 +934,36 @@ mod tests {
                 scale: Scale::Straight,
             }
         );
+
+        // When both schema maximum and data bound exist, take the tighter limit.
+        let mut capped = sample_neighbors(Some(26_528));
+        capped.range = Some(Range {
+            lower: 2.0,
+            upper: Some(200.0),
+            upper_exclusive: false,
+        });
+        assert_eq!(
+            drawn_as(&capped),
+            Drawn::Bar {
+                lower: 2.0,
+                upper: 200.0,
+                scale: Scale::Straight,
+            }
+        );
+        let mut tightened = sample_neighbors(Some(47));
+        tightened.range = Some(Range {
+            lower: 2.0,
+            upper: Some(200.0),
+            upper_exclusive: false,
+        });
+        assert_eq!(
+            drawn_as(&tightened),
+            Drawn::Bar {
+                lower: 2.0,
+                upper: 47.0,
+                scale: Scale::Straight,
+            }
+        );
     }
 
     #[test]
@@ -993,6 +1041,32 @@ mod tests {
         assert!(
             texts.iter().any(|t| t.contains(&known_once("write_input"))),
             "{texts:?}"
+        );
+
+        // Uncounted bound with a clean writer -> show arc's reason, not "known once".
+        let mut clean_uncounted = sample_umap_values();
+        let mut v = sample_neighbors(None);
+        if let Some(bound) = v.bound.as_mut() {
+            bound.writer_stale = Some(false);
+            bound.reason = Some("build/in*.parquet is a glob and cannot be counted".to_string());
+        }
+        clean_uncounted.values = vec![v];
+        let ctx = egui::Context::default();
+        let out = run_frame(&ctx, 260.0, Mode::Light, &clean_uncounted);
+        let drawn = text_ink::flattened_text(&out.shapes);
+        assert!(text_ink::collisions(&drawn).is_empty());
+        let joined_clean: String = drawn
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined_clean.contains("is a glob and cannot be counted"),
+            "{joined_clean}"
+        );
+        assert!(
+            !joined_clean.contains(&known_once("write_input")),
+            "should not tell the reader to run a clean writer: {joined_clean}"
         );
 
         // Stale writer -> may change once <writer> runs.
