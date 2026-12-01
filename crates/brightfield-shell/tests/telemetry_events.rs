@@ -488,3 +488,65 @@ fn model_pane_whole_run_emits_protocol_run() {
 
     win.app.shutdown_telemetry();
 }
+
+#[test]
+fn launch_restore_emits_no_file_opened() {
+    let _guard = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("restore_me.csv");
+    std::fs::write(&csv, "k,v\na,1\nb,2\n").unwrap();
+    let layout_file = dir.path().join("layout.json");
+    let cfg_dir = dir.path().join("cfg");
+
+    // First session: open the CSV and save the layout remembering its Protocol.
+    let server1 = CaptureServer::start();
+    let t1 = telemetry_for(&cfg_dir, server1.url());
+    t1.opt_in().unwrap();
+    let mut win1 = WindowHarness::new(t1, dir.path());
+    win1.queue.push(OpenRequest::Path(csv));
+    win1.step();
+    assert!(win1.app.open_protocol_dir().is_some());
+    if let Some(Err(e)) = win1.app.flush_layout(&layout_file) {
+        panic!("layout flush failed: {e}");
+    }
+    win1.app.shutdown_telemetry();
+
+    // Second session: relaunch restoring the remembered Protocol automatically.
+    let server2 = CaptureServer::start();
+    let t2 = telemetry_for(&cfg_dir, server2.url());
+    let (layout, _) = brightfield_shell::startup::boot_layout(Some(&layout_file));
+    let queue2 = OpenQueue::default();
+    let mut app2 = MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light)
+        .opening_from(queue2)
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
+        .restoring_at_launch(None)
+        .with_telemetry(t2);
+    let ctx2 = egui::Context::default();
+    for frame in 1..=4 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            time: Some(f64::from(frame) * 0.016),
+            ..Default::default()
+        };
+        let _ = ctx2.run_ui(input, |ui| {
+            app2.draw(ui);
+        });
+    }
+    assert!(
+        app2.open_protocol_dir().is_some(),
+        "expected launch restore to reopen the saved Protocol"
+    );
+    app2.telemetry().flush();
+
+    let captured = server2.events();
+    assert!(
+        !captured
+            .iter()
+            .any(|e| e["event"].as_str() == Some("file_opened")),
+        "automatic launch restore must not emit file_opened, got {captured:#?}"
+    );
+    app2.shutdown_telemetry();
+}
