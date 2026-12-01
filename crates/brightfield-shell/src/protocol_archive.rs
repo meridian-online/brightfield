@@ -224,7 +224,7 @@ pub fn unpack_within(zip: &Path, into: &Path, limits: Limits) -> Result<PathBuf,
 }
 
 /// Check that the zip at `path` passes the opener's own [`plan`] and [`check_contents`] checks
-/// within [`Limits::ARCHIVE`], without unpacking anything.
+/// within [`Limits::ARCHIVE`] without writing files to disk.
 ///
 /// # Errors
 ///

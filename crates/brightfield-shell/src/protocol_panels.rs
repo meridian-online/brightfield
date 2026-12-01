@@ -581,7 +581,8 @@ fn shipped_results_dir(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Copy each wanted table's shipped Parquet file from `results_dir` into `out`, verifying that
-/// every read stays inside `dir` once links are followed.
+/// each read stays inside `dir` once links are followed
+/// (`load_shipped_refuses_symlinks_escaping_the_protocol_folder`).
 fn copy_shipped_results(
     dir: &Path,
     results_dir: &Path,

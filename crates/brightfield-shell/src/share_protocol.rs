@@ -660,11 +660,12 @@ pub fn bring_in(dir: &Path, files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 /// Write the Protocol in `dir` as a shareable `.zip` archive at `out`, held to
 /// [`Limits::ARCHIVE`].
 ///
-/// Refuses without writing anything when [`SharePlan::blocker`] is `Some` or
-/// [`SharePlan::to_bring_in`] is non-empty. The archive is built from an allow-list
-/// (`arcform.yaml`, every file the manifest names except its dotenv files and working database,
-/// `models/`, `panels/`, `report.md`, `packages/*/datapackage.json`, `.sources.json`,
-/// `model.ossie.yaml`, the provenance log, travelling sources, and `.results/`), wrapped in one
+/// Refuses without writing a file at `out` when [`SharePlan::blocker`] is `Some` or
+/// [`SharePlan::to_bring_in`] is non-empty (`a_blocked_or_unbrought_protocol_writes_nothing`).
+/// The archive is built from an allow-list (`arcform.yaml`, manifest-named SQL files, `models/`,
+/// `panels/`, `report.md`, `packages/*/datapackage.json`, `.sources.json`, `model.ossie.yaml`,
+/// the provenance log, travelling sources, and `.results/`, excluding dotenv files and the
+/// working database; `an_archive_holds_only_what_the_allow_list_names`), wrapped in one
 /// top-level folder named after the Protocol, holding regular files only (no link entries), and
 /// verified with [`crate::protocol_archive::check_archive`] before being moved to `out`.
 ///
@@ -824,8 +825,9 @@ fn archive_top_name(manifest_name: &str, canonical_dir: &Path) -> String {
     "protocol".to_string()
 }
 
-/// Paths inside `canonical_dir` that must never enter an archive: every declared dotenv file
-/// (credentials stay on this Mac) and any local working database (results travel as `.results/`).
+/// Paths inside `canonical_dir` excluded from archives
+/// (`an_archive_holds_only_what_the_allow_list_names`): declared dotenv files (credentials stay
+/// on this Mac) and local working databases (results travel as `.results/`).
 fn collect_excluded_paths(
     canonical_dir: &Path,
     manifest: &arc::spec::Manifest,
