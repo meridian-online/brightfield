@@ -130,7 +130,6 @@ static UI: OperationUi = OperationUi {
         Start::Header(HeaderPart::Missing),
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Fill missing values",
     begin,
     keeps: Keeps::OnEnter,
     field: Some(InPlace {

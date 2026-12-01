@@ -8310,7 +8310,7 @@ impl MeridianApp {
                 // says its sentence when the pointer is over it.
                 if *live {
                     bar.controls
-                        .push(chrome::NamedControl::labelled(*rect, *label));
+                        .push(chrome::NamedControl::labelled(*rect, label.clone()));
                 }
                 self.ribbon_command_rects.push((longname, *rect));
             }
@@ -10599,7 +10599,7 @@ impl MeridianApp {
         let row = shown.inner;
         for (longname, label, rect, live) in &row.commands {
             if *live {
-                controls.push(chrome::NamedControl::labelled(*rect, *label));
+                controls.push(chrome::NamedControl::labelled(*rect, label.clone()));
             }
             self.ribbon_command_rects.push((longname, *rect));
         }
@@ -12887,7 +12887,7 @@ impl MeridianApp {
         brightfield_keys::registry()
             .iter()
             .find(|v| v.longname == longname)
-            .map(|verb| brightfield_keys::availability(verb, &situation))
+            .map(|verb| crate::operation_ui::verb_availability(verb, &situation))
     }
 
     /// Open the node jump over the outline — the graph in view, in its
@@ -26547,7 +26547,7 @@ fn title_tabs_ui(
 /// What the ribbon's command row drew.
 struct RibbonRowDrawn {
     /// Each command, with its name, where it was drawn, and whether it takes a click.
-    commands: Vec<(&'static str, &'static str, egui::Rect, bool)>,
+    commands: Vec<(&'static str, String, egui::Rect, bool)>,
     /// The command clicked; never a greyed one.
     clicked: Option<&'static str>,
     /// A greyed command under the pointer: where, its sentence and its key.
@@ -26591,7 +26591,7 @@ fn ribbon_row_ui(
                 .iter()
                 .zip(icons)
                 .map(|(view, icon)| {
-                    let mut button = meridian_egui::Button::new(view.label);
+                    let mut button = meridian_egui::Button::new(view.label.as_str());
                     if let Some(icon) = icon {
                         button = button.icon(icon);
                     }
@@ -26621,9 +26621,14 @@ fn ribbon_row_ui(
             .filter_map(|(at, rect)| {
                 let shown = rect.intersect(response.response.rect);
                 let view = view_at(*at);
-                shown
-                    .is_positive()
-                    .then(|| (view.longname, view.label, shown, view.unavailable.is_none()))
+                shown.is_positive().then(|| {
+                    (
+                        view.longname,
+                        view.label.clone(),
+                        shown,
+                        view.unavailable.is_none(),
+                    )
+                })
             })
             .collect(),
         clicked: response.clicked.map(|at| view_at(at).longname),

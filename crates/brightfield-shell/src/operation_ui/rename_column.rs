@@ -42,7 +42,6 @@ static UI: OperationUi = OperationUi {
         Start::Header(HeaderPart::Name),
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Rename column",
     begin,
     keeps: Keeps::OnEnter,
     field: Some(InPlace {

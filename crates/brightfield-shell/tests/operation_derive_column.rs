@@ -202,7 +202,7 @@ fn derive_column_from_the_header_menu_keeps_the_same_step() {
     let mut win = OpWindow::on_copy_of(SAMPLE);
     win.cursor_on("house_age");
     until_making(&mut win, |win| {
-        win.header_menu("house_age", "Add a column from this one");
+        win.header_menu("house_age", "Add a calculated column");
     });
     win.settle_reads();
     win.key(egui::Key::Enter);

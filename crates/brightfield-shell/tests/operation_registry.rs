@@ -6,13 +6,22 @@
 //! which becomes `arc` under the runner variable, so the operations and their
 //! descriptions here are arc's at the pinned rev.
 
+#[path = "support/operations.rs"]
+mod operations;
+
 use std::collections::BTreeSet;
 
-use brightfield_keys::registry;
+use brightfield_keys::{registry, DispatchContext, KeyPlatform, Situation};
 use brightfield_protocol::silver::FinetypeTransforms;
+use brightfield_shell::menu_bar::{menu_rows, Sheet};
 use brightfield_shell::operation::{self, OperationDescription, ValueShape};
-use brightfield_shell::operation_ui::{self, Begin, OperationUi, Stage, Start, OPERATIONS};
+use brightfield_shell::operation_ui::header::Gesture;
+use brightfield_shell::operation_ui::{
+    self, open, Begin, HeaderPart, OperationUi, Stage, Start, OPERATIONS,
+};
+use brightfield_shell::ribbon::{context_commands, ribbon_views, stage_commands};
 use brightfield_shell::run::Runner;
+use operations::OpWindow;
 
 fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
@@ -164,5 +173,216 @@ fn each_built_operation_is_filed_under_its_stage() {
             _ => Stage::Shape,
         };
         assert_eq!(ui.stage, stage, "{}", ui.long_name);
+    }
+}
+
+/// Start `spec` on `column` (or from its first start) and wait until arc's
+/// description arrives and the operation either starts or opens the spine pick.
+fn start_when_described(
+    win: &mut OpWindow,
+    spec: &'static OperationUi,
+    start: Start,
+    column: Option<&str>,
+) {
+    let ctx = win.ctx.clone();
+    for _ in 0..600 {
+        let started = win.app.start_operation_spec(&ctx, spec, start, column);
+        let pending = win
+            .app
+            .operation_said()
+            .is_some_and(|said| said.starts_with("Reading arc's description"));
+        if started || !pending {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(Vec::new());
+    }
+    win.settle();
+}
+
+#[test]
+fn every_place_names_an_operation_by_its_title() {
+    let expected_title = |long_name: &str| {
+        let title = operation_ui::title(long_name);
+        assert_eq!(
+            title,
+            arc::words::of(long_name)
+                .unwrap_or_else(|| panic!("{long_name} has an entry in the catalogue"))
+                .title
+        );
+        title
+    };
+    assert_eq!(
+        operation_ui::title("derive-column"),
+        "Add a calculated column"
+    );
+
+    // Ribbon entries, menu bar rows, and unmet-need sentences for every built operation.
+    let menus = menu_rows(&Situation::default(), Sheet::None);
+    for ui in operation_ui::built() {
+        let title = expected_title(ui.long_name);
+        let ribbon = ribbon_views(
+            &stage_commands(ui.stage),
+            &Situation::default(),
+            DispatchContext::GridFocused,
+            KeyPlatform::Mac,
+        );
+        let entry = ribbon
+            .iter()
+            .flatten()
+            .find(|v| v.longname == ui.verb)
+            .unwrap_or_else(|| panic!("{} is on {:?}'s ribbon tab", ui.long_name, ui.stage));
+        assert_eq!(entry.label, title, "ribbon label for {}", ui.long_name);
+        let ribbon_missing = entry
+            .unavailable
+            .as_deref()
+            .unwrap_or_else(|| panic!("{} is unavailable with an empty situation", ui.long_name));
+        assert!(
+            ribbon_missing.contains(&title),
+            "ribbon sentence for {} should contain {title:?}, got {ribbon_missing:?}",
+            ui.long_name
+        );
+
+        let menu = menus
+            .iter()
+            .find(|row| row.longname == ui.verb)
+            .unwrap_or_else(|| panic!("{} is on a menu", ui.long_name));
+        assert!(
+            menu.title == title || menu.title == format!("{title}\u{2026}"),
+            "menu bar title for {} should be {title:?}, got {:?}",
+            ui.long_name,
+            menu.title
+        );
+
+        let need_sentence = open::availability(ui, &Situation::default())
+            .missing()
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("{} lacks a need on an empty situation", ui.long_name));
+        assert!(
+            need_sentence.contains(&title),
+            "status band 'needs' sentence for {} should contain {title:?}, got {need_sentence:?}",
+            ui.long_name
+        );
+        assert_eq!(need_sentence, ribbon_missing, "{}", ui.long_name);
+    }
+
+    // Contextual Grid ribbon tab names filter-rows and sort-rows by title.
+    let grid_ribbon = ribbon_views(
+        &context_commands(brightfield_keys::ribbon::Context::Grid),
+        &Situation::default(),
+        DispatchContext::GridFocused,
+        KeyPlatform::Mac,
+    );
+    for long_name in ["filter-rows", "sort-rows"] {
+        let ui = operation_ui::spec(long_name).expect("built");
+        let title = expected_title(long_name);
+        let entry = grid_ribbon
+            .iter()
+            .flatten()
+            .find(|v| v.longname == ui.verb)
+            .unwrap_or_else(|| panic!("{long_name} is on the Grid tab"));
+        assert_eq!(entry.label, title, "Grid tab label for {long_name}");
+    }
+
+    // Header menu rows, inspector Column section, and inspector Operation section headings.
+    let mut win = OpWindow::on_copy_of("with_nulls.csv");
+    win.cursor_on("house_age");
+    win.header("house_age", HeaderPart::Menu, Gesture::Secondary);
+    let menu_words: Vec<String> = win
+        .app
+        .chart_doc()
+        .header_drawn()
+        .menu
+        .iter()
+        .map(|row| row.words.clone())
+        .collect();
+    win.key(egui::Key::Escape);
+    win.settle();
+
+    let expected_header_titles: Vec<String> = operation_ui::built()
+        .filter(|ui| ui.starts.iter().any(|s| matches!(s, Start::Header(_))))
+        .map(|ui| expected_title(ui.long_name))
+        .collect();
+    assert_eq!(
+        menu_words, expected_header_titles,
+        "header menu rows use catalogue titles"
+    );
+
+    // Status band refusal when starting an unavailable operation on a column.
+    win.cursor_on("city");
+    win.press("f");
+    let fill_title = expected_title("fill-nulls");
+    let said = win
+        .said()
+        .expect("fill-nulls says why on a column with no nulls");
+    assert!(
+        said.contains(&fill_title),
+        "status band sentence for fill-nulls should contain {fill_title:?}, got {said:?}"
+    );
+    win.cursor_on("house_age");
+
+    // Inspector Operation section headings for foot-row operations (filter-rows, sort-rows).
+    for (long_name, key) in [("filter-rows", "w"), ("sort-rows", "o")] {
+        let title = expected_title(long_name);
+        win.cursor_on("house_age");
+        win.press(key);
+        win.settle();
+        assert!(
+            win.texts.iter().any(|t| t == &title),
+            "Operation section heading for {long_name} should draw {title:?}: {:?}",
+            win.texts
+        );
+        win.key(egui::Key::Escape);
+        win.settle();
+    }
+
+    // Keep one step so the Protocol has a second table for join-tables and append-rows.
+    let hide = operation_ui::spec("hide-column").expect("hide-column is built");
+    start_when_described(&mut win, hide, Start::Cell, Some("order"));
+    win.settle_reads();
+    win.settle();
+    let table = win.table();
+    win.show_grid_of(&table);
+    win.focus_grid();
+    win.cursor_on("house_age");
+
+    // Inspector Operation section headings for every operation with a form of its own.
+    for ui in operation_ui::built().filter(|ui| ui.form.is_some()) {
+        let title = expected_title(ui.long_name);
+        let start = ui.starts.first().copied().unwrap_or(Start::Cell);
+        start_when_described(&mut win, ui, start, Some("house_age"));
+        if win.app.spine_pick().is_some() {
+            // Wait for the second table's columns, then take it to open the form.
+            for _ in 0..200 {
+                win.run(Vec::new());
+                if win
+                    .app
+                    .spine_pick()
+                    .and_then(|pick| pick.under_cursor())
+                    .is_some_and(|c| c.columns.is_some())
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            win.key(egui::Key::Enter);
+            win.settle();
+        }
+        // `dedupe-rows` keeps at once and then opens its form over its kept step.
+        if win.app.making().is_none() {
+            win.settle_reads();
+            win.settle();
+        }
+        assert!(
+            win.texts.iter().any(|t| t == &title),
+            "Operation section heading for {} should draw {title:?}: {:?}",
+            ui.long_name,
+            win.texts
+        );
+        win.key(egui::Key::Escape);
+        win.settle();
+        win.show_grid_of(&table);
+        win.focus_grid();
+        win.cursor_on("house_age");
     }
 }

@@ -301,7 +301,6 @@ static UI: OperationUi = OperationUi {
         Start::Cell,
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Join on this column",
     begin,
     keeps: Keeps::OnEnter,
     field: None,

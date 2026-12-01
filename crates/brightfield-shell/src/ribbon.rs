@@ -13,8 +13,7 @@ use brightfield_keys::ribbon::{
     SHOW_MODEL_TAB, SHOW_PUBLISH_TAB, SHOW_SHAPE_TAB, TOGGLE_RIBBON,
 };
 use brightfield_keys::{
-    availability, fires, keys_label, registry, Availability, DispatchContext, KeyPlatform,
-    Situation, VerbEntry,
+    fires, keys_label, registry, Availability, DispatchContext, KeyPlatform, Situation, VerbEntry,
 };
 
 use crate::operation_ui::{self, Start};
@@ -40,8 +39,9 @@ pub struct ReasonShown {
 pub struct CommandView {
     /// The registry verb it performs.
     pub longname: &'static str,
-    /// Its name, the registry's label.
-    pub label: &'static str,
+    /// Its name: the operation's catalogue title for a built operation, and
+    /// the registry's label otherwise.
+    pub label: String,
     /// Its Tabler icon's name.
     pub icon: &'static str,
     /// The key that performs it where the keys are now, or `None` when its
@@ -155,13 +155,13 @@ pub fn ribbon_views(
                 .filter_map(|entry| {
                     let verb = reg.iter().find(|v| v.longname == entry.longname)?;
                     let keycap = verb_keycap(verb, dispatch, platform);
-                    let unavailable = match availability(verb, situation) {
+                    let unavailable = match operation_ui::verb_availability(verb, situation) {
                         Availability::Available => None,
                         Availability::Missing(sentence) => Some(sentence),
                     };
                     Some(CommandView {
                         longname: verb.longname,
-                        label: verb.label,
+                        label: operation_ui::verb_label(verb),
                         icon: entry.icon,
                         keycap,
                         unavailable,
@@ -342,7 +342,7 @@ mod tests {
             .expect("the filter is registered");
         assert_eq!(
             views[0][0].unavailable,
-            availability(filter, &Situation::default())
+            operation_ui::verb_availability(filter, &Situation::default())
                 .missing()
                 .map(str::to_owned)
         );

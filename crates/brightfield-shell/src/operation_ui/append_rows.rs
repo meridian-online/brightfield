@@ -169,7 +169,6 @@ static UI: OperationUi = OperationUi {
         Start::Cell,
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Append rows of other tables",
     begin,
     keeps: Keeps::OnEnter,
     field: None,

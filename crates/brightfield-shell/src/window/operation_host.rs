@@ -148,7 +148,7 @@ fn no_matching_table(spec: &OperationUi) -> String {
 fn shares_no_column(spec: &OperationUi, table: &str, in_front: &str) -> String {
     format!(
         "{table} shares no column with {in_front}: {} matches columns by name.",
-        operation_ui::label(spec.long_name)
+        operation_ui::title(spec.long_name)
     )
 }
 
@@ -391,7 +391,7 @@ impl MeridianApp {
         let Some(runner) = self.runner.clone() else {
             return Err(format!(
                 "{} records through arc, and this window was started without it.",
-                operation_ui::label(long_name)
+                operation_ui::title(long_name)
             ));
         };
         let descriptions = self.descriptions.get_or_insert_with(Descriptions::default);
@@ -517,7 +517,7 @@ impl MeridianApp {
                 if self.charts.doc.grid_cursor.is_some()
                     && !self.charts.doc.put_grid_cursor_on_column(column)
                 {
-                    let words = operation_ui::label(spec.long_name);
+                    let words = operation_ui::title(spec.long_name);
                     self.say_operation(ctx, operation_ui::header::not_shown(&words, column));
                     return false;
                 }
@@ -1628,7 +1628,7 @@ impl MeridianApp {
                     } else {
                         Some(format!(
                             "{} reads one table: press Enter to take the one under the cursor.",
-                            operation_ui::label(picking.spec.long_name)
+                            operation_ui::title(picking.spec.long_name)
                         ))
                     };
                     if let Some(why) = why {
@@ -1710,7 +1710,7 @@ impl MeridianApp {
         let picking = self.operation.picking.as_ref()?;
         Some(format!(
             "{}: pick a table in the spine \u{b7} {} next \u{b7} {} previous \u{b7} {} add to a list \u{b7} {} take \u{b7} {} back",
-            operation_ui::label(picking.spec.long_name),
+            operation_ui::title(picking.spec.long_name),
             pick_keys_of("pick-next-table"),
             pick_keys_of("pick-previous-table"),
             pick_keys_of("add-table-to-pick"),

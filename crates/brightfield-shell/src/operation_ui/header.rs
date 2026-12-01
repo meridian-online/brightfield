@@ -30,7 +30,7 @@
 use meridian_design::{semantic, spacing};
 
 use super::open::{availability, hold, OperationContext};
-use super::{label, HeaderPart, InPlace, OperationUi, Start};
+use super::{title, HeaderPart, InPlace, OperationUi, Start};
 use crate::app::ChartDoc;
 use crate::data_grid::TableDrawn;
 use crate::design::Mode;
@@ -314,11 +314,7 @@ fn rows_for(
             (
                 op,
                 MenuRowDrawn {
-                    words: if op.menu_words.is_empty() {
-                        label(op.long_name)
-                    } else {
-                        op.menu_words.to_string()
-                    },
+                    words: title(op.long_name),
                     key: key_of(op.verb),
                     sentence,
                 },

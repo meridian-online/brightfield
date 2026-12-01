@@ -268,7 +268,6 @@ static UI: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "list-numbers",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
-    menu_words: "Top rows by this column",
     begin,
     keeps: Keeps::OnEnter,
     field: None,

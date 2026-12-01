@@ -26,7 +26,6 @@ static UI: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "eye-off",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
-    menu_words: "Hide column",
     begin,
     keeps: Keeps::AtOnce,
     field: None,

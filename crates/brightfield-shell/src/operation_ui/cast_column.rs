@@ -130,7 +130,6 @@ static UI: OperationUi = OperationUi {
         Start::Header(HeaderPart::Type),
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Change type",
     begin,
     keeps: Keeps::OnEnter,
     field: Some(InPlace {

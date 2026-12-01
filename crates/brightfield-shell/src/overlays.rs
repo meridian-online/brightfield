@@ -315,6 +315,19 @@ impl PickerDelegate for CommandPalette {
             self.now_secs,
             self.situation.as_ref(),
         );
+        if let Some(situation) = &self.situation {
+            for candidate in &mut self.matches {
+                if crate::operation_ui::by_verb(candidate.longname).is_some() {
+                    if let Some(verb) = self.reg.iter().find(|v| v.longname == candidate.longname) {
+                        candidate.missing = crate::operation_ui::verb_availability(verb, situation)
+                            .missing()
+                            .map(str::to_string);
+                        candidate.enabled =
+                            candidate.reserved_reason.is_none() && candidate.missing.is_none();
+                    }
+                }
+            }
+        }
         // The filter has ordered an empty query by frequency then frecency, and
         // a stable sort keeps that order within each stage. A greyed row keeps
         // its place among its stage's rows.

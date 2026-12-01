@@ -29,7 +29,6 @@ static UI: OperationUi = OperationUi {
     // The ribbon's icon for the same command.
     icon: "database",
     starts: &[Start::SourcesBrowser],
-    menu_words: "Add sources",
     begin,
     keeps: Keeps::OnEnter,
     field: None,

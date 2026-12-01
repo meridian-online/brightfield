@@ -486,7 +486,6 @@ static UI: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "sum",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
-    menu_words: "Summarise by this column",
     begin,
     keeps: Keeps::OnEnter,
     field: None,
