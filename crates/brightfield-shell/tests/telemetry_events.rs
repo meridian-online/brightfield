@@ -550,3 +550,105 @@ fn launch_restore_emits_no_file_opened() {
     );
     app2.shutdown_telemetry();
 }
+
+#[test]
+fn launch_restore_of_hand_authored_protocol_opens_once_without_file_opened() {
+    let _guard = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let proto_dir = dir.path().join("hand_authored");
+    std::fs::create_dir_all(proto_dir.join("models")).unwrap();
+    std::fs::write(
+        proto_dir.join("models/hello.sql"),
+        "CREATE OR REPLACE TABLE hello AS SELECT 1 AS id, 'ok' AS label;\n",
+    )
+    .unwrap();
+    let manifest = proto_dir.join("arcform.yaml");
+    std::fs::write(
+        &manifest,
+        "name: hand_authored\nengine: duckdb\nengine_version: \">=1.2\"\ndb: build/hand.db\nsteps:\n  - name: hello\n    sql: models/hello.sql\n",
+    )
+    .unwrap();
+    brightfield_shell::trust::Store::current()
+        .trust(&proto_dir)
+        .expect("trust hand-authored protocol");
+
+    let layout_file = dir.path().join("layout_hand.json");
+    let cfg_dir = dir.path().join("cfg");
+
+    // First session: open the hand-authored manifest offline and persist the layout.
+    std::env::set_var("BRIGHTFIELD_PROTOCOL_OFFLINE", "1");
+    let server1 = CaptureServer::start();
+    let t1 = telemetry_for(&cfg_dir, server1.url());
+    t1.opt_in().unwrap();
+    let mut win1 = WindowHarness::new(t1, dir.path());
+    win1.queue.push(OpenRequest::Path(manifest.clone()));
+    win1.step();
+    assert!(!win1.app.front_door_is_live());
+    if let Some(Err(e)) = win1.app.flush_layout(&layout_file) {
+        panic!("layout flush failed: {e}");
+    }
+    let recents_before: Vec<String> = brightfield_shell::startup::boot_layout(Some(&layout_file))
+        .0
+        .recents
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    win1.app.shutdown_telemetry();
+
+    // Second session: restore the hand-authored Protocol at launch.
+    let server2 = CaptureServer::start();
+    let t2 = telemetry_for(&cfg_dir, server2.url());
+    let (layout, _) = brightfield_shell::startup::boot_layout(Some(&layout_file));
+    let queue2 = OpenQueue::default();
+    let mut app2 = MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light)
+        .opening_from(queue2.clone())
+        .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))))
+        .restoring_at_launch(None)
+        .with_telemetry(t2);
+    let ctx2 = egui::Context::default();
+    for frame in 1..=4 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            time: Some(f64::from(frame) * 0.016),
+            ..Default::default()
+        };
+        let _ = ctx2.run_ui(input, |ui| {
+            app2.draw(ui);
+        });
+    }
+    assert!(
+        !app2.front_door_is_live(),
+        "hand-authored Protocol must reopen directly at launch"
+    );
+    assert!(
+        queue2.is_empty(),
+        "restore must not re-queue the Protocol folder as a CLI open"
+    );
+    if let Some(Err(e)) = app2.flush_layout(&layout_file) {
+        panic!("layout flush failed after restore: {e}");
+    }
+    let recents_after: Vec<String> = brightfield_shell::startup::boot_layout(Some(&layout_file))
+        .0
+        .recents
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    assert_eq!(
+        recents_after, recents_before,
+        "restore must not add a duplicate folder entry to Recents"
+    );
+
+    app2.telemetry().flush();
+    let captured = server2.events();
+    assert!(
+        !captured
+            .iter()
+            .any(|e| e["event"].as_str() == Some("file_opened")),
+        "hand-authored Protocol launch restore must not emit file_opened, got {captured:#?}"
+    );
+    app2.shutdown_telemetry();
+    std::env::remove_var("BRIGHTFIELD_PROTOCOL_OFFLINE");
+}

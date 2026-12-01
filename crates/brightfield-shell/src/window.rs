@@ -4102,9 +4102,11 @@ pub struct MeridianApp {
     /// The opens asked for while the close question was up, oldest first: held until the
     /// question is answered, so the way out it was asked for (a quit, a move, a rename, a new
     /// Protocol, Home) stands, and then taken one at a time, a Which Protocol sheet at a time.
+    /// `None` marks an internal reopen (launch restore, move, rename, refusal grant) so it stays
+    /// internal when replayed.
     held_for_question: Vec<(
         crate::open_queue::OpenRequest,
-        crate::telemetry::events::OpenHow,
+        Option<crate::telemetry::events::OpenHow>,
     )>,
     /// Whether a close or quit already answered waits for the runs this window started, so no
     /// run's record is lost with the process. Unsaved work the window holds when it closes,
@@ -7098,12 +7100,12 @@ impl MeridianApp {
         if self.protocols_folder_ask.is_some() {
             let request = match then {
                 ProtocolsFolderThen::Paths(paths, how) => {
-                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, how))
+                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, Some(how)))
                 }
-                ProtocolsFolderThen::Open(request, how) => Some((request, how)),
+                ProtocolsFolderThen::Open(request, how) => Some((request, Some(how))),
                 ProtocolsFolderThen::Link(link) => Some((
                     crate::open_queue::OpenRequest::Link(link),
-                    crate::telemetry::events::OpenHow::Finder,
+                    Some(crate::telemetry::events::OpenHow::Finder),
                 )),
                 ProtocolsFolderThen::Door
                 | ProtocolsFolderThen::NewProtocol
@@ -7179,17 +7181,15 @@ impl MeridianApp {
         // is checked again once the ask is answered.
         if self.grant_ask.is_some() && !self.grant_report_only {
             let request = match then {
-                GrantThen::Request(request, how) => Some((request, how)),
+                GrantThen::Request(request, how) => Some((request, Some(how))),
                 GrantThen::Paths(paths, how) => {
-                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, how))
+                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, Some(how)))
                 }
                 GrantThen::Protocol(path, telemetry) => Some((
                     crate::open_queue::OpenRequest::Path(PathBuf::from(path)),
                     match telemetry {
-                        ProtocolOpenTelemetry::User(how) => how,
-                        ProtocolOpenTelemetry::Internal => {
-                            crate::telemetry::events::OpenHow::Finder
-                        }
+                        ProtocolOpenTelemetry::User(how) => Some(how),
+                        ProtocolOpenTelemetry::Internal => None,
                     },
                 )),
                 GrantThen::Move(_) | GrantThen::Browse => None,
@@ -7772,7 +7772,19 @@ impl MeridianApp {
             && !self.held_for_question.is_empty()
         {
             let (request, how) = self.held_for_question.remove(0);
-            self.take_or_ask_how(&ctx, request, how);
+            match (request, how) {
+                (request, Some(how)) => self.take_or_ask_how(&ctx, request, how),
+                (crate::open_queue::OpenRequest::Path(path), None) => {
+                    self.open_protocol_path_with(
+                        &ctx,
+                        &path.to_string_lossy(),
+                        ProtocolOpenTelemetry::Internal,
+                    );
+                }
+                (request, None) => {
+                    self.take_or_ask_how(&ctx, request, crate::telemetry::events::OpenHow::Finder);
+                }
+            }
         }
         // The Which Protocol sheet holds the queue as a pending open does: a request pushed
         // while it is up waits for its answer, rather than opening under it. So does an open
@@ -17344,7 +17356,7 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::CloseQuestion(_)))
             && !matches!(request, OpenRequest::Link(_))
         {
-            self.held_for_question.push((request, how));
+            self.held_for_question.push((request, Some(how)));
             return;
         }
         // In the managed edition, an open whose folders are not all granted asks for them before
@@ -17622,9 +17634,15 @@ impl MeridianApp {
         }
         // A folder the grants no longer reach is reported rather than asked for: a panel at
         // launch, before the analyst has asked for anything, is not what they came for.
-        // Restoring last session's Protocol is automatic, so it emits no user `file_opened`.
+        // Pass the manifest path (as `open_path_now` -> `Route::Existing` did) so both own-files
+        // Protocols and hand-authored arc Protocols open once without emitting `file_opened`.
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
         self.grant_report_only = true;
-        self.open_protocol_path_with(ctx, &dir.to_string_lossy(), ProtocolOpenTelemetry::Internal);
+        self.open_protocol_path_with(
+            ctx,
+            &manifest.to_string_lossy(),
+            ProtocolOpenTelemetry::Internal,
+        );
         self.grant_report_only = false;
         if self.front_door_is_live() {
             self.layout.live_mut().reopen_nothing();
