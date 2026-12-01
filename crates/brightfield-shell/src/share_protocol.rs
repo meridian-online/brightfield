@@ -223,14 +223,18 @@ impl PlanBuilder {
 /// - `whole_dirs`: folders whose whole contents are produced by an earlier step (such as
 ///   `archive_extract` without `members:` or `EXPORT DATABASE`), exempting both direct file reads
 ///   and globs beneath them (`an_unfiltered_archive_extract_covers_direct_reads_beneath_it`).
-/// - `partial_dirs`: folders written partially by an earlier step (such as partitioned
-///   `COPY ... TO 'data' (PARTITION_BY ...)`), exempting the folder itself and globs reading
-///   beneath it without hiding unrelated hand-placed seed files read directly from the same folder
+/// - `partial_dirs`: folders written partially by an earlier step (such as split
+///   `COPY ... TO 'data' (PER_THREAD_OUTPUT)`), exempting the folder itself and globs reading
+///   beneath it without hiding unrelated hand-placed seed files read directly from the same folder.
+/// - `partitioned_dirs`: folders written by `COPY ... TO 'data' (PARTITION_BY ...)`, which write
+///   into `<col>=<val>/` subdirectories and therefore leave sibling seed files directly inside
+///   `data/` visible to both direct reads and `data/*.parquet` globs
 ///   (`a_folder_output_does_not_hide_a_seed_file_beside_it`).
 struct Produced {
     files: HashSet<PathBuf>,
     whole_dirs: HashSet<PathBuf>,
     partial_dirs: HashSet<PathBuf>,
+    partitioned_dirs: HashSet<PathBuf>,
 }
 
 impl Produced {
@@ -239,6 +243,7 @@ impl Produced {
             files: HashSet::new(),
             whole_dirs: HashSet::new(),
             partial_dirs: HashSet::new(),
+            partitioned_dirs: HashSet::new(),
         }
     }
 
@@ -254,16 +259,22 @@ impl Produced {
         self.partial_dirs.insert(path);
     }
 
-    /// Whether `resolved` is directly produced by an earlier step (exact file, exact partial
-    /// folder, or any path beneath a whole-produced folder).
+    fn insert_partitioned_dir(&mut self, path: PathBuf) {
+        self.partitioned_dirs.insert(path);
+    }
+
+    /// Whether `resolved` is directly produced by an earlier step (exact file, exact partial or
+    /// partitioned folder, or any path beneath a whole-produced folder).
     fn contains_direct(&self, resolved: &Path) -> bool {
         self.files.contains(resolved)
             || self.partial_dirs.contains(resolved)
+            || self.partitioned_dirs.contains(resolved)
             || self.whole_dirs.iter().any(|dir| resolved.starts_with(dir))
     }
 
-    /// Whether a file expanded from a glob was written by an earlier step (either an exact
-    /// produced file or a file beneath a produced folder).
+    /// Whether a file expanded from a glob was written by an earlier step (an exact produced file,
+    /// a file beneath a whole or split folder, or a file inside a `key=value` subdirectory of a
+    /// partitioned folder).
     fn contains_glob_match(&self, resolved: &Path) -> bool {
         self.files.contains(resolved)
             || self
@@ -271,6 +282,10 @@ impl Produced {
                 .iter()
                 .chain(self.partial_dirs.iter())
                 .any(|dir| resolved.starts_with(dir))
+            || self
+                .partitioned_dirs
+                .iter()
+                .any(|dir| is_in_partition_subdir(dir, resolved))
     }
 
     /// Whether a produced path could satisfy the glob anchored at `prefix` with segments `parts`:
@@ -298,33 +313,61 @@ impl Produced {
         if file_matches {
             return true;
         }
+        let dir_matches = |dir: &Path, requires_subdir: bool| {
+            if prefix.starts_with(dir) {
+                if !requires_subdir || prefix != dir {
+                    return true;
+                }
+                return parts.len() > 1 || parts[0] == "**";
+            }
+            let Ok(rel) = dir.strip_prefix(prefix) else {
+                return false;
+            };
+            let rel_parts: Vec<String> = rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            if rel_parts.is_empty() {
+                return !requires_subdir || parts.len() > 1 || parts[0] == "**";
+            }
+            if !requires_subdir && glob_parts_match(parts, &rel_parts) {
+                return true;
+            }
+            let tail = if rel_parts.len() < parts.len() {
+                &parts[rel_parts.len()..]
+            } else {
+                &[]
+            };
+            !tail.is_empty()
+                && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
+                && (!requires_subdir || tail.len() > 1 || tail[0] == "**")
+        };
         self.whole_dirs
             .iter()
             .chain(self.partial_dirs.iter())
-            .any(|dir| {
-                if prefix.starts_with(dir) {
-                    return true;
-                }
-                let Ok(rel) = dir.strip_prefix(prefix) else {
-                    return false;
-                };
-                let rel_parts: Vec<String> = rel
-                    .components()
-                    .filter_map(|c| match c {
-                        Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
-                        _ => None,
-                    })
-                    .collect();
-                if rel_parts.is_empty() {
-                    return true;
-                }
-                if glob_parts_match(parts, &rel_parts) {
-                    return true;
-                }
-                rel_parts.len() < parts.len()
-                    && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
-            })
+            .any(|dir| dir_matches(dir, false))
+            || self
+                .partitioned_dirs
+                .iter()
+                .any(|dir| dir_matches(dir, true))
     }
+}
+
+/// Whether `resolved` sits inside a `key=value` Hive partition subdirectory beneath `dir`.
+fn is_in_partition_subdir(dir: &Path, resolved: &Path) -> bool {
+    let Ok(rel) = resolved.strip_prefix(dir) else {
+        return false;
+    };
+    let Some(parent) = rel.parent() else {
+        return false;
+    };
+    parent.components().any(|c| match c {
+        Component::Normal(seg) => seg.to_string_lossy().contains('='),
+        _ => false,
+    })
 }
 
 /// Read up to `protocol_archive::MAX_CHECKED_TEXT` bytes of a SQL file, matching the archive
@@ -580,11 +623,15 @@ fn collect_operator_step(
         }
     }
 
-    // `input:` names either a table (for example `parquet_export`'s `input: edgar_gleif_out`) or
-    // a file path (for example `text_embed`/`umap_project`'s `input: build/corpus.parquet`).
-    if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
-        if looks_like_operator_file(canonical_dir, input) {
-            classify_source(canonical_dir, Path::new(""), input, produced, builder);
+    // `input:` names a Parquet file for operators such as `text_embed` and `umap_project`, while
+    // `parquet_export` takes a SQL table or view name (including schema-qualified `silver.orders`).
+    if op_base != "parquet_export" {
+        if let Some(input) = with.get("input").and_then(serde_yaml::Value::as_str) {
+            if matches!(op_base, "text_embed" | "umap_project")
+                || looks_like_operator_file(canonical_dir, input)
+            {
+                classify_source(canonical_dir, Path::new(""), input, produced, builder);
+            }
         }
     }
 
@@ -727,6 +774,7 @@ fn collect_sql_text(
                 if resolved.starts_with(canonical_dir) {
                     match kind {
                         OutputKind::WholeDir => produced.insert_whole_dir(resolved),
+                        OutputKind::PartitionedDir => produced.insert_partitioned_dir(resolved),
                         OutputKind::PartialDir => produced.insert_partial_dir(resolved),
                         OutputKind::File if resolved.is_dir() => {
                             produced.insert_partial_dir(resolved);
@@ -819,6 +867,8 @@ fn classify_attach(
         ) {
             if absolute_local(trimmed) || escapes(Path::new(""), trimmed) {
                 builder.push_refused(format!("{trimmed} is outside the Protocol's folder."));
+            } else if trimmed.is_empty() {
+                builder.push_remote(&format!("{lower} (from environment)"));
             } else {
                 builder.push_remote(trimmed);
             }
@@ -1774,6 +1824,7 @@ struct CallFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutputKind {
     File,
+    PartitionedDir,
     PartialDir,
     WholeDir,
 }
@@ -1983,11 +2034,7 @@ fn classify_keyword_literal(
         }
         "to" if stmt_first_word == Some("copy") => out.push(SqlFileRef::Output {
             path: text,
-            kind: if copy_tail_is_directory(chars, after_quote) {
-                OutputKind::PartialDir
-            } else {
-                OutputKind::File
-            },
+            kind: copy_tail_output_kind(chars, after_quote),
         }),
         "to" if stmt_first_word == Some("export") => out.push(SqlFileRef::Output {
             path: text,
@@ -2117,10 +2164,13 @@ fn parse_attach_tail(chars: &[char], start: usize) -> AttachTail {
     }
 }
 
-/// Whether the option tail of a `COPY ... TO '<target>'` statement writes a directory (such as
-/// `PARTITION_BY` or `PER_THREAD_OUTPUT`) rather than a single file.
-fn copy_tail_is_directory(chars: &[char], start: usize) -> bool {
+/// Classify the target of a `COPY ... TO '<target>'` statement from its option tail:
+/// `PARTITION_BY` writes into `key=value/` subdirectories (`OutputKind::PartitionedDir`), split
+/// options such as `PER_THREAD_OUTPUT` / `FILE_SIZE_BYTES` / `ROW_GROUPS_PER_FILE` write files
+/// directly into the folder (`OutputKind::PartialDir`), and otherwise it writes a single file.
+fn copy_tail_output_kind(chars: &[char], start: usize) -> OutputKind {
     let mut i = start;
+    let mut has_split_dir = false;
     while i < chars.len() {
         let c = chars[i];
         if c == ';' {
@@ -2164,17 +2214,24 @@ fn copy_tail_is_directory(chars: &[char], start: usize) -> bool {
                 .iter()
                 .flat_map(|ch| ch.to_lowercase())
                 .collect();
+            if word == "partition_by" {
+                return OutputKind::PartitionedDir;
+            }
             if matches!(
                 word.as_str(),
-                "partition_by" | "per_thread_output" | "file_size_bytes" | "row_groups_per_file"
+                "per_thread_output" | "file_size_bytes" | "row_groups_per_file"
             ) {
-                return true;
+                has_split_dir = true;
             }
             continue;
         }
         i += 1;
     }
-    false
+    if has_split_dir {
+        OutputKind::PartialDir
+    } else {
+        OutputKind::File
+    }
 }
 
 /// Record every catalog name written to by `sql` (such as `CREATE TABLE catalog.t`,
@@ -3217,6 +3274,8 @@ mod tests {
     #[test]
     fn a_folder_output_does_not_hide_a_seed_file_beside_it() {
         let temp = tempfile::tempdir().expect("tempdir");
+
+        // Direct read of a sibling seed file beside a partitioned output folder.
         let dir = temp.path().join("shared_folder_output_proto");
         write_sized_file(&dir.join("data/seed.parquet"), SEED_LIMIT + 1024);
         make_protocol(
@@ -3234,10 +3293,33 @@ mod tests {
                 ),
             ],
         );
-
         let result = plan(&dir).expect("plan succeeds");
         assert_eq!(
             result.blocker(),
+            Some("data/seed.parquet can't travel.".to_string())
+        );
+
+        // Top-level glob `data/*.parquet` also sees the sibling seed file (not a `y=.../` partition).
+        let glob_dir = temp.path().join("shared_folder_glob_proto");
+        write_sized_file(&glob_dir.join("data/seed.parquet"), SEED_LIMIT + 1024);
+        make_protocol(
+            &glob_dir,
+            "shared_folder_glob_proto",
+            "",
+            &[
+                (
+                    "models/01_write.sql",
+                    "COPY (SELECT 2026 AS y) TO 'data' (FORMAT parquet, PARTITION_BY (y));",
+                ),
+                (
+                    "models/02_read.sql",
+                    "SELECT * FROM read_parquet('data/*.parquet');",
+                ),
+            ],
+        );
+        let glob_result = plan(&glob_dir).expect("plan succeeds");
+        assert_eq!(
+            glob_result.blocker(),
             Some("data/seed.parquet can't travel.".to_string())
         );
     }
@@ -3387,6 +3469,38 @@ mod tests {
         let split_plan = plan(&split_dir).expect("plan succeeds");
         assert_eq!(split_plan.blocker(), None);
         assert!(split_plan.sources.is_empty());
+    }
+
+    #[test]
+    fn parquet_export_schema_qualified_table_and_env_postgres_attach_do_not_block() {
+        let temp = tempfile::tempdir().expect("tempdir");
+
+        // `parquet_export@1` with a schema-qualified table name (`silver.orders`).
+        let export_dir = temp.path().join("parquet_export_proto");
+        write_file(
+            &export_dir.join("arcform.yaml"),
+            b"name: parquet_export_proto\nengine: duckdb\nsteps:\n  - name: export\n    op: parquet_export@1\n    with:\n      input: silver.orders\n      dest: build/orders.parquet\n",
+        );
+        let export_plan = plan(&export_dir).expect("plan succeeds");
+        assert_eq!(export_plan.blocker(), None);
+        assert!(export_plan.sources.is_empty());
+
+        // `ATTACH '' AS pg (TYPE postgres)` uses environment variables and gets a readable label.
+        let pg_dir = temp.path().join("pg_env_proto");
+        make_protocol(
+            &pg_dir,
+            "pg_env_proto",
+            "",
+            &[(
+                "models/01_pg.sql",
+                "ATTACH '' AS pg (TYPE postgres, READ_ONLY);\nSELECT * FROM pg.orders;",
+            )],
+        );
+        let pg_plan = plan(&pg_dir).expect("plan succeeds");
+        assert_eq!(pg_plan.blocker(), None);
+        assert_eq!(pg_plan.sources.len(), 1);
+        assert_eq!(pg_plan.sources[0].label, "postgres (from environment)");
+        assert_eq!(pg_plan.sources[0].fate, Fate::Reference);
     }
 
     #[test]
