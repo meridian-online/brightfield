@@ -12,15 +12,14 @@ pub const MANAGED_DISABLE_TELEMETRY_KEY: &str = "DisableTelemetry";
 /// managed-off; `"0"` / `"false"` forces not managed-off).
 pub const MANAGED_OFF_ENV: &str = "BRIGHTFIELD_TELEMETRY_MANAGED_OFF";
 
-/// Whether a managed preference (or test override) requires telemetry to stay off.
+/// Whether a managed preference (or a restrictive test override) requires
+/// telemetry to stay off. The environment variable can only add a restriction
+/// (`1` / `true`); it cannot weaken a macOS managed profile.
 pub fn managed_telemetry_disabled() -> bool {
     if let Ok(val) = std::env::var(MANAGED_OFF_ENV) {
         let trimmed = val.trim();
         if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
             return true;
-        }
-        if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
-            return false;
         }
     }
     platform_managed_disabled()

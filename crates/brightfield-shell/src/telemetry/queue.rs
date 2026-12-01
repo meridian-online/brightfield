@@ -155,11 +155,21 @@ impl DiskQueue {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
         };
+        let cutoff = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(300))
+            .unwrap_or(std::time::UNIX_EPOCH);
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name.contains(".tmp.") || path.extension().and_then(|e| e.to_str()) == Some("tmp") {
-                let _ = fs::remove_file(&path);
+                let stale = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .is_some_and(|mtime| mtime < cutoff);
+                if stale {
+                    let _ = fs::remove_file(&path);
+                }
             }
         }
     }

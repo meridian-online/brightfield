@@ -121,14 +121,20 @@ pub const DATASETS_DIR: &str = "datasets";
 /// writes that file, so those suites set [`CONFIG_DIR_VAR`] to their own
 /// scratch directory. The layout file is still out of reach — nothing here
 /// reads or writes one.
+/// Where Brightfield keeps its settings and persisted files, respecting
+/// [`CONFIG_DIR_VAR`] ahead of the platform default.
 #[must_use]
-pub fn datasets_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     persist::config_dir(
         std::env::var(CONFIG_DIR_VAR).ok().as_deref(),
         std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
         std::env::var("HOME").ok().as_deref(),
     )
-    .map(|dir| dir.join(DATASETS_DIR))
+}
+
+#[must_use]
+pub fn datasets_dir() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join(DATASETS_DIR))
 }
 
 /// Publish both registries' item vocabularies, then read the layout at

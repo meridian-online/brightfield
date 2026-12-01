@@ -80,8 +80,8 @@ fn preferences_file(config_dir: &Path) -> PathBuf {
 
 /// Load persisted telemetry consent and install ID from `<config_dir>/preferences.json`.
 ///
-/// Missing or corrupt files never fail launch: they fall back to
-/// [`ConsentChoice::Undecided`] with no install ID.
+/// Missing or corrupt files fall back to [`ConsentChoice::Undecided`] with no
+/// install ID (`corrupt_preferences_defaults_safely_to_undecided`).
 pub fn load_state(config_dir: &Path) -> PersistedTelemetry {
     let path = preferences_file(config_dir);
     let Ok(fields) = read_preferences(&path) else {
@@ -109,10 +109,15 @@ pub fn load_state(config_dir: &Path) -> PersistedTelemetry {
 
 /// Persist `state` into `<config_dir>/preferences.json`, preserving all other
 /// preference keys. When `state.consent != Enabled`, `telemetry_install_id` is
-/// removed.
+/// removed. If an existing `preferences.json` cannot be read or parsed, returns
+/// `Err` and leaves the file untouched (`corrupt_preferences_is_not_overwritten_by_save_state`).
 pub fn save_state(config_dir: &Path, state: &PersistedTelemetry) -> Result<(), String> {
     let path = preferences_file(config_dir);
-    let mut fields = read_preferences(&path).unwrap_or_else(|_| Map::new());
+    let mut fields = if path.exists() {
+        read_preferences(&path)?
+    } else {
+        Map::new()
+    };
     fields.insert(
         CONSENT_FIELD.to_string(),
         Value::String(state.consent.as_str().to_string()),
@@ -161,11 +166,15 @@ pub struct ActiveSessionSentinel {
 
 impl ActiveSessionSentinel {
     /// Create and exclusively lock a fresh session sentinel file under
-    /// `<telemetry_dir>/sessions/`.
+    /// `<telemetry_dir>/sessions/`. Created under a `.new` name, locked, and
+    /// populated before renaming to `.json` so a concurrent reaper only sees
+    /// fully locked `.json` files.
     pub fn acquire(telemetry_dir: &Path, version: &str) -> Option<Self> {
         let dir = telemetry_dir.join(SESSIONS_DIR_NAME);
         fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(format!("{}.json", Uuid::now_v7()));
+        let id = Uuid::now_v7();
+        let staging = dir.join(format!("{id}.json.new"));
+        let final_path = dir.join(format!("{id}.json"));
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -173,17 +182,28 @@ impl ActiveSessionSentinel {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let mut file = opts.open(&path).ok()?;
-        file.try_lock().ok()?;
-        let bytes = serde_json::to_vec(&SessionSentinel {
-            version: version.to_string(),
-        })
-        .ok()?;
-        if file.write_all(&bytes).is_err() || file.flush().is_err() {
-            let _ = fs::remove_file(&path);
+        let mut file = opts.open(&staging).ok()?;
+        if file.try_lock().is_err() {
+            let _ = fs::remove_file(&staging);
             return None;
         }
-        Some(Self { path, _lock: file })
+        let Ok(bytes) = serde_json::to_vec(&SessionSentinel {
+            version: version.to_string(),
+        }) else {
+            let _ = fs::remove_file(&staging);
+            return None;
+        };
+        if file.write_all(&bytes).is_err()
+            || file.flush().is_err()
+            || fs::rename(&staging, &final_path).is_err()
+        {
+            let _ = fs::remove_file(&staging);
+            return None;
+        }
+        Some(Self {
+            path: final_path,
+            _lock: file,
+        })
     }
 
     /// Mark this session as having exited cleanly by deleting its sentinel file.
@@ -244,6 +264,22 @@ mod tests {
         let state = load_state(dir.path());
         assert_eq!(state.consent, ConsentChoice::Undecided);
         assert_eq!(state.install_id, None);
+    }
+
+    #[test]
+    fn corrupt_preferences_is_not_overwritten_by_save_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PREFERENCES_FILE);
+        std::fs::write(&path, "{ not valid json").unwrap();
+        let res = save_state(
+            dir.path(),
+            &PersistedTelemetry {
+                consent: ConsentChoice::Enabled,
+                install_id: Some(new_install_id()),
+            },
+        );
+        assert!(res.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not valid json");
     }
 
     #[test]

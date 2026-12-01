@@ -311,9 +311,42 @@ impl ProtocolRunFailureKind {
     }
 }
 
+/// Map an arcform operator or step kind onto a closed allowlist of operator
+/// identifiers so user-chosen step names cannot enter `failing_operator`.
+pub fn classify_operator_kind(raw: &str) -> &'static str {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let short = trimmed.rsplit('/').next().unwrap_or(&trimmed);
+    let base = short.split('@').next().unwrap_or(short);
+    match base {
+        "sql" => "sql",
+        "command" => "command",
+        "hook" => "hook",
+        "http_fetch" | "http-fetch" => "http_fetch",
+        "archive_extract" | "archive-extract" => "archive_extract",
+        "finetype_profile" | "finetype-profile" => "finetype_profile",
+        "finetype_validate" | "finetype-validate" => "finetype_validate",
+        "finetype_schema" | "finetype-schema" => "finetype_schema",
+        "finetype_cast" | "finetype-cast" => "finetype_cast",
+        "filter_rows" | "filter-rows" => "filter_rows",
+        "select_columns" | "select-columns" => "select_columns",
+        "rename_column" | "rename-column" => "rename_column",
+        "hide_column" | "hide-column" => "hide_column",
+        "cast_column" | "cast-column" => "cast_column",
+        "derive_column" | "derive-column" => "derive_column",
+        "fill_nulls" | "fill-nulls" => "fill_nulls",
+        "dedupe_rows" | "dedupe-rows" => "dedupe_rows",
+        "limit_rows" | "limit-rows" => "limit_rows",
+        "summarise_rows" | "summarise-rows" => "summarise_rows",
+        "join_tables" | "join-tables" => "join_tables",
+        "append_rows" | "append-rows" => "append_rows",
+        _ => "other",
+    }
+}
+
 /// Extract a Meridian open-lake catalogue dataset slug from a URL targeting
-/// `openlake.meridian.online`. Returns `None` for any other host so arbitrary
-/// user URLs are never reported.
+/// `openlake.meridian.online`. Requires a `<collection>/<dataset>.<ext>` path
+/// carrying a known tabular extension and returns `None` for any other host or
+/// shape (`open_lake_slug_extracts_only_meridian_open_lake_paths`).
 pub fn open_lake_dataset_slug(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?;
@@ -321,19 +354,19 @@ pub fn open_lake_dataset_slug(url: &str) -> Option<String> {
         return None;
     }
     let path = parsed.path().trim_matches('/');
-    if path.is_empty() {
+    if path.is_empty() || !path.contains('/') {
         return None;
     }
     let trimmed = [
         ".parquet", ".pq", ".csv", ".tsv", ".json", ".ndjson", ".duckdb",
     ]
     .iter()
-    .find_map(|ext| path.strip_suffix(ext))
-    .unwrap_or(path);
+    .find_map(|ext| path.strip_suffix(ext))?;
     if trimmed.is_empty()
+        || trimmed.contains("..")
         || !trimmed
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_'))
     {
         return None;
     }
@@ -360,7 +393,7 @@ pub enum UsageEvent {
     },
     ProtocolRun {
         outcome: ProtocolRunOutcome,
-        failing_operator: Option<String>,
+        failing_operator: Option<&'static str>,
         failure_kind: Option<ProtocolRunFailureKind>,
         reads_remote: bool,
         reads_open_lake: bool,
@@ -437,7 +470,7 @@ impl UsageEvent {
             } => {
                 props.insert("outcome".into(), Value::String(outcome.as_str().into()));
                 if let Some(op) = failing_operator {
-                    props.insert("failing_operator".into(), Value::String(op.clone()));
+                    props.insert("failing_operator".into(), Value::String((*op).into()));
                 }
                 if let Some(kind) = failure_kind {
                     props.insert("failure_kind".into(), Value::String(kind.as_str().into()));
@@ -568,7 +601,7 @@ mod tests {
             UsageEvent::ChartMade { mark_type: "barY" },
             UsageEvent::ProtocolRun {
                 outcome: ProtocolRunOutcome::Failed,
-                failing_operator: Some("sql".into()),
+                failing_operator: Some(classify_operator_kind("sql")),
                 failure_kind: Some(ProtocolRunFailureKind::StepFailed),
                 reads_remote: true,
                 reads_open_lake: true,
