@@ -2954,8 +2954,17 @@ impl ChartDoc {
         }
     }
 
-    fn canonicalize_edit(&self, mut edit: ChartEdit) -> ChartEdit {
-        if self.is_column_stacked() {
+    fn canonicalize_edit(&self, edit: ChartEdit) -> ChartEdit {
+        self.canonicalize_edit_for(
+            edit,
+            self.live
+                .as_ref()
+                .is_some_and(LiveDashboard::is_column_stacked),
+        )
+    }
+
+    fn canonicalize_edit_for(&self, mut edit: ChartEdit, stacked: bool) -> ChartEdit {
+        if self.drawn_over.is_none() && !self.tile_columns.is_empty() && stacked {
             let next = crate::pipeline::canonical_path_for_stacked(edit.plot_path());
             edit.plot_path_mut().0 = next;
         }
@@ -3165,6 +3174,7 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return false;
         };
+        let stacked = live.is_column_stacked();
         let mut spec = live.spec().clone();
         let edit = edit(path);
         if let Err(reason) = edit::apply(&mut spec, &edit) {
@@ -3178,7 +3188,7 @@ impl ChartDoc {
         // and that is not an edit: it rebuilds the page and leaves the file
         // exactly as it was.
         let changed = spec != *live.spec();
-        match self.rebuild(spec) {
+        match self.rebuild(spec, stacked) {
             Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
@@ -3215,21 +3225,22 @@ impl ChartDoc {
     }
 
     /// **Load the page again from `spec`**, with what the window decided about
-    /// the page it replaces put back onto it: the viewport, the ink mode, and
-    /// the table's profiled columns the region names read.
+    /// the page it replaces put back onto it: the viewport, the ink mode, the
+    /// table's profiled columns the region names read, and `stacked` for
+    /// whether `spec` is currently stacked in columns layout.
     /// The engine session is the new load's, so a committed selection is not
     /// carried. `Err` with the engine's words for a spec it would not load or
     /// present. The one rebuild the tile switches and the shelf both take.
     fn rebuild(
         &mut self,
         spec: brightfield_spec::ast::Spec,
+        stacked: bool,
     ) -> Result<(LiveDashboard, Composed), String> {
         let Some(live) = self.live.as_ref() else {
             return Err("no live session is behind this chart".to_string());
         };
         let viewport = live.viewport();
         let mode = live.mode();
-        let stacked = live.is_column_stacked();
         // The open profiled the table once; the spec's edit did not change it,
         // so the region names keep reading the columns as typed.
         let region_columns = live.region_columns().to_vec();
@@ -3291,20 +3302,9 @@ impl ChartDoc {
         {
             return false;
         }
-        let Some(path) = self
-            .composed
-            .plots
-            .get(plot)
-            .map(|h| ComponentPath(h.path.clone()))
-        else {
+        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
             return false;
         };
-        let kept_spec = match (&self.shelf_preview, &self.live) {
-            (Some(preview), _) => preview.kept.0.spec().clone(),
-            (None, Some(live)) => live.spec().clone(),
-            (None, None) => return false,
-        };
-        let mut spec = kept_spec;
         let put = match channel {
             ShelfChannel::X | ShelfChannel::Y => {
                 let axis = if channel == ShelfChannel::X {
@@ -3333,7 +3333,33 @@ impl ChartDoc {
             // The kept spec already has the column there.
             return self.drop_shelf_preview();
         }
-        self.install_shelf_preview(spec, channel, column.to_string(), None, edits)
+        self.install_shelf_preview(spec, channel, column.to_string(), None, edits, stacked)
+    }
+
+    /// Plot path, kept spec, and column-stack state for the page a shelf
+    /// preview edits: `preview.kept` when a preview is already up, or
+    /// `self.live` otherwise.
+    fn shelf_kept_target(
+        &self,
+        plot: usize,
+    ) -> Option<(ComponentPath, brightfield_spec::ast::Spec, bool)> {
+        match (&self.shelf_preview, &self.live) {
+            (Some(preview), _) => preview.kept.1.plots.get(plot).map(|h| {
+                (
+                    ComponentPath(h.path.clone()),
+                    preview.kept.0.spec().clone(),
+                    preview.kept.0.is_column_stacked(),
+                )
+            }),
+            (None, Some(live)) => self.composed.plots.get(plot).map(|h| {
+                (
+                    ComponentPath(h.path.clone()),
+                    live.spec().clone(),
+                    live.is_column_stacked(),
+                )
+            }),
+            (None, None) => None,
+        }
     }
 
     /// **Draw the page loaded from `spec` as the shelf's preview**, keeping the
@@ -3347,8 +3373,9 @@ impl ChartDoc {
         column: String,
         row: Option<&'static str>,
         edits: Vec<ChartEdit>,
+        stacked: bool,
     ) -> bool {
-        match self.rebuild(spec) {
+        match self.rebuild(spec, stacked) {
             Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
@@ -3414,8 +3441,8 @@ impl ChartDoc {
         let stacked = preview.kept.0.is_column_stacked();
         let words = format!(
             "{}{}",
-            self.shelf_words(plot, channel, before, column),
-            self.range_note(plot, channel, before, &preview.edits)
+            Self::shelf_words(plot, channel, &preview.kept.1, before, column),
+            self.range_note(plot, channel, &preview.kept.1, before, &preview.edits)
         );
         self.shelf_undo.push(
             before.clone(),
@@ -3429,7 +3456,7 @@ impl ChartDoc {
         let canonical: Vec<ChartEdit> = preview
             .edits
             .into_iter()
-            .map(|e| self.canonicalize_edit(e))
+            .map(|e| self.canonicalize_edit_for(e, stacked))
             .collect();
         self.pending_edits.extend(canonical);
         // The preview's page, drawn from a fresh session, is now the kept one.
@@ -3490,7 +3517,7 @@ impl ChartDoc {
             String::new()
         };
         let added = applied.len();
-        match self.rebuild(spec) {
+        match self.rebuild(spec, stacked) {
             Ok((live, composed)) => {
                 // The plot is read where the rebuilt page holds it: a legend
                 // moved below wraps the plot in a `vconcat`, and one moved from
@@ -3548,18 +3575,8 @@ impl ChartDoc {
     /// has draws the chart as it was. Returns whether the page drawn changed.
     pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
         self.return_to_now();
-        let Some(path) = self
-            .composed
-            .plots
-            .get(plot)
-            .map(|h| ComponentPath(h.path.clone()))
-        else {
+        let Some((path, kept_spec, stacked)) = self.shelf_kept_target(plot) else {
             return false;
-        };
-        let kept_spec = match (&self.shelf_preview, &self.live) {
-            (Some(preview), _) => preview.kept.0.spec().clone(),
-            (None, Some(live)) => live.spec().clone(),
-            (None, None) => return false,
         };
         match Self::axis_row_written(&kept_spec, &path, edit) {
             Ok(Some((spec, applied))) => self.install_shelf_preview(
@@ -3568,6 +3585,7 @@ impl ChartDoc {
                 String::new(),
                 Some(edit.row),
                 applied,
+                stacked,
             ),
             Ok(None) => self.drop_shelf_preview(),
             Err(refusal) => {
@@ -3792,6 +3810,7 @@ impl ChartDoc {
         &self,
         plot: usize,
         channel: ShelfChannel,
+        composed: &Composed,
         before: &brightfield_spec::ast::Spec,
         edits: &[ChartEdit],
     ) -> String {
@@ -3800,7 +3819,7 @@ impl ChartDoc {
             | ChartEdit::SetPlotAttribute { key, .. } => key.ends_with("Domain"),
             _ => false,
         });
-        let Some(handle) = self.composed.plots.get(plot) else {
+        let Some(handle) = composed.plots.get(plot) else {
             return String::new();
         };
         // Only an axis has a range: a column put on colour takes the old
@@ -3946,14 +3965,13 @@ impl ChartDoc {
     /// held no column reads `none` and one that held an expression reads
     /// [`crate::shelf::AN_EXPRESSION`].
     fn shelf_words(
-        &self,
         plot: usize,
         channel: ShelfChannel,
+        composed: &Composed,
         before: &brightfield_spec::ast::Spec,
         column: &str,
     ) -> String {
-        let held = self
-            .composed
+        let held = composed
             .plots
             .get(plot)
             .and_then(|h| edit::plot_at_path(before, &h.path))
@@ -3988,9 +4006,8 @@ impl ChartDoc {
         self.drop_shelf_preview();
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
-        match self.rebuild(before.clone()) {
-            Ok((mut live, composed)) => {
-                live.set_column_stacked_flag(edit.stacked);
+        match self.rebuild(before.clone(), edit.stacked) {
+            Ok((live, composed)) => {
                 self.live = Some(live);
                 self.composed = composed;
                 self.forget_gestures();
@@ -4145,9 +4162,8 @@ impl ChartDoc {
                 return false;
             }
         };
-        match self.rebuild(spec) {
-            Ok((mut live, composed)) => {
-                live.set_column_stacked_flag(false);
+        match self.rebuild(spec, false) {
+            Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page kept is the one drawn before the cursor first
@@ -6278,5 +6294,100 @@ vconcat:
         assert!(edit::plot_at_path(&saved_spec, "root/vconcat[0]")
             .and_then(|p| p.attributes.get("xScale"))
             .is_none());
+    }
+
+    #[test]
+    fn moving_shelf_preview_after_switching_to_rows_keeps_stack_flag_and_saves_canonically() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("metrics.csv");
+        let mut body = String::from("age,income,score\n");
+        for i in 1..=60 {
+            body.push_str(&format!("{},{}.0,{}\n", 10 + i, i * 10, i * 3));
+        }
+        std::fs::write(&csv, body).expect("csv writes");
+
+        let profiles = crate::data_file::columns_of(
+            &csv,
+            &crate::data_file::OpenOptions {
+                extension_directory: Some(dir.path().join("cold-ext")),
+                ..crate::data_file::OpenOptions::default()
+            },
+        )
+        .expect("profiles");
+        let dash = crate::dashboard::Dashboard::of(&csv, &profiles);
+        let spec_text = dash.to_spec();
+        let chart_path = dir.path().join("chart.yaml");
+        std::fs::write(&chart_path, &spec_text).expect("chart writes");
+
+        let mut live = LiveDashboard::load_str(&spec_text, None).expect("live loads");
+        let composed = live.present().expect("first paint");
+        let tiles = crate::one_step::tiles_in_plot_order(&profiles, &dash);
+
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_path.clone());
+        doc.set_tile_columns(tiles);
+
+        // Start in Columns, preview a shelf column, then switch the grid to Rows.
+        assert!(doc.set_column_stack(true));
+        assert!(doc.is_column_stacked());
+        assert!(doc.preview_shelf_column(1, ShelfChannel::Colour, "age", &profiles));
+        assert!(doc.is_column_stacked());
+
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+
+        // Moving the preview to another column rebuilds `preview.kept` (still
+        // stacked), so the rebuilt live dashboard must keep `column_stacked`
+        // true rather than copying `false` from the unstacked preview.
+        assert!(doc.preview_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(doc.is_column_stacked());
+
+        // Also check `preview_axis_row` against the stacked `preview.kept`
+        // after switching to Rows, then move back to the column preview.
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+        assert!(doc.preview_axis_row(
+            1,
+            &RowEdit {
+                channel: ShelfChannel::X,
+                row: crate::shelf::TITLE_ROW,
+                value: crate::shelf::SettingValue::Word("Preview X".to_string()),
+            },
+        ));
+        assert!(doc.is_column_stacked());
+        assert!(doc.preview_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(doc.is_column_stacked());
+
+        // Switching back to Rows must unstack cleanly, and keeping the previewed
+        // edit must store a canonical `root/hconcat[...]` path that saves.
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+        assert_eq!(doc.composed.plots[1].path, "root/hconcat[2]/vconcat[0]");
+
+        assert!(doc.keep_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(!doc.unsaved_edits().is_empty());
+        assert!(
+            doc.unsaved_edits()
+                .iter()
+                .all(|e| e.plot_path() == "root/hconcat[2]/vconcat[0]"),
+            "all kept edits must store canonical unstacked paths: {:?}",
+            doc.unsaved_edits()
+        );
+        assert_eq!(doc.last_shelf_edit(), Some("colour: none \u{2192} income"));
+
+        let save = doc
+            .save_text(&chart_path)
+            .expect("save_text after unstacked keep succeeds")
+            .expect("save_text yields text");
+        let saved_spec = brightfield_spec::parse_spec(&save.text, brightfield_spec::Format::Yaml)
+            .expect("saved YAML parses")
+            .spec;
+        let saved_plot = edit::plot_at_path(&saved_spec, "root/hconcat[2]/vconcat[0]")
+            .expect("canonical plot exists in saved spec");
+        assert_eq!(
+            ShelfChannels::of_plot(saved_plot).map(|c| c.colour),
+            Some(Binding::Column("income".to_string()))
+        );
     }
 }

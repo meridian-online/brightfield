@@ -1726,6 +1726,7 @@ impl LiveDashboard {
             .session_mut()
             .reload_spec(spec.clone(), analysis);
         self.spec = spec;
+        self.column_stacked = false;
         self.hide_raw_columns();
         if self.sample_is_automatic {
             let rate = automatic_sample(self.coordinator.session());
@@ -4614,5 +4615,41 @@ vconcat:
         assert!(!dash.is_column_stacked());
         assert!(dash.set_column_stack(false).is_none());
         assert!(dash.set_column_stack(true).is_none());
+    }
+
+    #[test]
+    fn reload_str_resets_column_stacked_flag() {
+        let hconcat_spec = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+hconcat:
+  - vconcat:
+      - plot:
+          - mark: dot
+            data: { from: t }
+            x: a
+            y: b
+        width: 500
+        height: 300
+      - vspace: 10
+  - hspace: 10
+  - vconcat:
+      - plot:
+          - mark: dot
+            data: { from: t }
+            x: b
+            y: a
+        width: 300
+        height: 180
+";
+        let mut dash = LiveDashboard::load_str(hconcat_spec, None).expect("hconcat loads");
+        assert!(!dash.is_column_stacked());
+        assert!(dash.set_column_stack(true).is_some());
+        assert!(dash.is_column_stacked());
+
+        dash.reload_str(hconcat_spec).expect("reload succeeds");
+        assert!(!dash.is_column_stacked());
     }
 }
