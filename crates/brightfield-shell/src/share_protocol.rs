@@ -216,42 +216,72 @@ impl PlanBuilder {
 
 /// Intermediate files and folders written by earlier steps inside the Protocol.
 ///
-/// Each recorded path covers both an exact file and anything beneath it (for example a partitioned
-/// `COPY ... TO 'build/parts'` folder or an operator `produces:` directory;
-/// `a_partitioned_copy_output_read_through_a_glob_does_not_block`).
+/// Exact produced files exempt direct reads of that file (`contains_direct`). Produced folders
+/// (such as partitioned `COPY ... TO`, `EXPORT DATABASE`, or `archive_extract` `dest:`) exempt
+/// direct reads of the folder itself and globs reading beneath it, without hiding unrelated
+/// hand-placed seed files inside a shared folder (`a_folder_output_does_not_hide_a_seed_file_beside_it`).
 struct Produced {
-    paths: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+    dirs: HashSet<PathBuf>,
 }
 
 impl Produced {
     fn new() -> Self {
         Self {
-            paths: HashSet::new(),
+            files: HashSet::new(),
+            dirs: HashSet::new(),
         }
     }
 
-    fn insert(&mut self, path: PathBuf) {
-        self.paths.insert(path);
+    fn insert_file(&mut self, path: PathBuf) {
+        self.files.insert(path);
     }
 
-    fn contains(&self, resolved: &Path) -> bool {
-        self.paths.iter().any(|p| resolved.starts_with(p))
+    fn insert_dir(&mut self, path: PathBuf) {
+        self.dirs.insert(path);
     }
 
-    /// Whether any produced path could satisfy the glob anchored at `prefix` with segments `parts`:
+    /// Whether `resolved` is directly produced by an earlier step (exact file or exact folder).
+    fn contains_direct(&self, resolved: &Path) -> bool {
+        self.files.contains(resolved) || self.dirs.contains(resolved)
+    }
+
+    /// Whether a file expanded from a glob was written by an earlier step (either an exact
+    /// produced file or a file beneath a produced folder).
+    fn contains_glob_match(&self, resolved: &Path) -> bool {
+        self.files.contains(resolved) || self.dirs.iter().any(|dir| resolved.starts_with(dir))
+    }
+
+    /// Whether a produced path could satisfy the glob anchored at `prefix` with segments `parts`:
     /// either `prefix` sits inside a produced directory (`build/parts/**/*.parquet`), a produced
-    /// path matches `parts` directly (`data/*.parquet` over `data/trips.parquet`), or a produced
+    /// file matches `parts` directly (`data/*.parquet` over `data/trips.parquet`), or a produced
     /// folder matches a strict leading prefix of `parts` (`build/ncen/2026q2` for
     /// `build/ncen/*/REGISTRANT.tsv`; `an_unrelated_produced_file_does_not_silence_an_empty_glob`).
     fn covers_glob(&self, prefix: &Path, parts: &[String]) -> bool {
         if parts.is_empty() {
             return false;
         }
-        self.paths.iter().any(|path| {
-            if prefix.starts_with(path) {
+        let file_matches = self.files.iter().any(|path| {
+            let Ok(rel) = path.strip_prefix(prefix) else {
+                return false;
+            };
+            let rel_parts: Vec<String> = rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            !rel_parts.is_empty() && glob_parts_match(parts, &rel_parts)
+        });
+        if file_matches {
+            return true;
+        }
+        self.dirs.iter().any(|dir| {
+            if prefix.starts_with(dir) {
                 return true;
             }
-            let Ok(rel) = path.strip_prefix(prefix) else {
+            let Ok(rel) = dir.strip_prefix(prefix) else {
                 return false;
             };
             let rel_parts: Vec<String> = rel
@@ -267,11 +297,7 @@ impl Produced {
             if glob_parts_match(parts, &rel_parts) {
                 return true;
             }
-            // A produced folder nested under `prefix` can hold files matched by the remaining glob
-            // segments (for example `build/ncen/2026q2` under `build/ncen/*/REGISTRANT.tsv`).
-            !path.is_file()
-                && rel_parts.len() < parts.len()
-                && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
+            rel_parts.len() < parts.len() && glob_parts_match(&parts[..rel_parts.len()], &rel_parts)
         })
     }
 }
@@ -418,7 +444,7 @@ fn check_manifest_db(
     if outside {
         builder.push_refused(format!("{db} is outside the Protocol's folder."));
     } else {
-        produced.insert(resolve_with_symlinks(&candidate));
+        produced.insert_file(resolve_with_symlinks(&candidate));
     }
 }
 
@@ -463,6 +489,8 @@ fn collect_operator_step(
     let Some(with) = step.with.as_ref() else {
         return;
     };
+    let op = step.op.as_deref().unwrap_or_default();
+    let op_base = op.split('@').next().unwrap_or(op);
 
     for key in ["url", "from"] {
         if let Some(value) = with.get(key).and_then(serde_yaml::Value::as_str) {
@@ -526,18 +554,28 @@ fn collect_operator_step(
 
     for key in ["out", "to", "dest"] {
         if let Some(target) = with.get(key).and_then(serde_yaml::Value::as_str) {
-            record_produced_target(canonical_dir, target, produced);
+            let is_extract_dest = key == "dest" && op_base == "archive_extract";
+            record_produced_target(canonical_dir, target, is_extract_dest, produced);
+            if is_extract_dest {
+                if let Some(members) = with.get("members").and_then(serde_yaml::Value::as_sequence)
+                {
+                    for member in members.iter().filter_map(serde_yaml::Value::as_str) {
+                        let member_path = format!("{target}/{member}");
+                        record_produced_target(canonical_dir, &member_path, false, produced);
+                    }
+                }
+            }
         }
     }
 
     if let Some(produces) = with.get("produces") {
         match produces {
             serde_yaml::Value::String(target) => {
-                record_produced_target(canonical_dir, target, produced);
+                record_produced_target(canonical_dir, target, false, produced);
             }
             serde_yaml::Value::Sequence(items) => {
                 for target in items.iter().filter_map(serde_yaml::Value::as_str) {
-                    record_produced_target(canonical_dir, target, produced);
+                    record_produced_target(canonical_dir, target, false, produced);
                 }
             }
             _ => {}
@@ -546,7 +584,12 @@ fn collect_operator_step(
 }
 
 /// Add an inside, non-remote operator output path to `produced`.
-fn record_produced_target(canonical_dir: &Path, target: &str, produced: &mut Produced) {
+fn record_produced_target(
+    canonical_dir: &Path,
+    target: &str,
+    force_dir: bool,
+    produced: &mut Produced,
+) {
     if matches!(classify_uri(target), SourceKind::Remote(_))
         || absolute_local(target)
         || escapes(Path::new(""), target)
@@ -554,8 +597,13 @@ fn record_produced_target(canonical_dir: &Path, target: &str, produced: &mut Pro
         return;
     }
     let resolved = resolve_with_symlinks(&canonical_dir.join(target));
-    if resolved.starts_with(canonical_dir) {
-        produced.insert(resolved);
+    if !resolved.starts_with(canonical_dir) {
+        return;
+    }
+    if force_dir || resolved.is_dir() {
+        produced.insert_dir(resolved);
+    } else {
+        produced.insert_file(resolved);
     }
 }
 
@@ -590,7 +638,7 @@ fn collect_sql_text(
 
     for file_ref in refs {
         match file_ref {
-            SqlFileRef::Output(path) => {
+            SqlFileRef::Output { path, is_dir } => {
                 if matches!(
                     classify_uri(&path),
                     SourceKind::Remote(_) | SourceKind::InMemory
@@ -602,7 +650,11 @@ fn collect_sql_text(
                 }
                 let resolved = resolve_with_symlinks(&canonical_dir.join(&path));
                 if resolved.starts_with(canonical_dir) {
-                    produced.insert(resolved);
+                    if is_dir || resolved.is_dir() {
+                        produced.insert_dir(resolved);
+                    } else {
+                        produced.insert_file(resolved);
+                    }
                 }
             }
             SqlFileRef::Source(literal) => {
@@ -614,6 +666,7 @@ fn collect_sql_text(
                 read_only,
                 alias,
                 data_path,
+                attach_type,
             } => {
                 handled.insert(path.clone());
                 if let Some(dp) = &data_path {
@@ -625,6 +678,7 @@ fn collect_sql_text(
                     read_only,
                     alias.as_deref(),
                     data_path.as_deref(),
+                    attach_type.as_deref(),
                     all_sql,
                     produced,
                     builder,
@@ -652,12 +706,13 @@ fn collect_sql_text(
     }
 }
 
-/// Classify an `ATTACH` target: a writable inside database that does not yet exist or is written to
-/// by `sql` is treated as run output (`Produced`), while an outside, `READ_ONLY`, or read-only-used
-/// existing database is classified as a source
-/// (`a_writable_attached_inside_database_is_treated_as_produced`). For a read local `ducklake:`
-/// catalog, also classifies its `DATA_PATH` option (or an existing `<catalog>.files` directory
-/// beside the catalog; `a_local_ducklake_attach_checks_its_data_path`).
+/// Classify an `ATTACH` target: a non-file engine type (such as `TYPE postgres` or `TYPE mysql`)
+/// travels as a [`Fate::Reference`] (`a_remote_type_attach_connection_string_travels_as_a_reference`),
+/// a writable inside database that does not yet exist or is written to by `sql` is treated as run
+/// output (`Produced`), and an outside, `READ_ONLY`, or read-only-used existing database is
+/// classified as a source (`a_writable_attached_inside_database_is_treated_as_produced`). For a
+/// read local `ducklake:` catalog, also classifies its `DATA_PATH` option (or an existing
+/// `<catalog>.files` directory beside the catalog; `a_local_ducklake_attach_checks_its_data_path`).
 #[allow(clippy::too_many_arguments)]
 fn classify_attach(
     canonical_dir: &Path,
@@ -665,12 +720,23 @@ fn classify_attach(
     read_only: bool,
     alias: Option<&str>,
     data_path: Option<&str>,
+    attach_type: Option<&str>,
     sql: &str,
     produced: &mut Produced,
     builder: &mut PlanBuilder,
 ) {
     let trimmed = raw.trim();
-    let is_local_ducklake = url_scheme(trimmed).is_some_and(|s| s.eq_ignore_ascii_case("ducklake"))
+    if let Some(ty) = attach_type {
+        let lower = ty.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "duckdb" | "sqlite" | "sqlite3" | "ducklake") {
+            builder.push_remote(trimmed);
+            return;
+        }
+    }
+
+    let is_local_ducklake = (url_scheme(trimmed)
+        .is_some_and(|s| s.eq_ignore_ascii_case("ducklake"))
+        || attach_type.is_some_and(|t| t.eq_ignore_ascii_case("ducklake")))
         && matches!(classify_uri(trimmed), SourceKind::Local(_));
 
     if let SourceKind::Local(local_raw) = classify_uri(trimmed) {
@@ -687,7 +753,7 @@ fn classify_attach(
                 if !resolved.exists()
                     || effective_alias.is_some_and(|name| sql_writes_to_catalog(sql, name))
                 {
-                    produced.insert(resolved);
+                    produced.insert_file(resolved);
                     if let Some(dp) = data_path {
                         if !matches!(
                             classify_uri(dp),
@@ -702,7 +768,7 @@ fn classify_attach(
                                     "{dp} is outside the Protocol's folder."
                                 ));
                             } else {
-                                produced.insert(resolve_with_symlinks(&dp_candidate));
+                                produced.insert_dir(resolve_with_symlinks(&dp_candidate));
                             }
                         }
                     }
@@ -908,7 +974,7 @@ fn classify_source(
 
     // An intermediate file written by an earlier step inside the Protocol is rebuilt on arrival
     // rather than carried as a separate source.
-    if !named_outside && produced.contains(&resolved) {
+    if !named_outside && produced.contains_direct(&resolved) {
         return;
     }
 
@@ -958,7 +1024,7 @@ fn classify_glob_source(
     let mut dropped_produced = false;
     for matched in matches {
         let resolved = resolve_with_symlinks(&matched);
-        if !named_outside && produced.contains(&resolved) {
+        if !named_outside && produced.contains_glob_match(&resolved) {
             dropped_produced = true;
             continue;
         }
@@ -1606,8 +1672,12 @@ enum SqlFileRef {
         read_only: bool,
         alias: Option<String>,
         data_path: Option<String>,
+        attach_type: Option<String>,
     },
-    Output(String),
+    Output {
+        path: String,
+        is_dir: bool,
+    },
 }
 
 /// Extract file references (input sources, `ATTACH` targets, and `COPY ... TO` / `EXPORT DATABASE`
@@ -1765,12 +1835,13 @@ fn classify_keyword_literal(
         "load" if looks_like_file_path(&text) => out.push(SqlFileRef::Source(text)),
         "attach" | "exists" => {
             if last == "attach" || words.iter().any(|w| w == "attach") {
-                let (alias, read_only, data_path) = parse_attach_tail(chars, after_quote);
+                let tail = parse_attach_tail(chars, after_quote);
                 out.push(SqlFileRef::Attach {
                     path: text,
-                    read_only,
-                    alias,
-                    data_path,
+                    read_only: tail.read_only,
+                    alias: tail.alias,
+                    data_path: tail.data_path,
+                    attach_type: tail.attach_type,
                 });
             } else {
                 out.push(SqlFileRef::Source(text));
@@ -1778,20 +1849,27 @@ fn classify_keyword_literal(
         }
         "database" => {
             if before == Some("export") {
-                out.push(SqlFileRef::Output(text));
+                out.push(SqlFileRef::Output {
+                    path: text,
+                    is_dir: true,
+                });
             } else if before == Some("attach") {
-                let (alias, read_only, data_path) = parse_attach_tail(chars, after_quote);
+                let tail = parse_attach_tail(chars, after_quote);
                 out.push(SqlFileRef::Attach {
                     path: text,
-                    read_only,
-                    alias,
-                    data_path,
+                    read_only: tail.read_only,
+                    alias: tail.alias,
+                    data_path: tail.data_path,
+                    attach_type: tail.attach_type,
                 });
             } else {
                 out.push(SqlFileRef::Source(text));
             }
         }
-        "to" if stmt_first_word == Some("copy") => out.push(SqlFileRef::Output(text)),
+        "to" if stmt_first_word == Some("copy") => out.push(SqlFileRef::Output {
+            path: text,
+            is_dir: copy_tail_is_directory(chars, after_quote),
+        }),
         _ => {}
     }
 }
@@ -1804,15 +1882,25 @@ fn looks_like_file_path(text: &str) -> bool {
         || url_scheme(text).is_some()
 }
 
-/// Inspect the rest of an `ATTACH` statement (up to `;`) for `AS <alias>`, `READ_ONLY`, and
-/// `DATA_PATH '<path>'`.
-fn parse_attach_tail(chars: &[char], start: usize) -> (Option<String>, bool, Option<String>) {
+/// Options parsed from the tail of an `ATTACH` statement.
+struct AttachTail {
+    alias: Option<String>,
+    read_only: bool,
+    data_path: Option<String>,
+    attach_type: Option<String>,
+}
+
+/// Inspect the rest of an `ATTACH` statement (up to `;`) for `AS <alias>`, `READ_ONLY`,
+/// `DATA_PATH '<path>'`, and `TYPE <engine>`.
+fn parse_attach_tail(chars: &[char], start: usize) -> AttachTail {
     let mut i = start;
     let mut alias = None;
     let mut read_only = false;
     let mut data_path = None;
+    let mut attach_type = None;
     let mut expect_alias = false;
     let mut expect_data_path = false;
+    let mut expect_type = false;
 
     while i < chars.len() {
         let c = chars[i];
@@ -1859,6 +1947,9 @@ fn parse_attach_tail(chars: &[char], start: usize) -> (Option<String>, bool, Opt
             } else if expect_data_path && c == '\'' {
                 data_path = Some(quoted);
                 expect_data_path = false;
+            } else if expect_type {
+                attach_type = Some(quoted);
+                expect_type = false;
             }
             continue;
         }
@@ -1872,10 +1963,16 @@ fn parse_attach_tail(chars: &[char], start: usize) -> (Option<String>, bool, Opt
             if expect_alias {
                 alias = Some(word);
                 expect_alias = false;
+            } else if expect_type {
+                attach_type = Some(word);
+                expect_type = false;
             } else if lower == "as" {
                 expect_alias = true;
             } else if lower == "read_only" {
                 read_only = true;
+            } else if lower == "type" {
+                expect_type = true;
+                expect_data_path = false;
             } else {
                 expect_data_path = lower == "data_path";
             }
@@ -1884,11 +1981,74 @@ fn parse_attach_tail(chars: &[char], start: usize) -> (Option<String>, bool, Opt
         expect_alias = false;
         if c != '=' {
             expect_data_path = false;
+            expect_type = false;
         }
         i += 1;
     }
 
-    (alias, read_only, data_path)
+    AttachTail {
+        alias,
+        read_only,
+        data_path,
+        attach_type,
+    }
+}
+
+/// Whether the option tail of a `COPY ... TO '<target>'` statement writes a directory (such as
+/// `PARTITION_BY` or `PER_THREAD_OUTPUT`) rather than a single file.
+fn copy_tail_is_directory(chars: &[char], start: usize) -> bool {
+    let mut i = start;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == ';' {
+            break;
+        }
+        if c == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == c {
+                    if chars.get(i + 1) == Some(&c) {
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let word_start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[word_start..i]
+                .iter()
+                .flat_map(|ch| ch.to_lowercase())
+                .collect();
+            if word == "partition_by" || word == "per_thread_output" {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Whether `sql` contains a statement that writes to the attached catalog `catalog` (such as
@@ -2023,7 +2183,7 @@ fn sql_source_literals(sql: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|r| match r {
             SqlFileRef::Source(path) | SqlFileRef::Attach { path, .. } => Some(path),
-            SqlFileRef::Output(_) => None,
+            SqlFileRef::Output { .. } => None,
         })
         .collect()
 }
@@ -2919,6 +3079,59 @@ mod tests {
             result.blocker(),
             Some("data/big.parquet can't travel.".to_string())
         );
+    }
+
+    #[test]
+    fn a_folder_output_does_not_hide_a_seed_file_beside_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("shared_folder_output_proto");
+        write_sized_file(&dir.join("data/seed.parquet"), SEED_LIMIT + 1024);
+        make_protocol(
+            &dir,
+            "shared_folder_output_proto",
+            "",
+            &[
+                (
+                    "models/01_write.sql",
+                    "COPY (SELECT 2026 AS y) TO 'data' (FORMAT parquet, PARTITION_BY (y));",
+                ),
+                (
+                    "models/02_read.sql",
+                    "SELECT * FROM read_parquet('data/seed.parquet');",
+                ),
+            ],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(
+            result.blocker(),
+            Some("data/seed.parquet can't travel.".to_string())
+        );
+    }
+
+    #[test]
+    fn a_remote_type_attach_connection_string_travels_as_a_reference() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("postgres_attach_proto");
+        make_protocol(
+            &dir,
+            "postgres_attach_proto",
+            "",
+            &[(
+                "models/01_pg.sql",
+                "ATTACH 'dbname=sales host=db.internal user=ro' AS pg (TYPE postgres, READ_ONLY);\n\
+                 SELECT * FROM pg.orders;",
+            )],
+        );
+
+        let result = plan(&dir).expect("plan succeeds");
+        assert_eq!(result.blocker(), None);
+        assert_eq!(result.sources.len(), 1, "sources: {:?}", result.sources);
+        assert_eq!(
+            result.sources[0].label,
+            "dbname=sales host=db.internal user=ro"
+        );
+        assert_eq!(result.sources[0].fate, Fate::Reference);
     }
 
     #[test]
