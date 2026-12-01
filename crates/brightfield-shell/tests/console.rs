@@ -431,9 +431,11 @@ fn stand_in_runner(
             let source = dir.join("record-payload.json");
             std::fs::write(&source, payload).expect("the record payload writes");
             format!(
-                "mkdir -p '{}' && cp '{}' '{}'\n",
+                "mkdir -p '{}' && cp '{}' '{}.tmp' && mv '{}.tmp' '{}'\n",
                 path.parent().expect("runs dir").display(),
                 source.display(),
+                path.display(),
+                path.display(),
                 path.display(),
             )
         }
@@ -443,9 +445,11 @@ fn stand_in_runner(
         &script,
         format!(
             "#!/bin/sh\n\
+             if [ \"$1\" != \"run\" ]; then exec '{real}' \"$@\"; fi\n\
              while [ ! -e '{release}' ]; do sleep 0.01; done\n\
              {write_record}\
              printf '%s\\n' '{stdout_line}'\n",
+            real = env!("CARGO_BIN_EXE_brightfield-shell"),
             release = release.display(),
         ),
     )
@@ -582,9 +586,36 @@ fn during_a_run_the_console_takes_each_steps_line_as_it_finishes() {
         "the second step's line is not below the first"
     );
 
+    // Third step finishes in today's `arc` shape (`{step, state, ts}` alone,
+    // no `running` line and no `duration_sec`): rendered without a duration.
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&stream)
+            .expect("the stream opens");
+        writeln!(
+            f,
+            "{{\"step\":\"load\",\"state\":\"success\",\"ts\":\"2026-07-18T10:01:09Z\"}}"
+        )
+        .expect("step 3 writes");
+    }
+    frames_until(&mut win, "the third step line arriving", |w| {
+        w.app.protocol_model().step_lines().len() == 3
+    });
+    win.settle();
+    let third = "load \u{b7} ok";
+    assert_eq!(
+        win.app.protocol_model().step_lines(),
+        [first, second, third]
+    );
+    assert_eq!(win.app.latest_log_entry().as_deref(), Some(third));
+
     // Extra frames with nothing appended do not duplicate any line.
     win.settle();
-    assert_eq!(win.app.protocol_model().step_lines(), [first, second]);
+    assert_eq!(
+        win.app.protocol_model().step_lines(),
+        [first, second, third]
+    );
 
     // Collapsed, the strip shows the newest step's line.
     collapse(&mut win);
@@ -593,8 +624,8 @@ fn during_a_run_the_console_takes_each_steps_line_as_it_finishes() {
         .rail_summary_rect(LEDGER_RAIL)
         .expect("the collapsed strip drew");
     assert!(
-        words_in(&win, summary).iter().any(|w| w == second),
-        "the collapsed strip reads {:?}, not {second:?}",
+        words_in(&win, summary).iter().any(|w| w == third),
+        "the collapsed strip reads {:?}, not {third:?}",
         words_in(&win, summary)
     );
 
@@ -602,6 +633,80 @@ fn during_a_run_the_console_takes_each_steps_line_as_it_finishes() {
     frames_until(&mut win, "the stand-in run landing", |w| {
         !w.app.run_in_progress()
     });
+}
+
+/// A real run through the pinned `arc` runner produces `{step} · ok` from its
+/// live `.jsonl` stream (with no duration, since `arc` writes `{step, state, ts}`
+/// on completion alone) and places the captured output below it.
+#[test]
+fn a_real_run_records_its_step_line_ahead_of_the_captured_log() {
+    let dir = scenes::scratch().join("console-real-run");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let csv = dir.join("tiny.csv");
+    std::fs::write(&csv, "item,amount\na,1\nb,2\n").expect("a CSV writes");
+    let boot = Boot::data_file(&csv.to_string_lossy()).expect("the CSV opens");
+    let mut win = scenes::Window::open(boot);
+
+    win.choose("open-run-log");
+    assert!(
+        win.app.run_protocol(&win.ctx.clone()),
+        "the real run did not start"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while win.app.run_in_progress() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the real run did not finish inside 120s"
+        );
+        win.frame(egui::Modifiers::NONE, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    win.settle();
+
+    let step_line = "load \u{b7} ok";
+    assert_eq!(win.app.protocol_model().step_lines(), [step_line]);
+    let captured = win
+        .app
+        .protocol_model()
+        .run_log()
+        .expect("the real run left captured output");
+    let first_captured = captured
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .expect("the captured log has a non-empty line");
+    assert_eq!(
+        win.app.latest_log_entry().as_deref(),
+        Some("last run \u{b7} success")
+    );
+    let rail = win.app.region_rect(LEDGER_RAIL).expect("the console drew");
+    let strip_bottom = win
+        .app
+        .rail_summary_rect(LEDGER_RAIL)
+        .map_or(rail.top(), |summary| summary.bottom());
+    let body = egui::Rect::from_min_max(egui::pos2(rail.left(), strip_bottom), rail.max);
+    let step_rect = win
+        .drawn
+        .iter()
+        .find(|(at, text)| body.expand(1.0).contains_rect(*at) && text == step_line)
+        .map(|(at, _)| *at)
+        .expect("Run log drew the real run's step line");
+    let log_rect = win
+        .drawn
+        .iter()
+        .find(|(at, text)| {
+            at.top() >= body.top() - 1.0
+                && at.top() < body.bottom()
+                && at.left() >= body.left() - 1.0
+                && text.contains(first_captured)
+        })
+        .map(|(at, _)| *at)
+        .expect("Run log drew the real run's captured output");
+    assert!(
+        step_rect.bottom() <= log_rect.top(),
+        "the real run's captured log did not follow its step line"
+    );
 }
 
 /// When the run finishes and reloads its record, the step lines recorded from

@@ -287,7 +287,7 @@ Each chart file Brightfield saves, including each panel file, is recorded in arc
 
 The bottom rail is the console, with four tabs: Run log, Problems, Versions and Editor.
 
-- **Run log** receives each step's line as the step finishes during a run (`fetch · ok · 1.2s`, or `fetch · ok` when the stream carries no duration). When the run ends, the captured runner output follows those lines under the run's id and outcome. A run read from a record carries no log, since arc writes none, so it shows the header alone.
+- **Run log** receives each step's line as the step finishes during a run (`load · ok`, or `load · ok · 1.2s` when the stream carries a step duration or a `running` timestamp; today's `arc` writes `{step, state, ts}` on completion alone, so live lines omit the duration until `arc` emits one). When the run ends, the captured runner output follows those lines under the run's id and outcome. A run read from a record carries no log, since arc writes none, so it shows the header alone.
 - **Problems** lists each step the last run failed, in run order, with what the record says of it: the asset the failure left unmade. The run record carries no error text of its own, so the error arc printed is in the Run log. Over a run with none, it says "The last run had no problems."
 - **Versions** is the chart's versions (see Chart versions above).
 - **Editor** is the chart file's text. Hugh accepted it as a fourth tab when the chrome was designed, since leaving it out would remove the only way to edit a chart file by hand.

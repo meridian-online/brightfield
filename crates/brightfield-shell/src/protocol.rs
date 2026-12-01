@@ -2337,7 +2337,8 @@ impl ProtocolModel {
     /// **The console's latest entry**: the one line its strip carries, open
     /// or collapsed.
     ///
-    /// While a run is streaming step lines, the newest step line (`fetch · ok · 1.2s`).
+    /// While a run is streaming step lines, the newest step line (`load · ok`,
+    /// or `load · ok · 1.2s` when the stream supplies a duration).
     /// Otherwise the run's state, `last run · <word>`, read off the run record,
     /// which is the one typed source for it. Where the last run taken in this
     /// window ended before `arc` wrote a record, the log's last line instead,
@@ -7164,8 +7165,11 @@ fn status_word(s: SeamStatus) -> &'static str {
 }
 
 /// Format one step's console line from a live stream entry:
-/// `"{step} · {word} · {duration}"`, or `"{step} · {word}"` when the stream
-/// carried no duration for the step.
+/// `"{step} · {word}"`, with `" · {duration}"` appended when the stream
+/// carried a duration (`duration_sec` or a `running` timestamp before the
+/// terminal event; today's `arc` writes only `{step, state, ts}` on
+/// completion, so real runs produce `"{step} · {word}"` until `arc` emits
+/// timing on the stream).
 ///
 /// Uses [`status_word`] for the state word and [`crate::spine::duration_text`]
 /// for the duration. Returns `None` while the step is still `"running"`.
