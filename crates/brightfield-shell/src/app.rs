@@ -679,6 +679,9 @@ struct KeptShelfEdit {
     /// How many of [`ChartDoc::pending_edits`] keeping it added, which undo
     /// takes off the end again.
     added: usize,
+    /// Whether the spec snapshot in `before` was stacked by
+    /// [`LiveDashboard::set_column_stack`].
+    stacked: bool,
     /// For a step back, the unsaved change it went over, which undo puts back
     /// whole; `None` for a column kept.
     unstep: Option<Unstep>,
@@ -3226,6 +3229,7 @@ impl ChartDoc {
         };
         let viewport = live.viewport();
         let mode = live.mode();
+        let stacked = live.is_column_stacked();
         // The open profiled the table once; the spec's edit did not change it,
         // so the region names keep reading the columns as typed.
         let region_columns = live.region_columns().to_vec();
@@ -3242,6 +3246,7 @@ impl ChartDoc {
             live.set_viewport(viewport);
             live.set_mode(mode);
             live.set_region_columns(region_columns);
+            live.set_column_stacked_flag(stacked);
             live.present().map(|composed| (live, composed))
         });
         self.activity.end(Activity::EngineQuery);
@@ -3406,6 +3411,7 @@ impl ChartDoc {
             return false;
         }
         let before = preview.kept.0.spec();
+        let stacked = preview.kept.0.is_column_stacked();
         let words = format!(
             "{}{}",
             self.shelf_words(plot, channel, before, column),
@@ -3416,6 +3422,7 @@ impl ChartDoc {
             KeptShelfEdit {
                 words,
                 added: preview.edits.len(),
+                stacked,
                 unstep: None,
             },
         );
@@ -3457,6 +3464,7 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return false;
         };
+        let stacked = live.is_column_stacked();
         let before = live.spec().clone();
         let (spec, applied) = match Self::axis_row_written(&before, &path, edit) {
             Ok(Some(written)) => written,
@@ -3505,6 +3513,7 @@ impl ChartDoc {
                             edit.row
                         ),
                         added,
+                        stacked,
                         unstep: None,
                     },
                 );
@@ -3980,7 +3989,8 @@ impl ChartDoc {
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
         match self.rebuild(before.clone()) {
-            Ok((live, composed)) => {
+            Ok((mut live, composed)) => {
+                live.set_column_stacked_flag(edit.stacked);
                 self.live = Some(live);
                 self.composed = composed;
                 self.forget_gestures();
@@ -3988,6 +3998,7 @@ impl ChartDoc {
                 let KeptShelfEdit {
                     words,
                     added,
+                    stacked: _,
                     unstep,
                 } = edit;
                 if let Some(unstep) = unstep {
@@ -4135,7 +4146,8 @@ impl ChartDoc {
             }
         };
         match self.rebuild(spec) {
-            Ok((live, composed)) => {
+            Ok((mut live, composed)) => {
+                live.set_column_stacked_flag(false);
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
                 // The page kept is the one drawn before the cursor first
@@ -4222,6 +4234,7 @@ impl ChartDoc {
             return false;
         };
         let before = shown.kept.0.spec().clone();
+        let stacked = shown.kept.0.is_column_stacked();
         let words = format!(
             "stepped back to the version {} at {}",
             crate::versions::as_words(kind),
@@ -4236,6 +4249,7 @@ impl ChartDoc {
             KeptShelfEdit {
                 words,
                 added: 0,
+                stacked,
                 unstep: Some(unstep),
             },
         );
@@ -6084,5 +6098,185 @@ vconcat:
                 .and_then(|p| p.attributes.get("xScale")),
             Some(&SpecValue::String("log".to_string()))
         );
+    }
+
+    #[test]
+    fn below_colour_legend_in_column_stack_saves_canonically_and_unstacks() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let csv = dir.path().join("metrics.csv");
+        let mut body = String::from("age,income\n");
+        for i in 1..=60 {
+            body.push_str(&format!("{},{}.0\n", 10 + i, i * 10));
+        }
+        std::fs::write(&csv, body).expect("csv writes");
+
+        let profiles = crate::data_file::columns_of(
+            &csv,
+            &crate::data_file::OpenOptions {
+                extension_directory: Some(dir.path().join("cold-ext")),
+                ..crate::data_file::OpenOptions::default()
+            },
+        )
+        .expect("profiles");
+        let dash = crate::dashboard::Dashboard::of(&csv, &profiles);
+        let spec_text = dash.to_spec();
+        let chart_path = dir.path().join("chart.yaml");
+        std::fs::write(&chart_path, &spec_text).expect("chart writes");
+
+        let mut live = LiveDashboard::load_str(&spec_text, None).expect("live loads");
+        let composed = live.present().expect("first paint");
+        let tiles = crate::one_step::tiles_in_plot_order(&profiles, &dash);
+
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_path.clone());
+        doc.set_tile_columns(tiles);
+
+        assert!(doc.set_column_stack(true));
+        assert!(doc.is_column_stacked());
+
+        // Put colour on tile 1, then move its colour legend below while stacked.
+        assert!(doc.keep_shelf_column(1, ShelfChannel::Colour, "income", &profiles));
+        assert!(doc.set_axis_row(
+            1,
+            &RowEdit {
+                channel: ShelfChannel::Colour,
+                row: crate::shelf::LEGEND_ROW,
+                value: crate::shelf::SettingValue::Word("below".to_string()),
+            },
+        ));
+        assert!(
+            doc.is_column_stacked(),
+            "wrapping a tile in a vconcat for a below legend must keep column_stacked true"
+        );
+        assert!(
+            matches!(
+                doc.unsaved_edits().last(),
+                Some(ChartEdit::PlaceColourLegend {
+                    plot,
+                    at: edit::LegendPlacement::Below,
+                }) if plot.0 == "root/hconcat[2]/vconcat[0]"
+            ),
+            "PlaceColourLegend must be stored on the canonical unstacked path: {:?}",
+            doc.unsaved_edits()
+        );
+        assert_eq!(doc.composed.plots[1].path, "root/vconcat[1]/vconcat[0]");
+
+        // A follow-up edit targets the nested path inside the stacked wrapper
+        // and must also canonicalize to the matching nested unstacked path.
+        assert!(doc.set_plot_scale(1, PlotAxis::X, ScaleType::Log));
+        assert_eq!(
+            doc.unsaved_edits().last().map(ChartEdit::plot_path),
+            Some("root/hconcat[2]/vconcat[0]/vconcat[0]")
+        );
+
+        assert!(
+            !doc.unsaved_changes(&chart_path).is_empty(),
+            "unsaved_changes must remain populated with legend and nested edits"
+        );
+        let save = doc
+            .save_text(&chart_path)
+            .expect("save_text while stacked with below legend succeeds")
+            .expect("save_text yields text");
+        let saved_spec = brightfield_spec::parse_spec(&save.text, brightfield_spec::Format::Yaml)
+            .expect("saved YAML parses")
+            .spec;
+        assert_eq!(
+            edit::colour_legend_placement(&saved_spec, "root/hconcat[2]/vconcat[0]/vconcat[0]"),
+            edit::LegendPlacement::Below
+        );
+        assert_eq!(
+            edit::plot_at_path(&saved_spec, "root/hconcat[2]/vconcat[0]/vconcat[0]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+
+        // Switching back to Rows cleanly unstacks the legend-wrapped tile.
+        assert!(doc.set_column_stack(false));
+        assert!(!doc.is_column_stacked());
+        assert_eq!(
+            doc.composed.plots[1].path,
+            "root/hconcat[2]/vconcat[0]/vconcat[0]"
+        );
+        let save_unstacked = doc
+            .save_text(&chart_path)
+            .expect("save_text after unstacking succeeds")
+            .expect("save_text yields text");
+        let saved_unstacked =
+            brightfield_spec::parse_spec(&save_unstacked.text, brightfield_spec::Format::Yaml)
+                .expect("saved YAML after unstacking parses")
+                .spec;
+        assert_eq!(
+            edit::colour_legend_placement(
+                &saved_unstacked,
+                "root/hconcat[2]/vconcat[0]/vconcat[0]"
+            ),
+            edit::LegendPlacement::Below
+        );
+    }
+
+    #[test]
+    fn authored_vconcat_chart_keeps_edit_paths_when_not_stacked() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chart_path = dir.path().join("vconcat_chart.yaml");
+        let spec_text = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+    - { a: 4, b: 40 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+    width: 300
+    height: 180
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: b
+        y: a
+    width: 300
+    height: 180
+";
+        std::fs::write(&chart_path, spec_text).expect("chart writes");
+
+        let mut live = LiveDashboard::load_str(spec_text, None).expect("live loads");
+        let composed = live.present().expect("first paint");
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+        doc.spec_path = Some(chart_path.clone());
+
+        assert!(
+            doc.live_dashboard().is_some_and(|l| !l.is_column_stacked()),
+            "an authored vconcat chart must not report column_stacked"
+        );
+        assert!(!doc.is_column_stacked());
+        assert!(!doc.set_column_stack(false));
+        assert!(!doc.set_column_stack(true));
+
+        // Edits on an unstacked chart whose root is its own `vconcat` keep
+        // their `root/vconcat[...]` paths unchanged.
+        assert!(doc.set_plot_scale(1, PlotAxis::X, ScaleType::Log));
+        assert_eq!(doc.unsaved_edits().len(), 1);
+        assert_eq!(doc.unsaved_edits()[0].plot_path(), "root/vconcat[1]");
+
+        let save = doc
+            .save_text(&chart_path)
+            .expect("save_text on authored vconcat succeeds")
+            .expect("save_text yields text");
+        let saved_spec = brightfield_spec::parse_spec(&save.text, brightfield_spec::Format::Yaml)
+            .expect("saved YAML parses")
+            .spec;
+        assert_eq!(
+            edit::plot_at_path(&saved_spec, "root/vconcat[1]")
+                .and_then(|p| p.attributes.get("xScale")),
+            Some(&SpecValue::String("log".to_string()))
+        );
+        assert!(edit::plot_at_path(&saved_spec, "root/vconcat[0]")
+            .and_then(|p| p.attributes.get("xScale"))
+            .is_none());
     }
 }

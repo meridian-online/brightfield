@@ -1234,6 +1234,8 @@ pub struct LiveDashboard {
     region_columns: Vec<KnownColumn>,
     /// Whether the dashboard names saved charts, whose plots it does not edit.
     names_charts: bool,
+    /// Whether this dashboard's live spec is currently stacked by [`Self::set_column_stack`].
+    column_stacked: bool,
 }
 
 /// What each plot's axes are drawn at, keyed by plot node path.
@@ -1286,6 +1288,7 @@ impl LiveDashboard {
             regions: RegionsWorker::default(),
             region_columns: Vec::new(),
             names_charts: false,
+            column_stacked: false,
         })))
     }
 
@@ -1349,6 +1352,7 @@ impl LiveDashboard {
             regions: RegionsWorker::default(),
             region_columns: Vec::new(),
             names_charts: false,
+            column_stacked: false,
         })))
     }
 
@@ -1507,18 +1511,17 @@ impl LiveDashboard {
         news
     }
 
-    /// Whether this dashboard's live spec is currently shaped as the uniform
-    /// stacked single-column `vconcat` created by [`Self::set_column_stack`].
+    /// Whether this dashboard's live spec is currently stacked in the uniform
+    /// single-column `vconcat` layout created by [`Self::set_column_stack`].
     #[must_use]
-    pub(crate) fn is_column_stacked(&self) -> bool {
-        let Some(Component::VConcat(col)) = self.spec.root.as_ref() else {
-            return false;
-        };
-        col.items.len() >= 2
-            && col
-                .items
-                .iter()
-                .all(|item| matches!(item, Component::Plot(_)))
+    pub(crate) const fn is_column_stacked(&self) -> bool {
+        self.column_stacked
+    }
+
+    /// Restore [`Self::is_column_stacked`] across an in-place reload of the
+    /// live spec.
+    pub(crate) fn set_column_stacked_flag(&mut self, stacked: bool) {
+        self.column_stacked = stacked;
     }
 
     /// Reshape a multi-plot generated dashboard between its hero-plus-column
@@ -1530,6 +1533,9 @@ impl LiveDashboard {
     /// root tree changed, or `None` when the tree already matched `stack` or
     /// did not have the generated shape.
     pub(crate) fn set_column_stack(&mut self, stack: bool) -> Option<HashMap<String, String>> {
+        if self.column_stacked == stack {
+            return None;
+        }
         let new_root = reshape_column_stack_root(self.spec.root.as_ref()?, stack)?;
         let mut new_spec = self.spec.clone();
         new_spec.root = Some(new_root);
@@ -1614,6 +1620,7 @@ impl LiveDashboard {
         }
 
         self.spec = new_spec;
+        self.column_stacked = stack;
         self.hide_raw_columns();
         Some(remap)
     }
@@ -2217,6 +2224,42 @@ fn set_declared_size(plot: &mut PlotNode, width: u32, height: u32) {
         .insert("height".to_string(), SpecValue::Float(f64::from(height)));
 }
 
+fn is_column_plot_item(item: &Component) -> bool {
+    match item {
+        Component::Plot(_) => true,
+        Component::VConcat(concat) => {
+            concat
+                .items
+                .first()
+                .is_some_and(|first| matches!(first, Component::Plot(_)))
+                && concat
+                    .items
+                    .iter()
+                    .skip(1)
+                    .all(|rest| matches!(rest, Component::Legend(_)))
+        }
+        _ => false,
+    }
+}
+
+fn resize_column_item(item: &Component, width: u32, height: u32) -> Component {
+    match item {
+        Component::Plot(plot) => {
+            let mut resized = plot.clone();
+            set_declared_size(&mut resized, width, height);
+            Component::Plot(resized)
+        }
+        Component::VConcat(concat) => Component::VConcat(ConcatNode {
+            items: concat
+                .items
+                .iter()
+                .map(|child| resize_column_item(child, width, height))
+                .collect(),
+        }),
+        other => other.clone(),
+    }
+}
+
 fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component> {
     if stack {
         let Component::HConcat(row) = root else {
@@ -2227,75 +2270,56 @@ fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component>
         else {
             return None;
         };
-        let [Component::Plot(hero), Component::VSpace(_)] = left.items.as_slice() else {
+        let [hero, Component::VSpace(_)] = left.items.as_slice() else {
             return None;
         };
-        if right.items.is_empty()
-            || !right
-                .items
-                .iter()
-                .all(|item| matches!(item, Component::Plot(_)))
+        if !is_column_plot_item(hero)
+            || right.items.is_empty()
+            || !right.items.iter().all(is_column_plot_item)
         {
             return None;
         }
         let mut stacked = Vec::with_capacity(1 + right.items.len());
-        let mut first = hero.clone();
-        set_declared_size(
-            &mut first,
+        stacked.push(resize_column_item(
+            hero,
             crate::dashboard::COLUMN_TILE_WIDTH,
             crate::dashboard::COLUMN_TILE_HEIGHT,
-        );
-        stacked.push(Component::Plot(first));
+        ));
         for item in &right.items {
-            if let Component::Plot(plot) = item {
-                let mut resized = plot.clone();
-                set_declared_size(
-                    &mut resized,
-                    crate::dashboard::COLUMN_TILE_WIDTH,
-                    crate::dashboard::COLUMN_TILE_HEIGHT,
-                );
-                stacked.push(Component::Plot(resized));
-            }
+            stacked.push(resize_column_item(
+                item,
+                crate::dashboard::COLUMN_TILE_WIDTH,
+                crate::dashboard::COLUMN_TILE_HEIGHT,
+            ));
         }
         Some(Component::VConcat(ConcatNode { items: stacked }))
     } else {
         let Component::VConcat(col) = root else {
             return None;
         };
-        if col.items.len() < 2
-            || !col
-                .items
-                .iter()
-                .all(|item| matches!(item, Component::Plot(_)))
-        {
+        if col.items.len() < 2 {
             return None;
         }
-        let Component::Plot(first) = &col.items[0] else {
-            return None;
-        };
-        let mut hero = first.clone();
-        set_declared_size(
-            &mut hero,
+        let hero = resize_column_item(
+            &col.items[0],
             crate::dashboard::HERO_WIDTH,
             crate::dashboard::HERO_HEIGHT,
         );
-        let mut rest = Vec::with_capacity(col.items.len() - 1);
-        for item in &col.items[1..] {
-            if let Component::Plot(plot) = item {
-                let mut resized = plot.clone();
-                set_declared_size(
-                    &mut resized,
+        let rest = col.items[1..]
+            .iter()
+            .map(|item| {
+                resize_column_item(
+                    item,
                     crate::dashboard::COLUMN_TILE_WIDTH,
                     crate::dashboard::COLUMN_TILE_HEIGHT,
-                );
-                rest.push(Component::Plot(resized));
-            }
-        }
+                )
+            })
+            .collect();
         Some(Component::HConcat(ConcatNode {
             items: vec![
                 Component::VConcat(ConcatNode {
                     items: vec![
-                        Component::Plot(hero),
+                        hero,
                         Component::VSpace(SpaceNode {
                             value: SpecValue::Float(f64::from(crate::dashboard::HERO_BOUND)),
                         }),
@@ -2310,43 +2334,50 @@ fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component>
     }
 }
 
-/// Map a plot path from the stacked `vconcat` column form back to its
-/// canonical unstacked `hconcat` plot path.
+fn parse_indexed_tail(rest: &str) -> Option<(usize, &str)> {
+    let (idx_str, tail) = rest.split_once(']')?;
+    if !tail.is_empty() && !tail.starts_with('/') {
+        return None;
+    }
+    let index = idx_str.parse::<usize>().ok()?;
+    Some((index, tail))
+}
+
+/// Map a plot path or nested node prefix from the stacked `vconcat` column
+/// form back to its canonical unstacked `hconcat` plot path.
 #[must_use]
 pub(crate) fn canonical_path_for_stacked(path: &str) -> String {
-    let Some(idx_str) = path
+    let Some((index, tail)) = path
         .strip_prefix("root/vconcat[")
-        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(parse_indexed_tail)
     else {
-        return path.to_string();
-    };
-    let Ok(index) = idx_str.parse::<usize>() else {
         return path.to_string();
     };
     if index == 0 {
-        "root/hconcat[0]/vconcat[0]".to_string()
+        format!("root/hconcat[0]/vconcat[0]{tail}")
     } else {
-        format!("root/hconcat[2]/vconcat[{}]", index - 1)
+        format!("root/hconcat[2]/vconcat[{}]{tail}", index - 1)
     }
 }
 
-/// Map a plot path from the canonical unstacked `hconcat` form to the live
-/// stacked `vconcat` plot path when [`LiveDashboard::is_column_stacked`] holds.
+/// Map a plot path or nested node prefix from the canonical unstacked
+/// `hconcat` form to the live stacked `vconcat` plot path when
+/// [`LiveDashboard::is_column_stacked`] holds.
 #[must_use]
 pub(crate) fn stacked_path_for_canonical(path: &str) -> String {
-    if path == "root/hconcat[0]/vconcat[0]" {
-        return "root/vconcat[0]".to_string();
+    if let Some(tail) = path.strip_prefix("root/hconcat[0]/vconcat[0]") {
+        if tail.is_empty() || tail.starts_with('/') {
+            return format!("root/vconcat[0]{tail}");
+        }
+        return path.to_string();
     }
-    let Some(idx_str) = path
+    let Some((index, tail)) = path
         .strip_prefix("root/hconcat[2]/vconcat[")
-        .and_then(|rest| rest.strip_suffix(']'))
+        .and_then(parse_indexed_tail)
     else {
         return path.to_string();
     };
-    let Ok(index) = idx_str.parse::<usize>() else {
-        return path.to_string();
-    };
-    format!("root/vconcat[{}]", index + 1)
+    format!("root/vconcat[{}]{tail}", index + 1)
 }
 
 /// The spacer that holds the hero short of the page's height, in a spec shaped
@@ -4526,5 +4557,62 @@ plot:
             "the row count must ride the raw count(*) path — a materialised \
              fetch of any of the 207,099 rows would show up here"
         );
+    }
+
+    #[test]
+    fn stacked_path_helpers_preserve_nested_suffixes() {
+        for (stacked, canonical) in [
+            ("root/vconcat[0]", "root/hconcat[0]/vconcat[0]"),
+            (
+                "root/vconcat[0]/vconcat[0]",
+                "root/hconcat[0]/vconcat[0]/vconcat[0]",
+            ),
+            ("root/vconcat[1]", "root/hconcat[2]/vconcat[0]"),
+            (
+                "root/vconcat[2]/vconcat[0]",
+                "root/hconcat[2]/vconcat[1]/vconcat[0]",
+            ),
+            (
+                "root/vconcat[12]/vconcat[0]/legend[0]",
+                "root/hconcat[2]/vconcat[11]/vconcat[0]/legend[0]",
+            ),
+        ] {
+            assert_eq!(canonical_path_for_stacked(stacked), canonical);
+            assert_eq!(stacked_path_for_canonical(canonical), stacked);
+        }
+
+        for unchanged in [
+            "root",
+            "root/vconcat[0]extra",
+            "root/hconcat[0]/vconcat[0]extra",
+            "root/hconcat[2]/vconcat[1]extra",
+            "root/hconcat[1]/vconcat[0]",
+            "root/vconcat[bad]/vconcat[0]",
+        ] {
+            assert_eq!(canonical_path_for_stacked(unchanged), unchanged);
+            assert_eq!(stacked_path_for_canonical(unchanged), unchanged);
+        }
+
+        let vconcat_spec = "\
+data:
+  t:
+    - { a: 1, b: 10 }
+    - { a: 2, b: 20 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: b
+        y: a
+";
+        let mut dash = LiveDashboard::load_str(vconcat_spec, None).expect("vconcat loads");
+        assert!(!dash.is_column_stacked());
+        assert!(dash.set_column_stack(false).is_none());
+        assert!(dash.set_column_stack(true).is_none());
     }
 }
