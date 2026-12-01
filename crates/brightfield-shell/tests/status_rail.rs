@@ -592,3 +592,46 @@ fn the_graphs_key_grammar_sits_in_the_status_bands_centre() {
         grammar.0
     );
 }
+
+#[test]
+fn a_grid_view_reports_the_grids_rows_not_a_stale_chart_selection_count() {
+    let csv = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/california_housing_sample.csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 fixture path")).expect("open fixture");
+    let mut w = Window::open(boot);
+    w.settle();
+
+    // Simulate a chart composition whose row count differs from the grid's 240 rows,
+    // then switch the canvas to the table's Grid view.
+    w.app.chart_doc_mut().composed.rows = Some(brightfield_shell::pipeline::RowCount {
+        selected: 17,
+        total: 999,
+    });
+    w.run(vec![
+        vec![egui::Event::Key {
+            key: egui::Key::G,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                alt: true,
+                command: true,
+                mac_cmd: true,
+                ..Default::default()
+            },
+        }],
+        Vec::new(),
+        Vec::new(),
+    ]);
+
+    let (band, galleys) = status_band_galleys(&mut w);
+    let right_texts: Vec<&str> = galleys
+        .iter()
+        .filter(|(rect, _)| rect.center().x > band.center().x)
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert!(
+        right_texts.iter().any(|t| t == &"240 rows · idle"),
+        "Grid view must show the grid's 240 rows rather than the chart's stale 17 of 999; drew {right_texts:?}"
+    );
+}

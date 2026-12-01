@@ -1896,6 +1896,18 @@ struct TransientClock {
     first_seen: std::collections::HashMap<(&'static str, String), f64>,
 }
 
+const TRANSIENT_CLOCK_ID: &str = "workbench-status-transient";
+
+/// Clear any active [`HideAffordance::Transient`] timer for entries carrying
+/// `id`, so a repeated event with the same text starts a fresh lifetime.
+pub fn reset_status_transient(ctx: &egui::Context, id: &'static str) {
+    ctx.data_mut(|data| {
+        let clock =
+            data.get_temp_mut_or_default::<TransientClock>(egui::Id::new(TRANSIENT_CLOCK_ID));
+        clock.first_seen.retain(|(entry_id, _), _| *entry_id != id);
+    });
+}
+
 /// Filter `entries` against [`HideAffordance::Transient`], tracking each
 /// transient entry's arrival time in `ctx`'s memory and scheduling a repaint
 /// when the soonest live one expires.
@@ -1910,7 +1922,7 @@ fn live_status_entries<'a>(
         .map(|e| (e.id, e.text.clone()))
         .collect();
 
-    let id = egui::Id::new("workbench-status-transient");
+    let id = egui::Id::new(TRANSIENT_CLOCK_ID);
     let (live_flags, min_remaining) = ctx.data_mut(|data| {
         let clock = data.get_temp_mut_or_default::<TransientClock>(id);
         clock.first_seen.retain(|k, _| present.contains(k));
@@ -1974,50 +1986,60 @@ pub fn status_band(
     let mut left_end = rect.left();
     let mut right_start = rect.right();
 
+    // Draw trailing entries first so the right-end count and engine state keep
+    // their space even in a narrow window; append their drawn records after
+    // leading entries so `StatusDrawn::drawn` keeps leading-then-trailing order.
+    let trailing: Vec<&StatusEntry> = live
+        .iter()
+        .copied()
+        .filter(|e| e.side == StatusSide::Trailing)
+        .collect();
+    let mut trailing_out = StatusDrawn::default();
+    if !trailing.is_empty() {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        child.shrink_clip_rect(rect);
+        child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
+        for entry in trailing.iter().rev() {
+            let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut trailing_out);
+            right_start = right_start.min(drawn_rect.left());
+        }
+    }
+
     let leading: Vec<&StatusEntry> = live
         .iter()
         .copied()
         .filter(|e| e.side == StatusSide::Leading)
         .collect();
     if !leading.is_empty() {
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        child.shrink_clip_rect(rect);
-        child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
-        for entry in leading {
-            let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut out);
-            left_end = left_end.max(drawn_rect.right());
+        let leading_right = if right_start < rect.right() {
+            (right_start - spacing::SPACE_3).max(rect.left())
+        } else {
+            rect.right()
+        };
+        let leading_rect =
+            egui::Rect::from_min_max(rect.min, egui::pos2(leading_right, rect.bottom()));
+        if leading_rect.width() > 0.0 {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(leading_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            child.shrink_clip_rect(leading_rect);
+            child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
+            for entry in leading {
+                let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut out);
+                left_end = left_end.max(drawn_rect.right().min(leading_right));
+            }
         }
     }
 
-    let trailing: Vec<&StatusEntry> = live
-        .iter()
-        .copied()
-        .filter(|e| e.side == StatusSide::Trailing)
-        .collect();
-    if !trailing.is_empty() {
-        let trailing_left = if left_end > rect.left() {
-            (left_end + spacing::SPACE_3).min(rect.right())
-        } else {
-            rect.left()
-        };
-        let trailing_rect =
-            egui::Rect::from_min_max(egui::pos2(trailing_left, rect.top()), rect.max);
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(trailing_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        child.shrink_clip_rect(trailing_rect);
-        child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
-        for entry in trailing.iter().rev() {
-            let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut out);
-            right_start = right_start.min(drawn_rect.left());
-        }
-    }
+    out.drawn.extend(trailing_out.drawn);
+    out.dismissed.extend(trailing_out.dismissed);
+    out.controls.extend(trailing_out.controls);
 
     let avail_left = if left_end > rect.left() {
         left_end + spacing::SPACE_3

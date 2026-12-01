@@ -8068,6 +8068,7 @@ impl MeridianApp {
             }
             if let Some(addr) = self.protocol.doc.model.take_yank_request() {
                 ctx.copy_text(addr);
+                chrome::reset_status_transient(&ctx, GRAPH_YANK_STATUS_ID);
             }
             self.set_active_tab();
         }
@@ -15130,15 +15131,40 @@ impl MeridianApp {
                         .is_drilled()
                         .then(|| "focused - Esc to widen".to_string())
                 })
-        } else {
+        } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            None
+        } else if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
             self.charts
                 .doc
                 .grid_drawn()
                 .and_then(|t| t.cursor.as_ref())
                 .and_then(|c| c.column.as_deref())
-                .or_else(|| self.charts.doc.selected_column_name())
-                .or_else(|| self.protocol.doc.model.selected_column())
                 .map(|col| format!("column {col}"))
+        } else {
+            match &self.canvas_holds {
+                CanvasHolds::View { node, .. } => self
+                    .charts
+                    .doc
+                    .grid_drawn()
+                    .and_then(|t| t.cursor.as_ref())
+                    .and_then(|c| c.column.as_deref())
+                    .or_else(|| self.protocol.doc.model.selected_column())
+                    .or_else(|| {
+                        (self.protocol.doc.model.table() == Some(node))
+                            .then(|| self.charts.doc.selected_column_name())
+                            .flatten()
+                    })
+                    .map(|col| format!("column {col}")),
+                _ => self
+                    .charts
+                    .doc
+                    .grid_drawn()
+                    .and_then(|t| t.cursor.as_ref())
+                    .and_then(|c| c.column.as_deref())
+                    .or_else(|| self.charts.doc.selected_column_name())
+                    .or_else(|| self.protocol.doc.model.selected_column())
+                    .map(|col| format!("column {col}")),
+            }
         };
 
         match selection {
@@ -15149,30 +15175,60 @@ impl MeridianApp {
 
     /// The count clause the status band's right end carries beside `idle` or
     /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
+    ///
+    /// Chosen from what the canvas holds so a grid view of one table does not
+    /// inherit a stale row count from a chart composed over another table.
     fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
         if graph_on_canvas {
             return Some(self.protocol.doc.model.graph_counts());
         }
-        if let Some(rows) = self.charts.doc.composed.rows {
-            return Some(if rows.selected == rows.total {
-                rows_count_words(rows.total)
-            } else {
-                format!(
-                    "{} of {} rows",
-                    brightfield_model::profile_model::thousands(rows.selected),
-                    brightfield_model::profile_model::thousands(rows.total),
-                )
-            });
+        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            return None;
         }
-        if let Some(table) = self.charts.doc.grid_drawn() {
-            return Some(rows_count_words(table.rows));
+        if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
+            return self
+                .charts
+                .doc
+                .grid_drawn()
+                .map(|table| rows_count_words(table.rows));
         }
-        if let Some(node) = self.canvas_holds.node() {
-            if let Some(rows) = self.protocol.doc.model.node_row_count(node) {
-                return Some(rows_count_words(rows));
+        match &self.canvas_holds {
+            CanvasHolds::View { node, .. } => self
+                .charts
+                .doc
+                .grid_drawn()
+                .map(|table| rows_count_words(table.rows))
+                .or_else(|| {
+                    self.protocol
+                        .doc
+                        .model
+                        .node_row_count(node)
+                        .map(rows_count_words)
+                }),
+            CanvasHolds::Dashboard { node, .. } | CanvasHolds::Draft { table: node } => {
+                composed_count_words(&self.charts.doc.composed)
+                    .or_else(|| {
+                        self.charts
+                            .doc
+                            .grid_drawn()
+                            .map(|table| rows_count_words(table.rows))
+                    })
+                    .or_else(|| {
+                        self.protocol
+                            .doc
+                            .model
+                            .node_row_count(node)
+                            .map(rows_count_words)
+                    })
             }
+            CanvasHolds::Chart => composed_count_words(&self.charts.doc.composed).or_else(|| {
+                self.charts
+                    .doc
+                    .grid_drawn()
+                    .map(|table| rows_count_words(table.rows))
+            }),
+            CanvasHolds::Graph => Some(self.protocol.doc.model.graph_counts()),
         }
-        composed_count_words(&self.charts.doc.composed)
     }
 
     /// The status band: a fixed bottom band naming where the window is at the

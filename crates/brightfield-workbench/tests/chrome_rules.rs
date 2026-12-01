@@ -754,6 +754,66 @@ fn a_transient_entry_goes_when_its_time_is_up() {
         vec!["yanked"],
         "a fresh appearance of the same transient entry draws again"
     );
+    // Resetting the transient clock while the entry is still present restarts
+    // its lifetime without requiring an absent frame in between.
+    assert!(draw_at(4.6, &entries).drawn.is_empty());
+    chrome::reset_status_transient(&ctx, "yanked");
+    assert_eq!(
+        draw_at(4.7, &entries).drawn,
+        vec!["yanked"],
+        "reset_status_transient restarts the lifetime for a repeated event"
+    );
+}
+
+#[test]
+fn a_narrow_status_band_keeps_its_trailing_entry_visible() {
+    let entries = vec![
+        StatusEntry {
+            id: "lead",
+            side: StatusSide::Leading,
+            text: "a very long node name · Grid · column installs_30d_rolling_average".into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+        StatusEntry {
+            id: "state",
+            side: StatusSide::Trailing,
+            text: "240 rows · idle".into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+    ];
+    let narrow = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(180.0, chrome::status_rail_height()),
+    );
+    let ctx = egui::Context::default();
+    let full = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(narrow),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light);
+        },
+    );
+    let trailing = full
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "240 rows · idle" => Some((
+                text.galley.rect.translate(text.pos.to_vec2()),
+                clipped.clip_rect,
+            )),
+            _ => None,
+        })
+        .expect("the trailing entry drew");
+    assert!(
+        trailing.1.contains_rect(trailing.0.shrink(0.5)),
+        "the trailing entry {:?} was clipped by {:?} in a narrow band",
+        trailing.0,
+        trailing.1
+    );
 }
 
 // ---------------------------------------------------------------------------
