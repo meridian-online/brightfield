@@ -41,3 +41,5 @@ Keep private planning identifiers out of code, commit messages, pull request tex
 `docs/charts-and-dashboards.md` says what a chart and a dashboard node are, the `charts/` and `dashboards/` folders, what Chart and New chart do over a table or view, the preview run and sample, the suggestion four-square, drafts, their Save and leave question, and Rename chart; read it before changing any of these.
 
 `docs/map-regions.md` says how a plot's dense regions are found, named, drawn and selected, and why; read it before changing the region pipeline, its thresholds, its naming rules or the regions switch.
+
+`docs/grid-columns.md` says what the grid's rows, list, charts and wide side-list layouts draw, the scale, sort, receipt and FineType glyph rules, the ran-step and unrun-step table paths, and the design rulings behind them; read it before changing any grid column view, receipt, scale switch, sort order or type glyph.

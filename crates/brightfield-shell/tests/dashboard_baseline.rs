@@ -2073,6 +2073,217 @@ fn the_transposed_dashboard_dark_baseline() {
 }
 
 // ---------------------------------------------------------------------------
+// The grid in list mode, and the side list beside wide rows
+// ---------------------------------------------------------------------------
+
+/// The script that switches the grid pane to [`GridLayout::List`] at
+/// [`SHORT_WINDOW`] and verifies that all nine lines of [`housing`] are drawn
+/// before any snapshot is taken.
+fn list_script(mode: Mode) -> Vec<Vec<egui::Event>> {
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut app = MeridianApp::headless(boot, mode);
+    let ctx = egui::Context::default();
+    let screen =
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SHORT_WINDOW.0, SHORT_WINDOW.1));
+    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    let at = app
+        .chart_doc()
+        .grid_layout_switch
+        .as_ref()
+        .expect("the grid pane's header band drew a layout switch")
+        .states
+        .iter()
+        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::List)
+        .expect("the switch offers a list state")
+        .1
+        .center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    let script = vec![
+        vec![egui::Event::PointerMoved(at), press(true)],
+        vec![press(false)],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ];
+    for events in script.clone() {
+        frame(&mut app, events);
+    }
+
+    assert_eq!(
+        app.grid_layout(),
+        brightfield_shell::app::GridLayout::List,
+        "the scripted click at {at:?} did not throw the layout switch to list"
+    );
+    let list = app
+        .chart_doc()
+        .column_list_drawn
+        .as_ref()
+        .expect("list mode drew its column list");
+    assert_eq!(
+        list.lines.len(),
+        HOUSING_COLUMN_COUNT,
+        "list mode drew {} lines where {} has {HOUSING_COLUMN_COUNT} columns",
+        list.lines.len(),
+        path.display()
+    );
+    script
+}
+
+/// [`housing`] with the grid in list mode, captured at [`SHORT_WINDOW`].
+fn capture_column_list(mode: Mode, name: &str) -> image::RgbaImage {
+    let script = list_script(mode);
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let out = scratch(name);
+    let (w, h) =
+        brightfield_shell::capture::capture_png_at(boot, mode, SCALE, SHORT_WINDOW, &out, script)
+            .unwrap_or_else(|e| panic!("capture {name}: {e}"));
+    assert!(w > 0 && h > 0, "{name}: empty capture");
+    image::open(&out)
+        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
+        .to_rgba8()
+}
+
+/// **The grid in its one-line list layout, as pixels** — the hero map beside
+/// one 30-point line per column carrying its index, FineType glyph, name,
+/// sparkline, valid share, median and range.
+#[test]
+fn the_column_list_dashboard_light_baseline() {
+    let image = capture_column_list(Mode::Light, "dashboard_column_list_light");
+    egui_kittest::image_snapshot(&image, "dashboard_column_list_light");
+}
+
+/// **The dark twin of [`the_column_list_dashboard_light_baseline`].**
+#[test]
+fn the_column_list_dashboard_dark_baseline() {
+    let image = capture_column_list(Mode::Dark, "dashboard_column_list_dark");
+
+    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
+    assert_eq!(
+        light, 0,
+        "{light} pixels of this dark column list are the LIGHT chart surface (#fcfcfb)"
+    );
+    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
+    assert!(
+        dark > 0,
+        "no pixel of this dark column list is the dark chart surface (#161413)"
+    );
+
+    egui_kittest::image_snapshot(&image, "dashboard_column_list_dark");
+}
+
+/// Wide split-dashboard window where the trailing grid pane clears
+/// `SIDE_LIST_FROM` (900 pt), so rows and the 340-point side list appear side
+/// by side beside the hero map.
+const WIDE_SPLIT_WINDOW: (f32, f32) = (2400.0, 900.0);
+
+/// Assert that [`housing`] at [`WIDE_SPLIT_WINDOW`] draws both the rows table
+/// and the trailing column list before photographing the pair.
+fn assert_side_list_is_what_is_being_photographed(mode: Mode) {
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut app = MeridianApp::headless(boot, mode);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(WIDE_SPLIT_WINDOW.0, WIDE_SPLIT_WINDOW.1),
+    );
+    for _ in 0..4 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    }
+    assert_eq!(app.grid_layout(), brightfield_shell::app::GridLayout::Rows);
+    assert!(
+        app.chart_doc().grid_drawn().is_some(),
+        "the wide rows pane did not lay out its rows table"
+    );
+    let list = app
+        .chart_doc()
+        .column_list_drawn
+        .as_ref()
+        .expect("the wide rows pane did not draw its trailing side list");
+    assert_eq!(
+        list.lines.len(),
+        HOUSING_COLUMN_COUNT,
+        "the side list drew {} lines where {} has {HOUSING_COLUMN_COUNT} columns",
+        list.lines.len(),
+        path.display()
+    );
+}
+
+/// [`housing`] in rows mode at [`WIDE_SPLIT_WINDOW`], read back as pixels.
+fn capture_side_list(mode: Mode, name: &str) -> image::RgbaImage {
+    assert_side_list_is_what_is_being_photographed(mode);
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let out = scratch(name);
+    let (w, h) = brightfield_shell::capture::capture_png_at(
+        boot,
+        mode,
+        SCALE,
+        WIDE_SPLIT_WINDOW,
+        &out,
+        vec![Vec::new(); 4],
+    )
+    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
+    assert!(w > 0 && h > 0, "{name}: empty capture");
+    image::open(&out)
+        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
+        .to_rgba8()
+}
+
+/// **A wide rows pane with the column list beside the rows, as pixels.**
+#[test]
+fn the_side_list_dashboard_light_baseline() {
+    let image = capture_side_list(Mode::Light, "dashboard_side_list_light");
+    egui_kittest::image_snapshot(&image, "dashboard_side_list_light");
+}
+
+/// **The dark twin of [`the_side_list_dashboard_light_baseline`].**
+#[test]
+fn the_side_list_dashboard_dark_baseline() {
+    let image = capture_side_list(Mode::Dark, "dashboard_side_list_dark");
+
+    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
+    assert_eq!(
+        light, 0,
+        "{light} pixels of this dark wide rows pane are the LIGHT chart surface (#fcfcfb)"
+    );
+    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
+    assert!(
+        dark > 0,
+        "no pixel of this dark wide rows pane is the dark chart surface (#161413)"
+    );
+
+    egui_kittest::image_snapshot(&image, "dashboard_side_list_dark");
+}
+
+// ---------------------------------------------------------------------------
 // One grid per frame
 // ---------------------------------------------------------------------------
 
