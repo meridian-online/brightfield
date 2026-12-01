@@ -224,6 +224,10 @@ duckdb = { workspace = true, features = ["parquet"] }
 # scheme the bundle declares as Launch Services reads them, not as text. MIT, and not new to the
 # graph: 1.x is already in Cargo.lock.
 plist = "1"
+# Reads the Excel workbook `export-data --format xlsx` writes back in `tests/export_cli.rs`, to
+# check dates and numbers arrive as Excel dates and numbers rather than text. Already in the
+# workspace through `brightfield-engine`.
+calamine = { workspace = true }
 
 [features]
 # Builds the managed edition, the sandboxed one for the Mac App Store, in place

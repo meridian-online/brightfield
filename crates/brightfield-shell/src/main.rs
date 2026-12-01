@@ -46,7 +46,7 @@
 //!
 //! Exports, with no window: `brightfield-shell export-pdf <PROTOCOL> [--out PATH]`,
 //! `brightfield-shell export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]` and
-//! `brightfield-shell export-data <PROTOCOL> <PANEL> [--format csv|parquet] [--out PATH]`.
+//! `brightfield-shell export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,7 +127,7 @@ brightfield — the Meridian live chart and Protocol window.
 Usage: brightfield [FILE] [OPTIONS]
        brightfield export-pdf <PROTOCOL> [--out PATH]
        brightfield export-png <PROTOCOL> <PANEL> [--out PATH] [--scale N]
-       brightfield export-data <PROTOCOL> <PANEL> [--format csv|parquet] [--out PATH]
+       brightfield export-data <PROTOCOL> <PANEL> [--format csv|parquet|xlsx] [--out PATH]
 
 Arguments:
   [FILE]                          A chart spec, a Protocol manifest, or a data
