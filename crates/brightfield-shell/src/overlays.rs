@@ -43,8 +43,8 @@
 use brightfield_keys::fuzzy::fuzzy_score;
 use brightfield_keys::ribbon::Stage;
 use brightfield_keys::{
-    keys_label, palette_filter, registry, unix_now_secs, Altitude, Frecency, HelpRow, KeyPlatform,
-    PaletteCandidate, Situation, VerbEntry,
+    keys_label, palette_filter, registry, sort_ranked, unix_now_secs, Altitude, Frecency, HelpRow,
+    KeyPlatform, PaletteCandidate, Situation, VerbEntry,
 };
 use brightfield_model::arg_collector::{ArgCollector, ArgOutcome};
 use brightfield_spec::edit::ChartEdit;
@@ -174,6 +174,26 @@ pub fn stage_of_verb(longname: &str) -> Option<Stage> {
 /// The heading of the rows on an empty query that belong to no stage.
 pub const OTHER_HEADING: &str = "Other";
 
+/// How a matched operation row's detail reads beside its title: the
+/// operation's sentence for a title or sentence match, the long name for a
+/// long-name match, `<word> in <source>` for an alias whose tool or spec may
+/// be named, and `also known as “<word>”` for an alias whose tool goes
+/// unnamed.
+#[must_use]
+pub fn operation_detail(matched: &arc::words::Matched, long_name: &str, sentence: &str) -> String {
+    match matched {
+        arc::words::Matched::Title | arc::words::Matched::Sentence => sentence.to_string(),
+        arc::words::Matched::LongName => long_name.to_string(),
+        arc::words::Matched::Alias {
+            word,
+            source: Some(source),
+        } => format!("{word} in {source}"),
+        arc::words::Matched::Alias { word, source: None } => {
+            format!("also known as \u{201c}{word}\u{201d}")
+        }
+    }
+}
+
 /// Where `longname`'s heading reads on an empty query: the stages in their
 /// tabs' order, then the rows of no stage.
 fn stage_rank(longname: &str) -> usize {
@@ -182,12 +202,16 @@ fn stage_rank(longname: &str) -> usize {
         .unwrap_or(Stage::ALL.len())
 }
 
-/// The command palette: every verb applicable at one altitude, fuzzy-matched
-/// over longname + help, ranked by score (non-empty query), or on an empty
-/// query read under the stage headings in the ribbon's order, by frequency
-/// then the palette's frecency within each. Reserved verbs are included, flagged,
-/// and refuse to run — never hidden. So is a verb missing an input in the
-/// situation the palette was given, with the sentence it declares.
+/// The command palette: the verbs applicable at one altitude, with built
+/// operations ranked through `arc::words::rank` (over title, long name,
+/// aliases and sentence from the embedded extract, falling back to the
+/// registry entry's label, verb and help when arc's words do not match) and
+/// other verbs ranked on the same tier scale through `arc::words::rank`. On an
+/// empty or whitespace query, rows read under the stage headings in the
+/// ribbon's order, by frequency then the palette's frecency within each.
+/// Reserved verbs are included, flagged, and refuse to run, never hidden. So
+/// is a verb missing an input in the situation the palette was given, with the
+/// sentence it declares.
 pub struct CommandPalette {
     reg: Vec<VerbEntry>,
     altitude: Altitude,
@@ -307,24 +331,102 @@ fn chart_palette_rows(situation: Option<Situation>) -> Vec<PaletteCandidate> {
 
 impl PickerDelegate for CommandPalette {
     fn update_query(&mut self, query: &str) {
-        self.matches = palette_filter(
+        // Start from the verbs applicable at `self.altitude` with their
+        // primary key, reserved bucket and availability already resolved.
+        let eligible = palette_filter(
             &self.reg,
             self.altitude,
-            query,
+            "",
             &self.frecency,
             self.now_secs,
             self.situation.as_ref(),
         );
-        // The filter has ordered an empty query by frequency then frecency, and
-        // a stable sort keeps that order within each stage. A greyed row keeps
-        // its place among its stage's rows.
-        self.grouped = query.is_empty()
-            && self
+        if query.trim().is_empty() {
+            self.matches = eligible
+                .into_iter()
+                .map(|mut c| {
+                    if let Some(words) = crate::operation_ui::by_verb(c.longname)
+                        .and_then(|ui| arc::words::of(ui.long_name))
+                    {
+                        c.title = Some(words.title.clone());
+                        c.detail = Some(words.sentence.clone());
+                    }
+                    c
+                })
+                .collect();
+            // The filter has ordered an empty query by frequency then frecency,
+            // and a stable sort keeps that order within each stage. A greyed
+            // row keeps its place among its stage's rows.
+            self.grouped = self
                 .matches
                 .iter()
                 .any(|c| stage_of_verb(c.longname).is_some());
-        if self.grouped {
-            self.matches.sort_by_key(|c| stage_rank(c.longname));
+            if self.grouped {
+                self.matches.sort_by_key(|c| stage_rank(c.longname));
+            }
+        } else {
+            self.matches = eligible
+                .into_iter()
+                .filter_map(|mut c| {
+                    if let Some(words) = crate::operation_ui::by_verb(c.longname)
+                        .and_then(|ui| arc::words::of(ui.long_name))
+                    {
+                        if let Some(rank) =
+                            arc::words::rank(query, &arc::words::Candidate::from(words))
+                        {
+                            c.tier = rank.tier;
+                            c.score = rank.score;
+                            c.title = Some(words.title.clone());
+                            c.detail = Some(operation_detail(
+                                &rank.matched,
+                                &words.long_name,
+                                &words.sentence,
+                            ));
+                            return Some(c);
+                        }
+                        // When arc's catalogue words do not match, fall back
+                        // to the registry entry's own label, verb and help so
+                        // a command whose menu/ribbon label or key verb differs
+                        // from arc's (such as "Add sources" /
+                        // `open-sources-browser` for `read-file`) stays
+                        // findable by those words.
+                        let label = self
+                            .reg
+                            .iter()
+                            .find(|v| v.longname == c.longname)
+                            .map(|v| v.label);
+                        let rank = arc::words::rank(
+                            query,
+                            &arc::words::Candidate {
+                                title: label,
+                                long_name: c.longname,
+                                aliases: &[],
+                                sentence: c.help,
+                            },
+                        )?;
+                        c.tier = rank.tier;
+                        c.score = rank.score;
+                        c.title = Some(words.title.clone());
+                        c.detail = Some(c.help.to_string());
+                        Some(c)
+                    } else {
+                        let rank = arc::words::rank(
+                            query,
+                            &arc::words::Candidate {
+                                title: None,
+                                long_name: c.longname,
+                                aliases: &[],
+                                sentence: c.help,
+                            },
+                        )?;
+                        c.tier = rank.tier;
+                        c.score = rank.score;
+                        Some(c)
+                    }
+                })
+                .collect();
+            sort_ranked(&mut self.matches, &self.reg, &self.frecency, self.now_secs);
+            self.grouped = false;
         }
         self.hint = None;
     }
@@ -335,13 +437,15 @@ impl PickerDelegate for CommandPalette {
 
     fn row(&self, index: usize) -> PickerRow {
         let c = &self.matches[index];
-        let mut row = PickerRow::new(c.longname);
+        let label = c.title.as_deref().unwrap_or(c.longname);
+        let detail = c.detail.as_deref().unwrap_or(c.help);
+        let mut row = PickerRow::new(label);
         // A row missing an input is drawn greyed, with its sentence in place of
         // its help; a reserved row still reads by its detail.
         row = match (c.reserved_reason, &c.missing) {
-            (Some(reason), _) => row.detail(format!("{} — {}", c.help, reason.reason())),
-            (None, Some(sentence)) => row.detail(c.help).unavailable(sentence.as_str()),
-            (None, None) => row.detail(c.help),
+            (Some(reason), _) => row.detail(format!("{detail} — {}", reason.reason())),
+            (None, Some(sentence)) => row.detail(detail).unavailable(sentence.as_str()),
+            (None, None) => row.detail(detail),
         };
         if let Some(key) = c.primary_key {
             row = row.keystroke(keys_label(key, KeyPlatform::host()));
@@ -1429,12 +1533,17 @@ mod tests {
         p.update_query("zoom");
         assert!(p.match_count() > 0);
         assert!((0..p.match_count()).all(|i| p.header_before(i).is_none()));
-        let scores: Vec<i32> = (0..p.match_count())
-            .map(|i| p.candidate(i).unwrap().score)
+        let ranks: Vec<(u8, i32)> = (0..p.match_count())
+            .map(|i| {
+                let c = p.candidate(i).unwrap();
+                (c.tier, c.score)
+            })
             .collect();
         assert!(
-            scores.windows(2).all(|w| w[0] >= w[1]),
-            "ranked by match: {scores:?}"
+            ranks
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0 || (w[0].0 == w[1].0 && w[0].1 >= w[1].1)),
+            "ranked by tier then score: {ranks:?}"
         );
     }
 
