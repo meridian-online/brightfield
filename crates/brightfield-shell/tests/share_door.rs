@@ -1,12 +1,15 @@
-//! End-to-end checks for Share's paid door verbs: each verb opens the exact
-//! early-access URL in a new browser tab through `egui::OutputCommand::OpenUrl`
-//! and refuses when its declared input is missing.
+//! End-to-end checks for the four early-access door commands: each opens the
+//! exact early-access URL in a new browser tab through
+//! `egui::OutputCommand::OpenUrl` and refuses when its declared input is
+//! missing.
 
 use std::path::PathBuf;
 
+use brightfield_protocol::layout::Flow;
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::live_spec;
 use brightfield_shell::share_door::{door_url, Want};
+use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 
@@ -118,16 +121,22 @@ impl Window {
 
 #[test]
 fn an_early_access_verb_opens_the_door_in_the_browser_and_sends_nothing() {
-    let (_dir, mut win) = Window::open_protocol();
+    // Also exercises the Protocol (graph) palette, where the two
+    // Protocol-level door commands are reachable alongside the chart palette.
+    let boot = Boot::start(starts::CROSSWALK, Flow::Vertical).expect("the crosswalk ships");
+    let mut win = Window::open(boot);
+    win.settle();
+    assert!(win.app.graph_on_canvas(), "crosswalk opens on its graph");
     win.commands.clear();
 
     win.confirm_verb(Want::Collaborate.verb());
 
-    let opened = win.opened_urls();
     assert_eq!(
-        opened,
-        vec![egui::OpenUrl::new_tab(door_url(Want::Collaborate))],
-        "expected exactly one OpenUrl for early-access-collaborate"
+        win.commands,
+        vec![egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab(
+            door_url(Want::Collaborate)
+        ))],
+        "expected exactly one OpenUrl and no other platform output command"
     );
 }
 
@@ -139,10 +148,11 @@ fn every_early_access_verb_opens_its_exact_door_url() {
 
         win.confirm_verb(want.verb());
 
-        let opened = win.opened_urls();
         assert_eq!(
-            opened,
-            vec![egui::OpenUrl::new_tab(door_url(want))],
+            win.commands,
+            vec![egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab(
+                door_url(want)
+            ))],
             "{} did not emit exactly one OpenUrl with its exact door URL",
             want.verb()
         );

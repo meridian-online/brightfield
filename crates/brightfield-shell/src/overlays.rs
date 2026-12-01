@@ -128,7 +128,7 @@ pub fn is_statement(text: &str) -> bool {
 
 /// The verbs the chart palette lists, in declaration order — what the
 /// restricted palette is built from. The ribbon's verbs, `split-canvas` and
-/// Share's early-access door verbs come after the operations', and are apart
+/// the early-access door verbs come after the operations', and are apart
 /// from [`CHART_PALETTE_VERBS`] for the reason `PROTOCOL_CHART_VERBS` is: the
 /// inspector rail reads that list for pane entries, and those commands are the
 /// window's own intercepts, not a pane's.

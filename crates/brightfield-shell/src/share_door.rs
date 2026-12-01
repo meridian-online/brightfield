@@ -1,10 +1,10 @@
-//! Early-access door links for Share's paid rows.
+//! Early-access door links opened in the default browser.
 //!
-//! Each paid row opens meridian.online's early-access page in the default
+//! Each command opens meridian.online's early-access page in the default
 //! browser, tagged with what the analyst asked for and `share` as the medium.
 //! Brightfield sends nothing over the network itself.
 
-/// What the analyst asked for from a paid row of Share.
+/// What the analyst asked for when opening meridian.online's early-access page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Want {
     /// Keep a chart published.
@@ -18,7 +18,7 @@ pub enum Want {
 }
 
 impl Want {
-    /// Every paid door ask, in the order the Share menu and dialog present them.
+    /// The four early-access asks: publish, schedule, collaborate and dataset.
     pub const ALL: [Want; 4] = [
         Want::Publish,
         Want::Schedule,
@@ -48,14 +48,15 @@ impl Want {
         }
     }
 
-    /// Match a registered verb longname to its [`Want`], if it is one of Share's door verbs.
+    /// Match a registered verb longname to its [`Want`], if it is one of the
+    /// four early-access door verbs.
     #[must_use]
     pub fn from_verb(verb: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|want| want.verb() == verb)
     }
 }
 
-/// The registered verb longnames for the four paid door rows, in [`Want::ALL`] order.
+/// The registered verb longnames for the four early-access door commands, in [`Want::ALL`] order.
 pub const VERBS: [&str; 4] = [
     Want::Publish.verb(),
     Want::Schedule.verb(),

@@ -914,10 +914,11 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Export the chart under the pointer as a PNG picture",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 4, motor_note: "cmd-shift-e = export (Figma); cmd-e is taken by toggle-focus" }),
         },
-        // Share's paid rows: each opens meridian.online's early-access page in
-        // the browser tagged with what the analyst asked for. Brightfield sends
-        // nothing itself and writes nothing of the Protocol, so View with no
-        // key binding.
+        // Early-access door commands: each opens meridian.online's early-access
+        // page in the browser tagged with what the analyst asked for.
+        // Brightfield sends nothing itself and writes nothing of the Protocol,
+        // so View with no key binding. The two Protocol-level commands also
+        // apply at Protocol so the graph palette reaches them.
         VerbEntry {
             longname: "early-access-publish",
             label: "Keep it published",
@@ -950,7 +951,7 @@ pub fn registry() -> Vec<VerbEntry> {
             needs: NEEDS_PROTOCOL,
             tier: CommandTier::View,
             binding_specs: Vec::new(),
-            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::RuntimeDispatch,
             status: VerbStatus::Built,
             reserved_reason: None,
@@ -963,7 +964,7 @@ pub fn registry() -> Vec<VerbEntry> {
             needs: NEEDS_PROTOCOL,
             tier: CommandTier::View,
             binding_specs: Vec::new(),
-            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::RuntimeDispatch,
             status: VerbStatus::Built,
             reserved_reason: None,

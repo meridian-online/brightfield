@@ -16107,9 +16107,9 @@ impl MeridianApp {
                         self.chart_picture(ctx, verb.as_str());
                     }
                 }
-                // Share's paid rows open meridian.online's early-access page in
-                // the default browser tagged with what the analyst asked for.
-                // Brightfield sends nothing itself.
+                // Early-access door commands open meridian.online's early-access
+                // page in the default browser tagged with what the analyst asked
+                // for. Brightfield sends nothing itself.
                 Request::Verb(verb)
                     if crate::share_door::Want::from_verb(verb.as_str()).is_some() =>
                 {
