@@ -314,6 +314,7 @@ impl MeridianApp {
         };
         // A run wrote a record, so the door reads its rows' run states again.
         self.door_runs.clear();
+        self.bump_step_values_revision();
         let holds_folder = self
             .protocol
             .doc
