@@ -207,18 +207,19 @@ fn the_toolbar_is_declared_but_the_row_vanishes_when_nothing_can_act() {
     let chart = &subjects[&CHART];
     assert_eq!(
         chart.toolbar.len(),
-        2,
-        "the chart pane declares its clear-selection and reset-view controls"
+        3,
+        "the chart pane declares its clear-selection, keep-selection-as-filter, and reset-view controls"
     );
     assert_eq!(chart.toolbar[0].verb.as_str(), "clear-selection");
-    assert_eq!(chart.toolbar[1].verb.as_str(), "reset-extent");
+    assert_eq!(chart.toolbar[1].verb.as_str(), "keep-selection-as-filter");
+    assert_eq!(chart.toolbar[2].verb.as_str(), "reset-extent");
     assert!(
         chart
             .toolbar
             .iter()
             .all(|e| e.location == ToolbarLocation::Hidden),
         "no plot of examples/dashboard.yaml declares a gesture and nothing is \
-         navigated, so both controls are declared-but-withheld"
+         navigated, so all three controls are declared-but-withheld"
     );
     assert!(
         !chrome::Toolbar::new(&chart.toolbar).has_something_to_say(),
@@ -240,7 +241,7 @@ fn the_toolbar_is_declared_but_the_row_vanishes_when_nothing_can_act() {
 fn a_brushable_dashboard_offers_the_clear_selection_control() {
     let doc = ChartDoc::headless(compose_spec(CROSSFILTER).expect("compose crossfilter"));
     let chart = &subjects(&doc)[&CHART];
-    assert_eq!(chart.toolbar.len(), 2);
+    assert_eq!(chart.toolbar.len(), 3);
     assert_eq!(
         chart.toolbar[0].location,
         ToolbarLocation::Leading,
@@ -248,6 +249,11 @@ fn a_brushable_dashboard_offers_the_clear_selection_control() {
     );
     assert_eq!(
         chart.toolbar[1].location,
+        ToolbarLocation::Hidden,
+        "nothing is brushed yet, so keep-selection-as-filter stays withheld"
+    );
+    assert_eq!(
+        chart.toolbar[2].location,
         ToolbarLocation::Hidden,
         "nothing is navigated, so the reset stays withheld"
     );

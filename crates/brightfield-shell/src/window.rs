@@ -24274,11 +24274,7 @@ pub const KEEP_BRUSH_STATUS_ID: &str = "grid-keep-brush";
 /// Actionable status-band entry shown right beside the brushed SQL and row
 /// count while a chart gesture can be promoted into the grid's footer `where`.
 fn keep_brush_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
-    if !doc.selection_active()
-        || doc.grid_condition_held().is_some()
-        || doc.grid_preview().is_some()
-        || doc.brush_filter_sql().is_none()
-    {
+    if !doc.can_keep_selection_as_filter() {
         return None;
     }
     Some(StatusEntry {

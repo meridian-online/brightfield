@@ -403,10 +403,11 @@ impl ChartItem {
     /// on the subject (the auditable declaration) and `ui` draws the same
     /// list through the chrome's collapsing `Toolbar`.
     ///
-    /// One control today: `clear-selection`. On a dashboard with no brushable
-    /// plot it is **`Hidden`** — still declared, so the vocabulary stays
-    /// greppable and the verb stays audited, while the row itself disappears.
-    /// That is the quiet-when-nothing-to-show mechanism, not a convention.
+    /// Three controls: `clear-selection`, `keep-selection-as-filter`, and
+    /// `reset-extent`. On a dashboard with no brushable plot, `clear-selection`
+    /// is **`Hidden`** — still declared, so the vocabulary stays greppable and
+    /// the verb stays audited, while the row itself disappears. That is the
+    /// quiet-when-nothing-to-show mechanism, not a convention.
     ///
     /// Visibility is keyed on the *composition* (does any plot declare a
     /// gesture?), not on liveness, so the pane's geometry is a pure function
@@ -430,10 +431,7 @@ impl ChartItem {
         // Keep as filter: promotes an active brush/selection into the grid's
         // footer `where` filter so Save records it as a filter-rows step.
         // Hidden while nothing is brushed so the toolbar stays quiet at rest.
-        let can_keep = doc.selection_active()
-            && doc.grid_condition_held().is_none()
-            && doc.grid_preview().is_none()
-            && doc.brush_filter_sql().is_some();
+        let can_keep = doc.can_keep_selection_as_filter();
         let mut keep = ToolbarEntry::button(
             "chart-keep-selection-as-filter",
             "Keep as filter",
@@ -3726,10 +3724,10 @@ mod tests {
     fn the_clear_selection_control_is_hidden_exactly_when_it_cannot_act() {
         let doc = ChartDoc::empty();
         let entries = ChartItem::toolbar_entries(&doc);
-        // Both controls are declared — the vocabulary stays greppable — and
-        // both are hidden on a dashboard with nothing to brush and no plot to
-        // navigate.
-        assert_eq!(entries.len(), 2, "both controls stay declared");
+        // All three controls are declared — the vocabulary stays greppable —
+        // and all three are hidden on a dashboard with nothing to brush and no
+        // plot to navigate.
+        assert_eq!(entries.len(), 3, "all three controls stay declared");
         assert!(
             entries
                 .iter()

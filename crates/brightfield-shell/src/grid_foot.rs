@@ -653,6 +653,20 @@ impl ChartDoc {
         self.apply_foot_view(view);
     }
 
+    /// Whether the document currently holds a brushed/selected chart condition
+    /// that can be promoted into the grid's footer `where` filter right now.
+    ///
+    /// Shared by the chart toolbar and status-band action so both offer Keep
+    /// as filter under the exact same preconditions [`Self::keep_selection_as_filter`]
+    /// enforces.
+    #[must_use]
+    pub fn can_keep_selection_as_filter(&self) -> bool {
+        self.selection_active()
+            && self.grid_condition_held().is_none()
+            && self.grid_preview().is_none()
+            && self.brush_filter_sql().is_some()
+    }
+
     /// **Promote the current brushed/selected chart condition into the grid's
     /// footer `where`**, retiring the ephemeral brush gesture while keeping
     /// every chart and the grid narrowed to those rows and leaving the
