@@ -24082,7 +24082,9 @@ impl MeridianApp {
                 crate::open_queue::Route::Existing(dir) => dir,
                 _ => PathBuf::from(path),
             };
-            self.leave_open(ctx, crate::open_queue::OpenRequest::Path(asked), how);
+            // Taken as a request made now is: asked about over the unsaved work, held behind a
+            // close question that is already up, refused while the window waits to close.
+            self.take_or_ask_how(ctx, crate::open_queue::OpenRequest::Path(asked), how);
             return;
         }
         self.land_opened(ctx, &path, telemetry, opened, then);
