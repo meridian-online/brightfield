@@ -411,6 +411,7 @@ impl MeridianApp {
         match moved {
             Ok(true) => {
                 self.notifications.dismiss(banner);
+                self.rows_unread = None;
                 self.unreached = None;
                 self.node_preview.settled(node);
                 self.show_after_move(node, then);
@@ -418,6 +419,7 @@ impl MeridianApp {
             // No run reached the node: it is run as a preview, and its grid
             // says so until the run lands.
             Ok(false) => {
+                self.rows_unread = None;
                 self.unreached = Some(node.clone());
                 if let Some(dir) = self.protocol.doc.model.source().map(|s| s.dir.clone()) {
                     self.preview_unreached(ctx, &dir, node);
@@ -425,6 +427,8 @@ impl MeridianApp {
             }
             Err(e) => {
                 self.unreached = Some(node.clone());
+                // The node's pane says so too, and not that no run made it.
+                self.rows_unread = Some((node.clone(), e.clone()));
                 // The banner says why, so the pane no longer says a preview runs.
                 self.node_preview.settled(node);
                 let label = self

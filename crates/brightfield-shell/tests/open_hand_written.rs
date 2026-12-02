@@ -978,3 +978,148 @@ fn a_kept_step_is_laid_out_after_the_authors_steps_and_saved_through_arc() {
         vec!["create_orders", "upsert_orders", name]
     );
 }
+
+/// Draw frames until no run is under way, and the frames after it lands.
+fn wait_for_the_run(win: &mut Window) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    while win.app.run_in_progress() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run();
+    }
+    win.settle();
+}
+
+/// The rows of the table the grid drew.
+fn grid_rows(win: &Window) -> Option<u64> {
+    win.app.chart_doc().grid_drawn().map(|drawn| drawn.rows)
+}
+
+#[test]
+fn a_run_from_the_window_reads_the_held_table_again() {
+    let (_held, _root) = isolate("a_run_reads_the_held_table_again");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(grid_rows(&win), Some(4));
+    let on_the_grid = win.app.canvas_holds().clone();
+
+    // The data the Protocol loads gains a row, and the window runs it.
+    let csv = dir.path().join("data/orders.csv");
+    let mut text = std::fs::read_to_string(&csv).expect("the data reads");
+    text.push_str("105,Eli,12.75\n");
+    std::fs::write(&csv, text).expect("the data writes");
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.run_protocol(&ctx),
+        "Run acts on a hand-written Protocol whose table the window holds: {:?}",
+        win.error_banners()
+    );
+    wait_for_the_run(&mut win);
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(win.app.canvas_holds(), &on_the_grid);
+    assert_eq!(grid_rows(&win), Some(5), "the grid lists what the run made");
+    assert!(win.app.protocol_model().reading().is_some());
+
+    // With a step kept and not yet saved, a run leaves the held rows alone:
+    // the run records the step, and the document holding it is not replaced.
+    let name = "orders_without_customer";
+    let request = brightfield_shell::operation::StepRequest {
+        long_name: "hide-column".to_string(),
+        on: Some("orders".to_string()),
+        reads: Vec::new(),
+        args: vec![("column".to_string(), "customer".to_string())],
+    };
+    let runner = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));
+    let model = brightfield_shell::operation_ui::draft::draft_model(&runner, name, &request)
+        .expect("arc drafts the step")
+        .model;
+    assert!(win.app.keep_draft(&ctx, name.to_string(), request, model));
+    win.settle();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", name]
+    );
+    assert!(!win.app.protocol_model().is_typed(name));
+}
+
+/// In the managed edition a Protocol with a `command:` step opens restricted
+/// however it is trusted, and its band offers no trust: the grid and the
+/// operations send the analyst to the full edition, not to a Trust that is
+/// not there.
+#[cfg(feature = "managed-edition")]
+#[test]
+fn a_protocol_beyond_the_edition_does_not_ask_for_trust() {
+    let (_held, root) = isolate("beyond_the_edition_does_not_ask_for_trust");
+    // A copy under this test's own root, which is granted below.
+    let fixture = hand_written::fixture("command_declared");
+    let dir = root.join("protocols/command_declared");
+    for (file, bytes) in snapshot_folder(fixture.path()) {
+        let to = dir.join(file);
+        std::fs::create_dir_all(to.parent().expect("a parent")).expect("a folder");
+        std::fs::write(to, bytes).expect("the file writes");
+    }
+    trust::Store::current()
+        .trust(&dir)
+        .expect("trust command_declared");
+    // The managed edition opens a folder it has been granted without asking.
+    brightfield_shell::grants::store()
+        .grant(&dir)
+        .expect("the Protocol's folder is granted");
+
+    let mut win = Window::new();
+    win.settle();
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &dir.to_string_lossy());
+    win.settle();
+    let banners: Vec<String> = win
+        .app
+        .notifications()
+        .iter()
+        .map(|n| format!("{}: {}", n.title, n.body.clone().unwrap_or_default()))
+        .collect();
+    let restricted = win
+        .app
+        .restricted()
+        .unwrap_or_else(|| panic!("opens restricted; banners: {banners:?}"));
+    assert!(restricted.beyond.is_some(), "restricted by the edition");
+
+    let table = win
+        .app
+        .spine_rows()
+        .iter()
+        .zip(win.app.spine_rows().iter().skip(1))
+        .find(|(_, next)| next.role == SpineRole::View)
+        .map(|(row, _)| row.label.clone())
+        .expect("a table with a grid row");
+    win.show_grid_of(&table);
+    assert_eq!(
+        win.app.unheld_grid_said(),
+        Some(brightfield_shell::window::UNHELD_BEYOND_EDITION),
+    );
+    match win.app.availability_of("filter-rows-at-cursor") {
+        Some(brightfield_keys::Availability::Missing(why)) => {
+            assert!(
+                why.ends_with("needs the full edition of Brightfield."),
+                "{why}"
+            );
+            assert!(!why.contains("trust"), "{why}");
+        }
+        other => panic!("filter must be greyed: {other:?}"),
+    }
+}
