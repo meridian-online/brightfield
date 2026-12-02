@@ -632,3 +632,208 @@ fn a_chart_file_that_does_not_parse_is_reported_and_left_as_it_is() {
     );
     assert_eq!(saved.files(), files, "opening wrote into the folder");
 }
+
+// ---------------------------------------------------------------------------
+// The open off the window's thread
+// ---------------------------------------------------------------------------
+
+/// The banners the window is showing, by title.
+fn banner_titles(app: &MeridianApp) -> Vec<String> {
+    app.notifications()
+        .iter()
+        .map(|n| n.title.clone())
+        .collect()
+}
+
+impl Session {
+    /// Draw frames until no Protocol is opening on a worker, sleeping between them as a window
+    /// with nothing to draw does.
+    fn until_opened(&mut self) {
+        let began = std::time::Instant::now();
+        while self.app.opening_protocol().is_some() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(120),
+                "the open on a worker did not land in two minutes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.run(Vec::new());
+        }
+        self.settle();
+    }
+}
+
+/// A saved Protocol asked for in a frame, with the window opening on a worker, is not opened in
+/// that frame: the window goes on drawing what it held under a banner that names the Protocol,
+/// and holds the saved chart once the worker has landed.
+#[test]
+fn a_saved_protocol_asked_for_in_a_frame_opens_on_a_worker_while_the_window_draws() {
+    let saved = saved_with_log("worker-open", &["population"]);
+    let manifest = saved.manifest();
+    let Session {
+        folder,
+        _root: root,
+        ..
+    } = saved;
+    let mut window = Session::around(Boot::empty(), folder.clone(), root);
+    window.app.set_opening_protocols_on_a_worker(true);
+    assert!(window.app.front_door_is_live());
+
+    window
+        .app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(folder));
+    window.run(Vec::new());
+
+    assert_eq!(
+        window.app.opening_protocol(),
+        Some(manifest.as_str()),
+        "the frame that took the request did not start its open on a worker: {:?}",
+        banner_titles(&window.app)
+    );
+    assert!(
+        window.app.front_door_is_live(),
+        "the frame that took the request opened the Protocol itself"
+    );
+    assert!(
+        banner_titles(&window.app)
+            .iter()
+            .any(|title| title == "Opening data"),
+        "no banner names the Protocol that is opening: {:?}",
+        banner_titles(&window.app)
+    );
+
+    window.until_opened();
+
+    assert!(!window.app.front_door_is_live(), "nothing was opened");
+    assert_eq!(
+        window.active("population"),
+        ScaleType::Log,
+        "the worker's open drew the generated dashboard over the saved chart"
+    );
+    assert!(
+        !banner_titles(&window.app)
+            .iter()
+            .any(|title| title.starts_with("Opening")),
+        "the opening banner outlived the open: {:?}",
+        banner_titles(&window.app)
+    );
+}
+
+/// An open under way on a worker is dropped when another document arrives first: the window
+/// keeps the document the analyst moved on to, and the banner goes.
+#[test]
+fn an_open_on_a_worker_does_not_land_over_a_document_opened_after_it_began() {
+    let saved = saved_with_log("worker-dropped", &["population"]);
+    let Session {
+        folder,
+        _root: root,
+        ..
+    } = saved;
+    let mut window = Session::around(Boot::empty(), folder.clone(), root);
+    window.app.set_opening_protocols_on_a_worker(true);
+    window
+        .app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(folder));
+    window.run(Vec::new());
+    assert!(window.app.opening_protocol().is_some());
+
+    // Another document, opened on the window's thread while the worker reads.
+    let ctx = window.ctx.clone();
+    let other = TempDir::new("worker-dropped-other");
+    let data = other.0.join(HOUSING_FILE);
+    std::fs::copy(housing(), &data).expect("the housing fixture copies");
+    window
+        .app
+        .open_protocol_path(&ctx, data.to_str().expect("utf-8 path"));
+
+    assert_eq!(
+        window.app.opening_protocol(),
+        None,
+        "the open under way outlived the document that arrived"
+    );
+    // Long enough for the worker to finish, had its document still been wanted.
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.run(Vec::new());
+    }
+    assert_eq!(
+        window.active("population"),
+        ScaleType::Linear,
+        "the dropped open landed over the document opened after it"
+    );
+    assert!(
+        !banner_titles(&window.app)
+            .iter()
+            .any(|title| title.starts_with("Opening")),
+        "the opening banner outlived the dropped open: {:?}",
+        banner_titles(&window.app)
+    );
+}
+
+/// A saved chart's marks are run over a copy of its data file read once into the session, so
+/// drawing it reads the file no times, as drawing the generated dashboard does.
+#[test]
+fn a_reopened_chart_is_drawn_without_reading_its_data_file_again() {
+    let saved = saved_with_log("no-file-reads", &["population"]);
+    let mut boot = Boot::open(&saved.manifest(), Flow::Vertical, None).expect("the Protocol opens");
+    let live = boot.live.as_mut().expect("a saved Protocol opens live");
+    let (_, tally) = live
+        .present_counting_scans()
+        .expect("the saved chart composes");
+    assert_eq!(
+        tally.file_reads(),
+        Some(brightfield_shell::pipeline::COMPOSITION_FILE_READS),
+        "drawing the saved chart read its data file: {:?}",
+        tally.unexplained()
+    );
+}
+
+/// A Protocol handed over with another file opens alone, and the banner that says so waits for
+/// the worker's open to land: while the Protocol is still opening nothing says it has opened.
+#[test]
+fn files_handed_over_with_a_protocol_are_said_unopened_once_its_open_lands() {
+    const ONLY: &str = "Only the Protocol was opened";
+    let saved = saved_with_log("worker-rest", &["population"]);
+    let Session {
+        folder,
+        _root: root,
+        ..
+    } = saved;
+    let beside = folder.with_file_name("beside.csv");
+    std::fs::write(&beside, "a,b\n1,2\n").expect("the file beside the Protocol is written");
+    let mut window = Session::around(Boot::empty(), folder.clone(), root);
+    window.app.set_opening_protocols_on_a_worker(true);
+
+    window
+        .app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Paths(vec![
+            folder, beside,
+        ]));
+    window.run(Vec::new());
+    // The request may wait a frame for the window to draw before it is taken.
+    if window.app.opening_protocol().is_none() {
+        window.run(Vec::new());
+    }
+
+    assert!(
+        window.app.opening_protocol().is_some(),
+        "the Protocol's open did not start on a worker: {:?}",
+        banner_titles(&window.app)
+    );
+    assert!(
+        !banner_titles(&window.app).iter().any(|title| title == ONLY),
+        "a banner says the Protocol opened while it is still opening: {:?}",
+        banner_titles(&window.app)
+    );
+
+    window.until_opened();
+
+    assert!(!window.app.front_door_is_live(), "nothing was opened");
+    assert!(
+        banner_titles(&window.app).iter().any(|title| title == ONLY),
+        "no banner says the file beside the Protocol was not opened: {:?}",
+        banner_titles(&window.app)
+    );
+}
