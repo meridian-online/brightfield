@@ -88,7 +88,12 @@ The window then runs the Protocol again. The sender's Protocol and the archive a
 
 ### A refusal
 
-A blocker shows as a warning `Callout` in the dialog. It names each file that cannot travel with its size, says that a copy the receiver points at would make a different Protocol, and gives two ways round it: storage both people can read (https, S3), or a managed dataset. The "Managed datasets ↗" link beside it performs `early-access-dataset`, which opens the early-access page with `want=dataset`. A dotenv file named outside the folder is refused the same way, since the opener would refuse it.
+A blocker shows as a warning `Callout` in the dialog, titled with the blocker's sentence. Its body says that a copy the receiver points at would make a different Protocol, and what to do instead (`share_dialog::blocker_body`):
+
+- **A file over 10 MB.** The body names each such file with its size and gives two ways round it: storage both people can read (https, S3), or a managed dataset.
+- **Any other refused path**, such as a dotenv file or a `step.sql` outside the folder, or a missing source, which the opener would refuse. The body names no file and offers moving it inside the Protocol's folder first, then the same two.
+
+The "Managed datasets ↗" link beside the callout performs `early-access-dataset`, which opens the early-access page with `want=dataset`.
 
 ### When Save is available
 
