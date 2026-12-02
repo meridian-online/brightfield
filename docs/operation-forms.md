@@ -8,7 +8,7 @@ The owner ruled on 2026-11-22 that each operation gets the interaction that suit
 
 His worry about "a sea of dials and dropdowns" is the settings pages of cloud consoles, not forms as such. The aim is a window that recognises and responds to what the explorer does: operations that are transparent, with sensible defaults, previewed at each keystroke as DuckDB's Instant SQL previews a query.
 
-Two rules follow from arc holding the catalogue. Brightfield writes no operation's SQL: a preview runs the model arc writes, and the step a Save records is the one `arc operation record` writes, byte for byte what any other way of recording the same operation writes. And an operation's values, which of them are required, and its words come from `arc operation describe`. The words Brightfield adds are its own labels, menus and sentences.
+Two rules follow from arc holding the catalogue. Brightfield writes no operation's SQL: a preview runs the model arc writes, and the step a Save records is the one `arc operation record` writes, byte for byte what any other way of recording the same operation writes. And an operation's values, which of them are required, and its words come from `arc operation describe`. An operation's title, sentence and the other tools' words that find it come from Meridian's operation catalogue through arc too (`docs/palette-search.md`); the words Brightfield adds are its own menus and the sentences its needs say.
 
 ## The shared parts
 
@@ -123,7 +123,7 @@ These are arcform's to close. Until then the workarounds above stand.
 3. **Which column values must already exist.** A column-shaped value does not say whether it must be a column of the table or is a new name, so each operation's `begin` says it.
 4. **A list item holding a comma.** The command line splits a list on `,`.
 5. **Rules the schema does not state.** `join-tables` takes exactly one of `using` or `condition`, which only arc's check enforces, so a form learns it from the refusal.
-6. **No stage, and no other tool's word, in a description.** Brightfield holds the stages.
+6. **No stage in a description.** Brightfield holds the stages.
 
 ## Adding an operation
 
