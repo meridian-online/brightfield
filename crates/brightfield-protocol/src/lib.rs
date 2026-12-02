@@ -70,7 +70,8 @@ pub use contract_graph::{
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
 pub use error::Error;
 pub use graph::{
-    degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade, Edge, Seam, SeamKind,
+    build_graph_from_reading, degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade,
+    Edge, Seam, SeamKind,
 };
 pub use layout::{layout, Flow, Layout, LayoutConfig};
 pub use manifest::{

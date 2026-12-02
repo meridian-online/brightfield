@@ -212,19 +212,18 @@ fn a_spec_chooses_what_the_canvas_takes_and_both_documents_are_loaded() {
         "a dashboard spec loaded a protocol"
     );
 
-    // A manifest with no emitted run needs the offline gate, and says so.
+    // A manifest without BRIGHTFIELD_PROTOCOL_OFFLINE opens through arc's reading.
     std::env::remove_var(OFFLINE);
-    let Err(refused) = Boot::open(EDGAR, Flow::Vertical, None) else {
-        panic!("a bare Protocol manifest opened without the offline gate");
-    };
-    assert!(
-        refused.contains(OFFLINE),
-        "the refusal does not name the variable that lifts it: {refused}"
-    );
+    let through_arc =
+        Boot::open(EDGAR, Flow::Vertical, None).expect("open the manifest through arc's reading");
+    assert!(through_arc.graph_on_canvas());
+    assert!(through_arc.protocol.reading.is_some());
 
+    // Setting BRIGHTFIELD_PROTOCOL_OFFLINE keeps the offline screenshot route.
     std::env::set_var(OFFLINE, "1");
     let protocol = Boot::open(EDGAR, Flow::Vertical, None).expect("open the manifest offline");
     std::env::remove_var(OFFLINE);
+    assert!(protocol.protocol.reading.is_none());
 
     assert!(protocol.graph_on_canvas());
     assert!(

@@ -919,21 +919,17 @@ fn fetch_urls_in(dir: &std::path::Path) -> Vec<String> {
 }
 
 /// The Protocol in `dir` as its rails read it: its steps and the tables they
-/// make, from the manifest and its models, through the graph the manifest
-/// route draws ([`load_protocol_offline`]) since arc exports no graph of its
-/// own and an agent's Protocol declares no `assets:`; with its newest run
-/// record adopted, as a saved Protocol's are, so its steps read as run.
+/// make, read through arc ([`crate::protocol::load_protocol_through_arc`]),
+/// with its newest run record adopted so its steps read as run.
 fn agent_protocol_inputs(dir: &std::path::Path) -> ProtocolInputs {
-    let spec = dir.join(arc::spec::MANIFEST_FILENAME);
-    let spec = spec.to_string_lossy();
-    let mut inputs = load_protocol_offline(&spec).unwrap_or_else(|e| {
-        eprintln!("{spec}: the Protocol's steps could not be laid out: {e}");
+    let duckdb = crate::run::reading_duckdb();
+    crate::protocol::load_protocol_through_arc(dir, duckdb.as_deref()).unwrap_or_else(|e| {
+        eprintln!(
+            "{}: the Protocol's steps could not be laid out: {e}",
+            dir.join(arc::spec::MANIFEST_FILENAME).display()
+        );
         ProtocolInputs::empty()
-    });
-    if let Ok(manifest) = arc::spec::Manifest::load(dir) {
-        inputs.adopt_newest_run(dir, &manifest.name);
-    }
-    inputs
+    })
 }
 
 /// The window's hold on the panels a boot opened, when it opened any.
@@ -2141,10 +2137,12 @@ impl Boot {
             });
         }
         if brightfield_protocol::is_protocol_manifest(&text) {
-            if !crate::protocol::offline_optin() {
-                return Err(crate::protocol::run_less_manifest_refusal(spec));
-            }
-            let inputs = load_protocol_offline(spec)?;
+            let inputs = if crate::protocol::offline_optin() {
+                load_protocol_offline(spec)?
+            } else {
+                let duckdb = crate::run::reading_duckdb();
+                crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())?
+            };
             // The protocol half of the chart path's diagnostics loop below, and
             // it is here for the same reason: a headless capture draws no
             // banner, so a run with nobody watching has nothing but this. It
@@ -22625,7 +22623,8 @@ impl MeridianApp {
             .to_string_lossy()
             .into_owned();
         let banner = NotificationId::new("open-protocol");
-        let mut inputs = match load_protocol_offline(&spec) {
+        let duckdb = crate::run::reading_duckdb();
+        let inputs = match crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref()) {
             Ok(inputs) => inputs,
             Err(e) => {
                 eprintln!("could not open {spec}: {e}");
@@ -22637,9 +22636,6 @@ impl MeridianApp {
                 return;
             }
         };
-        if let Ok(manifest) = arc::spec::Manifest::load(&dir) {
-            inputs.adopt_newest_run(&dir, &manifest.name);
-        }
         let flow = self.protocol.doc.model.flow();
         let count = crate::protocol_panels::panel_count(&dir);
         let boot = if count > 0 {

@@ -1,0 +1,447 @@
+//! End-to-end checks for opening hand-written Protocols through arc's reading.
+//!
+//! Every test opens committed fixtures from `tests/data/hand-written/` through
+//! `MeridianApp::open_protocol_path` (the same entry point `tests/door_tree.rs`
+//! exercises) with process-wide config and Protocols directories isolated under
+//! a scratch root behind a mutex.
+
+#[path = "support/agent_protocol.rs"]
+mod agent_protocol;
+#[path = "support/hand_written.rs"]
+mod hand_written;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::{SpineRole, OFFLINE_VAR};
+use brightfield_shell::run::{self, Runner, ENGINE_ENV, RUNNER_ENV};
+use brightfield_shell::spine::SpineState;
+use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::{protocols_dir, startup, trust};
+use meridian_egui::Severity;
+
+fn scratch() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        agent_protocol::arc_stores();
+        let root =
+            std::env::temp_dir().join(format!("bf-open-hand-written-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch root");
+        root
+    })
+}
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[must_use = "the environment isolation guard must live for the whole test"]
+fn isolate(test: &str) -> (MutexGuard<'static, ()>, PathBuf) {
+    let held = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = scratch().join(test);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("config")).expect("a config folder");
+    std::env::set_var(startup::CONFIG_DIR_VAR, root.join("config"));
+    std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, root.join("protocols"));
+    std::env::remove_var(OFFLINE_VAR);
+    (held, root)
+}
+
+struct EnvRestore {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvRestore {
+    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvRestore {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+struct Window {
+    app: MeridianApp,
+    ctx: egui::Context,
+    time: f64,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            app: MeridianApp::headless(Boot::empty(), Mode::Light)
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))),
+            ctx: egui::Context::default(),
+            time: 0.0,
+        }
+    }
+
+    fn run(&mut self) {
+        self.time += 1.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.run();
+        }
+    }
+
+    fn open_protocol(&mut self, dir: &Path) {
+        let ctx = self.ctx.clone();
+        let spec = dir.join(arc::spec::MANIFEST_FILENAME);
+        self.app.open_protocol_path(&ctx, &spec.to_string_lossy());
+        self.settle();
+    }
+
+    fn error_banners(&self) -> Vec<String> {
+        self.app
+            .notifications()
+            .iter()
+            .filter(|n| n.severity == Severity::Error)
+            .map(|n| n.body.clone().unwrap_or_else(|| n.title.clone()))
+            .collect()
+    }
+}
+
+fn spine_step_names(win: &Window) -> Vec<String> {
+    let mut steps: Vec<String> = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| row.label)
+        .collect();
+    steps.dedup();
+    steps
+}
+
+fn snapshot_folder(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).expect("read directory") {
+            let entry = entry.expect("directory entry");
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .expect("relative path")
+                    .to_path_buf();
+                let bytes = std::fs::read(&path).expect("read file");
+                out.insert(rel, bytes);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn run_pinned_arc(dir: &Path, db_dir: &Path, args: &[&str]) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brightfield-shell"));
+    cmd.env(RUNNER_ENV, "1")
+        .env("ARCFORM_DB_DIR", db_dir)
+        .current_dir(dir)
+        .args(args);
+    if std::env::var_os(ENGINE_ENV).is_none() {
+        let pinned = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/duckdb-cli/duckdb");
+        if pinned.is_file() {
+            cmd.env(ENGINE_ENV, pinned);
+        }
+    }
+    cmd.output().expect("run pinned arc child")
+}
+
+#[test]
+fn every_standard_shape_opens() {
+    let (_held, _root) = isolate("every_standard_shape_opens");
+    for &shape in hand_written::STANDARD_SHAPES {
+        let dir = hand_written::fixture(shape);
+        trust::Store::current()
+            .trust(dir.path())
+            .expect("trust fixture");
+        let manifest = arc::spec::Manifest::load(dir.path())
+            .unwrap_or_else(|e| panic!("Manifest::load failed for '{shape}': {e}"));
+        let expected_steps: Vec<String> = manifest.steps.iter().map(|s| s.name.clone()).collect();
+
+        let mut win = Window::new();
+        win.settle();
+        win.open_protocol(dir.path());
+
+        assert!(
+            !win.app.front_door_is_live(),
+            "shape '{shape}' did not leave the front door; banners: {:?}",
+            win.error_banners()
+        );
+        assert!(
+            win.error_banners().is_empty(),
+            "shape '{shape}' raised an error banner: {:?}",
+            win.error_banners()
+        );
+        assert!(
+            win.app.restricted().is_none(),
+            "trusted shape '{shape}' opened restricted"
+        );
+        assert!(
+            win.app.protocol_model().reading().is_some(),
+            "shape '{shape}' did not open through arc's reading"
+        );
+        assert_eq!(
+            spine_step_names(&win),
+            expected_steps,
+            "spine for '{shape}' did not list the manifest's steps in order"
+        );
+    }
+}
+
+#[test]
+fn a_refused_protocol_shows_arcs_words() {
+    let (_held, _root) = isolate("a_refused_protocol_shows_arcs_words");
+    let dir = hand_written::fixture(hand_written::REFUSED);
+    let expected = arc::spec::read_protocol(
+        dir.path(),
+        &arc::spec::ReadOptions {
+            duckdb: run::reading_duckdb(),
+        },
+    )
+    .expect_err("refused fixture must be rejected by arc")
+    .to_string();
+
+    // Untrusted (restricted route) also shows arc's words.
+    let mut untrusted = Window::new();
+    untrusted.settle();
+    untrusted.open_protocol(dir.path());
+    let untrusted_errors = untrusted.error_banners();
+    assert_eq!(
+        untrusted_errors,
+        vec![expected.clone()],
+        "untrusted refusal must carry arc's exact words"
+    );
+    assert!(
+        !untrusted_errors[0].contains(OFFLINE_VAR),
+        "refusal must never name {OFFLINE_VAR}: {}",
+        untrusted_errors[0]
+    );
+
+    // Trusted route shows arc's words too.
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust refused fixture");
+    let mut trusted = Window::new();
+    trusted.settle();
+    trusted.open_protocol(dir.path());
+    let trusted_errors = trusted.error_banners();
+    assert_eq!(
+        trusted_errors,
+        vec![expected],
+        "trusted refusal must carry arc's exact words"
+    );
+    assert!(
+        !trusted_errors[0].contains(OFFLINE_VAR),
+        "refusal must never name {OFFLINE_VAR}: {}",
+        trusted_errors[0]
+    );
+}
+
+#[test]
+fn opening_runs_nothing() {
+    let (_held, _root) = isolate("opening_runs_nothing");
+    for &shape in hand_written::ALL_SHAPES {
+        let dir = hand_written::fixture(shape);
+        let before = snapshot_folder(dir.path());
+        trust::Store::current()
+            .trust(dir.path())
+            .expect("trust fixture");
+
+        let mut win = Window::new();
+        win.settle();
+        win.open_protocol(dir.path());
+
+        let after = snapshot_folder(dir.path());
+        assert_eq!(
+            after, before,
+            "opening '{shape}' must not write or alter any file in the Protocol folder"
+        );
+    }
+}
+
+#[test]
+fn a_hand_written_protocol_opens_when_no_duckdb_is_reachable() {
+    let (_held, root) = isolate("no_duckdb_reachable");
+    let missing_duckdb = root.join("no-such-duckdb");
+    let _restore = EnvRestore::set(ENGINE_ENV, &missing_duckdb);
+
+    let dir = hand_written::fixture("several_statements");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust several_statements");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(
+        win.error_banners().is_empty(),
+        "opening without DuckDB raised an error: {:?}",
+        win.error_banners()
+    );
+    let reading = win
+        .app
+        .protocol_model()
+        .reading()
+        .expect("opened through arc's reading");
+    let sql_readers: Vec<&str> = reading
+        .steps
+        .iter()
+        .flat_map(|s| s.statements.iter())
+        .map(|stmt| stmt.read_by.as_str())
+        .collect();
+    assert!(
+        !sql_readers.is_empty() && sql_readers.iter().all(|r| *r == "sqlparser"),
+        "expected arc's sqlparser-rs fallback reading, got {sql_readers:?}"
+    );
+
+    let graph = win.app.protocol_model().displayed_graph();
+    assert!(graph.nodes.values().any(|n| n.label == "customers"));
+    assert!(graph.nodes.values().any(|n| n.label == "orders"));
+    assert!(graph.nodes.values().any(|n| n.label == "order_summary"));
+}
+
+#[test]
+fn a_hand_written_protocol_that_has_run_shows_its_newest_run() {
+    let (_held, _root) = isolate("shows_its_newest_run");
+    let dir = hand_written::fixture("create_then_upsert");
+    let db = tempfile::TempDir::new().expect("temp db dir");
+    let out = run_pinned_arc(dir.path(), db.path(), &["run"]);
+    assert!(
+        out.status.success(),
+        "pinned arc run failed on create_then_upsert:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(
+        win.error_banners().is_empty(),
+        "unexpected error banners: {:?}",
+        win.error_banners()
+    );
+    let step_states: Vec<(String, Option<SpineState>)> = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| (row.label, row.state))
+        .collect();
+    assert_eq!(
+        step_states,
+        vec![
+            ("create_orders".to_string(), Some(SpineState::Ok)),
+            ("upsert_orders".to_string(), Some(SpineState::Ok)),
+        ],
+        "expected both steps to carry their ran state on the spine"
+    );
+}
+
+#[test]
+fn the_restricted_route_reads_through_arc() {
+    let (_held, _root) = isolate("restricted_route_reads_through_arc");
+    let dir = hand_written::fixture("create_then_upsert");
+
+    let mut restricted_win = Window::new();
+    restricted_win.settle();
+    restricted_win.open_protocol(dir.path());
+    assert!(
+        restricted_win.app.restricted().is_some(),
+        "untrusted fixture must open restricted"
+    );
+    let restricted_graph = restricted_win
+        .app
+        .protocol_model()
+        .displayed_graph()
+        .clone();
+    let restricted_reading = restricted_win
+        .app
+        .protocol_model()
+        .reading()
+        .cloned()
+        .expect("restricted route must read through arc");
+
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut trusted_win = Window::new();
+    trusted_win.settle();
+    trusted_win.open_protocol(dir.path());
+    assert!(
+        trusted_win.app.restricted().is_none(),
+        "trusted fixture must not open restricted"
+    );
+    let trusted_graph = trusted_win.app.protocol_model().displayed_graph().clone();
+    let trusted_reading = trusted_win
+        .app
+        .protocol_model()
+        .reading()
+        .cloned()
+        .expect("trusted route must read through arc");
+
+    assert_eq!(restricted_graph, trusted_graph);
+    assert_eq!(restricted_reading, trusted_reading);
+}
+
+#[test]
+fn agent_panels_steps_read_through_arc() {
+    let (_held, _root) = isolate("agent_panels_steps_read_through_arc");
+    let fixture = agent_protocol::ran_fixture("co2-per-capita");
+    trust::Store::current()
+        .trust(&fixture.dir)
+        .expect("trust co2-per-capita fixture");
+    let manifest = arc::spec::Manifest::load(&fixture.dir).expect("manifest loads");
+    let expected_steps: Vec<String> = manifest.steps.iter().map(|s| s.name.clone()).collect();
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(&fixture.dir);
+
+    assert!(
+        win.app.panel_tiles().is_some(),
+        "fixture with agent panels must open as panels"
+    );
+    assert!(
+        win.app.protocol_model().reading().is_some(),
+        "agent panels steps must come from arc's reading"
+    );
+    assert_eq!(
+        spine_step_names(&win),
+        expected_steps,
+        "agent panels spine must list the manifest's steps in order"
+    );
+}
