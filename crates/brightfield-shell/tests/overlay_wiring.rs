@@ -1014,6 +1014,27 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 );
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            "share" => {
+                // Share opens its menu below the title band's Share button:
+                // confirming it from the palette swaps the palette for the
+                // menu, which draws its rows.
+                let mut win = Window::live_chart("scatter.yaml");
+                win.key(egui::Key::Space);
+                assert_eq!(win.app.open_overlay(), Some("palette"));
+                win.settle();
+                win.type_text(longname);
+                win.key(egui::Key::Enter);
+                win.settle();
+                assert_eq!(
+                    win.app.open_overlay(),
+                    Some("share-menu"),
+                    "share opened no Share menu"
+                );
+                assert!(
+                    !win.app.share_menu_rows().is_empty(),
+                    "the Share menu drew no rows"
+                );
+            }
             verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {
                 let dir = save_fixture_dir();
                 let csv = dir.join("harbour.csv");

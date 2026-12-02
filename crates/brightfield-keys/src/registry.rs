@@ -942,6 +942,23 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Export the chart under the pointer as a PNG picture",
             scores: Some(Scores { frequency: 2, mnemonic: 5, convention: 4, motor_note: "cmd-shift-e = export (Figma); cmd-e is taken by toggle-focus" }),
         },
+        // The Share menu: below the Share button beside Run, it lists what the
+        // selected chart or table hands over and then the Protocol's own
+        // rows. It writes nothing itself, so View; Global, as run-protocol
+        // is, so the chord opens it from any pane.
+        VerbEntry {
+            longname: "share",
+            label: "Share",
+            needs: NEEDS_PROTOCOL,
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-alt-s")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Open the Share menu for what is selected and the Protocol",
+            scores: Some(Scores { frequency: 2, mnemonic: 4, convention: 2, motor_note: "cmd-alt-s = share; cmd-s is save-protocol's and cmd-shift-s stays the platform's Save As" }),
+        },
         // The rows of the focused table or view, saved from the last run's
         // database as an Excel workbook or CSV. Unbound; reached from the
         // command palettes.
@@ -2847,6 +2864,7 @@ mod tests {
             "run-protocol",
             "copy-chart-picture",
             "export-chart-picture",
+            "share",
             "save-rows-excel",
             "save-rows-csv",
             "share-protocol",

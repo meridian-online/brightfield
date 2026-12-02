@@ -130,10 +130,18 @@ const MODEL: &[Group] = &[&[
     entry("organise-joins", "hierarchy"),
     entry("relate", "arrows-join"),
 ]];
-const PUBLISH: &[Group] = &[&[
-    entry("copy-chart-picture", "copy"),
-    entry("export-chart-picture", "download"),
-]];
+const PUBLISH: &[Group] = &[
+    &[entry("share", "upload")],
+    &[
+        entry("copy-chart-picture", "copy"),
+        entry("export-chart-picture", "download"),
+    ],
+    &[
+        entry("save-rows-excel", "table"),
+        entry("save-rows-csv", "file"),
+    ],
+    &[entry("share-protocol", "package")],
+];
 
 const GRID: &[Group] = &[];
 const CHART: &[Group] = &[
