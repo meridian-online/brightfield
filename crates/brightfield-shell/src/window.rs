@@ -7192,8 +7192,8 @@ impl MeridianApp {
         self
     }
 
-    /// [`Self::running_with`] on a window already built: a capture builds its
-    /// own window and hands it over only by reference.
+    /// [`Self::running_with`] on a window already built, for a capture, which
+    /// builds its own window and hands it to its caller by reference.
     pub fn set_runner(&mut self, runner: Option<crate::run::Runner>) {
         self.runner = runner;
     }
