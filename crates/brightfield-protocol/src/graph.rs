@@ -957,8 +957,8 @@ impl Builder {
             .collect()
     }
 
-    /// [`Self::resolve_file_existing`], creating an external FILE node (or SOURCE
-    /// node for a URL) when nothing produced covers the path.
+    /// [`Self::resolve_file_existing`], falling back to an external FILE node
+    /// (or SOURCE node for a URL) when no produced entry covers the path.
     fn resolve_file_or_create(&mut self, path: &str) -> Vec<AssetId> {
         if path.contains("://") {
             let id = self.ensure_node(AssetNode {
