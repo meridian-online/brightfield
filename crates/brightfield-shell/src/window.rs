@@ -7219,6 +7219,12 @@ impl MeridianApp {
         self
     }
 
+    /// [`Self::running_with`] on a window already built, for a capture, which
+    /// builds its own window and hands it to its caller by reference.
+    pub fn set_runner(&mut self, runner: Option<crate::run::Runner>) {
+        self.runner = runner;
+    }
+
     /// **Answer this window's grant asks with `asker` in place of the panel**: a test's stand-in,
     /// which is told the folder the panel would open on and the sentence it would show, and
     /// answers the folder chosen or `None` for a cancel. What it answers is granted as a panel's
@@ -7895,6 +7901,13 @@ impl MeridianApp {
     /// its header does, against the sections the last frame drew.
     pub fn toggle_inspector_section(&mut self, section: crate::inspector::Section) {
         crate::inspector::toggle_section(section, &self.inspector_drawn, &mut self.inspector_open);
+    }
+
+    /// What the Step section holds of arc's answer for the inspected operator
+    /// step's values: `None` when the section shows no operator step.
+    #[must_use]
+    pub fn step_values_view(&self) -> Option<&crate::protocol::StepValuesView> {
+        self.protocol.doc.step_values.as_ref()
     }
 
     /// The inspector's sections as the last frame drew them, top to bottom,
