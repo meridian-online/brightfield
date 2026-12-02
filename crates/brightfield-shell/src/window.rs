@@ -23966,8 +23966,8 @@ impl MeridianApp {
         let flow = self.protocol.doc.model.flow();
         // An open over unsaved work is one the analyst has just agreed to, by the close question,
         // and it replaces that work in this frame: on a worker, an edit made while it read would
-        // be replaced with it, unasked and unkept. So a worker's open begins over none, and any
-        // it lands over was made since ([`Self::poll_opening`]).
+        // be replaced with it, unasked and unkept. So a worker's open begins over saved work, and
+        // unsaved work it lands over was made since ([`Self::poll_opening`]).
         if let Some(then) =
             then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark())
         {
