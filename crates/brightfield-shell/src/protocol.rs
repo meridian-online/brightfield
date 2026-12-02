@@ -3771,8 +3771,8 @@ impl ProtocolModel {
     }
 
     /// The producing step of the node the Step section describes when that step
-    /// is an operator step (`SeamKind::Op`). Returns `None` for SQL, command,
-    /// opaque, or external-input nodes, or when nothing is selected.
+    /// is an operator step (`SeamKind::Op`), or `None` for non-operator steps
+    /// and unselected states.
     #[must_use]
     pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
         let id = self.selected.as_ref().or(canvas_node)?;
