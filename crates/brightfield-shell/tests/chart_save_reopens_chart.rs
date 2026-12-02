@@ -788,3 +788,52 @@ fn a_reopened_chart_is_drawn_without_reading_its_data_file_again() {
         tally.unexplained()
     );
 }
+
+/// A Protocol handed over with another file opens alone, and the banner that says so waits for
+/// the worker's open to land: while the Protocol is still opening nothing says it has opened.
+#[test]
+fn files_handed_over_with_a_protocol_are_said_unopened_once_its_open_lands() {
+    const ONLY: &str = "Only the Protocol was opened";
+    let saved = saved_with_log("worker-rest", &["population"]);
+    let Session {
+        folder,
+        _root: root,
+        ..
+    } = saved;
+    let beside = folder.with_file_name("beside.csv");
+    std::fs::write(&beside, "a,b\n1,2\n").expect("the file beside the Protocol is written");
+    let mut window = Session::around(Boot::empty(), folder.clone(), root);
+    window.app.set_opening_protocols_on_a_worker(true);
+
+    window
+        .app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Paths(vec![
+            folder, beside,
+        ]));
+    window.run(Vec::new());
+    // The request may wait a frame for the window to draw before it is taken.
+    if window.app.opening_protocol().is_none() {
+        window.run(Vec::new());
+    }
+
+    assert!(
+        window.app.opening_protocol().is_some(),
+        "the Protocol's open did not start on a worker: {:?}",
+        banner_titles(&window.app)
+    );
+    assert!(
+        !banner_titles(&window.app).iter().any(|title| title == ONLY),
+        "a banner says the Protocol opened while it is still opening: {:?}",
+        banner_titles(&window.app)
+    );
+
+    window.until_opened();
+
+    assert!(!window.app.front_door_is_live(), "nothing was opened");
+    assert!(
+        banner_titles(&window.app).iter().any(|title| title == ONLY),
+        "no banner says the file beside the Protocol was not opened: {:?}",
+        banner_titles(&window.app)
+    );
+}

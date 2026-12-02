@@ -5690,9 +5690,15 @@ impl MeridianApp {
         self.fetching = None;
         // A Protocol opening on a worker is dropped the same way: its channel goes with it, and
         // the document the worker builds is dropped on that thread.
-        if self.opening.take().is_some() {
+        if let Some(dropped) = self.opening.take() {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+            // What it would have said of files handed over with it goes too.
+            if let crate::open_queue::Route::Existing(dir) =
+                crate::open_queue::route(std::path::Path::new(&dropped.path))
+            {
+                self.rest_not_opened.retain(|(d, ..)| *d != dir);
+            }
         }
         // The statement form has no scrim, so an opener can be clicked while
         // it stands, and what was typed was read against the old file. The
@@ -18814,25 +18820,33 @@ impl MeridianApp {
                 self.begin_archive(ctx, handed, others);
                 return;
             }
-            self.open_path_now(ctx, &handed.to_string_lossy());
-            // What opened, named as the route found it: a file inside a Protocol is that
+            // What opens, named as the route found it: a file inside a Protocol is that
             // Protocol's, not a Protocol itself.
-            let what = match &route {
-                Route::Existing(dir) if dir == handed => {
+            let (dir, what) = match &route {
+                Route::Existing(dir) if dir == handed => (
+                    dir,
                     format!(
                         "{} is a Protocol, so it opened on its own",
                         display_name(dir)
-                    )
-                }
-                Route::Existing(dir) => format!(
-                    "{} belongs to the Protocol {}, which opened on its own",
-                    display_name(handed),
-                    display_name(dir)
+                    ),
+                ),
+                Route::Existing(dir) => (
+                    dir,
+                    format!(
+                        "{} belongs to the Protocol {}, which opened on its own",
+                        display_name(handed),
+                        display_name(dir)
+                    ),
                 ),
                 // Taken above, and not found by the search.
                 Route::Archive(_) | Route::New(_) => return,
             };
-            self.say_rest_not_opened(&what, others);
+            // Said by the open once it has finished, which on a worker is a later frame
+            // ([`Self::say_rest_of_open`]), so the banner does not say a Protocol opened while
+            // it is still opening, or after the open was dropped for another document.
+            self.rest_not_opened.retain(|(d, ..)| d != dir);
+            self.rest_not_opened.push((dir.clone(), what, others));
+            self.open_path_now(ctx, &handed.to_string_lossy());
             return;
         }
         self.notifications
