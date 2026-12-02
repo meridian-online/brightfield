@@ -19,9 +19,49 @@ The right rail is one inspector. It describes the selection in titled, collapsib
 
    Under **Produced by**, a **Why** field gives the step's reason: why it is in the Protocol, in its author's words, before the Transform says what it does. The reason is the step's `description` in `arcform.yaml`, which arc defines as one line on what the step does and why, so the reason needs no key of its own and arc's `operation record --description` writes it. arc does not copy it into a run record, so it is read from the manifest and kept on the graph's seams (`Seam::description`), which adopting a run leaves alone; a record read with no manifest falls back to the step's `narrative.doc`. A step with no description draws no Why field. Every step of every Protocol the front door opens carries a reason, because those Protocols are there to show a newcomer how an analysis is built: `every_step_of_a_door_protocol_shows_its_reason_when_picked` fails when one loses it or the section stops drawing it. A change to a shipped Protocol's folder raises its `revision` in `starts.rs`, so a reader who opened the older folder gets the new one.
 
+   When the node was made by an operator's step, such as the Parquet a UMAP projection writes, the node's facts are followed by that step's values; see "An operator step's values" below.
+
 One pane draws the Column, Encoding, Reads, Fields and Parameters bodies, so the window tells it through `SectionHandle` which section it is drawing before each body, and reads back what the chart's sections drew and an Encoding row's click. A chart drawn with no live session, as a still picture is, says so in Encoding and Reads rather than claiming it has no mark or no table.
 
 Every other section is open until the reader closes it. What the reader opened and closed is session state, as which pane a rail showed was, and goes back to the defaults when the window adopts another document.
+
+## An operator step's values
+
+Selecting a node an operator's step made, on the canvas or in the spine, draws that step's values in the Step section after the node's facts: every value the operator takes, each drawn by its shape, then what the step reads and writes. Read this before changing what the Step section draws for an operator step, how a value is drawn, or when arc is asked.
+
+**Why it is there.** The owner's words: configuration is "an opportunity for education - like adjusting hyperparameters", and the look chosen is "more visual, more intuitive and inviting", a space where an analyst learns how the operator works. So the values read as a picture of the operator's knobs, and not as a settings form. The panel is read-only. It is the surface a later change makes editable, and until then nothing in it looks draggable.
+
+**Arc works out all of it.** The window runs `arc step describe <step>` (`operation.rs`'s `describe_step`) and draws the answer: the operator's description, the value each parameter is set to, the value in force, each bound that depends on the data, and what the step names for each role. Two ways were weighed. Brightfield could have worked the values out itself from the operator's description, keeping each step's `with:` and counting the input's rows with its own DuckDB, which would have waited on nothing in arc. The owner chose arc, for local and online parity: one program says what a step's values are wherever it is asked from, a hosted run's page and an agent get the same answer, and the bound shown is the one a run will enforce, counted by arc on the input the run reads, through the same code as the run's refusal. Its cost was that this work waited on arc's command and a pin bump. Brightfield computes no value, default or bound of its own.
+
+**What is drawn** (`step_values.rs`), under three headings:
+
+- **Values**: every parameter in the operator's description and no other, in arc's order, which is key order. Arc refuses a `with:` key its operator does not describe, so this is every value the step can hold. How each is drawn comes from its schema alone (`drawn_as`), so the same drawing serves every operator:
+  - **A bar** for a number with both limits known. The lower limit is the schema's `minimum`. The upper is the schema's `maximum` or `exclusiveMaximum`, or a bound worked out from the data, and the smaller of the two when both exist. The limits are written at the bar's ends as numbers, a mark stands at the value in force, and the value is written beside the key.
+  - **Chips** for a choice (`enum`): every option, the one in force filled.
+  - **A plain row** otherwise: a number with an open end, text, a path, and a list or nested object indented beneath its key.
+- **Reads** and **Writes**: each role by name with the path or columns the step gives it, and "not set" for an optional role left out. A role both read and written, as UMAP's `fit` is, appears under both. Every role an operator writes is shown, since nothing limits what an operator may write.
+
+Each value's key is in full ink with a "set" tag when the step sets it, in muted ink with a "default" tag when the default is in force, and reads "not set" when it has neither. Under it is the first sentence of arc's description of the parameter, and the rest opens behind "More".
+
+**The scale rule.** A bar is logarithmic when its lower limit is above 0 and its upper limit is more than 100 times it, and straight otherwise (`bar_scale`). A straight bar over a huge range puts every sensible value against its left end and implies the whole range is reasonable. So UMAP's `neighbors` from 2 to 47 is straight and from 2 to 26,528 is logarithmic, and `min_dist` from 0 to 1 is straight.
+
+**Words for a bar's ends.** A numeric parameter's schema may carry `x-ends`, two short words for what the low and the high end mean: `local` and `global` for `neighbors`, `packed` and `spread` for `min_dist`. They are arc's words, as the sentence is, and sit above the numbers. In a rail too narrow for both words, the words are dropped and the numbers stay.
+
+**A bound that depends on the data.** UMAP's `neighbors` can be at most one less than its input's rows, so on an input of 48 rows the bar runs from 2 to 47, and an unset `neighbors` shows 15, or the bound where that is smaller. Arc counts the input as it stands on disk, which is what a run started now would count first. Three cases follow from that:
+
+- **The input is not written yet, or cannot be counted** (a remote path, say). There is no upper limit, so the value is a plain row, and a line says the bound is "known once `<step>` runs", naming the step that writes the input, or gives arc's reason when no step of the Protocol writes it.
+- **The step that writes the input is stale.** The bar is drawn on the count on disk and a line says it "may change once `<step>` runs". The stale writer is said, not guessed past.
+- **The value is past its bound**, as `neighbors: 100` on 48 rows is, or as happens when an input shrinks after the value was set. The manifest still loads, because the bound is checked at run, so arc answers and does not refuse. The mark is pinned at the bar's far end in the warning ink, with arc's sentence beneath that the run will refuse it, in the words the run's refusal uses.
+
+**Read-only.** The bar and the chips sense neither hover nor drag, and the bar's mark is a readout with no handle. "More" is the only control.
+
+**When arc is asked.** The ask runs on a worker, off the UI thread, while the Step section is open over a node an operator's step made. Answers are kept per Protocol folder and step (`StepDescriptions`), each tagged with a revision the window raises when the Protocol is opened or read again, when `arcform.yaml` changes on disk, and when a run finishes, since any of those can change what the step sets or the rows arc counts. An answer asked under an older revision is dropped and asked again, so an answer for an old manifest is never drawn over a new one. While an answer is on its way the section shows the node's facts and the line "Asking arc for this step's values". When arc refuses, as for an operator the pinned arc does not know, the section shows arc's sentence under the node's facts.
+
+**What it leaves alone.** A step that is not an operator's (SQL, a command, an operation from the catalogue) draws its Step section as before. A step is not selected apart from the node it makes: the owner confirmed that selecting the node is how the values appear. Changing a value, drawing an operator's results (match weights, a projection's fit) and keeping a record of each run's settings are separate work.
+
+**Splink.** `splink@1` names its settings in a Splink settings file under `model`, so its panel shows its inputs, `model` as a path, and its thresholds. The owner ruled that a Splink model's settings belong in the Protocol's YAML: what the analyst chooses (link type, blocking rules, comparisons, the prior, training's iterations) goes in `with:`, and what training works out (each level's m and u probabilities) is a file the step writes and keeps, as UMAP keeps `fit`. That is arc's work. When it lands, the settings are drawn here as nested values with no change to this drawing.
+
+**Its tests.** `tests/step_values.rs` drives the window over two committed Protocols, `tests/data/umap-step` (a 48-row input on disk) and `umap-step-unbuilt` (the same with the input not written), with no sibling checkout and no network. `tests/step_values_read.rs` covers the ask and the dropped older revision, and `tests/snapshot.rs` holds the section in light, in dark and at the rail's minimum width.
 
 ## How it is drawn
 
