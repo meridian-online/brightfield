@@ -414,7 +414,8 @@ fn cmd_s_in_the_editor_saves_the_buffer_then_the_protocol() {
 #[test]
 fn cmd_option_s_in_the_editor_saves_nothing() {
     // Cmd+Option+S is Share's chord: with the editor holding the keyboard it
-    // writes neither the buffer nor the Protocol.
+    // writes neither the buffer nor the Protocol, and Share, like Run, leaves
+    // its key alone while a text field has the keyboard.
     let mut win = Window::opened("cmd_alt_s_editor");
     win.keep_filter();
     win.click_into_the_editor();
@@ -435,6 +436,11 @@ fn cmd_option_s_in_the_editor_saves_nothing() {
     assert!(
         !win.manifest().contains(&win.filter_step()),
         "Cmd+Option+S in the editor saved the Protocol"
+    );
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "Cmd+Option+S opened a menu over the focused editor"
     );
 }
 
