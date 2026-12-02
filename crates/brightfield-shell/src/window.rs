@@ -7248,7 +7248,7 @@ impl MeridianApp {
     /// Run a saved Protocol's open on a worker when a frame asks for it: from the door, the open
     /// queue or the launch's restore. The window goes on drawing what it held under a banner that
     /// names the Protocol, and takes the document on the frame after it lands
-    /// ([`Self::poll_opening`]). [`Self::open_protocol_path`] still opens before it returns.
+    /// (`poll_opening`). [`Self::open_protocol_path`] still opens before it returns.
     ///
     /// `main` turns it on. It is off by default so a suite that asks for an open in one frame
     /// reads the document in the next without waiting on a thread.
