@@ -1,6 +1,6 @@
 //! The Save a copy to share dialog: drawing only, called from the window.
 //!
-//! Lists what will travel in the Protocol archive (every source with its fate
+//! Lists what will travel in the Protocol archive (sources with their fate
 //! and size, any credentials that stay behind, and the last run's results),
 //! surfaces any refusal in a Warning [`Callout`] pointing to shared storage
 //! and Managed datasets, offers bringing small outside files into the Protocol

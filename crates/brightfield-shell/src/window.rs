@@ -723,8 +723,8 @@ fn archive_file_name(name: &str) -> String {
     format!("{stem}.zip")
 }
 
-/// The Protocol folder's run state on disk, checking both the manifest hash
-/// (via [`crate::door_tree::run_state`]) and every SQL step's file on disk
+/// The Protocol folder's run state on disk, checking the manifest hash
+/// (via [`crate::door_tree::run_state`]) and each SQL step's file on disk
 /// against the newest finished whole run's recorded `sql_text`.
 fn protocol_run_state_on_disk(dir: &Path) -> RunState {
     let state = crate::door_tree::run_state(dir);
