@@ -1088,13 +1088,20 @@ fn in_folder(data: &Path, dir: &Path) -> bool {
     }
 }
 
-/// `text` as a slug: a character outside `[A-Za-z0-9_]` becomes `_`, a run of
-/// `_` collapses to one, and a leading or trailing `_` is trimmed.
+/// `text` as a slug: a letter is lower-cased, a character outside
+/// `[A-Za-z0-9_]` becomes `_`, a run of `_` collapses to one, and a leading or
+/// trailing `_` is trimmed. A step's table is spelled case folded wherever the
+/// window names it, as DuckDB resolves it, so a step named in lower case reads
+/// the same as the table it makes.
 /// `a_column_arc_would_refuse_in_a_name_is_slugged` holds the cases.
 fn slug(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
-        let c = if c.is_ascii_alphanumeric() { c } else { '_' };
+        let c = if c.is_ascii_alphanumeric() {
+            c.to_ascii_lowercase()
+        } else {
+            '_'
+        };
         if c != '_' || !out.ends_with('_') {
             out.push(c);
         }
@@ -1512,6 +1519,7 @@ mod tests {
         assert_eq!(by(" price "), "california_housing_filtered_by_price");
         assert_eq!(by("a - b"), "california_housing_filtered_by_a_b");
         assert_eq!(by("###"), "california_housing_filtered");
+        assert_eq!(by("Survived"), "california_housing_filtered_by_survived");
         let rooted = step_name_for(
             KnownOperation::SortRows,
             "my data!",
@@ -1543,7 +1551,7 @@ mod tests {
                 "HOUSING_FILTERED_BY_HOUSE_AGE_2",
             ]),
         );
-        assert_eq!(name, "Housing_filtered_by_HOUSE_AGE_3");
+        assert_eq!(name, "housing_filtered_by_house_age_3");
     }
 
     #[test]

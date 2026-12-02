@@ -1814,6 +1814,9 @@ pub struct ProtocolModel {
     /// two different columns. The inspector's heading is a tile's, so a
     /// selected column with no tile is highlighted and has no heading.
     selected_column: Option<String>,
+    /// The columns of a step's preview while the grid shows one in place of
+    /// the held table's rows ([`Self::set_previewed_columns`]).
+    previewed_columns: Option<Vec<String>>,
     /// A column row the reader clicked, drained by the window and handed to
     /// the chart document. The outline cannot write the chart document itself
     /// — an item is handed its own document and no other — so the pick is
@@ -1916,6 +1919,7 @@ impl ProtocolModel {
             model_joins: inputs.model_joins,
             manifest_dir: inputs.manifest_dir,
             selected_column: None,
+            previewed_columns: None,
             column_pick: None,
             on_column_row: false,
             column_put: None,
@@ -2702,7 +2706,24 @@ impl ProtocolModel {
         for row in rows {
             let under = row.id == *table;
             out.push(row);
-            if under {
+            if let Some(previewed) = self.previewed_columns.as_ref().filter(|_| under) {
+                // A step's preview is not profiled, so a column carries a type
+                // only where the held table has one of its name.
+                out.extend(previewed.iter().map(|name| {
+                    let leaf = self
+                        .columns
+                        .iter()
+                        .find(|c| c.column == *name)
+                        .map(|c| c.leaf.clone())
+                        .unwrap_or_default();
+                    OutlineRow::column(
+                        column_row_id(table, name),
+                        name.clone(),
+                        leaf,
+                        self.selected_column.as_deref() == Some(name.as_str()),
+                    )
+                }));
+            } else if under {
                 out.extend(self.columns.iter().map(|c| {
                     OutlineRow::column(
                         column_row_id(table, &c.column),
@@ -3236,7 +3257,26 @@ impl ProtocolModel {
     /// leaving their trailing ends clear — the spine's for the graph chip.
     #[must_use]
     pub fn outline_caption(&self) -> String {
-        caption(&["OUTLINE", &counted(self.columns.len(), "column")])
+        let columns = self
+            .previewed_columns
+            .as_ref()
+            .map_or(self.columns.len(), Vec::len);
+        caption(&["OUTLINE", &counted(columns, "column")])
+    }
+
+    /// **List `columns` in the Outline in place of the held table's**, or the
+    /// held table's again with `None`. The grid of a step that is kept or
+    /// recorded and not yet run shows the step's preview while the window
+    /// still holds the table it reads, so the Outline beside a column the
+    /// step renamed, hid or added would otherwise list the table before it.
+    pub fn set_previewed_columns(&mut self, columns: Option<Vec<String>>) {
+        self.previewed_columns = columns;
+    }
+
+    /// Whether the held table has a column named `name`: what a click on an
+    /// Outline row can select, since a preview's own column has no profile.
+    fn holds_column(&self, name: &str) -> bool {
+        self.columns.iter().any(|c| c.column == name)
     }
 
     /// The label of the table this Protocol produces — what a view of it is
@@ -5703,7 +5743,7 @@ impl Item<ProtocolDoc> for OutlinePane {
         if let Some(id) = clicked {
             doc.model.select_id(id);
         }
-        if let Some(column) = column {
+        if let Some(column) = column.filter(|column| doc.model.holds_column(column)) {
             doc.model.pick_column(&column);
             cx.request_repaint();
         }

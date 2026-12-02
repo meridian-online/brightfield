@@ -200,7 +200,7 @@ impl Need {
                 "{command} needs a column kept from the shelf since the last Save."
             }
             Need::Condition(Condition::UnsavedWork) => {
-                "{command} needs a change that is not saved yet."
+                "Nothing to save: every change is saved."
             }
             Need::Condition(Condition::ProtocolToRun) => {
                 "{command} needs a Protocol to act on: open one, or open a data file or a folder."
