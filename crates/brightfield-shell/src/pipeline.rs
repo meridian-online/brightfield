@@ -4394,6 +4394,16 @@ fn compose_from_results_with_layout(
                 &scales,
                 session.map(Session::geometry_keys),
             );
+            // A map keeps its shape, so in a box taller than it needs it sits
+            // lower than the box's top, and the band at its right starts level
+            // with it rather than alone above it.
+            let legend_right = match (legend_right, crate::legend::map_top(&scales)) {
+                (Some(band), Some(top)) => {
+                    let below = band.y - rect.y;
+                    Some(crate::legend::below_title(band, top - below))
+                }
+                (band, _) => band,
+            };
             plots.push(PlotHandle {
                 path: plot.path.clone(),
                 rect,

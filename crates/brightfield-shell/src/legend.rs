@@ -373,6 +373,36 @@ pub fn below_title(band: Rect, top: f64) -> Rect {
     Rect::new(band.x, band.y + drop, band.width, band.height - drop)
 }
 
+/// How far below its box's top a projected plot's map begins, in points: the
+/// highest the north or south edge of the map's data reaches through the
+/// plot's projection and its fitted y scale. `None` for a plot with no
+/// projection or no projected data.
+///
+/// A projected plot keeps the shape of its map, so in a box taller than the
+/// map needs the map is centred and the box's top is empty space. A legend
+/// started at the box's top stood by itself there, well above the map it
+/// describes, so the band at a map's right starts level with the map instead
+/// ([`below_title`] moves it). The edges are sampled along their length because
+/// a curved projection bows them, and both are read because a projection may
+/// draw north at the bottom.
+#[must_use]
+pub fn map_top(scales: &ScaleSet) -> Option<f64> {
+    /// Points along each edge; enough to find where a conic's parallel peaks.
+    const SAMPLES: u32 = 16;
+    let projection = scales.projection()?;
+    let data = scales.geo_extent()?;
+    let y = scales.get(Channel::Y)?;
+    (0..=SAMPLES)
+        .flat_map(|i| {
+            let lon = data.lon_min + data.lon_span() * f64::from(i) / f64::from(SAMPLES);
+            [data.lat_min, data.lat_max].map(|lat| projection.project(lon, lat))
+        })
+        .flatten()
+        .map(|(_, v)| y.map_f64(v))
+        .filter(|top| top.is_finite())
+        .reduce(f64::min)
+}
+
 /// The paths of the plots whose legend is drawn at their right: the plots the
 /// file puts a legend on, whose scales call for one, and whose legend the file
 /// does not put under them. The composition carves a band out of each of these
@@ -1358,6 +1388,43 @@ pub(crate) fn chart_ink(c: [f32; 4]) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plot whose y scale spans `-120..120` planar units over 240 points,
+    /// north up, as an aspect fit widens a map's domain in a box taller than
+    /// the map.
+    fn widened_y() -> Scale {
+        Scale::Linear {
+            domain_min: -120.0,
+            domain_max: 120.0,
+            range_start: 240.0,
+            range_end: 0.0,
+        }
+    }
+
+    /// **A map's top is where its northern edge lands through the fitted y
+    /// scale**: the plate carrée's 60°N, in a domain widened to 120° each way
+    /// over 240 points, lands 60 points below the box's top.
+    #[test]
+    fn a_maps_top_is_its_northern_edge_through_the_y_scale() {
+        use brightfield_render::mark::{GeoExtent, Projection};
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::Y, widened_y());
+        scales.set_projection(
+            Projection::Equirectangular,
+            Some(GeoExtent::new(-30.0, 30.0, -60.0, 60.0)),
+        );
+        let top = map_top(&scales).expect("a projected plot has a top");
+        assert!((top - 60.0).abs() < 1e-9, "the map's top is at {top}");
+    }
+
+    /// A plot with no projection has no map to align a legend with, and its
+    /// band keeps its place.
+    #[test]
+    fn an_unprojected_plot_has_no_map_top() {
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::Y, widened_y());
+        assert_eq!(map_top(&scales), None);
+    }
 
     /// A line plot of more categories than the palette has colours: its legend
     /// names the first seven and folds the rest into one "Other", each row in

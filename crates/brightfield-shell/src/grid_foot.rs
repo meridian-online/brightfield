@@ -77,6 +77,7 @@ use crate::app::ChartDoc;
 use crate::data_grid::{cell_font, grid_state_id, GridPage};
 use crate::design::Mode;
 use crate::pipeline::LiveDashboard;
+use crate::text_ink;
 
 /// The band's height, in logical points, taken off the foot of the grid tile.
 ///
@@ -101,6 +102,10 @@ pub(crate) fn paint_unrecorded_dot(painter: &egui::Painter, centre: egui::Pos2, 
 
 /// The share of the band's room, after the count, the `where` field takes.
 const WHERE_SHARE: f32 = 0.6;
+
+/// The least room a field keeps after its word, in points: a few characters of
+/// a condition, so a narrow band still shows that the field takes typing.
+const FIELD_FLOOR: f32 = 40.0;
 
 /// One of the band's two fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -914,17 +919,43 @@ pub fn foot_band(
         )
     };
     let pad = spacing::SPACE_2;
-    let count_galley = painter.layout_no_wrap(count.clone(), font.clone(), muted);
+    let left = rect.left() + pad;
+    // Each field's word and the least room after it. The count gives way to
+    // them, cut short with an ellipsis, so in a narrow pane the two words are
+    // never drawn over the count or over each other.
+    let word_width = |field: FootField| {
+        painter
+            .layout_no_wrap(field.word().to_owned(), font.clone(), muted)
+            .size()
+            .x
+    };
+    let field_need = |field: FootField| word_width(field) + spacing::SPACE_2 + FIELD_FLOOR;
+    let where_need = field_need(FootField::Where);
+    let order_need = field_need(FootField::OrderBy);
+    let fields_need = where_need + spacing::SPACE_3 + order_need;
+    let count_room = rect.right() - pad - spacing::SPACE_3 - fields_need - left;
+    let count_galley = text_ink::fit(&painter, &count, font.clone(), count_room, muted);
     let count_at = egui::pos2(
         rect.right() - pad - count_galley.size().x,
         rect.center().y - count_galley.size().y / 2.0,
     );
-    painter.galley(count_at, count_galley, muted);
+    // With no room at all the count is left out, and the fields take its place.
+    let count_left = if count_room > 0.0 {
+        painter.galley(count_at, count_galley, muted);
+        count_at.x
+    } else {
+        rect.right() - pad + spacing::SPACE_3
+    };
 
-    // The two fields share the room the count leaves.
-    let left = rect.left() + pad;
-    let room = (count_at.x - spacing::SPACE_3 - left).max(0.0);
-    let split = left + room * WHERE_SHARE;
+    // The two fields share the room the count leaves, the order field keeping
+    // its word and its floor however the share falls. In a band too narrow for
+    // both, the order field starts after the condition field's word and floor
+    // all the same, and the band's edge cuts it, rather than drawing its word
+    // over `where`.
+    let room = (count_left - spacing::SPACE_3 - left).max(0.0);
+    let split = (left + room * WHERE_SHARE)
+        .min(left + room - order_need)
+        .max(left + where_need + spacing::SPACE_3);
     let applied = doc.grid_view().clone();
     let unrecorded = [
         fixed.is_none() && doc.grid_condition_unrecorded().is_some(),
