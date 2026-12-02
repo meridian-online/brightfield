@@ -229,6 +229,13 @@ pub struct OneStepProtocol {
     /// pane: a table's or a join's. Each keeps its chart apart from the Protocol's own panel
     /// ([`Self::chart_file`]). `None` for a file opened as itself.
     pub model_grid: Option<ModelGrid>,
+    /// Whether the file is the copy of a table the last run made in a Protocol Brightfield did
+    /// not make, opened from that Protocol's graph. The folder's manifest is its author's: it is
+    /// read through arc ([`crate::protocol::load_protocol_through_arc`]), Save leaves it as it
+    /// stands ([`Self::save_to`]), and a step is added to it by arc's recording
+    /// (`a_trusted_hand_written_protocol_takes_a_new_step_through_arc` in
+    /// `tests/open_hand_written.rs`).
+    pub through_arc: bool,
     /// Where FineType's semantic answers came from when the opening file was profiled. Carried into
     /// ran step table sessions so opened step tables preserve the same FineType labels.
     pub type_source: Option<TypeSourceSpec>,
@@ -309,6 +316,7 @@ impl OneStepProtocol {
             dir,
             spelled,
             model_grid: None,
+            through_arc: false,
             type_source: LoadOptions::packaged().type_source,
             extension_directory: None,
         }
@@ -421,6 +429,9 @@ impl OneStepProtocol {
         typed: &[crate::typed_sql::TypedStep],
     ) -> Result<(ProtocolInputs, BTreeMap<String, String>), String> {
         use crate::generated::{GeneratedProtocol, StepEffect};
+        if self.through_arc {
+            return self.inputs_through_arc(typed);
+        }
         let (mut manifest, mut sources, mut generated, folder_refused) = self.declared()?;
         let disk_sql: BTreeMap<String, String> = sources
             .iter()
@@ -469,6 +480,52 @@ impl OneStepProtocol {
         inputs.folder_refused = folder_refused;
         inputs.typed = typed.iter().map(|t| (t.name.clone(), t.rows)).collect();
         Ok((inputs, disk_sql))
+    }
+
+    /// [`Self::folder_inputs_with_sql`] for the copy of a table in a Protocol Brightfield did not
+    /// make ([`Self::through_arc`]): the folder's manifest as arc reads it, with `typed` after
+    /// its steps, holding this file's table, columns and source.
+    ///
+    /// The steps arc recorded from this table's grid are its generated steps
+    /// ([`crate::generated::generated_protocol_of_hand_written_table`]), so each is previewed
+    /// and read back as in a Protocol Brightfield made. Every other step is its author's, and
+    /// is drawn from arc's reading alone.
+    ///
+    /// # Errors
+    ///
+    /// arc's words when it refuses the folder's manifest.
+    fn inputs_through_arc(
+        &self,
+        typed: &[crate::typed_sql::TypedStep],
+    ) -> Result<(ProtocolInputs, BTreeMap<String, String>), String> {
+        use crate::generated::GeneratedProtocol;
+        let mut inputs = crate::protocol::load_protocol_through_arc_with_typed(
+            &self.dir,
+            crate::run::reading_duckdb().as_deref(),
+            typed,
+        )?;
+        let manifest = arc::spec::Manifest::load(&self.dir).map_err(|e| e.to_string())?;
+        let mut generated =
+            crate::generated::generated_protocol_of_hand_written_table(&manifest, &self.dir, self);
+        if !typed.is_empty() {
+            let steps = &mut generated
+                .get_or_insert_with(|| GeneratedProtocol {
+                    data: self.data.clone(),
+                    dir: self.dir.clone(),
+                    root_table: self.name.clone(),
+                    steps: Vec::new(),
+                })
+                .steps;
+            steps.extend(typed.iter().map(crate::typed_sql::TypedStep::as_generated));
+        }
+        inputs.hold_table(format!("asset.{}.{}", manifest.name, self.name));
+        inputs.columns.clone_from(&self.columns);
+        inputs.tiles.clone_from(&self.tiles);
+        inputs.source = Some(self.clone());
+        inputs.generated = generated;
+        // No model's text is compared with the run's: this route marks no step edited, with a
+        // table held or without one.
+        Ok((inputs, BTreeMap::new()))
     }
 
     /// The manifest the folder declares for this file, its models' text by
@@ -574,6 +631,10 @@ impl OneStepProtocol {
     /// refused here rather than written. Either refusal leaves the directory
     /// untouched.
     ///
+    /// **The copy of a table in a Protocol Brightfield did not make is left to arc**
+    /// ([`Self::through_arc`]): its manifest is answered as it stands, and a Save records the
+    /// pending work into it through arc.
+    ///
     /// **The two files are written only while they are this module's**: when
     /// the folder has no manifest, or its manifest still holds one step. A
     /// manifest of more steps whose load is this file's own and whose later
@@ -593,6 +654,11 @@ impl OneStepProtocol {
     /// is another Protocol's, or if the directory or either file cannot be
     /// written. Each carries the reason.
     pub fn save_to(&self, dir: &Path) -> Result<PathBuf, String> {
+        // A table of a Protocol Brightfield did not make: the manifest is its author's, and a
+        // step is added to it by arc's recording alone.
+        if self.through_arc {
+            return Ok(Self::manifest_path_in(dir));
+        }
         brightfield_protocol::parse_manifest_str(&self.manifest)
             .map_err(|e| format!("the spec brightfield wrote will not load: {e}"))?;
         let degrades = self.inputs()?.degrade_report();
@@ -646,7 +712,7 @@ type Declared = (
 /// model is at `models/typed/<name>.sql`, a path no file is written at, since
 /// the graph is handed the model's text. Built through YAML because arc's
 /// `Step` has no other way to be made with its other fields at their defaults.
-fn typed_manifest_step(name: &str) -> Result<brightfield_protocol::Step, String> {
+pub(crate) fn typed_manifest_step(name: &str) -> Result<brightfield_protocol::Step, String> {
     let mut step = serde_yaml::Mapping::new();
     step.insert("name".into(), name.into());
     step.insert("sql".into(), format!("models/typed/{name}.sql").into());

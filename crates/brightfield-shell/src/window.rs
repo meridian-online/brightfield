@@ -4123,6 +4123,9 @@ pub struct MeridianApp {
     /// The node a move found no run had reached, so the window does not try
     /// it again on every frame the canvas stays on it.
     unreached: Option<AssetId>,
+    /// The node whose rows the last move could not read, with why: what its
+    /// pane says while the canvas stays on it.
+    rows_unread: Option<(AssetId, String)>,
     /// The node a move to was refused, so the window does not ask for it again
     /// on every frame until the canvas leaves it.
     move_refused: Option<AssetId>,
@@ -4359,6 +4362,12 @@ pub struct MeridianApp {
     browser_binding: Option<&'static str>,
     /// What the empty canvas said on the last frame, when it was drawn.
     empty_canvas_said: Option<String>,
+    /// What the grid of a node the window does not hold said on the last
+    /// frame, when it was drawn.
+    unheld_grid_said: Option<String>,
+    /// The copy of the held table's rows, while the window holds a table of a
+    /// Protocol Brightfield did not make (`MeridianApp::take_run_table`).
+    run_table_copy: Option<node_move::RunTableCopy>,
     /// Where the front door drew New Protocol on the last frame.
     door_new_protocol: Option<egui::Rect>,
     /// The New Protocol sheet's Other… was chosen: the folder picker is raised after the frame,
@@ -5036,6 +5045,7 @@ impl MeridianApp {
             moved: None,
             settled_canvas: CanvasHolds::Graph,
             unreached: None,
+            rows_unread: None,
             move_refused: None,
             node_preview: preview_run::NodePreview::default(),
             table_sessions: crate::table_session::TableSessions::new(),
@@ -5092,6 +5102,8 @@ impl MeridianApp {
                 .find(|v| v.longname == crate::protocol::OPEN_SOURCES_BROWSER)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             empty_canvas_said: None,
+            unheld_grid_said: None,
+            run_table_copy: None,
             door_new_protocol: None,
             new_protocol_pick_requested: false,
             preferences_pick_requested: false,
@@ -5550,6 +5562,15 @@ impl MeridianApp {
         if self.tiles.is_some() {
             self.canvas_holds = CanvasHolds::Chart;
             return;
+        }
+        // The grid of a table of a Protocol that holds none yet stays where a
+        // click put it: its pane says why it lists no rows, and the graph
+        // chip is the way back.
+        if let CanvasHolds::View { node, .. } = &self.canvas_holds {
+            let model = &self.protocol.doc.model;
+            if model.table().is_none() && model.is_viewable(node) {
+                return;
+            }
         }
         if graph_takes_the_canvas(
             self.protocol.doc.model.has_assets(),
@@ -8872,6 +8893,7 @@ impl MeridianApp {
         // The table whose row on the navigator rail was clicked beside the model pane.
         let mut model_table_clicked: Option<String> = None;
         self.empty_canvas_said = None;
+        self.unheld_grid_said = None;
         // While a table's rows are in the grid with the model waiting behind, the navigator rail
         // still lists the Protocol's spine, held by the model pane, with that table's row marked.
         self.protocol.doc.spine_override = if self.model_behind_grid() {
@@ -9388,11 +9410,33 @@ impl MeridianApp {
                         Some(preview_run::PreviewPane::CannotSample(source)) => {
                             UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
                         }
+                        // A Protocol Brightfield did not make holds a table
+                        // only from a run of it, and only once trusted.
+                        None if self.restricted.as_ref().is_some_and(|r| r.beyond.is_some()) => {
+                            UnheldGrid::BeyondEdition
+                        }
+                        None if self.restricted.is_some() => UnheldGrid::Untrusted,
+                        // A table whose rows the move could not read says
+                        // why, where it would say no run had made it.
+                        None if self.unreached.as_ref() == Some(&node)
+                            && self.rows_unread.as_ref().is_some_and(|(n, _)| n == &node) =>
+                        {
+                            UnheldGrid::Unread(
+                                self.rows_unread
+                                    .as_ref()
+                                    .map(|(_, why)| why.clone())
+                                    .unwrap_or_default(),
+                            )
+                        }
+                        None if model.source().is_none() && model.reading().is_some() => {
+                            UnheldGrid::NotRun
+                        }
                         None => UnheldGrid::NoRows,
                     };
                     let label = model.label_of(&node).unwrap_or(&node).to_string();
                     (label, activity, says)
                 });
+            self.unheld_grid_said = unheld.as_ref().map(|(_, _, says)| says.body().to_string());
             // The held node's column profiles, which the shelf's settings read.
             let held_table: Vec<brightfield_engine::ColumnProfile> =
                 node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).to_vec();
@@ -13489,6 +13533,27 @@ impl MeridianApp {
     pub(crate) fn operation_situation(&self, column: Option<&str>) -> brightfield_keys::Situation {
         let mut situation = self.window_situation();
         crate::operation_ui::open::hold(&mut situation, &self.operation_context(), column);
+        // A restricted Protocol holds no table to make a step from. What an
+        // operation lacks there is trust, or, for a Protocol holding a step
+        // this edition cannot run, the full edition: each need a held table
+        // would meet says so, in the words Run says it in.
+        if let Some(restricted) = &self.restricted {
+            use brightfield_keys::{Condition, Grant, Need, Selected};
+            let trust = if restricted.beyond.is_some() {
+                Need::Grant(Grant::FullEdition).default_sentence()
+            } else {
+                Need::Condition(Condition::Trusted).default_sentence()
+            };
+            for need in [
+                Need::Condition(Condition::ProtocolSource),
+                Need::Condition(Condition::LoadedTable),
+                Need::Selected(Selected::GridCell),
+                Need::Selected(Selected::GridRows),
+                Need::Selected(Selected::GridColumn),
+            ] {
+                situation.instead.push((need, trust.to_string()));
+            }
+        }
         situation
     }
 
@@ -18154,6 +18219,8 @@ impl MeridianApp {
         self.own_protocol = None;
         self.empty_protocol = None;
         self.browser_requested = false;
+        // The rows copied for a table of the document that is going.
+        self.run_table_copy = None;
         // The sources browser adds to the Protocol it was opened over, which is going: an add
         // that gave an empty Protocol its first source, or an open of another, closes it.
         if matches!(
@@ -19450,6 +19517,13 @@ impl MeridianApp {
     #[must_use]
     pub fn empty_canvas_said(&self) -> Option<&str> {
         self.empty_canvas_said.as_deref()
+    }
+
+    /// What the grid of a node the window does not hold said under its headline on the last
+    /// frame, when the canvas drew one.
+    #[must_use]
+    pub fn unheld_grid_said(&self) -> Option<&str> {
+        self.unheld_grid_said.as_deref()
     }
 
     /// Where the front door drew New Protocol on the last frame, when it drew the door.
@@ -23329,6 +23403,7 @@ impl MeridianApp {
                 self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
                 self.hold_moved_node(true);
+                self.read_run_table_again();
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);
                 self.wire_chart_columns();
@@ -29043,22 +29118,24 @@ fn draw_unheld_pane(
     );
     let icon = brightfield_workbench::subject::Icon("table");
     let empty = match says {
-        UnheldGrid::NoRows => brightfield_workbench::subject::EmptyState::new(
+        UnheldGrid::NoRows
+        | UnheldGrid::NotRun
+        | UnheldGrid::Untrusted
+        | UnheldGrid::BeyondEdition
+        | UnheldGrid::Unread(_) => brightfield_workbench::subject::EmptyState::new(
             icon,
             unheld_grid_headline(label),
-            "The grid lists the rows the engine holds, and it holds the table \
-             this file opened as. Nothing has materialised this node yet.",
+            says.body(),
         ),
         UnheldGrid::Running => brightfield_workbench::subject::EmptyState::new(
             icon,
             crate::node_preview::running_preview(label),
-            "No run has made this node yet, so Brightfield runs the Protocol as a \
-             preview. Its rows show here when the run lands.",
+            says.body(),
         ),
-        UnheldGrid::Failed(why) => brightfield_workbench::subject::EmptyState::new(
+        UnheldGrid::Failed(_) => brightfield_workbench::subject::EmptyState::new(
             icon,
             unheld_grid_headline(label),
-            why.clone(),
+            says.body(),
         )
         // An `Open` action, which draws no keystroke beside its label: *Run in
         // full* is the window's own run of the folder as it stands, which no
@@ -29099,6 +29176,52 @@ enum UnheldGrid {
     Running,
     /// A preview could not show the node, for this reason; a full run can.
     Failed(String),
+    /// The node is a table of a Protocol Brightfield did not make, and no run
+    /// of that Protocol has made it.
+    NotRun,
+    /// The Protocol is restricted until it is trusted, so no table of it is
+    /// opened.
+    Untrusted,
+    /// The Protocol is restricted because it holds a step this edition cannot
+    /// run, which trust does not lift.
+    BeyondEdition,
+    /// The node's rows could not be read from the last run, for this reason.
+    Unread(String),
+}
+
+/// What the grid of a table says in a trusted Protocol Brightfield did not
+/// make, while no run of the Protocol has made the table.
+pub const UNHELD_NOT_RUN: &str = "No run of this Protocol has made this table yet. Once the \
+     Protocol has run, its rows are read here and a step can be added from this grid.";
+
+/// What the grid of a table says in a restricted Protocol.
+pub const UNHELD_UNTRUSTED: &str = "This Protocol is not trusted, so its tables are not opened. \
+     Trust it from the band over its canvas to read their rows and add steps to it.";
+
+/// What the grid of a table says in a Protocol restricted because this
+/// edition cannot run one of its steps.
+pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run this Protocol, so \
+     its tables are not opened. The full edition runs it.";
+
+impl UnheldGrid {
+    /// The sentence under the pane's headline.
+    fn body(&self) -> &str {
+        match self {
+            Self::NoRows => {
+                "The grid lists the rows the engine holds, and it holds the table \
+                 this file opened as. Nothing has materialised this node yet."
+            }
+            Self::Running => {
+                "No run has made this node yet, so Brightfield runs the Protocol as a \
+                 preview. Its rows show here when the run lands."
+            }
+            Self::Failed(why) => why,
+            Self::NotRun => UNHELD_NOT_RUN,
+            Self::Untrusted => UNHELD_UNTRUSTED,
+            Self::BeyondEdition => UNHELD_BEYOND_EDITION,
+            Self::Unread(why) => why,
+        }
+    }
 }
 
 /// **The band over the grid of a sampled node**: `note`, which says the rows
