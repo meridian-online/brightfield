@@ -6333,8 +6333,13 @@ fn spine_row(
         None
     } else {
         // The words are on hover over the whole row, whether or not the row
-        // had room for the flag.
-        drawn.response.clone().on_hover_text(row.marks.join("\n\n"));
+        // had room for the flag, and on a row a pick has disabled as well.
+        let words = row.marks.join("\n\n");
+        if drawn.response.enabled() {
+            drawn.response.clone().on_hover_text(words);
+        } else {
+            drawn.response.clone().on_disabled_hover_text(words);
+        }
         step_row_flag(ui, rect, name_rect, name_room_right, mode)
     };
     if row.struck && name_rect.width() > 0.0 {
