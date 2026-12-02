@@ -1386,6 +1386,9 @@ fn main() -> Result<(), String> {
                 app: MeridianApp::with_layout(boot, layout, chart_host, protocol_host, mode)
                     .on_menu_host(brightfield_shell::menu_bar::MenuHost::of_this_build())
                     .allowing_dialogs()
+                    // A saved Protocol's open reads its data and runs its chart's marks, which
+                    // the window does not wait for: it draws while a worker does both.
+                    .opening_protocols_on_a_worker()
                     .opening_from(open_queue)
                     .recording_older_protocols_once()
                     // Asked once, and only where macOS can be asked: a build run from the repo

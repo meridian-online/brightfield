@@ -1080,9 +1080,19 @@ pub(crate) fn columns_of(path: &Path, options: &OpenOptions) -> Result<Vec<Colum
         given_labels: options.given_labels.clone(),
         ..LoadOptions::default()
     };
-    let load = Engine::new()
+    let mut load = Engine::new()
         .load_spec_with(parsed.spec, analysis, None, &load_options)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    // The profile is one aggregate over the source and then a check of each column a type was
+    // answered for, and over a view each of those statements reads the file again, so a small
+    // file is read once into this session first, as `open_traced` reads it before composing. A
+    // copy DuckDB refuses leaves the view, and the profile reads the file as it did.
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+    if bytes <= options.materialise_under_bytes {
+        let _ = load
+            .session
+            .materialise_source(SOURCE, options.materialise_budget_bytes);
+    }
     let profile = load
         .session
         .profile_sources()

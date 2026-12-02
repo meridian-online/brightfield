@@ -2950,6 +2950,38 @@ enum ProtocolOpenTelemetry {
     Internal,
 }
 
+/// What the caller of a saved Protocol's open does once the open has finished, carried with an
+/// open that runs on a worker so it is done when the open lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterOpen {
+    /// Nothing more.
+    Nothing,
+    /// Say which files handed over with the Protocol were not opened
+    /// ([`MeridianApp::say_rest_of_open`]).
+    SayRest,
+    /// The launch's restore: an open that leaves the window on the door is forgotten, so the
+    /// next launch does not try it again.
+    Launch,
+}
+
+/// The banner that says a saved Protocol is opening, and, with the same id, that it could not be
+/// opened.
+const OPEN_PROTOCOL_BANNER: &str = "open-protocol";
+
+/// A saved Protocol's open under way on a worker: reading its data file, typing its columns and
+/// running its chart's marks, none of which the window waits for.
+struct OpeningProtocol {
+    /// The path the open was asked for.
+    path: String,
+    telemetry: ProtocolOpenTelemetry,
+    then: AfterOpen,
+    /// Whether the window held unsaved work when the open began. An open that began over none
+    /// and lands over some asks the close question before it replaces it.
+    over_unsaved: bool,
+    /// Where the opened document, or the reason there is none, arrives.
+    answer: std::sync::mpsc::Receiver<Result<Boot, String>>,
+}
+
 /// What a [`GrantAsk`] carries out once its folders are granted.
 enum GrantThen {
     /// A request off the open queue, taken again as it was first taken.
@@ -4210,6 +4242,13 @@ pub struct MeridianApp {
     /// once a frame — see [`MeridianApp::open_start`] for why the fetch is not
     /// simply done inside the click.
     fetching: Option<PendingStart>,
+    /// The saved Protocol opening on a worker, when one is: see [`OpeningProtocol`] and
+    /// [`MeridianApp::poll_opening`]. Cleared when another document arrives first
+    /// ([`Self::documents_changed`]), so an open the analyst moved on from does not land.
+    opening: Option<OpeningProtocol>,
+    /// Whether a saved Protocol's open, asked for in a frame, runs on a worker
+    /// ([`Self::opening_protocols_on_a_worker`]).
+    opens_on_a_worker: bool,
     /// The runs this window started and has not landed, at most one per
     /// Protocol folder — see [`PendingRun`] and [`MeridianApp::run_protocol`].
     running: Vec<PendingRun>,
@@ -5051,6 +5090,8 @@ impl MeridianApp {
             door_rows: Vec::new(),
             door_help: None,
             fetching: None,
+            opening: None,
+            opens_on_a_worker: false,
             running: Vec::new(),
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
@@ -5647,6 +5688,12 @@ impl MeridianApp {
         // assigns it immediately before this call, and the engine is reading
         // those files for the life of the document that just arrived.
         self.fetching = None;
+        // A Protocol opening on a worker is dropped the same way: its channel goes with it, and
+        // the document the worker builds is dropped on that thread.
+        if self.opening.take().is_some() {
+            self.notifications
+                .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+        }
         // The statement form has no scrim, so an opener can be clicked while
         // it stands, and what was typed was read against the old file. The
         // form closes and its reads and counts go with it
@@ -7190,6 +7237,31 @@ impl MeridianApp {
         self
     }
 
+    /// Run a saved Protocol's open on a worker when a frame asks for it: from the door, the open
+    /// queue or the launch's restore. The window goes on drawing what it held under a banner that
+    /// names the Protocol, and takes the document on the frame after it lands
+    /// ([`Self::poll_opening`]). [`Self::open_protocol_path`] still opens before it returns.
+    ///
+    /// `main` turns it on. It is off by default so a suite that asks for an open in one frame
+    /// reads the document in the next without waiting on a thread.
+    #[must_use]
+    pub fn opening_protocols_on_a_worker(mut self) -> Self {
+        self.opens_on_a_worker = true;
+        self
+    }
+
+    /// [`Self::opening_protocols_on_a_worker`] for a window already built, or `false` to open on
+    /// the window's thread again.
+    pub fn set_opening_protocols_on_a_worker(&mut self, on: bool) {
+        self.opens_on_a_worker = on;
+    }
+
+    /// The path of the saved Protocol opening on a worker, while one is.
+    #[must_use]
+    pub fn opening_protocol(&self) -> Option<&str> {
+        self.opening.as_ref().map(|opening| opening.path.as_str())
+    }
+
     /// Save each exported file — picture, table rows or Protocol archive — into
     /// `dir` under the name the save dialog would offer, without raising the
     /// dialog: a suite's way to read back what an export verb wrote.
@@ -7744,7 +7816,7 @@ impl MeridianApp {
                 self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
             GrantThen::Protocol(path, telemetry) => {
-                self.open_protocol_path_with(ctx, &path, telemetry)
+                self.open_protocol_path_then(ctx, &path, telemetry, Some(AfterOpen::Nothing));
             }
             GrantThen::Move(to) => self.move_when_granted(ctx, to),
             GrantThen::Browse => {
@@ -8260,6 +8332,10 @@ impl MeridianApp {
         } else if !dropped.is_empty() {
             self.take_drop_on_protocol(&ctx, dropped);
         }
+        // A saved Protocol a worker finished opening since the last frame, before anything is laid
+        // out, so the frame draws the document and not one more frame of what it replaces; and
+        // before the queue is taken, so what was asked for behind it opens over it.
+        self.poll_opening(&ctx);
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
         if let Some((paths, how)) = self.pending_open.take() {
@@ -8304,16 +8380,18 @@ impl MeridianApp {
             Some(Overlay::CloseQuestion(_) | Overlay::WhichProtocol(_))
         ) && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
+            && self.opening.is_none()
             && !self.held_for_question.is_empty()
         {
             let (request, how) = self.held_for_question.remove(0);
             match (request, how) {
                 (request, Some(how)) => self.take_or_ask_how(&ctx, request, how),
                 (crate::open_queue::OpenRequest::Path(path), None) => {
-                    self.open_protocol_path_with(
+                    self.open_protocol_path_then(
                         &ctx,
                         &path.to_string_lossy(),
                         ProtocolOpenTelemetry::Internal,
+                        Some(AfterOpen::Nothing),
                     );
                 }
                 (request, None) => {
@@ -8326,7 +8404,10 @@ impl MeridianApp {
         // waiting on a grant ask or on the Protocols-folder ask, so the requests behind it are
         // taken in order once it is answered
         // (`two_opens_waiting_on_grants_are_asked_for_and_opened_in_order`).
+        // A Protocol opening on a worker holds the queue too, so what is asked for behind it opens
+        // over the document it brings and not under it.
         while self.pending_open.is_none()
+            && self.opening.is_none()
             && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
             && !matches!(self.overlay, Some(Overlay::WhichProtocol(_)))
@@ -10798,7 +10879,15 @@ impl MeridianApp {
         // came off a row this build already decided it can reopen, so unlike
         // the picker above this runs on every tier.
         if let Some((path, how)) = self.door_open_protocol.take() {
-            self.open_protocol_path_with(&ctx, &path, ProtocolOpenTelemetry::User(how));
+            // A second click on the row of a Protocol already opening is the same click.
+            if self.opening_protocol() != Some(path.as_str()) {
+                self.open_protocol_path_then(
+                    &ctx,
+                    &path,
+                    ProtocolOpenTelemetry::User(how),
+                    Some(AfterOpen::Nothing),
+                );
+            }
         }
         if graph_on_canvas {
             if !door {
@@ -18993,12 +19082,18 @@ impl MeridianApp {
         match crate::open_queue::route(std::path::Path::new(chosen)) {
             Route::Existing(dir) => {
                 let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
-                self.open_protocol_path(ctx, &manifest.to_string_lossy());
-                // An archive's Protocol, handed over with other files, says they were not opened
-                // now that it has.
-                if let Some(at) = self.rest_not_opened.iter().position(|(d, ..)| *d == dir) {
-                    let (_, what, others) = self.rest_not_opened.remove(at);
-                    self.say_rest_not_opened(&what, others);
+                let how = std::mem::replace(
+                    &mut self.telemetry_open_how,
+                    crate::telemetry::events::OpenHow::Finder,
+                );
+                let under_way = self.open_protocol_path_then(
+                    ctx,
+                    &manifest.to_string_lossy(),
+                    ProtocolOpenTelemetry::User(how),
+                    Some(AfterOpen::SayRest),
+                );
+                if !under_way {
+                    self.say_rest_of_open(&dir);
                 }
             }
             Route::Archive(archive) => {
@@ -19130,7 +19225,7 @@ impl MeridianApp {
     /// A folder that is gone or no longer holds its manifest opens nothing and raises nothing, and
     /// is forgotten in the layout this window writes back, so the next launch does not look for it
     /// again; nothing is made in its place. An open that fails raises its banner this once and is
-    /// forgotten the same way. The open runs on this thread, as an open from the door does.
+    /// forgotten the same way. The open runs where an open from the door does.
     fn reopen_at_launch(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         if !self.open_queue.is_empty() {
             return;
@@ -19149,14 +19244,15 @@ impl MeridianApp {
         // Protocols and hand-authored arc Protocols open once without emitting `file_opened`.
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
         self.grant_report_only = true;
-        self.open_protocol_path_with(
+        let under_way = self.open_protocol_path_then(
             ctx,
             &manifest.to_string_lossy(),
             ProtocolOpenTelemetry::Internal,
+            Some(AfterOpen::Launch),
         );
         self.grant_report_only = false;
-        if self.front_door_is_live() {
-            self.layout.live_mut().reopen_nothing();
+        if !under_way {
+            self.after_open(ctx, &manifest.to_string_lossy(), AfterOpen::Launch);
         }
     }
 
@@ -23746,6 +23842,22 @@ impl MeridianApp {
         path: &str,
         telemetry: ProtocolOpenTelemetry,
     ) {
+        self.open_protocol_path_then(ctx, path, telemetry, None);
+    }
+
+    /// [`Self::open_protocol_path`], with the read of a Protocol's data file and chart on a
+    /// worker when `then` is given and [`Self::opening_protocols_on_a_worker`] is on. Answers
+    /// whether the open is under way there: the caller then leaves what it does after an open to
+    /// `then`, which [`Self::poll_opening`] carries out once the open lands. Everything decided
+    /// before that read is decided here, on the calling thread: grants, trust, a move in the
+    /// Finder, and a Protocol of the analyst's own files, which opens before this returns.
+    fn open_protocol_path_then(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        telemetry: ProtocolOpenTelemetry,
+        then: Option<AfterOpen>,
+    ) -> bool {
         let named = std::path::Path::new(path);
         // In the managed edition a Protocol whose folder, or a source folder it reads, is not
         // granted is asked for, from Recents or the door, and reported at a launch's restore: it
@@ -23756,7 +23868,7 @@ impl MeridianApp {
             crate::ask_grant::why_open,
             GrantThen::Protocol(path.to_string(), telemetry),
         ) {
-            return;
+            return false;
         }
         // A Protocol nobody trusted opens restricted, whatever shape it has and wherever it sits:
         // trust is a record in the store ([`crate::trust`]), not read from the folder
@@ -23768,7 +23880,7 @@ impl MeridianApp {
             let beyond = crate::beyond_edition::of_folder(&dir, crate::edition::current());
             if beyond.is_some() || !store.is_trusted(&dir) {
                 self.open_restricted(ctx, &dir, beyond);
-                return;
+                return false;
             }
             if let Err(e) = store.follow(&dir) {
                 eprintln!(
@@ -23809,7 +23921,7 @@ impl MeridianApp {
             };
             let said = format!("Opened {}", display_name(&protocol.dir));
             self.adopt_empty_protocol(ctx, protocol, said);
-            return;
+            return false;
         }
         // An own-files Protocol opens into the model pane over the model its folder holds.
         if let Some(dir) = crate::own_files::own_protocol_dir(std::path::Path::new(path)) {
@@ -23821,7 +23933,7 @@ impl MeridianApp {
                     "no runner to run its Protocol with".to_string(),
                 ),
             }
-            return;
+            return false;
         }
         // An own-files Protocol of one source opens on its table's grid and dashboard.
         if let Some(dir) = crate::own_files::one_source_protocol_dir(std::path::Path::new(path)) {
@@ -23833,10 +23945,158 @@ impl MeridianApp {
                     "no runner to run its Protocol with".to_string(),
                 ),
             }
+            return false;
+        }
+        let flow = self.protocol.doc.model.flow();
+        if let Some(then) = then.filter(|_| self.opens_on_a_worker) {
+            self.begin_opening(ctx, path, flow, telemetry, then);
+            return true;
+        }
+        let opened = Boot::open(path, flow, None);
+        self.land_protocol_open(ctx, path, telemetry, opened);
+        false
+    }
+
+    /// Start `path`'s open on a worker and say so in a banner. An open already under way is
+    /// dropped for this one, the last asked for.
+    fn begin_opening(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        flow: Flow,
+        telemetry: ProtocolOpenTelemetry,
+        then: AfterOpen,
+    ) {
+        let (send, answer) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
+        let asked = path.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("open-protocol".to_string())
+            .spawn(move || {
+                // A window that moved on has dropped the receiver, and the document with it.
+                let _ = send.send(Boot::open(&asked, flow, None));
+                wake.request_repaint();
+            });
+        if let Err(e) = spawned {
+            // No thread to open on: it opens here, as it did before there was one.
+            eprintln!("warning: {path}: opening on the window's thread: {e}");
+            let opened = Boot::open(path, flow, None);
+            self.land_protocol_open(ctx, path, telemetry, opened);
+            self.after_open(ctx, path, then);
             return;
         }
-        let banner = NotificationId::new("open-protocol");
-        let boot = match Boot::open(path, self.protocol.doc.model.flow(), None) {
+        let name = crate::open_queue::route(std::path::Path::new(path));
+        let name = match &name {
+            crate::open_queue::Route::Existing(dir) => display_name(dir),
+            _ => display_name(std::path::Path::new(path)),
+        };
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(OPEN_PROTOCOL_BANNER),
+                Severity::Info,
+                format!("Opening {name}"),
+            )
+            .body(format!(
+                "{name} opens once its data is read and its charts are drawn."
+            )),
+        );
+        self.opening = Some(OpeningProtocol {
+            path: path.to_string(),
+            telemetry,
+            then,
+            over_unsaved: self.carries_unsaved_mark(),
+            answer,
+        });
+        ctx.request_repaint();
+    }
+
+    /// Take the Protocol a worker has finished opening, if it has: called at the head of
+    /// [`MeridianApp::draw`] on each frame.
+    ///
+    /// Work made in the window while the open ran is not replaced unasked: an open that began
+    /// over no unsaved work and lands over some is asked for again through the close question,
+    /// as an open asked for now would be, and a window closing once its runs land refuses it.
+    fn poll_opening(&mut self, ctx: &egui::Context) {
+        let Some(opening) = self.opening.as_ref() else {
+            return;
+        };
+        let opened = match opening.answer.try_recv() {
+            Ok(opened) => opened,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the open stopped before it finished".to_string())
+            }
+        };
+        let Some(OpeningProtocol {
+            path,
+            telemetry,
+            then,
+            over_unsaved,
+            ..
+        }) = self.opening.take()
+        else {
+            return;
+        };
+        if opened.is_ok()
+            && (self.close_after_runs || (self.carries_unsaved_mark() && !over_unsaved))
+        {
+            self.notifications
+                .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+            let how = match telemetry {
+                ProtocolOpenTelemetry::User(how) => how,
+                ProtocolOpenTelemetry::Internal => crate::telemetry::events::OpenHow::Finder,
+            };
+            self.leave_open(
+                ctx,
+                crate::open_queue::OpenRequest::Path(PathBuf::from(path)),
+                how,
+            );
+            return;
+        }
+        self.land_protocol_open(ctx, &path, telemetry, opened);
+        self.after_open(ctx, &path, then);
+    }
+
+    /// What the caller of `path`'s open does once it has finished, opened or not.
+    fn after_open(&mut self, _ctx: &egui::Context, path: &str, then: AfterOpen) {
+        match then {
+            AfterOpen::Nothing => {}
+            AfterOpen::SayRest => {
+                if let crate::open_queue::Route::Existing(dir) =
+                    crate::open_queue::route(std::path::Path::new(path))
+                {
+                    self.say_rest_of_open(&dir);
+                }
+            }
+            AfterOpen::Launch => {
+                if self.front_door_is_live() {
+                    self.layout.live_mut().reopen_nothing();
+                }
+            }
+        }
+    }
+
+    /// An archive's Protocol, handed over with other files, says they were not opened now that
+    /// it has.
+    fn say_rest_of_open(&mut self, dir: &std::path::Path) {
+        if let Some(at) = self.rest_not_opened.iter().position(|(d, ..)| d == dir) {
+            let (_, what, others) = self.rest_not_opened.remove(at);
+            self.say_rest_not_opened(&what, others);
+        }
+    }
+
+    /// Take the document `path`'s open produced into the window and remember it, or raise the
+    /// banner that says why there is none: the half of [`Self::open_protocol_path`] after the
+    /// read, on the window's thread whichever thread read.
+    fn land_protocol_open(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        telemetry: ProtocolOpenTelemetry,
+        opened: Result<Boot, String>,
+    ) {
+        let banner = NotificationId::new(OPEN_PROTOCOL_BANNER);
+        let boot = match opened {
             Ok(boot) => boot,
             Err(e) => {
                 self.telemetry_open_how = crate::telemetry::events::OpenHow::Finder;
@@ -25727,9 +25987,42 @@ fn load_saved_chart(
         || chart.to_string_lossy().into_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
+    // Each small file the chart reads, by the name the chart gives it.
+    let small: Vec<String> = parsed
+        .spec
+        .data
+        .iter()
+        .filter_map(|(name, source)| match &source.kind {
+            brightfield_spec::ast::DataSourceKind::File(file) if !file.contains("://") => {
+                let file = std::path::Path::new(file);
+                let at = match &base {
+                    Some(base) if file.is_relative() => base.join(file),
+                    _ => file.to_path_buf(),
+                };
+                let bytes = std::fs::metadata(at).map_or(u64::MAX, |m| m.len());
+                (bytes <= crate::data_file::MATERIALISE_UNDER_BYTES).then(|| name.clone())
+            }
+            _ => None,
+        })
+        .collect();
     let mut live =
         crate::pipeline::LiveDashboard::load_parsed(parsed, Some(name), base.as_deref())?;
     live.set_names_charts(resolved.names_charts);
+    // A chart's marks each query its sources, and so does each frame's row count once it is
+    // drawn. Over a view on the file every one of those statements reads and parses the file
+    // again, so a small file is read once into the session before the first mark runs, as the
+    // generated dashboard's is (`crate::data_file`'s module header has the measurement). A copy
+    // DuckDB refuses leaves the view, and the chart draws off the file as it did.
+    for source in &small {
+        if let Err(e) = live.materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES)
+        {
+            eprintln!(
+                "warning: {}: drawing from the file directly, because {source} could not be \
+                 read into memory: {e}",
+                chart.display()
+            );
+        }
+    }
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.
