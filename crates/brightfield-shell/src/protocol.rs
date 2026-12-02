@@ -44,7 +44,7 @@
 //! [`crate::window::MeridianApp`] wires the document to the dock.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brightfield_protocol::contract::Outcome;
 use brightfield_protocol::contract::{SkipReason, StepState};
@@ -176,6 +176,9 @@ pub struct ProtocolInputs {
     /// Edits noticed between disk models and the adopted run record, and steps
     /// dragged stale downstream of them.
     pub edits: EditOverlay,
+    /// Folder holding the manifest when loaded from disk (`None` for in-memory
+    /// starts or empty documents).
+    pub manifest_dir: Option<PathBuf>,
 }
 
 impl ProtocolInputs {
@@ -216,6 +219,7 @@ impl ProtocolInputs {
             typed: BTreeMap::new(),
             model_joins: None,
             edits: EditOverlay::default(),
+            manifest_dir: None,
         }
     }
 
@@ -521,9 +525,11 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
         .map_err(|e| format!("protocol parse error: {e}"))?;
     let dir = Path::new(spec_path)
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     let mut inputs = inputs_from(&manifest, &sources);
+    inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.model_joins = ModelJoins::read(dir);
     inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
     Ok(inputs)
@@ -685,6 +691,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         typed: BTreeMap::new(),
         model_joins: None,
         edits: EditOverlay::default(),
+        manifest_dir: None,
     })
 }
 
@@ -783,6 +790,7 @@ fn inputs_from(
         typed: BTreeMap::new(),
         model_joins: None,
         edits: EditOverlay::default(),
+        manifest_dir: None,
     }
 }
 
@@ -1682,6 +1690,8 @@ pub struct ProtocolModel {
     typed: BTreeMap<StepId, Option<u64>>,
     /// See [`ProtocolInputs::model_joins`].
     model_joins: Option<ModelJoins>,
+    /// See [`ProtocolInputs::manifest_dir`].
+    manifest_dir: Option<PathBuf>,
     /// Which column the chart document has selected — a tile's, or a column
     /// of the table the dashboard draws no tile for — mirrored in from it each
     /// frame so the rail's highlight and the inspector's heading cannot name
@@ -1786,6 +1796,7 @@ impl ProtocolModel {
             folder_refused: inputs.folder_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
+            manifest_dir: inputs.manifest_dir,
             selected_column: None,
             column_pick: None,
             on_column_row: false,
@@ -3752,6 +3763,28 @@ impl ProtocolModel {
         )
     }
 
+    /// The folder holding the manifest this model was loaded from on disk, when
+    /// loaded offline (`None` for in-memory starts and empty documents).
+    #[must_use]
+    pub fn manifest_dir(&self) -> Option<&Path> {
+        self.manifest_dir.as_deref()
+    }
+
+    /// The producing step of the node the Step section describes when that step
+    /// is an operator step (`SeamKind::Op`). Returns `None` for SQL, command,
+    /// opaque, or external-input nodes, or when nothing is selected.
+    #[must_use]
+    pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+        let id = self.selected.as_ref().or(canvas_node)?;
+        let step = self.graph_collapsed.nodes.get(id)?.step.as_deref()?;
+        let seam = self
+            .graph_collapsed
+            .seams
+            .get(step)
+            .or_else(|| self.graph_full.seams.get(step))?;
+        matches!(seam.kind, SeamKind::Op { .. }).then_some(step)
+    }
+
     /// The four crumbs that place a view of `node`, which the window's title
     /// reads: the file `node`'s
     /// step read, the step's own name, `node`'s name and `view`.
@@ -4520,6 +4553,23 @@ pub struct ProtocolDoc {
     /// and cleared per frame by it for the reason
     /// [`ProtocolDoc::canvas_chips`] is.
     pub outline_chips: Vec<OutlineChipDrawn>,
+    /// What the Step section draws below the node's facts when the producing
+    /// step is an operator step. Written by the window each frame from
+    /// [`crate::operation::StepDescriptions`]; `None` for non-operator steps or
+    /// when no Protocol folder or runner backs the document.
+    pub step_values: Option<StepValuesView>,
+}
+
+/// The state of arc's `arc step describe` answer for the Step section's
+/// currently inspected operator step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StepValuesView {
+    /// Waiting on the worker thread running `arc step describe`.
+    Pending,
+    /// Arc answered with the step's values, reads and writes.
+    Ready(crate::operation::StepValues),
+    /// Arc refused the describe ask with this sentence.
+    Failed(String),
 }
 
 /// One **view chip on the graph** as it was drawn — which view of which node,
@@ -4855,6 +4905,7 @@ impl ProtocolDoc {
             returns_to: None,
             canvas_chips: Vec::new(),
             outline_chips: Vec::new(),
+            step_values: None,
         }
     }
 
@@ -4881,6 +4932,7 @@ impl ProtocolDoc {
             returns_to: None,
             canvas_chips: Vec::new(),
             outline_chips: Vec::new(),
+            step_values: None,
         }
     }
 
@@ -4936,6 +4988,7 @@ impl ProtocolDoc {
     pub fn open(&mut self, inputs: ProtocolInputs) {
         self.model = ProtocolModel::new(inputs, self.model.flow());
         self.canvas.invalidate();
+        self.step_values = None;
     }
 
     /// The identity of the raster this document would present right now.
@@ -6762,14 +6815,20 @@ impl Item<ProtocolDoc> for InspectorPane {
         let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
         // Shrunk to its content's height, since this is one section of the
         // inspector and the sections below it follow where it ends.
+        let step_values = doc.step_values.as_ref();
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
-            .show(ui, |ui| inspector_body(ui, &facts, mode, key_grammar_fed));
+            .show(ui, |ui| {
+                inspector_body(ui, &facts, step_values, mode, key_grammar_fed);
+            });
     }
 }
 
 /// The heading the Step section draws over a picked step's reason.
 pub const REASON_LABEL: &str = "Why";
+
+/// Muted line drawn in the Step section while `arc step describe` is in flight.
+pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
 
 /// Render the selected asset's fields with explainers.
 ///
@@ -6782,7 +6841,13 @@ pub const REASON_LABEL: &str = "Why";
 /// names `y` when it is fed, and drops the clause when it is not: this pane
 /// draws on a data-file window too, where no keystroke reaches the model,
 /// and a hint for a key that does nothing is worse than no hint.
-fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_grammar_fed: bool) {
+fn inspector_body(
+    ui: &mut egui::Ui,
+    facts: &InspectorFacts,
+    step_values: Option<&StepValuesView>,
+    mode: Mode,
+    key_grammar_fed: bool,
+) {
     let sem = semantic(mode.is_dark());
     ui.label(
         egui::RichText::new(&facts.label)
@@ -6934,6 +6999,30 @@ fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_gra
             "Why this step is degraded / opaque.",
             false,
         );
+    }
+
+    if let Some(step_values) = step_values {
+        match step_values {
+            StepValuesView::Pending => {
+                ui.add_space(spacing::SPACE_4);
+                ui.label(
+                    egui::RichText::new(ASKING_STEP_VALUES)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+            }
+            StepValuesView::Ready(values) => {
+                crate::step_values::draw_step_values(ui, values, mode);
+            }
+            StepValuesView::Failed(sentence) => {
+                ui.add_space(spacing::SPACE_4);
+                ui.label(
+                    egui::RichText::new(sentence)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.secondary)),
+                );
+            }
+        }
     }
 }
 
@@ -7672,7 +7761,7 @@ mod tests {
                     step.name
                 );
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    inspector_body(ui, &facts, Mode::Light, true);
+                    inspector_body(ui, &facts, None, Mode::Light, true);
                 });
                 let painted = painted_text(&output.shapes);
                 assert!(
@@ -7693,6 +7782,49 @@ mod tests {
         assert!(
             checked >= 10,
             "the door's Protocols have their steps: {checked}"
+        );
+    }
+
+    #[test]
+    fn inspector_body_draws_pending_and_failed_step_values() {
+        let facts = InspectorFacts {
+            present: true,
+            label: "build/out.parquet".to_string(),
+            address: "file.umap-step.build/out.parquet".to_string(),
+            kind: AssetKind::Dataset,
+            producing_step: Some("project".to_string()),
+            ..InspectorFacts::empty()
+        };
+        let ctx = egui::Context::default();
+        let pending = ctx.run_ui(egui::RawInput::default(), |ui| {
+            inspector_body(
+                ui,
+                &facts,
+                Some(&StepValuesView::Pending),
+                Mode::Light,
+                true,
+            );
+        });
+        let pending_texts = painted_text(&pending.shapes);
+        assert!(
+            pending_texts.iter().any(|t| t == ASKING_STEP_VALUES),
+            "pending state draws asking line: {pending_texts:?}"
+        );
+
+        let sentence = "step 'project' uses unknown operator 'not_an_operator'";
+        let failed = ctx.run_ui(egui::RawInput::default(), |ui| {
+            inspector_body(
+                ui,
+                &facts,
+                Some(&StepValuesView::Failed(sentence.to_string())),
+                Mode::Light,
+                true,
+            );
+        });
+        let failed_texts = painted_text(&failed.shapes);
+        assert!(
+            failed_texts.iter().any(|t| t == sentence),
+            "failed state draws arc's refusal sentence: {failed_texts:?}"
         );
     }
 

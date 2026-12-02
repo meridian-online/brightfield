@@ -12,9 +12,8 @@
 //! - a plain row otherwise, with lists and nested objects indented beneath
 //!   their key.
 //!
-//! Not yet wired into the inspector's Step section: a follow-up change connects
-//! [`draw_step_values`] to [`crate::operation::StepDescriptions`] in the
-//! inspector pane.
+//! Wired into the inspector's Step section through [`crate::protocol::StepValuesView`]
+//! and [`crate::operation::StepDescriptions`].
 
 use brightfield_workbench::chrome;
 use brightfield_workbench::subject::Tone;
