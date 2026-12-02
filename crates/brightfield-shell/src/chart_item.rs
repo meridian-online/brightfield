@@ -2227,12 +2227,16 @@ fn draw_normalise_switches(
 /// draws them.
 const REGIONS_STATES: [bool; 2] = [true, false];
 
-/// The word the regions switch puts on a state: the feature's own name for
-/// on, so the switch says what it is without a hover, and `off`, the word the
-/// spec carries, for off.
+/// The words the regions switch puts on a state: the feature's own name with
+/// `on` for on, so the switch says what it is without a hover, and `off`, the
+/// word the spec carries, for off.
+///
+/// On is `regions on` and not `regions` alone, because the pair then read as
+/// one phrase: a switch whose regions were on and drawn said `regions · off`,
+/// which a reader took for the state.
 fn regions_state_label(on: bool) -> &'static str {
     if on {
-        "regions"
+        "regions on"
     } else {
         "off"
     }

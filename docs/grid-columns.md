@@ -56,6 +56,10 @@ Every place the grid names a column - the compact and full column header bands o
 - **Unrun steps**: a step whose table is `NodeRows::NotReached` keeps its 128-row `GridPreview` in `rows`, and draws `list`, `charts`, and the wide side list from `preview_profile_stoppable` via `ColumnProfiles` with static preview bars, `brush_enabled: false`, and the notice `"Run the step to brush its columns"`. Dragging across a preview sparkline never creates a selection or mutates the background table.
 - **One tile per column, viewport-scoped for wide tables**: each column has one tile in `LiveDashboard`, drawn bare in `list` (`PlotAppearance::Sparkline`) and full in `charts` or an opened list line (`PlotAppearance::Full`), so a column's bins, scale and crossfilter selection can never diverge between them. On wide tables (over 24 columns), `PlotPlacement::{Hero, Tile, Skip}`, `Coordinator::apply_state_for`, and `LiveDashboard::mark_cache` compose and query only the plots on screen per brush, and `Profiler::profile_described` profiles wide tables in 64-column chunks.
 
+## The foot in a narrow pane
+
+The band under the grid holds the `where` and `order by` fields and, at its trailing end, the count of rows and columns. The fields come first: each keeps its word and at least 40 points after it (`FIELD_FLOOR` in `grid_foot.rs`), and the count takes what is left, cut short with an ellipsis, or is left out when nothing is left. Before this rule the count was laid out first at its full width and the words drawn wherever the room put them, so in a pane about 380 points wide `order by` was drawn into `14,132 rows · 24 columns`. The fields take typing and the count only reports, so the count gives way. `tests/text_ink_frame.rs` holds it in a 760-point window.
+
 ## Keeping a brush as a filter
 
 An active brush or selection on any chart over the grid (a column list sparkline, a chart row histogram, the wide side list, or a dashboard tile) can be promoted into the grid's footer `where` filter with **Keep as filter** (`keep-selection-as-filter`, bound to `Shift+W` in both Workspace and Grid contexts).
