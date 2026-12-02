@@ -1084,8 +1084,8 @@ pub struct SpineRow {
     pub lanes: Lanes,
     /// On a step row, what the step lacks against the open standard and how
     /// to fix it, one sentence per mark ([`StepMark::words`]). The row draws a
-    /// warning flag after its name and says these on hover. Empty on every
-    /// other row and on a step that meets the standard.
+    /// warning flag after its name and says these on hover. Empty on a row
+    /// that is not a step and on a step that meets the standard.
     pub marks: Vec<String>,
 }
 
@@ -4825,7 +4825,8 @@ pub struct SpineRowDrawn {
     pub fold_rect: Option<egui::Rect>,
     /// Where a step row drew its warning flag, after its name: the step lacks
     /// something against the open standard ([`SpineRow::marks`]), and hovering
-    /// the row says what and how to fix it. `None` on every other row.
+    /// the row says what and how to fix it. `None` on a row with no marks
+    /// (`an_unmarked_hand_written_protocol_draws_no_flag`).
     pub flag: Option<egui::Rect>,
     /// Which band it belongs to.
     pub role: SpineRole,
@@ -6354,7 +6355,8 @@ fn spine_row(
 /// it, the same treatment as a graph node's issue badge, and the marks' words
 /// on hover over the whole row, so the flag says why rather than only that.
 ///
-/// `None`, with nothing drawn, when the row leaves no room after the name.
+/// `None` when the row leaves no room after the name, and then the flag is
+/// not drawn.
 fn step_row_flag(
     ui: &egui::Ui,
     rect: egui::Rect,
