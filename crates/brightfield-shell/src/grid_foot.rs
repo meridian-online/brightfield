@@ -27,7 +27,8 @@
 //! keeps nothing.
 //!
 //! **Enter applies** the text as the document's grid view
-//! ([`ChartDoc::apply_grid_view`]), and writes no file. The field carries a dot
+//! ([`ChartDoc::apply_grid_view`]), and writes no file. Cmd+Enter does the
+//! same, as it keeps a statement typed on the statement form. The field carries a dot
 //! while its text is in no file, and the window's unsaved mark and its close
 //! question cover the view as they cover a chart edit. Save records the view
 //! through arc as a generated step (see [`crate::operation`]). An emptied field
@@ -870,10 +871,9 @@ pub fn count_text(rows: u64, columns: usize, under_selection: bool) -> String {
 /// `columns` at the trailing end.
 ///
 /// The field being edited is tried against the step after each edit, which is
-/// how the grid follows it. A press on the `where` field while neither field is
-/// edited opens it with its applied text. The field losing the keyboard to
-/// anything but Enter or Esc, which the window takes first, puts it back as
-/// Esc does.
+/// how the grid follows it. A press on a field that is not being edited opens
+/// it with its applied text. The field losing the keyboard to anything but
+/// Enter or Esc, which the window takes first, puts it back as Esc does.
 ///
 /// With `fixed`, the band is read-only: it is the band of a generated step's
 /// preview, so each field shows the text given, neither takes the keyboard nor
@@ -993,14 +993,12 @@ pub fn foot_band(
             egui::pos2(to, rect.bottom()),
         );
         let editing = fixed.is_none() && state.asking.as_ref().is_some_and(|a| a.field == field);
-        // The order field takes typing only once a key has opened it; a press
-        // opens the condition field, unless a recorded condition is held or
-        // the band is read-only.
-        let interactive = editing
-            || (fixed.is_none()
-                && field == FootField::Where
-                && state.asking.is_none()
-                && !condition_held);
+        // A press opens either field, the one beside a field being edited
+        // included, which then goes back as Esc puts it. The condition field
+        // does not open while a recorded condition is held, and neither does
+        // while the band is read-only.
+        let interactive =
+            editing || (fixed.is_none() && !(field == FootField::Where && condition_held));
 
         let mut child = ui.new_child(
             egui::UiBuilder::new()

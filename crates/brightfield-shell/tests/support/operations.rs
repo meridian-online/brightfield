@@ -299,6 +299,40 @@ impl OpWindow {
         Self::open_in(self.tmp.clone(), &self.fixture)
     }
 
+    /// A second window on the Protocol Brightfield made for this one's data
+    /// file, opened from its folder as the front door's row opens it.
+    pub fn reopen_own_protocol(&self) -> Self {
+        use_own_preview_gate_on_this_thread();
+        let dir = self
+            .app
+            .own_protocol()
+            .map(|protocol| protocol.dir.clone())
+            .expect("a Protocol of Brightfield's own");
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+                .running_with(Some(runner())),
+            ctx: egui::Context::default(),
+            texts: Vec::new(),
+            text_rects: Vec::new(),
+            answered: Vec::new(),
+            fixture: self.fixture.clone(),
+            time: 0.0,
+            screen_height: 900.0,
+            tmp: self.tmp.clone(),
+        };
+        win.settle();
+        win.app
+            .open_queue()
+            .push(brightfield_shell::open_queue::OpenRequest::Path(dir));
+        win.settle();
+        assert!(
+            win.app.own_protocol().is_some(),
+            "the folder did not open as a Protocol of Brightfield's own: {}",
+            win.banners()
+        );
+        win
+    }
+
     fn open_in(tmp: std::rc::Rc<TempDir>, fixture: &str) -> Self {
         use_own_preview_gate_on_this_thread();
         let data = tmp.path().join(fixture);

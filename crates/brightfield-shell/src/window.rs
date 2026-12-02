@@ -8501,6 +8501,10 @@ impl MeridianApp {
         self.reconcile_canvas_holds();
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
+        // The Outline lists the columns of a step's preview while the grid
+        // shows one over a table the window does not hold.
+        let previewed = self.previewed_step_columns();
+        self.protocol.doc.model.set_previewed_columns(previewed);
         // …and the open places, from the latch just reconciled: the place the
         // canvas shows is added once and made current.
         self.sync_places();
@@ -13230,6 +13234,8 @@ impl MeridianApp {
     /// **Enter and Esc for the field of the grid's foot row being edited**,
     /// ahead of every other handler of either key: Enter asks the band to
     /// apply the field's text as the grid's view and Esc puts the field back.
+    /// Cmd+Enter keeps the text as Enter does, as it keeps a statement on the
+    /// statement form, so the chord is the field's here and runs nothing.
     /// Both take the keyboard from the field. Esc has already taken it by the time this runs
     /// (egui lets go of the focused widget on Esc as the frame begins), which
     /// is why the keys are read here rather than in the field's own draw: a
@@ -13250,8 +13256,10 @@ impl MeridianApp {
             // key opened it, and on the pane it was on.
             self.restore_rail_after_ask();
             ctx.request_repaint();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-            && self.charts.doc.foot_press_enter()
+        } else if ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Enter)
+                || i.consume_key(Modifiers::COMMAND, Key::Enter)
+        }) && self.charts.doc.foot_press_enter()
         {
             // Applied by the band's draw, after the field has taken the
             // frame's own typing — see `ChartDoc::foot_press_enter`.
@@ -13700,6 +13708,20 @@ impl MeridianApp {
             instead.push((
                 brightfield_keys::Need::Condition(Condition::RowsFitASheet),
                 format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+            ));
+        }
+
+        // A field of the grid's foot row being edited narrows or sorts the
+        // rows as a preview, which is not a change: with nothing else to
+        // save, Save says so and how the preview is kept.
+        if let Some((field, _)) = self.charts.doc.foot_asking() {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::UnsavedWork),
+                format!(
+                    "Nothing to save: the {} in the grid's foot row is a preview. Enter keeps \
+                     it, and Save then records it as a step.",
+                    field.word()
+                ),
             ));
         }
 
@@ -18629,11 +18651,75 @@ impl MeridianApp {
                     }
                     OneSourceOpenKind::Reopen => {
                         self.record_telemetry_file_opened(&source_path);
+                        self.front_the_last_recorded_step();
                     }
                     OneSourceOpenKind::Reload => {}
                 }
             }
             Err(e) => self.say_open_failed(ctx, &dir, e),
+        }
+    }
+
+    /// The columns of the step's preview the grid shows, while the canvas is on the grid of a
+    /// node other than the held table and the preview has been read, with that node: a kept or
+    /// recorded step that no run has made. `None` otherwise, a statement being typed included, whose rows
+    /// are not a node's.
+    fn previewed_step_columns(&self) -> Option<(AssetId, Vec<String>)> {
+        let CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } = &self.canvas_holds
+        else {
+            return None;
+        };
+        if self.protocol.doc.model.table() == Some(node) {
+            return None;
+        }
+        let preview = self.charts.doc.grid_preview().filter(|p| !p.is_typed())?;
+        let columns = preview
+            .page()?
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        Some((node.clone(), columns))
+    }
+
+    /// **Put the table of the last step recorded over the Protocol's table in the grid**,
+    /// selected on the spine. A Protocol opened again shows the dashboard over its loaded table
+    /// otherwise, which reads none of the steps recorded since, so a column renamed or a row
+    /// filtered in the last session looks lost. With no such step the canvas stays as the open
+    /// left it.
+    ///
+    /// A step counts when it reads the loaded table or a step that counts. One that reads no
+    /// table of the Protocol's, as the step that brings the bundled countries for a map does
+    /// not, is not work on the table and is not put in front.
+    fn front_the_last_recorded_step(&mut self) {
+        let model = &mut self.protocol.doc.model;
+        let Some(generated) = model.generated() else {
+            return;
+        };
+        let mut from_the_table = vec![generated.root_table.to_lowercase()];
+        let mut last = None;
+        for step in &generated.steps {
+            if step
+                .reads
+                .iter()
+                .any(|read| from_the_table.contains(&read.to_lowercase()))
+            {
+                from_the_table.push(step.name.to_lowercase());
+                last = Some(step.name.clone());
+            }
+        }
+        let Some(last) = last else {
+            return;
+        };
+        model.select_step_table(&last);
+        if let Some(node) = model.node_of_step_table(&last).cloned() {
+            self.canvas_holds = CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            };
         }
     }
 

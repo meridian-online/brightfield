@@ -458,6 +458,36 @@ fn cmd_s_with_nothing_pending_writes_nothing() {
     assert_eq!(modification_times(&win.dir()), before);
 }
 
+/// **Cmd+S with nothing to save says so in plain words**, and with a field of the grid's foot row
+/// being edited it says the rows are a preview and how the preview is kept.
+#[test]
+fn cmd_s_with_nothing_to_save_says_what_stands() {
+    use brightfield_keys::Availability;
+    use brightfield_shell::grid_foot::FootField;
+
+    let mut win = Window::opened("cmd_s_says");
+    let nothing = "Nothing to save: every change is saved.";
+    assert_eq!(
+        win.app.availability_of("save-protocol"),
+        Some(Availability::Missing(nothing.to_owned()))
+    );
+    win.cmd_s();
+    assert_eq!(win.app.menu_said(), Some(nothing));
+
+    win.app
+        .chart_doc_mut()
+        .foot_offer(FootField::Where, CONDITION.to_owned());
+    win.settle();
+    let Some(Availability::Missing(preview)) = win.app.availability_of("save-protocol") else {
+        panic!("a previewed condition is not a change to save");
+    };
+    assert_eq!(
+        preview,
+        "Nothing to save: the where in the grid's foot row is a preview. Enter keeps it, and \
+         Save then records it as a step."
+    );
+}
+
 #[test]
 fn cmd_s_on_a_one_source_protocol_shows_the_step_on_the_spine() {
     let mut win = Window::opened("cmd_s_spine");

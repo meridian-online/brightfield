@@ -240,3 +240,95 @@ fn rename_column_says_the_refusal_and_keeps_nothing() {
     assert!(win.kept().is_empty(), "{:?}", win.kept());
     assert_eq!(win.snapshot(), before);
 }
+
+/// The label of the table the window's activities are offered for.
+fn table_in_focus(win: &OpWindow) -> Option<String> {
+    let focus = win.app.node_in_focus()?;
+    let node = focus.table()?;
+    win.app.protocol_model().label_of(node).map(str::to_owned)
+}
+
+/// The names the Outline lists under the spine.
+fn outline_columns(win: &OpWindow) -> Vec<String> {
+    win.app
+        .protocol_model()
+        .column_rows()
+        .into_iter()
+        .map(|row| row.label)
+        .collect()
+}
+
+/// **A Protocol of one data file opened again shows its last recorded step's
+/// table**, with the renamed column in the grid and in the Outline beside it,
+/// so a rename saved in the last session is in front and not behind a
+/// dashboard over the table before it.
+#[test]
+fn a_saved_rename_is_in_front_when_its_protocol_opens_again() {
+    let mut win = OpWindow::on_own_protocol(SAMPLE);
+    rename_with_key(&mut win, "house_age");
+    win.type_keys("age");
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    let kept = win.kept();
+    assert_eq!(kept.len(), 1, "{:?}", win.said());
+    let step = kept[0].name.clone();
+    win.save()
+        .unwrap_or_else(|e| panic!("the Save records: {e}"));
+
+    let mut again = win.reopen_own_protocol();
+    again.wait_for_preview();
+    assert_eq!(table_in_focus(&again).as_deref(), Some(step.as_str()));
+    let outline = outline_columns(&again);
+    assert!(
+        outline.contains(&"age".to_owned()) && !outline.contains(&"house_age".to_owned()),
+        "the Outline lists the table before the rename: {outline:?}"
+    );
+}
+
+/// **The Outline beside the renamed table's grid lists the column by its new
+/// name**, as the grid does: from the step's preview once it is saved, and
+/// from the table a run makes after one.
+#[test]
+fn the_outline_follows_a_saved_rename_once_it_has_run() {
+    let mut win = OpWindow::on_own_protocol(SAMPLE);
+    rename_with_key(&mut win, "house_age");
+    win.type_keys("age");
+    win.settle_reads();
+    win.key(egui::Key::Enter);
+    let step = win.kept()[0].name.clone();
+    // Kept and not saved: the Outline lists the kept step's columns.
+    win.wait_for_preview();
+    assert_eq!(outline_columns(&win), win.grid_columns());
+    win.save()
+        .unwrap_or_else(|e| panic!("the Save records: {e}"));
+    // Saved and not run: the grid shows the step's preview, and the Outline
+    // lists the preview's columns.
+    win.wait_for_preview();
+    assert!(win.app.chart_doc().grid_preview().is_some());
+    let previewed = outline_columns(&win);
+    assert_eq!(previewed, win.grid_columns());
+    assert!(previewed.contains(&"age".to_owned()), "{previewed:?}");
+
+    win.key_with(egui::Key::Enter, egui::Modifiers::COMMAND);
+    assert!(
+        win.app.run_in_progress(),
+        "cmd-enter did not start a run: {:?} {}",
+        win.app.menu_said(),
+        win.banners()
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while win.app.run_outstanding() {
+        assert!(std::time::Instant::now() < deadline, "the run did not land");
+        win.run(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    win.settle();
+    win.wait_for_preview();
+
+    assert_eq!(table_in_focus(&win).as_deref(), Some(step.as_str()));
+    let outline = outline_columns(&win);
+    assert!(
+        outline.contains(&"age".to_owned()) && !outline.contains(&"house_age".to_owned()),
+        "the Outline lists the table before the rename: {outline:?}"
+    );
+}
