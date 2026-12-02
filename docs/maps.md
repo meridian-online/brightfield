@@ -86,6 +86,10 @@ Performance is pinned by `crates/brightfield-engine/tests/geo_key_timing.rs`: ov
 
 Below any `geo` plot whose table has a `GeometryKey` and `source_column`, `LiveDashboard::count_unmatched` calls `Session::unmatched(table, key, source_column)` once per load (cached until reload so gestures do not rescan the table). It counts rows with a null key across the whole table and returns the top five unmatched values ordered by row count descending, ties by value ascending. `chart_item.rs` draws `"{rows} rows not drawn: {v1} {n1}, ..."` in caption type below the plot, ignoring the page's selection (because it reports join coverage, not brush state) and hiding when `rows == 0`.
 
+### A colour legend beside a map
+
+A map keeps its shape, so a projected plot in a box taller than the map needs draws the map centred, with empty space above and below it. A colour legend at the plot's right gives up a band of the box (`legend::carve_right`), and the band starts level with the map's top rather than the box's (`legend::map_top`, applied in `pipeline.rs`), so the legend stands beside the map it describes and not alone in the space above it. The map's top is where its data's northern or southern edge lands through the projection and the plot's fitted y scale, sampled along the edge so a curved projection's bowed parallels are read too. `tests/shelf_edit.rs` (`a_maps_legend_starts_level_with_the_top_of_the_map`) holds it.
+
 ## `log` and `quantile` colour scales
 
 `log` and `quantile` are drawn colour scales in `crates/brightfield-spec/src/layout.rs` (`DRAWN_COLOUR_SCALES`) with their own render scales and legends (`crates/brightfield-render/src/{scale,legend}.rs`):

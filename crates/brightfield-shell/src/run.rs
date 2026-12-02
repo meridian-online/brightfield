@@ -713,7 +713,7 @@ fn arc_command(program: &Path, dir: &Path, args: &[&str]) -> Command {
 }
 
 /// The DuckDB CLI that [`crate::protocol::load_protocol_through_arc`] gives arc
-/// to read a Protocol's SQL: the same executable [`arc_command`] passes under
+/// to read a Protocol's SQL: the same executable `arc_command` passes under
 /// [`ENGINE_ENV`] when staged beside this binary, or an explicit [`ENGINE_ENV`]
 /// from the environment. `None` when neither is set, leaving arc to check
 /// `duckdb` on `PATH` and fall back to sqlparser-rs when no DuckDB 2 answers.

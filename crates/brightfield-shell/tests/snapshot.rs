@@ -190,3 +190,178 @@ fn four_square_dark_snapshot() {
     let image = capture_four_square(Mode::Dark, "four_square_dark");
     egui_kittest::image_snapshot(&image, "four_square_dark");
 }
+
+#[path = "support/operations.rs"]
+mod operations;
+
+use brightfield_shell::inspector::Section;
+use brightfield_shell::protocol::SpineRole;
+
+/// The window an operator step's values are photographed in: the width the
+/// operation harness draws at, and tall enough that the Step section's values,
+/// reads and writes all stand inside the inspector rail.
+const STEP_VALUES_WINDOW: (f32, f32) = (1440.0, 1600.0);
+
+/// One frame's pointer move and primary click at `at`.
+fn click_frame(at: egui::Pos2) -> Vec<egui::Event> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    vec![egui::Event::PointerMoved(at), button(true), button(false)]
+}
+
+/// The frames that select what the `project` step makes on the `umap-step`
+/// fixture, and, when `narrow`, then drag the inspector rail's edge past its
+/// floor, so the rail rests at its minimum width.
+///
+/// Read off a probe window of the same size, which takes the same clicks and
+/// drag, so the frames land where the capture's window draws the same rows.
+fn step_values_script(narrow: bool) -> Vec<Vec<egui::Event>> {
+    let settle = || vec![Vec::new(), Vec::new(), Vec::new()];
+    let mut win = operations::OpWindow::on_offline_protocol_folder("umap-step")
+        .with_height(STEP_VALUES_WINDOW.1);
+    let mut script = Vec::new();
+    if !win.app.graph_on_canvas() {
+        let chip = win
+            .app
+            .spine_rows()
+            .iter()
+            .find_map(|r| r.chip)
+            .expect("the spine's head drew its graph chip")
+            .rect
+            .center();
+        script.push(click_frame(chip));
+        script.extend(settle());
+        win.graph_to_canvas();
+    }
+    let rows = win.rows();
+    let step = rows
+        .iter()
+        .position(|r| r.role == SpineRole::Step && r.label == "project")
+        .expect("the project step's row");
+    let made = rows[step + 1..]
+        .iter()
+        .find(|r| r.role == SpineRole::Asset)
+        .expect("the row of what project makes")
+        .rect
+        .center();
+    script.push(click_frame(made));
+    script.extend(settle());
+    win.select_made_by("project");
+    assert!(
+        win.app
+            .inspector_sections()
+            .iter()
+            .any(|(section, open)| *section == Section::Step && *open),
+        "the Step section is open over the node: {:?}",
+        win.app.inspector_sections()
+    );
+
+    if narrow {
+        let rail = win
+            .app
+            .region_rect(brightfield_workbench::arrangement::INSPECTOR_RAIL)
+            .expect("the inspector rail is drawn");
+        // The rail stands on the right, so its edge is its left side; well
+        // past the floor, so what stops the drag is the floor.
+        let grab = egui::pos2(rail.left(), rail.center().y);
+        let to = egui::pos2(rail.right() - 100.0, rail.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        script.extend([
+            vec![egui::Event::PointerMoved(grab)],
+            vec![egui::Event::PointerMoved(grab), button(grab, true)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![egui::Event::PointerMoved(to), button(to, false)],
+        ]);
+        script.extend(settle());
+    }
+    script
+}
+
+/// **The `umap-step` window with what `project` makes selected, its Step
+/// section showing arc's answer for the step's values**, captured through the
+/// crate's headless path in `mode`. `narrow` drags the inspector rail to its
+/// minimum width first.
+fn capture_step_values(mode: Mode, narrow: bool, name: &str) -> image::RgbaImage {
+    let script = step_values_script(narrow);
+    let dir = tempfile::Builder::new()
+        .prefix("bf-step-values-")
+        .tempdir()
+        .expect("a temp folder for the Protocol");
+    let from = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/umap-step");
+    operations::copy_tree(&from, dir.path());
+    let manifest = dir.path().join("arcform.yaml");
+    let inputs = brightfield_shell::protocol::load_protocol_offline(&manifest.to_string_lossy())
+        .expect("the offline Protocol loads");
+    let boot = brightfield_shell::window::Boot::protocol(
+        inputs,
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    );
+    let out =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
+    std::fs::create_dir_all(out.parent().expect("a parent")).expect("the capture's folder");
+    // What arc answered: `Ok` once the values are in, `Err` with arc's
+    // sentence when it refused, so a refusal fails here and not as a pixel diff.
+    let mut answered: Option<Result<(), String>> = None;
+    let (w, h) = brightfield_shell::capture::capture_png_awaiting(
+        boot,
+        brightfield_shell::startup::default_layout(),
+        mode,
+        1.0,
+        STEP_VALUES_WINDOW,
+        &out,
+        script,
+        |app| app.set_runner(Some(operations::runner())),
+        |app| match app.step_values_view() {
+            // Nothing selected yet, so nothing to wait on.
+            None => true,
+            Some(brightfield_shell::protocol::StepValuesView::Pending) => false,
+            Some(brightfield_shell::protocol::StepValuesView::Ready(_)) => {
+                answered = Some(Ok(()));
+                true
+            }
+            Some(brightfield_shell::protocol::StepValuesView::Failed(sentence)) => {
+                answered = Some(Err(sentence.clone()));
+                true
+            }
+        },
+    )
+    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
+    assert!(w > 0 && h > 0, "{name}: empty capture");
+    match answered {
+        Some(Ok(())) => {}
+        Some(Err(sentence)) => panic!("{name}: arc refused to describe the step: {sentence}"),
+        None => panic!("{name}: the Step section never held arc's answer"),
+    }
+    image::open(&out)
+        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
+        .to_rgba8()
+}
+
+#[test]
+fn step_values_light_snapshot() {
+    let image = capture_step_values(Mode::Light, false, "step_values_light");
+    egui_kittest::image_snapshot(&image, "step_values_light");
+}
+
+#[test]
+fn step_values_dark_snapshot() {
+    let image = capture_step_values(Mode::Dark, false, "step_values_dark");
+    egui_kittest::image_snapshot(&image, "step_values_dark");
+}
+
+#[test]
+fn step_values_narrow_snapshot() {
+    let image = capture_step_values(Mode::Light, true, "step_values_narrow");
+    egui_kittest::image_snapshot(&image, "step_values_narrow");
+}

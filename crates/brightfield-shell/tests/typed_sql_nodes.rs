@@ -19,7 +19,7 @@ use brightfield_shell::generated::{
     StepEffect,
 };
 use brightfield_shell::one_step::OneStepProtocol;
-use brightfield_shell::protocol::{ProtocolModel, SpineMarker, SpineRole};
+use brightfield_shell::protocol::{ProtocolModel, SpineMarker, SpineRole, SpineRow};
 use brightfield_shell::starts;
 use brightfield_shell::typed_sql::TypedStep;
 use brightfield_shell::window::{Boot, MeridianApp};
@@ -149,6 +149,45 @@ fn a_typed_step_and_its_table_stand_at_the_spines_foot_marked_not_recorded() {
             .node_of_step_table("california_housing_sql_by_house_age")
             .unwrap()
     ));
+}
+
+/// **A typed step is listed by its kind, so it and its table do not read as one
+/// name twice.** The step's table takes the step's name, and the spine lists a
+/// step above the table it makes, so a row for each by name read as the same
+/// entry listed twice. The step's row says `sql`, as the load step's says
+/// `load` above its table, and keeps its name as the row's identity.
+#[test]
+fn a_typed_step_named_as_its_table_is_listed_by_its_kind() {
+    let name = "california_housing_sql";
+    let model = ProtocolModel::new(
+        source()
+            .inputs_with_typed(&[typed(
+                name,
+                "SELECT * FROM california_housing",
+                &["california_housing"],
+            )])
+            .unwrap(),
+        Flow::Vertical,
+    );
+    let spine = model.spine();
+    let step = spine
+        .iter()
+        .position(|r| r.role == SpineRole::Step && r.label == name)
+        .expect("the typed step has a row");
+    assert_eq!(spine[step].shown(), "sql");
+    assert_eq!(
+        (spine[step + 1].role, spine[step + 1].shown()),
+        (SpineRole::Asset, name),
+        "the table the step makes stands under it under the name"
+    );
+    for pair in spine.windows(2) {
+        assert_ne!(
+            pair[0].shown(),
+            pair[1].shown(),
+            "two rows running down the spine read the same: {:?}",
+            spine.iter().map(SpineRow::shown).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]

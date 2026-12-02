@@ -199,6 +199,7 @@ pub mod ribbon;
 pub mod run;
 pub mod share_dialog;
 pub mod share_door;
+pub mod share_menu;
 pub mod share_protocol;
 pub mod shelf;
 pub mod shelf_edit;

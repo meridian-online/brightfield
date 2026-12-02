@@ -2450,6 +2450,10 @@ struct TopBar {
     run_rect: Option<egui::Rect>,
     /// Whether Run was taken.
     run: bool,
+    /// The Share button's rect, on a frame that drew it.
+    share_rect: Option<egui::Rect>,
+    /// Whether the Share button was taken.
+    share: bool,
     /// The activity area's rect, on a frame that drew it.
     activity_rect: Option<egui::Rect>,
     /// Whether the activity area was clicked.
@@ -2544,6 +2548,11 @@ enum Overlay {
     /// bringing small outside files in, refuses blockers, and gates Save on a
     /// current run ([`crate::share_dialog`]).
     ShareProtocol(Box<crate::share_dialog::ShareDialogState>),
+    /// The Share menu, anchored below the title band's Share button: the
+    /// selected node's section and the Protocol's ([`crate::share_menu`]).
+    /// A menu rather than a modal, so it draws no scrim, but it holds the
+    /// modal slot so no bare key reaches the grammar under it.
+    ShareMenu(crate::share_menu::ShareMenu),
 }
 
 /// Where the first launch's default-app question stands in this launch.
@@ -3313,7 +3322,11 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         }),
         "cmd-n" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)),
         "cmd-," => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)),
-        "cmd-s" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)),
+        // egui's key match lets an ⌥ the pattern leaves out through, and ⌘⌥S is Share's.
+        "cmd-s" => ctx.input_mut(|i| !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::S)),
+        "cmd-alt-s" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::S))
+        }
         "cmd-q" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)),
         // egui's key match lets a Shift the pattern leaves out through, and
         // ⇧F2 is Rename chart's.
@@ -4447,6 +4460,11 @@ pub struct MeridianApp {
     choose_rect: Option<egui::Rect>,
     /// Where the title band drew Run on the last frame.
     run_rect: Option<egui::Rect>,
+    /// Where the title band drew the Share button on the last frame.
+    share_rect: Option<egui::Rect>,
+    /// The Share menu's rows as it drew them on the last frame it was open,
+    /// each verb with its rect: a test hook, cleared when the menu closes.
+    share_menu_drawn: Vec<(&'static str, egui::Rect)>,
     /// Where the title band drew the activity area on the last frame.
     activity_rect: Option<egui::Rect>,
     /// What the activity area said the last time it was drawn, and how wide that drew. The band
@@ -4549,6 +4567,9 @@ pub struct MeridianApp {
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
+    /// The `share` keystroke token, read off the registry at boot — same rule
+    /// as [`Self::home_binding`].
+    share_binding: Option<&'static str>,
     /// The `copy-chart-picture` and `export-chart-picture` keystroke tokens,
     /// read off the registry at boot — same rule as [`Self::home_binding`].
     picture_bindings: [(Option<&'static str>, &'static str); 2],
@@ -5108,6 +5129,8 @@ impl MeridianApp {
             refusal_asked: Vec::new(),
             choose_rect: None,
             run_rect: None,
+            share_rect: None,
+            share_menu_drawn: Vec::new(),
             activity_rect: None,
             activity_measured: None,
             location_pick_requested: false,
@@ -5181,6 +5204,10 @@ impl MeridianApp {
             run_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == RUN_PROTOCOL)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            share_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == crate::share_menu::SHARE)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             undo_binding: brightfield_keys::registry()
                 .iter()
@@ -7192,6 +7219,12 @@ impl MeridianApp {
         self
     }
 
+    /// [`Self::running_with`] on a window already built, for a capture, which
+    /// builds its own window and hands it to its caller by reference.
+    pub fn set_runner(&mut self, runner: Option<crate::run::Runner>) {
+        self.runner = runner;
+    }
+
     /// **Answer this window's grant asks with `asker` in place of the panel**: a test's stand-in,
     /// which is told the folder the panel would open on and the sentence it would show, and
     /// answers the folder chosen or `None` for a cancel. What it answers is granted as a panel's
@@ -7870,6 +7903,13 @@ impl MeridianApp {
         crate::inspector::toggle_section(section, &self.inspector_drawn, &mut self.inspector_open);
     }
 
+    /// What the Step section holds of arc's answer for the inspected operator
+    /// step's values: `None` when the section shows no operator step.
+    #[must_use]
+    pub fn step_values_view(&self) -> Option<&crate::protocol::StepValuesView> {
+        self.protocol.doc.step_values.as_ref()
+    }
+
     /// The inspector's sections as the last frame drew them, top to bottom,
     /// each with whether it was open. Empty while the rail is collapsed.
     #[must_use]
@@ -8544,6 +8584,7 @@ impl MeridianApp {
         self.navigator_key(&ctx);
         // The run, on the same gate: a window verb, wherever focus is.
         self.run_key(&ctx);
+        self.share_key(&ctx);
         // The ribbon's tabs and collapse, on the same gate.
         self.ribbon_keys(&ctx);
         // Their key tips, while ⌥ alone is held, on the same gate and off while an operation's
@@ -8717,6 +8758,7 @@ impl MeridianApp {
             self.open_queue.ask_verb(choice);
         }
         self.run_rect = bar.run_rect;
+        self.share_rect = bar.share_rect;
         if let Some((said, width)) = bar.activity_said.take() {
             if bar.activity_rect.is_none() {
                 // Measured unseen: run the pass again with the width known, so the frame shown
@@ -10775,6 +10817,19 @@ impl MeridianApp {
                 self.teach_for_verb(&ctx, RUN_PROTOCOL, dispatch);
             }
         }
+        // The Share button opens the menu, and closes it when it is open: a press on the anchor
+        // is the button's to answer, not the menu's to dismiss.
+        if bar.share {
+            if matches!(self.overlay, Some(Overlay::ShareMenu(_))) {
+                self.overlay = None;
+                self.share_menu_drawn.clear();
+                ctx.request_repaint();
+            } else {
+                let dispatch = self.dispatch_context();
+                self.open_share_menu(&ctx);
+                self.teach_for_verb(&ctx, crate::share_menu::SHARE, dispatch);
+            }
+        }
         if bar.activity {
             let dispatch = self.dispatch_context();
             self.open_ledger_on(LOG);
@@ -11241,6 +11296,20 @@ impl MeridianApp {
         }
     }
 
+    /// Open the Share menu if the registry's `share` keystroke is down this
+    /// frame. Gated exactly as [`Self::home_key`] is.
+    fn share_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.share_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, crate::share_menu::SHARE)
+        {
+            self.answered(crate::share_menu::SHARE);
+            self.open_share_menu(ctx);
+        }
+    }
+
     /// Select a ribbon tab, or collapse or open the ribbon, if one of the
     /// ribbon verbs' keystrokes is down this frame. Gated exactly as
     /// [`Self::home_key`] is, so ⌥ typed into a text field stays the field's.
@@ -11424,6 +11493,11 @@ impl MeridianApp {
         if longname == RUN_PROTOCOL {
             if let Some(run) = self.run_rect {
                 return Some(run);
+            }
+        }
+        if longname == crate::share_menu::SHARE {
+            if let Some(share) = self.share_rect {
+                return Some(share);
             }
         }
         if let Some((_, rect)) = self
@@ -13891,6 +13965,7 @@ impl MeridianApp {
     fn overlay_ui(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let Some(mut overlay) = self.overlay.take() else {
             self.share_dialog_drawn = None;
+            self.share_menu_drawn.clear();
             return;
         };
         let mut close;
@@ -13914,6 +13989,9 @@ impl MeridianApp {
         let mut share_managed_datasets = false;
         if !matches!(overlay, Overlay::ShareProtocol(_)) {
             self.share_dialog_drawn = None;
+        }
+        if !matches!(overlay, Overlay::ShareMenu(_)) {
+            self.share_menu_drawn.clear();
         }
         match &mut overlay {
             Overlay::Palette(picker) => {
@@ -14243,6 +14321,24 @@ impl MeridianApp {
                     None
                 };
                 close = default_app_answer.is_some();
+            }
+            Overlay::ShareMenu(menu) => {
+                let picked = self.share_menu_ui(ctx, menu);
+                close = picked.dismissed;
+                if let Some(longname) = picked.inner {
+                    close = true;
+                    self.share_menu_drawn.clear();
+                    let dispatch = self.dispatch_context();
+                    self.apply(
+                        ctx,
+                        graph_on_canvas,
+                        vec![Request::Verb(Verb::new(longname))],
+                    );
+                    self.teach_for_verb(ctx, longname, dispatch);
+                }
+                if close {
+                    self.share_menu_drawn.clear();
+                }
             }
             Overlay::ShareProtocol(state) => {
                 let title = format!("Share {}", state.plan.name);
@@ -15825,6 +15921,7 @@ impl MeridianApp {
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
             Overlay::ShareProtocol(_) => "share-protocol",
+            Overlay::ShareMenu(_) => "share-menu",
         })
     }
 
@@ -16021,6 +16118,14 @@ impl MeridianApp {
                 _ => None,
             },
         });
+        // Share, beside Run on every Protocol, opening the Share menu below it.
+        let share = (!door).then(|| TitleRun {
+            key: self.keycap_of(crate::share_menu::SHARE),
+            reason: match self.availability_of(crate::share_menu::SHARE) {
+                Some(brightfield_keys::Availability::Missing(reason)) => Some(reason),
+                _ => None,
+            },
+        });
         let activity = if door { None } else { self.activity() };
         // The width the area drew at while it said what it says now; nothing for words it has
         // not drawn, which are drawn to be measured.
@@ -16159,6 +16264,19 @@ impl MeridianApp {
                 bar.run = drawn.clicked;
                 bar.controls
                     .push(chrome::NamedControl::labelled(drawn.rect, RUN_LABEL));
+                right = drawn.rect.left() - spacing::SPACE_4;
+            }
+            // Share stands just left of Run, laid out against Run's left edge as Run is against
+            // the band's right end.
+            if let Some(share) = &share {
+                let at = egui::Rect::from_min_max(band.min, egui::pos2(right, band.bottom()));
+                let drawn = title_share_ui(ui, at, share);
+                bar.share_rect = Some(drawn.rect);
+                bar.share = drawn.clicked;
+                bar.controls.push(chrome::NamedControl::labelled(
+                    drawn.rect,
+                    crate::share_menu::SHARE_LABEL,
+                ));
                 right = drawn.rect.left() - spacing::SPACE_4;
             }
             // The Protocol's name field keeps its room: on a narrow window the right-hand group
@@ -17056,6 +17174,12 @@ impl MeridianApp {
                 // the Protocol archive and gating Save on a fresh run.
                 Request::Verb(verb) if verb.as_str() == SHARE_PROTOCOL => {
                     self.open_share_dialog(ctx);
+                }
+                // The Share menu is the window's: it lists what the selected node
+                // and the Protocol hand over, anchored below the title band's
+                // Share button.
+                Request::Verb(verb) if verb.as_str() == crate::share_menu::SHARE => {
+                    taken = self.open_share_menu(ctx);
                 }
                 // Early-access door commands open meridian.online's early-access
                 // page in the default browser tagged with what the analyst asked
@@ -19729,6 +19853,20 @@ impl MeridianApp {
         self.run_rect
     }
 
+    /// Where the title band drew the Share button on the last frame: `None` on the front door,
+    /// which has no Protocol to share.
+    #[must_use]
+    pub fn share_control_rect(&self) -> Option<egui::Rect> {
+        self.share_rect
+    }
+
+    /// The Share menu's rows as it drew them on the last frame, each verb with its rect; empty
+    /// while it is closed. A test hook, like [`Self::open_overlay`].
+    #[must_use]
+    pub fn share_menu_rows(&self) -> &[(&'static str, egui::Rect)] {
+        &self.share_menu_drawn
+    }
+
     /// Where the title band drew the activity area on the last frame: `None` on the front door,
     /// over a document with no run to tell of, and on a band too narrow to hold it.
     #[must_use]
@@ -22007,6 +22145,174 @@ impl MeridianApp {
             Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
         });
         ctx.request_repaint();
+    }
+
+    /// Open the Share menu below the title band's Share button. On the front
+    /// door there is no Protocol to share, and it says so. Another overlay up
+    /// keeps the modal slot; the menu opens once it is gone. Answers whether
+    /// the menu is open.
+    fn open_share_menu(&mut self, ctx: &egui::Context) -> bool {
+        if self.front_door_is_live() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    crate::share_menu::SHARE,
+                    brightfield_keys::Need::Selected(brightfield_keys::Selected::Protocol),
+                ),
+            ));
+            ctx.request_repaint();
+            return false;
+        }
+        if self.overlay.is_none() {
+            self.overlay = Some(Overlay::ShareMenu(crate::share_menu::ShareMenu::default()));
+        }
+        ctx.request_repaint();
+        matches!(self.overlay, Some(Overlay::ShareMenu(_)))
+    }
+
+    /// Draw the open Share menu below the Share button and read its keys: the
+    /// arrows walk its rows, Enter takes the row under the cursor, and Escape
+    /// or a press outside it closes it. Each row is read through
+    /// [`crate::ribbon::ribbon_views`], as the ribbon reads its commands, so a
+    /// row that cannot act is greyed with its sentence. Answers the verb taken.
+    fn share_menu_ui(
+        &mut self,
+        ctx: &egui::Context,
+        menu: &mut crate::share_menu::ShareMenu,
+    ) -> meridian_egui::PopoverResponse<Option<&'static str>> {
+        use crate::share_menu::{groups, menu_label, sections, ShareSection};
+        let mut situation = self.situation();
+        // On the panel grid no tile is open and there is no chart to draw, but
+        // the picture is what the grid is there to hand over: its rows stay,
+        // greyed with the sentence that says how to reach one.
+        if self.tiles.as_ref().is_some_and(|t| t.selected().is_none()) {
+            situation.instead.push((
+                brightfield_keys::Need::Selected(brightfield_keys::Selected::Chart),
+                crate::share_menu::OPEN_A_TILE.to_owned(),
+            ));
+        }
+        let shown_sections = sections(&situation);
+        let views = crate::ribbon::ribbon_views(
+            &groups(&shown_sections),
+            &situation,
+            self.dispatch_context(),
+            brightfield_keys::KeyPlatform::host(),
+        );
+        // Each section's quiet heading names what it shares.
+        let headings: Vec<String> = shown_sections
+            .iter()
+            .map(|section| match section {
+                ShareSection::Picture => self
+                    .charts
+                    .doc
+                    .composed
+                    .title
+                    .clone()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "Chart".to_owned()),
+                ShareSection::Rows => self
+                    .node_in_focus()
+                    .and_then(|focus| {
+                        focus
+                            .table()
+                            .map(|node| self.protocol.doc.model.node_label(node).to_owned())
+                    })
+                    .unwrap_or_else(|| "Table".to_owned()),
+                ShareSection::Protocol => self
+                    .held_protocol_dir()
+                    .map_or_else(|| self.title(), |dir| display_name(&dir)),
+            })
+            .collect();
+        let count: usize = views.iter().map(Vec::len).sum();
+        let (down, up, enter) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+        if down {
+            menu.step(false, count);
+        }
+        if up {
+            menu.step(true, count);
+        }
+        let cursor = menu.cursor;
+        // The cursor row's sentence shows once the keys have walked to it, so
+        // a menu that opens on a greyed row is not covered by its reason.
+        let walked = menu.walked;
+        let anchor = self.share_rect.or(self.run_rect).unwrap_or_else(|| {
+            let screen = ctx.content_rect();
+            egui::Rect::from_min_size(
+                egui::pos2(screen.right() - 1.0, screen.top()),
+                egui::vec2(1.0, 1.0),
+            )
+        });
+        let sem = semantic(self.mode.is_dark());
+        let mut drawn = Vec::with_capacity(count);
+        let mut reason: Option<(egui::Rect, String, Option<String>)> = None;
+        let shown = meridian_egui::Popover::show_menu(
+            ctx,
+            "bf-share-menu",
+            anchor,
+            meridian_egui::Anchor::Below,
+            |ui| {
+                let mut picked = None;
+                let mut at = 0;
+                for (index, (heading, rows)) in headings.iter().zip(&views).enumerate() {
+                    if index > 0 {
+                        meridian_egui::menu_separator(ui);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(spacing::SPACE_4);
+                        ui.label(
+                            egui::RichText::new(heading)
+                                .font(crate::protocol::caption_font())
+                                .color(chrome::colour(sem.text.muted)),
+                        );
+                    });
+                    for view in rows {
+                        let label = menu_label(view.longname, &view.label);
+                        let mut item = meridian_egui::MenuItem::new(&label).cursor(cursor == at);
+                        if let Some(key) = view.keycap.as_deref() {
+                            item = item.keystroke(key);
+                        }
+                        if let Some(sentence) = view.unavailable.as_deref() {
+                            item = item.unavailable(sentence);
+                        }
+                        let response = meridian_egui::menu_item(ui, item);
+                        drawn.push((view.longname, response.response.rect));
+                        let available = view.unavailable.is_none();
+                        if response.clicked || (enter && cursor == at && available) {
+                            picked = Some(view.longname);
+                        }
+                        if let Some(sentence) = view.unavailable.as_ref() {
+                            let pointed = response.pointed_unavailable;
+                            if pointed.is_some() || (walked && cursor == at && reason.is_none()) {
+                                reason = Some((
+                                    pointed.unwrap_or(response.response.rect),
+                                    sentence.clone(),
+                                    view.keycap.clone(),
+                                ));
+                            }
+                        }
+                        at += 1;
+                    }
+                }
+                picked
+            },
+        );
+        if let Some((anchor, sentence, key)) = reason {
+            let _ = meridian_egui::Popover::show_reason(
+                ctx,
+                "bf-share-menu-reason",
+                anchor,
+                &sentence,
+                key.as_deref(),
+            );
+        }
+        self.share_menu_drawn = drawn;
+        shown
     }
 
     /// Open the Save a copy to share dialog over the open Protocol folder.
@@ -29753,6 +30059,39 @@ fn title_run_ui(ui: &mut egui::Ui, band: egui::Rect, run: &TitleRun) -> TitleRun
     }
 }
 
+/// Draw the Share button at the right end of `at`, greyed with its reason where it cannot act,
+/// as [`title_run_ui`] draws Run.
+fn title_share_ui(ui: &mut egui::Ui, at: egui::Rect, share: &TitleRun) -> TitleRunDrawn {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(at)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let mut button = meridian_egui::Button::new(crate::share_menu::SHARE_LABEL)
+        .icon(&meridian_egui::icons::UPLOAD)
+        .weight(meridian_egui::Weight::Quiet);
+    if let Some(key) = share.key.as_deref() {
+        button = button.keystroke(key);
+    }
+    if let Some(reason) = share.reason.as_deref() {
+        button = button.unavailable(reason);
+    }
+    let drawn = meridian_egui::button(&mut child, button);
+    if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, share.reason.as_deref()) {
+        let _ = meridian_egui::Popover::show_reason(
+            ui.ctx(),
+            "title-share-reason",
+            anchor,
+            reason,
+            share.key.as_deref(),
+        );
+    }
+    TitleRunDrawn {
+        rect: drawn.response.rect,
+        clicked: drawn.clicked,
+    }
+}
+
 /// What the title band's ribbon tabs say, read before the band draws.
 struct TitleTabs {
     /// The tab selected.
@@ -30206,6 +30545,7 @@ mod tests {
                 Need::Selected(Selected::Protocol),
             ),
             (SHARE_PROTOCOL, Need::Selected(Selected::Protocol)),
+            (crate::share_menu::SHARE, Need::Selected(Selected::Protocol)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];

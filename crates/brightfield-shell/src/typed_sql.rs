@@ -56,8 +56,10 @@
 //! `GROUP BY`, else of a window's `PARTITION BY`, else the single column its
 //! `WHERE` names; otherwise `<table it reads>_sql`. A name a step of the
 //! Protocol already has, in any case, takes `_2`, `_3` and so on. The step's
-//! table has the same name. A name is fixed when its statement is kept, and
-//! Save does not change it.
+//! table has the same name, so the spine draws the step's row as `sql`, as it
+//! draws the load step's as `load`, rather than list one name twice
+//! ([`crate::protocol::SpineRow::shown`]). A name is fixed when its statement
+//! is kept, and Save does not change it.
 //!
 //! **An operation's draft is kept the same way.** A step an operation made is
 //! a [`TypedStep`] too, carrying what arc is asked to record

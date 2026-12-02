@@ -1062,6 +1062,46 @@ fn a_column_put_on_the_maps_colour_draws_a_legend_beside_the_plot_and_a_replaced
     beside_the_plot(&by_income);
 }
 
+/// **The legend at a map's right starts level with the map's top**, not with
+/// the top of the box the map is drawn in. A map keeps its shape, so in a box
+/// taller than the map needs the map sits lower than the box's top, and a
+/// legend started at the box's top stood alone above it.
+///
+/// The map's top is the y of the fixture's northernmost row, read through the
+/// plot's own y scale: under the plate carrée a latitude is its own planar y.
+#[test]
+fn a_maps_legend_starts_level_with_the_top_of_the_map() {
+    let o = open("colour-legend-level");
+    let ctx = egui::Context::default();
+    let base = o.file.live.base_dir().map(Path::to_path_buf);
+    let mut spec = o.generated.clone();
+    put_colour(&mut spec, &o.hero, VALUE, &o.table).expect("the table has the column");
+    let app = window_over(spec, base.as_deref(), &ctx);
+    let plot = &app.chart_doc().composed.plots[0];
+    let band = plot
+        .legend_right
+        .expect("the map gave up a band for its legend");
+    let north = (0..ROWS)
+        .map(|row| 32.0 + (row - 12).abs() as f64 * 0.5)
+        .fold(f64::MIN, f64::max);
+    let y = plot
+        .scales
+        .get(brightfield_render::channel::Channel::Y)
+        .expect("the map has a y scale");
+    let map_top = plot.rect.y + y.map_f64(north);
+    assert!(
+        map_top > plot.rect.y + 1.0,
+        "fixture check: the map {map_top} fills its box from the top {}, so this \
+         drives nothing",
+        plot.rect.y
+    );
+    assert!(
+        (band.y - map_top).abs() < 0.5,
+        "the legend band starts at {} and the map at {map_top}",
+        band.y
+    );
+}
+
 /// **A page loaded from a chart that holds the legend item draws the legend,
 /// and the same chart with the item taken out draws none**: the legend over the
 /// column's range in a band clear of the raster with the item, and with it

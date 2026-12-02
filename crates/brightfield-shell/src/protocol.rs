@@ -1087,9 +1087,22 @@ pub struct SpineRow {
     /// warning flag after its name and says these on hover. Empty on a row
     /// that is not a step and on a step that meets the standard.
     pub marks: Vec<String>,
+    /// The words the list draws for the row's name, when they are not
+    /// [`Self::label`]. On a step row whose name is the name of the table it
+    /// makes, as a typed SQL step's is, this is the step's kind (`sql`), the
+    /// way the load step reads `load` above its table: the step and its table
+    /// otherwise read as one name listed twice. [`Self::label`] stays the
+    /// step's name, which is what identifies it.
+    pub shown: Option<String>,
 }
 
 impl SpineRow {
+    /// The words the list draws for the row's name.
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.shown.as_deref().unwrap_or(&self.label)
+    }
+
     /// A row with no state, output, timing, fold or lanes, which the spine
     /// fills in afterwards where they apply.
     #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -1120,6 +1133,7 @@ impl SpineRow {
             fold: None,
             lanes: Lanes::default(),
             marks: Vec::new(),
+            shown: None,
         }
     }
 }
@@ -1465,6 +1479,17 @@ fn counted(n: usize, noun: &str) -> String {
         format!("{n} {noun}")
     } else {
         format!("{n} {noun}s")
+    }
+}
+
+/// What a step is, as a spine row names a step whose own name says nothing the
+/// table under it does not: the operation it runs, or `sql`. `None` for a
+/// command or a step the graph cannot read, which keep their names.
+fn step_kind_name(graph: &AssetGraph, step: &StepId) -> Option<String> {
+    match graph.seams.get(step).map(|seam| &seam.kind) {
+        Some(SeamKind::Op { name, .. }) => Some(name.clone()),
+        Some(SeamKind::Sql { .. }) => Some("sql".to_string()),
+        Some(SeamKind::Command | SeamKind::Opaque) | None => None,
     }
 }
 
@@ -2907,6 +2932,15 @@ impl ProtocolModel {
             .get(step)
             .map(|marks| marks.iter().map(StepMark::words).collect())
             .unwrap_or_default();
+        // A step named as the table it makes is drawn by its kind, so the two
+        // rows do not read as one name listed twice.
+        let names_its_table = graph
+            .nodes
+            .values()
+            .any(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular() && n.label == *step);
+        if names_its_table {
+            step_row.shown = step_kind_name(graph, step);
+        }
         // A step made from typed SQL says so where a step that ran says
         // what it made, since its mark alone reads as any step not run.
         step_row.output = if typed.is_some() {
@@ -6239,7 +6273,7 @@ fn spine_row(
                 to_below: &row.lanes.to_below,
             },
             mark,
-            &row.label,
+            row.shown(),
         )
         .focused(on_canvas)
         .cursor(row.selected);
@@ -6463,7 +6497,7 @@ fn step_row_name_rect(
             )
             .size()
     };
-    let name = width(&row.label);
+    let name = width(row.shown());
     let floor = name.x.min(4.0 * meridian_design::typography::UI_SIZE);
     let output = row.output.as_deref().map(|o| width(o).x);
     let duration_right = rect.right() - t.space[4];
