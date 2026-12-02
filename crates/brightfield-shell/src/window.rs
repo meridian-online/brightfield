@@ -5693,12 +5693,7 @@ impl MeridianApp {
         if let Some(dropped) = self.opening.take() {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
-            // What it would have said of files handed over with it goes too.
-            if let crate::open_queue::Route::Existing(dir) =
-                crate::open_queue::route(std::path::Path::new(&dropped.path))
-            {
-                self.rest_not_opened.retain(|(d, ..)| *d != dir);
-            }
+            self.forget_rest_of_open(&dropped.path);
         }
         // The statement form has no scrim, so an opener can be clicked while
         // it stands, and what was typed was read against the old file. The
@@ -23981,6 +23976,10 @@ impl MeridianApp {
         telemetry: ProtocolOpenTelemetry,
         then: AfterOpen,
     ) {
+        // An open this one replaces says nothing of the files handed over with it.
+        if let Some(replaced) = self.opening.take().filter(|o| o.path != path) {
+            self.forget_rest_of_open(&replaced.path);
+        }
         let (send, answer) = std::sync::mpsc::channel();
         let wake = ctx.clone();
         let asked = path.to_string();
@@ -24067,11 +24066,13 @@ impl MeridianApp {
                 ProtocolOpenTelemetry::User(how) => how,
                 ProtocolOpenTelemetry::Internal => crate::telemetry::events::OpenHow::Finder,
             };
-            self.leave_open(
-                ctx,
-                crate::open_queue::OpenRequest::Path(PathBuf::from(path)),
-                how,
-            );
+            // Asked for by its folder, as what was handed over with it is kept
+            // ([`Self::rest_not_opened`]), so an open the analyst turns down forgets that too.
+            let asked = match crate::open_queue::route(std::path::Path::new(&path)) {
+                crate::open_queue::Route::Existing(dir) => dir,
+                _ => PathBuf::from(path),
+            };
+            self.leave_open(ctx, crate::open_queue::OpenRequest::Path(asked), how);
             return;
         }
         self.land_opened(ctx, &path, telemetry, opened, then);
@@ -24114,6 +24115,16 @@ impl MeridianApp {
                     self.layout.live_mut().reopen_nothing();
                 }
             }
+        }
+    }
+
+    /// Forget what the open of the Protocol at `path` would have said of files handed over with
+    /// it: the open was dropped, so they are not said unopened beside a later open of it.
+    fn forget_rest_of_open(&mut self, path: &str) {
+        if let crate::open_queue::Route::Existing(dir) =
+            crate::open_queue::route(std::path::Path::new(path))
+        {
+            self.rest_not_opened.retain(|(d, ..)| *d != dir);
         }
     }
 
