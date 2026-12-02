@@ -43,8 +43,8 @@
 use brightfield_keys::fuzzy::fuzzy_score;
 use brightfield_keys::ribbon::Stage;
 use brightfield_keys::{
-    keys_label, palette_filter, registry, sort_ranked, unix_now_secs, Altitude, Frecency, HelpRow,
-    KeyPlatform, PaletteCandidate, Situation, VerbEntry,
+    keys_label, palette_filter, registry, sort_ranked, unix_now_secs, Altitude, CursorColumn,
+    Frecency, HelpRow, KeyPlatform, PaletteCandidate, Situation, VerbEntry,
 };
 use brightfield_model::arg_collector::{ArgCollector, ArgOutcome};
 use brightfield_spec::edit::ChartEdit;
@@ -209,16 +209,34 @@ fn stage_rank(longname: &str) -> usize {
         .unwrap_or(Stage::ALL.len())
 }
 
+/// Whether `candidate` fits the grid cursor's column and should move to the
+/// head of its own stage's rows on an empty query. A greyed row is never
+/// raised above live rows of its stage.
+fn fits_cursor_column(candidate: &PaletteCandidate, column: Option<&CursorColumn>) -> bool {
+    if !candidate.enabled {
+        return false;
+    }
+    let Some(column) = column else {
+        return false;
+    };
+    match crate::operation_ui::by_verb(candidate.longname).map(|ui| ui.long_name) {
+        Some("fill-nulls") => column.has_missing(),
+        Some("cast-column") => column.detected_type_differs(),
+        _ => false,
+    }
+}
+
 /// The command palette: the verbs applicable at one altitude, with built
 /// operations ranked through `arc::words::rank` (over title, long name,
 /// aliases and sentence from the embedded extract, falling back to the
 /// registry entry's label, verb and help when arc's words do not match) and
 /// other verbs ranked on the same tier scale through `arc::words::rank`. On an
 /// empty or whitespace query, rows read under the stage headings in the
-/// ribbon's order, by frequency then the palette's frecency within each.
-/// Reserved verbs are included, flagged, and refuse to run, never hidden. So
-/// is a verb missing an input in the situation the palette was given, with the
-/// sentence it declares.
+/// ribbon's order, with live operations that fit the grid cursor's column
+/// raised to the head of their own stage, then by frequency and the palette's
+/// frecency within each. Reserved verbs are included, flagged, and refuse to
+/// run, never hidden. So is a verb missing an input in the situation the
+/// palette was given, with the sentence it declares.
 pub struct CommandPalette {
     reg: Vec<VerbEntry>,
     altitude: Altitude,
@@ -280,8 +298,10 @@ impl CommandPalette {
     }
 
     /// The same palette reading each row's declared needs against what the
-    /// window holds: a row with a need missing is greyed with its sentence and
-    /// refuses to run. Without a situation no need is read.
+    /// window holds, and raising live operations that fit `situation.cursor_column`
+    /// to the head of their own stage on an empty query: a row with a need
+    /// missing is greyed with its sentence and refuses to run. Without a
+    /// situation no need is read and no operation is raised.
     #[must_use]
     pub fn with_situation(mut self, situation: Situation) -> Self {
         self.situation = Some(situation);
@@ -375,14 +395,21 @@ impl PickerDelegate for CommandPalette {
                 })
                 .collect();
             // The filter has ordered an empty query by frequency then frecency,
-            // and a stable sort keeps that order within each stage. A greyed
-            // row keeps its place among its stage's rows.
+            // and a stable sort keeps that order within each stage. When the
+            // grid's cursor is on a column, live operations that fit it move
+            // to the head of their own stage's rows; stage order stays as it
+            // is, and a greyed row keeps its place among its stage's rows.
             self.grouped = self
                 .matches
                 .iter()
                 .any(|c| stage_of_verb(c.longname).is_some());
             if self.grouped {
-                self.matches.sort_by_key(|c| stage_rank(c.longname));
+                let column = self
+                    .situation
+                    .as_ref()
+                    .and_then(|s| s.cursor_column.as_ref());
+                self.matches
+                    .sort_by_key(|c| (stage_rank(c.longname), !fits_cursor_column(c, column)));
             }
         } else {
             self.matches = eligible

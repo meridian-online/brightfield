@@ -15,7 +15,9 @@
 
 use std::path::PathBuf;
 
-use brightfield_keys::{Availability, Condition, Need, Requirement, Selected, Situation};
+use brightfield_keys::{
+    Availability, Condition, CursorColumn, Need, Requirement, Selected, Situation,
+};
 
 use super::{title, OperationUi};
 use crate::one_step::ColumnFacts;
@@ -135,6 +137,15 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
         situation
             .instead
             .push((Need::Condition(Condition::LoadedTable), offer.to_string()));
+    }
+    if let (Some(front), Some(name)) = (front.filter(|f| f.rows), column) {
+        if let Some(facts) = front.facts.iter().find(|c| c.column == name) {
+            situation.cursor_column = Some(CursorColumn::from_types(
+                facts.nulls,
+                &facts.storage,
+                super::cast_column::fine_type_for(facts, super::transforms()),
+            ));
+        }
     }
 }
 

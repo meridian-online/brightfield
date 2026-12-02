@@ -19,7 +19,10 @@
 //! running the step would. The step is named for the column it cast
 //! (`<table>_cast_<column>`).
 
+use brightfield_protocol::silver::FinetypeTransforms;
+
 use super::{Begin, By, Draft, HeaderPart, InPlace, Keeps, NameRule, OperationUi, Stage, Start};
+use crate::one_step::ColumnFacts;
 
 /// The types offered after FineType's, in the order they are listed.
 const COMMON: &[&str] = &[
@@ -42,6 +45,19 @@ fn spelled(sql_type: &str) -> String {
         .to_uppercase()
 }
 
+/// The DuckDB type FineType gives `facts`'s label, when a plain `CAST` reaches
+/// it. `None` when the column has no FineType label, the label carries no
+/// DuckDB type, or FineType reads it through a format transform that arc's
+/// plain `CAST` does not take.
+pub(crate) fn fine_type_for<'a>(
+    facts: &ColumnFacts,
+    transforms: &'a FinetypeTransforms,
+) -> Option<&'a str> {
+    let label = facts.label.as_deref()?;
+    let fine_type = transforms.duckdb_type(label)?;
+    plain_cast(transforms.transform(label), fine_type).then_some(fine_type)
+}
+
 /// The column's storage type, and the DuckDB type FineType gives its label,
 /// as far as the window knows them.
 fn types_of<'b>(b: &'b Begin<'_>) -> (Option<&'b str>, Option<&'b str>) {
@@ -51,11 +67,10 @@ fn types_of<'b>(b: &'b Begin<'_>) -> (Option<&'b str>, Option<&'b str>) {
     else {
         return (None, None);
     };
-    let fine_type = facts.label.as_deref().and_then(|label| {
-        let fine_type = b.transforms.duckdb_type(label)?;
-        plain_cast(b.transforms.transform(label), fine_type).then_some(fine_type)
-    });
-    (Some(facts.storage.as_str()), fine_type)
+    (
+        Some(facts.storage.as_str()),
+        fine_type_for(facts, b.transforms),
+    )
 }
 
 /// Whether FineType reaches `fine_type` with a plain cast, as arc's

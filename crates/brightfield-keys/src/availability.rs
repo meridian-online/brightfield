@@ -295,6 +295,58 @@ impl Requirement {
     }
 }
 
+/// What the window knows of the grid cursor's column that helps the palette
+/// raise fitting operations on an empty query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CursorColumn {
+    /// Missing values in the cursor's column.
+    pub missing: u64,
+    /// Whether FineType's plain-castable detected type differs from the
+    /// column's stored SQL type.
+    pub detected_type_differs: bool,
+}
+
+impl CursorColumn {
+    /// Build column-fit facts from the column's missing count, its stored SQL
+    /// type, and the SQL type FineType reads for it when a plain cast reaches
+    /// it. Type spellings are compared without case or whitespace (so
+    /// `decimal(18,3)` and `DECIMAL(18, 3)` are one type).
+    #[must_use]
+    pub fn from_types(missing: u64, stored_type: &str, detected_type: Option<&str>) -> Self {
+        Self {
+            missing,
+            detected_type_differs: detected_type
+                .is_some_and(|detected| !same_sql_type(stored_type, detected)),
+        }
+    }
+
+    /// Whether the column has missing values.
+    #[must_use]
+    pub const fn has_missing(&self) -> bool {
+        self.missing > 0
+    }
+
+    /// Whether the detected type differs from the column's stored type.
+    #[must_use]
+    pub const fn detected_type_differs(&self) -> bool {
+        self.detected_type_differs
+    }
+}
+
+/// Whether two SQL type spellings name the same type, ignoring case and
+/// whitespace.
+fn same_sql_type(a: &str, b: &str) -> bool {
+    let a_chars = a
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_uppercase);
+    let b_chars = b
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_uppercase);
+    a_chars.eq(b_chars)
+}
+
 /// What the window holds, as far as a command's needs can ask.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Situation {
@@ -312,6 +364,9 @@ pub struct Situation {
     /// place of the sentence the command declares: a step's preview, whose
     /// table has not been loaded, says how to load it.
     pub instead: Vec<(Need, String)>,
+    /// Facts about the grid cursor's column when the grid's rows are in front
+    /// and profiled, used to raise fitting operations on an empty palette query.
+    pub cursor_column: Option<CursorColumn>,
 }
 
 impl Situation {
@@ -664,5 +719,20 @@ mod tests {
                     .into()
             )
         );
+    }
+
+    #[test]
+    fn cursor_column_compares_detected_type_without_case_or_whitespace() {
+        let same = CursorColumn::from_types(0, "DECIMAL(18, 3)", Some("decimal(18,3)"));
+        assert!(!same.has_missing());
+        assert!(!same.detected_type_differs());
+
+        let none = CursorColumn::from_types(3, "VARCHAR", None);
+        assert!(none.has_missing());
+        assert!(!none.detected_type_differs());
+
+        let differs = CursorColumn::from_types(0, "BIGINT", Some("DOUBLE"));
+        assert!(!differs.has_missing());
+        assert!(differs.detected_type_differs());
     }
 }
