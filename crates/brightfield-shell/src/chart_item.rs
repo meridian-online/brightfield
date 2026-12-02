@@ -403,17 +403,20 @@ impl ChartItem {
     /// on the subject (the auditable declaration) and `ui` draws the same
     /// list through the chrome's collapsing `Toolbar`.
     ///
-    /// One control today: `clear-selection`. On a dashboard with no brushable
-    /// plot it is **`Hidden`** — still declared, so the vocabulary stays
-    /// greppable and the verb stays audited, while the row itself disappears.
-    /// That is the quiet-when-nothing-to-show mechanism, not a convention.
+    /// Three controls: `clear-selection`, `keep-selection-as-filter`, and
+    /// `reset-extent`. On a dashboard with no brushable plot, `clear-selection`
+    /// is **`Hidden`** — still declared, so the vocabulary stays greppable and
+    /// the verb stays audited, while the row itself disappears. That is the
+    /// quiet-when-nothing-to-show mechanism, not a convention.
     ///
-    /// Visibility is keyed on the *composition* (does any plot declare a
-    /// gesture?), not on liveness, so the pane's geometry is a pure function
-    /// of [`Composed`](crate::pipeline::Composed) — which is what lets
-    /// [`chart_window_size`](crate::window::chart_window_size) budget the row
-    /// before any frame exists. Whether the control can *act* right now is
-    /// `enabled`, which is where "can" belongs.
+    /// `clear-selection`'s visibility is keyed on the *composition* (does any
+    /// plot declare a gesture?), not on liveness, so the toolbar row's height
+    /// at rest stays a pure function of [`Composed`](crate::pipeline::Composed)
+    /// for [`chart_window_size`](crate::window::chart_window_size).
+    /// `keep-selection-as-filter` and `reset-extent` stay hidden at rest from
+    /// live state and appear beside `clear-selection` only while a brush or
+    /// navigation extent is held. Whether a visible control can *act* right
+    /// now is `enabled`, which is where "can" belongs.
     fn toolbar_entries(doc: &ChartDoc) -> Vec<ToolbarEntry> {
         let bindable = doc.composed.plots.iter().any(|p| p.gesture.is_some());
         let mut entry = ToolbarEntry::button(
@@ -425,6 +428,23 @@ impl ChartItem {
         entry.tooltip = Some("Retract every committed brush and re-query".to_string());
         if !bindable {
             entry = entry.at(ToolbarLocation::Hidden);
+        }
+
+        // Keep as filter: promotes an active brush/selection into the grid's
+        // footer `where` filter so Save records it as a filter-rows step.
+        // Hidden while nothing is brushed so the toolbar stays quiet at rest.
+        let can_keep = doc.can_keep_selection_as_filter();
+        let mut keep = ToolbarEntry::button(
+            "chart-keep-selection-as-filter",
+            "Keep as filter",
+            Verb::new(crate::window::KEEP_SELECTION_AS_FILTER),
+        )
+        .enabled(can_keep);
+        keep.tooltip = Some(
+            "Put the brushed condition into the grid's where filter so Save records it".to_string(),
+        );
+        if !can_keep {
+            keep = keep.at(ToolbarLocation::Hidden);
         }
 
         // The navigation reset. Declared beside the selection clear and kept
@@ -442,7 +462,7 @@ impl ChartItem {
             // on every chart is chrome that means nothing.
             reset = reset.at(ToolbarLocation::Hidden);
         }
-        vec![entry, reset]
+        vec![entry, keep, reset]
     }
 
     /// The vertical height consumed by the chart toolbar row and run-state pill
@@ -3706,10 +3726,10 @@ mod tests {
     fn the_clear_selection_control_is_hidden_exactly_when_it_cannot_act() {
         let doc = ChartDoc::empty();
         let entries = ChartItem::toolbar_entries(&doc);
-        // Both controls are declared — the vocabulary stays greppable — and
-        // both are hidden on a dashboard with nothing to brush and no plot to
-        // navigate.
-        assert_eq!(entries.len(), 2, "both controls stay declared");
+        // All three controls are declared — the vocabulary stays greppable —
+        // and all three are hidden on a dashboard with nothing to brush and no
+        // plot to navigate.
+        assert_eq!(entries.len(), 3, "all three controls stay declared");
         assert!(
             entries
                 .iter()

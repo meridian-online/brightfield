@@ -704,6 +704,9 @@ pub const RETYPE_NEEDS_A_TABLE: &str =
     "Retype needs one table's rows in the grid: these are a join's. Open a table from the model";
 /// The verb that lets go of the chart's selection.
 pub const CLEAR_SELECTION: &str = "clear-selection";
+/// The verb that promotes a brushed/selected chart condition into the grid's
+/// footer `where` filter so Save records it as a `filter-rows` step.
+pub const KEEP_SELECTION_AS_FILTER: &str = "keep-selection-as-filter";
 
 /// The `copy-chart-picture` verb's longname — the registry's, spelled once here
 /// for the window's dispatch, its key and the palette.
@@ -3350,8 +3353,11 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "j" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::J)),
         "k" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::K)),
         "l" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)),
-        // The grid's two keys that open a field of the row at its foot.
-        "w" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::W)),
+        // The grid's two keys that open a field of the row at its foot, plus
+        // Shift+W to keep a brushed condition as `where`. Bare `w` refuses a
+        // held Shift so Shift+W never opens the cursor cell's filter instead.
+        "w" => ctx.input_mut(|i| consume_unshifted(i, Key::W)),
+        "shift-w" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::W)),
         "o" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::O)),
         "left" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)),
         "right" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)),
@@ -4607,6 +4613,9 @@ pub struct MeridianApp {
     /// [`Self::home_binding`]. The Workspace's: the shelf's own `u` and `⌘Z`
     /// are resolved by [`crate::shelf::undoes`] and the list.
     undo_binding: Option<&'static str>,
+    /// The `keep-selection-as-filter` keystroke token, read off the registry at
+    /// boot — same rule as [`Self::undo_binding`].
+    keep_brush_binding: Option<&'static str>,
     /// The navigation family's keystroke tokens paired with their verb
     /// longnames, read off the registry at boot — same rule as
     /// [`Self::home_binding`]: the shell wires the binding the registry
@@ -5176,6 +5185,10 @@ impl MeridianApp {
             undo_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == crate::shelf::UNDO)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            keep_brush_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == KEEP_SELECTION_AS_FILTER)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             picture_bindings: [COPY_CHART_PICTURE, EXPORT_CHART_PICTURE].map(|longname| {
                 let key = brightfield_keys::registry()
@@ -8555,6 +8568,9 @@ impl MeridianApp {
         self.picture_keys(&ctx, graph_on_canvas);
         // The model pane's view keys, on the same gate, while it is open.
         self.model_keys(&ctx);
+        // Keep a brushed selection as the grid's `where` filter, ahead of the
+        // grid's cursor keys so Shift+W never falls through to bare `w`.
+        self.keep_selection_as_filter_key(&ctx, graph_on_canvas);
         // The grid's cursor keys, ahead of the frame verbs: with the grid
         // focused its keys are the cursor's, and the frame verbs stand down.
         self.grid_cursor_keys(&ctx, graph_on_canvas);
@@ -16541,10 +16557,16 @@ impl MeridianApp {
         } else {
             if !graph_on_canvas {
                 // While a selection is held and no activity is in flight, keep
-                // the selected count right beside the predicate readout.
+                // the selected count right beside the predicate readout, then
+                // offer the action that promotes an active brush into `where`.
                 if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
+                    let mut insert_at = at + 1;
                     if let Some(selected) = selected_rows_status_entry(&self.charts.doc.composed) {
-                        entries.insert(at + 1, selected);
+                        entries.insert(insert_at, selected);
+                        insert_at += 1;
+                    }
+                    if let Some(keep) = keep_brush_status_entry(&self.charts.doc) {
+                        entries.insert(insert_at, keep);
                     }
                 }
             }
@@ -17070,6 +17092,12 @@ impl MeridianApp {
                     if crate::protocol::put_column_channel(verb.as_str()).is_some() =>
                 {
                     self.protocol.doc.model.dispatch(verb.as_str(), None);
+                }
+                // Keep as filter acts on the held table's chart selection even
+                // when chosen from the Edit menu while the graph is on the
+                // canvas, so an enabled menu item still acts.
+                Request::Verb(verb) if verb.as_str() == KEEP_SELECTION_AS_FILTER => {
+                    self.keep_selection_as_filter(ctx);
                 }
                 Request::Verb(verb) if graph_on_canvas => {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
@@ -19828,6 +19856,50 @@ impl MeridianApp {
             self.answered(CLEAR_SELECTION);
             self.charts.doc.clear_selection();
             ctx.request_repaint();
+        }
+    }
+
+    /// **Promote a brushed/selected condition into the grid's `where` filter**,
+    /// from any trigger (status line click, toolbar button, palette, menu, or
+    /// `Shift+W`). On refusal, leaves the brush intact and surfaces the reason
+    /// in a toast.
+    fn keep_selection_as_filter(&mut self, ctx: &egui::Context) {
+        match self.charts.doc.keep_selection_as_filter() {
+            Ok(true) => ctx.request_repaint(),
+            Ok(false) => {}
+            Err(reason) => {
+                self.toasts.push(Toast::new(Severity::Info, reason));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// **`Shift+W` keeps a brushed selection as the grid's `where` filter**,
+    /// firing from either the chart/column view or the rows grid while no
+    /// overlay, shelf, text field, front door, or model pane holds the keys.
+    fn keep_selection_as_filter_key(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if graph_on_canvas
+            || self.front_door_is_live()
+            || self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.keyboard_held
+            || self.overlay.is_some()
+            || ctx.egui_wants_keyboard_input()
+            || self.shelf_holds_keys()
+        {
+            return;
+        }
+        if self
+            .keep_brush_binding
+            .is_some_and(|t| consume_token(ctx, t))
+        {
+            ctx.input_mut(|i| {
+                i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+            });
+            if self.refuse_key(ctx, KEEP_SELECTION_AS_FILTER) {
+                return;
+            }
+            self.answered(KEEP_SELECTION_AS_FILTER);
+            self.keep_selection_as_filter(ctx);
         }
     }
 
@@ -24656,6 +24728,25 @@ fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
         ),
         tone: Tone::Neutral,
         hide: HideAffordance::WithRail,
+    })
+}
+
+/// The stable id `keep_brush_status_entry` writes — the handle a test reads
+/// the status-band action by while a brushed selection can be kept as `where`.
+pub const KEEP_BRUSH_STATUS_ID: &str = "grid-keep-brush";
+
+/// Actionable status-band entry shown right beside the brushed SQL and row
+/// count while a chart gesture can be promoted into the grid's footer `where`.
+fn keep_brush_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
+    if !doc.can_keep_selection_as_filter() {
+        return None;
+    }
+    Some(StatusEntry {
+        id: KEEP_BRUSH_STATUS_ID,
+        side: StatusSide::Leading,
+        text: "Keep as filter".to_owned(),
+        tone: Tone::Accent,
+        hide: HideAffordance::Verb(Verb::new(KEEP_SELECTION_AS_FILTER)),
     })
 }
 

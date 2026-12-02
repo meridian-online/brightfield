@@ -311,6 +311,10 @@ const NEEDS_SELECTION: &[Requirement] = &[
     A_CHART,
     Requirement::of(Need::Condition(Condition::SelectionHeld)),
 ];
+const NEEDS_BRUSH_TO_KEEP: &[Requirement] = &[
+    Requirement::of(Need::Selected(Selected::Rows)),
+    Requirement::of(Need::Condition(Condition::SelectionHeld)),
+];
 const NEEDS_SHELF: &[Requirement] = &[A_CHART, THE_SHELF];
 const NEEDS_EDIT_TO_TAKE_BACK: &[Requirement] = &[
     A_CHART,
@@ -589,6 +593,19 @@ pub fn registry() -> Vec<VerbEntry> {
             reserved_reason: None,
             help: "Clear the focused view's selection",
             scores: Some(Scores { frequency: 4, mnemonic: 4, convention: 5, motor_note: "esc = cancel/clear (universal); terminal rung of the Esc ladder" }),
+        },
+        VerbEntry {
+            longname: "keep-selection-as-filter",
+            label: "Keep as filter",
+            needs: NEEDS_BRUSH_TO_KEEP,
+            tier: CommandTier::View,
+            binding_specs: vec![ws("shift-w"), grid("shift-w")],
+            scope_applicability: DASHBOARD_AND_VIEW.to_vec(),
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Keep the brushed condition as the grid's where filter so Save records it as a filter-rows step",
+            scores: Some(Scores { frequency: 4, mnemonic: 5, convention: 3, motor_note: "shift-w = promote the current brushed selection into the grid's where filter (pairs with w for where)" }),
         },
         // ---- navigating the frame: pan, zoom, axis lock, reset ----
         VerbEntry {
@@ -2806,6 +2823,7 @@ mod tests {
             "open-palette",
             "open-help",
             "clear-selection",
+            "keep-selection-as-filter",
             "pan-left",
             "pan-right",
             "pan-up",
@@ -3195,6 +3213,7 @@ mod tests {
             ("l", "move-cursor-right"),
             ("right", "move-cursor-right"),
             ("w", "filter-rows-at-cursor"),
+            ("shift-w", "keep-selection-as-filter"),
             ("o", "sort-rows-at-cursor"),
         ];
         // Each built operation's key in the grid, read from its own entry.

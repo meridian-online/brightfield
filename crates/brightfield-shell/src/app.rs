@@ -1549,14 +1549,22 @@ impl std::error::Error for ChartSaveError {}
 /// brush: the clause filters every chart, and only the grid retracts it.
 pub const GRID_CONTRIBUTOR: &str = "grid";
 
-/// The names of the selections `spec` declares with `select: crossfilter`.
-fn crossfilter_names(spec: &brightfield_spec::ast::Spec) -> Vec<String> {
+/// The names of the conjunctive selections `spec` declares (`select:
+/// crossfilter` or `select: intersect`). Both combine contributors with `AND`,
+/// so publishing [`GRID_CONTRIBUTOR`] into them narrows charts reading them
+/// and conjoins cleanly with any subsequent brush.
+fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) -> Vec<String> {
     use brightfield_spec::ast::ParamNode;
     use brightfield_spec::vocab::SelectionResolution;
     spec.params
         .iter()
         .filter_map(|(name, node)| match node {
-            ParamNode::Selection(sel) if sel.select == SelectionResolution::Crossfilter => {
+            ParamNode::Selection(sel)
+                if matches!(
+                    sel.select,
+                    SelectionResolution::Crossfilter | SelectionResolution::Intersect
+                ) =>
+            {
                 Some(name.clone())
             }
             _ => None,
@@ -2476,11 +2484,11 @@ impl ChartDoc {
         self.publish_grid_condition();
     }
 
-    /// Hand the applied grid condition to the charts: for each selection the
-    /// document declares with `select: crossfilter`, publish it as a clause
-    /// under [`GRID_CONTRIBUTOR`], or retract it when the grid has no
-    /// condition. A document that declares no such selection keeps the grid's
-    /// view to the grid alone.
+    /// Hand the applied grid condition to the charts: for each conjunctive
+    /// selection the document declares (`select: crossfilter` or `select:
+    /// intersect`), publish it as a clause under [`GRID_CONTRIBUTOR`], or
+    /// retract it when the grid has no condition. A document that declares no
+    /// such selection keeps the grid's view to the grid alone.
     ///
     /// The grid is not a plot, so no chart's own-clause exclusion matches its
     /// path: its clause narrows every chart, and only the grid retracts it.
@@ -2488,7 +2496,7 @@ impl ChartDoc {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-        let names = crossfilter_names(live.spec());
+        let names = conjunctive_selection_names(live.spec());
         let condition = self.grid_condition();
         for name in names {
             let contributor = ComponentPath(GRID_CONTRIBUTOR.to_string());
@@ -4627,6 +4635,69 @@ impl ChartDoc {
                 .collect::<Vec<_>>()
                 .join(" · "),
         )
+    }
+
+    /// **The executable SQL condition held by conjunctive chart gestures
+    /// alone** (brushes, point clicks, regions on `select: crossfilter` or
+    /// `select: intersect` selections), excluding the grid's own `where`
+    /// clause.
+    ///
+    /// Restricting to conjunctive selections matches `publish_grid_condition`,
+    /// so charts reading the kept selection remain narrowed under
+    /// [`GRID_CONTRIBUTOR`] after the ephemeral brush is retired.
+    ///
+    /// Unlike [`Self::selection_sql`], this emits raw DuckDB SQL via
+    /// [`SqlPredicate`](brightfield_engine::SqlPredicate)'s `Display` rather
+    /// than human-prose cell summaries, so it can be placed directly into the
+    /// grid's footer `where` and recorded through arc as a `filter-rows` step.
+    /// Multiple active selections are conjoined with `AND`.
+    #[must_use]
+    pub fn brush_filter_sql(&self) -> Option<String> {
+        fn unwrap_single(
+            mut pred: &brightfield_engine::SqlPredicate,
+        ) -> &brightfield_engine::SqlPredicate {
+            while let brightfield_engine::SqlPredicate::And(parts) = pred {
+                if let [only] = parts.as_slice() {
+                    pred = only;
+                } else {
+                    break;
+                }
+            }
+            pred
+        }
+        let live = self.live.as_ref()?;
+        let allowed = conjunctive_selection_names(live.spec());
+        let held: Vec<_> = live
+            .gesture_selection_clauses()
+            .into_iter()
+            .filter(|(name, _)| allowed.iter().any(|a| a == name))
+            .collect();
+        match held.as_slice() {
+            [] => None,
+            [(_, clause)] => Some(unwrap_single(clause).to_string()),
+            many => {
+                let predicates: Vec<_> =
+                    many.iter().map(|(_, c)| unwrap_single(c).clone()).collect();
+                Some(brightfield_engine::SqlPredicate::And(predicates).to_string())
+            }
+        }
+    }
+
+    /// Retract committed chart gestures on conjunctive (`crossfilter` or
+    /// `intersect`) selections alone, leaving [`GRID_CONTRIBUTOR`] and any
+    /// non-conjunctive selections (such as `highlight` / `single`) intact.
+    pub(crate) fn clear_conjunctive_gestures(&mut self) {
+        let Some(live) = self.live.as_ref() else {
+            return;
+        };
+        let allowed = conjunctive_selection_names(live.spec());
+        let (to_clear, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.active_selections)
+            .into_iter()
+            .partition(|(name, c)| c.0 != GRID_CONTRIBUTOR && allowed.iter().any(|a| a == name));
+        self.active_selections = keep;
+        for (name, contributor) in to_clear {
+            self.apply_interaction(Interaction::ClearSelect { name, contributor });
+        }
     }
 
     /// Push one interaction through the coordinator seam and present the

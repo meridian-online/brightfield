@@ -567,6 +567,30 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "clear-selection did not clear the held selection"
                 );
             }
+            "keep-selection-as-filter" => {
+                let mut win = Window::live_chart("crossfilter.yaml");
+                assert!(
+                    win.app
+                        .chart_doc_mut()
+                        .apply_interaction(Interaction::Select {
+                            name: "brush".to_string(),
+                            contributor: ComponentPath("root/hconcat[0]".to_string()),
+                            predicate: SqlPredicate::Expr("temp > 5".to_string()),
+                        }),
+                    "the fixture accepted a selection"
+                );
+                assert!(win.app.chart_doc().selection_active());
+                confirm_chart_verb(&mut win, longname);
+                assert!(
+                    !win.app.chart_doc().selection_active(),
+                    "keep-selection-as-filter did not retire the gesture selection"
+                );
+                assert_eq!(
+                    win.app.chart_doc().grid_view().condition.as_deref(),
+                    Some("temp > 5"),
+                    "keep-selection-as-filter did not move the brushed SQL into the grid's where"
+                );
+            }
             "split-canvas" => {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(

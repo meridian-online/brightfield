@@ -111,6 +111,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 acts("yank-address"),
                 Separator,
                 acts("clear-selection"),
+                acts("keep-selection-as-filter"),
             ],
         },
         Menu {
