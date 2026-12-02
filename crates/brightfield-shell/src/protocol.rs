@@ -1464,8 +1464,6 @@ fn counted(n: usize, noun: &str) -> String {
     }
 }
 
-/// The word a seam's kind is drawn as — the steps sheet's own vocabulary, so
-/// one step named in two places is named the same way twice.
 /// What a step is, as a spine row names a step whose own name says nothing the
 /// table under it does not: the operation it runs, or `sql`. `None` for a
 /// command or a step the graph cannot read, which keep their names.
@@ -1477,6 +1475,8 @@ fn step_kind_name(graph: &AssetGraph, step: &StepId) -> Option<String> {
     }
 }
 
+/// The word a seam's kind is drawn as — the steps sheet's own vocabulary, so
+/// one step named in two places is named the same way twice.
 fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str {
     match graph.seams.get(step).map(|seam| &seam.kind) {
         Some(SeamKind::Op { .. }) => "op",

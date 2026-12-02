@@ -930,8 +930,9 @@ pub fn foot_band(
             .x
     };
     let field_need = |field: FootField| word_width(field) + spacing::SPACE_2 + FIELD_FLOOR;
+    let where_need = field_need(FootField::Where);
     let order_need = field_need(FootField::OrderBy);
-    let fields_need = field_need(FootField::Where) + spacing::SPACE_3 + order_need;
+    let fields_need = where_need + spacing::SPACE_3 + order_need;
     let count_room = rect.right() - pad - spacing::SPACE_3 - fields_need - left;
     let count_galley = text_ink::fit(&painter, &count, font.clone(), count_room, muted);
     let count_at = egui::pos2(
@@ -947,9 +948,14 @@ pub fn foot_band(
     };
 
     // The two fields share the room the count leaves, the order field keeping
-    // its word and its floor however the share falls.
+    // its word and its floor however the share falls. In a band too narrow for
+    // both, the order field starts after the condition field's word and floor
+    // all the same, and the band's edge cuts it, rather than drawing its word
+    // over `where`.
     let room = (count_left - spacing::SPACE_3 - left).max(0.0);
-    let split = (left + room * WHERE_SHARE).min(left + room - order_need);
+    let split = (left + room * WHERE_SHARE)
+        .min(left + room - order_need)
+        .max(left + where_need + spacing::SPACE_3);
     let applied = doc.grid_view().clone();
     let unrecorded = [
         fixed.is_none() && doc.grid_condition_unrecorded().is_some(),
