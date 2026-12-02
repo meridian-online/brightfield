@@ -24086,7 +24086,7 @@ impl MeridianApp {
     }
 
     /// Take the document `path`'s open produced into the window and remember it, or raise the
-    /// banner that says why there is none: the half of [`Self::open_protocol_path`] after the
+    /// banner that says why it failed: the half of [`Self::open_protocol_path`] after the
     /// read, on the window's thread whichever thread read.
     fn land_protocol_open(
         &mut self,
@@ -26009,7 +26009,7 @@ fn load_saved_chart(
         crate::pipeline::LiveDashboard::load_parsed(parsed, Some(name), base.as_deref())?;
     live.set_names_charts(resolved.names_charts);
     // A chart's marks each query its sources, and so does each frame's row count once it is
-    // drawn. Over a view on the file every one of those statements reads and parses the file
+    // drawn. Over a view on the file each of those statements reads and parses the file
     // again, so a small file is read once into the session before the first mark runs, as the
     // generated dashboard's is (`crate::data_file`'s module header has the measurement). A copy
     // DuckDB refuses leaves the view, and the chart draws off the file as it did.
