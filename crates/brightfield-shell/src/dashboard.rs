@@ -1132,7 +1132,10 @@ fn numbers_the_rows(column: &ColumnProfile) -> bool {
     let (Some(min), Some(max)) = (end(&column.min), end(&column.max)) else {
         return false;
     };
-    max - min + 1 == i128::from(column.non_null)
+    // Checked, since a `HUGEINT` column's ends can be further apart than an
+    // `i128` holds.
+    let run = max.checked_sub(min).and_then(|span| span.checked_add(1));
+    run == Some(i128::from(column.non_null))
         && u128::from(column.distinct) * 10 >= u128::from(column.non_null) * 9
 }
 
@@ -2758,21 +2761,27 @@ mod tests {
     /// **A measure is not taken for a row number.** Each of these is an
     /// integer column that fails one part of the rule and keeps its histogram:
     /// a run with gaps, a range as long as the rows whose values repeat, a run
-    /// shorter than the rows, and a run of whole numbers stored as `DOUBLE`.
+    /// shorter than the rows, a run of whole numbers stored as `DOUBLE`, a
+    /// column with no measured ends, and one whose ends are a `HUGEINT`'s.
     #[test]
     fn an_integer_measure_keeps_its_histogram() {
         let mut stored_as_double = whole("score", 100, 100, 1, 100);
         stored_as_double.type_name = "DOUBLE".to_string();
+        let mut ends_of_a_hugeint = whole("wide", 100, 100, 0, 0);
+        ends_of_a_hugeint.type_name = "HUGEINT".to_string();
+        ends_of_a_hugeint.min = Some(i128::MIN.to_string());
+        ends_of_a_hugeint.max = Some(i128::MAX.to_string());
         let dash = of(&[
             whole("gapped", 100, 100, 1, 250),
             whole("repeating", 100, 60, 1, 100),
             whole("age", 891, 88, 0, 80),
             stored_as_double,
             column("unmeasured", "BIGINT", 100),
+            ends_of_a_hugeint,
         ]);
         assert_eq!(
             dash.tiles().iter().map(Tile::column).collect::<Vec<_>>(),
-            vec!["gapped", "repeating", "age", "score", "unmeasured"]
+            vec!["gapped", "repeating", "age", "score", "unmeasured", "wide"]
         );
         assert!(dash.omitted().is_empty(), "{:?}", dash.omitted());
     }
