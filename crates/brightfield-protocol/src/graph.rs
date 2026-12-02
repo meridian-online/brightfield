@@ -1232,7 +1232,13 @@ fn badge_marks(graph: &mut AssetGraph, marks: &BTreeMap<String, Vec<crate::marks
                     Some(asset) => {
                         node.kind != AssetKind::Opaque && node.label.to_lowercase() == *asset
                     }
-                    None => node.step.as_deref() == Some(step.as_str()),
+                    // A source node carries the name of the step that
+                    // fetches it, but it is an input, not something the
+                    // step makes.
+                    None => {
+                        node.kind != AssetKind::Source
+                            && node.step.as_deref() == Some(step.as_str())
+                    }
                 };
                 if !about {
                     continue;
@@ -2543,6 +2549,39 @@ steps:
                 node.issue
             );
         }
+    }
+
+    #[test]
+    fn a_mark_on_a_whole_step_leaves_the_sources_it_reads_unbadged() {
+        let node = |id: &str, kind: AssetKind| AssetNode {
+            id: id.to_string(),
+            kind,
+            label: id.to_string(),
+            step: Some("fetch".to_string()),
+            family_count: None,
+            issue: None,
+        };
+        let mut g = AssetGraph {
+            protocol: "p".to_string(),
+            nodes: [
+                ("source".to_string(), node("source", AssetKind::Source)),
+                ("table".to_string(), node("table", AssetKind::Table)),
+            ]
+            .into_iter()
+            .collect(),
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+        };
+        let marks = BTreeMap::from([(
+            "fetch".to_string(),
+            vec![crate::marks::StepMark::UnknownOperator {
+                name: "http_fetch".to_string(),
+                version: "9.0.0".to_string(),
+            }],
+        )]);
+        badge_marks(&mut g, &marks);
+        assert_eq!(g.nodes["source"].issue, None);
+        assert!(g.nodes["table"].issue.is_some());
     }
 
     #[test]
