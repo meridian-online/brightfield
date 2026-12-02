@@ -65,6 +65,33 @@ pub(super) fn held_profiles<'a>(
     }
 }
 
+/// The folder the rows of a table of a Protocol Brightfield did not make are
+/// copied to while the window holds that table, removed with its copy when
+/// the window lets go of it.
+pub(super) struct RunTableCopy(std::path::PathBuf);
+
+impl RunTableCopy {
+    /// A new, empty folder under the system's temporary folder.
+    fn new() -> Result<Self, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "brightfield-run-table-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for RunTableCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The banner that says a move could not read a node's rows.
 const MOVE_BANNER: &str = "move-to-node";
 /// The banner that says the opened table's saved chart could not be read on
@@ -105,6 +132,122 @@ impl MeridianApp {
             && self.protocol.doc.model.source().is_some()
     }
 
+    /// Whether the window holds a trusted Protocol Brightfield did not make
+    /// and no table of it yet: one opened through arc's reading
+    /// ([`crate::protocol::load_protocol_through_arc`]), with neither panel
+    /// tiles nor the model pane over it. The grid of a table its last run made
+    /// is then taken as the table the window holds ([`Self::take_run_table`]),
+    /// and a step is added from there.
+    ///
+    /// A restricted Protocol takes none: nothing of it is opened or recorded
+    /// until it is trusted.
+    pub(super) fn takes_run_tables(&self) -> bool {
+        let model = &self.protocol.doc.model;
+        !self.front_door_is_live()
+            && self.model.is_none()
+            && self.tiles.is_none()
+            && self.restricted.is_none()
+            && model.source().is_none()
+            && model.reading().is_some()
+            && model
+                .manifest_dir()
+                .is_some_and(|dir| !crate::trust::revoked_and_untrusted(dir))
+    }
+
+    /// **Hold the table `node` of a Protocol Brightfield did not make**, from
+    /// the copy of its rows the last run left, answering `Ok(false)` when no
+    /// run has made it.
+    ///
+    /// The rows are copied out of the Protocol's database into a folder of
+    /// this window's, outside the Protocol's, and opened as a data file is,
+    /// so the grid, its dashboard and the operations are the ones any table
+    /// has. The Protocol stays its author's: it is laid out from arc's
+    /// reading as before, with this table held
+    /// ([`crate::one_step::OneStepProtocol::through_arc`]), a Save writes
+    /// none of its manifest, and a step made from the grid is recorded into
+    /// it by arc. Nothing is written into the Protocol's folder here.
+    ///
+    /// # Errors
+    ///
+    /// Why the rows could not be copied or opened.
+    fn take_run_table(&mut self, node: &AssetId) -> Result<bool, String> {
+        let model = &self.protocol.doc.model;
+        let Some(dir) = model.manifest_dir().map(std::path::Path::to_path_buf) else {
+            return Ok(false);
+        };
+        let label = model.label_of(node).unwrap_or(node).to_string();
+        let copy = RunTableCopy::new()?;
+        let rows =
+            crate::node_rows::rows_from_run(&dir, std::slice::from_ref(&label), &copy.0, false)?;
+        let file = match rows {
+            crate::node_rows::NodeRows::Ready { tables, .. } => match tables.into_iter().next() {
+                Some((_, file)) => file,
+                None => return Ok(false),
+            },
+            // A table the database holds but that could not be copied says
+            // why; one it lacks is a table no run has made.
+            crate::node_rows::NodeRows::NotReached { reasons, .. } => {
+                return match reasons.into_values().next() {
+                    Some(reason) => Err(reason),
+                    None => Ok(false),
+                };
+            }
+        };
+        let mut opened = crate::data_file::open(&file.to_string_lossy())?;
+        // The step arc records is made on the table under its own name, which
+        // the copy's file has to open as.
+        if !opened.protocol.name.eq_ignore_ascii_case(&label) {
+            return Err(format!(
+                "its rows open as the table {}, which is not the name the Protocol gives it",
+                opened.protocol.name
+            ));
+        }
+        opened.protocol.dir.clone_from(&dir);
+        opened.protocol.through_arc = true;
+        // The chart saved for this table, when the folder holds one. One that
+        // will not be read leaves the table on its generated dashboard, and a
+        // Save replaces it, keeping its text as a version.
+        let chart = opened.protocol.chart_file();
+        let unread = Boot::read_saved_chart_tried(&mut opened).err();
+        // Laid out before the window takes it, so a Protocol arc now refuses,
+        // or one that no longer makes this table, leaves the window as it is.
+        let boot = Boot::of_opened_file(opened);
+        if boot.protocol.table.as_ref() != Some(node) {
+            return Err("the Protocol could not be laid out with this table held".to_string());
+        }
+        self.adopt_boot(boot);
+        self.finish_page_again_banners(unread, chart);
+        self.run_table_copy = Some(copy);
+        Ok(true)
+    }
+
+    /// **Read the held table of a Protocol Brightfield did not make again**
+    /// after a run of it landed, so the grid shows what that run made. Left
+    /// as it is while the chart document holds work no file holds, or shows a
+    /// saved chart or a draft, and while the window holds another node.
+    pub(super) fn read_run_table_again(&mut self) {
+        let model = &self.protocol.doc.model;
+        if self.moved.is_some() || !model.source().is_some_and(|source| source.through_arc) {
+            return;
+        }
+        let own_copy = self.charts.doc.drawn_over.is_none() && self.charts.draft.is_none();
+        if !own_copy || self.charts.doc.has_unsaved_work() {
+            return;
+        }
+        let Some(node) = model.table().cloned() else {
+            return;
+        };
+        let canvas = self.canvas_holds.clone();
+        match self.take_run_table(&node) {
+            Ok(true) => {
+                self.canvas_holds = canvas;
+                self.settled_canvas = self.canvas_holds.clone();
+            }
+            Ok(false) => {}
+            Err(e) => eprintln!("the rows of {node} could not be read again: {e}"),
+        }
+    }
+
     /// The node the canvas was put on that the window does not hold, and the
     /// activity it was put on in: a table's or view's grid, or a chart of the
     /// graph over a table the window does not hold.
@@ -113,10 +256,20 @@ impl MeridianApp {
     /// and keeps its preview, nor is a grid while an operation is made or the
     /// statement form stands: each draws rows of its own there.
     pub(super) fn node_the_canvas_wants(&self) -> Option<(AssetId, NodeActivity)> {
-        if !self.can_move() {
-            return None;
-        }
         let model = &self.protocol.doc.model;
+        if !self.can_move() {
+            // A Protocol Brightfield did not make holds no table until the
+            // grid of one is asked for.
+            return match &self.canvas_holds {
+                CanvasHolds::View {
+                    node,
+                    view: NodeView::Grid,
+                } if self.takes_run_tables() && model.is_viewable(node) => {
+                    Some((node.clone(), NodeActivity::Grid))
+                }
+                _ => None,
+            };
+        }
         match &self.canvas_holds {
             CanvasHolds::View {
                 node,
@@ -143,6 +296,16 @@ impl MeridianApp {
     /// not hold it. Run at the head of each frame, before the latch is
     /// reconciled against the documents.
     pub(super) fn follow_the_canvas(&mut self, ctx: &egui::Context) {
+        // The tables of a Protocol Brightfield did not make have a grid to
+        // open before the window holds one of them: its rows once trusted
+        // and run, and otherwise why there are none.
+        let model = &self.protocol.doc.model;
+        let offers = self.model.is_none()
+            && self.tiles.is_none()
+            && model.source().is_none()
+            && model.reading().is_some()
+            && model.manifest_dir().is_some();
+        self.protocol.doc.model.set_offers_views(offers);
         match self.node_the_canvas_wants() {
             Some((node, then)) => {
                 self.node_preview.left_for(Some(&node));
@@ -194,7 +357,7 @@ impl MeridianApp {
             self.show_after_move(node, then);
             return true;
         }
-        if !self.can_move() {
+        if !self.can_move() && !self.takes_run_tables() {
             return false;
         }
         self.leave(
@@ -372,7 +535,11 @@ impl MeridianApp {
     fn move_away(&mut self, node: &AssetId) -> Result<bool, String> {
         let model = &self.protocol.doc.model;
         let Some(dir) = model.source().map(|source| source.dir.clone()) else {
-            return Ok(false);
+            return if self.takes_run_tables() {
+                self.take_run_table(node)
+            } else {
+                Ok(false)
+            };
         };
         if !dir.join(arc::spec::MANIFEST_FILENAME).is_file() {
             return Ok(false);
@@ -545,6 +712,7 @@ impl MeridianApp {
         };
         let mut opened = crate::data_file::open_traced(&source.data.to_string_lossy(), &options)?.0;
         opened.protocol.dir.clone_from(&source.dir);
+        opened.protocol.through_arc = source.through_arc;
         let chart = opened.protocol.chart_file();
         let unread = Boot::read_saved_chart_tried(&mut opened).err();
         Ok(ReopenedPage {

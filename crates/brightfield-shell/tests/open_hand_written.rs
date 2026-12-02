@@ -88,6 +88,10 @@ impl Window {
     }
 
     fn run(&mut self) {
+        self.run_with(Vec::new());
+    }
+
+    fn run_with(&mut self, events: Vec<egui::Event>) {
         self.time += 1.0;
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -95,9 +99,54 @@ impl Window {
                 egui::vec2(1440.0, 900.0),
             )),
             time: Some(self.time),
+            events,
             ..Default::default()
         };
         let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        self.run_with(vec![
+            egui::Event::PointerMoved(at),
+            button(true),
+            button(false),
+        ]);
+        self.settle();
+    }
+
+    /// Put the grid of `table` on the canvas, by a click on the `grid` row
+    /// under its row of the spine.
+    fn show_grid_of(&mut self, table: &str) {
+        let rows = self.app.spine_rows().to_vec();
+        let labels = || -> Vec<String> {
+            rows.iter()
+                .map(|r| format!("{:?} {}", r.role, r.label))
+                .collect()
+        };
+        let at = rows
+            .iter()
+            .position(|row| row.role == SpineRole::Asset && row.label == table)
+            .unwrap_or_else(|| panic!("no asset row {table}: {:?}", labels()));
+        let grid = rows
+            .get(at + 1)
+            .filter(|row| row.role == SpineRole::View && row.label == "grid")
+            .unwrap_or_else(|| panic!("no grid row under {table}: {:?}", labels()));
+        self.click(grid.rect.center());
+    }
+
+    /// The label of the table whose rows the window holds.
+    fn held_table(&self) -> Option<String> {
+        let model = self.app.protocol_model();
+        model
+            .table()
+            .and_then(|id| model.label_of(id))
+            .map(str::to_string)
     }
 
     fn settle(&mut self) {
@@ -644,4 +693,288 @@ fn an_unmarked_hand_written_protocol_draws_no_flag() {
         .spine()
         .iter()
         .all(|row| row.marks.is_empty()));
+}
+
+/// The folder arc keeps a Protocol's working database in for this process,
+/// which a run the test starts has to share with the window that reads it.
+fn arc_db_dir() -> PathBuf {
+    scratch();
+    PathBuf::from(std::env::var_os("ARCFORM_DB_DIR").expect("arc's stores are set"))
+}
+
+/// `create_then_upsert` in a folder of its own, run once by the pinned arc.
+fn ran_create_then_upsert() -> tempfile::TempDir {
+    let dir = hand_written::fixture("create_then_upsert");
+    let out = run_pinned_arc(dir.path(), &arc_db_dir(), &["run"]);
+    assert!(
+        out.status.success(),
+        "pinned arc run failed on create_then_upsert:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    dir
+}
+
+const FILTER: &str = "amount > 20";
+const FILTER_STEP: &str = "orders_filtered_by_amount";
+
+#[test]
+fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
+    use brightfield_shell::generated::KnownOperation;
+
+    let (_held, _root) = isolate("takes_a_new_step_through_arc");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let manifest_path = dir.path().join(arc::spec::MANIFEST_FILENAME);
+    let before = std::fs::read(&manifest_path).expect("the manifest reads");
+
+    // What `arc operation record` writes for the same step, asked directly
+    // in a second copy of the folder.
+    let direct = hand_written::fixture("create_then_upsert");
+    brightfield_shell::operation::record(
+        &Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")),
+        direct.path(),
+        KnownOperation::FilterRows.long_name(),
+        "orders",
+        FILTER_STEP,
+        &[(KnownOperation::FilterRows.argument_key(), FILTER)],
+    )
+    .expect("arc records the step directly");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+
+    // The grid of a table the run made holds its rows.
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(
+        snapshot_folder(dir.path()).get(Path::new("arcform.yaml")),
+        Some(&before),
+        "showing a table's grid must leave the manifest as it was"
+    );
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some(FILTER.to_string()),
+            order: None,
+        });
+    win.settle();
+    let ctx = win.ctx.clone();
+    let saved = win
+        .app
+        .save_protocol(&ctx)
+        .expect("a trusted hand-written Protocol has a Protocol to save");
+    win.settle();
+    assert_eq!(saved.as_deref(), Ok(manifest_path.as_path()));
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+
+    // Every byte before the new step is as it was, and the step is arc's.
+    let after = std::fs::read(&manifest_path).expect("the manifest reads");
+    assert!(
+        after.len() > before.len() && after.starts_with(&before),
+        "the manifest must keep every byte it held and end with the new step:\n{}",
+        String::from_utf8_lossy(&after)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        std::fs::read_to_string(direct.path().join(arc::spec::MANIFEST_FILENAME))
+            .expect("the direct manifest reads"),
+        "the manifest must be the one `arc operation record` writes"
+    );
+    let manifest = arc::spec::Manifest::load(dir.path()).expect("the manifest still loads");
+    let step = manifest.steps.last().expect("a last step");
+    assert_eq!(step.name, FILTER_STEP);
+    let model = step.sql.as_ref().expect("a sql step");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(model)).expect("the model reads"),
+        std::fs::read_to_string(direct.path().join(model)).expect("the direct model reads"),
+        "the step's model must be the one `arc operation record` writes"
+    );
+
+    // The window shows the Protocol the folder now holds, still through arc.
+    assert!(win.app.protocol_model().reading().is_some());
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", FILTER_STEP]
+    );
+    assert!(!win.app.chart_doc().grid_view_unrecorded());
+
+    // And a second window opens it as any hand-written Protocol.
+    let mut again = Window::new();
+    again.settle();
+    again.open_protocol(dir.path());
+    assert!(
+        again.error_banners().is_empty(),
+        "{:?}",
+        again.error_banners()
+    );
+    assert_eq!(
+        spine_step_names(&again),
+        vec!["create_orders", "upsert_orders", FILTER_STEP]
+    );
+}
+
+#[test]
+fn an_untrusted_hand_written_protocol_records_nothing() {
+    let (_held, _root) = isolate("an_untrusted_records_nothing");
+    let dir = ran_create_then_upsert();
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.app.restricted().is_some(), "must open restricted");
+
+    win.show_grid_of("orders");
+    assert_eq!(
+        win.held_table(),
+        None,
+        "a restricted Protocol holds no table to add a step to"
+    );
+    let trust_it = "needs the Protocol trusted: trust it from the band over its canvas.";
+    for verb in [
+        "filter-rows-at-cursor",
+        "sort-rows-at-cursor",
+        "hide-column",
+    ] {
+        match win.app.availability_of(verb) {
+            Some(brightfield_keys::Availability::Missing(why)) => {
+                assert!(why.ends_with(trust_it), "{verb}: {why}");
+            }
+            other => panic!("{verb} must be greyed while restricted: {other:?}"),
+        }
+    }
+    assert_eq!(
+        win.app.unheld_grid_said(),
+        Some(brightfield_shell::window::UNHELD_UNTRUSTED),
+    );
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.save_protocol(&ctx).is_none(),
+        "a restricted Protocol has nothing to save"
+    );
+    win.settle();
+    assert_eq!(snapshot_folder(dir.path()), before);
+}
+
+#[test]
+fn a_never_run_hand_written_protocol_offers_no_table_to_start_from() {
+    let (_held, _root) = isolate("a_never_run_offers_no_table");
+    let dir = hand_written::fixture("create_then_upsert");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+
+    assert_eq!(win.held_table(), None);
+    assert_eq!(
+        win.app.unheld_grid_said(),
+        Some(brightfield_shell::window::UNHELD_NOT_RUN),
+    );
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert!(
+        win.app.notifications().is_empty(),
+        "a Protocol that has not run is no failure"
+    );
+    assert_eq!(snapshot_folder(dir.path()), before);
+}
+
+#[test]
+fn a_kept_step_is_laid_out_after_the_authors_steps_and_saved_through_arc() {
+    use brightfield_shell::operation::StepRequest;
+    use brightfield_shell::operation_ui::draft::draft_model;
+
+    let (_held, _root) = isolate("a_kept_step_is_laid_out_and_saved");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let manifest_path = dir.path().join(arc::spec::MANIFEST_FILENAME);
+    let before = std::fs::read(&manifest_path).expect("the manifest reads");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+
+    // Keep a hide-column draft on the held table: no file is written, and
+    // the step is laid out after the author's own, not recorded.
+    let name = "orders_without_customer";
+    let request = StepRequest {
+        long_name: "hide-column".to_string(),
+        on: Some("orders".to_string()),
+        reads: Vec::new(),
+        args: vec![("column".to_string(), "customer".to_string())],
+    };
+    let runner = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));
+    let model = draft_model(&runner, name, &request)
+        .expect("arc drafts the step")
+        .model;
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app
+            .keep_draft(&ctx, name.to_string(), request, model.clone()),
+        "banners: {:?}",
+        win.error_banners()
+    );
+    win.settle();
+    assert_eq!(
+        std::fs::read(&manifest_path).expect("the manifest reads"),
+        before,
+        "keeping a step writes nothing"
+    );
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", name]
+    );
+    assert!(
+        win.app.protocol_model().is_typed(name),
+        "the kept step is not recorded yet"
+    );
+    let graph = win.app.protocol_model().displayed_graph();
+    assert!(
+        graph.nodes.values().any(|n| n.label == name),
+        "the kept step's table is drawn: {:?}",
+        graph.nodes.keys().collect::<Vec<_>>()
+    );
+
+    // Save records it through arc, after every byte the manifest held.
+    let saved = win
+        .app
+        .save_protocol(&ctx)
+        .expect("a Protocol to save")
+        .expect("the Save records the step");
+    win.settle();
+    assert_eq!(saved, manifest_path);
+    let after = std::fs::read(&manifest_path).expect("the manifest reads");
+    assert!(after.len() > before.len() && after.starts_with(&before));
+    let manifest = arc::spec::Manifest::load(dir.path()).expect("the manifest still loads");
+    let step = manifest.steps.last().expect("a last step");
+    assert_eq!(step.name, name);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(step.sql.as_ref().expect("a sql step")))
+            .expect("the model reads"),
+        model,
+        "the recorded model is the one arc drafted"
+    );
+    assert!(
+        !win.app.protocol_model().is_typed(name),
+        "the step is recorded now"
+    );
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", name]
+    );
 }

@@ -1068,6 +1068,34 @@ pub fn generated_protocol_of_folder_table(
     })
 }
 
+/// **The steps arc recorded from the grid of `source`'s table into the Protocol in `dir`, which
+/// Brightfield did not make**: each step whose model opens with arc's generated header and
+/// whose chain starts at that table, as [`generated_protocol_of_folder_table`] lists them.
+///
+/// Every other step is its author's: it is drawn from arc's reading of the Protocol, and is
+/// neither previewed nor read back as a step the window made, whatever its SQL reads.
+#[must_use]
+pub fn generated_protocol_of_hand_written_table(
+    manifest: &brightfield_protocol::Manifest,
+    dir: &Path,
+    source: &crate::one_step::OneStepProtocol,
+) -> Option<GeneratedProtocol> {
+    let authors: std::collections::HashSet<String> = manifest
+        .steps
+        .iter()
+        .filter(|step| {
+            !step
+                .sql
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
+                .is_some_and(|model| has_header(&model))
+        })
+        .map(|step| step.name.clone())
+        .collect();
+    let text = std::fs::read_to_string(dir.join(brightfield_protocol::MANIFEST_FILENAME)).ok()?;
+    generated_protocol_of_folder_table(&text, dir, source, &authors)
+}
+
 /// Whether the data file `data` sits in `dir`, the folder of the manifest that
 /// names it. A Protocol opened through its data file is kept in the data
 /// file's own folder ([`crate::one_step`]), so a manifest elsewhere naming it

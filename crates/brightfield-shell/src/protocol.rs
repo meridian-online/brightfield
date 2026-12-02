@@ -564,12 +564,39 @@ pub fn load_protocol_through_arc(
     dir: &Path,
     duckdb: Option<&Path>,
 ) -> Result<ProtocolInputs, String> {
+    load_protocol_through_arc_with_typed(dir, duckdb, &[])
+}
+
+/// [`load_protocol_through_arc`], with `typed`, the steps kept in the window
+/// and not yet recorded, laid out after the folder's own in the order given.
+///
+/// arc has not read a step no file holds, so each is added to its reading as
+/// the one statement it will be recorded as: a `CREATE` of the step's table
+/// from the tables the step reads ([`crate::typed_sql::TypedStep::reads`]).
+/// They are named in [`ProtocolInputs::typed`], so the spine marks them not
+/// recorded and a run's record is compared with the steps less them. Once
+/// recorded, a step is read by arc as any other.
+///
+/// # Errors
+///
+/// As [`load_protocol_through_arc`].
+pub fn load_protocol_through_arc_with_typed(
+    dir: &Path,
+    duckdb: Option<&Path>,
+    typed: &[crate::typed_sql::TypedStep],
+) -> Result<ProtocolInputs, String> {
     let options = arc::spec::ReadOptions {
         duckdb: duckdb.map(Path::to_path_buf),
     };
-    let reading = arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())?;
-    let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+    let mut reading = arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())?;
+    let mut manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
+    for step in typed {
+        manifest
+            .steps
+            .push(crate::one_step::typed_manifest_step(&step.name)?);
+        add_kept_step(&mut reading, step);
+    }
     let graph_full = brightfield_protocol::build_graph_from_reading(&manifest, &reading);
     let mut inputs = inputs_from_graph(
         manifest.name.clone(),
@@ -580,8 +607,60 @@ pub fn load_protocol_through_arc(
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.model_joins = ModelJoins::read(dir);
     inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
+    inputs.typed = typed.iter().map(|t| (t.name.clone(), t.rows)).collect();
     inputs.adopt_newest_run(dir, &manifest.name);
     Ok(inputs)
+}
+
+/// Add the kept step `step` to `reading` as arc will read it once recorded:
+/// a SQL step of one statement that creates the step's table from the tables
+/// it reads.
+fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_sql::TypedStep) {
+    use arc::spec::{AssetReading, Declared, StatementReading, StepKind, StepReading};
+    let table = step.name.to_lowercase();
+    let mut reads: Vec<String> = step.reads.iter().map(|t| t.to_lowercase()).collect();
+    reads.sort();
+    reads.dedup();
+    // Before the hooks arc lists after the pipeline's steps, as a step of the
+    // pipeline is.
+    let at = reading
+        .steps
+        .iter()
+        .rposition(|s| s.kind != StepKind::Hook)
+        .map_or(0, |last| last + 1);
+    reading.steps.insert(
+        at,
+        StepReading {
+            name: step.name.clone(),
+            kind: StepKind::Sql,
+            operator: None,
+            statements: vec![StatementReading {
+                index: 1,
+                line: 1,
+                byte_range: None,
+                reads: reads.clone(),
+                creates: vec![table.clone()],
+                changes: Vec::new(),
+                internal: Vec::new(),
+                read_by: "brightfield".to_string(),
+                unread: None,
+            }],
+            reads,
+            creates: vec![table.clone()],
+            changes: Vec::new(),
+            depends_on: Declared::Absent,
+            produces: Declared::Absent,
+        },
+    );
+    if !reading.assets.iter().any(|a| a.name == table) {
+        reading.assets.push(AssetReading {
+            name: table,
+            kind: "table".to_string(),
+            created_by: vec![step.name.clone()],
+            changed_by: Vec::new(),
+        });
+        reading.assets.sort_by(|a, b| a.name.cmp(&b.name));
+    }
 }
 
 /// The same load over manifest **text** and its models' text, rather than a
@@ -1790,6 +1869,9 @@ pub struct ProtocolModel {
     /// The spec brightfield wrote when a data file was opened, and where it
     /// would be written. `None` for a Protocol read off disk.
     source: Option<OneStepProtocol>,
+    /// Whether the tables have a grid to open though none is held yet. See
+    /// [`Self::set_offers_views`].
+    offers_views: bool,
     /// The generated steps in this Protocol, when the folder holds any. See
     /// [`ProtocolInputs::generated`].
     generated: Option<crate::generated::GeneratedProtocol>,
@@ -1907,6 +1989,7 @@ impl ProtocolModel {
             table: inputs.table,
             held_chart: None,
             source: inputs.source,
+            offers_views: false,
             generated: inputs.generated,
             edits: inputs.edits,
             reading: inputs.reading,
@@ -3017,7 +3100,7 @@ impl ProtocolModel {
                             .is_some_and(|meta| meta.materialized)
                 }
             };
-            let has_views = self.table.is_some() && row.kind.is_tabular();
+            let has_views = self.has_views() && row.kind.is_tabular();
             let (kind, marker) = match typed {
                 Some(Some(rows)) => (
                     format!(
@@ -3466,7 +3549,23 @@ impl ProtocolModel {
     /// nodes the spine gives a `grid` row.
     #[must_use]
     pub fn is_viewable(&self, node: &AssetId) -> bool {
-        self.table.is_some() && viewable_nodes(&self.graph_collapsed).any(|id| id == node)
+        self.has_views() && viewable_nodes(&self.graph_collapsed).any(|id| id == node)
+    }
+
+    /// Whether the Protocol's tables have views to open: the window holds
+    /// one of them, or they are offered before it does
+    /// ([`Self::set_offers_views`]).
+    #[must_use]
+    pub const fn has_views(&self) -> bool {
+        self.table.is_some() || self.offers_views
+    }
+
+    /// Say whether the tables of this Protocol have a grid to open though the
+    /// window holds none of them yet: a Protocol Brightfield did not make,
+    /// whose tables are opened from its last run once it is trusted. The
+    /// window says so each frame, since it knows what stands over the Protocol.
+    pub fn set_offers_views(&mut self, offers: bool) {
+        self.offers_views = offers;
     }
 
     /// **Every table and view of the Protocol**, for quick open: each node
@@ -5545,7 +5644,7 @@ impl Item<ProtocolDoc> for OutlinePane {
         // and not a way anywhere. See `spine_head_row`.
         // An overridden spine is the Protocol's, whose graph the canvas is not holding, so the
         // chip there is a readout.
-        let chip_live = overridden.is_none() && doc.model.table().is_some();
+        let chip_live = overridden.is_none() && doc.model.has_views();
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
         let mut ask: Option<SpineAsk> = None;
