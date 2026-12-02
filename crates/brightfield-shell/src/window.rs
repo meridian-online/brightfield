@@ -13335,6 +13335,7 @@ impl MeridianApp {
             },
             conditions,
             instead,
+            cursor_column: None,
         }
     }
 
