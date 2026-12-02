@@ -712,6 +712,22 @@ fn arc_command(program: &Path, dir: &Path, args: &[&str]) -> Command {
     command
 }
 
+/// The DuckDB CLI that [`crate::protocol::load_protocol_through_arc`] gives arc
+/// to read a Protocol's SQL: the same executable [`arc_command`] passes under
+/// [`ENGINE_ENV`] when staged beside this binary, or an explicit [`ENGINE_ENV`]
+/// from the environment. `None` when neither is set, leaving arc to check
+/// `duckdb` on `PATH` and fall back to sqlparser-rs when no DuckDB 2 answers.
+#[must_use]
+pub fn reading_duckdb() -> Option<PathBuf> {
+    Runner::this_binary()
+        .and_then(|runner| staged_engine_beside(runner.program()))
+        .or_else(|| {
+            std::env::var_os(ENGINE_ENV)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+}
+
 /// **The folders a run of the Protocol in `dir` reads and writes**, each once: the Protocol folder,
 /// the folder of each source its record of sources names, and the Protocols folder, where arc's
 /// outputs for a Protocol made there go. Relative source paths are read against `dir`.

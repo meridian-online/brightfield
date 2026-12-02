@@ -266,7 +266,7 @@ pub fn collapse_families_except(graph: &AssetGraph, open: &BTreeSet<String>) -> 
         };
         let from = retarget(&edge.from);
         let to = retarget(&edge.to);
-        if from == to {
+        if from == to && (edge.from != edge.to || removed.contains(&edge.from)) {
             continue; // wholly inside the family
         }
         let via = edge.via.clone().filter(|v| !member_tile.contains_key(v));

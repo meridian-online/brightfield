@@ -73,6 +73,8 @@ pub enum StatementAssets {
         index: usize,
         /// Relation produced by `CREATE [OR REPLACE] TABLE|VIEW <name>`.
         produced: Option<String>,
+        /// Relations modified in place by `INSERT`, `MERGE`, `UPDATE`, or `DELETE`.
+        changed: BTreeSet<String>,
         /// Relations read (table factors), CTE-local names excluded.
         consumed_relations: BTreeSet<String>,
         /// File paths read via `read_parquet`/`read_csv[_auto]`/`read_xlsx`/
@@ -701,6 +703,7 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
                 out.push(StatementAssets::Parsed {
                     index,
                     produced,
+                    changed: BTreeSet::new(),
                     consumed_relations,
                     consumed_files: collector.files,
                     ctes,
@@ -743,6 +746,7 @@ pub fn extract_statement_assets(sql: &str) -> Vec<StatementAssets> {
                     out.push(StatementAssets::Parsed {
                         index,
                         produced: view.produced,
+                        changed: BTreeSet::new(),
                         consumed_relations,
                         consumed_files,
                         ctes: view.ctes,

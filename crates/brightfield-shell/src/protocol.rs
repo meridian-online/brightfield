@@ -176,6 +176,9 @@ pub struct ProtocolInputs {
     /// Edits noticed between disk models and the adopted run record, and steps
     /// dragged stale downstream of them.
     pub edits: EditOverlay,
+    /// Arc's own reading of the Protocol, populated on the arc-reading open
+    /// route ([`load_protocol_through_arc`]) and `None` elsewhere.
+    pub reading: Option<arc::spec::ProtocolReading>,
     /// Folder holding the manifest when loaded from disk (`None` for in-memory
     /// starts or empty documents).
     pub manifest_dir: Option<PathBuf>,
@@ -219,6 +222,7 @@ impl ProtocolInputs {
             typed: BTreeMap::new(),
             model_joins: None,
             edits: EditOverlay::default(),
+            reading: None,
             manifest_dir: None,
         }
     }
@@ -419,17 +423,20 @@ pub fn offline_optin() -> bool {
     std::env::var(OFFLINE_VAR).is_ok()
 }
 
-/// The refusal shown for `what`, a run-less manifest this process did not opt
-/// in to.
+/// The refusal message retained for callers checking the [`OFFLINE_VAR`]
+/// contract directly (such as [`crate::starts`]).
 ///
-/// # The rule, stated once because it had already been restated
+/// Hand-written Protocol manifests named `arcform.yaml` now open through
+/// [`load_protocol_through_arc`] (refusing in arc's own words when arc refuses
+/// them), while [`OFFLINE_VAR`] selects the offline manifest-route rendering
+/// ([`load_protocol_offline`]) for screenshot tools and shipped starts.
+///
+/// # The original disclosure rule
 ///
 /// The default input to this view is an **emitted Protocol+Run contract**: a
-/// graph a run actually produced. A manifest is the other thing — the graph a
-/// protocol *declares* — and nothing on the canvas distinguishes the two. So a
-/// manifest may only be rendered where something else makes the difference
-/// plain, and [`OFFLINE_VAR`] is that something for a path handed in from
-/// outside.
+/// graph a run actually produced. A manifest is the other thing - the graph a
+/// protocol *declares* - and [`OFFLINE_VAR`] opts screenshot tooling into
+/// rendering a manifest offline without a run.
 ///
 /// The qualifier that is **not** part of it: this is about the artifact class,
 /// not about who named the artifact. A defence of the form "the user named
@@ -532,6 +539,41 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
     inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.model_joins = ModelJoins::read(dir);
     inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
+    Ok(inputs)
+}
+
+/// Load a Protocol folder through arc's own reading ([`arc::spec::read_protocol`]),
+/// without running any step or writing to the folder.
+///
+/// Builds the four graphs from [`brightfield_protocol::build_graph_from_reading`]
+/// (keeping the existing CTE fold over model files on disk), attaches any model
+/// joins and chart files beside the manifest, and adopts the newest run record
+/// in `dir` when one matches.
+///
+/// # Errors
+/// Arc's own refusal text when `arc::spec::read_protocol` refuses the folder,
+/// or the manifest error if `arcform.yaml` cannot be loaded.
+pub fn load_protocol_through_arc(
+    dir: &Path,
+    duckdb: Option<&Path>,
+) -> Result<ProtocolInputs, String> {
+    let options = arc::spec::ReadOptions {
+        duckdb: duckdb.map(Path::to_path_buf),
+    };
+    let reading = arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())?;
+    let manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+    let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
+    let graph_full = brightfield_protocol::build_graph_from_reading(&manifest, &reading);
+    let mut inputs = inputs_from_graph(
+        manifest.name.clone(),
+        graph_full,
+        &manifest_sql(&sources),
+        Some(reading),
+    );
+    inputs.manifest_dir = Some(dir.to_path_buf());
+    inputs.model_joins = ModelJoins::read(dir);
+    inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
+    inputs.adopt_newest_run(dir, &manifest.name);
     Ok(inputs)
 }
 
@@ -691,6 +733,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         typed: BTreeMap::new(),
         model_joins: None,
         edits: EditOverlay::default(),
+        reading: None,
         manifest_dir: None,
     })
 }
@@ -733,6 +776,20 @@ fn inputs_from(
     sources: &BTreeMap<StepId, Result<String, String>>,
 ) -> ProtocolInputs {
     let graph_full = brightfield_protocol::graph::build_graph(manifest, sources);
+    inputs_from_graph(
+        manifest.name.clone(),
+        graph_full,
+        &manifest_sql(sources),
+        None,
+    )
+}
+
+fn inputs_from_graph(
+    protocol: String,
+    graph_full: AssetGraph,
+    sql_by_step: &BTreeMap<StepId, String>,
+    reading: Option<arc::spec::ProtocolReading>,
+) -> ProtocolInputs {
     let graph_collapsed = collapse_families(&graph_full);
     // EXPLODE, THEN COLLAPSE — the order is load-bearing, not a preference.
     //
@@ -748,7 +805,7 @@ fn inputs_from(
     // way round is the one bug this line cannot show on the crosswalk (whose
     // only CTE-bearing step is outside every family), so it is asserted in
     // `explode_then_collapse_keeps_the_ctes` rather than left to the surface.
-    let graph_exploded = collapse_families(&explode_ctes(&graph_full, &manifest_sql(sources)));
+    let graph_exploded = collapse_families(&explode_ctes(&graph_full, sql_by_step));
     // CONTRACT LAST — after the explode and after the collapse, and that is the
     // same kind of fact as the line above rather than a preference.
     //
@@ -764,7 +821,7 @@ fn inputs_from(
     let graph_contracted = brightfield_protocol::contract_chains(&graph_collapsed);
     let sheet_rows = synth_sheet_rows(&graph_full);
     ProtocolInputs {
-        protocol: manifest.name.clone(),
+        protocol,
         graph_collapsed,
         graph_full,
         graph_exploded,
@@ -790,6 +847,7 @@ fn inputs_from(
         typed: BTreeMap::new(),
         model_joins: None,
         edits: EditOverlay::default(),
+        reading,
         manifest_dir: None,
     }
 }
@@ -1072,7 +1130,17 @@ fn fill_lanes(graph: &AssetGraph, rows: &mut [SpineRow]) {
             }
         }
     }
-    let step_row = |at: usize| (at > 0 && rows[at - 1].role == SpineRole::Step).then(|| at - 1);
+    let step_row = |at: usize| {
+        if at == 0 || rows[at - 1].role != SpineRole::Step {
+            return None;
+        }
+        let produces_asset = rows[at]
+            .id
+            .as_ref()
+            .and_then(|id| graph.nodes.get(id))
+            .is_some_and(|node| node.step.as_deref() == Some(rows[at - 1].label.as_str()));
+        produces_asset.then_some(at - 1)
+    };
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for &at in asset_row.values() {
         if let Some(step) = step_row(at) {
@@ -1684,6 +1752,9 @@ pub struct ProtocolModel {
     generated: Option<crate::generated::GeneratedProtocol>,
     /// Disk SQL edits since the adopted run, and steps dragged stale downstream.
     edits: EditOverlay,
+    /// Arc's own reading of this Protocol, when opened through
+    /// [`load_protocol_through_arc`].
+    reading: Option<arc::spec::ProtocolReading>,
     /// See [`ProtocolInputs::folder_refused`].
     folder_refused: Option<String>,
     /// See [`ProtocolInputs::typed`].
@@ -1793,6 +1864,7 @@ impl ProtocolModel {
             source: inputs.source,
             generated: inputs.generated,
             edits: inputs.edits,
+            reading: inputs.reading,
             folder_refused: inputs.folder_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
@@ -2634,12 +2706,15 @@ impl ProtocolModel {
     /// the graph while no chart is open. A `grid` row there would be a row
     /// whose click the next frame's reconciliation takes back.
     ///
-    /// The order is the outline's and is not re-derived here, for the reason
+    /// For Protocols not opened through arc's reading, the order is the
+    /// outline's topological order and is not re-derived here, for the reason
     /// [`ProtocolModel::column_rows`] is a filter: the rail, the canvas and the
-    /// render proof read one topological order or they read two. A Protocol
-    /// whose model joins its tables moves each table's rows as a whole, and
-    /// keeps the outline's order inside each: see
-    /// [`ProtocolModel::spine_with_joins`].
+    /// render proof read one topological order. A Protocol opened through
+    /// [`load_protocol_through_arc`] instead orders units by manifest step
+    /// index so steps with no data declaration, in-place changes, and shared
+    /// targets stay in the Protocol's run order. A Protocol whose model joins
+    /// its tables moves each table's rows as a whole, and keeps that order
+    /// inside each: see [`ProtocolModel::spine_with_joins`].
     #[must_use]
     pub fn spine(&self) -> Vec<SpineRow> {
         self.spine_with_joins().rows
@@ -2667,7 +2742,9 @@ impl ProtocolModel {
     /// so no row stands above an asset it is made from.
     ///
     /// A Protocol with no model, or a model that joins no two tables the spine
-    /// lists, keeps the outline's order, with no model step, heading or curve.
+    /// lists, keeps the outline's order (or manifest run order when opened
+    /// through [`load_protocol_through_arc`]), with no model step, heading or
+    /// curve.
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
         let graph = self.spine_graph();
@@ -2754,12 +2831,75 @@ impl ProtocolModel {
         crate::spine::timings(&times)
     }
 
+    /// Arc's own reading of this Protocol, when opened through
+    /// [`load_protocol_through_arc`].
+    #[must_use]
+    pub fn reading(&self) -> Option<&arc::spec::ProtocolReading> {
+        self.reading.as_ref()
+    }
+
+    fn make_step_row(
+        &self,
+        graph: &AssetGraph,
+        timings: &BTreeMap<String, Timing>,
+        step: &StepId,
+        status: SeamStatus,
+        typed: Option<&Option<u64>>,
+        struck: bool,
+    ) -> SpineRow {
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        let effective = self.edits.apply(step, recorded);
+        // A step made from typed SQL is in no run's record yet.
+        let state = if typed.is_some() {
+            SpineState::NotRun
+        } else {
+            crate::spine::spine_state(status, effective)
+        };
+        let (word, marker) = match typed {
+            Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
+            None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
+            None if status == SeamStatus::Ok => (status_word(status), SpineMarker::Filled),
+            None => (status_word(status), SpineMarker::Hollow),
+        };
+        // What a step that ran made: how many tables.
+        let made = graph
+            .nodes
+            .values()
+            .filter(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular())
+            .count();
+        let mut step_row = SpineRow::plain(
+            step.clone(),
+            format!("{} \u{b7} {word}", seam_kind_word(graph, step)),
+            0,
+            marker,
+            SpineRole::Step,
+            false,
+            None,
+            None,
+            struck,
+        );
+        step_row.state = Some(state);
+        // A step made from typed SQL says so where a step that ran says
+        // what it made, since its mark alone reads as any step not run.
+        step_row.output = if typed.is_some() {
+            Some(NOT_RECORDED.to_string())
+        } else {
+            (state == SpineState::Ok && made > 0).then(|| counted(made, "table"))
+        };
+        step_row.timing = timings.get(step).cloned();
+        step_row
+    }
+
     /// The spine's rows of `graph` in the outline's order, one [`SpineUnit`]
-    /// per asset.
+    /// per asset, or in manifest run order with step-only units for steps that
+    /// own no asset node when opened through [`load_protocol_through_arc`].
     fn spine_units(&self, graph: &AssetGraph) -> Vec<SpineUnit> {
         let timings = self.spine_timings();
         let assets = outline_rows(graph, &self.statuses, self.selected.as_ref());
         let mut units = Vec::with_capacity(assets.len());
+        let mut listed_steps: BTreeSet<StepId> = BTreeSet::new();
         for row in assets {
             let mut rows = Vec::with_capacity(2 + NodeView::ALL.len());
             let node = graph.nodes.get(&row.id);
@@ -2795,51 +2935,8 @@ impl ProtocolModel {
             let typed = step.and_then(|step| self.typed.get(step));
             let struck = step.is_some_and(|step| self.removing.contains(step));
             if let Some(step) = step {
-                let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
-                    run_state_recorded(Some(s.state), s.skip_reason_kind())
-                });
-                let effective = self.edits.apply(step, recorded);
-                // A step made from typed SQL is in no run's record yet.
-                let state = if typed.is_some() {
-                    SpineState::NotRun
-                } else {
-                    crate::spine::spine_state(row.status, effective)
-                };
-                let (word, marker) = match typed {
-                    Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
-                    None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
-                    None if row.status == SeamStatus::Ok => {
-                        (status_word(row.status), SpineMarker::Filled)
-                    }
-                    None => (status_word(row.status), SpineMarker::Hollow),
-                };
-                // What a step that ran made: how many tables.
-                let made = graph
-                    .nodes
-                    .values()
-                    .filter(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular())
-                    .count();
-                let mut step_row = SpineRow::plain(
-                    step.clone(),
-                    format!("{} \u{b7} {word}", seam_kind_word(graph, step)),
-                    0,
-                    marker,
-                    SpineRole::Step,
-                    false,
-                    None,
-                    None,
-                    struck,
-                );
-                step_row.state = Some(state);
-                // A step made from typed SQL says so where a step that ran says
-                // what it made, since its mark alone reads as any step not run.
-                step_row.output = if typed.is_some() {
-                    Some(NOT_RECORDED.to_string())
-                } else {
-                    (state == SpineState::Ok && made > 0).then(|| counted(made, "table"))
-                };
-                step_row.timing = timings.get(step).cloned();
-                rows.push(step_row);
+                listed_steps.insert(step.clone());
+                rows.push(self.make_step_row(graph, &timings, step, row.status, typed, struck));
             }
             let exists = match row.kind {
                 // A family tile stands for the assets a collapse absorbed. It
@@ -2924,6 +3021,86 @@ impl ProtocolModel {
                 at,
                 rows,
             });
+        }
+        // On a Protocol opened through arc's reading, every non-gate step appears
+        // in the spine in manifest run order, including steps that change an
+        // existing asset (upsert/update) or earlier creators of a shared asset
+        // that own no asset node of their own.
+        if self.reading.is_some() {
+            let family_nodes: BTreeSet<&AssetId> = graph
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.kind == AssetKind::Family)
+                .map(|(id, _)| id)
+                .collect();
+            for seam in graph.seams.values() {
+                if seam.gate
+                    || listed_steps.contains(&seam.step)
+                    || family_nodes.contains(&seam.step)
+                {
+                    continue;
+                }
+                let status = self
+                    .statuses
+                    .get(&seam.step)
+                    .copied()
+                    .unwrap_or(SeamStatus::NotRun);
+                let typed = self.typed.get(&seam.step);
+                let struck = self.removing.contains(&seam.step);
+                let step_row =
+                    self.make_step_row(graph, &timings, &seam.step, status, typed, struck);
+                units.push(SpineUnit {
+                    node: format!("step-only.{}", seam.step),
+                    label: seam.step.clone(),
+                    tabular: false,
+                    at: 0,
+                    rows: vec![step_row],
+                });
+            }
+            let unit_key = |unit: &SpineUnit, pos: usize| -> (usize, u8, usize) {
+                if let Some(step_name) = unit
+                    .rows
+                    .iter()
+                    .find(|r| r.role == SpineRole::Step)
+                    .map(|r| &r.label)
+                {
+                    let idx = graph.seams.get(step_name).map_or(usize::MAX, |s| s.index);
+                    return (idx, 1, pos);
+                }
+                if let Some(node) = graph.nodes.get(&unit.node) {
+                    if node.kind == AssetKind::Family {
+                        let idx = graph.seams.get(&node.id).map_or(usize::MAX, |s| s.index);
+                        return (idx, 1, pos);
+                    }
+                    // External input asset: place just before the earliest step that reads it.
+                    let first_consumer = graph
+                        .edges
+                        .iter()
+                        .filter(|e| e.from == unit.node && e.to != unit.node)
+                        .filter_map(|e| e.via.as_ref().and_then(|v| graph.seams.get(v)))
+                        .map(|s| s.index)
+                        .min();
+                    if let Some(idx) = first_consumer {
+                        return (idx, 0, pos);
+                    }
+                    // Uncreated asset modified in place (e.g. change before create): place after
+                    // the earliest step that writes to it.
+                    let first_writer = graph
+                        .edges
+                        .iter()
+                        .filter(|e| e.to == unit.node)
+                        .filter_map(|e| e.via.as_ref().and_then(|v| graph.seams.get(v)))
+                        .map(|s| s.index)
+                        .min();
+                    if let Some(idx) = first_writer {
+                        return (idx, 2, pos);
+                    }
+                }
+                (usize::MAX, 0, pos)
+            };
+            let mut indexed: Vec<(usize, SpineUnit)> = units.into_iter().enumerate().collect();
+            indexed.sort_by_key(|(pos, unit)| unit_key(unit, *pos));
+            units = indexed.into_iter().map(|(_, unit)| unit).collect();
         }
         units
     }
