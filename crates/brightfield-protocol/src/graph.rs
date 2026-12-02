@@ -1205,7 +1205,55 @@ pub fn build_graph_from_reading(
             )
         })
         .collect();
-    build_graph_from_irs(proto, irs)
+    let mut graph = build_graph_from_irs(proto, irs);
+    badge_marks(&mut graph, &crate::marks::step_marks(reading));
+    graph
+}
+
+/// Put each mark's words ([`crate::marks::StepMark::words`]) on the nodes it
+/// is about, as their issue, so the graph draws the badge and the inspector
+/// says what is missing.
+///
+/// A mark about one asset (two creators, a change nothing created) badges
+/// that asset's node; a mark about the step as a whole badges the nodes the
+/// step makes. An unread statement is already its own chip carrying arc's
+/// words, so it adds nothing here.
+fn badge_marks(graph: &mut AssetGraph, marks: &BTreeMap<String, Vec<crate::marks::StepMark>>) {
+    use crate::marks::StepMark;
+    for (step, list) in marks {
+        for mark in list {
+            if matches!(mark, StepMark::UnreadStatement { .. }) {
+                continue;
+            }
+            let words = mark.words();
+            let asset = mark.asset().map(str::to_lowercase);
+            for node in graph.nodes.values_mut() {
+                let about = match &asset {
+                    Some(asset) => {
+                        node.kind != AssetKind::Opaque && node.label.to_lowercase() == *asset
+                    }
+                    // A source node carries the name of the step that
+                    // fetches it, but it is an input, not something the
+                    // step makes.
+                    None => {
+                        node.kind != AssetKind::Source
+                            && node.step.as_deref() == Some(step.as_str())
+                    }
+                };
+                if !about {
+                    continue;
+                }
+                match &mut node.issue {
+                    Some(issue) if issue.contains(&words) => {}
+                    Some(issue) => {
+                        issue.push('\n');
+                        issue.push_str(&words);
+                    }
+                    None => node.issue = Some(words.clone()),
+                }
+            }
+        }
+    }
 }
 
 fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
@@ -2453,6 +2501,96 @@ steps:
                 full.contains(id),
                 "lineage keeps {id} across the focus cycle"
             );
+        }
+    }
+
+    /// arc's reading of one of the hand-written test Protocols, with its
+    /// manifest.
+    fn read_fixture(shape: &str) -> (Manifest, arc::spec::ProtocolReading) {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../brightfield-shell/tests/data/hand-written")
+            .join(shape);
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .unwrap_or_else(|e| panic!("{shape}: {e}"));
+        let manifest = arc::spec::Manifest::load(&dir).unwrap();
+        (manifest, reading)
+    }
+
+    #[test]
+    fn a_second_creator_badges_the_asset_it_creates() {
+        let (manifest, reading) = read_fixture("two_creators");
+        let g = build_graph_from_reading(&manifest, &reading);
+        let badged: Vec<&AssetNode> = g.nodes.values().filter(|n| n.label == "orders").collect();
+        assert!(!badged.is_empty(), "{:?}", g.nodes);
+        for node in badged {
+            let issue = node.issue.as_deref().unwrap_or_default();
+            assert!(
+                issue.contains("orders is created by more than one step"),
+                "{}: {issue:?}",
+                node.id
+            );
+        }
+    }
+
+    #[test]
+    fn an_undeclared_command_badges_its_own_chip_only() {
+        let (manifest, reading) = read_fixture("command_undeclared_between");
+        let g = build_graph_from_reading(&manifest, &reading);
+        for node in g.nodes.values() {
+            let marked = node
+                .issue
+                .as_deref()
+                .is_some_and(|i| i.starts_with("Does work but declares no data"));
+            assert_eq!(
+                marked,
+                node.step.as_deref() == Some("check_notes"),
+                "{}: {:?}",
+                node.id,
+                node.issue
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_on_a_whole_step_leaves_the_sources_it_reads_unbadged() {
+        let node = |id: &str, kind: AssetKind| AssetNode {
+            id: id.to_string(),
+            kind,
+            label: id.to_string(),
+            step: Some("fetch".to_string()),
+            family_count: None,
+            issue: None,
+        };
+        let mut g = AssetGraph {
+            protocol: "p".to_string(),
+            nodes: [
+                ("source".to_string(), node("source", AssetKind::Source)),
+                ("table".to_string(), node("table", AssetKind::Table)),
+            ]
+            .into_iter()
+            .collect(),
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+        };
+        let marks = BTreeMap::from([(
+            "fetch".to_string(),
+            vec![crate::marks::StepMark::UnknownOperator {
+                name: "http_fetch".to_string(),
+                version: "9.0.0".to_string(),
+            }],
+        )]);
+        badge_marks(&mut g, &marks);
+        assert_eq!(g.nodes["source"].issue, None);
+        assert!(g.nodes["table"].issue.is_some());
+    }
+
+    #[test]
+    fn an_unmarked_protocol_badges_nothing() {
+        for shape in ["create_then_upsert", "several_statements", "explicit_empty"] {
+            let (manifest, reading) = read_fixture(shape);
+            let g = build_graph_from_reading(&manifest, &reading);
+            let issues: Vec<_> = g.nodes.values().filter_map(|n| n.issue.as_ref()).collect();
+            assert!(issues.is_empty(), "{shape}: {issues:?}");
         }
     }
 

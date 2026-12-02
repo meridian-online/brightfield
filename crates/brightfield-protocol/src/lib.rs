@@ -41,6 +41,7 @@ pub mod error;
 pub mod graph;
 pub mod layout;
 pub mod manifest;
+pub mod marks;
 pub mod nav;
 pub mod panel;
 pub mod preview;
