@@ -695,6 +695,11 @@ impl ChartDoc {
             ));
         }
         let Some(brush_sql) = self.brush_filter_sql() else {
+            if self.selection_active() {
+                return Err(
+                    "Keep as filter applies to crossfilter or intersect selections.".to_owned(),
+                );
+            }
             return Ok(false);
         };
         let combined = combine_where_conditions(self.grid_view().condition.as_deref(), &brush_sql);
@@ -709,7 +714,7 @@ impl ChartDoc {
             .map_err(|e| e.to_string())?;
         self.grid_foot.cancel();
         self.clear_typed_where();
-        self.clear_selection();
+        self.clear_conjunctive_gestures();
         self.apply_foot_view(candidate);
         Ok(true)
     }

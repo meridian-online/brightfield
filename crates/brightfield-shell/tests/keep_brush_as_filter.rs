@@ -766,3 +766,205 @@ fn held_recorded_condition_refuses_keep_without_losing_brush() {
         Some("house_age > 20")
     );
 }
+
+/// On an authored dashboard whose brush uses `select: intersect` (not
+/// `crossfilter`), pressing `Shift+W` puts the brush into `where`, retires the
+/// gesture, and keeps the chart's own mark count narrowed to the brushed rows.
+#[test]
+fn intersect_selection_keeps_charts_narrowed_after_shift_w() {
+    hermetic_home();
+    let root = TempDir::new("intersect-keep");
+    let spec_path = root.0.join("intersect.yaml");
+    std::fs::write(
+        &spec_path,
+        r#"
+params:
+  brush:
+    select: intersect
+data:
+  t:
+    - { x: 1, y: 10 }
+    - { x: 2, y: 20 }
+    - { x: 3, y: 30 }
+    - { x: 4, y: 40 }
+    - { x: 5, y: 50 }
+vconcat:
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $brush }
+        x: x
+        y: y
+      - select: intervalX
+        as: $brush
+    width: 300
+    height: 180
+  - plot:
+      - mark: dot
+        data: { from: t, filterBy: $brush }
+        x: x
+        y: y
+    width: 300
+    height: 180
+"#,
+    )
+    .expect("write intersect spec");
+
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf-8"),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .expect("open intersect spec");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx = egui::Context::default();
+    let step = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(SCREEN),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    for _ in 0..4 {
+        step(&mut app, Vec::new());
+    }
+
+    let plot = ComponentPath(app.chart_doc().composed.plots[0].path.clone());
+    assert!(app.chart_doc_mut().apply_interaction(Interaction::Select {
+        name: "brush".to_owned(),
+        contributor: plot,
+        predicate: SqlPredicate::Interval {
+            column: "\"x\"".to_owned(),
+            lo: ScalarValue::Int(2),
+            hi: ScalarValue::Int(4),
+            meta: None,
+        },
+    }));
+    for _ in 0..3 {
+        step(&mut app, Vec::new());
+    }
+    let count_mark = |doc: &mut brightfield_shell::app::ChartDoc, mark: usize| -> u64 {
+        doc.live_coordinator()
+            .expect("live session")
+            .session()
+            .step_rows_count(mark, brightfield_engine::RowsAudience::Plot)
+            .expect("mark row count")
+    };
+    assert_eq!(count_mark(app.chart_doc_mut(), 0), 3);
+    assert_eq!(count_mark(app.chart_doc_mut(), 1), 3);
+    assert!(app.rail().drawn.contains(&KEEP_BRUSH_STATUS_ID));
+
+    step(
+        &mut app,
+        vec![
+            egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            },
+            egui::Event::Text("W".to_owned()),
+        ],
+    );
+    for _ in 0..3 {
+        step(&mut app, Vec::new());
+    }
+
+    assert!(!app.chart_doc().selection_active());
+    assert_eq!(
+        app.chart_doc().grid_view().condition.as_deref(),
+        Some("(\"x\" >= 2 AND \"x\" <= 4)")
+    );
+    assert_eq!(
+        count_mark(app.chart_doc_mut(), 0),
+        3,
+        "first chart must stay narrowed to the kept intersect filter"
+    );
+    assert_eq!(
+        count_mark(app.chart_doc_mut(), 1),
+        3,
+        "second chart must stay narrowed to the kept intersect filter"
+    );
+}
+
+/// A non-conjunctive (`select: single`, e.g. highlight-only) selection is not
+/// offered as Keep as filter and refuses cleanly without clearing the selection.
+#[test]
+fn single_highlight_selection_is_not_offered_and_refuses_without_clearing() {
+    hermetic_home();
+    let root = TempDir::new("single-highlight");
+    let spec_path = root.0.join("single.yaml");
+    std::fs::write(
+        &spec_path,
+        r#"
+data:
+  t:
+    - { x: 1, y: 10 }
+    - { x: 2, y: 20 }
+    - { x: 3, y: 30 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: x
+    y: y
+  - select: intervalX
+    as: $range
+  - select: highlight
+    by: $range
+width: 300
+height: 200
+"#,
+    )
+    .expect("write single highlight spec");
+
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf-8"),
+        brightfield_protocol::layout::Flow::Vertical,
+        None,
+    )
+    .expect("open single highlight spec");
+    let mut app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light);
+    let ctx = egui::Context::default();
+    let step = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(SCREEN),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    for _ in 0..4 {
+        step(&mut app, Vec::new());
+    }
+
+    let plot = ComponentPath(app.chart_doc().composed.plots[0].path.clone());
+    assert!(app.chart_doc_mut().apply_interaction(Interaction::Select {
+        name: "range".to_owned(),
+        contributor: plot,
+        predicate: SqlPredicate::Interval {
+            column: "\"x\"".to_owned(),
+            lo: ScalarValue::Int(1),
+            hi: ScalarValue::Int(2),
+            meta: None,
+        },
+    }));
+    for _ in 0..3 {
+        step(&mut app, Vec::new());
+    }
+
+    assert!(app.chart_doc().selection_active());
+    assert!(!app.chart_doc().can_keep_selection_as_filter());
+    assert!(!app.rail().drawn.contains(&KEEP_BRUSH_STATUS_ID));
+
+    let err = app
+        .chart_doc_mut()
+        .keep_selection_as_filter()
+        .expect_err("non-conjunctive selection must refuse");
+    assert!(err.contains("crossfilter or intersect"), "{err}");
+    assert!(
+        app.chart_doc().selection_active(),
+        "refusal must leave the highlight selection intact"
+    );
+    assert!(app.chart_doc().grid_view().condition.is_none());
+}
