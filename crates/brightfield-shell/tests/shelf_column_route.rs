@@ -1298,6 +1298,15 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened no Preferences sheet"
                 );
             }
+            "share-protocol" => {
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                assert_eq!(
+                    at.confirm_leaving(verb),
+                    Some("share-protocol"),
+                    "{verb} opened no Share dialog"
+                );
+            }
             verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
                 let want =
                     brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");

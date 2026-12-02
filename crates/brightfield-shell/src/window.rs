@@ -700,6 +700,71 @@ pub const SAVE_ROWS_EXCEL: &str = "save-rows-excel";
 /// The `save-rows-csv` verb's longname, spelled once as [`SAVE_ROWS_EXCEL`] is.
 pub const SAVE_ROWS_CSV: &str = "save-rows-csv";
 
+/// The `share-protocol` verb's longname, spelled once for the window's
+/// dispatch and the palette.
+pub const SHARE_PROTOCOL: &str = "share-protocol";
+
+/// A Protocol archive the Share dialog asked to save, held for the save dialog
+/// that runs after the frame: the Protocol folder, the default `exports/`
+/// folder the dialog opens in, and the `<name>.zip` file name it offers.
+struct ArchiveToSave {
+    dir: PathBuf,
+    exports_dir: PathBuf,
+    file_name: String,
+}
+
+/// The default archive file name offered when sharing a Protocol named `name`:
+/// `<name>.zip`, with any path separator replaced so the name stays inside the
+/// chosen folder.
+fn archive_file_name(name: &str) -> String {
+    let cleaned = name.trim().replace(['/', '\\'], "-");
+    let stem = cleaned.trim_start_matches('.');
+    let stem = if stem.is_empty() { "protocol" } else { stem };
+    format!("{stem}.zip")
+}
+
+/// The Protocol folder's run state on disk, checking both the manifest hash
+/// (via [`crate::door_tree::run_state`]) and every SQL step's file on disk
+/// against the newest finished whole run's recorded `sql_text`.
+fn protocol_run_state_on_disk(dir: &Path) -> RunState {
+    let state = crate::door_tree::run_state(dir);
+    if !state.is_current() {
+        return state;
+    }
+    let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+        return RunState::NeverRun;
+    };
+    let Some(view) = crate::run::whole_run_paths_newest_first(dir)
+        .into_iter()
+        .find_map(|path| {
+            let bytes = std::fs::read(&path).ok()?;
+            let view = brightfield_protocol::view_from_contract_bytes(&bytes).ok()?;
+            (view.run.protocol == manifest.name && view.run.complete).then_some(view)
+        })
+    else {
+        return RunState::NeverRun;
+    };
+    for step in &manifest.steps {
+        let Some(sql_path) = step.sql.as_deref() else {
+            continue;
+        };
+        let Ok(disk_text) = std::fs::read_to_string(dir.join(sql_path)) else {
+            return RunState::StaleOwnEdit;
+        };
+        let Some(ran_step) = view.steps.get(&step.name) else {
+            return RunState::StaleOwnEdit;
+        };
+        if let Some(ran_text) = ran_step.sql_text.as_deref() {
+            let disk_norm = disk_text.replace("\r\n", "\n");
+            let ran_norm = ran_text.replace("\r\n", "\n");
+            if disk_norm.trim_end() != ran_norm.trim_end() {
+                return RunState::StaleOwnEdit;
+            }
+        }
+    }
+    RunState::Fresh
+}
+
 /// A picture the export verb drew, held for the save dialog that runs after
 /// the frame: the pixels, the folder the dialog opens in and the name it offers.
 struct PictureToSave {
@@ -2446,6 +2511,10 @@ enum Overlay {
     /// The question the first launch from the app asks once: make Brightfield the default app
     /// for CSV, Parquet and DuckDB files, or not now ([`crate::default_app`]).
     DefaultApp,
+    /// Save a copy to share: lists what travels in the Protocol archive, offers
+    /// bringing small outside files in, refuses blockers, and gates Save on a
+    /// current run ([`crate::share_dialog`]).
+    ShareProtocol(Box<crate::share_dialog::ShareDialogState>),
 }
 
 /// Where the first launch's default-app question stands in this launch.
@@ -4478,6 +4547,12 @@ pub struct MeridianApp {
     /// A table's rows a save verb asked for, waiting for the save dialog after
     /// the frame on the same terms as [`Self::picture_to_save`].
     rows_to_save: Option<RowsToSave>,
+    /// A Protocol archive the Share dialog asked to save, waiting for the save
+    /// dialog after the frame on the same terms as [`Self::picture_to_save`].
+    archive_to_save: Option<ArchiveToSave>,
+    /// Where the Share dialog's controls landed on the last frame it was open:
+    /// a test hook, cleared when the dialog closes.
+    share_dialog_drawn: Option<crate::share_dialog::ShareDialogDrawn>,
     /// The plot the pointer was on the last frame no overlay was open: what a
     /// picture verb is about, so one confirmed in the palette is about the plot
     /// the pointer was on before the palette opened over it.
@@ -5100,6 +5175,8 @@ impl MeridianApp {
             places: crate::spine::OpenPlaces::default(),
             picture_to_save: None,
             rows_to_save: None,
+            archive_to_save: None,
+            share_dialog_drawn: None,
             hovered_plot: None,
             exports_dir: None,
             nav_bindings: navigation_bindings(),
@@ -10470,6 +10547,19 @@ impl MeridianApp {
                 }
             }
         }
+        if let Some(archive) = self.archive_to_save.take() {
+            if self.dialogs_allowed {
+                if let Some(path) = crate::chart_picture::ask_save_file(
+                    Some(archive.exports_dir.as_path()),
+                    &archive.file_name,
+                    "Save a copy to share",
+                    "Protocol archive",
+                    &["zip"],
+                ) {
+                    self.save_protocol_archive(&ctx, &archive.dir, &path);
+                }
+            }
+        }
         // Taken whether or not a dialog may be raised, so an ask a headless window cannot answer
         // does not carry over to the next frame. The frame's requests are applied above this, but
         // a palette choice is applied later, in `overlay_ui` below, so an ask chosen from the
@@ -13641,6 +13731,7 @@ impl MeridianApp {
     /// layer's `dismissed` flag.
     fn overlay_ui(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let Some(mut overlay) = self.overlay.take() else {
+            self.share_dialog_drawn = None;
             return;
         };
         let mut close;
@@ -13659,6 +13750,12 @@ impl MeridianApp {
         let mut browser_effect = None;
         let mut organise_apply = None;
         let mut default_app_answer = None;
+        let mut share_save: Option<(PathBuf, String)> = None;
+        let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
+        let mut share_managed_datasets = false;
+        if !matches!(overlay, Overlay::ShareProtocol(_)) {
+            self.share_dialog_drawn = None;
+        }
         match &mut overlay {
             Overlay::Palette(picker) => {
                 let chrome = ModalChrome::new().title("Commands").enter_hint("run");
@@ -13988,6 +14085,46 @@ impl MeridianApp {
                 };
                 close = default_app_answer.is_some();
             }
+            Overlay::ShareProtocol(state) => {
+                let title = format!("Share {}", state.plan.name);
+                let running = self.run_in_progress()
+                    || self.runs_folder(&state.dir)
+                    || self.node_preview.runs_in(&state.dir);
+                let chrome = ModalChrome::new().title(&title).esc_hint("close");
+                let shown = ModalLayer::show(ctx, "bf-overlay-share-protocol", &chrome, |ui| {
+                    crate::share_dialog::show(ui, state, running)
+                });
+                self.share_dialog_drawn = Some(shown.inner.drawn);
+                match shown.inner.action {
+                    crate::share_dialog::ShareDialogAction::Save => {
+                        share_save = Some((state.dir.clone(), state.plan.name.clone()));
+                        close = true;
+                    }
+                    crate::share_dialog::ShareDialogAction::BringIn => {
+                        let files: Vec<PathBuf> = state
+                            .plan
+                            .to_bring_in()
+                            .into_iter()
+                            .filter_map(|entry| entry.path.clone())
+                            .collect();
+                        share_bring_in = Some((state.dir.clone(), files));
+                        close = false;
+                    }
+                    crate::share_dialog::ShareDialogAction::ManagedDatasets => {
+                        share_managed_datasets = true;
+                        close = false;
+                    }
+                    crate::share_dialog::ShareDialogAction::Cancel => {
+                        close = true;
+                    }
+                    crate::share_dialog::ShareDialogAction::None => {
+                        close = shown.dismissed;
+                    }
+                }
+                if close {
+                    self.share_dialog_drawn = None;
+                }
+            }
         }
         if let Some(next) = becomes {
             overlay = next;
@@ -14109,6 +14246,31 @@ impl MeridianApp {
         }
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
+        }
+        if share_managed_datasets {
+            self.apply(
+                ctx,
+                graph_on_canvas,
+                vec![Request::Verb(Verb::new(
+                    crate::share_door::Want::Dataset.verb(),
+                ))],
+            );
+        }
+        if let Some((dir, files)) = share_bring_in {
+            self.bring_in_for_share(ctx, &dir, &files);
+        }
+        if let Some((dir, name)) = share_save {
+            let file_name = archive_file_name(&name);
+            if let Some(into) = self.exports_dir.clone() {
+                self.save_protocol_archive(ctx, &dir, &into.join(&file_name));
+            } else {
+                self.archive_to_save = Some(ArchiveToSave {
+                    exports_dir: crate::chart_picture::exports_dir(&dir),
+                    dir,
+                    file_name,
+                });
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -15502,7 +15664,16 @@ impl MeridianApp {
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
+            Overlay::ShareProtocol(_) => "share-protocol",
         })
+    }
+
+    /// Where the Save a copy to share dialog drew its controls on the last
+    /// frame it was open, or `None` when closed — a test hook, like
+    /// [`Self::open_overlay`].
+    #[must_use]
+    pub fn share_dialog_drawn(&self) -> Option<&crate::share_dialog::ShareDialogDrawn> {
+        self.share_dialog_drawn.as_ref()
     }
 
     /// The longnames the **open palette** is listing, in the order it lists
@@ -16714,6 +16885,11 @@ impl MeridianApp {
                         crate::export::DataFormat::Csv
                     };
                     self.save_node_rows(ctx, verb.as_str(), format);
+                }
+                // Save a copy to share: opens the dialog listing what travels in
+                // the Protocol archive and gating Save on a fresh run.
+                Request::Verb(verb) if verb.as_str() == SHARE_PROTOCOL => {
+                    self.open_share_dialog(ctx);
                 }
                 // Early-access door commands open meridian.online's early-access
                 // page in the default browser tagged with what the analyst asked
@@ -21616,6 +21792,143 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
+    /// Open the Save a copy to share dialog over the open Protocol folder.
+    fn open_share_dialog(&mut self, ctx: &egui::Context) {
+        if self.front_door_is_live() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    SHARE_PROTOCOL,
+                    brightfield_keys::Need::Selected(brightfield_keys::Selected::Protocol),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        }
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return;
+        }
+        let Some(dir) = self.held_protocol_dir() else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Open a Protocol folder to share it.",
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        let plan = match crate::share_protocol::plan(&dir) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.toasts.push(Toast::new(
+                    Severity::Warning,
+                    format!("Could not prepare Protocol to share: {err}"),
+                ));
+                ctx.request_repaint();
+                return;
+            }
+        };
+        let run_state = self.share_run_state(&dir);
+        self.overlay = Some(Overlay::ShareProtocol(Box::new(
+            crate::share_dialog::ShareDialogState {
+                dir,
+                plan,
+                run_state,
+                bring_in_error: None,
+            },
+        )));
+        ctx.request_repaint();
+    }
+
+    /// Re-read the open Share dialog's plan and run state after `bring_in` or
+    /// after a Protocol run lands in `dir`.
+    fn refresh_share_dialog(&mut self, dir: &Path) {
+        let same_dir = matches!(
+            self.overlay.as_ref(),
+            Some(Overlay::ShareProtocol(state)) if state.dir == dir
+        );
+        if !same_dir {
+            return;
+        }
+        let run_state = self.share_run_state(dir);
+        let refreshed_plan = crate::share_protocol::plan(dir);
+        if let Some(Overlay::ShareProtocol(state)) = self.overlay.as_mut() {
+            state.run_state = run_state;
+            match refreshed_plan {
+                Ok(plan) => state.plan = plan,
+                Err(err) => state.bring_in_error = Some(err),
+            }
+        }
+    }
+
+    /// Bring small outside files into the Protocol folder and start a fresh run
+    /// so the Protocol and its archive read the same relative sources.
+    fn bring_in_for_share(&mut self, ctx: &egui::Context, dir: &Path, files: &[PathBuf]) {
+        if self.run_is_refused(ctx) {
+            return;
+        }
+        match crate::share_protocol::bring_in(dir, files) {
+            Ok(_) => {
+                if let Ok(sources) = crate::own_files::read_sources(dir) {
+                    if let Some(own) = self.own_protocol.as_mut().filter(|o| o.dir == dir) {
+                        own.sources = sources.clone();
+                    }
+                    if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
+                        model.doc.protocol.sources = sources;
+                    }
+                }
+                if let Some(Overlay::ShareProtocol(state)) = self.overlay.as_mut() {
+                    state.bring_in_error = None;
+                }
+                let _ = self.run_protocol(ctx);
+                self.refresh_share_dialog(dir);
+            }
+            Err(err) => {
+                if let Some(Overlay::ShareProtocol(state)) = self.overlay.as_mut() {
+                    state.bring_in_error = Some(err);
+                }
+                self.refresh_share_dialog(dir);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Write the Protocol archive for `dir` to `path` and toast the outcome.
+    fn save_protocol_archive(&mut self, ctx: &egui::Context, dir: &Path, path: &Path) {
+        if self
+            .gone_protocol_dir()
+            .is_some_and(|gone| path.starts_with(&gone))
+        {
+            self.say_if_the_folder_is_gone(ctx);
+            return;
+        }
+        let written = crate::share_protocol::write_archive(dir, path);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.toasts.push(match written {
+            Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
+            Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
+        });
+        ctx.request_repaint();
+    }
+
+    /// Current run freshness of `dir` for the Share dialog: non-current if any
+    /// unsaved work or refusal stands in the window, or if the newest finished
+    /// whole run on disk no longer matches the manifest or any SQL step file.
+    fn share_run_state(&self, dir: &Path) -> RunState {
+        if !self.refused.is_empty() {
+            return RunState::Failed;
+        }
+        if !self.charts.doc.pending_in_order().is_empty()
+            || !self.charts.doc.typed_steps().is_empty()
+            || self.protocol.doc.model.has_stale_edits()
+        {
+            return RunState::StaleOwnEdit;
+        }
+        protocol_run_state_on_disk(dir)
+    }
+
     /// Write an exported picture to `path` and say where it went, or why not.
     fn save_picture(&mut self, ctx: &egui::Context, image: &image::RgbaImage, path: &Path) {
         // A picture bound for a folder inside a Protocol's folder that has gone, the default
@@ -22188,6 +22501,7 @@ impl MeridianApp {
         self.note_run_refusal(&finished);
         self.record_telemetry_protocol_run(&dir, &finished);
         self.toasts.push(Toast::new(severity, said));
+        self.refresh_share_dialog(&dir);
         ctx.request_repaint();
         landed
     }
@@ -22471,6 +22785,7 @@ impl MeridianApp {
                         .body(finished.log.trim().to_string()),
                 );
             }
+            self.refresh_share_dialog(&dir);
             ctx.request_repaint();
             return;
         }
@@ -22522,6 +22837,7 @@ impl MeridianApp {
         // run's own refusal is noted again on top of them.
         self.note_run_refusal(&finished);
         self.settle_console_log(pending.step_lines, &finished);
+        self.refresh_share_dialog(&dir);
         ctx.request_repaint();
     }
 
@@ -29652,6 +29968,7 @@ mod tests {
                 crate::share_door::Want::Dataset.verb(),
                 Need::Selected(Selected::Protocol),
             ),
+            (SHARE_PROTOCOL, Need::Selected(Selected::Protocol)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];

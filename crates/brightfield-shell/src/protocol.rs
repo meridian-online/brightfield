@@ -3328,6 +3328,12 @@ impl ProtocolModel {
         self.assets.get(node)?.content_hash.as_deref()
     }
 
+    /// Whether any step in the Protocol has an edit recorded since the last run.
+    #[must_use]
+    pub fn has_stale_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
     /// The stale run state for the step producing `node`, if any.
     #[must_use]
     pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {

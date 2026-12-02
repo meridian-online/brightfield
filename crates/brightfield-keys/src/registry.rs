@@ -954,6 +954,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Save the selected table's rows from the last run as a CSV file",
             scores: None,
         },
+        VerbEntry {
+            longname: "share-protocol",
+            label: "Save a copy to share",
+            needs: NEEDS_PROTOCOL,
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Save the Protocol as a zip archive to share on another Mac",
+            scores: None,
+        },
         // Early-access door commands: each opens meridian.online's early-access
         // page in the browser tagged with what the analyst asked for.
         // Brightfield sends nothing itself and writes nothing of the Protocol,
@@ -2818,6 +2831,7 @@ mod tests {
             "export-chart-picture",
             "save-rows-excel",
             "save-rows-csv",
+            "share-protocol",
             "early-access-publish",
             "early-access-schedule",
             "early-access-collaborate",

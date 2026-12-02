@@ -1492,6 +1492,15 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          extract. It is shown through ModalLayer on the default rung, so its scrim \
          and width are the layer's; what it has is no baseline of its own",
     ),
+    (
+        "bf-overlay-share-protocol",
+        "the Save a copy to share dialog, opened by `share-protocol` (unbound). It \
+         opens only over a Protocol folder on disk whose manifest Share can read, \
+         while an OverlayCase presses a key over a booted chart or contract fixture \
+         with no Protocol folder behind it. Its behaviour is share_protocol_window.rs's. \
+         It is shown through ModalLayer on the default rung, so its scrim and width \
+         are the layer's; what it has is no baseline of its own",
+    ),
 ];
 
 /// [`OVERLAY_CASES`] plus [`UNCHECKED_MODALS`] account for the

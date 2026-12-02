@@ -835,6 +835,32 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 }
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            "share-protocol" => {
+                // Save a copy to share opens its dialog over a Protocol folder
+                // with a manifest on disk. Confirming it from the palette swaps
+                // the palette for the Share dialog.
+                let dir = save_fixture_dir();
+                let csv = dir.join("harbour.csv");
+                std::fs::write(&csv, "station,reading\nnorth,12\nsouth,31\n")
+                    .expect("the fixture writes");
+                let mut win = Window::open(
+                    Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
+                );
+                win.settle();
+                confirm_chart_verb(&mut win, "save-spec");
+                win.key(egui::Key::Space);
+                assert_eq!(win.app.open_overlay(), Some("palette"));
+                win.settle();
+                win.type_text(longname);
+                win.key(egui::Key::Enter);
+                win.settle();
+                assert_eq!(
+                    win.app.open_overlay(),
+                    Some("share-protocol"),
+                    "share-protocol opened no Share dialog"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             // read-file's verb is the sources browser's, over a Protocol
             // Brightfield made of a data file: what is read back is the browser
             // over the window, which a verb that reached no handler does not open.
