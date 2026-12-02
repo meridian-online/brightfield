@@ -1816,7 +1816,7 @@ pub struct ProtocolModel {
     selected_column: Option<String>,
     /// The columns of a step's preview while the grid shows one in place of
     /// the held table's rows ([`Self::set_previewed_columns`]).
-    previewed_columns: Option<Vec<String>>,
+    previewed_columns: Option<(AssetId, Vec<String>)>,
     /// A column row the reader clicked, drained by the window and handed to
     /// the chart document. The outline cannot write the chart document itself
     /// — an item is handed its own document and no other — so the pick is
@@ -2705,8 +2705,13 @@ impl ProtocolModel {
         let mut out = Vec::with_capacity(rows.len() + self.columns.len());
         for row in rows {
             let under = row.id == *table;
+            let row_id = row.id.clone();
             out.push(row);
-            if let Some(previewed) = self.previewed_columns.as_ref().filter(|_| under) {
+            if let Some((_, previewed)) = self
+                .previewed_columns
+                .as_ref()
+                .filter(|(node, _)| row_id == *node)
+            {
                 // A step's preview is not profiled, so a column carries a type
                 // only where the held table has one of its name.
                 out.extend(previewed.iter().map(|name| {
@@ -2717,13 +2722,14 @@ impl ProtocolModel {
                         .map(|c| c.leaf.clone())
                         .unwrap_or_default();
                     OutlineRow::column(
-                        column_row_id(table, name),
+                        column_row_id(&row_id, name),
                         name.clone(),
                         leaf,
                         self.selected_column.as_deref() == Some(name.as_str()),
                     )
                 }));
-            } else if under {
+            }
+            if under {
                 out.extend(self.columns.iter().map(|c| {
                     OutlineRow::column(
                         column_row_id(table, &c.column),
@@ -2745,9 +2751,20 @@ impl ProtocolModel {
     /// come to disagree about which columns a table has.
     #[must_use]
     pub fn column_rows(&self) -> Vec<OutlineRow> {
+        // While the grid previews a step, the rows are that step's columns
+        // and not the held table's, which the outline lists under its own row.
+        let previewed = self
+            .previewed_columns
+            .as_ref()
+            .map(|(node, _)| column_row_id(node, ""));
         self.outline()
             .into_iter()
             .filter(|row| row.depth > 0)
+            .filter(|row| {
+                previewed
+                    .as_ref()
+                    .is_none_or(|prefix| row.id.starts_with(prefix.as_str()))
+            })
             .collect()
     }
 
@@ -3260,16 +3277,18 @@ impl ProtocolModel {
         let columns = self
             .previewed_columns
             .as_ref()
-            .map_or(self.columns.len(), Vec::len);
+            .map_or(self.columns.len(), |(_, columns)| columns.len());
         caption(&["OUTLINE", &counted(columns, "column")])
     }
 
-    /// **List `columns` in the Outline in place of the held table's**, or the
-    /// held table's again with `None`. The grid of a step that is kept or
-    /// recorded and not yet run shows the step's preview while the window
-    /// still holds the table it reads, so the Outline beside a column the
-    /// step renamed, hid or added would otherwise list the table before it.
-    pub fn set_previewed_columns(&mut self, columns: Option<Vec<String>>) {
+    /// **List the columns of the preview of `node` in the Outline in place of
+    /// the held table's**, or the held table's again with `None`. The grid of
+    /// a step that is kept or recorded and not yet run shows the step's
+    /// preview while the window still holds the table it reads, so the
+    /// Outline beside a column the step renamed, hid or added would otherwise
+    /// list the table before it. The columns are rows under the node's own
+    /// row, where a run's profile puts them once the step has run.
+    pub fn set_previewed_columns(&mut self, columns: Option<(AssetId, Vec<String>)>) {
         self.previewed_columns = columns;
     }
 

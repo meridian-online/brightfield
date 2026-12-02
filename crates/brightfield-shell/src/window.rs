@@ -18594,10 +18594,10 @@ impl MeridianApp {
     }
 
     /// The columns of the step's preview the grid shows, while the canvas is on the grid of a
-    /// node other than the held table and the preview has been read: a kept or recorded step
-    /// that no run has made. `None` otherwise, a statement being typed included, whose rows
+    /// node other than the held table and the preview has been read, with that node: a kept or
+    /// recorded step that no run has made. `None` otherwise, a statement being typed included, whose rows
     /// are not a node's.
-    fn previewed_step_columns(&self) -> Option<Vec<String>> {
+    fn previewed_step_columns(&self) -> Option<(AssetId, Vec<String>)> {
         let CanvasHolds::View {
             node,
             view: NodeView::Grid,
@@ -18609,14 +18609,13 @@ impl MeridianApp {
             return None;
         }
         let preview = self.charts.doc.grid_preview().filter(|p| !p.is_typed())?;
-        Some(
-            preview
-                .page()?
-                .columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect(),
-        )
+        let columns = preview
+            .page()?
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        Some((node.clone(), columns))
     }
 
     /// **Put the table of the last step recorded over the Protocol's table in the grid**,
