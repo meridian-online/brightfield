@@ -5,7 +5,12 @@
 #[path = "support/scenes.rs"]
 mod scenes;
 
-use brightfield_shell::share_menu::SHARE;
+#[path = "support/agent_protocol.rs"]
+mod agent_protocol;
+
+use brightfield_protocol::layout::Flow;
+use brightfield_shell::share_menu::{OPEN_A_TILE, SHARE};
+use brightfield_shell::window::Boot;
 
 /// The verbs the open menu drew, top to bottom.
 fn rows(win: &scenes::Window) -> Vec<&'static str> {
@@ -157,6 +162,49 @@ fn escape_closes_the_menu() {
     win.settle();
     assert_eq!(win.app.open_overlay(), None);
     assert!(win.app.share_menu_rows().is_empty());
+}
+
+#[test]
+fn the_panel_grid_greys_the_picture_rows_until_a_tile_is_open() {
+    // An agent-written Protocol opens as its panels' tiles, with no tile open.
+    let ran = agent_protocol::ran_fixture("co2-per-capita");
+    let manifest = ran.dir.join("arcform.yaml");
+    let boot = Boot::open(manifest.to_str().expect("utf-8"), Flow::Vertical, None)
+        .expect("the CO2 Protocol opens");
+    let mut win = scenes::Window::open(boot);
+    win.settle();
+    assert!(
+        win.app
+            .panel_tiles()
+            .is_some_and(|tiles| tiles.selected().is_none()),
+        "the Protocol did not open on its panel grid"
+    );
+
+    win.press("cmd-alt-s");
+    assert_eq!(win.app.open_overlay(), Some("share-menu"));
+    assert_eq!(
+        rows(&win)[..3],
+        [
+            "copy-chart-picture",
+            "export-chart-picture",
+            "early-access-publish"
+        ]
+    );
+    assert_eq!(
+        win.app
+            .availability_of("copy-chart-picture")
+            .map(|a| a.is_available()),
+        Some(false)
+    );
+    // The menu opens with its cursor on the greyed first row and keeps quiet;
+    // once the keys walk off it and back, the row says what it needs.
+    win.key(egui::Key::ArrowDown);
+    win.key(egui::Key::ArrowUp);
+    win.settle();
+    assert!(
+        drew(&win, OPEN_A_TILE),
+        "the greyed picture row did not say how to reach a picture"
+    );
 }
 
 #[test]
