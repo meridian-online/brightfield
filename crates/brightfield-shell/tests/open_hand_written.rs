@@ -563,3 +563,85 @@ fn boot_open_of_hand_written_protocol_sets_manifest_dir() {
     .expect("hand-written op Protocol opens via Boot::open");
     assert_eq!(boot.protocol.manifest_dir.as_deref(), Some(dir.path()));
 }
+
+#[test]
+fn marks_show_in_the_row_and_on_the_node() {
+    let (_held, _root) = isolate("marks_show_in_the_row_and_on_the_node");
+    let dir = hand_written::fixture("two_creators");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust two_creators");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(
+        win.error_banners().is_empty(),
+        "a marked step must not refuse the Protocol: {:?}",
+        win.error_banners()
+    );
+
+    let words = "orders is created by more than one step (load_orders, replace_orders), so \
+                 where it came from has no single answer. Keep one step that creates it, and \
+                 have the others insert into it.";
+    let model = win.app.protocol_model();
+
+    // The row: each creator's step row carries the words.
+    for step in ["load_orders", "replace_orders"] {
+        let row = model
+            .spine()
+            .into_iter()
+            .find(|row| row.role == SpineRole::Step && row.label == step)
+            .unwrap_or_else(|| panic!("no spine row for {step}"));
+        assert_eq!(row.marks, vec![words.to_string()], "{step}");
+    }
+    // ...and the drawn row puts a flag after its name.
+    let flagged: Vec<&str> = win
+        .app
+        .spine_rows()
+        .iter()
+        .filter(|row| row.flag.is_some())
+        .map(|row| row.label.as_str())
+        .collect();
+    assert_eq!(flagged, vec!["load_orders", "replace_orders"]);
+
+    // The node: `orders` carries the issue badge, and the inspector's Issue
+    // field says why.
+    let graph = model.displayed_graph();
+    let orders: Vec<_> = graph
+        .nodes
+        .values()
+        .filter(|n| n.label == "orders")
+        .collect();
+    assert!(!orders.is_empty(), "no orders node: {:?}", graph.nodes);
+    for node in orders {
+        assert_eq!(node.issue.as_deref(), Some(words), "{}", node.id);
+        // What the inspector shows with `orders` selected.
+        let facts = brightfield_protocol::panel::inspector_for(
+            graph,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Some(&node.id),
+        );
+        assert_eq!(facts.issue.as_deref(), Some(words), "{}", node.id);
+    }
+}
+
+#[test]
+fn an_unmarked_hand_written_protocol_draws_no_flag() {
+    let (_held, _root) = isolate("an_unmarked_hand_written_protocol_draws_no_flag");
+    let dir = hand_written::fixture("create_then_upsert");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.app.spine_rows().iter().all(|row| row.flag.is_none()));
+    assert!(win
+        .app
+        .protocol_model()
+        .spine()
+        .iter()
+        .all(|row| row.marks.is_empty()));
+}

@@ -51,6 +51,7 @@ use brightfield_protocol::contract::{SkipReason, StepState};
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig, Rect};
+use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{
     inspector_for, kind_label, outline_rows, InspectorFacts, OutlineRow,
 };
@@ -179,6 +180,11 @@ pub struct ProtocolInputs {
     /// Arc's own reading of the Protocol, populated on the arc-reading open
     /// route ([`load_protocol_through_arc`]) and `None` elsewhere.
     pub reading: Option<arc::spec::ProtocolReading>,
+    /// What each step of a hand-written Protocol lacks against the open
+    /// standard, computed once from [`Self::reading`]
+    /// ([`brightfield_protocol::marks::step_marks`]). Empty off that route,
+    /// and for a step that meets the standard.
+    pub marks: BTreeMap<StepId, Vec<StepMark>>,
     /// Folder holding the manifest when loaded from disk (`None` for in-memory
     /// starts or empty documents).
     pub manifest_dir: Option<PathBuf>,
@@ -223,6 +229,7 @@ impl ProtocolInputs {
             model_joins: None,
             edits: EditOverlay::default(),
             reading: None,
+            marks: BTreeMap::new(),
             manifest_dir: None,
         }
     }
@@ -734,6 +741,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         model_joins: None,
         edits: EditOverlay::default(),
         reading: None,
+        marks: BTreeMap::new(),
         manifest_dir: None,
     })
 }
@@ -847,6 +855,10 @@ fn inputs_from_graph(
         typed: BTreeMap::new(),
         model_joins: None,
         edits: EditOverlay::default(),
+        marks: reading
+            .as_ref()
+            .map(brightfield_protocol::marks::step_marks)
+            .unwrap_or_default(),
         reading,
         manifest_dir: None,
     }
@@ -1070,6 +1082,11 @@ pub struct SpineRow {
     pub fold: Option<SpineFold>,
     /// Where the row sits in the gutter that draws the graph's edges.
     pub lanes: Lanes,
+    /// On a step row, what the step lacks against the open standard and how
+    /// to fix it, one sentence per mark ([`StepMark::words`]). The row draws a
+    /// warning flag after its name and says these on hover. Empty on every
+    /// other row and on a step that meets the standard.
+    pub marks: Vec<String>,
 }
 
 impl SpineRow {
@@ -1102,6 +1119,7 @@ impl SpineRow {
             timing: None,
             fold: None,
             lanes: Lanes::default(),
+            marks: Vec::new(),
         }
     }
 }
@@ -1755,6 +1773,8 @@ pub struct ProtocolModel {
     /// Arc's own reading of this Protocol, when opened through
     /// [`load_protocol_through_arc`].
     reading: Option<arc::spec::ProtocolReading>,
+    /// See [`ProtocolInputs::marks`].
+    marks: BTreeMap<StepId, Vec<StepMark>>,
     /// See [`ProtocolInputs::folder_refused`].
     folder_refused: Option<String>,
     /// See [`ProtocolInputs::typed`].
@@ -1865,6 +1885,7 @@ impl ProtocolModel {
             generated: inputs.generated,
             edits: inputs.edits,
             reading: inputs.reading,
+            marks: inputs.marks,
             folder_refused: inputs.folder_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
@@ -2881,6 +2902,11 @@ impl ProtocolModel {
             struck,
         );
         step_row.state = Some(state);
+        step_row.marks = self
+            .marks
+            .get(step)
+            .map(|marks| marks.iter().map(StepMark::words).collect())
+            .unwrap_or_default();
         // A step made from typed SQL says so where a step that ran says
         // what it made, since its mark alone reads as any step not run.
         step_row.output = if typed.is_some() {
@@ -4797,6 +4823,10 @@ pub struct SpineRowDrawn {
     /// Where the row's fold control was drawn, on the row of a parameterised
     /// family. A click there folds or unfolds the family.
     pub fold_rect: Option<egui::Rect>,
+    /// Where a step row drew its warning flag, after its name: the step lacks
+    /// something against the open standard ([`SpineRow::marks`]), and hovering
+    /// the row says what and how to fix it. `None` on every other row.
+    pub flag: Option<egui::Rect>,
     /// Which band it belongs to.
     pub role: SpineRole,
     /// The whole row.
@@ -5912,6 +5942,7 @@ fn list_records(shown: &crate::shelf::ListDrawn) -> Vec<SpineRowDrawn> {
         mark: None,
         duration: None,
         fold_rect: None,
+        flag: None,
         role: SpineRole::Caption,
         rect: shown.heading,
         name_rect: shown.heading_name,
@@ -5933,6 +5964,7 @@ fn list_records(shown: &crate::shelf::ListDrawn) -> Vec<SpineRowDrawn> {
             mark: None,
             duration: None,
             fold_rect: None,
+            flag: None,
             role: SpineRole::Column,
             rect: row.rect,
             name_rect: row.name_rect,
@@ -5988,6 +6020,7 @@ fn caption_row(ui: &mut egui::Ui, text: &str, mode: Mode) -> SpineRowDrawn {
         mark: None,
         duration: None,
         fold_rect: None,
+        flag: None,
         role: SpineRole::Caption,
         rect,
         name_rect,
@@ -6106,6 +6139,7 @@ fn spine_head_row(
             mark: None,
             duration: None,
             fold_rect: None,
+            flag: None,
             role: SpineRole::Caption,
             rect,
             name_rect,
@@ -6259,6 +6293,9 @@ fn spine_row(
     ) = step_row_name_rect(ui, rect, row, lanes, fold_rect);
 
     let ink = semantic(mode.is_dark());
+    let flag = (!row.marks.is_empty())
+        .then(|| step_row_flag(ui, rect, name_rect, &row.marks, &drawn.response, mode))
+        .flatten();
     if row.struck && name_rect.width() > 0.0 {
         let name_ink = match entry {
             StepEntry::Step => ink.text.primary,
@@ -6292,6 +6329,7 @@ fn spine_row(
                 .filter(|_| entry == StepEntry::Step && timeline_kept)
                 .map(str::to_string),
             fold_rect,
+            flag,
             role: row.role,
             rect,
             name_rect,
@@ -6309,6 +6347,46 @@ fn spine_row(
             fold: drawn.fold_clicked,
         },
     )
+}
+
+/// The warning flag a step row draws after its name when the step lacks
+/// something against the open standard: a dot in the warning ink with `!` in
+/// it, the same treatment as a graph node's issue badge, and the marks' words
+/// on hover over the whole row, so the flag says why rather than only that.
+///
+/// `None`, with nothing drawn, when the row leaves no room after the name.
+fn step_row_flag(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    name_rect: egui::Rect,
+    marks: &[String],
+    response: &egui::Response,
+    mode: Mode,
+) -> Option<egui::Rect> {
+    let size = meridian_design::typography::UI_SIZE;
+    let left = name_rect.right() + spacing::SPACE_2;
+    if name_rect.width() <= 0.0 || left + size > rect.right() {
+        return None;
+    }
+    let flag = egui::Rect::from_min_size(
+        egui::pos2(left, rect.center().y - size / 2.0),
+        egui::vec2(size, size),
+    );
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.circle_filled(
+        flag.center(),
+        size / 2.0,
+        chrome::tone_colour(Tone::Warning, mode),
+    );
+    painter.text(
+        flag.center(),
+        egui::Align2::CENTER_CENTER,
+        "!",
+        egui::FontId::proportional(size * 0.8),
+        chrome::colour(semantic(mode.is_dark()).surfaces.raised),
+    );
+    response.clone().on_hover_text(marks.join("\n\n"));
+    Some(flag)
 }
 
 /// What a click on one spine row asked for.
@@ -6539,6 +6617,7 @@ fn outline_row(
             mark: None,
             duration: None,
             fold_rect: None,
+            flag: None,
             role: SpineRole::Column,
             rect,
             name_rect,
@@ -7179,7 +7258,8 @@ fn inspector_body(
             mode,
             "Issue",
             issue,
-            "Why this step is degraded / opaque.",
+            "Why this step is degraded or opaque, or what it lacks against the open standard and \
+             how to fix it.",
             false,
         );
     }
@@ -9580,6 +9660,49 @@ steps:
             run_state_recorded(facts.step_state, facts.skip_reason),
             RunState::Fresh,
             "data channel: the typed hash-clean skip is proof of freshness"
+        );
+    }
+}
+
+#[cfg(test)]
+mod marked_step_staleness {
+    use super::*;
+
+    fn open(shape: &str) -> ProtocolInputs {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/hand-written")
+            .join(shape);
+        load_protocol_through_arc(&dir, None).unwrap_or_else(|e| panic!("{shape}: {e}"))
+    }
+
+    /// A step that declares no data is outside the staleness computed over
+    /// data edges: Brightfield cannot know what depends on it, so an edit to
+    /// it marks no later step out of date.
+    #[test]
+    fn editing_an_undeclared_step_marks_no_later_step_out_of_date() {
+        let inputs = open("command_undeclared_between");
+        assert!(
+            inputs.marks.contains_key("check_notes"),
+            "{:?}",
+            inputs.marks
+        );
+        let mut edits = EditOverlay::default();
+        edits.mark_edited("check_notes", &inputs.graph_full);
+        assert_eq!(
+            edits.apply("check_notes", RunState::Fresh),
+            RunState::StaleOwnEdit
+        );
+        assert_eq!(
+            edits.apply("summarise_orders", RunState::Fresh),
+            RunState::Fresh
+        );
+
+        // A data step's edit still drags what reads it.
+        let mut edits = EditOverlay::default();
+        edits.mark_edited("load_orders", &inputs.graph_full);
+        assert_eq!(
+            edits.apply("summarise_orders", RunState::Fresh),
+            RunState::StaleUpstream
         );
     }
 }

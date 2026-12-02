@@ -612,6 +612,23 @@ fn draw_node(
             }
         }
     }
+    // A real node that carries an issue (its lineage is incomplete, or its
+    // step lacks something against the open standard) takes the opaque
+    // chip's badge at the same corner, so the canvas says so as the spine
+    // does. The inspector's Issue field says what and how to fix it.
+    if node.kind != AssetKind::Opaque && node.issue.is_some() {
+        let badge = Circle::new((x + w - 2.0, y + 2.0), 5.0);
+        scene.fill(Fill::NonZero, Affine::IDENTITY, palette.issue, None, &badge);
+        draw_text(
+            scene,
+            "!",
+            x + w - 2.0,
+            y + 5.5,
+            9.0,
+            palette.badge_glyph,
+            TextAnchor::Middle,
+        );
+    }
     let label = fit_label(&node.label, w);
     draw_text(
         scene,
