@@ -964,7 +964,7 @@ mod tests {
         let snapshot = tmp.path().join("emails.parquet");
         let conn = duckdb::Connection::open_in_memory().unwrap();
         conn.execute_batch(&format!(
-            "COPY (SELECT id, reply_to FROM (VALUES (1, 'a@example.com'), (2, 'b@example.com'), (3, 'c@example.com')) AS t(id, reply_to)) TO '{}' (FORMAT parquet);",
+            "COPY (SELECT id, reply_to FROM (VALUES (4, 'a@example.com'), (9, 'b@example.com'), (27, 'c@example.com')) AS t(id, reply_to)) TO '{}' (FORMAT parquet);",
             snapshot.to_string_lossy().replace('\'', "''")
         ))
         .unwrap();

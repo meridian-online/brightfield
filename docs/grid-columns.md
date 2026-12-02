@@ -33,7 +33,7 @@ Resolved x scales and suppressed x-axis titles are applied ephemerally to the in
 - **Temporal columns**: type once, then `min`, `max`, `p5`, `p95`, `p25`, `p75`, `median`, `distinct`, and `valid`. Temporal ranges format at a resolution that fits the span: spans over 48 hours print dates, spans over 2 hours print date and minutes, and shorter spans print full timestamps, fitted so the two ends never run together.
 - **Text and categorical columns**: type once, then `distinct`, `top` (approximate most frequent value from `approx_top_k(col, 10)[1]`, where DuckDB tracks about 30 candidates, with no count), and `valid`.
 
-Columns the chart generator omits (all-null, one-value, identifier, or free text too wide to rank) still get a line in `list` and a row in `charts`, with an empty chart place and the generator's omission reason on hover.
+Columns the chart generator omits (all-null, one-value, identifier, an integer column that numbers the rows, or free text too wide to rank) still get a line in `list` and a row in `charts`, with an empty chart place and the generator's omission reason on hover.
 
 ## Sorting
 

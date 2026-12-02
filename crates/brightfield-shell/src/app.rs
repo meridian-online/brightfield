@@ -6360,7 +6360,7 @@ vconcat:
         let csv = dir.path().join("metrics.csv");
         let mut body = String::from("age,income\n");
         for i in 1..=60 {
-            body.push_str(&format!("{},{}.0\n", 10 + i, i * 10));
+            body.push_str(&format!("{},{}.0\n", 10 + i * 2, i * 10));
         }
         std::fs::write(&csv, body).expect("csv writes");
 
@@ -6487,7 +6487,7 @@ vconcat:
         let csv = dir.path().join("metrics.csv");
         let mut body = String::from("age,income\n");
         for i in 1..=60 {
-            body.push_str(&format!("{},{}.0\n", 10 + i, i * 10));
+            body.push_str(&format!("{},{}.0\n", 10 + i * 2, i * 10));
         }
         std::fs::write(&csv, body).expect("csv writes");
 
@@ -6667,7 +6667,7 @@ vconcat:
         let csv = dir.path().join("metrics.csv");
         let mut body = String::from("age,income,score\n");
         for i in 1..=60 {
-            body.push_str(&format!("{},{}.0,{}\n", 10 + i, i * 10, i * 3));
+            body.push_str(&format!("{},{}.0,{}\n", 10 + i * 2, i * 10, i * 3));
         }
         std::fs::write(&csv, body).expect("csv writes");
 

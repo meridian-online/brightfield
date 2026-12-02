@@ -3220,7 +3220,7 @@ pub fn positional_axis_class(
                 // `Date32` bands rather than running continuous: see the
                 // `Date32` arm of `infer_column_scale` for why a day is a
                 // category and a timestamp is not.
-                DataType::Utf8 | DataType::Date32 => saw_band = true,
+                DataType::Utf8 | DataType::Date32 | DataType::Boolean => saw_band = true,
                 DataType::Float64
                 | DataType::Float32
                 | DataType::Decimal128(..)
@@ -3569,10 +3569,12 @@ fn infer_column_scale(
                 })
             }
         }
-        // A boolean colours as two categories, so a line or a mark split by a
-        // true/false column wears one ink per value. On a positional channel it
-        // has no scale, as before.
-        DataType::Boolean if matches!(channel, Channel::Fill | Channel::Stroke) => {
+        // A boolean is two categories, `true` and `false`. On a colour channel
+        // a line or a mark split by it wears one ink per value. On a
+        // positional channel it is a band of the two, in the order the rows
+        // give them, as a text column's is, so a bar over a true/false column
+        // has a band to stand on.
+        DataType::Boolean => {
             let arr = col.as_any().downcast_ref::<arrow::array::BooleanArray>()?;
             let mut categories: Vec<String> = Vec::new();
             for i in 0..arr.len() {
@@ -3583,11 +3585,20 @@ fn infer_column_scale(
                     }
                 }
             }
-            order_categories(&mut categories);
-            Some(Scale::Colour {
-                palette: ink.categorical.to_vec(),
-                categories,
-            })
+            if matches!(channel, Channel::Fill | Channel::Stroke) {
+                order_categories(&mut categories);
+                Some(Scale::Colour {
+                    palette: ink.categorical.to_vec(),
+                    categories,
+                })
+            } else {
+                Some(Scale::Band {
+                    categories,
+                    range_start,
+                    range_end,
+                    padding: 0.1,
+                })
+            }
         }
         DataType::Timestamp(TimeUnit::Microsecond, _) => {
             let arr = col.as_any().downcast_ref::<TimestampMicrosecondArray>()?;
@@ -3674,6 +3685,43 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    /// A true/false column on a positional channel is a band of its two
+    /// values, in the order the rows give them, and its axis is classed a band.
+    #[test]
+    fn a_boolean_column_bands_on_a_positional_channel() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("survived", DataType::Boolean, true),
+            Field::new("count", DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(arrow::array::BooleanArray::from(vec![
+                    Some(false),
+                    Some(true),
+                    None,
+                ])),
+                Arc::new(Float64Array::from(vec![549.0, 342.0, 1.0])),
+            ],
+        )
+        .unwrap();
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "count".to_string());
+        cm.insert(Channel::Y, "survived".to_string());
+
+        let scales = infer_scales(&batch, &cm, (40.0, 600.0), (400.0, 20.0));
+        match scales.get(Channel::Y) {
+            Some(Scale::Band { categories, .. }) => {
+                assert_eq!(categories, &["false".to_string(), "true".to_string()]);
+            }
+            other => panic!("a boolean y should band, and got {other:?}"),
+        }
+        assert_eq!(
+            positional_axis_class(&[(&batch, &cm)], Channel::Y),
+            Some(AxisClass::Band)
+        );
     }
 
     #[test]

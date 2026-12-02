@@ -283,6 +283,14 @@ pub fn column_typed_value_at(
                 .value(row)
                 .to_string(),
         )),
+        // A boolean is selected by its word, which DuckDB reads back as the
+        // boolean in `col = 'true'`.
+        DataType::Boolean => Some(SelectionValue::Text(
+            col.as_any()
+                .downcast_ref::<arrow::array::BooleanArray>()?
+                .value(row)
+                .to_string(),
+        )),
         DataType::LargeUtf8 => Some(SelectionValue::Text(
             col.as_any()
                 .downcast_ref::<LargeStringArray>()?
