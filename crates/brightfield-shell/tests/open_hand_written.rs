@@ -492,3 +492,74 @@ fn a_non_arcform_yaml_manifest_is_refused_without_reading_a_sibling() {
         "refusal must not name {OFFLINE_VAR}: {err}"
     );
 }
+
+#[test]
+fn step_only_spine_row_does_not_claim_following_external_file() {
+    let (_held, root) = isolate("step_only_spine_lane");
+    let dir = root.join("upsert_then_load");
+    std::fs::create_dir_all(dir.join("data")).expect("data dir");
+    std::fs::create_dir_all(dir.join("models")).expect("models dir");
+    std::fs::write(dir.join("data/a.csv"), "id,v\n1,10\n").expect("a.csv");
+    std::fs::write(dir.join("data/b.csv"), "id,v\n2,20\n").expect("b.csv");
+    std::fs::write(
+        dir.join("models/create_t.sql"),
+        "CREATE OR REPLACE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);\n",
+    )
+    .expect("create_t.sql");
+    std::fs::write(
+        dir.join("models/upsert_t.sql"),
+        "INSERT INTO t SELECT id, v FROM read_csv_auto('data/a.csv') ON CONFLICT (id) DO UPDATE SET v = excluded.v;\n",
+    )
+    .expect("upsert_t.sql");
+    std::fs::write(
+        dir.join("models/load_u.sql"),
+        "CREATE TABLE u AS SELECT * FROM read_csv_auto('data/b.csv');\n",
+    )
+    .expect("load_u.sql");
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "\
+name: upsert-then-load
+engine: duckdb
+steps:
+  - name: create_t
+    sql: models/create_t.sql
+  - name: upsert_t
+    sql: models/upsert_t.sql
+  - name: load_u
+    sql: models/load_u.sql
+",
+    )
+    .expect("arcform.yaml");
+
+    let duckdb = run::reading_duckdb();
+    let inputs = brightfield_shell::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())
+        .expect("loads through arc");
+    let model = brightfield_shell::protocol::ProtocolModel::new(
+        inputs,
+        brightfield_protocol::Flow::Vertical,
+    );
+    let rows = model.spine();
+    let b_row = rows
+        .iter()
+        .find(|row| row.role == SpineRole::Asset && row.label == "data/b.csv")
+        .expect("data/b.csv asset row in spine");
+    assert!(
+        b_row.lanes.from_above.is_empty(),
+        "external input data/b.csv must have no incoming lane from the preceding step-only row: {rows:#?}"
+    );
+}
+
+#[test]
+fn boot_open_of_hand_written_protocol_sets_manifest_dir() {
+    let (_held, _root) = isolate("boot_open_manifest_dir");
+    let dir = hand_written::fixture("op_fetch_and_export");
+    let spec = dir.path().join(arc::spec::MANIFEST_FILENAME);
+    let boot = Boot::open(
+        &spec.to_string_lossy(),
+        brightfield_protocol::Flow::Vertical,
+        None,
+    )
+    .expect("hand-written op Protocol opens via Boot::open");
+    assert_eq!(boot.protocol.manifest_dir.as_deref(), Some(dir.path()));
+}

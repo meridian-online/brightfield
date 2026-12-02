@@ -1130,7 +1130,17 @@ fn fill_lanes(graph: &AssetGraph, rows: &mut [SpineRow]) {
             }
         }
     }
-    let step_row = |at: usize| (at > 0 && rows[at - 1].role == SpineRole::Step).then(|| at - 1);
+    let step_row = |at: usize| {
+        if at == 0 || rows[at - 1].role != SpineRole::Step {
+            return None;
+        }
+        let produces_asset = rows[at]
+            .id
+            .as_ref()
+            .and_then(|id| graph.nodes.get(id))
+            .is_some_and(|node| node.step.as_deref() == Some(rows[at - 1].label.as_str()));
+        produces_asset.then_some(at - 1)
+    };
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for &at in asset_row.values() {
         if let Some(step) = step_row(at) {
@@ -2696,12 +2706,15 @@ impl ProtocolModel {
     /// the graph while no chart is open. A `grid` row there would be a row
     /// whose click the next frame's reconciliation takes back.
     ///
-    /// The order is the outline's and is not re-derived here, for the reason
+    /// For Protocols not opened through arc's reading, the order is the
+    /// outline's topological order and is not re-derived here, for the reason
     /// [`ProtocolModel::column_rows`] is a filter: the rail, the canvas and the
-    /// render proof read one topological order or they read two. A Protocol
-    /// whose model joins its tables moves each table's rows as a whole, and
-    /// keeps the outline's order inside each: see
-    /// [`ProtocolModel::spine_with_joins`].
+    /// render proof read one topological order. A Protocol opened through
+    /// [`load_protocol_through_arc`] instead orders units by manifest step
+    /// index so steps with no data declaration, in-place changes, and shared
+    /// targets stay in the Protocol's run order. A Protocol whose model joins
+    /// its tables moves each table's rows as a whole, and keeps that order
+    /// inside each: see [`ProtocolModel::spine_with_joins`].
     #[must_use]
     pub fn spine(&self) -> Vec<SpineRow> {
         self.spine_with_joins().rows
@@ -2729,7 +2742,9 @@ impl ProtocolModel {
     /// so no row stands above an asset it is made from.
     ///
     /// A Protocol with no model, or a model that joins no two tables the spine
-    /// lists, keeps the outline's order, with no model step, heading or curve.
+    /// lists, keeps the outline's order (or manifest run order when opened
+    /// through [`load_protocol_through_arc`]), with no model step, heading or
+    /// curve.
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
         let graph = self.spine_graph();
@@ -2878,7 +2893,8 @@ impl ProtocolModel {
     }
 
     /// The spine's rows of `graph` in the outline's order, one [`SpineUnit`]
-    /// per asset.
+    /// per asset, or in manifest run order with step-only units for steps that
+    /// own no asset node when opened through [`load_protocol_through_arc`].
     fn spine_units(&self, graph: &AssetGraph) -> Vec<SpineUnit> {
         let timings = self.spine_timings();
         let assets = outline_rows(graph, &self.statuses, self.selected.as_ref());
@@ -3034,7 +3050,7 @@ impl ProtocolModel {
                 let step_row =
                     self.make_step_row(graph, &timings, &seam.step, status, typed, struck);
                 units.push(SpineUnit {
-                    node: AssetId::new(),
+                    node: format!("step-only.{}", seam.step),
                     label: seam.step.clone(),
                     tabular: false,
                     at: 0,
