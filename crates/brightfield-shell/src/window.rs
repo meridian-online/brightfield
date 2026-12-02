@@ -16773,6 +16773,12 @@ impl MeridianApp {
                 {
                     self.protocol.doc.model.dispatch(verb.as_str(), None);
                 }
+                // Keep as filter acts on the held table's chart selection even
+                // when chosen from the Edit menu while the graph is on the
+                // canvas, so an enabled menu item still acts.
+                Request::Verb(verb) if verb.as_str() == KEEP_SELECTION_AS_FILTER => {
+                    self.keep_selection_as_filter(ctx);
+                }
                 Request::Verb(verb) if graph_on_canvas => {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
                     taken = self
@@ -16783,15 +16789,11 @@ impl MeridianApp {
                         .is_some();
                 }
                 Request::Verb(verb) => {
-                    taken = matches!(
-                        verb.as_str(),
-                        CLEAR_SELECTION | KEEP_SELECTION_AS_FILTER | "save-spec"
-                    ) || self.nav_bindings.iter().any(|(_, v)| *v == verb.as_str());
+                    taken = matches!(verb.as_str(), CLEAR_SELECTION | "save-spec")
+                        || self.nav_bindings.iter().any(|(_, v)| *v == verb.as_str());
                     if verb.as_str() == CLEAR_SELECTION {
                         self.charts.doc.clear_selection();
                         ctx.request_repaint();
-                    } else if verb.as_str() == KEEP_SELECTION_AS_FILTER {
-                        self.keep_selection_as_filter(ctx);
                     } else if verb.as_str() == "save-spec" {
                         // The window's Save, not the editor's. The editor
                         // consumes cmd-S itself while its text edit holds the
