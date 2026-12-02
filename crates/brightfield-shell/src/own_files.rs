@@ -1880,7 +1880,7 @@ fn sources_present(dir: &Path, set: &SourceSet) -> Result<(), String> {
 }
 
 /// The tables and skipped files [`write_sources`] recorded in `dir`.
-fn read_sources(dir: &Path) -> Result<SourceSet, String> {
+pub(crate) fn read_sources(dir: &Path) -> Result<SourceSet, String> {
     let path = dir.join(SOURCES_FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         format!(

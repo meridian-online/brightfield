@@ -112,6 +112,7 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::window::RUN_PROTOCOL,
     crate::window::SAVE_ROWS_EXCEL,
     crate::window::SAVE_ROWS_CSV,
+    crate::window::SHARE_PROTOCOL,
 ];
 
 /// **Whether `text` on the chart palette's query line is a statement** rather
