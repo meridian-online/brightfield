@@ -163,9 +163,9 @@ impl MeridianApp {
     /// so the grid, its dashboard and the operations are the ones any table
     /// has. The Protocol stays its author's: it is laid out from arc's
     /// reading as before, with this table held
-    /// ([`crate::one_step::OneStepProtocol::through_arc`]), a Save writes
-    /// none of its manifest, and a step made from the grid is recorded into
-    /// it by arc. Nothing is written into the Protocol's folder here.
+    /// ([`crate::one_step::OneStepProtocol::through_arc`]), a Save leaves
+    /// its manifest as it stands, and a step made from the grid is recorded
+    /// into it by arc. The copy is made outside the Protocol's folder.
     ///
     /// # Errors
     ///

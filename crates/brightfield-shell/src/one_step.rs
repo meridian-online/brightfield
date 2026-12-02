@@ -231,8 +231,10 @@ pub struct OneStepProtocol {
     pub model_grid: Option<ModelGrid>,
     /// Whether the file is the copy of a table the last run made in a Protocol Brightfield did
     /// not make, opened from that Protocol's graph. The folder's manifest is its author's: it is
-    /// read through arc ([`crate::protocol::load_protocol_through_arc`]), Save writes none of it
-    /// ([`Self::save_to`]), and a step is added to it only by arc's recording.
+    /// read through arc ([`crate::protocol::load_protocol_through_arc`]), Save leaves it as it
+    /// stands ([`Self::save_to`]), and a step is added to it by arc's recording
+    /// (`a_trusted_hand_written_protocol_takes_a_new_step_through_arc` in
+    /// `tests/open_hand_written.rs`).
     pub through_arc: bool,
     /// Where FineType's semantic answers came from when the opening file was profiled. Carried into
     /// ran step table sessions so opened step tables preserve the same FineType labels.
@@ -629,7 +631,7 @@ impl OneStepProtocol {
     /// refused here rather than written. Either refusal leaves the directory
     /// untouched.
     ///
-    /// **Nothing is written for the copy of a table in a Protocol Brightfield did not make**
+    /// **The copy of a table in a Protocol Brightfield did not make is left to arc**
     /// ([`Self::through_arc`]): its manifest is answered as it stands, and a Save records the
     /// pending work into it through arc.
     ///
