@@ -298,13 +298,7 @@ fn capture_step_values(mode: Mode, narrow: bool, name: &str) -> image::RgbaImage
         .tempdir()
         .expect("a temp folder for the Protocol");
     let from = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/umap-step");
-    for entry in walk(&from) {
-        let to = dir
-            .path()
-            .join(entry.strip_prefix(&from).expect("under the fixture"));
-        std::fs::create_dir_all(to.parent().expect("a parent")).expect("the folder is made");
-        std::fs::copy(&entry, &to).expect("the file copies");
-    }
+    operations::copy_tree(&from, dir.path());
     let manifest = dir.path().join("arcform.yaml");
     let inputs = brightfield_shell::protocol::load_protocol_offline(&manifest.to_string_lossy())
         .expect("the offline Protocol loads");
@@ -316,7 +310,9 @@ fn capture_step_values(mode: Mode, narrow: bool, name: &str) -> image::RgbaImage
     let out =
         std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
     std::fs::create_dir_all(out.parent().expect("a parent")).expect("the capture's folder");
-    let mut answered = false;
+    // What arc answered: `Ok` once the values are in, `Err` with arc's
+    // sentence when it refused, so a refusal fails here and not as a pixel diff.
+    let mut answered: Option<Result<(), String>> = None;
     let (w, h) = brightfield_shell::capture::capture_png_awaiting(
         boot,
         brightfield_shell::startup::default_layout(),
@@ -330,32 +326,26 @@ fn capture_step_values(mode: Mode, narrow: bool, name: &str) -> image::RgbaImage
             // Nothing selected yet, so nothing to wait on.
             None => true,
             Some(brightfield_shell::protocol::StepValuesView::Pending) => false,
-            Some(_) => {
-                answered = true;
+            Some(brightfield_shell::protocol::StepValuesView::Ready(_)) => {
+                answered = Some(Ok(()));
+                true
+            }
+            Some(brightfield_shell::protocol::StepValuesView::Failed(sentence)) => {
+                answered = Some(Err(sentence.clone()));
                 true
             }
         },
     )
     .unwrap_or_else(|e| panic!("capture {name}: {e}"));
     assert!(w > 0 && h > 0, "{name}: empty capture");
-    assert!(answered, "{name}: the Step section never held arc's answer");
+    match answered {
+        Some(Ok(())) => {}
+        Some(Err(sentence)) => panic!("{name}: arc refused to describe the step: {sentence}"),
+        None => panic!("{name}: the Step section never held arc's answer"),
+    }
     image::open(&out)
         .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
         .to_rgba8()
-}
-
-/// Every file under `dir`, its subfolders' with them.
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).expect("the folder reads") {
-        let path = entry.expect("an entry reads").path();
-        if path.is_dir() {
-            files.extend(walk(&path));
-        } else {
-            files.push(path);
-        }
-    }
-    files
 }
 
 #[test]

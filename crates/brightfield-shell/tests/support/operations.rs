@@ -49,7 +49,7 @@ pub fn arc_stores() -> &'static Path {
 }
 
 /// Copy the folder `from` into `to`, its subfolders with it.
-fn copy_tree(from: &Path, to: &Path) {
+pub fn copy_tree(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).expect("the folder reads") {
         let entry = entry.expect("an entry reads");
         let target = to.join(entry.file_name());
