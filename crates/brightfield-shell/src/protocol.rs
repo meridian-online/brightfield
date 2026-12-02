@@ -419,17 +419,20 @@ pub fn offline_optin() -> bool {
     std::env::var(OFFLINE_VAR).is_ok()
 }
 
-/// The refusal shown for `what`, a run-less manifest this process did not opt
-/// in to.
+/// The refusal message retained for callers checking the [`OFFLINE_VAR`]
+/// contract directly (such as [`crate::starts`]).
 ///
-/// # The rule, stated once because it had already been restated
+/// Hand-written Protocol manifests named `arcform.yaml` now open through
+/// [`load_protocol_through_arc`] (refusing in arc's own words when arc refuses
+/// them), while [`OFFLINE_VAR`] selects the offline manifest-route rendering
+/// ([`load_protocol_offline`]) for screenshot tools and shipped starts.
+///
+/// # The original disclosure rule
 ///
 /// The default input to this view is an **emitted Protocol+Run contract**: a
-/// graph a run actually produced. A manifest is the other thing — the graph a
-/// protocol *declares* — and nothing on the canvas distinguishes the two. So a
-/// manifest may only be rendered where something else makes the difference
-/// plain, and [`OFFLINE_VAR`] is that something for a path handed in from
-/// outside.
+/// graph a run actually produced. A manifest is the other thing - the graph a
+/// protocol *declares* - and [`OFFLINE_VAR`] opts screenshot tooling into
+/// rendering a manifest offline without a run.
 ///
 /// The qualifier that is **not** part of it: this is about the artifact class,
 /// not about who named the artifact. A defence of the form "the user named

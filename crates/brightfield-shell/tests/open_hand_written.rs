@@ -445,3 +445,50 @@ fn agent_panels_steps_read_through_arc() {
         "agent panels spine must list the manifest's steps in order"
     );
 }
+
+#[test]
+fn a_missing_model_file_reports_a_degrade() {
+    let (_held, _root) = isolate("missing_model_degrade");
+    let dir = hand_written::fixture("several_statements");
+    std::fs::remove_file(dir.path().join("models/load_customers.sql")).expect("remove model file");
+
+    let duckdb = run::reading_duckdb();
+    let inputs =
+        brightfield_shell::protocol::load_protocol_through_arc(dir.path(), duckdb.as_deref())
+            .expect("missing model file opens degraded rather than failing");
+    let report = inputs.degrade_report();
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("models/load_customers.sql")),
+        "expected degrade report naming missing model, got {report:?}"
+    );
+}
+
+#[test]
+fn a_non_arcform_yaml_manifest_is_refused_without_reading_a_sibling() {
+    let (_held, _root) = isolate("non_arcform_yaml_manifest");
+    let dir = hand_written::fixture("several_statements");
+    let other = dir.path().join("other.yaml");
+    std::fs::write(
+        &other,
+        "name: other-protocol\nengine: duckdb\nsteps:\n  - name: s\n    command: \"true\"\n",
+    )
+    .expect("write sibling manifest");
+
+    let err = Boot::open(
+        &other.to_string_lossy(),
+        brightfield_protocol::Flow::Vertical,
+        None,
+    )
+    .err()
+    .expect("a non-arcform.yaml manifest must not silently open the sibling arcform.yaml");
+    assert!(
+        err.contains(arc::spec::MANIFEST_FILENAME),
+        "refusal must state the required filename: {err}"
+    );
+    assert!(
+        !err.contains(OFFLINE_VAR),
+        "refusal must not name {OFFLINE_VAR}: {err}"
+    );
+}

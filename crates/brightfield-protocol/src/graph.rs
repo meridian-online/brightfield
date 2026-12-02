@@ -517,6 +517,11 @@ struct StepIr {
     out_files: Vec<String>,
     out_tables: Vec<String>,
     stmt_out_files: BTreeMap<usize, Vec<String>>,
+    /// Step-level declared or overridden outputs on a SQL step (not produced by
+    /// an individual statement reading).
+    declared_out_files: Vec<String>,
+    declared_out_tables: Vec<String>,
+    declared_changes: Vec<String>,
     input_rels: Vec<String>,
     other_paths: Vec<String>,
     /// Legacy manifest-route `depends_on` entries (classified syntactically).
@@ -596,6 +601,9 @@ fn decode_step(
         out_files,
         out_tables: Vec::new(),
         stmt_out_files: BTreeMap::new(),
+        declared_out_files: Vec::new(),
+        declared_out_tables: Vec::new(),
+        declared_changes: Vec::new(),
         input_rels,
         other_paths,
         depends: step.depends_on.clone(),
@@ -624,6 +632,7 @@ fn decode_step_from_reading(
     index: usize,
     step_reading: Option<&arc::spec::StepReading>,
     asset_kinds: &BTreeMap<String, &str>,
+    warnings: &[String],
 ) -> StepIr {
     let op_parts = step_reading
         .and_then(|sr| sr.operator.as_ref())
@@ -637,14 +646,14 @@ fn decode_step_from_reading(
         })
         .or_else(|| step.op_parts());
     let op_name = op_parts.as_ref().map(|(n, _)| n.clone());
-    let seam_kind = if let Some((name, version)) = op_parts {
-        SeamKind::Op { name, version }
-    } else if let Some(model) = step
+    let sql_model = step
         .sql
         .as_ref()
         .or(step.check.as_ref())
-        .or(step.measure.as_ref())
-    {
+        .or(step.measure.as_ref());
+    let seam_kind = if let Some((name, version)) = op_parts {
+        SeamKind::Op { name, version }
+    } else if let Some(model) = sql_model {
         SeamKind::Sql {
             model: model.clone(),
         }
@@ -659,16 +668,22 @@ fn decode_step_from_reading(
     let mut out_files = Vec::new();
     let mut out_tables = Vec::new();
     let mut stmt_out_files: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut declared_out_files = Vec::new();
+    let mut declared_out_tables = Vec::new();
+    let mut declared_changes = Vec::new();
     let mut input_rels = Vec::new();
     let mut depends = Vec::new();
     let mut depends_files = Vec::new();
     let mut stmts = Vec::new();
+    let mut sql_error = None;
 
     if let Some(sr) = step_reading {
         if !sr.statements.is_empty() {
-            // Lowercased statement reads so step-level lowercased names match
+            // Lowercased statement sets so step-level lowercased names match
             // statement-level file paths that kept their original case.
             let mut stmt_reads_lower: BTreeSet<String> = BTreeSet::new();
+            let mut stmt_creates_lower: BTreeSet<String> = BTreeSet::new();
+            let mut stmt_changes_lower: BTreeSet<String> = BTreeSet::new();
             for stmt in &sr.statements {
                 let stmt_idx = stmt.index.saturating_sub(1);
                 let range = stmt.byte_range.unwrap_or((0, 0));
@@ -690,7 +705,8 @@ fn decode_step_from_reading(
                     let lower = read.to_lowercase();
                     stmt_reads_lower.insert(lower.clone());
                     if is_remote_asset(read, asset_kinds) {
-                        urls.push(read.clone());
+                        // A remote URL read by a SQL statement stays an unowned
+                        // Source input rather than being owned by this step.
                         consumed_files.insert(read.clone());
                     } else if is_file_asset(read, asset_kinds) {
                         consumed_files.insert(lower);
@@ -702,19 +718,22 @@ fn decode_step_from_reading(
                 let mut produced = None;
                 for created in &stmt.creates {
                     let lower = created.to_lowercase();
+                    stmt_creates_lower.insert(lower.clone());
                     if is_file_asset(created, asset_kinds) {
                         out_files.push(lower.clone());
                         stmt_out_files.entry(stmt_idx).or_default().push(lower);
                     } else if produced.is_none() {
                         produced = Some(lower);
                     } else {
-                        out_tables.push(lower);
+                        out_tables.push(lower.clone());
+                        declared_out_tables.push(lower);
                     }
                 }
 
                 let mut changed = BTreeSet::new();
                 for ch in &stmt.changes {
                     let lower = ch.to_lowercase();
+                    stmt_changes_lower.insert(lower.clone());
                     if is_file_asset(ch, asset_kinds) {
                         out_files.push(lower.clone());
                         stmt_out_files.entry(stmt_idx).or_default().push(lower);
@@ -748,14 +767,54 @@ fn decode_step_from_reading(
                     continue;
                 }
                 if is_remote_asset(read, asset_kinds) {
-                    urls.push(read.clone());
+                    depends_files.push(read.clone());
                 } else if is_file_asset(read, asset_kinds) {
                     depends_files.push(lower);
                 } else {
                     input_rels.push(lower);
                 }
             }
+            // Step-level `produces:` and top-level `assets:` overrides not
+            // already accounted for by an individual statement reading.
+            for created in &sr.creates {
+                let lower = created.to_lowercase();
+                if stmt_creates_lower.contains(&lower) {
+                    continue;
+                }
+                if is_file_asset(created, asset_kinds) {
+                    out_files.push(lower.clone());
+                    declared_out_files.push(lower);
+                } else {
+                    out_tables.push(lower.clone());
+                    declared_out_tables.push(lower);
+                }
+            }
+            for ch in &sr.changes {
+                let lower = ch.to_lowercase();
+                if stmt_changes_lower.contains(&lower) {
+                    continue;
+                }
+                if is_file_asset(ch, asset_kinds) {
+                    out_files.push(lower.clone());
+                    declared_out_files.push(lower);
+                } else {
+                    declared_changes.push(lower);
+                }
+            }
         } else {
+            if let Some(model) = sql_model {
+                let prefix = format!("could not read {model}: ");
+                if let Some(warning) = warnings.iter().find(|w| w.starts_with(&prefix)) {
+                    let tagged = if warning.contains("Permission denied") {
+                        format!("unreadable: {warning}")
+                    } else if warning.contains("No such file") {
+                        format!("absent: {warning}")
+                    } else {
+                        warning.clone()
+                    };
+                    sql_error = Some(tagged);
+                }
+            }
             for created in &sr.creates {
                 let lower = created.to_lowercase();
                 if is_file_asset(created, asset_kinds) {
@@ -767,7 +826,11 @@ fn decode_step_from_reading(
             for read in &sr.reads {
                 let lower = read.to_lowercase();
                 if is_remote_asset(read, asset_kinds) {
-                    urls.push(read.clone());
+                    if step.op.is_some() {
+                        urls.push(read.clone());
+                    } else {
+                        depends_files.push(read.clone());
+                    }
                 } else if is_file_asset(read, asset_kinds) {
                     depends_files.push(lower);
                 } else {
@@ -787,13 +850,16 @@ fn decode_step_from_reading(
         out_files,
         out_tables,
         stmt_out_files,
+        declared_out_files,
+        declared_out_tables,
+        declared_changes,
         input_rels,
         other_paths: Vec::new(),
         depends,
         depends_files,
         stmts,
-        sql_error: None,
-        gate_target: step.with_str("parquet").map(str::to_string),
+        sql_error,
+        gate_target: step.with_str("parquet").map(str::to_lowercase),
         legacy_no_output_issue: false,
         seam: Seam {
             step: step.name.clone(),
@@ -1135,6 +1201,7 @@ pub fn build_graph_from_reading(
                 i,
                 step_readings.get(s.name.as_str()).copied(),
                 &asset_kinds,
+                &reading.warnings,
             )
         })
         .collect();
@@ -1299,6 +1366,17 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 family_count: None,
                 issue: Some(format!("{}: {detail}{}", class.tag(), class.guidance())),
             });
+            for path in &ir.depends_files {
+                for id in b.resolve_file_or_create(path) {
+                    b.record_strict(&id, &ir.name);
+                    b.push_edge(&id, &chip, &ir.name);
+                }
+            }
+            for rel in &ir.input_rels {
+                let id = resolve_rel(&mut b, rel);
+                b.record_strict(&id, &ir.name);
+                b.push_edge(&id, &chip, &ir.name);
+            }
             for dep in &ir.depends {
                 let ids = if is_path_like(dep) {
                     b.resolve_file_or_create(dep)
@@ -1438,15 +1516,49 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                     }
                 }
             }
+            // Step-level declared or overridden outputs (e.g. `produces:` or
+            // top-level `assets:` overrides) not produced by a single statement.
+            let mut declared_targets: Vec<AssetId> = Vec::new();
+            for path in &ir.declared_out_files {
+                let id = format!("file.{proto}.{path}");
+                declared_targets.push(id.clone());
+                if first_target.is_none() {
+                    first_target = Some(id);
+                }
+            }
+            for table in &ir.declared_out_tables {
+                let id = resolve_rel(&mut b, table);
+                declared_targets.push(id.clone());
+                if first_target.is_none() {
+                    first_target = Some(id);
+                }
+            }
+            let mut declared_change_targets: Vec<AssetId> = Vec::new();
+            for table in &ir.declared_changes {
+                let id = resolve_rel(&mut b, table);
+                b.push_change_edge(&id, &ir.name);
+                declared_change_targets.push(id.clone());
+                if first_target.is_none() {
+                    first_target = Some(id);
+                }
+            }
+
+            // Wire declared outputs from the step's statement inputs (or from
+            // step-level depends below).
+            for target in declared_targets.iter().chain(&declared_change_targets) {
+                for from in &covered {
+                    b.push_edge(from, target, &ir.name);
+                }
+            }
+
             // depends_on entries the statements didn't already consume wire
-            // into the step's first produced node.
+            // into the step's first produced node and any step-level declared outputs.
+            let mut extra_deps: Vec<AssetId> = Vec::new();
             for path in &ir.depends_files {
                 for id in b.resolve_file_or_create(path) {
                     b.record_strict(&id, &ir.name);
                     if !covered.contains(&id) {
-                        if let Some(target) = &first_target {
-                            b.push_edge(&id, target, &ir.name);
-                        }
+                        extra_deps.push(id);
                     }
                 }
             }
@@ -1454,9 +1566,7 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 let id = resolve_rel(&mut b, rel);
                 b.record_strict(&id, &ir.name);
                 if !covered.contains(&id) {
-                    if let Some(target) = &first_target {
-                        b.push_edge(&id, target, &ir.name);
-                    }
+                    extra_deps.push(id);
                 }
             }
             for dep in &ir.depends {
@@ -1468,10 +1578,16 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 for id in ids {
                     b.record_strict(&id, &ir.name);
                     if !covered.contains(&id) {
-                        if let Some(target) = &first_target {
-                            b.push_edge(&id, target, &ir.name);
-                        }
+                        extra_deps.push(id);
                     }
+                }
+            }
+            for id in &extra_deps {
+                if let Some(target) = &first_target {
+                    b.push_edge(id, target, &ir.name);
+                }
+                for target in declared_targets.iter().chain(&declared_change_targets) {
+                    b.push_edge(id, target, &ir.name);
                 }
             }
         }
@@ -2904,6 +3020,205 @@ steps:
             e.from == "file.cased.build/out.parquet"
                 && e.to == "asset.cased.summary"
                 && e.via.as_deref() == Some("read_out")
+        }));
+    }
+
+    #[test]
+    fn sql_step_declared_produces_wires_to_downstream_consumer() {
+        let yaml = "\
+name: declout
+steps:
+  - name: export_sql
+    sql: models/export.sql
+    produces: [build/x.parquet]
+  - name: package
+    command: echo ok
+    depends_on: [build/x.parquet]
+    produces: [build/bundle.zip]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "declout".to_string(),
+            steps: vec![
+                reading_step(
+                    "export_sql",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["orders"], &["tmp_out"], &[])],
+                    &["orders"],
+                    &["tmp_out", "build/x.parquet"],
+                    &[],
+                ),
+                reading_step(
+                    "package",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &["build/x.parquet"],
+                    &["build/bundle.zip"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/bundle.zip", "file", &["package"], &[]),
+                reading_asset("build/x.parquet", "file", &["export_sql"], &[]),
+                reading_asset("orders", "source", &[], &[]),
+                reading_asset("tmp_out", "table", &["export_sql"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let x_node = &g.nodes["file.declout.build/x.parquet"];
+        assert_eq!(x_node.kind, AssetKind::File);
+        assert_eq!(x_node.step.as_deref(), Some("export_sql"));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "asset.declout.orders"
+                && e.to == "file.declout.build/x.parquet"
+                && e.via.as_deref() == Some("export_sql")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.declout.build/x.parquet"
+                && e.to == "file.declout.build/bundle.zip"
+                && e.via.as_deref() == Some("package")
+        }));
+    }
+
+    #[test]
+    fn missing_sql_model_degrades_to_issue_badged_chip() {
+        let yaml = "\
+name: missing
+steps:
+  - name: broken
+    sql: models/missing.sql
+    depends_on: [data/orders.csv]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let warning =
+            "could not read models/missing.sql: No such file or directory (os error 2) - treating as opaque step";
+        let reading = arc::spec::ProtocolReading {
+            name: "missing".to_string(),
+            steps: vec![reading_step(
+                "broken",
+                arc::spec::StepKind::Sql,
+                Vec::new(),
+                &["data/orders.csv"],
+                &[],
+                &[],
+            )],
+            assets: vec![reading_asset("data/orders.csv", "file", &[], &[])],
+            warnings: vec![warning.to_string()],
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let chip = &g.nodes["stmt.missing.broken#0"];
+        assert_eq!(chip.kind, AssetKind::Opaque);
+        assert_eq!(chip.label, "absent: models/missing.sql");
+        assert!(chip
+            .issue
+            .as_deref()
+            .is_some_and(|i| i.contains("models/missing.sql")));
+        assert_eq!(degrades(&g).len(), 1);
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.missing.data/orders.csv"
+                && e.to == "stmt.missing.broken#0"
+                && e.via.as_deref() == Some("broken")
+        }));
+    }
+
+    #[test]
+    fn gate_shields_mixed_case_produced_parquet_on_reading_route() {
+        let yaml = "\
+name: gated
+steps:
+  - name: export
+    op: parquet_export@1
+    with:
+      input: orders
+      dest: build/Out.parquet
+  - name: check
+    op: finetype_validate@1
+    with:
+      parquet: build/Out.parquet
+      schema: schema.json
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "gated".to_string(),
+            steps: vec![
+                reading_step(
+                    "export",
+                    arc::spec::StepKind::Op,
+                    Vec::new(),
+                    &["orders"],
+                    &["build/out.parquet"],
+                    &[],
+                ),
+                reading_step(
+                    "check",
+                    arc::spec::StepKind::Op,
+                    Vec::new(),
+                    &["build/out.parquet"],
+                    &[],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/out.parquet", "file", &["export"], &[]),
+                reading_asset("orders", "source", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let shielded: Vec<&Edge> = g
+            .edges
+            .iter()
+            .filter(|e| e.to == "file.gated.build/out.parquet")
+            .collect();
+        assert!(!shielded.is_empty());
+        assert!(
+            shielded.iter().all(|e| e.shield),
+            "gate over mixed-case parquet path must shield the edge: {shielded:?}"
+        );
+    }
+
+    #[test]
+    fn sql_remote_read_is_an_unowned_source_node() {
+        let yaml = "name: remote\nsteps:\n  - name: load\n    sql: models/load.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "remote".to_string(),
+            steps: vec![reading_step(
+                "load",
+                arc::spec::StepKind::Sql,
+                vec![reading_stmt(
+                    1,
+                    &["https://example.com/data.parquet"],
+                    &["items"],
+                    &[],
+                )],
+                &["https://example.com/data.parquet"],
+                &["items"],
+                &[],
+            )],
+            assets: vec![
+                reading_asset("https://example.com/data.parquet", "remote", &[], &[]),
+                reading_asset("items", "table", &["load"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let src = &g.nodes["source.remote.https://example.com/data.parquet"];
+        assert_eq!(src.kind, AssetKind::Source);
+        assert_eq!(src.label, "example.com");
+        assert_eq!(
+            src.step, None,
+            "SQL-read remote URL must stay an unowned external Source node"
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "source.remote.https://example.com/data.parquet"
+                && e.to == "asset.remote.items"
+                && e.via.as_deref() == Some("load")
         }));
     }
 }

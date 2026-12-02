@@ -1947,25 +1947,25 @@ impl Boot {
     ///
     /// Four outcomes, in the order they are decided, after an own-files
     /// Protocol, which opens into the model pane on the window's first frame.
-    /// A **data file** goes first, as a folder or by extension alone — see
-    /// [`names_a_data_file`] — because the other three are classified by
+    /// A **data file** goes first, as a folder or by extension alone - see
+    /// [`names_a_data_file`] - because the other three are classified by
     /// reading the file as text and a Parquet is not text. A single flat file
     /// opens here; a folder, workbook or database file opens on the window's
     /// first frame, as the door's Open… opens it. Then a **one-step
-    /// Protocol**, which is a manifest whose single step is a local read of a
-    /// data file this build opens: it resolves to that file and takes the
-    /// data-file route, so the declaration is read to find the file and then discarded rather than rendered (see
-    /// [`crate::one_step::data_file_named_by`], and
-    /// [`crate::protocol::run_less_manifest_refusal`] for why that is not a
-    /// hole in the gate below). Then any other **Protocol manifest**, behind
-    /// that gate. Then a **chart spec**.
+    /// Protocol** or a **generated-steps Protocol**, which resolves to its
+    /// local data file and takes the data-file route (see
+    /// [`crate::one_step::data_file_named_by`] and
+    /// [`crate::generated::generated_protocol_in`]). Then any other **Protocol
+    /// manifest** named `arcform.yaml`, read through arc's own reading
+    /// ([`crate::protocol::load_protocol_through_arc`]), or through
+    /// [`load_protocol_offline`] when [`crate::protocol::OFFLINE_VAR`] is set
+    /// for screenshot tools. Then a **chart spec**.
     ///
     /// # Errors
-    /// A message if the file cannot be read; if it is a run-less protocol
-    /// manifest of some other shape and this process has not opted in — see
-    /// [`crate::protocol::run_less_manifest_refusal`], which states that rule
-    /// once for both callers; or if the pipeline rejects it. A data file, and a
-    /// one-step Protocol resolved to one, refuse through [`Boot::data_file`].
+    /// A message if the file cannot be read; if a hand-written Protocol
+    /// manifest is not named `arcform.yaml` (without [`crate::protocol::OFFLINE_VAR`])
+    /// or arc refuses it; or if the pipeline rejects a chart spec. A data file,
+    /// and a one-step Protocol resolved to one, refuse through [`Boot::data_file`].
     pub fn open(spec: &str, flow: Flow, focus: Option<String>) -> Result<Self, String> {
         Self::open_sampled(spec, flow, focus, None)
     }
@@ -2137,11 +2137,19 @@ impl Boot {
             });
         }
         if brightfield_protocol::is_protocol_manifest(&text) {
+            let is_standard_manifest = std::path::Path::new(spec)
+                .file_name()
+                .is_some_and(|name| name == arc::spec::MANIFEST_FILENAME);
             let inputs = if crate::protocol::offline_optin() {
                 load_protocol_offline(spec)?
-            } else {
+            } else if is_standard_manifest {
                 let duckdb = crate::run::reading_duckdb();
                 crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())?
+            } else {
+                return Err(format!(
+                    "{spec}: a Protocol manifest must be named {} to open through arc",
+                    arc::spec::MANIFEST_FILENAME
+                ));
             };
             // The protocol half of the chart path's diagnostics loop below, and
             // it is here for the same reason: a headless capture draws no
