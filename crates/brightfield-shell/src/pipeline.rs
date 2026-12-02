@@ -2865,6 +2865,13 @@ impl LiveDashboard {
         self.clauses_apart_from(None)
     }
 
+    /// The selection clauses held by chart gestures alone — excluding the
+    /// grid's own `where` clause ([`crate::app::GRID_CONTRIBUTOR`]).
+    #[must_use]
+    pub fn gesture_selection_clauses(&self) -> Vec<(String, Predicate)> {
+        self.clauses_apart_from(Some(crate::app::GRID_CONTRIBUTOR))
+    }
+
     /// [`Self::selection_clauses`] without the clause of the contributor at
     /// `skip`, when one is named.
     fn clauses_apart_from(&self, skip: Option<&str>) -> Vec<(String, Predicate)> {

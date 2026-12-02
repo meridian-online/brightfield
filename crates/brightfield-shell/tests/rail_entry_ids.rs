@@ -254,6 +254,13 @@ const RAIL_IDS: &[(&str, Owner, Reach)] = &[
             "needs a committed selection on a live session; `tests/predicate_readout.rs` reads it",
         ),
     ),
+    (
+        "grid-keep-brush",
+        Owner::One("<window>"),
+        Reach::Declared(
+            "needs a committed brush selection on a live grid; `tests/keep_brush_as_filter.rs` reads it",
+        ),
+    ),
     ("activity", Owner::One("<window>"), Reach::Observed),
     (
         "grid-cursor",

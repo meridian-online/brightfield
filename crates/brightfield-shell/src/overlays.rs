@@ -82,6 +82,7 @@ use meridian_egui::{PickerDelegate, PickerHint, PickerOutcome, PickerRow};
 /// palette ([`CommandPalette::with_situation`]).
 pub const CHART_PALETTE_VERBS: &[&str] = &[
     "clear-selection",
+    crate::window::KEEP_SELECTION_AS_FILTER,
     "open-home",
     crate::navigation::verb::PAN_LEFT,
     crate::navigation::verb::PAN_RIGHT,

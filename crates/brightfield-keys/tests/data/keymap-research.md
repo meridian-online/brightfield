@@ -193,6 +193,7 @@ Under the table sits a band with a `where` field and an `order by` field. A key 
 | longname | key(s) | freq / mnem / conv | motor note |
 |----------|--------|--------------------|------------|
 | `filter-rows-at-cursor` | `w` | 4 / 5 / 3 | `w` = where, the clause the field writes; `o` beside it for order by |
+| `keep-selection-as-filter` | `shift-w` | 4 / 5 / 3 | `shift-w` = promote the current brushed selection into the grid's `where` filter (pairs with `w` for where) |
 | `sort-rows-at-cursor` | `o` | 3 / 5 / 3 | `o` = order by, the clause the field writes; `w` beside it for where |
 
 ### The operations started from the grid's cursor — arc's operations on the cursor's column

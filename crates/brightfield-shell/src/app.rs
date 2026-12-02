@@ -4629,6 +4629,40 @@ impl ChartDoc {
         )
     }
 
+    /// **The executable SQL condition held by chart gestures alone** (brushes,
+    /// point clicks, regions), excluding the grid's own `where` clause.
+    ///
+    /// Unlike [`Self::selection_sql`], this emits raw DuckDB SQL via
+    /// [`SqlPredicate`](brightfield_engine::SqlPredicate)'s `Display` (never
+    /// human-prose cell summaries) so it can be placed directly into the grid's
+    /// footer `where` and recorded through arc as a `filter-rows` step.
+    /// Multiple active selections are conjoined with `AND`.
+    #[must_use]
+    pub fn brush_filter_sql(&self) -> Option<String> {
+        fn unwrap_single(
+            mut pred: &brightfield_engine::SqlPredicate,
+        ) -> &brightfield_engine::SqlPredicate {
+            while let brightfield_engine::SqlPredicate::And(parts) = pred {
+                if let [only] = parts.as_slice() {
+                    pred = only;
+                } else {
+                    break;
+                }
+            }
+            pred
+        }
+        let held = self.live.as_ref()?.gesture_selection_clauses();
+        match held.as_slice() {
+            [] => None,
+            [(_, clause)] => Some(unwrap_single(clause).to_string()),
+            many => {
+                let predicates: Vec<_> =
+                    many.iter().map(|(_, c)| unwrap_single(c).clone()).collect();
+                Some(brightfield_engine::SqlPredicate::And(predicates).to_string())
+            }
+        }
+    }
+
     /// Push one interaction through the coordinator seam and present the
     /// re-composite: the predicate goes into DuckDB, the affected marks
     /// re-query, and the identical layout/scene path repaints. Returns whether

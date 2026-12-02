@@ -653,6 +653,53 @@ impl ChartDoc {
         self.apply_foot_view(view);
     }
 
+    /// **Promote the current brushed/selected chart condition into the grid's
+    /// footer `where`**, retiring the ephemeral brush gesture while keeping
+    /// every chart and the grid narrowed to those rows and leaving the
+    /// condition unrecorded until Save.
+    ///
+    /// If the grid already holds an unrecorded `where` condition, the brushed
+    /// condition is conjoined onto it with `AND` (preserving any pending
+    /// `order by`). Refuses cleanly without clearing the brush over an unrun
+    /// step preview, while a recorded `where` is held read-only alongside a
+    /// pending `order by`, or if DuckDB rejects the condition against the
+    /// grid's table.
+    ///
+    /// # Errors
+    ///
+    /// A human-readable reason when the grid cannot accept the brushed
+    /// condition right now.
+    pub fn keep_selection_as_filter(&mut self) -> Result<bool, String> {
+        if self.preview_refuses_ask() {
+            return Err(self.preview_said().unwrap_or_else(|| {
+                "This table is a preview; run the step to filter it.".to_owned()
+            }));
+        }
+        if let Some(step) = self.grid_condition_held() {
+            return Err(format!(
+                "where is already recorded as {step}; record or empty order by to change it"
+            ));
+        }
+        let Some(brush_sql) = self.brush_filter_sql() else {
+            return Ok(false);
+        };
+        let combined = combine_where_conditions(self.grid_view().condition.as_deref(), &brush_sql);
+        let candidate = FootField::Where.with(self.grid_view(), &combined);
+        let mark = self.live_dashboard().map_or(0, LiveDashboard::rows_mark);
+        let Some(coordinator) = self.live_coordinator() else {
+            return Ok(false);
+        };
+        coordinator
+            .session()
+            .step_rows_count_view(mark, RowsAudience::Reader, &candidate)
+            .map_err(|e| e.to_string())?;
+        self.grid_foot.cancel();
+        self.clear_typed_where();
+        self.clear_selection();
+        self.apply_foot_view(candidate);
+        Ok(true)
+    }
+
     /// Apply `view` as the grid's view from the band, and put the cursor on the
     /// first row shown, in its column.
     fn apply_foot_view(&mut self, view: RowsView) {
@@ -1016,4 +1063,111 @@ pub fn foot_band(
         order_dot,
     });
     outcome
+}
+
+/// Combine an existing `where` condition (when non-blank) with a newly kept
+/// brush condition using `AND`, preserving boolean precedence without adding
+/// redundant outer parentheses around already-parenthesised clauses.
+fn combine_where_conditions(existing: Option<&str>, added: &str) -> String {
+    let added = added.trim();
+    let Some(prev) = existing.map(str::trim).filter(|s| !s.is_empty()) else {
+        return added.to_owned();
+    };
+    let wrap = |sql: &str| {
+        if is_enclosed_in_parens(sql) {
+            sql.to_owned()
+        } else {
+            format!("({sql})")
+        }
+    };
+    format!("{} AND {}", wrap(prev), wrap(added))
+}
+
+/// Whether `sql` begins with `(` and ends with its matching `)`, respecting
+/// SQL single-quoted strings and double-quoted identifiers (with doubled-quote
+/// escapes).
+fn is_enclosed_in_parens(sql: &str) -> bool {
+    if !sql.starts_with('(') || !sql.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = sql.char_indices().peekable();
+    let last_start = sql.len() - 1;
+    while let Some((idx, ch)) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|&(_, next)| next == '\'') {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                if chars.peek().is_some_and(|&(_, next)| next == '"') {
+                    chars.next();
+                } else {
+                    in_double = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && idx < last_start {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && !in_single && !in_double
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combine_where_uses_added_verbatim_when_empty() {
+        assert_eq!(
+            combine_where_conditions(None, r#"("median_income" >= 8 AND "median_income" <= 15)"#),
+            r#"("median_income" >= 8 AND "median_income" <= 15)"#
+        );
+        assert_eq!(
+            combine_where_conditions(Some("   "), r#""ocean_proximity" = 'INLAND'"#),
+            r#""ocean_proximity" = 'INLAND'"#
+        );
+    }
+
+    #[test]
+    fn combine_where_avoids_double_parens_and_preserves_precedence() {
+        assert_eq!(
+            combine_where_conditions(
+                Some(r#"("median_income" >= 8 AND "median_income" <= 15)"#),
+                r#"("housing_median_age" >= 30 AND "housing_median_age" <= 50)"#,
+            ),
+            r#"("median_income" >= 8 AND "median_income" <= 15) AND ("housing_median_age" >= 30 AND "housing_median_age" <= 50)"#
+        );
+        assert_eq!(
+            combine_where_conditions(Some("(a = 1) OR (b = 2)"), "c = 3"),
+            "((a = 1) OR (b = 2)) AND (c = 3)"
+        );
+        assert_eq!(
+            combine_where_conditions(Some("name = 'a)b' OR name = 'c(d'"), "x > 1"),
+            "(name = 'a)b' OR name = 'c(d') AND (x > 1)"
+        );
+        assert_eq!(
+            combine_where_conditions(Some("(name = 'a)b')"), r#""x" = 1"#),
+            r#"(name = 'a)b') AND ("x" = 1)"#
+        );
+    }
 }

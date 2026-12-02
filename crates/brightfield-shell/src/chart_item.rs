@@ -427,6 +427,26 @@ impl ChartItem {
             entry = entry.at(ToolbarLocation::Hidden);
         }
 
+        // Keep as filter: promotes an active brush/selection into the grid's
+        // footer `where` filter so Save records it as a filter-rows step.
+        // Hidden while nothing is brushed so the toolbar stays quiet at rest.
+        let can_keep = doc.selection_active()
+            && doc.grid_condition_held().is_none()
+            && doc.grid_preview().is_none()
+            && doc.brush_filter_sql().is_some();
+        let mut keep = ToolbarEntry::button(
+            "chart-keep-selection-as-filter",
+            "Keep as filter",
+            Verb::new(crate::window::KEEP_SELECTION_AS_FILTER),
+        )
+        .enabled(can_keep);
+        keep.tooltip = Some(
+            "Put the brushed condition into the grid's where filter so Save records it".to_string(),
+        );
+        if !can_keep {
+            keep = keep.at(ToolbarLocation::Hidden);
+        }
+
         // The navigation reset. Declared beside the selection clear and kept
         // separate from it on purpose: a brush and a frame are different state,
         // and one control that undid both would make a zoom impossible to keep
@@ -442,7 +462,7 @@ impl ChartItem {
             // on every chart is chrome that means nothing.
             reset = reset.at(ToolbarLocation::Hidden);
         }
-        vec![entry, reset]
+        vec![entry, keep, reset]
     }
 
     /// The vertical height consumed by the chart toolbar row and run-state pill

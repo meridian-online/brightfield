@@ -2218,6 +2218,9 @@ fn draw_status_teaching(
 
 /// The registry's verb a status entry can carry to take back what it names.
 const UNDO_VERB: &str = "undo";
+/// The registry's verb a status entry can carry to promote a brushed selection
+/// into the grid's `where` filter.
+const KEEP_SELECTION_AS_FILTER_VERB: &str = "keep-selection-as-filter";
 
 fn draw_status_entry(
     ui: &mut egui::Ui,
@@ -2237,11 +2240,12 @@ fn draw_status_entry(
     if let HideAffordance::Verb(verb) = entry.hide {
         // A dismissable entry says so by being clickable, and the keystroke
         // that also clears it comes from the registry. The word is what a
-        // click does: an entry that names an edit takes the edit back.
-        let word = if verb.as_str() == UNDO_VERB {
-            "undo"
-        } else {
-            "dismiss"
+        // click does: an entry that names an edit takes the edit back, and
+        // promoting a brush keeps it as the grid's filter.
+        let word = match verb.as_str() {
+            UNDO_VERB => "undo",
+            KEEP_SELECTION_AS_FILTER_VERB => "keep as filter",
+            _ => "dismiss",
         };
         let hint = verb
             .keys()
