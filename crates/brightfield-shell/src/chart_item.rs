@@ -409,12 +409,14 @@ impl ChartItem {
     /// the verb stays audited, while the row itself disappears. That is the
     /// quiet-when-nothing-to-show mechanism, not a convention.
     ///
-    /// Visibility is keyed on the *composition* (does any plot declare a
-    /// gesture?), not on liveness, so the pane's geometry is a pure function
-    /// of [`Composed`](crate::pipeline::Composed) — which is what lets
-    /// [`chart_window_size`](crate::window::chart_window_size) budget the row
-    /// before any frame exists. Whether the control can *act* right now is
-    /// `enabled`, which is where "can" belongs.
+    /// `clear-selection`'s visibility is keyed on the *composition* (does any
+    /// plot declare a gesture?), not on liveness, so the toolbar row's height
+    /// at rest stays a pure function of [`Composed`](crate::pipeline::Composed)
+    /// for [`chart_window_size`](crate::window::chart_window_size).
+    /// `keep-selection-as-filter` and `reset-extent` stay hidden at rest from
+    /// live state and appear beside `clear-selection` only while a brush or
+    /// navigation extent is held. Whether a visible control can *act* right
+    /// now is `enabled`, which is where "can" belongs.
     fn toolbar_entries(doc: &ChartDoc) -> Vec<ToolbarEntry> {
         let bindable = doc.composed.plots.iter().any(|p| p.gesture.is_some());
         let mut entry = ToolbarEntry::button(

@@ -4642,7 +4642,7 @@ impl ChartDoc {
     /// `select: intersect` selections), excluding the grid's own `where`
     /// clause.
     ///
-    /// Restricting to conjunctive selections matches [`Self::publish_grid_condition`],
+    /// Restricting to conjunctive selections matches `publish_grid_condition`,
     /// so charts reading the kept selection remain narrowed under
     /// [`GRID_CONTRIBUTOR`] after the ephemeral brush is retired.
     ///
