@@ -166,13 +166,11 @@ pub struct ContractView {
 
 impl StepView {
     /// The typed form of the recorded skip reason — see
-    /// [`SkipReason`](crate::contract::SkipReason). `None` when the step was
+    /// [`SkipReason`]. `None` when the step was
     /// not skipped (or the reason is deferred).
     #[must_use]
-    pub fn skip_reason_kind(&self) -> Option<crate::contract::SkipReason> {
-        self.skip_reason
-            .as_deref()
-            .map(crate::contract::SkipReason::parse)
+    pub fn skip_reason_kind(&self) -> Option<SkipReason> {
+        self.skip_reason.as_deref().map(SkipReason::parse)
     }
 
     /// The seam's execution-status tint: the live stream state wins when the
