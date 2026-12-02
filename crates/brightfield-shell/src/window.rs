@@ -23968,8 +23968,7 @@ impl MeridianApp {
         // and it replaces that work in this frame: on a worker, an edit made while it read would
         // be replaced with it, unasked and unkept. So a worker's open begins over saved work, and
         // unsaved work it lands over was made since ([`Self::poll_opening`]).
-        if let Some(then) =
-            then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark())
+        if let Some(then) = then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark())
         {
             self.begin_opening(ctx, path, flow, telemetry, then);
             return true;
@@ -24069,9 +24068,7 @@ impl MeridianApp {
         else {
             return;
         };
-        if opened.is_ok()
-            && (self.close_after_runs || self.carries_unsaved_mark())
-        {
+        if opened.is_ok() && (self.close_after_runs || self.carries_unsaved_mark()) {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
             let how = match telemetry {
