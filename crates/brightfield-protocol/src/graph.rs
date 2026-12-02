@@ -472,15 +472,24 @@ fn has_file_extension(name: &str) -> bool {
     )
 }
 
-fn is_remote_asset(name: &str, asset_kinds: &BTreeMap<&str, &str>) -> bool {
-    asset_kinds.get(name) == Some(&"remote") || name.contains("://")
+fn is_glob_pattern(name: &str) -> bool {
+    name.contains('*') || name.contains('?') || name.contains('[')
 }
 
-fn is_file_asset(name: &str, asset_kinds: &BTreeMap<&str, &str>) -> bool {
-    match asset_kinds.get(name).copied() {
+fn is_remote_asset(name: &str, asset_kinds: &BTreeMap<String, &str>) -> bool {
+    asset_kinds.get(&name.to_lowercase()) == Some(&"remote") || name.contains("://")
+}
+
+fn is_file_asset(name: &str, asset_kinds: &BTreeMap<String, &str>) -> bool {
+    if is_remote_asset(name, asset_kinds) {
+        return false;
+    }
+    match asset_kinds.get(&name.to_lowercase()).copied() {
         Some("file" | "directory") => true,
-        Some("table" | "source" | "remote") => false,
-        _ => is_path_like(name) || has_file_extension(name),
+        Some("remote") => false,
+        // arc maps `AssetKind::Pattern` (e.g. `raw/*.csv`) to `"source"` or
+        // `"table"`, so path-like, glob, or extension-bearing names stay files.
+        _ => is_path_like(name) || is_glob_pattern(name) || has_file_extension(name),
     }
 }
 
@@ -510,7 +519,10 @@ struct StepIr {
     stmt_out_files: BTreeMap<usize, Vec<String>>,
     input_rels: Vec<String>,
     other_paths: Vec<String>,
+    /// Legacy manifest-route `depends_on` entries (classified syntactically).
     depends: Vec<String>,
+    /// Reading-route file dependencies (classified directly by arc's asset kinds).
+    depends_files: Vec<String>,
     stmts: Vec<StatementAssets>,
     sql_error: Option<String>,
     gate_target: Option<String>,
@@ -587,6 +599,7 @@ fn decode_step(
         input_rels,
         other_paths,
         depends: step.depends_on.clone(),
+        depends_files: Vec::new(),
         stmts,
         sql_error,
         gate_target: step.with_str("parquet").map(str::to_string),
@@ -610,7 +623,7 @@ fn decode_step_from_reading(
     step: &Step,
     index: usize,
     step_reading: Option<&arc::spec::StepReading>,
-    asset_kinds: &BTreeMap<&str, &str>,
+    asset_kinds: &BTreeMap<String, &str>,
 ) -> StepIr {
     let op_parts = step_reading
         .and_then(|sr| sr.operator.as_ref())
@@ -648,11 +661,14 @@ fn decode_step_from_reading(
     let mut stmt_out_files: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut input_rels = Vec::new();
     let mut depends = Vec::new();
+    let mut depends_files = Vec::new();
     let mut stmts = Vec::new();
 
     if let Some(sr) = step_reading {
         if !sr.statements.is_empty() {
-            let mut stmt_reads_all: BTreeSet<String> = BTreeSet::new();
+            // Lowercased statement reads so step-level lowercased names match
+            // statement-level file paths that kept their original case.
+            let mut stmt_reads_lower: BTreeSet<String> = BTreeSet::new();
             for stmt in &sr.statements {
                 let stmt_idx = stmt.index.saturating_sub(1);
                 let range = stmt.byte_range.unwrap_or((0, 0));
@@ -671,39 +687,39 @@ fn decode_step_from_reading(
                 let mut consumed_relations = BTreeSet::new();
                 let mut consumed_files = BTreeSet::new();
                 for read in &stmt.reads {
-                    stmt_reads_all.insert(read.clone());
+                    let lower = read.to_lowercase();
+                    stmt_reads_lower.insert(lower.clone());
                     if is_remote_asset(read, asset_kinds) {
                         urls.push(read.clone());
                         consumed_files.insert(read.clone());
                     } else if is_file_asset(read, asset_kinds) {
-                        consumed_files.insert(read.clone());
+                        consumed_files.insert(lower);
                     } else {
-                        consumed_relations.insert(read.clone());
+                        consumed_relations.insert(lower);
                     }
                 }
 
                 let mut produced = None;
                 for created in &stmt.creates {
+                    let lower = created.to_lowercase();
                     if is_file_asset(created, asset_kinds) {
-                        out_files.push(created.clone());
-                        stmt_out_files
-                            .entry(stmt_idx)
-                            .or_default()
-                            .push(created.clone());
+                        out_files.push(lower.clone());
+                        stmt_out_files.entry(stmt_idx).or_default().push(lower);
                     } else if produced.is_none() {
-                        produced = Some(created.clone());
+                        produced = Some(lower);
                     } else {
-                        out_tables.push(created.clone());
+                        out_tables.push(lower);
                     }
                 }
 
                 let mut changed = BTreeSet::new();
                 for ch in &stmt.changes {
+                    let lower = ch.to_lowercase();
                     if is_file_asset(ch, asset_kinds) {
-                        out_files.push(ch.clone());
-                        stmt_out_files.entry(stmt_idx).or_default().push(ch.clone());
+                        out_files.push(lower.clone());
+                        stmt_out_files.entry(stmt_idx).or_default().push(lower);
                     } else {
-                        changed.insert(ch.clone());
+                        changed.insert(lower);
                     }
                 }
 
@@ -727,25 +743,35 @@ fn decode_step_from_reading(
                 });
             }
             for read in &sr.reads {
-                if !stmt_reads_all.contains(read) {
-                    depends.push(read.clone());
+                let lower = read.to_lowercase();
+                if stmt_reads_lower.contains(&lower) {
+                    continue;
+                }
+                if is_remote_asset(read, asset_kinds) {
+                    urls.push(read.clone());
+                } else if is_file_asset(read, asset_kinds) {
+                    depends_files.push(lower);
+                } else {
+                    input_rels.push(lower);
                 }
             }
         } else {
             for created in &sr.creates {
+                let lower = created.to_lowercase();
                 if is_file_asset(created, asset_kinds) {
-                    out_files.push(created.clone());
+                    out_files.push(lower);
                 } else {
-                    out_tables.push(created.clone());
+                    out_tables.push(lower);
                 }
             }
             for read in &sr.reads {
+                let lower = read.to_lowercase();
                 if is_remote_asset(read, asset_kinds) {
                     urls.push(read.clone());
                 } else if is_file_asset(read, asset_kinds) {
-                    depends.push(read.clone());
+                    depends_files.push(lower);
                 } else {
-                    input_rels.push(read.clone());
+                    input_rels.push(lower);
                 }
             }
         }
@@ -764,6 +790,7 @@ fn decode_step_from_reading(
         input_rels,
         other_paths: Vec::new(),
         depends,
+        depends_files,
         stmts,
         sql_error: None,
         gate_target: step.with_str("parquet").map(str::to_string),
@@ -814,6 +841,9 @@ fn classify_relations(proto: &str, irs: &[StepIr]) -> BTreeMap<String, RelInfo> 
 
     let mut out = BTreeMap::new();
     for (rel, (step_idx, stmt_idx)) in &producers {
+        // Only a later statement reading `rel` into another target makes `rel`
+        // an intra-step intermediate; an in-place change (`INSERT`/`UPDATE`)
+        // mutates the output table rather than consuming an intermediate.
         let consumed_later_same_file = stmt_idx.is_some_and(|stmt_idx| {
             irs[*step_idx].stmts.iter().any(|s| {
                 matches!(
@@ -821,10 +851,8 @@ fn classify_relations(proto: &str, irs: &[StepIr]) -> BTreeMap<String, RelInfo> 
                     StatementAssets::Parsed {
                         index,
                         consumed_relations,
-                        changed,
                         ..
-                    } if *index > stmt_idx
-                        && (consumed_relations.contains(rel) || changed.contains(rel))
+                    } if *index > stmt_idx && consumed_relations.contains(rel)
                 )
             })
         });
@@ -1086,10 +1114,10 @@ pub fn build_graph_from_reading(
     reading: &arc::spec::ProtocolReading,
 ) -> AssetGraph {
     let proto = manifest.name.clone();
-    let asset_kinds: BTreeMap<&str, &str> = reading
+    let asset_kinds: BTreeMap<String, &str> = reading
         .assets
         .iter()
-        .map(|a| (a.name.as_str(), a.kind.as_str()))
+        .map(|a| (a.name.to_lowercase(), a.kind.as_str()))
         .collect();
     let step_readings: BTreeMap<&str, &arc::spec::StepReading> = reading
         .steps
@@ -1193,10 +1221,14 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                 b.record_strict(&id, &ir.name);
                 consumed.insert(id);
             }
+            for path in &ir.depends_files {
+                for id in b.resolve_file_or_create(path) {
+                    b.record_strict(&id, &ir.name);
+                    consumed.insert(id);
+                }
+            }
             for dep in &ir.depends {
-                let ids = if is_path_like(dep)
-                    || (!ir.legacy_no_output_issue && has_file_extension(dep))
-                {
+                let ids = if is_path_like(dep) {
                     b.resolve_file_or_create(dep)
                 } else {
                     vec![resolve_rel(&mut b, dep)]
@@ -1298,10 +1330,19 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
                         // Wire the chip from the step's depends_on (like the
                         // step-level degrade) so a failed MIDDLE statement sits
                         // inside its lineage, not adrift in the input column.
+                        for path in &ir.depends_files {
+                            for id in b.resolve_file_or_create(path) {
+                                b.record_strict(&id, &ir.name);
+                                b.push_edge(&id, &chip, &ir.name);
+                            }
+                        }
+                        for rel in &ir.input_rels {
+                            let id = resolve_rel(&mut b, rel);
+                            b.record_strict(&id, &ir.name);
+                            b.push_edge(&id, &chip, &ir.name);
+                        }
                         for dep in &ir.depends {
-                            let ids = if is_path_like(dep)
-                                || (!ir.legacy_no_output_issue && has_file_extension(dep))
-                            {
+                            let ids = if is_path_like(dep) {
                                 b.resolve_file_or_create(dep)
                             } else {
                                 vec![resolve_rel(&mut b, dep)]
@@ -1399,10 +1440,27 @@ fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
             }
             // depends_on entries the statements didn't already consume wire
             // into the step's first produced node.
+            for path in &ir.depends_files {
+                for id in b.resolve_file_or_create(path) {
+                    b.record_strict(&id, &ir.name);
+                    if !covered.contains(&id) {
+                        if let Some(target) = &first_target {
+                            b.push_edge(&id, target, &ir.name);
+                        }
+                    }
+                }
+            }
+            for rel in &ir.input_rels {
+                let id = resolve_rel(&mut b, rel);
+                b.record_strict(&id, &ir.name);
+                if !covered.contains(&id) {
+                    if let Some(target) = &first_target {
+                        b.push_edge(&id, target, &ir.name);
+                    }
+                }
+            }
             for dep in &ir.depends {
-                let ids = if is_path_like(dep)
-                    || (!ir.legacy_no_output_issue && has_file_extension(dep))
-                {
+                let ids = if is_path_like(dep) {
                     b.resolve_file_or_create(dep)
                 } else {
                     vec![resolve_rel(&mut b, dep)]
@@ -2639,6 +2697,213 @@ steps:
             e.from == "file.files.build/staged.csv"
                 && e.to == "file.files.build/out.csv"
                 && e.via.as_deref() == Some("export")
+        }));
+    }
+
+    #[test]
+    fn create_then_insert_in_one_step_stays_a_table() {
+        let yaml = "name: single\nsteps:\n  - name: build\n    sql: models/build.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "single".to_string(),
+            steps: vec![reading_step(
+                "build",
+                arc::spec::StepKind::Sql,
+                vec![
+                    reading_stmt(1, &[], &["t"], &[]),
+                    reading_stmt(2, &["x.csv"], &[], &["t"]),
+                ],
+                &["x.csv"],
+                &["t"],
+                &["t"],
+            )],
+            assets: vec![
+                reading_asset("t", "table", &["build"], &["build"]),
+                reading_asset("x.csv", "file", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let t_id = "asset.single.t";
+        assert_eq!(g.nodes[t_id].kind, AssetKind::Table);
+        assert!(
+            !g.nodes.contains_key("stmt.single.build#0"),
+            "output table mutated in place must not become Internal: {:?}",
+            g.nodes
+        );
+        assert!(g
+            .edges
+            .iter()
+            .any(|e| { e.from == t_id && e.to == t_id && e.via.as_deref() == Some("build") }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.single.x.csv" && e.to == t_id && e.via.as_deref() == Some("build")
+        }));
+    }
+
+    #[test]
+    fn separator_free_declared_file_wires_producer_to_consumer() {
+        let yaml = "\
+name: barefile
+steps:
+  - name: make_raw
+    command: echo ok
+    produces: [raw_tables]
+  - name: use_raw
+    command: echo ok
+    depends_on: [raw_tables]
+    produces: [build/done.csv]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "barefile".to_string(),
+            steps: vec![
+                reading_step(
+                    "make_raw",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &[],
+                    &["raw_tables"],
+                    &[],
+                ),
+                reading_step(
+                    "use_raw",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &["raw_tables"],
+                    &["build/done.csv"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/done.csv", "file", &["use_raw"], &[]),
+                reading_asset("raw_tables", "file", &["make_raw"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert!(g.nodes.contains_key("file.barefile.raw_tables"));
+        assert!(
+            !g.nodes.contains_key("asset.barefile.raw_tables"),
+            "must not invent a separate table node for an arc-classified file: {:?}",
+            g.nodes
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.barefile.raw_tables"
+                && e.to == "file.barefile.build/done.csv"
+                && e.via.as_deref() == Some("use_raw")
+        }));
+    }
+
+    #[test]
+    fn glob_read_resolves_against_produced_directory() {
+        let yaml = "\
+name: globs
+steps:
+  - name: extract
+    command: echo ok
+    produces: [raw]
+  - name: load
+    sql: models/load.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "globs".to_string(),
+            steps: vec![
+                reading_step(
+                    "extract",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &[],
+                    &["raw"],
+                    &[],
+                ),
+                reading_step(
+                    "load",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["raw/*.csv"], &["orders"], &[])],
+                    &["raw/*.csv"],
+                    &["orders"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("orders", "table", &["load"], &[]),
+                reading_asset("raw", "directory", &["extract"], &[]),
+                // arc maps AssetKind::Pattern to "source" when uncreated.
+                reading_asset("raw/*.csv", "source", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert!(
+            !g.nodes.contains_key("asset.globs.raw/*.csv"),
+            "glob pattern must not become a table node: {:?}",
+            g.nodes
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.globs.raw"
+                && e.to == "asset.globs.orders"
+                && e.via.as_deref() == Some("load")
+        }));
+    }
+
+    #[test]
+    fn mixed_case_statement_file_path_does_not_duplicate_node() {
+        let yaml = "\
+name: cased
+steps:
+  - name: write_out
+    sql: models/write_out.sql
+  - name: read_out
+    sql: models/read_out.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "cased".to_string(),
+            steps: vec![
+                reading_step(
+                    "write_out",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &[], &["build/Out.parquet"], &[])],
+                    &[],
+                    &["build/out.parquet"],
+                    &[],
+                ),
+                reading_step(
+                    "read_out",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["build/Out.parquet"], &["summary"], &[])],
+                    &["build/out.parquet"],
+                    &["summary"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/out.parquet", "file", &["write_out"], &[]),
+                reading_asset("summary", "table", &["read_out"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let file_nodes: Vec<&AssetNode> = g
+            .nodes
+            .values()
+            .filter(|n| n.kind == AssetKind::File)
+            .collect();
+        assert_eq!(
+            file_nodes.len(),
+            1,
+            "mixed-case file path must produce one node, not duplicates: {file_nodes:?}"
+        );
+        assert_eq!(file_nodes[0].id, "file.cased.build/out.parquet");
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.cased.build/out.parquet"
+                && e.to == "asset.cased.summary"
+                && e.via.as_deref() == Some("read_out")
         }));
     }
 }
