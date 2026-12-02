@@ -6290,13 +6290,19 @@ fn spine_row(
         Kept {
             timeline_kept,
             output_kept,
+            name_room_right,
         },
     ) = step_row_name_rect(ui, rect, row, lanes, fold_rect);
 
     let ink = semantic(mode.is_dark());
-    let flag = (!row.marks.is_empty())
-        .then(|| step_row_flag(ui, rect, name_rect, &row.marks, &drawn.response, mode))
-        .flatten();
+    let flag = if row.marks.is_empty() {
+        None
+    } else {
+        // The words are on hover over the whole row, whether or not the row
+        // had room for the flag.
+        drawn.response.clone().on_hover_text(row.marks.join("\n\n"));
+        step_row_flag(ui, rect, name_rect, name_room_right, mode)
+    };
     if row.struck && name_rect.width() > 0.0 {
         let name_ink = match entry {
             StepEntry::Step => ink.text.primary,
@@ -6355,39 +6361,39 @@ fn spine_row(
 /// it, the same treatment as a graph node's issue badge, and the marks' words
 /// on hover over the whole row, so the flag says why rather than only that.
 ///
-/// `None` when the row leaves no room after the name, and then the flag is
-/// not drawn.
+/// `None` when the name's room has no space left for it before the next
+/// column the row kept, and then the flag is not drawn; the row's hover still
+/// gives the words.
 fn step_row_flag(
     ui: &egui::Ui,
     rect: egui::Rect,
     name_rect: egui::Rect,
-    marks: &[String],
-    response: &egui::Response,
+    room_right: f32,
     mode: Mode,
 ) -> Option<egui::Rect> {
     let size = meridian_design::typography::UI_SIZE;
     let left = name_rect.right() + spacing::SPACE_2;
-    if name_rect.width() <= 0.0 || left + size > rect.right() {
+    if name_rect.width() <= 0.0 || left + size > room_right.min(rect.right()) {
         return None;
     }
     let flag = egui::Rect::from_min_size(
         egui::pos2(left, rect.center().y - size / 2.0),
         egui::vec2(size, size),
     );
+    let warning = semantic(mode.is_dark()).role(meridian_design::Role::Warning);
     let painter = ui.painter().with_clip_rect(rect);
     painter.circle_filled(
         flag.center(),
         size / 2.0,
-        chrome::tone_colour(Tone::Warning, mode),
+        chrome::colour(warning.background.base),
     );
     painter.text(
         flag.center(),
         egui::Align2::CENTER_CENTER,
         "!",
         egui::FontId::proportional(size * 0.8),
-        chrome::colour(semantic(mode.is_dark()).surfaces.raised),
+        chrome::colour(warning.foreground.base),
     );
-    response.clone().on_hover_text(marks.join("\n\n"));
     Some(flag)
 }
 
@@ -6482,6 +6488,7 @@ fn step_row_name_rect(
         Kept {
             timeline_kept,
             output_kept,
+            name_room_right: right,
         },
     )
 }
@@ -6493,6 +6500,9 @@ struct Kept {
     timeline_kept: bool,
     /// What the row produced.
     output_kept: bool,
+    /// Where the name's room ends: the start of the next column the row
+    /// kept, less the gap before it.
+    name_room_right: f32,
 }
 
 /// One outline row: status dot, label, kind — and, when it is the selection,
