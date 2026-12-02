@@ -523,7 +523,8 @@ pub enum Omission {
         label: String,
     },
     /// The column numbers the rows: whole numbers in an unbroken run, one to a
-    /// row, as a row id or a sequence number is. See [`numbers_the_rows`].
+    /// row, as a row id or a sequence number is. The private
+    /// `numbers_the_rows` holds the rule.
     NumbersRows,
     /// Nothing in this build draws it: a category too wide to read, a name that
     /// cannot be written into the emitted SQL, or a type no kind's slot takes.
