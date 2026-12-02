@@ -23973,16 +23973,23 @@ impl MeridianApp {
         let spawned = std::thread::Builder::new()
             .name("open-protocol".to_string())
             .spawn(move || {
+                // The window is woken however the open ends, so a panic in it is reported on
+                // the next frame and does not leave the banner standing over a held queue.
+                struct Wake(egui::Context);
+                impl Drop for Wake {
+                    fn drop(&mut self) {
+                        self.0.request_repaint();
+                    }
+                }
+                let _wake = Wake(wake);
                 // A window that moved on has dropped the receiver, and the document with it.
                 let _ = send.send(Boot::open(&asked, flow, None));
-                wake.request_repaint();
             });
         if let Err(e) = spawned {
             // No thread to open on: it opens here, as it did before there was one.
             eprintln!("warning: {path}: opening on the window's thread: {e}");
             let opened = Boot::open(path, flow, None);
-            self.land_protocol_open(ctx, path, telemetry, opened);
-            self.after_open(ctx, path, then);
+            self.land_opened(ctx, path, telemetry, opened, then);
             return;
         }
         let name = crate::open_queue::route(std::path::Path::new(path));
@@ -24053,8 +24060,28 @@ impl MeridianApp {
             );
             return;
         }
-        self.land_protocol_open(ctx, &path, telemetry, opened);
-        self.after_open(ctx, &path, then);
+        self.land_opened(ctx, &path, telemetry, opened, then);
+    }
+
+    /// Land an open a worker was asked for, then do what its caller does after one.
+    ///
+    /// The launch's restore reports a folder the window may not read and does not ask for it
+    /// ([`Self::reopen_at_launch`]). The ask is decided as the document is adopted, which for a
+    /// worker's open is here and not inside the restore's call, so the restore's rule is put
+    /// back around the landing.
+    fn land_opened(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        telemetry: ProtocolOpenTelemetry,
+        opened: Result<Boot, String>,
+        then: AfterOpen,
+    ) {
+        let report_only = self.grant_report_only;
+        self.grant_report_only = report_only || then == AfterOpen::Launch;
+        self.land_protocol_open(ctx, path, telemetry, opened);
+        self.grant_report_only = report_only;
+        self.after_open(ctx, path, then);
     }
 
     /// What the caller of `path`'s open does once it has finished, opened or not.
