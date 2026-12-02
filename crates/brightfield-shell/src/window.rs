@@ -7238,6 +7238,16 @@ impl MeridianApp {
         self
     }
 
+    /// [`Self::documents_changed`] for a change that is not a newer document: a panel opened from
+    /// its Protocol's tiles, the way back to them, or a start whose run failed leaving for the
+    /// door. A Protocol opening on a worker was asked for after the document these belong to, so
+    /// it is kept and lands over them, as it would have had it opened in the frame that asked.
+    fn documents_changed_within(&mut self) {
+        let opening = self.opening.take();
+        self.documents_changed();
+        self.opening = opening;
+    }
+
     /// Run a saved Protocol's open on a worker when a frame asks for it: from the door, the open
     /// queue or the launch's restore. The window goes on drawing what it held under a banner that
     /// names the Protocol, and takes the document on the frame after it lands
@@ -18097,7 +18107,7 @@ impl MeridianApp {
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
         self.remote_files = None;
-        self.documents_changed();
+        self.documents_changed_within();
     }
 
     /// Take down the banner an earlier failed attempt at the start `id`
@@ -22718,7 +22728,7 @@ impl MeridianApp {
                 if let Some(tiles) = self.tiles.as_mut() {
                     tiles.select(Some(index));
                 }
-                self.documents_changed();
+                self.documents_changed_within();
                 true
             }
             Err(e) => {
@@ -22755,7 +22765,7 @@ impl MeridianApp {
         if moved {
             self.refresh_agent_protocol();
         }
-        self.documents_changed();
+        self.documents_changed_within();
         true
     }
 
