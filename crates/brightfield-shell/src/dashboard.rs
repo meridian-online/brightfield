@@ -48,12 +48,14 @@
 //!
 //! # What is skipped, and why that is a feature
 //!
-//! A tile drawn badly is worse than a tile not drawn. Four things earn an
+//! A tile drawn badly is worse than a tile not drawn. Five things earn an
 //! omission, each recorded with its reason on [`Dashboard::omitted`] and
 //! written into the emitted spec as a comment: a column holding one distinct
 //! value (its histogram is one bar and its ranking one row), a column holding
 //! no values at all, a column whose meaning is to identify rather than to
-//! describe, and a column no kind in this build can draw — which is where a
+//! describe, an integer column that numbers the rows (a row id: its histogram
+//! is a flat block, and its label says only that it is an integer), and a
+//! column no kind in this build can draw — which is where a
 //! free-text column too wide to read as a category lands, by way of
 //! [`crate::chart_kinds::fields_of`]'s own ceiling.
 //!
@@ -520,6 +522,10 @@ pub enum Omission {
         /// The label that said so.
         label: String,
     },
+    /// The column numbers the rows: whole numbers in an unbroken run, one to a
+    /// row, as a row id or a sequence number is. The private
+    /// `numbers_the_rows` holds the rule.
+    NumbersRows,
     /// Nothing in this build draws it: a category too wide to read, a name that
     /// cannot be written into the emitted SQL, or a type no kind's slot takes.
     NoPicture,
@@ -533,6 +539,10 @@ impl std::fmt::Display for Omission {
             Self::Identifies { label } => {
                 write!(f, "{label} — it identifies rather than describes")
             }
+            Self::NumbersRows => f.write_str(
+                "it numbers the rows, one whole number to a row in an unbroken run, \
+                 so every bin of it holds the same count",
+            ),
             Self::NoPicture => f.write_str("no chart in this build fits it"),
         }
     }
@@ -1079,6 +1089,12 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
             },
         ),
     };
+    // Asked of a column about to be binned, whichever door called it a
+    // measure: a label that reads "an integer" says nothing about what the
+    // integer is for.
+    if field.ty == FieldType::Quantitative && bucket.is_none() && numbers_the_rows(column) {
+        return Err(Omission::NumbersRows);
+    }
     let kind = kind_for(&field).ok_or(Omission::NoPicture)?;
     let binding = kind.bind(std::slice::from_ref(&field)).ok();
     let block = binding
@@ -1094,6 +1110,34 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
         paired: None,
         backdrop: None,
     })
+}
+
+/// Whether `column` numbers the rows: an integer column whose values run from
+/// its minimum to its maximum without a gap, each on one row. A row id, a
+/// passenger number and a sequence number are such columns, and a histogram of
+/// one is a flat block, every bin holding the same count.
+///
+/// Read off the profile: the type is an integer, and the run from `min` to
+/// `max` is exactly as long as the count of rows that hold a value. The profile's
+/// distinct count is approximate, so it is asked only to be within a tenth of
+/// that count, which is what tells a run from a column that repeats some
+/// values and skips as many.
+///
+/// An id with gaps, such as one that survived deleted rows, is not caught:
+/// nothing in a profile tells it from a measure that happens never to repeat.
+fn numbers_the_rows(column: &ColumnProfile) -> bool {
+    if !chart_kinds::is_integer_type(&column.type_name) {
+        return false;
+    }
+    let end = |text: &Option<String>| text.as_deref()?.trim().parse::<i128>().ok();
+    let (Some(min), Some(max)) = (end(&column.min), end(&column.max)) else {
+        return false;
+    };
+    // Checked, since a `HUGEINT` column's ends can be further apart than an
+    // `i128` holds.
+    let run = max.checked_sub(min).and_then(|span| span.checked_add(1));
+    run == Some(i128::from(column.non_null))
+        && u128::from(column.distinct) * 10 >= u128::from(column.non_null) * 9
 }
 
 /// The tile a year column gets: its rows counted per year, in time order, by
@@ -2658,6 +2702,89 @@ mod tests {
                 ("notes", &Omission::NoPicture),
             ]
         );
+    }
+
+    /// An integer column of `rows` values from `min` to `max`, `distinct` of
+    /// them different.
+    fn whole(name: &str, rows: u64, distinct: u64, min: i64, max: i64) -> ColumnProfile {
+        ColumnProfile {
+            non_null: rows,
+            min: Some(min.to_string()),
+            max: Some(max.to_string()),
+            ..column(name, "BIGINT", distinct)
+        }
+    }
+
+    /// **A column that numbers the rows gets no tile**: 891 whole numbers from
+    /// 1 to 891, one to a row. Its histogram is a flat block. The label
+    /// FineType gives such a column says it is an integer, which makes it a
+    /// measure, so the rule is asked whichever door chose the field.
+    #[test]
+    fn a_column_that_numbers_the_rows_is_omitted_with_a_reason() {
+        let mut labelled_id = labelled(
+            "PassengerId",
+            "BIGINT",
+            891,
+            "representation.numeric.integer_number",
+        );
+        labelled_id.non_null = 891;
+        labelled_id.min = Some("1".to_string());
+        labelled_id.max = Some("891".to_string());
+        let dash = of(&[
+            labelled_id,
+            // The approximate distinct count reads a little under the rows.
+            whole("row", 891, 868, 0, 890),
+            column("fare", "DOUBLE", 248),
+        ]);
+        assert_eq!(
+            dash.tiles().iter().map(Tile::column).collect::<Vec<_>>(),
+            vec!["fare"]
+        );
+        let left: Vec<(&str, &Omission)> = dash
+            .omitted()
+            .iter()
+            .map(|o| (o.column.as_str(), &o.because))
+            .collect();
+        assert_eq!(
+            left,
+            vec![
+                ("PassengerId", &Omission::NumbersRows),
+                ("row", &Omission::NumbersRows),
+            ]
+        );
+        assert!(
+            dash.to_spec().contains("PassengerId: it numbers the rows"),
+            "the written spec says why the column has no tile:\n{}",
+            dash.to_spec()
+        );
+    }
+
+    /// **A measure is not taken for a row number.** Each of these is an
+    /// integer column that fails one part of the rule and keeps its histogram:
+    /// a run with gaps, a range as long as the rows whose values repeat, a run
+    /// shorter than the rows, a run of whole numbers stored as `DOUBLE`, a
+    /// column with no measured ends, and one whose ends are a `HUGEINT`'s.
+    #[test]
+    fn an_integer_measure_keeps_its_histogram() {
+        let mut stored_as_double = whole("score", 100, 100, 1, 100);
+        stored_as_double.type_name = "DOUBLE".to_string();
+        let mut ends_of_a_hugeint = whole("wide", 100, 100, 0, 0);
+        ends_of_a_hugeint.type_name = "HUGEINT".to_string();
+        ends_of_a_hugeint.min = Some(i128::MIN.to_string());
+        ends_of_a_hugeint.max = Some(i128::MAX.to_string());
+        let dash = of(&[
+            whole("gapped", 100, 100, 1, 250),
+            whole("repeating", 100, 60, 1, 100),
+            whole("age", 891, 88, 0, 80),
+            stored_as_double,
+            column("unmeasured", "BIGINT", 100),
+            ends_of_a_hugeint,
+        ]);
+        assert_eq!(
+            dash.tiles().iter().map(Tile::column).collect::<Vec<_>>(),
+            vec!["gapped", "repeating", "age", "score", "unmeasured", "wide"]
+        );
+        assert!(dash.omitted().is_empty(), "{:?}", dash.omitted());
     }
 
     /// Every column ends in exactly one of the two lists, so a reader counting

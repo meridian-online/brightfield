@@ -1216,6 +1216,23 @@ fn is_binnable_type(duckdb_type: &str) -> bool {
     )
 }
 
+/// Whether a DuckDB column type holds whole numbers only.
+pub(crate) fn is_integer_type(duckdb_type: &str) -> bool {
+    matches!(
+        type_base(duckdb_type).as_str(),
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "BIGINT"
+            | "HUGEINT"
+            | "UTINYINT"
+            | "USMALLINT"
+            | "UINTEGER"
+            | "UBIGINT"
+            | "UHUGEINT"
+    )
+}
+
 /// Whether a DuckDB column type is a **calendar date** — the one temporal type
 /// this build draws a picture over.
 ///
