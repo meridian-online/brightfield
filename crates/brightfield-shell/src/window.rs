@@ -2975,9 +2975,6 @@ struct OpeningProtocol {
     path: String,
     telemetry: ProtocolOpenTelemetry,
     then: AfterOpen,
-    /// Whether the window held unsaved work when the open began. An open that began over none
-    /// and lands over some asks the close question before it replaces it.
-    over_unsaved: bool,
     /// Where the opened document, or the reason there is none, arrives.
     answer: std::sync::mpsc::Receiver<Result<Boot, String>>,
 }
@@ -23967,7 +23964,13 @@ impl MeridianApp {
             return false;
         }
         let flow = self.protocol.doc.model.flow();
-        if let Some(then) = then.filter(|_| self.opens_on_a_worker) {
+        // An open over unsaved work is one the analyst has just agreed to, by the close question,
+        // and it replaces that work in this frame: on a worker, an edit made while it read would
+        // be replaced with it, unasked and unkept. So a worker's open begins over none, and any
+        // it lands over was made since ([`Self::poll_opening`]).
+        if let Some(then) =
+            then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark())
+        {
             self.begin_opening(ctx, path, flow, telemetry, then);
             return true;
         }
@@ -24034,7 +24037,6 @@ impl MeridianApp {
             path: path.to_string(),
             telemetry,
             then,
-            over_unsaved: self.carries_unsaved_mark(),
             answer,
         });
         ctx.request_repaint();
@@ -24043,9 +24045,10 @@ impl MeridianApp {
     /// Take the Protocol a worker has finished opening, if it has: called at the head of
     /// [`MeridianApp::draw`] on each frame.
     ///
-    /// Work made in the window while the open ran is not replaced unasked: an open that began
-    /// over no unsaved work and lands over some is asked for again through the close question,
-    /// as an open asked for now would be, and a window closing once its runs land refuses it.
+    /// Work made in the window while the open ran is not replaced unasked: a worker's open begins
+    /// over no unsaved work, and one that lands over some is taken again as an open asked for
+    /// now would be, through the close question, and a window closing once its runs land
+    /// refuses it.
     fn poll_opening(&mut self, ctx: &egui::Context) {
         let Some(opening) = self.opening.as_ref() else {
             return;
@@ -24061,14 +24064,13 @@ impl MeridianApp {
             path,
             telemetry,
             then,
-            over_unsaved,
             ..
         }) = self.opening.take()
         else {
             return;
         };
         if opened.is_ok()
-            && (self.close_after_runs || (self.carries_unsaved_mark() && !over_unsaved))
+            && (self.close_after_runs || self.carries_unsaved_mark())
         {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
