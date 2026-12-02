@@ -597,6 +597,7 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
         AssetMeta {
             row_count: Some(240),
             materialized: true,
+            in_place: false,
             bytes: None,
             content_hash: None,
         },
@@ -612,6 +613,46 @@ fn the_step_rows_run_state_is_the_models_and_not_a_literal() {
         win.row("load").mark,
         Some(StepMark::NotRun),
         "…and the step's own marker did not move with it"
+    );
+}
+
+/// A table a step skipped as current left in place is drawn as there, and one
+/// a run neither wrote nor left in place is drawn as not made.
+#[test]
+fn a_table_a_skipped_step_left_in_place_is_drawn_as_there() {
+    let open = |in_place: bool| {
+        let mut boot = housing_boot();
+        let table = boot
+            .protocol
+            .table
+            .clone()
+            .expect("the fixture has a table");
+        boot.protocol
+            .statuses
+            .insert("load".to_string(), SeamStatus::Skipped);
+        boot.protocol.assets.insert(
+            table,
+            AssetMeta {
+                row_count: in_place.then_some(891),
+                materialized: false,
+                in_place,
+                bytes: None,
+                content_hash: None,
+            },
+        );
+        let mut win = Live::open(boot);
+        win.settle();
+        win
+    };
+    assert_eq!(
+        open(true).row("california_housing_sample").mark,
+        Some(StepMark::Ok),
+        "the table an earlier run made is still there"
+    );
+    assert_eq!(
+        open(false).row("california_housing_sample").mark,
+        Some(StepMark::NotRun),
+        "a table no run wrote or left in place is not made"
     );
 }
 
@@ -647,6 +688,7 @@ fn a_table_row_carries_its_row_count_and_a_step_row_what_it_made() {
         AssetMeta {
             row_count: Some(19_028),
             materialized: true,
+            in_place: false,
             bytes: None,
             content_hash: None,
         },
@@ -700,6 +742,7 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
         AssetMeta {
             row_count: Some(19_028),
             materialized: true,
+            in_place: false,
             bytes: None,
             content_hash: None,
         },
@@ -3363,6 +3406,7 @@ fn rows_that_are_no_tables_own_stand_where_they_are_made() {
         AssetMeta {
             row_count: Some(2),
             materialized: true,
+            in_place: false,
             bytes: None,
             content_hash: None,
         },

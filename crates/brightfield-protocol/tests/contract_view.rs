@@ -222,6 +222,55 @@ fn skipped_producer_asset_is_not_materialised() {
     );
 }
 
+/// A table a step skipped as current left in place is there, though this run
+/// did not write it: it is marked in place and carries no issue. A step that
+/// failed, and a skip whose reason proves nothing, leave their tables as not
+/// made.
+#[test]
+fn a_table_a_step_skipped_as_current_left_in_place_is_there() {
+    let json = r#"{
+      "contract_version": "b5/1",
+      "run": { "run_id": "r", "protocol": { "name": "p" }, "outcome": "success" },
+      "assets": [
+        { "id": "table:kept", "kind": "table", "name": "kept", "row_count": 891,
+          "produced_by": "load", "consumed_by": [] },
+        { "id": "table:broken", "kind": "table", "name": "broken", "row_count": null,
+          "produced_by": "break", "consumed_by": [] },
+        { "id": "table:after", "kind": "table", "name": "after", "row_count": null,
+          "produced_by": "later", "consumed_by": [] }
+      ],
+      "steps": [
+        { "name": "load", "kind": "sql",
+          "status": { "state": "skipped", "skip_reason": "hash_clean" } },
+        { "name": "break", "kind": "sql", "status": { "state": "failed" } },
+        { "name": "later", "kind": "sql",
+          "status": { "state": "skipped", "skip_reason": "upstream failed" } }
+      ]
+    }"#;
+    let view = view_from_contract_bytes(json.as_bytes()).expect("build");
+
+    let kept = &view.assets["asset.p.kept"];
+    assert!(kept.in_place, "a step skipped as current left its table");
+    assert!(!kept.materialized, "this run did not write it");
+    assert_eq!(kept.row_count, Some(891));
+    assert_eq!(
+        view.graph.nodes["asset.p.kept"].issue, None,
+        "a table that is there has nothing to report"
+    );
+
+    for (id, step) in [("asset.p.broken", "break"), ("asset.p.after", "later")] {
+        let meta = &view.assets[id];
+        assert!(!meta.in_place && !meta.materialized, "{id} was not made");
+        assert!(
+            view.graph.nodes[id]
+                .issue
+                .as_deref()
+                .is_some_and(|issue| issue.starts_with("not materialised") && issue.contains(step)),
+            "{id} says it was not made"
+        );
+    }
+}
+
 #[test]
 fn live_stream_folds_onto_step_state_authoritative_json_wins() {
     // The `.json` is the authoritative complete step set; the thinner `.jsonl`
