@@ -578,6 +578,26 @@ struct PendingLanding {
     dir: PathBuf,
 }
 
+/// Last observed stat of the open Protocol's `arcform.yaml`, used to notice
+/// external edits on disk and bump `step_values_revision`.
+#[derive(PartialEq, Eq)]
+struct ManifestMark {
+    path: PathBuf,
+    stat: Option<(Option<std::time::SystemTime>, u64)>,
+}
+
+impl ManifestMark {
+    fn of(path: &std::path::Path) -> Self {
+        let stat = std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        Self {
+            path: path.to_path_buf(),
+            stat,
+        }
+    }
+}
+
 /// The words on the title band's Run control.
 pub const RUN_LABEL: &str = "Run";
 
@@ -4128,6 +4148,22 @@ pub struct MeridianApp {
     /// frame that needs one, since its wake asks the frame's context to draw
     /// again when an answer lands.
     descriptions: Option<crate::operation::Descriptions>,
+    /// arc's descriptions of operator steps' values, asked through
+    /// [`Self::runner`] when the Step section shows a node an operator step
+    /// made. Keyed by `(dir, step)` and invalidated whenever
+    /// [`Self::step_values_revision`] bumps.
+    step_descriptions: Option<crate::operation::StepDescriptions>,
+    /// Revision passed to [`Self::step_descriptions`]; bumped when the open
+    /// document changes, the manifest is re-read or edited on disk, or a run
+    /// finishes.
+    step_values_revision: u64,
+    /// Last seen stat of the open Protocol's `arcform.yaml`, so external edits
+    /// bump [`Self::step_values_revision`].
+    step_values_manifest_mark: Option<ManifestMark>,
+    /// `(dir, step, revision)` already mirrored into
+    /// `self.protocol.doc.step_values` in a settled state, avoiding per-frame
+    /// clones once an answer has landed.
+    step_values_mirrored: Option<(PathBuf, String, u64)>,
     /// How the Inspector rail stood before the key that asked the field at the
     /// grid's foot moved it to the operation panel, so Esc from the field puts
     /// it back. `None` when no key moved it, or the asking it moved the rail
@@ -4916,6 +4952,10 @@ impl MeridianApp {
             landing: None,
             runner: None,
             descriptions: None,
+            step_descriptions: None,
+            step_values_revision: 0,
+            step_values_manifest_mark: None,
+            step_values_mirrored: None,
             rail_before_ask: None,
             history: None,
             remote_files: None,
@@ -5513,6 +5553,7 @@ impl MeridianApp {
         self.unreached = None;
         self.move_refused = None;
         self.node_preview.document_changed();
+        self.bump_step_values_revision();
         self.table_sessions.drop_all();
         self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
@@ -7816,6 +7857,96 @@ impl MeridianApp {
         self.charts.doc.set_described(described);
     }
 
+    /// Invalidate cached and in-flight operator step values after a document
+    /// switch, manifest reload, or finished run.
+    pub(super) fn bump_step_values_revision(&mut self) {
+        self.step_values_revision = self.step_values_revision.wrapping_add(1);
+        self.step_values_manifest_mark = None;
+        self.step_values_mirrored = None;
+    }
+
+    /// Folder holding the open Protocol's `arcform.yaml`, including manifests
+    /// opened directly offline without panels or a data-file source.
+    fn step_values_dir(&self) -> Option<PathBuf> {
+        self.held_protocol_dir().or_else(|| {
+            self.protocol
+                .doc
+                .model
+                .manifest_dir()
+                .map(std::path::Path::to_path_buf)
+        })
+    }
+
+    /// Hand the Step section arc's answer for the selected operator step's
+    /// values, asking on a worker when the Step section is open over a node
+    /// produced by an operator step.
+    fn sync_step_values(&mut self, ctx: &egui::Context, visible: bool) {
+        use crate::operation::{DescriptionState, StepDescriptions};
+        use crate::protocol::StepValuesView;
+
+        if !visible {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        }
+        let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
+        let Some(step) = self
+            .protocol
+            .doc
+            .model
+            .inspected_operator_step(canvas_node.as_ref())
+            .map(str::to_owned)
+        else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+        let Some(dir) = self.step_values_dir() else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+        let Some(runner) = self.runner.as_ref() else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+
+        // Notice external edits to `arcform.yaml` on disk so a new ask runs.
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+        let mark = ManifestMark::of(&manifest);
+        if let Some(prev) = &self.step_values_manifest_mark {
+            if prev.path == mark.path && prev.stat != mark.stat {
+                self.step_values_revision = self.step_values_revision.wrapping_add(1);
+                self.step_values_mirrored = None;
+            }
+        }
+        self.step_values_manifest_mark = Some(mark);
+        ctx.request_repaint_after(crate::watch::WATCH_POLL);
+
+        let key = (dir.clone(), step.clone(), self.step_values_revision);
+        if self.step_values_mirrored.as_ref() == Some(&key)
+            && !matches!(
+                self.protocol.doc.step_values,
+                None | Some(StepValuesView::Pending)
+            )
+        {
+            return;
+        }
+
+        let cache = self.step_descriptions.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            StepDescriptions::with_wake(move || ctx.request_repaint())
+        });
+        let view = match cache.get(runner, &dir, &step, self.step_values_revision) {
+            DescriptionState::Pending => StepValuesView::Pending,
+            DescriptionState::Ready(values) => StepValuesView::Ready(values.clone()),
+            DescriptionState::Failed(sentence) => StepValuesView::Failed(sentence.to_owned()),
+        };
+        self.step_values_mirrored = (!matches!(view, StepValuesView::Pending)).then_some(key);
+        self.protocol.doc.step_values = Some(view);
+    }
+
     /// Bring the Versions panel's listing up to date for a frame in which it is,
     /// or is not, the panel the ledger rail shows.
     ///
@@ -8994,6 +9125,11 @@ impl MeridianApp {
                     &self.inspector_open,
                 )
             };
+            let step_section_open = !inspector_collapsed
+                && inspector_sections
+                    .iter()
+                    .any(|(section, open)| *section == crate::inspector::Section::Step && *open);
+            self.sync_step_values(ui.ctx(), step_section_open);
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
@@ -13341,6 +13477,7 @@ impl MeridianApp {
             },
             conditions,
             instead,
+            cursor_column: None,
         }
     }
 
@@ -14571,6 +14708,7 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
+                self.bump_step_values_revision();
                 self.hold_moved_node(false);
                 if was_one_step && !self.ledger_opens_collapsed() {
                     self.apply_rail_defaults();
@@ -21296,6 +21434,7 @@ impl MeridianApp {
                     })
                     .map(|step| step.name.clone());
                 self.protocol.doc.open(inputs);
+                self.bump_step_values_revision();
                 self.hold_moved_node(false);
                 if let Some(newest) = newest {
                     self.protocol.doc.model.select_step_table(&newest);
@@ -21862,6 +22001,7 @@ impl MeridianApp {
             return;
         };
         self.protocol.doc.open(agent_protocol_inputs(&dir));
+        self.bump_step_values_revision();
     }
 
     /// [`Self::run_protocol`] over a Protocol whose panels the window holds
@@ -22424,6 +22564,8 @@ impl MeridianApp {
     ) {
         // A run wrote a record, so the door reads its rows' run states again.
         self.door_runs.clear();
+        // A run may have written or updated inputs that operator bounds count.
+        self.bump_step_values_revision();
         let dir = pending.run.dir().to_path_buf();
         self.record_telemetry_protocol_run(&dir, &finished);
         let protocol = pending.protocol;
