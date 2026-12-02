@@ -49,3 +49,5 @@ Keep private planning identifiers out of code, commit messages, pull request tex
 `docs/maps.md` says where the bundled country boundaries come from, how the point-map backdrop works, how a choropleth joins, lowers, crossfilters and reports unmatched rows, and how `log` and `quantile` colour scales draw; read it before changing `boundaries.rs`, the point-map backdrop, keyed `geo` lowering, choropleth interaction or colour scales.
 
 `docs/telemetry.md` says how opt-in usage telemetry works, its consent and managed-preference rules, its transparency log and offline queue, the complete allowlisted event and property schema, and the Brightfield User-Agent; read it before adding, renaming or removing a telemetry event or changing consent or delivery behaviour.
+
+`docs/share.md` says what Share hands over for each node, when a Protocol may travel and why; read it before changing Share, the Protocol archive Share writes, or a door link.
