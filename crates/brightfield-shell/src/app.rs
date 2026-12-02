@@ -1551,8 +1551,8 @@ pub const GRID_CONTRIBUTOR: &str = "grid";
 
 /// The names of the conjunctive selections `spec` declares (`select:
 /// crossfilter` or `select: intersect`). Both combine contributors with `AND`,
-/// so publishing [`GRID_CONTRIBUTOR`] into them narrows every chart reading
-/// them and conjoins cleanly with any subsequent brush.
+/// so publishing [`GRID_CONTRIBUTOR`] into them narrows charts reading them
+/// and conjoins cleanly with any subsequent brush.
 fn conjunctive_selection_names(spec: &brightfield_spec::ast::Spec) -> Vec<String> {
     use brightfield_spec::ast::ParamNode;
     use brightfield_spec::vocab::SelectionResolution;
@@ -4643,7 +4643,7 @@ impl ChartDoc {
     /// clause.
     ///
     /// Restricting to conjunctive selections matches [`Self::publish_grid_condition`],
-    /// so every chart reading the kept selection remains narrowed under
+    /// so charts reading the kept selection remain narrowed under
     /// [`GRID_CONTRIBUTOR`] after the ephemeral brush is retired.
     ///
     /// Unlike [`Self::selection_sql`], this emits raw DuckDB SQL via
