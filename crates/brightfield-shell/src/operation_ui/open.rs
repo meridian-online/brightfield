@@ -140,11 +140,14 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
     }
     if let (Some(front), Some(name)) = (front.filter(|f| f.rows), column) {
         if let Some(facts) = front.facts.iter().find(|c| c.column == name) {
-            situation.cursor_column = Some(CursorColumn::from_types(
-                facts.nulls,
-                &facts.storage,
-                super::cast_column::fine_type_for(facts, super::transforms()),
-            ));
+            situation.cursor_column = Some(CursorColumn {
+                missing: facts.nulls,
+                detected_type_differs: super::cast_column::fine_type_for(
+                    facts,
+                    super::transforms(),
+                )
+                .is_some(),
+            });
         }
     }
 }

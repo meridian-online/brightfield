@@ -584,9 +584,10 @@ fn a_column_with_missing_values_puts_fill_first_in_its_stage() {
         "fill-nulls should not lead Shape without missing values: {baseline_shape:?}"
     );
 
-    let mut with_nulls = chart_palette().with_situation(grid_situation(Some(
-        CursorColumn::from_types(5, "BIGINT", None),
-    )));
+    let mut with_nulls = chart_palette().with_situation(grid_situation(Some(CursorColumn {
+        missing: 5,
+        detected_type_differs: false,
+    })));
     with_nulls.update_query("");
 
     // Stage order is unchanged.
@@ -627,9 +628,10 @@ fn a_column_whose_detected_type_differs_puts_cast_first_in_its_stage() {
         "cast-column should not lead Shape when no detected type differs: {baseline_shape:?}"
     );
 
-    let mut differs = chart_palette().with_situation(grid_situation(Some(
-        CursorColumn::from_types(0, "BIGINT", Some("DOUBLE")),
-    )));
+    let mut differs = chart_palette().with_situation(grid_situation(Some(CursorColumn {
+        missing: 0,
+        detected_type_differs: true,
+    })));
     differs.update_query("");
 
     assert_eq!(stage_headings(&differs), baseline_headings);
@@ -643,21 +645,21 @@ fn a_column_whose_detected_type_differs_puts_cast_first_in_its_stage() {
         .collect();
     assert_eq!(remaining_after, remaining_baseline);
 
-    // Matching stored and detected types (ignoring case and whitespace) do not
-    // move cast-column.
-    let mut agrees = chart_palette().with_situation(grid_situation(Some(
-        CursorColumn::from_types(0, "DECIMAL(18, 3)", Some("decimal(18,3)")),
-    )));
+    // When the detected type matches the stored type, cast-column keeps its
+    // place.
+    let mut agrees = chart_palette().with_situation(grid_situation(Some(CursorColumn {
+        missing: 0,
+        detected_type_differs: false,
+    })));
     agrees.update_query("");
     assert_eq!(rows_under_heading(&agrees, "Shape"), baseline_shape);
 
     // When both missing values and a differing detected type hold, both
     // operations sit at the head of Shape ahead of every other Shape row.
-    let mut both = chart_palette().with_situation(grid_situation(Some(CursorColumn::from_types(
-        2,
-        "VARCHAR",
-        Some("DATE"),
-    ))));
+    let mut both = chart_palette().with_situation(grid_situation(Some(CursorColumn {
+        missing: 2,
+        detected_type_differs: true,
+    })));
     both.update_query("");
     let both_shape = rows_under_heading(&both, "Shape");
     assert!(
@@ -692,8 +694,10 @@ fn a_greyed_fitting_operation_does_not_outrank_live_rows() {
 
     // Without ViewRecorded (an unrecorded filter on the grid), fill-nulls and
     // cast-column are greyed while Filter rows and Sort rows stay live.
-    let mut unrecorded =
-        grid_situation(Some(CursorColumn::from_types(4, "BIGINT", Some("DOUBLE"))));
+    let mut unrecorded = grid_situation(Some(CursorColumn {
+        missing: 4,
+        detected_type_differs: true,
+    }));
     unrecorded
         .conditions
         .retain(|c| *c != Condition::ViewRecorded);

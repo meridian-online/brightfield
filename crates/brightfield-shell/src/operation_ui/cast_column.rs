@@ -46,20 +46,23 @@ fn spelled(sql_type: &str) -> String {
 }
 
 /// The DuckDB type FineType gives `facts`'s label, when a plain `CAST` reaches
-/// it. `None` when the column has no FineType label, the label carries no
-/// DuckDB type, or FineType reads it through a format transform that arc's
-/// plain `CAST` does not take.
+/// it and it is not the type `facts` is already stored as. `None` when the
+/// column has no FineType label, the label carries no DuckDB type, FineType
+/// reads it through a format transform that arc's plain `CAST` does not take,
+/// or its spelling already matches `facts.storage`.
 pub(crate) fn fine_type_for<'a>(
     facts: &ColumnFacts,
     transforms: &'a FinetypeTransforms,
 ) -> Option<&'a str> {
     let label = facts.label.as_deref()?;
     let fine_type = transforms.duckdb_type(label)?;
-    plain_cast(transforms.transform(label), fine_type).then_some(fine_type)
+    (plain_cast(transforms.transform(label), fine_type)
+        && spelled(&facts.storage) != spelled(fine_type))
+    .then_some(fine_type)
 }
 
-/// The column's storage type, and the DuckDB type FineType gives its label,
-/// as far as the window knows them.
+/// The column's storage type, and the DuckDB type FineType suggests casting it
+/// to, as far as the window knows them.
 fn types_of<'b>(b: &'b Begin<'_>) -> (Option<&'b str>, Option<&'b str>) {
     let Some(facts) = b
         .column
@@ -90,9 +93,7 @@ fn plain_cast(transform: Option<&str>, fine_type: &str) -> bool {
 /// The type FineType reads for the column, when a plain cast reaches it and
 /// it is not the one the column is stored as.
 fn fine_type_default(b: &Begin<'_>) -> Option<String> {
-    let (storage, fine_type) = types_of(b);
-    let fine_type = fine_type?;
-    (storage.map(spelled) != Some(spelled(fine_type))).then(|| fine_type.to_string())
+    types_of(b).1.map(str::to_string)
 }
 
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {

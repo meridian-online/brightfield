@@ -307,19 +307,6 @@ pub struct CursorColumn {
 }
 
 impl CursorColumn {
-    /// Build column-fit facts from the column's missing count, its stored SQL
-    /// type, and the SQL type FineType reads for it when a plain cast reaches
-    /// it. Type spellings are compared without case or whitespace (so
-    /// `decimal(18,3)` and `DECIMAL(18, 3)` are one type).
-    #[must_use]
-    pub fn from_types(missing: u64, stored_type: &str, detected_type: Option<&str>) -> Self {
-        Self {
-            missing,
-            detected_type_differs: detected_type
-                .is_some_and(|detected| !same_sql_type(stored_type, detected)),
-        }
-    }
-
     /// Whether the column has missing values.
     #[must_use]
     pub const fn has_missing(&self) -> bool {
@@ -331,20 +318,6 @@ impl CursorColumn {
     pub const fn detected_type_differs(&self) -> bool {
         self.detected_type_differs
     }
-}
-
-/// Whether two SQL type spellings name the same type, ignoring case and
-/// whitespace.
-fn same_sql_type(a: &str, b: &str) -> bool {
-    let a_chars = a
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_uppercase);
-    let b_chars = b
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_uppercase);
-    a_chars.eq(b_chars)
 }
 
 /// What the window holds, as far as a command's needs can ask.
@@ -722,16 +695,22 @@ mod tests {
     }
 
     #[test]
-    fn cursor_column_compares_detected_type_without_case_or_whitespace() {
-        let same = CursorColumn::from_types(0, "DECIMAL(18, 3)", Some("decimal(18,3)"));
-        assert!(!same.has_missing());
-        assert!(!same.detected_type_differs());
+    fn cursor_column_reports_missing_and_type_difference() {
+        let clean = CursorColumn::default();
+        assert!(!clean.has_missing());
+        assert!(!clean.detected_type_differs());
 
-        let none = CursorColumn::from_types(3, "VARCHAR", None);
-        assert!(none.has_missing());
-        assert!(!none.detected_type_differs());
+        let with_nulls = CursorColumn {
+            missing: 3,
+            detected_type_differs: false,
+        };
+        assert!(with_nulls.has_missing());
+        assert!(!with_nulls.detected_type_differs());
 
-        let differs = CursorColumn::from_types(0, "BIGINT", Some("DOUBLE"));
+        let differs = CursorColumn {
+            missing: 0,
+            detected_type_differs: true,
+        };
         assert!(!differs.has_missing());
         assert!(differs.detected_type_differs());
     }
