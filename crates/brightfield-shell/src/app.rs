@@ -4633,9 +4633,9 @@ impl ChartDoc {
     /// point clicks, regions), excluding the grid's own `where` clause.
     ///
     /// Unlike [`Self::selection_sql`], this emits raw DuckDB SQL via
-    /// [`SqlPredicate`](brightfield_engine::SqlPredicate)'s `Display` (never
-    /// human-prose cell summaries) so it can be placed directly into the grid's
-    /// footer `where` and recorded through arc as a `filter-rows` step.
+    /// [`SqlPredicate`](brightfield_engine::SqlPredicate)'s `Display` rather
+    /// than human-prose cell summaries, so it can be placed directly into the
+    /// grid's footer `where` and recorded through arc as a `filter-rows` step.
     /// Multiple active selections are conjoined with `AND`.
     #[must_use]
     pub fn brush_filter_sql(&self) -> Option<String> {
