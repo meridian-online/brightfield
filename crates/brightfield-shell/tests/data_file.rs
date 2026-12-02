@@ -498,9 +498,9 @@ fn survivors_csv() -> String {
 
 /// **A true/false column's ranking draws its bars.** DuckDB reads `true` and
 /// `false` as a `BOOLEAN`, the dashboard ranks it with a `barX`, and a boolean
-/// had no scale on a positional axis, so the mark drew nothing and the window
-/// said *"`barX` drew nothing: y has no scale to be placed on"* over a
-/// dashboard nobody wrote.
+/// had no scale on a positional axis, so the mark's bars were missing and the
+/// window said *"y has no scale to be placed on"* over a dashboard its reader
+/// did not write.
 ///
 /// Read at the window, as the one-category test above reads its banner, and
 /// then clicked: a bar that is on the page publishes its value, and the
