@@ -942,8 +942,8 @@ impl NodeView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpineMarker {
     /// The thing exists: an asset the Protocol reads off disk, an asset a run
-    /// materialised, a dashboard Brightfield composed, or a step that ran to
-    /// success.
+    /// materialised or left in place by skipping its step as current, a
+    /// dashboard Brightfield composed, or a step that ran to success.
     Filled,
     /// The thing does not exist yet: a step that has not run to success, or an
     /// asset nothing has materialised.
@@ -3008,13 +3008,14 @@ impl ProtocolModel {
                 AssetKind::Source => true,
                 // Everything else exists when nothing in this Protocol
                 // produces it — an input off disk — or when a run recorded it
-                // materialised.
+                // materialised, or left it in place by skipping its step as
+                // current.
                 _ => {
                     step.is_none()
                         || self
                             .assets
                             .get(&row.id)
-                            .is_some_and(|meta| meta.materialized)
+                            .is_some_and(|meta| meta.materialized || meta.in_place)
                 }
             };
             let has_views = self.table.is_some() && row.kind.is_tabular();
