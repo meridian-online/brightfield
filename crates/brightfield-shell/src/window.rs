@@ -14970,6 +14970,11 @@ impl MeridianApp {
                     None => {
                         self.charts.doc.clear_typed_where();
                         self.typed_where_in_grid = None;
+                        // A filter whose page was refused previews no rows,
+                        // so no band is drawn from its profile.
+                        if let Some(typed) = self.typed.as_mut() {
+                            typed.stop_unwanted_profile();
+                        }
                     }
                 }
             } else if !self

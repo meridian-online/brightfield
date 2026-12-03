@@ -682,6 +682,13 @@ impl TypedReads {
         self.profiles_held.store(held, Ordering::SeqCst);
     }
 
+    /// Stop the profile of the shown answer's rows when nothing will draw it,
+    /// so it holds no preview gate: the text is not profiled again until an
+    /// edit leaves it and comes back.
+    pub(crate) fn stop_unwanted_profile(&mut self) {
+        self.stop_profiling();
+    }
+
     /// Whether the shown answer's rows are being profiled.
     #[must_use]
     pub const fn profiling(&self) -> bool {
