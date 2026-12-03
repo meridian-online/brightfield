@@ -648,7 +648,9 @@ fn the_code_editor_fills_its_pane_square() {
             .filter(|r| r.fill != egui::Color32::TRANSPARENT)
             .collect();
         assert!(
-            fills.iter().any(|r| r.rect.width() > 400.0 && r.rect.height() > 150.0),
+            fills
+                .iter()
+                .any(|r| r.rect.width() > 400.0 && r.rect.height() > 150.0),
             "{mode:?}: no fill the size of the editor's surface was painted: {:?}",
             fills.iter().map(|r| r.rect).collect::<Vec<_>>()
         );
