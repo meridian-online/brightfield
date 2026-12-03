@@ -18664,8 +18664,22 @@ impl MeridianApp {
     }
 
     /// Raise the banner that says only the Protocol was opened: `what` says which opened and why,
-    /// and `others` counts the files handed over with it.
+    /// and `others` counts the files handed over with it. With none, the one file handed over
+    /// sat in the Protocol's folder, and the banner says how to open that file by itself.
     fn say_rest_not_opened(&mut self, what: &str, others: usize) {
+        if others == 0 {
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(REST_NOT_OPENED_BANNER),
+                    Severity::Info,
+                    "The file's Protocol was opened",
+                )
+                .body(format!(
+                    "{what}. To open the file by itself, move it out of that folder first."
+                )),
+            );
+            return;
+        }
         let were = if others == 1 { "was" } else { "were" };
         self.notifications.raise(
             Notification::new(
@@ -18978,6 +18992,27 @@ impl MeridianApp {
             return;
         };
         if rest.is_empty() {
+            // A file inside a Protocol's folder opens that Protocol, not the file, so the window
+            // would show a different dataset from the one handed over; once the open lands, a
+            // banner says which Protocol opened and why.
+            if let (Route::Existing(dir), None) = (
+                crate::open_queue::route(first),
+                crate::open_queue::protocol_named(first),
+            ) {
+                self.notifications
+                    .dismiss(NotificationId::new(REST_NOT_OPENED_BANNER));
+                self.rest_not_opened.retain(|(d, ..)| *d != dir);
+                self.rest_not_opened.push((
+                    dir.clone(),
+                    format!(
+                        "{} sits in the folder of the Protocol {}, so that Protocol opened in its \
+                         place",
+                        display_name(first),
+                        display_name(&dir)
+                    ),
+                    0,
+                ));
+            }
             self.open_path_now(ctx, &first.to_string_lossy());
             return;
         }
