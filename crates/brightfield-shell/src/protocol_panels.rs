@@ -361,8 +361,9 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
     if !dir.join(MANIFEST_FILENAME).is_file() {
         return Err(OpenProblem::NotAProtocol(dir.to_path_buf()));
     }
-    let manifest =
-        crate::unknown_operator::load_manifest(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
+    // arc's strict load: this live open goes on to arc's database path and panel check, which
+    // refuse a step whose operator arc does not know however the manifest is read here.
+    let manifest = arc::spec::Manifest::load(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
     let db = arc::spec::protocol_db_path(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
     let paths = panel_paths(dir);
     if paths.is_empty() {
