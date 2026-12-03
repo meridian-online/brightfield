@@ -1778,6 +1778,11 @@ pub const PREVIEW_STATISTICS: &str =
 pub const PREVIEW_STATISTICS_READING: &str =
     "Reading the typed statement's column statistics\u{2026}";
 
+/// What that line says when the text changed before the rows were profiled:
+/// nothing failed, and coming back to the text profiles them.
+pub const PREVIEW_STATISTICS_STOPPED: &str =
+    "Column statistics \u{b7} not read, since the statement was edited";
+
 /// What that line says before the reason when the rows could not be profiled.
 pub const PREVIEW_STATISTICS_FAILED: &str = "The typed statement's column statistics were not read";
 
@@ -1792,6 +1797,9 @@ pub enum PreviewStatistics {
     Read(std::rc::Rc<ColumnBandFacts>),
     /// Why the rows could not be profiled.
     Failed(String),
+    /// The profile was stopped before it landed, because the text changed or
+    /// nothing would draw it.
+    Stopped,
 }
 
 impl PreviewStatistics {
@@ -1804,9 +1812,9 @@ impl PreviewStatistics {
     pub fn of(profile: &crate::typed_sql::TypedProfile, loaded: &ColumnBandFacts) -> Self {
         use crate::typed_sql::TypedProfile;
         match profile {
-            // A profile an edit stopped is not a failure: the next read is
-            // under way, and the band waits for it as it waits for any.
-            TypedProfile::Reading | TypedProfile::Stopped => Self::Reading,
+            TypedProfile::Reading => Self::Reading,
+            // Not a failure, and not a read under way either.
+            TypedProfile::Stopped => Self::Stopped,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
             TypedProfile::Read(columns) => {
                 let columns: Vec<_> = columns
@@ -1835,7 +1843,7 @@ impl PreviewStatistics {
     pub fn facts(&self) -> Option<&ColumnBandFacts> {
         match self {
             Self::Read(facts) => Some(facts),
-            Self::Reading | Self::Failed(_) => None,
+            Self::Reading | Self::Failed(_) | Self::Stopped => None,
         }
     }
 
@@ -1846,6 +1854,7 @@ impl PreviewStatistics {
         match self {
             Self::Read(_) => PREVIEW_STATISTICS.to_string(),
             Self::Reading => PREVIEW_STATISTICS_READING.to_string(),
+            Self::Stopped => PREVIEW_STATISTICS_STOPPED.to_string(),
             Self::Failed(why) => format!("{PREVIEW_STATISTICS_FAILED}: {why}"),
         }
     }
@@ -3752,9 +3761,13 @@ mod tests {
         let stopped = PreviewStatistics::of(&TypedProfile::Stopped, &loaded);
         assert_eq!(
             stopped.line(),
-            PREVIEW_STATISTICS_READING,
-            "a profile an edit stopped did not fail"
+            PREVIEW_STATISTICS_STOPPED,
+            "a profile an edit stopped neither failed nor is being read"
         );
+        assert!(matches!(
+            stopped.header(Some(GridDensity::Full)),
+            HeaderStyle::Plain
+        ));
         let failed = PreviewStatistics::of(&TypedProfile::Failed("too slow".into()), &loaded);
         assert!(matches!(
             failed.header(Some(GridDensity::Full)),
