@@ -1556,20 +1556,46 @@ fn every_modal_layer_the_shell_shows_is_covered() {
             let source = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
             for (i, m) in source.match_indices("ModalLayer::show(") {
+                // The id salt is the call's second argument: a string literal,
+                // or the name of a `&str` const this file declares.
                 let rest = &source[i + m.len()..];
-                let open = rest.find('"').unwrap_or_else(|| {
-                    panic!(
-                        "{}: a ModalLayer::show with no id-salt literal — \
-                         this scan reads the salt to name the layer",
-                        path.display()
-                    )
-                });
-                let close = open
-                    + 1
-                    + rest[open + 1..]
-                        .find('"')
-                        .expect("an unterminated id-salt literal");
-                shown.insert(rest[open + 1..close].to_owned());
+                let salt = rest
+                    .split_once(',')
+                    .map(|(_, after)| after.trim_start())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: a ModalLayer::show with no second argument — \
+                             this scan reads the id salt to name the layer",
+                            path.display()
+                        )
+                    });
+                let name = if let Some(literal) = salt.strip_prefix('"') {
+                    literal
+                        .split_once('"')
+                        .expect("an unterminated id-salt literal")
+                        .0
+                        .to_owned()
+                } else {
+                    let ident: String = salt
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    let declared = format!("const {ident}: &str = \"");
+                    let at = source.find(&declared).unwrap_or_else(|| {
+                        panic!(
+                            "{}: a ModalLayer::show whose id salt `{ident}` is \
+                             neither a string literal nor a `&str` const of the \
+                             same file — this scan reads the salt to name the layer",
+                            path.display()
+                        )
+                    });
+                    source[at + declared.len()..]
+                        .split_once('"')
+                        .expect("an unterminated id-salt const")
+                        .0
+                        .to_owned()
+                };
+                shown.insert(name);
             }
         }
     }
