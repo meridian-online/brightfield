@@ -1501,6 +1501,25 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          It is shown through ModalLayer on the default rung, so its scrim and width \
          are the layer's; what it has is no baseline of its own",
     ),
+    (
+        "bf-overlay-which-chart",
+        "the Which chart sheet, raised by Chart over a table that several charts \
+         or dashboards read. It opens only over a Protocol folder whose `charts/` \
+         or `dashboards/` hold a reader of that table beside its generated \
+         dashboard, while an OverlayCase presses a key over a booted chart or \
+         contract fixture with no Protocol folder behind it. Its behaviour is \
+         which_chart.rs's. It is shown through ModalLayer, so its scrim and width \
+         are the layer's; what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-rename-chart",
+        "the Rename chart name field, opened by ⇧F2. It opens only over a draft \
+         or a saved chart or dashboard file of a Protocol folder, other than the \
+         table's own generated dashboard, while an OverlayCase presses a key over \
+         a booted chart or contract fixture with no Protocol folder behind it. \
+         Its behaviour is rename_chart.rs's. It is shown through ModalLayer, so \
+         its scrim and width are the layer's; what it has is no baseline of its own",
+    ),
 ];
 
 /// [`OVERLAY_CASES`] plus [`UNCHECKED_MODALS`] account for the
