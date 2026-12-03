@@ -425,10 +425,7 @@ fn an_edit_stops_a_profile_and_coming_back_profiles_again() {
         0,
         "a stopped profile is not a superseded read"
     );
-    assert!(matches!(
-        r.shown().unwrap().profile,
-        TypedProfile::Failed(_)
-    ));
+    assert_eq!(r.shown().unwrap().profile, TypedProfile::Stopped);
     let started = r.started();
     r.hold_profiles(false);
     r.edit(FILTER, Instant::now());

@@ -360,6 +360,9 @@ pub enum TypedProfile {
     Read(Arc<[ColumnFacts]>),
     /// Why the rows could not be profiled, in DuckDB's or the preview's words.
     Failed(String),
+    /// The profile was stopped by an edit before it landed: nothing failed,
+    /// and coming back to the text profiles the rows again.
+    Stopped,
 }
 
 impl TypedProfile {
@@ -371,7 +374,7 @@ impl TypedProfile {
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Read(a), Self::Read(b)) => Arc::ptr_eq(a, b),
-            (Self::Reading, Self::Reading) => true,
+            (Self::Reading, Self::Reading) | (Self::Stopped, Self::Stopped) => true,
             (Self::Failed(a), Self::Failed(b)) => a == b,
             _ => false,
         }
@@ -380,9 +383,6 @@ impl TypedProfile {
 
 /// What a worker sends back: the answer, or the text and why it was refused.
 type TypedResult = Result<TypedAnswer, (String, String)>;
-
-/// What a profile stopped by an edit says, until the text comes back to it.
-const PROFILE_STOPPED: &str = "the profile was stopped by an edit";
 
 /// What a worker sends, in order: the read's result, then, when the read
 /// answered, the profile of the statement's rows.
@@ -553,7 +553,8 @@ impl TypedReads {
             let _ = send.send(Landed::Read(Box::new(result)));
             wake();
             // The gate is let go between the page and the profile, so another
-            // preview read waiting for it goes ahead of a long profile.
+            // preview read waiting for it may go in between; the gate is not
+            // fair, so it is not promised to.
             let Some(of) = profile_of else {
                 return;
             };
@@ -636,7 +637,7 @@ impl TypedReads {
             stop.stop();
             if let Some(shown) = self.shown.as_mut() {
                 if shown.profile == TypedProfile::Reading {
-                    shown.profile = TypedProfile::Failed(PROFILE_STOPPED.to_string());
+                    shown.profile = TypedProfile::Stopped;
                 }
             }
         }
@@ -649,9 +650,7 @@ impl TypedReads {
         let Some(shown) = self.shown.as_mut() else {
             return;
         };
-        if shown.text != self.text
-            || shown.profile != TypedProfile::Failed(PROFILE_STOPPED.to_string())
-        {
+        if shown.text != self.text || shown.profile != TypedProfile::Stopped {
             return;
         }
         shown.profile = TypedProfile::Reading;

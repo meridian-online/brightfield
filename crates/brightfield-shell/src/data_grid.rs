@@ -1804,7 +1804,9 @@ impl PreviewStatistics {
     pub fn of(profile: &crate::typed_sql::TypedProfile, loaded: &ColumnBandFacts) -> Self {
         use crate::typed_sql::TypedProfile;
         match profile {
-            TypedProfile::Reading => Self::Reading,
+            // A profile an edit stopped is not a failure: the next read is
+            // under way, and the band waits for it as it waits for any.
+            TypedProfile::Reading | TypedProfile::Stopped => Self::Reading,
             TypedProfile::Failed(why) => Self::Failed(why.clone()),
             TypedProfile::Read(columns) => {
                 let columns: Vec<_> = columns
@@ -3747,6 +3749,12 @@ mod tests {
             HeaderStyle::Plain
         ));
         assert_eq!(reading.line(), PREVIEW_STATISTICS_READING);
+        let stopped = PreviewStatistics::of(&TypedProfile::Stopped, &loaded);
+        assert_eq!(
+            stopped.line(),
+            PREVIEW_STATISTICS_READING,
+            "a profile an edit stopped did not fail"
+        );
         let failed = PreviewStatistics::of(&TypedProfile::Failed("too slow".into()), &loaded);
         assert!(matches!(
             failed.header(Some(GridDensity::Full)),
