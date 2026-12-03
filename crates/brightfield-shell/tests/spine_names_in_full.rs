@@ -2,9 +2,9 @@
 //! rail's default width, before the Protocol has run.
 //!
 //! Each step row keeps a timeline column and a duration once a step has a
-//! timing to put in them. Before a run nothing has one, and the empty columns
-//! took half of a 240 rail's row: the table `california_housing_sample` was
-//! drawn as `californi…`. A spine with no timings now draws no timeline
+//! timing to put in them. Before a run the empty columns took half of a 240
+//! rail's row: the table `california_housing_sample` was drawn as
+//! `californi…`. A spine with no timings now draws no timeline
 //! column, so the names take that room.
 //!
 //! Read off the frame's own text shapes, as cut, rather than off a document
