@@ -2464,7 +2464,7 @@ fn drawn_rows(
             .position(|r| x >= r.left() - 0.5 && x <= r.right() + 0.5)
     };
     // **The header band is not a row.** Where the table draws the column
-    // header band, one header cell paints a name, a glyph, a missing count, a
+    // header band, one header cell paints a name, a glyph, a valid share, a
     // range and — at the full density — the statistics, each on its own line;
     // bucketing those by y would read six rows of column facts as six rows of
     // the table. The band's own cells say exactly where that text is, so this
@@ -2803,7 +2803,7 @@ fn the_rows_pane_lists_the_rows_the_brush_selects() {
 /// density.**
 ///
 /// Per visible column: the finetype glyph and the name, the validity band with
-/// its missing count at the trailing end, the rug and the range — and none of
+/// its valid share at the trailing end, the rug and the range — and none of
 /// the rows the full density adds. Read off the record the table left behind
 /// and then off the galleys the frame painted, because either alone can be
 /// satisfied the wrong way: a record filled in by a function that paints
@@ -2811,7 +2811,7 @@ fn the_rows_pane_lists_the_rows_the_brush_selects() {
 ///
 /// The counts are the fixture's own. Every cell of
 /// `tests/data/california_housing_sample.csv` parses as a number, so no column
-/// has a missing row and the count reads `0 missing` on all nine —
+/// has a missing row and the count reads `100% valid` on all nine —
 /// [`fixture_rows`] is what says so, and it panics rather than skipping a cell
 /// it cannot parse.
 #[test]
@@ -2864,9 +2864,9 @@ fn the_grid_beneath_the_hero_draws_the_compact_band() {
             cell.name, cell.glyph
         );
         assert_eq!(
-            cell.count_text, "0 missing",
-            "{} has no empty cell in the file, so its validity count reads \
-             `0 missing`",
+            cell.count_text, "100% valid",
+            "{} has no empty cell in the file, so its validity share reads \
+             `100% valid`",
             cell.name
         );
         assert_eq!(cell.missing, 0, "{}", cell.name);
