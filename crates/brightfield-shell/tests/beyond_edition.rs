@@ -498,3 +498,167 @@ fn repo() -> PathBuf {
 fn edgar_gleif() -> PathBuf {
     repo().join("examples/protocol/edgar_gleif")
 }
+
+/// A Protocol written for a newer arc: a SQL step, then a step whose operator this Brightfield's
+/// arc does not know, then a step reading what it makes.
+const UNKNOWN_OPERATOR: &str = "name: newer\nengine: duckdb\nsteps:\n  - name: places\n    sql: sql/places.sql\n  - name: geocode_places\n    op: geocode@1\n    with:\n      table: places\n    depends_on: [places]\n    produces: [located]\n  - name: summary\n    sql: sql/summary.sql\n";
+
+fn an_unknown_operator(name: &str) -> PathBuf {
+    protocol(
+        name,
+        UNKNOWN_OPERATOR,
+        &[
+            (
+                "sql/places.sql",
+                "CREATE TABLE places AS SELECT 'Hobart' AS city;",
+            ),
+            (
+                "sql/summary.sql",
+                "CREATE TABLE summary AS SELECT count(*) AS n FROM located;",
+            ),
+        ],
+    )
+}
+
+/// arc refuses the manifest whole; Brightfield reads past the step and holds every edition back
+/// from it, saying a newer Brightfield may run it.
+#[test]
+fn a_step_whose_operator_arc_does_not_know_is_beyond_every_edition() {
+    let dir = an_unknown_operator("unknown_operator");
+    assert!(
+        Manifest::load(&dir).is_err(),
+        "arc refuses an operator it does not know"
+    );
+    let manifest = brightfield_shell::unknown_operator::load_manifest(&dir)
+        .expect("Brightfield reads past it");
+    let step = &manifest.steps[1];
+    assert_eq!(step.op.as_deref(), Some("geocode@1"));
+    assert_eq!(step.command, None);
+    assert!(step.with.is_some(), "its with: block is kept");
+    for edition in [Edition::Full, Edition::Managed] {
+        let b = beyond_edition::of_folder(&dir, edition).expect("the step is found");
+        assert_eq!(
+            b,
+            BeyondEdition {
+                step: "geocode_places".into(),
+                reason: Reason::UnknownOperator("geocode@1".into()),
+            }
+        );
+        assert!(b.wants_newer());
+        assert_eq!(
+            sentence(&b),
+            "Step geocode_places uses the operator geocode@1, which this Brightfield does not \
+             know, though a newer one may."
+        );
+        assert!(b.runs_it().starts_with("A newer Brightfield may run it"));
+    }
+    let reading = brightfield_shell::unknown_operator::read_protocol(
+        &dir,
+        &arc::spec::ReadOptions::default(),
+    )
+    .expect("arc reads it with the step stood in");
+    let names: Vec<&str> = reading.steps.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["places", "geocode_places", "summary"]);
+    let geocode = &reading.steps[1];
+    assert_eq!(geocode.kind, arc::spec::StepKind::Op);
+    let op = geocode.operator.as_ref().expect("its operator is named");
+    assert_eq!(
+        (op.name.as_str(), op.version.as_str(), op.known),
+        ("geocode", "1", false)
+    );
+    assert_eq!(geocode.creates, ["located"]);
+    assert_eq!(
+        reading.steps[0].creates,
+        ["places"],
+        "a SQL step is read from the Protocol's own folder"
+    );
+    assert!(reading.steps[2].reads.contains(&"located".to_string()));
+}
+
+/// A malformed operator reference is not a newer arc's, so arc still refuses it in its own words.
+#[test]
+fn a_manifest_arc_refuses_for_another_reason_is_still_refused() {
+    let dir = protocol(
+        "bad_operator_version",
+        "name: bad\nengine: duckdb\nsteps:\n  - name: s\n    op: dlt@not-a-version\n",
+        &[],
+    );
+    let refused = brightfield_shell::unknown_operator::load_manifest(&dir)
+        .expect_err("a malformed version is refused");
+    assert!(
+        refused.to_string().contains("invalid version constraint"),
+        "{refused}"
+    );
+    assert_eq!(beyond_edition::of_folder(&dir, Edition::Full), None);
+}
+
+/// The window opens a trusted Protocol with an operator this Brightfield does not know restricted,
+/// in either edition: its spine is drawn, the band names the step and a newer Brightfield, and a
+/// Run is refused saying so.
+#[test]
+fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine() {
+    use brightfield_shell::design::Mode;
+    use brightfield_shell::protocol::SpineRole;
+    use brightfield_shell::window::{Boot, MeridianApp};
+    let dir = an_unknown_operator("window_unknown_operator");
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("the Protocol is trusted");
+    let mut app = MeridianApp::headless(Boot::empty(), Mode::Light);
+    let ctx = egui::Context::default();
+    app.open_protocol_path(&ctx, &dir.to_string_lossy());
+    let raised: Vec<(String, String)> = app
+        .notifications()
+        .iter()
+        .map(|n| {
+            (
+                n.title.to_string(),
+                n.body.clone().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    let restricted = app
+        .restricted()
+        .unwrap_or_else(|| panic!("it opens restricted: {raised:?}"));
+    let beyond = restricted.beyond.clone().expect("it is held for the step");
+    assert_eq!(beyond.step, "geocode_places");
+    let said = restricted.said();
+    assert!(
+        said.contains("which this Brightfield does not know")
+            && said.contains("A newer Brightfield may run it."),
+        "{said}"
+    );
+    assert!(!said.contains("full edition"), "{said}");
+    assert!(!restricted.offers_trust(), "trust would not lift it");
+    let mut steps: Vec<String> = app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| row.label)
+        .collect();
+    steps.dedup();
+    assert_eq!(steps, ["places", "geocode_places", "summary"]);
+    assert!(
+        !app.run_protocol(&ctx),
+        "a Protocol with an unknown operator does not run"
+    );
+    let raised: Vec<(String, String)> = app
+        .notifications()
+        .iter()
+        .map(|n| {
+            (
+                n.title.to_string(),
+                n.body.clone().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        raised.iter().any(
+            |(title, body)| title == brightfield_shell::beyond_edition::NEWER_TITLE
+                && body.contains("Step geocode_places uses the operator geocode@1")
+                && body.contains("A newer Brightfield may run it")
+        ),
+        "the Run names the step and a newer Brightfield: {raised:?}"
+    );
+}

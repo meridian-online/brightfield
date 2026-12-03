@@ -1,0 +1,271 @@
+//! Reading a Protocol with a step whose operator this Brightfield does not know.
+//!
+//! arc refuses a manifest whole when one of its `op:` steps names an operator outside the catalog
+//! of the arc this workspace pins, or a version of one that arc does not have: a Protocol written
+//! for a newer arc. Refused whole, the analyst sees nothing of it. Brightfield reads it instead,
+//! and opens it restricted, naming the step ([`crate::beyond_edition::Reason::UnknownOperator`]):
+//! its spine, steps and SQL are drawn, and nothing in it runs.
+//!
+//! To read it, each such step is handed to arc as a stand-in arc does know: a `command:` step that
+//! keeps the step's name, `depends_on:` and `produces:`, and runs nothing, since a Protocol holding
+//! it never runs. The stand-in is taken back out of what arc answers: the manifest's step has its
+//! `op:` and `with:` again, and the reading's step is an operator step whose operator arc does not
+//! know. What the step itself reads and makes is said by its operator, which this arc cannot ask,
+//! so the spine draws only what its `depends_on:` and `produces:` declare.
+//!
+//! [`read_protocol`] hands arc a copy of the manifest in a scratch folder, as arc reads a Protocol
+//! from a folder, with each SQL file named by its path in the Protocol's own folder.
+
+use std::path::Path;
+
+use arc::spec::{
+    Error, Manifest, OperatorRef, ProtocolReading, ReadOptions, StepKind, MANIFEST_FILENAME,
+};
+use serde_yaml::{Mapping, Value};
+
+/// The manifest keys that hold a lifecycle hook, each one step.
+const HOOKS: &[&str] = &["on_init", "on_success", "on_failure", "on_exit"];
+
+/// The step keys that name a SQL file in the Protocol's folder.
+const SQL_KEYS: &[&str] = &["sql", "check", "measure"];
+
+/// A step whose operator this Brightfield's arc does not know.
+#[derive(Debug, Clone, PartialEq)]
+struct Unknown {
+    /// The step's name.
+    step: String,
+    /// Its `op:`, as written: a name, or `name@<version>`.
+    op: String,
+    /// Its `with:` block, if it has one.
+    with: Option<Value>,
+}
+
+/// Whether the arc this workspace pins knows the operator `op_ref` names, at the version it asks
+/// for: whether a step naming it would load. A malformed reference, or a `with:` block the
+/// operator does not take, is not a question of a newer arc, so it counts as known and arc
+/// refuses it in its own words.
+#[must_use]
+pub fn is_known(op_ref: &str) -> bool {
+    let mut step = Mapping::new();
+    step.insert("name".into(), "probe".into());
+    step.insert("op".into(), op_ref.into());
+    let mut manifest = Mapping::new();
+    manifest.insert("name".into(), "probe".into());
+    manifest.insert("steps".into(), Value::Sequence(vec![Value::Mapping(step)]));
+    let Ok(text) = serde_yaml::to_string(&Value::Mapping(manifest)) else {
+        return true;
+    };
+    match Manifest::from_yaml_str(&text) {
+        Ok(_) => true,
+        Err(e) => {
+            let said = e.to_string();
+            !(said.contains("unknown operator")
+                || said.contains("not satisfied by installed version"))
+        }
+    }
+}
+
+/// arc's manifest of the Protocol in `dir`, read past each step whose operator arc does not know:
+/// [`Manifest::load`] for any other manifest, and for one with such steps, the manifest with those
+/// steps as written.
+///
+/// # Errors
+///
+/// As [`Manifest::load`], for a manifest arc refuses for a reason other than an operator it does
+/// not know, said as arc says it.
+pub fn load_manifest(dir: &Path) -> arc::spec::Result<Manifest> {
+    let refused = match Manifest::load(dir) {
+        Ok(manifest) => return Ok(manifest),
+        Err(e) => e,
+    };
+    let Some((raw, unknown)) = stand_in_text(dir) else {
+        return Err(refused);
+    };
+    let text = serde_yaml::to_string(&raw).map_err(Error::from)?;
+    let mut manifest = Manifest::from_yaml_str(&text)?;
+    put_back(&mut manifest, &unknown);
+    Ok(manifest)
+}
+
+/// [`arc::spec::read_protocol`] of the Protocol in `dir`, read past each step whose operator arc
+/// does not know: such a step reads as an operator step whose operator is not known, declaring
+/// only what its `depends_on:` and `produces:` say.
+///
+/// # Errors
+///
+/// As [`arc::spec::read_protocol`], for a Protocol arc refuses for a reason other than an operator
+/// it does not know, and when the scratch folder the manifest is read from cannot be written.
+pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<ProtocolReading> {
+    let refused = match arc::spec::read_protocol(dir, options) {
+        Ok(reading) => return Ok(reading),
+        Err(e) => e,
+    };
+    let Some((mut raw, unknown)) = stand_in_text(dir) else {
+        return Err(refused);
+    };
+    point_sql_at(&mut raw, dir);
+    let text = serde_yaml::to_string(&raw).map_err(Error::from)?;
+    let scratch = tempfile::tempdir().map_err(|source| Error::FileRead {
+        path: std::env::temp_dir(),
+        source,
+    })?;
+    let copy = scratch.path().join(MANIFEST_FILENAME);
+    std::fs::write(&copy, text).map_err(|source| Error::FileRead { path: copy, source })?;
+    let mut reading = arc::spec::read_protocol(scratch.path(), options)?;
+    for step in &mut reading.steps {
+        let Some(u) = unknown.iter().find(|u| u.step == step.name) else {
+            continue;
+        };
+        if step.kind != StepKind::Hook {
+            step.kind = StepKind::Op;
+        }
+        let (name, version) = u.op.split_once('@').unwrap_or((u.op.as_str(), ""));
+        step.operator = Some(OperatorRef {
+            name: name.trim().to_string(),
+            version: version.trim().to_string(),
+            known: false,
+        });
+    }
+    Ok(reading)
+}
+
+/// The manifest in `dir` with each step whose operator arc does not know made a stand-in, and those
+/// steps, or `None` when it has no such step, or does not read as YAML.
+fn stand_in_text(dir: &Path) -> Option<(Value, Vec<Unknown>)> {
+    let text = std::fs::read_to_string(dir.join(MANIFEST_FILENAME)).ok()?;
+    stand_in(&text)
+}
+
+/// [`stand_in_text`] of the manifest `text`.
+fn stand_in(text: &str) -> Option<(Value, Vec<Unknown>)> {
+    let mut raw: Value = serde_yaml::from_str(text).ok()?;
+    let mut unknown = Vec::new();
+    for step in steps_mut(&mut raw) {
+        if let Some(u) = stand_in_step(step) {
+            unknown.push(u);
+        }
+    }
+    (!unknown.is_empty()).then_some((raw, unknown))
+}
+
+/// Every step of the manifest `raw`, its steps and then its hooks, as YAML mappings.
+fn steps_mut(raw: &mut Value) -> Vec<&mut Mapping> {
+    let Some(top) = raw.as_mapping_mut() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut steps = None;
+    let mut hooks = None;
+    for (key, value) in top.iter_mut() {
+        match key.as_str() {
+            Some("steps") => steps = Some(value),
+            Some("hooks") => hooks = Some(value),
+            _ => {}
+        }
+    }
+    if let Some(seq) = steps.and_then(Value::as_sequence_mut) {
+        found.extend(seq.iter_mut().filter_map(Value::as_mapping_mut));
+    }
+    if let Some(hooks) = hooks.and_then(Value::as_mapping_mut) {
+        for (key, value) in hooks.iter_mut() {
+            if key.as_str().is_some_and(|k| HOOKS.contains(&k)) {
+                if let Some(step) = value.as_mapping_mut() {
+                    found.push(step);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Make `step` a stand-in when its operator is one arc does not know, and answer what it was.
+fn stand_in_step(step: &mut Mapping) -> Option<Unknown> {
+    let op = step.get("op").and_then(Value::as_str)?.to_string();
+    if is_known(&op) {
+        return None;
+    }
+    let name = step.get("name").and_then(Value::as_str)?.to_string();
+    step.remove("op");
+    let with = step.remove("with");
+    step.insert("command".into(), "true".into());
+    Some(Unknown {
+        step: name,
+        op,
+        with,
+    })
+}
+
+/// Name each SQL file of the manifest `raw` by its path in `dir`, so arc reads it from there.
+fn point_sql_at(raw: &mut Value, dir: &Path) {
+    for step in steps_mut(raw) {
+        for key in SQL_KEYS {
+            if let Some(Value::String(file)) = step.get_mut(*key) {
+                *file = dir.join(&*file).to_string_lossy().into_owned();
+            }
+        }
+    }
+}
+
+/// Give each stand-in step of `manifest` its operator and `with:` block again.
+fn put_back(manifest: &mut Manifest, unknown: &[Unknown]) {
+    let hooks = &mut manifest.hooks;
+    let every = manifest.steps.iter_mut().chain(
+        [
+            &mut hooks.on_init,
+            &mut hooks.on_success,
+            &mut hooks.on_failure,
+            &mut hooks.on_exit,
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    for step in every {
+        if let Some(u) = unknown.iter().find(|u| u.step == step.name) {
+            step.command = None;
+            step.op = Some(u.op.clone());
+            step.with.clone_from(&u.with);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_operator_of_the_catalog_is_known_and_one_from_a_newer_arc_is_not() {
+        assert!(is_known("parquet_export"));
+        assert!(is_known("dlt@1"));
+        assert!(!is_known("geocode"));
+        assert!(!is_known("dlt@99"));
+        // A malformed version is refused by arc in its own words.
+        assert!(is_known("dlt@not-a-version"));
+    }
+
+    #[test]
+    fn a_manifest_with_only_known_operators_needs_no_stand_in() {
+        assert_eq!(
+            stand_in("name: p\nsteps:\n  - name: a\n    sql: a.sql\n"),
+            None
+        );
+        assert_eq!(stand_in("not: [valid"), None);
+    }
+
+    #[test]
+    fn a_hook_with_an_unknown_operator_is_stood_in_too() {
+        let (raw, unknown) = stand_in(
+            "name: p\nsteps:\n  - name: a\n    sql: a.sql\nhooks:\n  on_exit:\n    name: tell\n    op: notify@1\n    with:\n      to: me\n",
+        )
+        .expect("the hook is stood in");
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(unknown[0].step, "tell");
+        assert_eq!(unknown[0].op, "notify@1");
+        let text = serde_yaml::to_string(&raw).expect("it writes");
+        let mut manifest = Manifest::from_yaml_str(&text).expect("arc reads the stand-in");
+        put_back(&mut manifest, &unknown);
+        let hook = manifest.hooks.on_exit.expect("the hook is kept");
+        assert_eq!(hook.op.as_deref(), Some("notify@1"));
+        assert_eq!(hook.command, None);
+        assert!(hook.with.is_some());
+    }
+}

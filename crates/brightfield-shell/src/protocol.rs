@@ -588,8 +588,11 @@ pub fn load_protocol_through_arc_with_typed(
     let options = arc::spec::ReadOptions {
         duckdb: duckdb.map(Path::to_path_buf),
     };
-    let mut reading = arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())?;
-    let mut manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+    // A step whose operator this Brightfield's arc does not know is read past, so a Protocol
+    // written for a newer arc opens restricted rather than not at all.
+    let mut reading =
+        crate::unknown_operator::read_protocol(dir, &options).map_err(|e| e.to_string())?;
+    let mut manifest = crate::unknown_operator::load_manifest(dir).map_err(|e| e.to_string())?;
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     for step in typed {
         manifest

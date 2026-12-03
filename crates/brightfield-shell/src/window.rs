@@ -3195,7 +3195,11 @@ const RESTRICTED_BANNER: &str = "restricted-protocol";
 pub const RESTRICTED_TITLE: &str = "This Protocol is restricted";
 
 /// The headline of the banner that says a step this edition cannot run was not run, or was added.
-pub const BEYOND_EDITION_TITLE: &str = "This edition can't run this Protocol";
+pub const BEYOND_EDITION_TITLE: &str = crate::beyond_edition::EDITION_TITLE;
+
+/// What an operation over a Protocol held for an operator this Brightfield does not know needs.
+const NEEDS_NEWER_BRIGHTFIELD: &str =
+    "{command} needs a newer Brightfield, one that knows every operator this Protocol uses.";
 
 /// The banner that says a step just added is one this edition cannot run.
 const BEYOND_EDITION_BANNER: &str = "beyond-edition";
@@ -3219,6 +3223,11 @@ impl Restricted {
     #[must_use]
     pub fn said(&self) -> String {
         match &self.beyond {
+            Some(beyond) if beyond.wants_newer() => format!(
+                "{} Its steps do not run in this Brightfield, and its charts are pictures of the \
+                 results it came with. A newer Brightfield may run it.",
+                crate::beyond_edition::sentence(beyond)
+            ),
             Some(beyond) => format!(
                 "{} Its steps do not run in this edition, and its charts are pictures of the \
                  results it came with. The full edition runs it.",
@@ -9505,6 +9514,14 @@ impl MeridianApp {
                         }
                         // A Protocol Brightfield did not make holds a table
                         // only from a run of it, and only once trusted.
+                        None if self
+                            .restricted
+                            .as_ref()
+                            .and_then(|r| r.beyond.as_ref())
+                            .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer) =>
+                        {
+                            UnheldGrid::NewerBrightfield
+                        }
                         None if self.restricted.as_ref().is_some_and(|r| r.beyond.is_some()) => {
                             UnheldGrid::BeyondEdition
                         }
@@ -13644,7 +13661,13 @@ impl MeridianApp {
         // would meet says so, in the words Run says it in.
         if let Some(restricted) = &self.restricted {
             use brightfield_keys::{Condition, Grant, Need, Selected};
-            let trust = if restricted.beyond.is_some() {
+            let trust = if restricted
+                .beyond
+                .as_ref()
+                .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
+            {
+                NEEDS_NEWER_BRIGHTFIELD
+            } else if restricted.beyond.is_some() {
                 Need::Grant(Grant::FullEdition).default_sentence()
             } else {
                 Need::Condition(Condition::Trusted).default_sentence()
@@ -23137,16 +23160,16 @@ impl MeridianApp {
             .and_then(|dir| crate::beyond_edition::of_folder(&dir, crate::edition::current()));
         if let Some(beyond) = beyond {
             let body = format!(
-                "{} The full edition runs it: {}",
+                "{} {}",
                 crate::beyond_edition::sentence(&beyond),
-                crate::edition::full_edition_url()
+                beyond.runs_it()
             );
             eprintln!("could not run the Protocol: {body}");
             self.notifications.raise(
                 Notification::new(
                     NotificationId::new(RESTRICTED_BANNER),
                     Severity::Warning,
-                    BEYOND_EDITION_TITLE,
+                    beyond.title(),
                 )
                 .body(body),
             );
@@ -23962,12 +23985,12 @@ impl MeridianApp {
                 Notification::new(
                     NotificationId::new(RESTRICTED_BANNER),
                     Severity::Warning,
-                    BEYOND_EDITION_TITLE,
+                    beyond.title(),
                 )
                 .body(format!(
-                    "{} Trusting it does not change that. The full edition runs it: {}",
+                    "{} Trusting it does not change that. {}",
                     crate::beyond_edition::sentence(beyond),
-                    crate::edition::full_edition_url()
+                    beyond.runs_it()
                 )),
             );
             ctx.request_repaint();
@@ -29564,6 +29587,7 @@ fn draw_unheld_pane(
         | UnheldGrid::NotRun
         | UnheldGrid::Untrusted
         | UnheldGrid::BeyondEdition
+        | UnheldGrid::NewerBrightfield
         | UnheldGrid::Unread(_) => brightfield_workbench::subject::EmptyState::new(
             icon,
             unheld_grid_headline(label),
@@ -29627,6 +29651,9 @@ enum UnheldGrid {
     /// The Protocol is restricted because it holds a step this edition cannot
     /// run, which trust does not lift.
     BeyondEdition,
+    /// The Protocol is restricted because it holds a step whose operator this
+    /// Brightfield does not know, which trust does not lift either.
+    NewerBrightfield,
     /// The node's rows could not be read from the last run, for this reason.
     Unread(String),
 }
@@ -29645,6 +29672,11 @@ pub const UNHELD_UNTRUSTED: &str = "This Protocol is not trusted, so its tables 
 pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run this Protocol, so \
      its tables are not opened. The full edition runs it.";
 
+/// What the grid of a table says in a Protocol restricted because one of its
+/// steps uses an operator this Brightfield does not know.
+pub const UNHELD_NEWER_BRIGHTFIELD: &str = "This Brightfield does not know an operator this \
+     Protocol uses, so its tables are not opened. A newer Brightfield may run it.";
+
 impl UnheldGrid {
     /// The sentence under the pane's headline.
     fn body(&self) -> &str {
@@ -29661,6 +29693,7 @@ impl UnheldGrid {
             Self::NotRun => UNHELD_NOT_RUN,
             Self::Untrusted => UNHELD_UNTRUSTED,
             Self::BeyondEdition => UNHELD_BEYOND_EDITION,
+            Self::NewerBrightfield => UNHELD_NEWER_BRIGHTFIELD,
             Self::Unread(why) => why,
         }
     }
@@ -30226,7 +30259,16 @@ fn restricted_band_ui(
                         .color(chrome::colour(sem.text.secondary)),
                 );
                 if !restricted.offers_trust() {
-                    ui.hyperlink_to("Get the full edition", crate::edition::full_edition_url());
+                    let get = if restricted
+                        .beyond
+                        .as_ref()
+                        .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
+                    {
+                        "Get the newest Brightfield"
+                    } else {
+                        "Get the full edition"
+                    };
+                    ui.hyperlink_to(get, crate::edition::full_edition_url());
                     return;
                 }
                 ui.horizontal(|ui| {

@@ -590,10 +590,10 @@ impl Run {
         let beyond = crate::beyond_edition::of_folder(dir, crate::edition::current());
         let refused = match &beyond {
             Some(beyond) => Some(format!(
-                "{} was not run. {} The full edition runs it: {}",
+                "{} was not run. {} {}",
                 dir.display(),
                 crate::beyond_edition::sentence(beyond),
-                crate::edition::full_edition_url()
+                beyond.runs_it()
             )),
             None if crate::trust::revoked_and_untrusted(dir) => Some(format!(
                 "{} is not trusted, so it was not run; trust it from the band over its canvas \
