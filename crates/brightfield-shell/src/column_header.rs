@@ -749,7 +749,8 @@ pub fn format_bound(storage: &str, text: &str) -> String {
 /// A date or timestamp column's bounds are printed at the resolution their
 /// span fits ([`crate::receipt::fitted_temporal_bounds`]), the receipt's rule:
 /// a year of timestamps prints two dates, not two full stamps that cannot both
-/// fit a column. Every other column's bounds go through [`format_bound`].
+/// fit a column. A number's bounds go through [`format_bound`], as
+/// `a_timestamp_range_prints_at_the_resolution_its_span_fits` reads back.
 #[must_use]
 pub fn range_bounds(facts: &ColumnFacts) -> Option<(String, String)> {
     let (min, max) = facts.min.as_deref().zip(facts.max.as_deref())?;
