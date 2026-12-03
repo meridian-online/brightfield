@@ -27,6 +27,9 @@ use serde_yaml::{Mapping, Value};
 /// The manifest keys that hold a lifecycle hook, each one step.
 const HOOKS: &[&str] = &["on_init", "on_success", "on_failure", "on_exit"];
 
+/// The step keys that make a step something other than an operator step.
+const OTHER_KINDS: &[&str] = &["sql", "command", "check", "measure"];
+
 /// The step keys that name a SQL file in the Protocol's folder.
 const SQL_KEYS: &[&str] = &["sql", "check", "measure"];
 
@@ -84,6 +87,27 @@ pub fn load_manifest(dir: &Path) -> arc::spec::Result<Manifest> {
     };
     let text = serde_yaml::to_string(&raw).map_err(Error::from)?;
     let mut manifest = Manifest::from_yaml_str(&text)?;
+    put_back(&mut manifest, &unknown);
+    Ok(manifest)
+}
+
+/// [`load_manifest`] of manifest text not on disk, such as an archive's before it is unpacked:
+/// [`Manifest::from_yaml_str`], read past each step whose operator arc does not know.
+///
+/// # Errors
+///
+/// As [`Manifest::from_yaml_str`], for a manifest arc refuses for a reason other than an operator
+/// it does not know.
+pub fn manifest_from_text(text: &str) -> arc::spec::Result<Manifest> {
+    let refused = match Manifest::from_yaml_str(text) {
+        Ok(manifest) => return Ok(manifest),
+        Err(e) => e,
+    };
+    let Some((raw, unknown)) = stand_in(text) else {
+        return Err(refused);
+    };
+    let stood_in = serde_yaml::to_string(&raw).map_err(Error::from)?;
+    let mut manifest = Manifest::from_yaml_str(&stood_in)?;
     put_back(&mut manifest, &unknown);
     Ok(manifest)
 }
@@ -199,7 +223,8 @@ fn steps_mut(raw: &mut Value) -> Vec<&mut Mapping> {
 /// Make `step` a stand-in when its operator is one arc does not know, and answer what it was.
 fn stand_in_step(step: &mut Mapping) -> Option<Unknown> {
     let op = step.get("op").and_then(Value::as_str)?.to_string();
-    if is_known(&op) {
+    // A step that is something else as well is refused by arc whatever its operator, in its words.
+    if is_known(&op) || OTHER_KINDS.iter().any(|k| step.contains_key(*k)) {
         return None;
     }
     let name = step.get("name").and_then(Value::as_str)?.to_string();
@@ -273,6 +298,14 @@ mod tests {
             None
         );
         assert_eq!(stand_in("not: [valid"), None);
+    }
+
+    #[test]
+    fn a_step_with_an_unknown_operator_and_a_command_is_left_for_arc_to_refuse() {
+        let text = "name: p\nsteps:\n  - name: a\n    op: geocode@1\n    command: echo\n";
+        assert_eq!(stand_in(text), None);
+        let refused = manifest_from_text(text).expect_err("arc refuses a step of two kinds");
+        assert!(refused.to_string().contains("exactly one"), "{refused}");
     }
 
     #[test]
