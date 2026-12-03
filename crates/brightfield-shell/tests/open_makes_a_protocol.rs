@@ -1656,7 +1656,10 @@ fn a_csv_makes_its_protocol_on_a_worker_while_the_window_draws() {
     let mut win = Window::on_a_worker();
     let (under_way, banners) = win.begin(&csv);
     assert!(under_way, "the open ran in the frame: {}", win.said());
-    assert!(win.app.front_door_is_live(), "the frame opened the CSV itself");
+    assert!(
+        win.app.front_door_is_live(),
+        "the frame opened the CSV itself"
+    );
     assert!(
         banners.iter().any(|t| t == "Opening worker_readings.csv"),
         "{banners:?}"
@@ -1742,5 +1745,63 @@ fn an_own_files_protocol_reopens_on_a_worker() {
         Some(several),
         "{}",
         win.said()
+    );
+}
+
+/// A close on the door while a worker makes a Protocol waits for it, as a close waits for a run,
+/// so the process does not end under a Protocol half made: the close is cancelled, and the window
+/// closes once the make has finished.
+#[test]
+fn a_close_while_a_protocol_is_made_on_a_worker_waits_for_it() {
+    let folder = input("worker-close");
+    let csv = folder.join("worker_close.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+
+    let mut win = Window::on_a_worker();
+    let (under_way, _) = win.begin(&csv);
+    assert!(under_way, "the open ran in the frame: {}", win.said());
+    assert!(win.app.work_outstanding(), "the make is not waited for");
+
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1440.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    raw.viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let out = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+    let cancelled = out
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|root| {
+            root.commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+        });
+    assert!(cancelled, "the close went through under the make");
+    assert!(!win.app.is_closing(), "the window closed under the make");
+
+    let began = std::time::Instant::now();
+    while !win.app.is_closing() {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(120),
+            "the window did not close once the make finished: {}",
+            win.said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        win.frame();
+    }
+    assert!(!win.app.work_outstanding());
+    assert!(
+        protocols()
+            .join("worker_close")
+            .join("arcform.yaml")
+            .is_file(),
+        "the make finished before the window closed"
     );
 }

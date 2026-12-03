@@ -4499,6 +4499,10 @@ pub struct MeridianApp {
     /// once the runs land or at a second close or quit, is kept as a version first
     /// ([`Self::keep_what_changed_while_waiting`]).
     close_after_runs: bool,
+    /// The workers making a Protocol or running one through arc for an open, kept until they
+    /// finish, the dropped ones too: a close waits for them as it waits for a run, so the process
+    /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
+    open_writers: Vec<std::thread::JoinHandle<()>>,
     /// Whether the close question for a quit was answered Close without saving after it said the
     /// work could not be kept: the analyst chose to lose it, so a close during that quit's run
     /// wait that cannot keep the work either closes rather than ask again. Any other way out
@@ -5277,6 +5281,7 @@ impl MeridianApp {
             leaving_open_how: None,
             held_for_question: Vec::new(),
             close_after_runs: false,
+            open_writers: Vec::new(),
             unkept_accepted: false,
             open_queue: crate::open_queue::OpenQueue::default(),
             installed_extensions: None,
@@ -15611,7 +15616,7 @@ impl MeridianApp {
         // On the door the close is the app ending, which waits for a run the window started, as a
         // quit does, so the run keeps its record.
         if self.front_door_is_live() {
-            if self.run_outstanding() {
+            if self.work_outstanding() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.leave(ctx, Leaving::Quit);
                 ctx.request_repaint();
@@ -15831,7 +15836,7 @@ impl MeridianApp {
     /// (`a_second_quit_while_waiting_for_a_run_closes_now`), and keeps the
     /// work made during the wait as a version first.
     fn close_once_runs_land(&mut self, ctx: &egui::Context) {
-        if !self.run_outstanding() {
+        if !self.work_outstanding() {
             self.close_window(ctx);
             return;
         }
@@ -15947,7 +15952,7 @@ impl MeridianApp {
     /// saying why ([`Self::keep_what_changed_while_waiting`],
     /// `a_quit_whose_run_lands_keeps_yaml_typed_while_waiting`).
     fn close_when_runs_land(&mut self, ctx: &egui::Context) {
-        if !self.close_after_runs || self.run_outstanding() {
+        if !self.close_after_runs || self.work_outstanding() {
             return;
         }
         // The run landing is not the analyst asking to close over work that cannot be kept, so
@@ -19407,6 +19412,7 @@ impl MeridianApp {
                 ctx,
                 &first,
                 read,
+                true,
                 ProtocolOpenTelemetry::User(how),
                 AfterOpen::Nothing,
             );
@@ -19671,9 +19677,9 @@ impl MeridianApp {
         self.leave_open(ctx, request, how);
     }
 
-    /// [`Self::open_path`] without the wait for a frame. Like a flat file's open it runs on the
-    /// calling thread, so a folder or workbook holds the window for as long as its tables take to
-    /// load and profile.
+    /// [`Self::open_path`] without the wait for a frame. Making a new Protocol of data runs on a
+    /// worker when the window opens there and holds no unsaved work ([`Self::make_protocol_of`]),
+    /// and on the calling thread otherwise.
     ///
     /// A Protocol directory, or a file in one, opens where it is ([`Self::open_protocol_path`]).
     /// Anything else is data, and a new Protocol is made of it in the Protocols folder: one table
@@ -23773,6 +23779,16 @@ impl MeridianApp {
         !self.running.is_empty()
     }
 
+    /// Whether a close waits: a run this window started has yet to land
+    /// ([`Self::run_outstanding`]), or a worker is still making a Protocol or running one
+    /// through arc for an open, whether or not the window still wants what it opens. Ending the
+    /// process under such a worker would leave a Protocol half made in the Protocols folder, or
+    /// a run half written.
+    #[must_use]
+    pub fn work_outstanding(&self) -> bool {
+        self.run_outstanding() || self.open_writers.iter().any(|w| !w.is_finished())
+    }
+
     /// How far the run under way for the document open now has got, read from the live stream
     /// `arc` writes beside its record; `None` while no run of it is under way.
     ///
@@ -24556,13 +24572,13 @@ impl MeridianApp {
                     OpenRead::Model(dir, read, runner)
                 })
             };
-            return self.begin_opening(ctx, path, read, telemetry, then);
+            return self.begin_opening(ctx, path, read, true, telemetry, then);
         }
         let flow = self.protocol.doc.model.flow();
         if let Some(then) = then {
             let asked = path.to_string();
             let read = Box::new(move || OpenRead::Saved(Boot::open(&asked, flow, None)));
-            return self.begin_opening(ctx, path, read, telemetry, then);
+            return self.begin_opening(ctx, path, read, false, telemetry, then);
         }
         let opened = Boot::open(path, flow, None);
         self.land_protocol_open(ctx, path, telemetry, opened);
@@ -24578,6 +24594,7 @@ impl MeridianApp {
         ctx: &egui::Context,
         path: &str,
         read: Box<dyn FnOnce() -> OpenRead + Send>,
+        writes: bool,
         telemetry: ProtocolOpenTelemetry,
         then: AfterOpen,
     ) -> bool {
@@ -24611,14 +24628,21 @@ impl MeridianApp {
                     let _ = send.send(read());
                 }
             });
-        if let Err(e) = spawned {
-            // No thread to open on: it opens here, as it did before there was one.
-            eprintln!("warning: {path}: opening on the window's thread: {e}");
-            let read = read.lock().ok().and_then(|mut read| read.take());
-            if let Some(read) = read {
-                self.land_opened(ctx, path, telemetry, read(), then);
+        let worker = match spawned {
+            Ok(worker) => worker,
+            Err(e) => {
+                // No thread to open on: it opens here, as it did before there was one.
+                eprintln!("warning: {path}: opening on the window's thread: {e}");
+                let read = read.lock().ok().and_then(|mut read| read.take());
+                if let Some(read) = read {
+                    self.land_opened(ctx, path, telemetry, read(), then);
+                }
+                return false;
             }
-            return false;
+        };
+        self.open_writers.retain(|w| !w.is_finished());
+        if writes {
+            self.open_writers.push(worker);
         }
         let name = crate::open_queue::route(std::path::Path::new(path));
         let name = match &name {
