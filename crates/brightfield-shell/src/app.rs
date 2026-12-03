@@ -1637,6 +1637,11 @@ pub struct ChartDoc {
     /// window cannot move one without the other and the band cannot describe
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    /// [`Self::column_facts`] measured over the rows the grid's `where` keeps,
+    /// with the condition they were measured under: the last answer the
+    /// window's worker read, kept while a read of a newer condition is under
+    /// way. See [`Self::grid_band_facts`].
+    grid_rows_facts: Option<(String, std::rc::Rc<crate::column_header::ColumnBandFacts>)>,
     /// Cached FineType schema catalogue for the open document's bundle.
     catalogue: Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>>,
     /// Which of them the inspector is showing, by index into
@@ -1983,6 +1988,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
             selected_untiled: None,
@@ -2086,6 +2092,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
             selected_untiled: None,
@@ -2154,6 +2161,7 @@ impl ChartDoc {
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
         self.column_facts = std::rc::Rc::default();
+        self.grid_rows_facts = None;
         self.selected_tile = None;
         self.selected_untiled = None;
         // …and the pane group described the replaced document's layout. A
@@ -5929,6 +5937,47 @@ impl ChartDoc {
     /// What every column of the table is, for the grid pane's header band.
     pub fn set_column_facts(&mut self, columns: &[ColumnFacts]) {
         self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
+        self.grid_rows_facts = None;
+    }
+
+    /// **What the grid's header band describes**: [`Self::column_facts`]
+    /// while the grid holds no condition, and those facts measured over the rows
+    /// the grid's `where` keeps while one holds, once the window has read
+    /// them. Until the first read under a condition answers, the band keeps
+    /// the whole table's figures; while a newer condition is read, the last
+    /// answer stays, as the grid's row count does.
+    #[must_use]
+    pub fn grid_band_facts(&self) -> std::rc::Rc<crate::column_header::ColumnBandFacts> {
+        match &self.grid_rows_facts {
+            Some((_, facts)) if self.grid_condition().is_some() => std::rc::Rc::clone(facts),
+            _ => self.column_facts(),
+        }
+    }
+
+    /// The condition the grid's band was last measured under, while the band
+    /// describes filtered rows: `None` while it describes the whole table.
+    #[must_use]
+    pub fn grid_band_condition(&self) -> Option<&str> {
+        self.grid_rows_facts
+            .as_ref()
+            .filter(|_| self.grid_condition().is_some())
+            .map(|(condition, _)| condition.as_str())
+    }
+
+    /// Keep `profiles`, the columns of the rows `condition` keeps, as what the
+    /// grid's band describes while that condition holds.
+    pub(crate) fn set_grid_rows_profile(
+        &mut self,
+        condition: String,
+        profiles: &[brightfield_engine::ColumnProfile],
+    ) {
+        let facts = std::rc::Rc::new(self.column_facts.narrowed(profiles));
+        self.grid_rows_facts = Some((condition, facts));
+    }
+
+    /// Let the band describe the whole table again.
+    pub(crate) fn clear_grid_rows_facts(&mut self) {
+        self.grid_rows_facts = None;
     }
 
     /// The band's facts about this document's columns.

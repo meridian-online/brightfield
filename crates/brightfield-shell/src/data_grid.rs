@@ -3116,7 +3116,8 @@ impl Item<ChartDoc> for DataGridItem {
         // before it draws because the item cannot see where it is; and the
         // profile of the table's columns, which a document composed from an
         // authored spec rather than opened from a data file does not carry.
-        let facts = doc.column_facts();
+        // While a `where` holds, the profile is of the rows it keeps.
+        let facts = doc.grid_band_facts();
         let header = match doc.grid_density {
             Some(density) if !facts.is_empty() => HeaderStyle::Band {
                 density,
