@@ -136,14 +136,20 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
     })?;
     let copy = scratch.path().join(MANIFEST_FILENAME);
     std::fs::write(&copy, text).map_err(|source| Error::FileRead { path: copy, source })?;
-    let mut reading = arc::spec::read_protocol(scratch.path(), options)?;
     // arc names a SQL file it could not read by the path it was given: put back the path in the
-    // Protocol's folder, which the spine matches its warnings on.
+    // Protocol's folder, which the spine matches its warnings on, and an open's refusal names.
     let as_written = |text: &mut String| {
         for (path, file) in &pointed {
             *text = text.replace(path.as_str(), file);
         }
     };
+    let mut reading = arc::spec::read_protocol(scratch.path(), options).map_err(|e| match e {
+        Error::SqlReader(mut said) => {
+            as_written(&mut said);
+            Error::SqlReader(said)
+        }
+        other => other,
+    })?;
     reading.warnings.iter_mut().for_each(as_written);
     for statement in reading
         .steps
@@ -161,7 +167,8 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
         if step.kind != StepKind::Hook {
             step.kind = StepKind::Op;
         }
-        let (name, version) = u.op.split_once('@').unwrap_or((u.op.as_str(), ""));
+        // A step that names no version reads as `?`, as the spine names one elsewhere.
+        let (name, version) = u.op.split_once('@').unwrap_or((u.op.as_str(), "?"));
         step.operator = Some(OperatorRef {
             name: name.trim().to_string(),
             version: version.trim().to_string(),

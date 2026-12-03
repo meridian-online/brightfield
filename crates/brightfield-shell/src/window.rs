@@ -31946,5 +31946,23 @@ plot:
                 Some(ProtocolRunFailureKind::ManifestInvalid),
             )
         );
+
+        // A Protocol held back for an operator this Brightfield does not know is refused, not
+        // malformed, though arc's own load refuses its manifest.
+        let unknown_operator_dir = tmp.path().join("unknown-operator");
+        std::fs::create_dir_all(&unknown_operator_dir).expect("mkdir");
+        std::fs::write(
+            unknown_operator_dir.join("arcform.yaml"),
+            "name: newer\nengine: duckdb\nsteps:\n  - name: geocode_places\n    op: geocode@1\n",
+        )
+        .expect("write");
+        assert_eq!(
+            classify_protocol_run_outcome(&unknown_operator_dir, &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::EditionRefused),
+            )
+        );
     }
 }

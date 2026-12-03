@@ -708,3 +708,24 @@ fn a_missing_sql_file_beside_an_unknown_operator_is_named_as_written() {
         reading.warnings
     );
 }
+
+/// A step naming an unknown operator with no version reads as version `?`, as the spine names an
+/// operator step of no version elsewhere, not as `geocode@`.
+#[test]
+fn an_unknown_operator_of_no_version_reads_as_version_unknown() {
+    let dir = protocol(
+        "unknown_operator_no_version",
+        "name: plain\nengine: duckdb\nsteps:\n  - name: geocode_places\n    op: geocode\n",
+        &[],
+    );
+    let reading = brightfield_shell::unknown_operator::read_protocol(
+        &dir,
+        &arc::spec::ReadOptions::default(),
+    )
+    .expect("arc reads it with the step stood in");
+    let op = reading.steps[0]
+        .operator
+        .as_ref()
+        .expect("its operator is named");
+    assert_eq!((op.name.as_str(), op.version.as_str()), ("geocode", "?"));
+}
