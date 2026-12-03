@@ -226,10 +226,58 @@ impl LegendSpec {
 /// still identify the entry.
 pub const LABEL_COLUMN: f32 = 96.0;
 
-/// The width of one legend block: swatch, gap, label column.
+/// The width of one legend block: swatch, gap, label column. The widest block
+/// any legend draws at a plot's right, and the one a list of categories draws.
 #[must_use]
 pub fn block_width() -> f32 {
     control::ICON_XS + spacing::ICON_LABEL_GAP + LABEL_COLUMN
+}
+
+/// The width of the block `legend` draws at a plot's right, under `name`, in
+/// logical points.
+///
+/// A list of categories takes [`block_width`] whatever its labels say, for the
+/// reason [`LABEL_COLUMN`] is declared: a category renamed would otherwise move
+/// the plot. A number legend's labels are the values its ramp or steps run
+/// between, which change only when the domain does, and they are a handful of
+/// digits, so its block is the ramp, the gap and the widest of those labels, or
+/// the name when that is wider. That is about half [`block_width`] for most
+/// columns, and the rest goes back to the plot: a map in a portrait pane is
+/// limited by its width, so every point the band does not take draws it larger.
+///
+/// The labels are measured in the face and size the block draws them in
+/// ([`typography::UI_SIZE`]), outside any frame, since the band is carved
+/// before one exists. The width is rounded up to the next [`spacing::SPACE_2`]
+/// with that much again to spare, so a rasteriser's rounding cannot cut a
+/// label's last digit and a domain that moves by a digit's sliver does not
+/// move the plot. It never exceeds [`block_width`]: a label past that is cut
+/// short, as it always was.
+#[must_use]
+pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
+    let values: Vec<f64> = match legend {
+        LegendSpec::Categorical { .. } => return block_width(),
+        LegendSpec::Sequential { min, max, .. } => vec![*min, *max],
+        LegendSpec::Log {
+            min, max, ticks, ..
+        } => [*min, *max]
+            .into_iter()
+            .chain(ticks.iter().copied())
+            .collect(),
+        LegendSpec::Diverging {
+            min, max, pivot, ..
+        } => vec![*min, *max, *pivot],
+        LegendSpec::Steps { edges, .. } => edges.clone(),
+    };
+    let measure =
+        |text: &str| brightfield_render::text::measure_width(text, typography::UI_SIZE) as f32;
+    let widest = values
+        .iter()
+        .map(|v| measure(&format_domain(*v)))
+        .fold(0.0_f32, f32::max);
+    let column = control::ICON_XS + spacing::ICON_LABEL_GAP + widest;
+    let width = column.max(name.map_or(0.0, measure));
+    let step = spacing::SPACE_2;
+    ((width / step).ceil() * step + step).min(block_width())
 }
 
 /// Mark each plot of `plots` that the file puts a colour legend on.
@@ -330,11 +378,21 @@ pub fn below_overhang(composed: &Composed) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// What a plot gives up at its right for the legend drawn there, in logical
-/// points: the gap between the plot and the block, and the block's width.
+/// The most a plot gives up at its right for the legend drawn there, in logical
+/// points: the gap between the plot and the block, and the widest block, which
+/// is a list of categories'. A number legend's band is narrower
+/// ([`right_band_width_of`]).
 #[must_use]
 pub fn right_band_width() -> f32 {
     spacing::CONTROL_GAP + block_width()
+}
+
+/// What a plot gives up at its right for `legend`, drawn there under `name`, in
+/// logical points: the gap between the plot and the block, and the block's own
+/// width ([`block_width_of`]).
+#[must_use]
+pub fn right_band_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
+    spacing::CONTROL_GAP + block_width_of(legend, name)
 }
 
 /// Split a plot's box into the rect the plot is drawn in and the band at its
@@ -344,12 +402,13 @@ pub fn right_band_width() -> f32 {
 /// of its column's height, so a legend stands beside the plot it is for and
 /// nothing else on the page moves to make room for it. That is what keeps a
 /// generated dashboard's legend beside its hero rather than past the column of
-/// tiles. In a box less than twice [`right_band_width`] wide the band takes
+/// tiles. `width` is what the plot gives up, the gap included: the legend's own
+/// [`right_band_width_of`]. In a box less than twice `width` wide the band takes
 /// half the box and the plot the other half, so both stay inside it; the
 /// block's painter cuts the legend at the band's edge.
 #[must_use]
-pub fn carve_right(rect: Rect) -> (Rect, Rect) {
-    let band = f64::from(right_band_width()).min(rect.width / 2.0);
+pub fn carve_right(rect: Rect, width: f32) -> (Rect, Rect) {
+    let band = f64::from(width).min(rect.width / 2.0);
     let gap = f64::from(spacing::CONTROL_GAP).min(band);
     let width = rect.width - band;
     let plot = Rect::new(rect.x, rect.y, width, rect.height);
@@ -403,18 +462,22 @@ pub fn map_top(scales: &ScaleSet) -> Option<f64> {
         .reduce(f64::min)
 }
 
-/// The paths of the plots whose legend is drawn at their right: the plots the
-/// file puts a legend on, whose scales call for one, and whose legend the file
-/// does not put under them. The composition carves a band out of each of these
-/// plots ([`carve_right`]) and draws them again if the set it guessed from the
-/// file is not this one.
+/// The plots whose legend is drawn at their right, each with the width its band
+/// takes ([`right_band_width_of`]): the plots the file puts a legend on, whose
+/// scales call for one, and whose legend the file does not put under them. The
+/// composition carves a band that wide out of each of these plots
+/// ([`carve_right`]) and draws them again if what it guessed from the file is
+/// not this.
 #[must_use]
-pub(crate) fn right_legend_paths(plots: &[PlotHandle]) -> Vec<String> {
+pub(crate) fn right_legend_bands(plots: &[PlotHandle]) -> Vec<(String, f32)> {
     plots
         .iter()
         .filter(|plot| plot.legend_below.is_none())
-        .filter(|plot| LegendSpec::of_plot(plot).is_some())
-        .map(|plot| plot.path.clone())
+        .filter_map(|plot| {
+            let legend = LegendSpec::of_plot(plot)?;
+            let width = right_band_width_of(&legend, legend_name(plot));
+            Some((plot.path.clone(), width))
+        })
         .collect()
 }
 
@@ -912,11 +975,12 @@ fn draw_block(
     let swatch = control::ICON_XS;
     let row = swatch + spacing::SPACE_2;
     let block_origin = origin;
+    let block_width = block_width_of(legend, name);
     let mut origin = origin;
     let mut used_bottom = origin.y;
     if let Some(name) = name {
         let name_ink = crate::design::to_color32(sem.text.primary);
-        let galley = text_ink::fit(painter, name, font.clone(), block_width(), name_ink);
+        let galley = text_ink::fit(painter, name, font.clone(), block_width, name_ink);
         let height = galley.size().y;
         painter.galley(origin, galley, name_ink);
         used_bottom = origin.y + height;
@@ -1001,7 +1065,7 @@ fn draw_block(
     egui::Rect::from_min_max(
         block_origin,
         egui::pos2(
-            block_origin.x + block_width(),
+            block_origin.x + block_width,
             used_bottom.min(bottom).max(block_origin.y),
         ),
     )
@@ -1704,7 +1768,7 @@ mod tests {
     #[test]
     fn a_plot_gives_up_the_band_at_its_right_out_of_its_own_box() {
         let boxed = Rect::new(10.0, 20.0, 600.0, 300.0);
-        let (plot, band) = carve_right(boxed);
+        let (plot, band) = carve_right(boxed, right_band_width());
         let taken = f64::from(right_band_width());
         assert_eq!((plot.x, plot.y, plot.height), (10.0, 20.0, 300.0));
         assert_eq!(plot.width, 600.0 - taken);
@@ -1724,7 +1788,7 @@ mod tests {
         let narrow = f64::from(right_band_width());
         for width in [narrow * 1.5, narrow, 40.0, 4.0] {
             let boxed = Rect::new(10.0, 0.0, width, 100.0);
-            let (plot, band) = carve_right(boxed);
+            let (plot, band) = carve_right(boxed, right_band_width());
             assert_eq!(plot.width, width / 2.0, "{width}: the plot");
             assert!(
                 band.x >= plot.x + plot.width,
@@ -1785,6 +1849,84 @@ mod tests {
         let data = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(100.0, 100.0));
         let block = egui::Rect::from_min_max(egui::pos2(90.0, 90.0), egui::pos2(150.0, 130.0));
         assert_eq!(ring_rect(block, data), block.expand(RING_GAP));
+    }
+
+    /// A number legend's block is as wide as its ramp, its values and its name,
+    /// rounded up, and narrower than a list's; every value and the name egui
+    /// draws stays inside it, so nothing the narrower band holds is cut.
+    #[test]
+    fn a_number_legends_block_holds_its_values_and_is_narrower_than_a_lists() {
+        let ramp = |min: f64, max: f64| LegendSpec::Sequential {
+            min,
+            max,
+            stops: vec![[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]],
+        };
+        let cases = [
+            (ramp(0.0, 230.0), Some("gap")),
+            (ramp(-1234.56, 98765.43), Some("magnitude")),
+            (
+                LegendSpec::Diverging {
+                    min: -12.5,
+                    max: 12.5,
+                    pivot: 0.0,
+                    stops: vec![[0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0]],
+                },
+                None,
+            ),
+            (
+                LegendSpec::Steps {
+                    colours: vec![[0.1, 0.1, 0.1, 1.0]; 4],
+                    edges: vec![0.0, 10.25, 200.5, 3000.75, 40000.0],
+                },
+                Some("population"),
+            ),
+        ];
+        let ctx = egui::Context::default();
+        for (legend, name) in cases {
+            let width = block_width_of(&legend, name);
+            assert!(
+                width < block_width(),
+                "{legend:?}: a number block of {width} is no narrower than a list's"
+            );
+            assert_eq!(
+                width % spacing::SPACE_2,
+                0.0,
+                "{legend:?}: {width} is not rounded"
+            );
+            let origin = egui::pos2(10.0, 10.0);
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_block(ui.painter(), origin, 300.0, &legend, name, Mode::Light);
+                },
+            );
+            let texts: Vec<egui::Rect> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.visual_bounding_rect()),
+                    _ => None,
+                })
+                .collect();
+            assert!(!texts.is_empty(), "{legend:?}: the block drew no text");
+            for text in texts {
+                assert!(
+                    text.right() <= origin.x + width,
+                    "{legend:?}: a label ends at {}, past the block's {width}",
+                    text.right() - origin.x
+                );
+            }
+        }
+        let list = LegendSpec::Categorical {
+            entries: Vec::new(),
+        };
+        assert_eq!(block_width_of(&list, Some("a")), block_width());
     }
 
     /// A block at the right reports the rect it drew: its origin, the block's

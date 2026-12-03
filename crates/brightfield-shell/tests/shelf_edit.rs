@@ -20,7 +20,7 @@ use brightfield_render::VelloRenderer;
 use brightfield_shell::chart_kinds;
 use brightfield_shell::data_file::{self, OpenedFile};
 use brightfield_shell::design::Mode;
-use brightfield_shell::legend::{right_band_width, LegendSpec};
+use brightfield_shell::legend::{legend_name, right_band_width, right_band_width_of, LegendSpec};
 use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::shelf_edit::{put_colour, put_column, ShelfRefusal};
 use brightfield_shell::startup::default_layout;
@@ -1060,6 +1060,48 @@ fn a_column_put_on_the_maps_colour_draws_a_legend_beside_the_plot_and_a_replaced
          {INCOME}'s 1..=12.5 and not stay on {VALUE}'s 0..=230"
     );
     beside_the_plot(&by_income);
+}
+
+/// **A number on a map's colour takes a band as wide as its ramp and values,
+/// not a list of categories' band, and the map has the rest.** The band is
+/// beside the map and clear of it, and it is narrower than the widest band by
+/// the width the map gains.
+#[test]
+fn a_number_on_the_maps_colour_takes_a_band_as_wide_as_its_values() {
+    let o = open("colour-legend-narrow");
+    let ctx = egui::Context::default();
+    let base = o.file.live.base_dir().map(Path::to_path_buf);
+    let mut spec = o.generated.clone();
+    put_colour(&mut spec, &o.hero, VALUE, &o.table).expect("the table has the column");
+    let app = window_over(spec, base.as_deref(), &ctx);
+    let plot = &app.chart_doc().composed.plots[0];
+    let legend = hero_legend(&app).expect("a number on colour draws a legend");
+    assert!(
+        matches!(legend, LegendSpec::Sequential { .. }),
+        "{VALUE} on colour drew {legend:?}, not a ramp"
+    );
+    let band = plot.legend_right.expect("the map gave up no band");
+    // The box the map was placed in runs from the map's left to the band's right.
+    let taken = (band.x + band.width) - (plot.rect.x + plot.rect.width);
+    let narrow = f64::from(right_band_width_of(&legend, legend_name(plot)));
+    assert!(
+        (taken - narrow).abs() < 1e-6,
+        "the map gave up {taken} for its ramp, not the ramp's own band, {narrow}"
+    );
+    assert!(
+        narrow + 32.0 <= f64::from(right_band_width()),
+        "the ramp's band, {narrow}, is not much narrower than a list's, {}",
+        right_band_width()
+    );
+    let drawn = app
+        .chart_doc()
+        .legend_rect
+        .expect("the page recorded no legend band");
+    let map = app.composed_plot_rects()[0];
+    assert!(
+        !drawn.intersects(map) && drawn.left() >= map.right(),
+        "the legend {drawn:?} is not clear of the map {map:?}"
+    );
 }
 
 /// **The legend at a map's right starts level with the map's top**, not with
