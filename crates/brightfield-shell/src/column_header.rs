@@ -112,7 +112,8 @@ const INSET_X: f32 = spacing::SPACE_4;
 
 /// The row carrying the glyph and the column's name.
 /// The clear space kept between the two ends of a row that carries a label at
-/// each end — the range row, the statistics rows and the leaf-and-storage row.
+/// each end: the statistics rows and the leaf-and-storage row. The range row
+/// keeps the wider [`RANGE_ROW_GAP`].
 ///
 /// **The smallest step of the scale, and deliberately not a comfortable one.**
 /// This gap is what the leading label is elided to make room for, so every
@@ -136,6 +137,27 @@ const RANGE_GAP: f32 = spacing::SPACE_1;
 // one frame. Asserted here rather than in a test because it is decidable
 // without running anything.
 const _: () = assert!(RANGE_GAP >= text_ink::MIN_OVERLAP);
+
+/// The clear space kept between a column's minimum and its maximum.
+///
+/// Wider than [`RANGE_GAP`] because the two ends of this row are the same kind
+/// of thing in the same face. Two points apart, a longitude's `-124.35` and
+/// `-114.31` read as one string, `-124.35-114.31`, and a pair of dates or
+/// thousands-separated numbers ran together the same way. Eight points is a
+/// little over one character of the detail face, so a space always shows
+/// between them. The column claims the width to keep both bounds whole at this
+/// gap ([`band_content_width`]), so the wider gap costs no characters up to
+/// [`RANGE_CLAIM_MAX`].
+pub const RANGE_ROW_GAP: f32 = spacing::SPACE_4;
+
+const _: () = assert!(RANGE_ROW_GAP >= text_ink::MIN_OVERLAP);
+
+/// The most content width a column claims for its range row, in logical
+/// points. Two fifteen-character bounds at the detail face fit inside it; a
+/// wider pair, such as a nineteen-digit identifier's, keeps its upper bound
+/// whole and elides the lower one, still [`RANGE_ROW_GAP`] apart, rather than
+/// widening the column past what the rest of its header needs.
+const RANGE_CLAIM_MAX: f32 = 192.0;
 
 const NAME_ROW: f32 = 16.0;
 
@@ -721,6 +743,25 @@ pub fn format_bound(storage: &str, text: &str) -> String {
     text.to_string()
 }
 
+/// The two bounds the range row prints for `facts`, or `None` for a column
+/// with no minimum or maximum.
+///
+/// A date or timestamp column's bounds are printed at the resolution their
+/// span fits ([`crate::receipt::fitted_temporal_bounds`]), the receipt's rule:
+/// a year of timestamps prints two dates, not two full stamps that cannot both
+/// fit a column. Every other column's bounds go through [`format_bound`].
+#[must_use]
+pub fn range_bounds(facts: &ColumnFacts) -> Option<(String, String)> {
+    let (min, max) = facts.min.as_deref().zip(facts.max.as_deref())?;
+    if crate::receipt::is_temporal_type(&facts.storage) {
+        return Some(crate::receipt::fitted_temporal_bounds(min, max));
+    }
+    Some((
+        format_bound(&facts.storage, min),
+        format_bound(&facts.storage, max),
+    ))
+}
+
 /// The FineType glyph a column carries: the coordinate icon for one half of a
 /// coordinate pair, else the catalogue entry's icon override, else the
 /// FineType family icon, else the storage type fallback.
@@ -835,7 +876,13 @@ pub fn band_content_width(
             )
         })
     };
-    2.0f32.mul_add(INSET_X, name.max(types).max(distinct))
+    // Both bounds whole with the range row's gap between them, up to a limit:
+    // past it the row elides its lower bound rather than widen the column.
+    let range = range_bounds(facts).map_or(0.0, |(min, max)| {
+        (width_of(&min, detail_font()) + RANGE_ROW_GAP + width_of(&max, detail_font()))
+            .min(RANGE_CLAIM_MAX)
+    });
+    2.0f32.mul_add(INSET_X, name.max(types).max(distinct).max(range))
 }
 
 /// Paint one column's band cell into `cell`, and report what it drew.
@@ -1020,11 +1067,8 @@ pub fn draw_column_band(
     y += frame.plot_row();
 
     // 5. The range.
-    let range = facts.min.as_ref().zip(facts.max.as_ref());
-    let (range_texts, range_rects) = match range {
+    let (range_texts, range_rects) = match range_bounds(facts) {
         Some((min, max)) => {
-            let min = format_bound(&facts.storage, min);
-            let max = format_bound(&facts.storage, max);
             // The upper bound is laid out first and the lower one fitted to
             // what is left. Drawn at fixed anchors this row put
             // `2026-02-02` on top of `2026-02-07` on a date column at the
@@ -1040,7 +1084,7 @@ pub fn draw_column_band(
                     leading: &min,
                     trailing: &max,
                     font: detail_font(),
-                    gap: RANGE_GAP,
+                    gap: RANGE_ROW_GAP,
                     leading_ink: frame.range,
                     trailing_ink: frame.range,
                 },
@@ -1370,6 +1414,113 @@ mod tests {
             icon: None,
             representation: crate::representation::Representation::default(),
         }
+    }
+
+    /// One column of `storage` running from `min` to `max`.
+    fn bounded(storage: &str, min: &str, max: &str) -> ColumnFacts {
+        ColumnFacts {
+            storage: storage.to_owned(),
+            leaf: storage.to_owned(),
+            min: Some(min.to_owned()),
+            max: Some(max.to_owned()),
+            ..facts(10)
+        }
+    }
+
+    fn width(painter: &egui::Painter, text: &str) -> f32 {
+        painter
+            .layout_no_wrap(text.to_owned(), detail_font(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    }
+
+    /// **A column claims the width to print both bounds whole, a clear gap
+    /// apart.** Longitude's `-124.35` and `-114.31` fit the compact floor two
+    /// points apart and read as one string there; the claim is what keeps the
+    /// wider gap from eliding either.
+    #[test]
+    fn the_width_a_column_claims_keeps_both_bounds_whole_and_apart() {
+        let painter = painter();
+        let compact = column_header_frame(GridDensity::Compact, Mode::Light);
+        // What the constants' doc comments say of them, measured.
+        assert!(RANGE_ROW_GAP > width(&painter, "0"));
+        let fifteen = width(&painter, "123456789012345");
+        assert!(2.0f32.mul_add(fifteen, RANGE_ROW_GAP) <= RANGE_CLAIM_MAX);
+        for (storage, min, max) in [
+            ("DOUBLE", "-124.35", "-114.31"),
+            ("DOUBLE", "-1234567.5", "9876543.25"),
+            ("DATE", "2024-01-01", "2024-12-30"),
+        ] {
+            let facts = bounded(storage, min, max);
+            let (lo, hi) = range_bounds(&facts).expect("a range");
+            let wanted = width(&painter, &lo) + RANGE_ROW_GAP + width(&painter, &hi);
+            let claimed = band_content_width(&painter, &facts, &compact) - 2.0 * INSET_X;
+            assert!(
+                claimed >= wanted,
+                "{lo:?} and {hi:?} need {wanted} points with the gap between \
+                 them and the column claims {claimed}"
+            );
+        }
+    }
+
+    /// **Drawn in the column it claims, the two bounds stand the range row's
+    /// gap apart and neither is elided.**
+    #[test]
+    fn the_range_rows_bounds_are_drawn_whole_and_a_gap_apart() {
+        let painter = painter();
+        for density in [GridDensity::Compact, GridDensity::Full] {
+            let frame = column_header_frame(density, Mode::Light);
+            let facts = bounded("DOUBLE", "-124.35", "-114.31");
+            let w = band_content_width(&painter, &facts, &frame).max(frame.floor());
+            let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, frame.extent()));
+            let drawn = draw_column_band(&painter, cell, 0, &facts, 0, &frame);
+            let (lo, hi) = drawn.range_rects.expect("a range was drawn");
+            assert!(
+                hi.left() - lo.right() >= RANGE_ROW_GAP - 0.01,
+                "{density:?}: the bounds stand {} points apart, under the \
+                 row's gap of {RANGE_ROW_GAP}",
+                hi.left() - lo.right()
+            );
+            assert!(
+                lo.width() >= width(&painter, "-124.35") - 0.01,
+                "{density:?}: the lower bound was elided to {} points",
+                lo.width()
+            );
+        }
+    }
+
+    /// **A timestamp column's bounds print at the resolution their span
+    /// fits.** A year of stamps printed whole is two 26-character strings in
+    /// one row, which overprinted on the earthquakes file's `time` column.
+    #[test]
+    fn a_timestamp_range_prints_at_the_resolution_its_span_fits() {
+        let year = bounded(
+            "TIMESTAMP WITH TIME ZONE",
+            "2024-01-01 00:01:02.123+00",
+            "2024-12-30 23:56:29.977+00",
+        );
+        assert_eq!(
+            range_bounds(&year),
+            Some(("2024-01-01".to_owned(), "2024-12-30".to_owned()))
+        );
+        let afternoon = bounded("TIMESTAMP", "2024-03-01 12:00:05", "2024-03-01 18:30:59");
+        assert_eq!(
+            range_bounds(&afternoon),
+            Some(("2024-03-01 12:00".to_owned(), "2024-03-01 18:30".to_owned()))
+        );
+        let minute = bounded("TIMESTAMP", "2024-03-01 12:00:05", "2024-03-01 12:00:59");
+        assert_eq!(
+            range_bounds(&minute),
+            Some((
+                "2024-03-01 12:00:05".to_owned(),
+                "2024-03-01 12:00:59".to_owned()
+            ))
+        );
+        // A number keeps the rule it had.
+        assert_eq!(
+            range_bounds(&bounded("DOUBLE", "-124.3456", "-114.31")),
+            Some(("-124.35".to_owned(), "-114.31".to_owned()))
+        );
     }
 
     /// **The width a column claims covers the distinct row it draws.**

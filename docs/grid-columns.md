@@ -14,6 +14,15 @@ When the layout is `list` or `charts`, the pane header adds a second switch to t
 
 The switches keep their room at the header's trailing end (`grid_trailing_reserve`), and what leads the header gives way to them: the crumbs, or the plain title when there are none (`Grid · <step>` while the grid previews a typed statement), are cut short with an ellipsis before that room, keeping at least a readable stub. Before the title took the same limit as the crumbs it was drawn at its full width, and in a narrow split grid pane (a 1000-point window or less) the layout switch was drawn over the title's end or, with no room left, not drawn at all. `a_long_plain_title_is_cut_short_of_the_trailing_reserve` (workbench) and `the_typed_grid_title_is_cut_short_of_the_layout_switch_in_a_narrow_window` (shell) hold it.
 
+## The header band's range row
+
+Under each column's picture in the `rows` header band, the range row prints the column's minimum at its leading end and its maximum at its trailing end (`column_header::range_bounds`), at both the compact and the full density.
+
+- **The two bounds stand 8 points apart at the least** (`RANGE_ROW_GAP`, a little over one character of the row's face), wider than the 2 points the band's other two-ended rows keep. At 2 points a longitude's `-124.35` and `-114.31` read as one string, and wider numbers or dates ran together the same way.
+- **A column claims the width to print both bounds whole at that gap** (`band_content_width`), up to 192 points of content (`RANGE_CLAIM_MAX`, two fifteen-character bounds). Past that, as with a nineteen-digit identifier, the upper bound stays whole and the lower one is cut short with an ellipsis, still 8 points from it, rather than the column growing wider than the rest of its header needs.
+- **Numbers** print by `format_bound`: a fractional column's bounds at two places, thousands-separated from a thousand, and an exponent past a billion; an integer column's as the engine's text.
+- **Dates and timestamps** print at the resolution their span fits, the rule the receipt's `min` and `max` follow (`receipt::fitted_temporal_bounds`): dates for a span over 48 hours, date and minutes for one over 2 hours, and the whole value otherwise. A year of earthquake times reads `2024-01-01` and `2024-12-30`, where two full 26-character stamps overprinted. The inspector's rail keeps each bound's whole text.
+
 Legacy layout files storing `grid_layout: columns` open on `charts`, which matches what the older layout drew. Unknown future words in saved `grid_layout`, `grid_sort.field`, or `grid_scale` fields fall back to their defaults (`rows`, `index`, `auto`) so layout files written by newer builds load without error.
 
 ## Scale resolution
