@@ -11629,16 +11629,6 @@ impl MeridianApp {
         }
     }
 
-    /// Say in a toast why the canvas did not split though its needs are met:
-    /// it holds nothing a second pane could show. This is the split's own
-    /// refusal, not a declared need, so it is not anchored on the ribbon.
-    fn say_split_refused(&mut self, ctx: &egui::Context) {
-        self.toasts
-            .push(Toast::new(Severity::Info, SPLIT_NEEDS.to_owned()));
-        self.menu_said = Some(SPLIT_NEEDS.to_owned());
-        ctx.request_repaint();
-    }
-
     /// **Refuse a key whose command cannot act here**, saying why. True when
     /// `longname`'s declared needs are not met, and then its sentence is shown:
     /// under the command when the window drew it (on the ribbon's row, or Run
@@ -12383,8 +12373,17 @@ impl MeridianApp {
     /// panel holds the canvas, or the chart has no tiles to draw as the pair.
     #[must_use]
     pub fn split_partner(&self) -> Option<CanvasHolds> {
-        if !self.split_open
-            || self.tiles.is_some()
+        if !self.split_open {
+            return None;
+        }
+        self.split_partner_of(&self.canvas_holds)
+    }
+
+    /// The rows a split would pair with `holds` were the split open: what
+    /// [`Self::split_partner`] answers for the canvas, asked of what the
+    /// canvas would hold.
+    fn split_partner_of(&self, holds: &CanvasHolds) -> Option<CanvasHolds> {
+        if self.tiles.is_some()
             || self.model.as_ref().is_some_and(ModelDoc::shown)
             || self.model_behind_grid()
             || self.charts.doc.stacked_tiles().is_none()
@@ -12394,7 +12393,7 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         // The chart the document holds: the held chart, or a draft, over the
         // held table.
-        match &self.canvas_holds {
+        match holds {
             CanvasHolds::Dashboard { node, table }
                 if model.held_chart() == Some(node) && model.table() == Some(table) =>
             {
@@ -12433,6 +12432,31 @@ impl MeridianApp {
             && self.charts.doc.is_live()
             && !self.model.as_ref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
+    }
+
+    /// **Whether Split would change the canvas**: a split pair to close, a
+    /// live standalone chart to show its rows beside, a table's grid with a
+    /// chart that reads it, or a chart whose rows the split would open. What
+    /// [`Self::split_canvas`] does, asked without doing it, so Split is greyed
+    /// with its sentence wherever it would change nothing.
+    fn canvas_splits(&self) -> bool {
+        if self.standalone_chart_can_split() || self.split_partner().is_some() {
+            return true;
+        }
+        let opened = match &self.canvas_holds {
+            CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            } => match self.chart_reading(node) {
+                Some(chart) => CanvasHolds::Dashboard {
+                    node: chart,
+                    table: node.clone(),
+                },
+                None => return false,
+            },
+            holds => holds.clone(),
+        };
+        self.split_partner_of(&opened).is_some()
     }
 
     /// Whether a live standalone chart is currently split with its rows on the
@@ -12537,7 +12561,8 @@ impl MeridianApp {
 
     /// Split the canvas, or close the pane without focus, if the registry's
     /// `split-canvas` keystroke is down this frame. Gated exactly as
-    /// [`Self::home_key`] is. A split that cannot be made says why in a toast.
+    /// [`Self::home_key`] is. Where a split would change nothing the key is
+    /// refused with Split's sentence, as its greyed row says it.
     fn split_key(&mut self, ctx: &egui::Context) {
         if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
             return;
@@ -12546,13 +12571,7 @@ impl MeridianApp {
             && !self.refuse_key(ctx, SPLIT_CANVAS)
         {
             self.answered(SPLIT_CANVAS);
-            if matches!(
-                self.availability_of(SPLIT_CANVAS),
-                Some(brightfield_keys::Availability::Available)
-            ) && !self.split_canvas(ctx)
-            {
-                self.say_split_refused(ctx);
-            }
+            self.split_canvas(ctx);
         }
     }
 
@@ -13846,6 +13865,7 @@ impl MeridianApp {
             Condition::ChartOpens,
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
+        when(self.canvas_splits(), Condition::CanvasSplits);
         let focused_table = focus.as_ref().and_then(|f| f.table());
         let node_run = focused_table
             .is_some_and(|node| self.held_protocol_dir().is_some() && protocol.node_has_run(node));
@@ -17304,15 +17324,6 @@ impl MeridianApp {
                 }
                 Request::Verb(verb) if verb.as_str() == SPLIT_CANVAS => {
                     taken = self.split_canvas(ctx);
-                    // Available but with nothing to split: say why, as the key does.
-                    if !taken
-                        && matches!(
-                            self.availability_of(SPLIT_CANVAS),
-                            Some(brightfield_keys::Availability::Available)
-                        )
-                    {
-                        self.say_split_refused(ctx);
-                    }
                 }
                 // reload-data is the window's verb for the same reason
                 // open-home is: the notice that raises it lives on the chart
@@ -26759,6 +26770,8 @@ impl CanvasHeader<'_> {
 
 /// What `split-canvas` says when the canvas holds nothing it can split: the
 /// split pairs a chart with the rows it reads, and neither is on the canvas.
+/// It is the sentence Split's declared need says, greyed on the palette and
+/// the menus and said by a refused key.
 pub const SPLIT_NEEDS: &str = "Split needs a table and the chart that reads it on the canvas.";
 
 /// One pane of the canvas's pane group, as it was drawn.
