@@ -159,7 +159,8 @@ struct Window {
     shapes: Vec<egui::epaint::ClippedShape>,
     texts: Vec<(egui::Pos2, String)>,
     /// The nodes of the last frame's accesskit update: what a screen reader
-    /// is told about each drawn widget, its disabled state included.
+    /// is told about each drawn widget, its disabled state included. Empty
+    /// until [`Window::read_accesskit`] has turned the tree on.
     accesskit: Vec<egui::accesskit::Node>,
 }
 
@@ -179,7 +180,6 @@ impl Window {
             texts: Vec::new(),
             accesskit: Vec::new(),
         };
-        win.ctx.enable_accesskit();
         win.settle();
         win
     }
@@ -202,6 +202,11 @@ impl Window {
                 self.accesskit = update.nodes.into_iter().map(|(_, node)| node).collect();
             }
         }
+    }
+
+    /// Publish the accesskit tree from the next frame on.
+    fn read_accesskit(&mut self) {
+        self.ctx.enable_accesskit();
     }
 
     fn settle(&mut self) {
@@ -1162,6 +1167,7 @@ fn clear_selection_is_greyed_until_a_brush_makes_a_selection() {
     let root = TempDir::new("clear-greyed");
     let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
     let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.read_accesskit();
     win.run_to_completion();
 
     win.click_grid_under(FILTER_STEP);
