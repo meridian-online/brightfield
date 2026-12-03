@@ -1,0 +1,634 @@
+//! **Changing the map's colour column leaves the window drawing.**
+//!
+//! A column put on a channel from the shelf draws the hero from a page loaded
+//! again: a DuckDB session opened over the chart's data and every mark run. Over
+//! a file of some thousands of rows that load held the window's thread for each
+//! column the list's cursor moved onto, long enough for macOS to show the wait
+//! cursor. A window that loads the shelf's pages on a worker, as the one `main`
+//! builds does, draws the page it has until the new one lands.
+//!
+//! The fixture is a table shaped like a year of earthquakes: 14,132 rows with a
+//! coordinate pair, so the generated dashboard's hero is a point map of every
+//! row. Every assertion reads what the window's frames drew: the hero's
+//! composition, the window title, or the chart file a Save wrote.
+
+use std::fmt::Write as _;
+use std::time::{Duration, Instant};
+
+use brightfield_render::channel::Channel;
+use brightfield_shell::app::CHART;
+use brightfield_shell::data_grid::DATA;
+use brightfield_shell::design::Mode;
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
+use brightfield_workbench::channel::ShelfChannel;
+use brightfield_workbench::PaneKey;
+
+/// The rows the map draws: the count the slow colour change was seen on.
+const ROWS: usize = 14_132;
+const FILE: &str = "earthquakes.csv";
+const MAG: &str = "mag";
+const DEPTH: &str = "depth";
+const NET: &str = "net";
+
+/// The most frames a test draws waiting for a page to land, at a few
+/// milliseconds a frame: far longer than any load of this table takes.
+const FRAME_LIMIT: usize = 20_000;
+
+/// A directory of this test's own, removed when the test ends.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "bf-shelf-page-worker-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temp directory for the fixture");
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The table: a coordinate pair spread over the globe, two measures and a
+/// category, each row its own values.
+fn csv() -> String {
+    let mut out = format!("longitude,latitude,{DEPTH},{MAG},{NET}\n");
+    let nets = ["us", "ak", "nc", "ci", "hv"];
+    for row in 0..ROWS {
+        let r = row as f64;
+        let lon = -180.0 + (r * 7.31) % 360.0;
+        let lat = -60.0 + (r * 3.17) % 130.0;
+        let depth = (r * 1.93) % 660.0;
+        let mag = 4.5 + (r * 0.37) % 3.5;
+        let _ = writeln!(
+            out,
+            "{lon:.4},{lat:.4},{depth:.3},{mag:.1},{}",
+            nets[row % nets.len()]
+        );
+    }
+    out
+}
+
+fn key_down(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// What the frames drawn while a page loaded measured.
+struct Driven {
+    /// Frames drawn with the page still loading.
+    frames: usize,
+    /// The longest frame from the key that asked for the page to its landing.
+    longest: Duration,
+    /// From the key that asked for the page to the frame it was drawn on.
+    whole: Duration,
+}
+
+/// One headless window over the table, its shelf loading pages on a worker as
+/// the window `main` builds does, the hero's pane focused.
+struct Window {
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Rect,
+    folder: std::path::PathBuf,
+    /// Held last, so the folder outlives the window.
+    _root: TempDir,
+}
+
+impl Window {
+    fn open(name: &str) -> Self {
+        let root = TempDir::new(name);
+        let folder = root.0.join("data");
+        std::fs::create_dir_all(&folder).expect("the data file's folder");
+        let data = folder.join(FILE);
+        std::fs::write(&data, csv()).expect("the table writes");
+        let boot = Boot::data_file(data.to_str().expect("utf-8 path")).expect("the table opens");
+        let app = MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+            .loading_shelf_pages_on_a_worker();
+        let mut win = Self {
+            app,
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+            folder,
+            _root: root,
+        };
+        win.settle();
+        assert!(
+            win.app.focus_pane(PaneKey::new(CHART)),
+            "the dashboard's pane takes focus"
+        );
+        win.settle();
+        assert!(
+            win.hero_is_a_map(),
+            "fixture check: the generated hero is not the point map"
+        );
+        win
+    }
+
+    fn run(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.run(Vec::new());
+        }
+    }
+
+    /// Press a letter as a keyboard brings it: the key, then its text.
+    fn letter_events(key: egui::Key, text: &str) -> Vec<egui::Event> {
+        vec![key_down(key), egui::Event::Text(text.to_owned())]
+    }
+
+    fn type_letter(&mut self, key: egui::Key, text: &str) {
+        self.run(Self::letter_events(key, text));
+        self.run(Vec::new());
+    }
+
+    /// Whether a shelf page is loading on the worker.
+    fn loading(&self) -> bool {
+        self.app.chart_doc().shelf_page_loading()
+    }
+
+    /// Draw frames, each timed, until no page is loading.
+    fn drive_until_landed(&mut self, began: Instant, first: Duration) -> Driven {
+        let mut driven = Driven {
+            frames: 0,
+            longest: first,
+            whole: Duration::ZERO,
+        };
+        while self.loading() {
+            assert!(
+                driven.frames < FRAME_LIMIT,
+                "the page did not land in {FRAME_LIMIT} frames"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            let t = Instant::now();
+            self.run(Vec::new());
+            driven.longest = driven.longest.max(t.elapsed());
+            driven.frames += 1;
+        }
+        driven.whole = began.elapsed();
+        driven
+    }
+
+    /// Press `events` on one timed frame, and draw frames until the page it
+    /// asked for lands.
+    fn press_and_drive(&mut self, events: Vec<egui::Event>) -> Driven {
+        let began = Instant::now();
+        self.run(events);
+        let first = began.elapsed();
+        self.drive_until_landed(began, first)
+    }
+
+    /// The column under the open list's cursor.
+    fn cursor(&self) -> Option<String> {
+        self.app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.cursor().map(str::to_owned))
+    }
+
+    /// Move the open list's cursor down by `j` to the row before `column`,
+    /// letting each page land, so the next `j` is the one onto `column`.
+    fn walk_to_before(&mut self, column: &str) {
+        for _ in 0..12 {
+            if self.next_is(column) {
+                return;
+            }
+            self.type_letter(egui::Key::J, "j");
+            self.drive_until_landed(Instant::now(), Duration::ZERO);
+        }
+        panic!(
+            "the list's cursor did not reach the row before {column}: it is on {:?}",
+            self.cursor()
+        );
+    }
+
+    /// Whether the row under the cursor's next `j` is `column`.
+    fn next_is(&self, column: &str) -> bool {
+        let Some(list) = self.app.protocol_model().column_list() else {
+            return false;
+        };
+        let rows = list.display();
+        let at = list
+            .cursor()
+            .and_then(|c| rows.iter().position(|r| *r == c));
+        at.and_then(|i| rows.get(i + 1)).copied() == Some(column)
+    }
+
+    /// The column the hero's top layer draws on `channel`.
+    fn hero_column(&self, channel: Channel) -> Option<String> {
+        self.app
+            .chart_doc()
+            .composed
+            .plots
+            .first()
+            .expect("the page composed its hero")
+            .hover
+            .as_ref()
+            .and_then(|layer| layer.column(channel).map(str::to_owned))
+    }
+
+    fn hero_is_a_map(&self) -> bool {
+        self.app
+            .chart_doc()
+            .composed
+            .plots
+            .first()
+            .expect("the page composed its hero")
+            .scales
+            .projection()
+            .is_some()
+    }
+
+    /// `e`, then `c`: colour's list open on the hero.
+    fn open_colour_list(&mut self) {
+        self.type_letter(egui::Key::E, "e");
+        self.type_letter(egui::Key::C, "c");
+        assert!(
+            self.app.protocol_model().column_list().is_some(),
+            "`c` did not open colour's list"
+        );
+    }
+}
+
+/// **A column moved onto and kept on the map's colour draws without one frame
+/// held for its load.**
+///
+/// The cursor's `j` onto the column asks for its page, and `Enter` on the next
+/// frame keeps it. Frames go by while the page loads, which a load taken inside
+/// the key's frame cannot produce: it returns with the page already drawn. And
+/// the longest of the frames from the key to the page drawn is held under the
+/// whole change, which is the one frame a load on the window's thread would
+/// have drawn. Once it lands the map wears the column and the window is marked
+/// unsaved.
+///
+/// Watched redden, one mutation: the window built without
+/// `loading_shelf_pages_on_a_worker`, so the page loads inside the key's frame:
+/// no frame is drawn with it loading.
+#[test]
+fn a_colour_column_changed_on_the_map_draws_frames_while_its_page_loads() {
+    let mut win = Window::open("frames");
+    win.open_colour_list();
+    win.walk_to_before(MAG);
+
+    let driven = win.press_and_drive(Window::letter_events(egui::Key::J, "j"));
+    assert_eq!(
+        win.cursor().as_deref(),
+        Some(MAG),
+        "`j` did not move onto mag"
+    );
+    assert!(
+        driven.frames > 1,
+        "only {} frame(s) were drawn while the colour's page loaded",
+        driven.frames
+    );
+    assert!(
+        driven.longest < driven.whole,
+        "a frame took {:?} of a colour change that took {:?}",
+        driven.longest,
+        driven.whole
+    );
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(MAG),
+        "the page that landed does not draw mag on colour"
+    );
+
+    win.run(vec![key_down(egui::Key::Enter)]);
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+    win.settle();
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(MAG),
+        "Enter did not keep mag on colour"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "a kept colour did not mark the window unsaved"
+    );
+}
+
+/// **A column kept before its page lands is kept when it does**: `j` onto the
+/// column and `Enter` on the same frame, so the keep is asked for while the page
+/// loads. The window is marked unsaved at once, since an edit is under way, and
+/// once the page lands the map wears the column.
+#[test]
+fn a_colour_kept_while_its_page_loads_is_kept_when_it_lands() {
+    let mut win = Window::open("keep");
+    win.open_colour_list();
+    win.walk_to_before(DEPTH);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(
+        win.loading(),
+        "the page was not loading on the frame the column was kept"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "a column kept while its page loads did not mark the window unsaved"
+    );
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(DEPTH),
+        "the column kept while its page loaded is not drawn on colour"
+    );
+}
+
+/// **A Save asked for while a kept column's page loads writes the column**: the
+/// Save waits for the page rather than writing the chart without it.
+#[test]
+fn a_save_while_a_kept_columns_page_loads_writes_the_column() {
+    let mut win = Window::open("save");
+    win.open_colour_list();
+    win.walk_to_before(NET);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    win.run(events);
+    assert!(
+        win.loading(),
+        "the page was not loading on the frame the column was kept"
+    );
+    let ctx = win.ctx.clone();
+    let saved = win
+        .app
+        .save_protocol(&ctx)
+        .expect("a data file's window has a Protocol to save")
+        .expect("the Protocol saves");
+    let text = std::fs::read_to_string(&saved)
+        .ok()
+        .filter(|t| t.contains("fill"))
+        .or_else(|| {
+            // The path Save returns is the Protocol's; the chart's file is under it.
+            walk_yaml(&win.folder)
+                .into_iter()
+                .find(|t| t.contains("fill"))
+        })
+        .unwrap_or_default();
+    assert!(
+        text.contains(&format!("fill: {NET}")),
+        "the Save did not write net on the map's colour:\n{text}"
+    );
+}
+
+/// The text of every YAML file under `dir`.
+fn walk_yaml(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk_yaml(&path));
+        } else if path.extension().is_some_and(|e| e == "yaml") {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                out.push(text);
+            }
+        }
+    }
+    out
+}
+
+/// **A column kept while its page loads survives the keys leaving the hero.**
+/// With the hero's pane no longer focused the window lets go of the shelf on
+/// every frame, backing out of any preview; a keep is an edit made, not a
+/// preview, so it still lands and draws.
+#[test]
+fn a_colour_kept_while_its_page_loads_survives_the_keys_leaving_the_hero() {
+    let mut win = Window::open("leave");
+    win.open_colour_list();
+    win.walk_to_before(DEPTH);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+    assert!(
+        win.app.focus_pane(PaneKey::new(DATA)),
+        "the grid's pane takes focus"
+    );
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(DEPTH),
+        "the column kept before the keys left the hero is not drawn on colour"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the kept column's edit was lost when the keys left the hero"
+    );
+}
+
+/// **A column kept while its page loads, then another channel's list opened
+/// and a column kept there, leaves both on the map.** The second column is
+/// put on the spec the first was kept onto, not on the one before it.
+#[test]
+fn a_second_channel_changed_before_the_first_keep_lands_keeps_both() {
+    let mut win = Window::open("both");
+    win.open_colour_list();
+    win.walk_to_before(MAG);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+
+    win.type_letter(egui::Key::Y, "y");
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    win.run(events);
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+    win.settle();
+
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(MAG),
+        "the colour kept first is not drawn once y was changed after it"
+    );
+    let y = win.hero_column(Channel::Y);
+    assert!(
+        y.as_deref().is_some_and(|c| c != "latitude"),
+        "the column kept on y is not drawn: y reads {y:?}"
+    );
+}
+
+/// **A column asked for again while its kept page loads is not waited for.** A
+/// chip clicked while its page loads is kept, and the pointer still on the chip
+/// asks for the same column on the next frame; that request returns with the
+/// page still loading, and the column is kept once it lands.
+#[test]
+fn a_column_asked_for_again_while_its_kept_page_loads_does_not_wait() {
+    let mut win = Window::open("again");
+    win.open_colour_list();
+    win.walk_to_before(DEPTH);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+
+    // No table is handed over: a request for the column already loading
+    // returns before the table is read. One that waited would land the keep
+    // first, and the page would no longer be loading.
+    win.app
+        .chart_doc_mut()
+        .preview_shelf_column(0, ShelfChannel::Colour, DEPTH, &[]);
+    assert!(
+        win.loading(),
+        "asking for the column again waited for its kept page to land"
+    );
+
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(DEPTH),
+        "the column kept is not drawn on colour"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the kept column did not mark the window unsaved"
+    );
+}
+
+/// **Columns passed while a page loads are not each loaded.** Four `j`s on four
+/// frames, the first page still loading under the last: the page under way runs
+/// to its end and the last column's page loads next, and the two between are
+/// never loaded. The map then wears the column the cursor stopped on.
+#[test]
+fn columns_passed_while_a_page_loads_load_only_the_last() {
+    let mut win = Window::open("burst");
+    win.open_colour_list();
+    let before = win.app.chart_doc().shelf_pages_begun();
+
+    for _ in 0..4 {
+        win.run(Window::letter_events(egui::Key::J, "j"));
+    }
+    // At most one: the worker may not yet have taken the first request.
+    assert!(
+        win.app.chart_doc().shelf_pages_begun() - before <= 1,
+        "fixture check: a second load began before the fourth `j`, so the first had landed"
+    );
+    let stopped_on = win.cursor().expect("the list has a cursor");
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+    win.settle();
+
+    let loads = win.app.chart_doc().shelf_pages_begun() - before;
+    assert!(
+        loads <= 2,
+        "four columns passed while a page loaded began {loads} loads"
+    );
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(stopped_on.as_str()),
+        "the map does not wear the column the cursor stopped on"
+    );
+}
+
+/// **A column kept while its page loads survives the window resizing.** The
+/// pane writes its new size into the page's spec as it reflows; the kept page
+/// still lands, drawn at the new size.
+#[test]
+fn a_colour_kept_while_its_page_loads_survives_a_resize() {
+    let mut win = Window::open("resize");
+    win.open_colour_list();
+    win.walk_to_before(MAG);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+    let before = win.app.composed_plot_rects()[0];
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 760.0));
+    win.settle();
+    assert!(
+        win.loading(),
+        "fixture check: the page landed before the resize was drawn"
+    );
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(MAG),
+        "the column kept before the resize is not drawn on colour"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the kept column's edit was lost when the window resized"
+    );
+    assert_ne!(
+        win.app.composed_plot_rects()[0],
+        before,
+        "fixture check: the resize did not move the hero"
+    );
+}
+
+/// **A column kept while its page loads lands on the plot it was kept on when
+/// the page is restacked in columns meanwhile.** A restack renames the page's
+/// plots; the keep lands first, on the stacking it was made for, so Save writes
+/// the column on the map.
+#[test]
+fn a_colour_kept_while_its_page_loads_is_saved_on_the_map_after_a_restack() {
+    let mut win = Window::open("restack");
+    win.open_colour_list();
+    win.walk_to_before(NET);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+    // Whichever stacking the page is in, the other one: a call that asks for the
+    // stacking it already has changes nothing and answers false.
+    let doc = win.app.chart_doc_mut();
+    assert!(
+        doc.set_column_stack(true) || doc.set_column_stack(false),
+        "fixture check: the page did not restack"
+    );
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+
+    let ctx = win.ctx.clone();
+    win.app
+        .save_protocol(&ctx)
+        .expect("a data file's window has a Protocol to save")
+        .expect("the Protocol saves");
+    let saved = walk_yaml(&win.folder)
+        .into_iter()
+        .find(|t| t.contains(&format!("fill: {NET}")));
+    assert!(
+        saved.is_some(),
+        "the Save did not write net on the map's colour after the restack"
+    );
+}
