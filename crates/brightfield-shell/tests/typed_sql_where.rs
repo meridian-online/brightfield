@@ -311,3 +311,87 @@ fn a_typed_filter_keeps_the_pending_order() {
         }
     );
 }
+
+impl Window {
+    /// Frames until the grid's band has measured the rows its `where` keeps.
+    fn await_band(&mut self) {
+        let started = Instant::now();
+        while self.app.grid_rows_profile_under_way()
+            || (self.app.chart_doc().grid_view().condition.is_some()
+                && self.app.chart_doc().grid_band_condition().is_none())
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the band's read of the filtered rows did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            self.run(Vec::new());
+        }
+        self.settle();
+    }
+
+    /// What the grid's header band says of `column`: its rows and minimum.
+    fn band(&self, column: &str) -> (u64, f64) {
+        let facts = self.app.chart_doc().grid_band_facts();
+        let column = facts.get(column).expect("the band describes the column");
+        let min = column
+            .min
+            .as_deref()
+            .and_then(|m| m.parse().ok())
+            .expect("a numeric minimum");
+        (column.rows, min)
+    }
+}
+
+/// **A typed filter's rows are what the header band and the status band
+/// describe**: once kept, the band's counts and ranges are the rows the
+/// condition keeps, and the status band counts them; with the condition
+/// gone, both describe the whole table again.
+#[test]
+fn a_kept_typed_filter_narrows_the_header_band_and_the_status_count() {
+    let (mut win, _f) = Window::housing(&TempDir::new("band"));
+    let (rows, min) = win.band("house_age");
+    assert_eq!(rows, 16_640);
+    assert!(min <= 28.0, "the whole table's youngest house: {min}");
+    win.keep(FILTER);
+    win.await_band();
+    assert_eq!(
+        win.app.chart_doc().grid_band_condition(),
+        Some("house_age > 28")
+    );
+    let (rows, min) = win.band("house_age");
+    assert_eq!(rows, 8_831, "the band counts the rows the filter keeps");
+    assert!(min > 28.0, "the band's range starts past the filter: {min}");
+    assert_eq!(
+        win.band("median_income").0,
+        8_831,
+        "a column the condition does not name is measured over the same rows"
+    );
+    let moments = win
+        .app
+        .chart_doc()
+        .grid_band_facts()
+        .get("house_age")
+        .and_then(|c| c.moments.clone())
+        .expect("house_age has moments");
+    let counted: u64 = match &moments.distribution {
+        brightfield_engine::profile::Distribution::Values(values) => {
+            values.iter().map(|(_, n)| n).sum()
+        }
+        brightfield_engine::profile::Distribution::Bins(bins) => bins.iter().sum(),
+    };
+    assert_eq!(counted, 8_831, "the histogram counts the filtered rows");
+    let count = win
+        .app
+        .status_count_words()
+        .expect("the status band counts");
+    assert!(
+        count.starts_with("8,831"),
+        "the status band counts the filtered rows: {count:?}"
+    );
+
+    win.app.chart_doc_mut().apply_grid_view(RowsView::default());
+    win.settle();
+    assert_eq!(win.app.chart_doc().grid_band_condition(), None);
+    assert_eq!(win.band("house_age").0, 16_640);
+}

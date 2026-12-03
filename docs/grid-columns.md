@@ -62,6 +62,16 @@ Every place the grid names a column - the compact and full column header bands o
 
 The band under the grid holds the `where` and `order by` fields and, at its trailing end, the count of rows and columns. The fields come first: each keeps its word and at least 40 points after it (`FIELD_FLOOR` in `grid_foot.rs`), and the count takes what is left, cut short with an ellipsis, or is left out when nothing is left. Before this rule the count was laid out first at its full width and the words drawn wherever the room put them, so in a pane about 380 points wide `order by` was drawn into `14,132 rows · 24 columns`. The fields take typing and the count only reports, so the count gives way. `tests/text_ink_frame.rs` holds it in a 760-point window.
 
+## The header band under a `where`
+
+While the grid's `where` holds a condition (typed in the field, kept from the palette's SQL, or kept from a brush), the rows header band describes the rows the condition keeps, not the whole table: each column's row and null counts, its range, its moments and its histogram. The status band's count already follows the condition, through the grid's own row count on a grid view and through the condition the grid publishes into the dashboard's conjunctive selections on a dashboard.
+
+- **How the rows are measured (`MeridianApp::follow_grid_condition`)**: as a preview measures a step's table. The data file is loaded on a connection of its own, the condition is kept as one more step, and that table is profiled on a worker by the engine's profile pass, under the preview's size, memory and time limits. The answer is kept in a `ColumnProfiles` of the grid's own, apart from the inspector's, so the two never stop each other's reads.
+- **What changes in a column's facts (`ColumnBandFacts::narrowed`)**: only the figures measured over rows. The label, tile, glyph and representation stay those of the opened table, since a filter cannot change what a column is, and the preview connection carries no type source to say it again.
+- **While a read is under way**: the band keeps the last answer, as the grid's row count does, and the whole table's figures until the first answer under a condition lands. With the condition cleared, the band describes the whole table at once.
+- **A read that cannot be made** (a file over the preview's size limit, a condition DuckDB refuses on the preview connection) leaves the band on the whole table's figures rather than showing none.
+- **Only the applied condition is measured**: text still being typed in `where`, or a palette statement not yet kept, moves the rows and their count but not the band, so a profile is not read per keystroke.
+
 ## Keeping a brush as a filter
 
 An active brush or selection on any chart over the grid (a column list sparkline, a chart row histogram, the wide side list, or a dashboard tile) can be promoted into the grid's footer `where` filter with **Keep as filter** (`keep-selection-as-filter`, bound to `Shift+W` in both Workspace and Grid contexts).

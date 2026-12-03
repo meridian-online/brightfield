@@ -3708,6 +3708,12 @@ struct ChartView {
     /// The column profiles of the tables the inspector has been asked about;
     /// see [`MeridianApp::column_facts_for`].
     column_profiles: ColumnProfiles,
+    /// The column profiles of the rows the grid's `where` keeps, which its
+    /// header band draws while the condition holds; see
+    /// [`MeridianApp::follow_grid_condition`]. Apart from
+    /// [`Self::column_profiles`], so the inspector's reads and these never
+    /// stop each other.
+    grid_rows_profiles: ColumnProfiles,
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
@@ -5064,6 +5070,7 @@ impl MeridianApp {
                 inspector_retype,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
+                grid_rows_profiles: ColumnProfiles::default(),
                 shelf: ShelfHold::new(),
                 draft: None,
                 four_square: None,
@@ -6253,6 +6260,71 @@ impl MeridianApp {
                 for_inspector,
             ),
         }
+    }
+
+    /// **Measure the grid's columns over the rows its `where` keeps**, so the
+    /// header band's counts, ranges and histograms describe the rows the grid
+    /// shows. The rows are read as a preview reads a step's table: the data
+    /// file loaded on a connection of its own, the condition kept as one more
+    /// step, and that table profiled on a worker, under the preview's limits.
+    /// An answer is kept against the condition and the file, so returning to
+    /// a condition already read reads nothing.
+    ///
+    /// With no condition, the band describes the whole table again. A read
+    /// that cannot be made (a file over the preview's size, a condition
+    /// DuckDB refuses) leaves the band on the whole table's figures.
+    fn follow_grid_condition(&mut self, ctx: &egui::Context) {
+        let condition = self
+            .charts
+            .doc
+            .grid_view()
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        let Some(condition) = condition else {
+            self.charts.doc.clear_grid_rows_facts();
+            return;
+        };
+        if self.charts.doc.column_facts().is_empty() {
+            return;
+        }
+        let Some(source) = self.typed_source(None) else {
+            return;
+        };
+        let mut key = ColumnProfiles::key(&source.root_table, None, &source);
+        key.chain.1.push((
+            GRID_ROWS_TABLE.to_string(),
+            brightfield_engine::PreviewOp::Where(condition.clone()),
+        ));
+        key.table = GRID_ROWS_TABLE.to_string();
+        let hooks = self.charts.doc.preview_hooks().beside_the_grid();
+        match self.charts.grid_rows_profiles.read_profiles(
+            key,
+            &source,
+            &hooks,
+            false,
+            Some(ctx.clone()),
+        ) {
+            PreviewProfilesRead::Read(table) => {
+                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
+                    self.charts
+                        .doc
+                        .set_grid_rows_profile(condition, &table.profiles);
+                }
+            }
+            PreviewProfilesRead::Reading => {}
+            PreviewProfilesRead::Failed(_) => self.charts.doc.clear_grid_rows_facts(),
+        }
+    }
+
+    /// Whether the grid's band is waiting on a read of the rows its `where`
+    /// keeps.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn grid_rows_profile_under_way(&self) -> bool {
+        self.charts.grid_rows_profiles.is_reading()
     }
 
     /// Whether the inspector is describing a step's table whose columns it
@@ -9333,6 +9405,7 @@ impl MeridianApp {
             let asked = self.charts.inspector_inspected.take_asked();
             let inspected = self.inspected_table(asked);
             self.charts.inspector_inspected.set(inspected);
+            self.follow_grid_condition(ui.ctx());
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
@@ -16804,6 +16877,15 @@ impl MeridianApp {
     ///
     /// Chosen from what the canvas holds so a grid view of one table does not
     /// inherit a stale row count from a chart composed over another table.
+    /// The count the status band's trailing entry opens with this frame, such
+    /// as `8,831 of 16,640 rows` — a test hook, since the band's text is
+    /// painted rather than kept.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn status_count_words(&self) -> Option<String> {
+        self.status_count(self.graph_on_canvas())
+    }
+
     fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
         if graph_on_canvas {
             return Some(self.protocol.doc.model.graph_counts());
@@ -25569,6 +25651,12 @@ fn place_move_verb(current: Option<usize>, target: usize, len: usize) -> Option<
 
 /// The stable id for a transient graph yank confirmation in the status band.
 const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
+
+/// The name the rows the grid's `where` keeps are made under, on the preview
+/// connection that measures them for the header band
+/// ([`MeridianApp::follow_grid_condition`]). Chosen to stay clear of a step's
+/// name: arc names a step after its table, in plain words.
+const GRID_ROWS_TABLE: &str = "__brightfield_grid_rows";
 
 /// The stable id for the status band's trailing count and idle line.
 const IDLE_STATUS_ID: &str = "chart-idle";

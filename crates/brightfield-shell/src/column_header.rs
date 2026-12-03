@@ -487,6 +487,30 @@ impl ColumnBandFacts {
     pub fn tint_index(&self, facts: &ColumnFacts) -> usize {
         self.tints.get(&facts.storage).copied().unwrap_or(0)
     }
+
+    /// **These facts, measured over fewer rows**: each column `profiles`
+    /// names takes its row and null counts, its bounds and its moments from
+    /// that profile, and keeps everything else (its label, tile, glyph and
+    /// how its values are shown), which the rows a filter keeps cannot
+    /// change. A column `profiles` does not name keeps its own figures.
+    ///
+    /// The grid's band reads this while a `where` holds, so its counts,
+    /// ranges and histograms describe the rows the grid shows rather than
+    /// the whole table.
+    #[must_use]
+    pub fn narrowed(&self, profiles: &[brightfield_engine::ColumnProfile]) -> Self {
+        let mut narrowed = self.clone();
+        for profile in profiles {
+            if let Some(facts) = narrowed.by_name.get_mut(&profile.name) {
+                facts.rows = profile.non_null.saturating_add(profile.nulls);
+                facts.nulls = profile.nulls;
+                facts.min.clone_from(&profile.min);
+                facts.max.clone_from(&profile.max);
+                facts.moments.clone_from(&profile.moments);
+            }
+        }
+        narrowed
+    }
 }
 
 // ---------------------------------------------------------------------------
