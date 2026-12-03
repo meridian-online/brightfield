@@ -14876,8 +14876,10 @@ impl MeridianApp {
     /// content as the statement grows. Typing SQL turns the palette into the
     /// form in place, so the card the eye is on does not move. A form opened
     /// straight onto a kept statement, with no palette drawn in this window
-    /// yet, stands where the palette opens: centred across the content, a
-    /// third of the way down it.
+    /// yet, has no palette's place to take: it stands centred across the
+    /// content, at the palette's default width, a third of the way down. That
+    /// is near where the palette opens, not exactly there, since the
+    /// palette's height is not known until it has drawn.
     fn typed_card_place(&self, ctx: &egui::Context) -> egui::Rect {
         use meridian_egui::MeridianUi as _;
         let content = ctx.content_rect();

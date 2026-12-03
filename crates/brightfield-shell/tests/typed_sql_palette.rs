@@ -208,8 +208,6 @@ impl Window {
         self.settle();
     }
 
-    /// Whether the last frame painted a rect over the whole screen in either
-    /// theme's scrim ink: the backdrop a modal layer dims the page with.
     /// Where egui drew the palette's card on the last frame.
     fn palette_rect(&self) -> egui::Rect {
         self.ctx
@@ -224,6 +222,8 @@ impl Window {
         (card.min - at).length() <= 1.0 && (card.width() - width).abs() <= 1.0
     }
 
+    /// Whether the last frame painted a rect over the whole screen in either
+    /// theme's scrim ink: the backdrop a modal layer dims the page with.
     fn painted_a_scrim(&self) -> bool {
         let scrims = [false, true].map(|dark| {
             meridian_egui::theme::to_color32(meridian_design::semantic(dark).surfaces.scrim)
