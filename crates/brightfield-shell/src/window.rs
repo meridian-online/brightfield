@@ -13654,6 +13654,14 @@ impl MeridianApp {
         self.protocol.doc.model.source().is_some()
     }
 
+    /// Whether the window holds a Protocol of the kind Run acts on: one a data file or a folder
+    /// made, one whose panels it holds as tiles, or the one the model pane is over.
+    fn holds_protocol_to_run(&self) -> bool {
+        self.has_protocol_to_save()
+            || self.tiles.is_some()
+            || self.model.as_ref().is_some_and(|m| m.shown())
+    }
+
     /// **What the window holds**, as far as a command's declared needs can ask:
     /// how many sources, what is selected or on the canvas, the column under
     /// the Outline's cursor, the edition's grants and the conditions that hold.
@@ -13777,9 +13785,16 @@ impl MeridianApp {
         );
         when(self.anything_to_save(), Condition::UnsavedWork);
         // What Run acts on: a Protocol a data file or a folder made, one whose
-        // panels the window holds as tiles, and the model pane's.
+        // panels the window holds as tiles, and the model pane's. A Protocol
+        // held back by a step this edition or this Brightfield cannot run is
+        // none, panels or not: trust would not let it run, so Run says why
+        // in the restriction's words below rather than asking for trust.
         when(
-            self.has_protocol_to_save() || self.tiles.is_some() || model_pane.is_some(),
+            self.holds_protocol_to_run()
+                && self
+                    .restricted
+                    .as_ref()
+                    .is_none_or(|restricted| restricted.beyond.is_none()),
             Condition::ProtocolToRun,
         );
         // What Save the spec writes: that Protocol's source, or a panel open
@@ -23481,9 +23496,7 @@ impl MeridianApp {
             }
             return Some(TitleActivity::NotRun);
         }
-        self.situation()
-            .conditions
-            .contains(&brightfield_keys::Condition::ProtocolToRun)
+        self.holds_protocol_to_run()
             .then_some(TitleActivity::NotRun)
     }
 

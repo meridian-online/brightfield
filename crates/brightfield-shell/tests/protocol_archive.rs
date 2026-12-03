@@ -994,6 +994,43 @@ fn trust_unlocks_running_and_is_remembered() {
     );
 }
 
+/// A Protocol whose panels the window holds as tiles, held back by a step this Brightfield cannot
+/// run, greys Run with that step and its reason: trust would not let it run, so Run does not ask
+/// for it.
+#[test]
+fn a_greyed_run_over_panels_beyond_this_brightfield_names_the_step() {
+    let dir = input("beyond_with_panels").join("beyond_with_panels");
+    shipped_protocol(&dir, "beyond_with_panels");
+    let manifest_path = dir.join("arcform.yaml");
+    let mut text = std::fs::read_to_string(&manifest_path).unwrap();
+    text.push_str("  - name: geocode_places\n    op: geocode@1\n");
+    std::fs::write(&manifest_path, text).unwrap();
+    Store::current()
+        .trust(&dir)
+        .expect("the Protocol is trusted");
+
+    let mut app = app();
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx);
+    app.open_queue().push(OpenRequest::Path(dir.clone()));
+    frame(&mut app, &ctx);
+    let restricted = app
+        .restricted()
+        .cloned()
+        .unwrap_or_else(|| panic!("it opens restricted: {}", said(&app)));
+    assert!(restricted.beyond.is_some(), "held back by the step");
+    assert!(app.panel_tiles().is_some(), "its panels are drawn as tiles");
+    assert_eq!(
+        app.availability_of("run-protocol")
+            .as_ref()
+            .and_then(brightfield_keys::Availability::missing),
+        Some(
+            "This Protocol is restricted: step geocode_places uses the operator geocode@1, which \
+             this Brightfield does not know, though a newer one may."
+        ),
+    );
+}
+
 #[test]
 fn a_protocol_folder_brightfield_did_not_make_opens_restricted() {
     let outside = input("foreign").join("foreign_outside");
