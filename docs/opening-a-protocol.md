@@ -26,7 +26,7 @@ One read is still made per row-level mark before the copy: the count that decide
 
 A file handed over by itself, by a double-click in the Finder, a drop or the picker, whose folder holds an `arcform.yaml` opens that Protocol rather than a new one made of the file (`open_queue::route`). An earlier Brightfield saved a Protocol's manifest beside the data it read, so that folder, and every file in it, is that Protocol's.
 
-The window then shows a different dataset from the one asked for, so once the open lands (on the worker's frame, or at once when it ran on the window's thread) a banner titled `The file's Protocol was opened` names the file and the Protocol, and says to move the file out of that folder to open it by itself. It is raised after the open and not before, so it does not say a Protocol opened while it is still opening, or after the open was dropped for another document. A Protocol's folder or manifest handed over is the Protocol itself, and opens with no banner.
+The window then shows a different dataset from the one asked for, so once the open lands (on the worker's frame, or at once when it ran on the window's thread) a banner titled `The file's Protocol was opened` names the file and the Protocol, and says to move the file out of that folder to open it by itself. It is raised after the open and not before, and only when the window then holds that Protocol, so it does not say a Protocol opened while it is still opening, after the open was dropped for another document, or beside the banner saying the open failed. A Protocol's folder or manifest handed over is the Protocol itself, and opens with no banner.
 
 ## The read runs on a worker
 

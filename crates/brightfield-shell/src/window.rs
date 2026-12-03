@@ -24358,12 +24358,23 @@ impl MeridianApp {
         }
     }
 
-    /// An archive's Protocol, handed over with other files, says they were not opened now that
-    /// it has.
+    /// A Protocol opened in place of what was handed over says so, and names the files handed
+    /// over with it that were not opened, now that its open has finished. Only when the window
+    /// holds it: an open that failed, waits on a folder grant or was turned down did not open
+    /// it, and its own banner stands alone.
     fn say_rest_of_open(&mut self, dir: &std::path::Path) {
         if let Some(at) = self.rest_not_opened.iter().position(|(d, ..)| d == dir) {
             let (_, what, others) = self.rest_not_opened.remove(at);
-            self.say_rest_not_opened(&what, others);
+            let same = |a: &std::path::Path| match (
+                std::fs::canonicalize(a),
+                std::fs::canonicalize(dir),
+            ) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => a == dir,
+            };
+            if self.held_protocol_dir().is_some_and(|held| same(&held)) {
+                self.say_rest_not_opened(&what, others);
+            }
         }
     }
 

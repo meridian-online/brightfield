@@ -975,6 +975,47 @@ fn a_file_inside_a_protocol_folder_says_why_once_a_worker_open_lands() {
     file_inside_a_protocol_folder_says_why("single_inside_worker", true);
 }
 
+/// A Protocol that fails to open did not open in the file's place, so only its failure is said.
+#[test]
+fn a_file_inside_a_broken_protocol_folder_says_only_that_it_failed() {
+    for (folder, on_a_worker) in [("broken_inside", false), ("broken_inside_worker", true)] {
+        let dir = scratch().join("input").join(folder).join("shipped_broken");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A manifest that does not read, so the open fails.
+        std::fs::write(dir.join("arcform.yaml"), "name: [unclosed\nsteps: {\n").unwrap();
+        let csv = housing_copy(folder, "airports.csv");
+        let inside = dir.join("airports.csv");
+        std::fs::copy(&csv, &inside).unwrap();
+        let mut app = app();
+        app.set_opening_protocols_on_a_worker(on_a_worker);
+        app.open_queue().push(OpenRequest::Path(inside));
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !app
+            .notifications()
+            .iter()
+            .any(|n| n.title.contains("Could not open"))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the failed open is said: {}",
+                said(&app)
+            );
+            frame(&mut app, &ctx, egui::RawInput::default());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        frame(&mut app, &ctx, egui::RawInput::default());
+        assert!(
+            !app.notifications().iter().any(|n| n
+                .body
+                .as_deref()
+                .is_some_and(|b| b.contains("opened in its place"))),
+            "a Protocol that did not open is not said to have opened: {}",
+            said(&app)
+        );
+    }
+}
+
 fn file_inside_a_protocol_folder_says_why(folder: &str, on_a_worker: bool) {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/shipped-protocol");
     let dir = scratch().join("input").join(folder).join("shipped_single");
