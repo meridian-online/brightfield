@@ -24472,7 +24472,9 @@ impl MeridianApp {
     /// whether the open is under way there: the caller then leaves what it does after an open to
     /// `then`, which [`Self::poll_opening`] carries out once the open lands. Everything decided
     /// before that read is decided here, on the calling thread: grants, trust, a move in the
-    /// Finder, and a Protocol of the analyst's own files, which opens before this returns.
+    /// Finder. A Protocol of the analyst's own files runs through arc on the worker too, and opens
+    /// before this returns only when no worker is used: no `then`, the worker off, or unsaved
+    /// work held.
     fn open_protocol_path_then(
         &mut self,
         ctx: &egui::Context,
