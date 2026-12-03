@@ -4277,6 +4277,9 @@ pub struct MeridianApp {
     /// Whether a saved Protocol's open, asked for in a frame, runs on a worker
     /// ([`Self::opening_protocols_on_a_worker`]).
     opens_on_a_worker: bool,
+    /// Whether the chart's shelf loads its pages on a worker
+    /// ([`Self::loading_shelf_pages_on_a_worker`]).
+    shelf_pages_on_a_worker: bool,
     /// The runs this window started and has not landed, at most one per
     /// Protocol folder — see [`PendingRun`] and [`MeridianApp::run_protocol`].
     running: Vec<PendingRun>,
@@ -5127,6 +5130,7 @@ impl MeridianApp {
             fetching: None,
             opening: None,
             opens_on_a_worker: false,
+            shelf_pages_on_a_worker: false,
             running: Vec::new(),
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
@@ -7313,6 +7317,26 @@ impl MeridianApp {
         self.opens_on_a_worker = on;
     }
 
+    /// Load the page the chart's shelf draws (a column under the list's cursor or a chip's, a
+    /// column kept, a typed settings row) on a worker, drawing the page the window has until it
+    /// lands (`ChartDoc::poll_shelf_load`). A page's load opens a DuckDB session over the chart's
+    /// data and runs every mark, which over a file of thousands of rows held the window's thread
+    /// long enough for macOS to show the wait cursor on each column changed.
+    ///
+    /// `main` turns it on. It is off by default so a suite that previews or keeps a column in
+    /// one frame reads the page in the next without waiting on a thread.
+    #[must_use]
+    pub fn loading_shelf_pages_on_a_worker(mut self) -> Self {
+        self.shelf_pages_on_a_worker = true;
+        self
+    }
+
+    /// [`Self::loading_shelf_pages_on_a_worker`] for a window already built, or `false` to load
+    /// them on the window's thread again.
+    pub fn set_loading_shelf_pages_on_a_worker(&mut self, on: bool) {
+        self.shelf_pages_on_a_worker = on;
+    }
+
     /// The path of the saved Protocol opening on a worker, while one is.
     #[must_use]
     pub fn opening_protocol(&self) -> Option<&str> {
@@ -8393,6 +8417,15 @@ impl MeridianApp {
         // out, so the frame draws the document and not one more frame of what it replaces; and
         // before the queue is taken, so what was asked for behind it opens over it.
         self.poll_opening(&ctx);
+        // A shelf page a worker finished loading since the last frame, drawn on this one. The
+        // switch is put on the document each frame, since a document opened since is a new one.
+        self.charts
+            .doc
+            .set_shelf_pages_on_a_worker(self.shelf_pages_on_a_worker);
+        self.charts.doc.poll_shelf_load();
+        if self.charts.doc.shelf_page_loading() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
         if let Some((paths, how)) = self.pending_open.take() {
@@ -15973,6 +16006,8 @@ impl MeridianApp {
     fn keep_unsaved(&mut self) -> Result<(), String> {
         self.keep_editor_buffer()?;
         self.keep_model_draft()?;
+        // A column kept while its page loaded is one of the edits kept.
+        self.charts.doc.settle_shelf_keep();
         if !self.charts.doc.has_unsaved_work() {
             return Ok(());
         }
@@ -21737,6 +21772,8 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return Some(Err(FOLDER_GONE_TITLE.to_string()));
         }
+        // A column kept while its page loaded is one of the edits Save writes.
+        self.charts.doc.settle_shelf_keep();
         // A Protocol's panel open from its tile is saved to its own file: the
         // Protocol around it is the agent's, and this window writes nothing
         // else of it.

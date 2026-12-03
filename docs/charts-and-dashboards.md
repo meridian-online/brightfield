@@ -1,6 +1,6 @@
 # Charts, dashboards and the suggestion four-square
 
-A chart is a node of the Protocol graph with a file of its own, and a dashboard is a node that arranges charts by name. This doc covers where those files live, what Chart does over a table or view, and how a new chart starts from the suggestion four-square and becomes a file. Read it before changing chart or dashboard nodes, the `charts/` or `dashboards/` folders, the Chart activity or the Which chart sheet, New chart, drafts, Save of a chart, Rename chart, or the preview run that gives a node its rows.
+A chart is a node of the Protocol graph with a file of its own, and a dashboard is a node that arranges charts by name. This doc covers where those files live, what Chart does over a table or view, how a column changed on the shelf is drawn, and how a new chart starts from the suggestion four-square and becomes a file. Read it before changing chart or dashboard nodes, the `charts/` or `dashboards/` folders, the Chart activity or the Which chart sheet, New chart, drafts, Save of a chart, Rename chart, or the preview run that gives a node its rows.
 
 ## What a chart and a dashboard are
 
@@ -76,6 +76,15 @@ A new chart opens the chart editor with a live shelf above, and the four-square 
 - **When a draft is unsaved.** A draft with no cell picked and no column put is not unsaved work, and leaves without asking. Once a cell is picked or a column lands, the pane reads Edited until Cmd+S.
 - **Saving.** Cmd+S writes `charts/<name>.yaml` or `dashboards/<name>.yaml` in the Protocol's folder, saving the Protocol first when it has no folder. It then adds the node to the graph and the spine, and the node holds the canvas. Save never writes to `panels/`. In the App Store edition with no Protocols folder granted, a draft's Save waits on that folder's panel.
 - **Leaving asks first.** Leaving includes moving to another node, opening another chart, closing the draft's place and closing the window. Each goes through the close question whenever the window holds any unsaved work: draft edits, edits to the held dashboard, typed statements, an unrecorded grid view or removed steps. Keep editing puts back what the canvas held. A draft whose node disappears on a relayout is kept as a version, and a toast says so.
+
+## A column changed on the shelf loads its page on a worker
+
+A column put on a channel from the shelf (the cursor moved onto it in a cell's list, a chip under the pointer, or a column kept by `Enter`, a click or the Outline's `z`) and a typed settings row are drawn from a page loaded again: `LiveDashboard::load` opens a DuckDB session over the chart's data and `present` runs every mark. On a 14,132-row earthquakes file each colour changed on the dashboard's map showed the wait cursor, since every column the list's cursor passed held the window's thread for that load.
+
+- **The load runs on a worker** (`ChartDoc::install_shelf_preview` hands it to `begin_shelf_load`). The window draws the page it has, the activity area shows an engine query, and the page is drawn on the frame it lands (`ChartDoc::poll_shelf_load`, at the head of each frame). `main` turns it on (`MeridianApp::loading_shelf_pages_on_a_worker`); it is off by default so a suite that previews a column in one call reads the page in the next.
+- **The last page asked for wins.** A column moved onto while another's page loads drops that load, and a load that lands over a kept spec that has since changed (a tile switch, an undo, another document) is not drawn.
+- **A column kept while its page loads is kept when it lands.** The window reads as unsaved from the keep, and Save, `u` and the close question's keep wait for that page first, so none of them reads the edits without it.
+- `tests/shelf_page_worker.rs` holds it on a 14,132-row point map: frames go by while the colour's page loads, the longest of them is under the whole change, and a keep or a Save while it loads keeps and writes the column.
 
 ## Rename chart
 
