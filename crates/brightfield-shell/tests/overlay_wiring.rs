@@ -942,9 +942,11 @@ fn every_chart_palette_candidate_actually_dispatches() {
             // Brightfield made of a data file: what is read back is the browser
             // over the window, which a verb that reached no handler does not open.
             "open-sources-browser" => {
-                // The Protocols folder is the scenes' one, which the window
-                // verbs' arms below read too: repointing it here would leave
-                // them a folder this arm deletes.
+                // The Protocols folder is the scenes' one, which
+                // `every_window_verb_on_the_chart_palette_acts_from_it` reads
+                // on a thread of its own, perhaps at the same time: repointing
+                // the process-wide variable here would leave that test a
+                // folder this arm deletes.
                 scenes::scratch();
                 let dir = save_fixture_dir();
                 let csv = dir.join("harbour.csv");
