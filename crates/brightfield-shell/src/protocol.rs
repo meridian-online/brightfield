@@ -7233,14 +7233,10 @@ impl Item<ProtocolDoc> for InspectorPane {
         // pins the latch against the derived answer on a manifest window and on
         // a data-file window.
         let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
-        // Shrunk to its content's height, since this is one section of the
-        // inspector and the sections below it follow where it ends.
+        // Drawn straight into the inspector's Step section, whose own scroll
+        // area scrolls it and keeps its bar clear of the rows' ends.
         let step_values = doc.step_values.as_ref();
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                inspector_body(ui, &facts, step_values, mode, key_grammar_fed);
-            });
+        inspector_body(ui, &facts, step_values, mode, key_grammar_fed);
     }
 }
 
