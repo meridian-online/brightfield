@@ -23,6 +23,10 @@ use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
+use brightfield_workbench::arrangement::{INSPECTOR_RAIL, LEDGER_RAIL};
+
+#[path = "support/scenes.rs"]
+mod scenes;
 
 /// A window under test — see `front_door.rs` for why the context lives as
 /// long as the window.
@@ -344,6 +348,55 @@ fn confirm_chart_verb(win: &mut Window, longname: &str) {
         None,
         "confirming {longname} did not close the palette"
     );
+}
+
+/// Choose `longname` from the chart palette over `win`, a scenes window whose
+/// canvas holds no graph, as a person does: `space`, the long name typed, and
+/// enter on the row it ranks first, which is checked to be `longname`'s. The
+/// overlay left open after it, if any, is the answer.
+fn choose_on_chart_palette(win: &mut scenes::Window, longname: &str) -> Option<&'static str> {
+    assert!(
+        !win.app.graph_on_canvas(),
+        "{longname}: the graph holds the canvas, so space opens the Protocol palette"
+    );
+    win.key(egui::Key::Space);
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("palette"),
+        "space did not open the chart palette"
+    );
+    win.settle();
+    win.type_text(longname);
+    assert_eq!(
+        win.app.open_palette_rows().first().map(String::as_str),
+        Some(longname),
+        "typing {longname} ranks another row first"
+    );
+    assert!(
+        !win.app
+            .open_palette_missing()
+            .iter()
+            .any(|(greyed, _)| *greyed == longname),
+        "{longname} is greyed here: {:?}",
+        win.app.open_palette_missing()
+    );
+    win.key(egui::Key::Enter);
+    win.settle();
+    win.app.open_overlay()
+}
+
+/// The data file's dashboard with its table's grid opened beside it: two open
+/// places, the grid current.
+fn data_file_with_its_grid() -> scenes::Window {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, "show-grid"), None);
+    assert_eq!(
+        win.app.open_places().places().len(),
+        2,
+        "the grid did not open as a second place"
+    );
+    assert_eq!(win.app.open_places().current(), Some(1));
+    win
 }
 
 /// **A shipped chart start greys Save and Run, each with its sentence.**
@@ -889,11 +942,11 @@ fn every_chart_palette_candidate_actually_dispatches() {
             // Brightfield made of a data file: what is read back is the browser
             // over the window, which a verb that reached no handler does not open.
             "open-sources-browser" => {
+                // The Protocols folder is the scenes' one, which the window
+                // verbs' arms below read too: repointing it here would leave
+                // them a folder this arm deletes.
+                scenes::scratch();
                 let dir = save_fixture_dir();
-                std::env::set_var(
-                    brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
-                    dir.join("protocols"),
-                );
                 let csv = dir.join("harbour.csv");
                 std::fs::write(&csv, "station,reading\nnorth,12\nsouth,31\n")
                     .expect("the fixture writes");
@@ -1057,10 +1110,250 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert_ne!(win.app.ribbon(), before, "{verb} did not move the ribbon");
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            // The window's own verbs are proved by
+            // `every_window_verb_on_the_chart_palette_acts_from_it`, on a
+            // test thread of their own: this test's frame already holds a
+            // window for each arm above, and one more window's frames on top
+            // of it overflow the thread's stack.
+            verb if window_verb_proof(verb).is_some() => {}
             other => panic!(
                 "{other} is listed on the chart palette with no dispatch proof in \
                  this sweep — add a case above before adding it to CHART_PALETTE_VERBS"
             ),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The window's own verbs on the chart palette
+// ---------------------------------------------------------------------------
+
+/// The proof that the window's own `verb` acts when chosen from the chart
+/// palette, for the verbs the sweep chooses over a data file's dashboard,
+/// where the Protocol palette's sweep chooses them over the graph
+/// (`every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen`).
+/// A verb with no proof here and no arm in
+/// [`every_chart_palette_candidate_actually_dispatches`] fails that sweep.
+fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
+    Some(match verb {
+        "toggle-outline-rail" => outline_toggle_takes_focus,
+        "toggle-inspector-rail" | "toggle-console" => rail_toggle_folds_or_opens,
+        "open-run-log" | "open-run-quality" | "open-chart-versions" => console_tab_opens,
+        "show-grid" => grid_takes_the_canvas,
+        "show-chart" => chart_takes_the_canvas_back,
+        "new-chart" => new_chart_draws_the_four_square,
+        "relate" => relate_brings_the_model_back,
+        "next-place" | "prev-place" => place_walk_moves,
+        "close-place" => close_place_closes,
+        "quick-open" | "new-protocol" | "open-preferences" => opens_its_overlay,
+        "open" => open_raises_the_picker,
+        "rename-protocol" => rename_opens_the_name_field,
+        "untrust-protocol" => untrust_reopens_restricted,
+        "quit" => quit_closes,
+        _ => return None,
+    })
+}
+
+/// **Each of the window's own verbs on the chart palette acts when chosen
+/// there**: the rails, the console and its tabs, the open places, the node's
+/// activities and New chart, quick open, and the Protocol's open, new, rename,
+/// untrust, Preferences and Quit. Each is chosen through the palette's keys on
+/// a window where it has work, and the state it is documented to change is
+/// read. The verbs are the palette's own list, filtered to the ones
+/// [`window_verb_proof`] proves, and the count is held so a proof that stops
+/// matching a listed verb is not passed over.
+#[test]
+fn every_window_verb_on_the_chart_palette_acts_from_it() {
+    let proved: Vec<&str> = chart_palette_candidates()
+        .into_iter()
+        .filter(|verb| window_verb_proof(verb).is_some())
+        .collect();
+    assert_eq!(
+        proved.len(),
+        20,
+        "the chart palette lists another set of the window's verbs: {proved:?}"
+    );
+    for verb in proved {
+        window_verb_proof(verb).expect("filtered above")(verb);
+    }
+}
+
+fn outline_toggle_takes_focus(verb: &str) {
+    let mut win = scenes::data_file();
+    let outline = brightfield_workbench::PaneKey::new(brightfield_shell::protocol::OUTLINE);
+    assert_ne!(win.app.focused_pane(), Some(outline));
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_eq!(
+        win.app.focused_pane(),
+        Some(outline),
+        "{verb} did not take focus to the Outline"
+    );
+}
+
+fn rail_toggle_folds_or_opens(verb: &str) {
+    let mut win = scenes::data_file();
+    let rail = if verb == "toggle-console" {
+        LEDGER_RAIL
+    } else {
+        INSPECTOR_RAIL
+    };
+    let before = win.app.rail_is_collapsed(rail);
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_ne!(
+        win.app.rail_is_collapsed(rail),
+        before,
+        "{verb} did not fold or open its rail"
+    );
+}
+
+fn console_tab_opens(verb: &str) {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    let want = match verb {
+        "open-run-log" => "Run log",
+        "open-run-quality" => "Problems",
+        _ => "Versions",
+    };
+    assert!(
+        !win.app.rail_is_collapsed(LEDGER_RAIL),
+        "{verb} left the console closed"
+    );
+    assert_eq!(
+        win.app.rail_pane_title(LEDGER_RAIL).as_deref(),
+        Some(want),
+        "{verb} opened the console on the wrong tab"
+    );
+}
+
+fn grid_takes_the_canvas(verb: &str) {
+    let win = data_file_with_its_grid();
+    assert_eq!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid),
+        "{verb} did not put the grid on the canvas"
+    );
+}
+
+fn chart_takes_the_canvas_back(verb: &str) {
+    let mut win = data_file_with_its_grid();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_ne!(
+        win.app.canvas_holds().view(),
+        Some(brightfield_shell::protocol::NodeView::Grid),
+        "{verb} left the grid on the canvas"
+    );
+}
+
+fn new_chart_draws_the_four_square(verb: &str) {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.app.four_square_cells().is_some(),
+        "{verb} drew no suggestion four-square"
+    );
+}
+
+/// Two sources open the model; a table's grid opened from it puts the model
+/// behind the grid, where the chart palette opens and Relate brings the model
+/// back.
+fn relate_brings_the_model_back(verb: &str) {
+    use brightfield_render::model_scene::Selection;
+    let mut win = scenes::own_files();
+    let dataset = win
+        .app
+        .model_pane_mut()
+        .and_then(|pane| pane.layout().cards.first().map(|card| card.dataset.clone()))
+        .expect("the model lists a table");
+    let ctx = win.ctx.clone();
+    assert!(win
+        .app
+        .open_model_in_grid(&ctx, &Selection::Dataset(dataset)));
+    win.settle();
+    assert!(win.app.is_model_behind_grid(), "the model is not waiting");
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        !win.app.is_model_behind_grid(),
+        "{verb} left the model behind the grid"
+    );
+}
+
+/// Of two places, the one after the current and the one before it are both
+/// the other.
+fn place_walk_moves(verb: &str) {
+    let mut win = data_file_with_its_grid();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_eq!(
+        win.app.open_places().current(),
+        Some(0),
+        "{verb} did not move to the other place"
+    );
+}
+
+fn close_place_closes(verb: &str) {
+    let mut win = data_file_with_its_grid();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_eq!(
+        win.app.open_places().places().len(),
+        1,
+        "{verb} closed no place"
+    );
+}
+
+fn opens_its_overlay(verb: &str) {
+    let mut win = scenes::data_file();
+    let want = match verb {
+        "open-preferences" => "preferences",
+        other => other,
+    };
+    assert_eq!(
+        choose_on_chart_palette(&mut win, verb),
+        Some(want),
+        "{verb} opened no {want}"
+    );
+    if verb == "quick-open" {
+        assert!(
+            !win.app.quick_open_rows().is_empty(),
+            "{verb} listed no table"
+        );
+    }
+}
+
+fn open_raises_the_picker(verb: &str) {
+    let mut win = scenes::data_file();
+    let before = win.app.picker_asks();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(win.app.picker_asks() > before, "{verb} raised no picker");
+}
+
+fn rename_opens_the_name_field(verb: &str) {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_eq!(
+        win.app.place_field(),
+        Some(brightfield_shell::window::PlaceField::Name),
+        "{verb} did not open the Protocol's name field"
+    );
+}
+
+fn untrust_reopens_restricted(verb: &str) {
+    let mut win = scenes::data_file();
+    assert!(
+        win.app.restricted().is_none(),
+        "the made Protocol opened restricted"
+    );
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    win.settle();
+    assert!(
+        win.app.restricted().is_some(),
+        "{verb} did not open the Protocol again restricted"
+    );
+}
+
+fn quit_closes(verb: &str) {
+    let mut win = scenes::data_file();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        win.app.is_closing(),
+        "{verb} did not close a window with nothing to lose"
+    );
 }
