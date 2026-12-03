@@ -15952,7 +15952,15 @@ impl MeridianApp {
     /// saying why ([`Self::keep_what_changed_while_waiting`],
     /// `a_quit_whose_run_lands_keeps_yaml_typed_while_waiting`).
     fn close_when_runs_land(&mut self, ctx: &egui::Context) {
-        if !self.close_after_runs || self.work_outstanding() {
+        if !self.close_after_runs {
+            return;
+        }
+        if self.work_outstanding() {
+            // An open's worker wakes the window before its thread reads as finished, so the frame
+            // it wakes can still find it running: the window looks again until it has finished.
+            if self.open_writers.iter().any(|w| !w.is_finished()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             return;
         }
         // The run landing is not the analyst asking to close over work that cannot be kept, so
