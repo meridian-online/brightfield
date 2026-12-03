@@ -6015,8 +6015,8 @@ pub struct SpineListStyle<'a> {
     pub muted: &'a dyn Fn(&SpineRow) -> bool,
     /// Whether a family's row draws its fold control: only where a click on
     /// it is answered, on the document's own spine, where a muted row draws it
-    /// disabled. Elsewhere a family's row draws no control and no member
-    /// count, since the step row draws the count only as part of the control.
+    /// disabled. Elsewhere a folded family's row draws its member count alone,
+    /// with no control, and an unfolded family's first member draws neither.
     pub folds: bool,
 }
 
@@ -6085,21 +6085,11 @@ pub(crate) fn spine_list_ui(
             rows.push(record);
             continue;
         }
-        let folded;
-        let row = if style.folds || row.fold.is_none() {
-            row
-        } else {
-            folded = SpineRow {
-                fold: None,
-                ..row.clone()
-            };
-            &folded
-        };
         let (record, clicks) = spine_row(
             ui,
             row,
             (style.shows)(row),
-            ((style.senses_click)(row), (style.muted)(row)),
+            ((style.senses_click)(row), (style.muted)(row), style.folds),
             (gutter, step_lanes),
             mode,
         );
@@ -6387,21 +6377,28 @@ pub const GRAPH_CHIP_HINT: &str =
 /// yet, is not run. A step made from typed SQL says `not recorded` where a step
 /// that ran says what it made, since its mark alone reads as any step not run.
 ///
+/// # What the row is told
+///
+/// - A row that is not a control is the step row's inert row: a readout with
+///   no click, hover or keyboard focus, its cursor and wash kept.
+/// - A step removed and not yet saved is the step row's struck row, its name
+///   in the secondary ink with a rule through it, both inside the row so they
+///   fade with a muted row.
+/// - A family's row where its fold is not answered (`folds` false: another
+///   document's spine, the model rail) shows a folded family's member count
+///   alone, with no control, and an unfolded family's first member neither.
+///
 /// # What Brightfield adds over the component
 ///
-/// - A row that is not a control ignores its click, for the reason a step row
-///   was a readout before: no gesture acts on a step yet.
 /// - A row the spine mutes while it picks a table is drawn disabled, so the
 ///   tables are what the eye lands on.
-/// - A step removed and not yet saved has a rule drawn through its name, in
-///   the name's ink. The step row has no secondary ink for a step's name, so
-///   the rule alone marks it as going.
+/// - A step short of the open standard has a warning flag after its name.
 /// - The join curves stay Brightfield's, in `gutter` of room left of the row.
 fn spine_row(
     ui: &mut egui::Ui,
     row: &SpineRow,
     on_canvas: bool,
-    (senses_click, muted): (bool, bool),
+    (senses_click, muted, folds): (bool, bool, bool),
     (gutter, lanes): (f32, u8),
     mode: Mode,
 ) -> (SpineRowDrawn, SpineRowClicks) {
@@ -6415,13 +6412,18 @@ fn spine_row(
         .state
         .map_or_else(|| marker_mark(row.marker), spine_state_mark);
     let node = row.lanes.node.filter(|_| row.role != SpineRole::View);
-    let fold = row.fold.as_ref().map(|f| {
+    let fold = row.fold.as_ref().filter(|_| folds).map(|f| {
         if f.folded {
             Fold::Folded { members: f.members }
         } else {
             Fold::Unfolded
         }
     });
+    let members = row
+        .fold
+        .as_ref()
+        .filter(|f| !folds && f.folded)
+        .map(|f| f.members);
     let output = row.output.as_deref();
     let duration = row.timing.as_ref().map(|t| t.duration.as_str());
     let config = |gutter_lanes| {
@@ -6438,7 +6440,9 @@ fn spine_row(
             row.shown(),
         )
         .focused(on_canvas)
-        .cursor(row.selected);
+        .cursor(row.selected)
+        .inert(!senses_click)
+        .struck(row.struck);
         if let Some(output) = output {
             config = config.output(output);
         }
@@ -6450,6 +6454,9 @@ fn spine_row(
         }
         if let Some(fold) = fold {
             config = config.fold(fold);
+        }
+        if let Some(members) = members {
+            config = config.members(members);
         }
         config
     };
@@ -6476,21 +6483,9 @@ fn spine_row(
         })
         .inner;
     let rect = drawn.response.rect;
-    let fold_rect = fold.and_then(|_| {
-        ui.ctx()
-            .read_response(drawn.response.id.with("fold"))
-            .map(|r| r.rect)
-    });
-    let (
-        name_rect,
-        Kept {
-            timeline_kept,
-            output_kept,
-            name_room_right,
-        },
-    ) = step_row_name_rect(ui, rect, row, lanes, fold_rect);
+    let (fold_rect, name_rect) = (drawn.fold_rect, drawn.name_rect);
+    let (timeline_kept, output_kept) = (drawn.timeline_kept, drawn.output_kept);
 
-    let ink = semantic(mode.is_dark());
     let flag = if row.marks.is_empty() {
         None
     } else {
@@ -6502,22 +6497,9 @@ fn spine_row(
         } else {
             drawn.response.clone().on_disabled_hover_text(words);
         }
-        step_row_flag(ui, rect, name_rect, name_room_right, mode)
+        let room_right = name_room_right(ui, rect, output.filter(|_| output_kept), timeline_kept);
+        step_row_flag(ui, rect, name_rect, room_right, mode)
     };
-    if row.struck && name_rect.width() > 0.0 {
-        let name_ink = match entry {
-            StepEntry::Step => ink.text.primary,
-            StepEntry::Table => ink.text.secondary,
-        };
-        let y = name_rect.center().y;
-        ui.painter().with_clip_rect(rect).line_segment(
-            [
-                egui::pos2(name_rect.left(), y),
-                egui::pos2(name_rect.right(), y),
-            ],
-            egui::Stroke::new(1.0, chrome::colour(name_ink)),
-        );
-    }
 
     (
         SpineRowDrawn {
@@ -6551,7 +6533,7 @@ fn spine_row(
             muted,
         },
         SpineRowClicks {
-            row: senses_click && drawn.clicked,
+            row: drawn.clicked,
             fold: drawn.fold_clicked,
         },
     )
@@ -6632,78 +6614,41 @@ fn marker_mark(marker: SpineMarker) -> meridian_egui::StepMark {
     }
 }
 
-/// Where a step row drawn in `rect` put its name, and which of its trailing
-/// columns it kept.
+/// Where the name's room ends in a step row drawn in `rect`: the start of the
+/// next trailing column the row kept, less the gap before it, or the row's
+/// trailing padding when it kept neither. `output` is the output the row kept.
 ///
-/// The component reports its own rect and its fold control's, not its name's
-/// or which columns it kept, so this places them as `step_row` does, from the
-/// same tokens: the name past the gutter (`2 × gutter_pad + lanes ×
-/// gutter_lane`) and `SPACE_3`, or `SPACE_3` past the fold control, and no
-/// wider than the name itself or the room the output and timeline columns
-/// leave it. A name the component cut with an ellipsis is given the whole of
-/// that room. The timeline column stays while the name's floor and the whole
-/// output fit before it, and the output while the name's floor fits beside it.
-fn step_row_name_rect(
+/// The step row reports where it drew the name and which columns it kept, not
+/// where the output column starts, so the output's left edge is its width back
+/// from the timeline column (or the trailing padding), as the row places it.
+fn name_room_right(
     ui: &egui::Ui,
     rect: egui::Rect,
-    row: &SpineRow,
-    lanes: u8,
-    fold_rect: Option<egui::Rect>,
-) -> (egui::Rect, Kept) {
+    output: Option<&str>,
+    timeline_kept: bool,
+) -> f32 {
     use meridian_egui::MeridianUi;
     let t = ui.tokens();
     let gap = t.space[3];
-    let gutter_right = rect.left() + 2.0 * t.gutter_pad + f32::from(lanes) * t.gutter_lane;
-    let left = fold_rect.map_or(gutter_right + gap, |fold| fold.right() + gap);
-    let width = |text: &str| {
-        ui.painter()
+    let duration_right = rect.right() - t.space[4];
+    let mut right = if timeline_kept {
+        duration_right - t.duration_width - gap - t.timeline_width - gap
+    } else {
+        duration_right
+    };
+    if let Some(output) = output {
+        let width = ui
+            .painter()
             .layout_no_wrap(
-                text.to_owned(),
+                output.to_owned(),
                 egui::FontId::proportional(meridian_design::typography::UI_SIZE),
                 egui::Color32::PLACEHOLDER,
             )
             .size()
-    };
-    let name = width(row.shown());
-    let floor = name.x.min(4.0 * meridian_design::typography::UI_SIZE);
-    let output = row.output.as_deref().map(|o| width(o).x);
-    let duration_right = rect.right() - t.space[4];
-    let needs = |output: Option<f32>| left + floor + output.map_or(0.0, |w| gap + w);
-    let timeline_left = duration_right - t.duration_width - gap - t.timeline_width;
-    let timeline_kept = needs(output) + gap <= timeline_left;
-    let mut right = if timeline_kept {
-        timeline_left - gap
-    } else {
-        duration_right
-    };
-    let output_kept = output.is_some_and(|w| needs(Some(w)) <= right);
-    if let Some(w) = output.filter(|_| output_kept) {
-        right -= w + gap;
+            .x;
+        right -= width + gap;
     }
-    let shown = name.x.min((right - left).max(0.0));
-    (
-        egui::Rect::from_min_size(
-            egui::pos2(left, rect.center().y - name.y / 2.0),
-            egui::vec2(shown, name.y),
-        ),
-        Kept {
-            timeline_kept,
-            output_kept,
-            name_room_right: right,
-        },
-    )
-}
-
-/// Which of a step row's trailing columns it kept, for the width it was given.
-#[derive(Clone, Copy, Debug)]
-struct Kept {
-    /// The timeline bar and the duration.
-    timeline_kept: bool,
-    /// What the row produced.
-    output_kept: bool,
-    /// Where the name's room ends: the start of the next column the row
-    /// kept, less the gap before it.
-    name_room_right: f32,
+    right
 }
 
 /// One outline row: status dot, label, kind — and, when it is the selection,
