@@ -4695,6 +4695,12 @@ pub struct MeridianApp {
     /// Where the Share dialog's controls landed on the last frame it was open:
     /// a test hook, cleared when the dialog closes.
     share_dialog_drawn: Option<crate::share_dialog::ShareDialogDrawn>,
+    /// **Where the palette stood as it opened**: its card's rect on the last
+    /// frame it drew with nothing typed on its query line, or on its first
+    /// frame when no palette has drawn in this window with its line empty. The statement form stands here,
+    /// so typing SQL leaves the card where the eye already is
+    /// ([`Self::typed_card_place`]).
+    palette_place: Option<egui::Rect>,
     /// The plot the pointer was on the last frame no overlay was open: what a
     /// picture verb is about, so one confirmed in the palette is about the plot
     /// the pointer was on before the palette opened over it.
@@ -5341,6 +5347,7 @@ impl MeridianApp {
             rows_to_save: None,
             archive_to_save: None,
             share_dialog_drawn: None,
+            palette_place: None,
             hovered_plot: None,
             exports_dir: None,
             nav_bindings: navigation_bindings(),
@@ -14248,8 +14255,19 @@ impl MeridianApp {
         match &mut overlay {
             Overlay::Palette(picker) => {
                 let chrome = ModalChrome::new().title("Commands").enter_hint("run");
-                let shown =
-                    ModalLayer::show(ctx, "bf-overlay-palette", &chrome, |ui| picker.show(ui));
+                let shown = ModalLayer::show(ctx, PALETTE_ID, &chrome, |ui| picker.show(ui));
+                // Worked out from the card's size this frame rather than read
+                // from where egui put it: the modal layer centres its card from
+                // the size the frame before measured, so the place egui keeps
+                // lags a frame behind a card whose rows changed.
+                if picker.query().is_empty() || self.palette_place.is_none() {
+                    if let Some(drawn) = ctx.memory(|m| m.area_rect(egui::Id::new(PALETTE_ID))) {
+                        self.palette_place = Some(egui::Rect::from_center_size(
+                            ctx.content_rect().center(),
+                            drawn.size(),
+                        ));
+                    }
+                }
                 match shown.inner.event {
                     Some(PickerEvent::Confirmed) => {
                         if let Some(name) = picker.delegate.take_picked() {
@@ -14283,10 +14301,10 @@ impl MeridianApp {
                 }
             }
             Overlay::Statement(card) => {
-                let room = self.typed_card_room(ctx);
+                let place = self.typed_card_place(ctx);
                 let said = self.typed_said_now(card.replacing());
                 let before = card.text().to_owned();
-                let event = card.show(ctx, room, said.as_ref());
+                let event = card.show(ctx, place, said.as_ref());
                 if let Some(typed) = self.typed.as_mut() {
                     let now = std::time::Instant::now();
                     if card.text() != before {
@@ -14852,26 +14870,45 @@ impl MeridianApp {
         })
     }
 
-    /// **Where the statement form stands**: over the map pane when the canvas
-    /// drew one, otherwise over the trailing share of the one pane it drew,
-    /// otherwise over the trailing share of the window's content. Beside the
-    /// map it stands clear of the grid; over a node's grid view, the one pane
-    /// is the grid, and the card covers its trailing columns while the leading
-    /// ones stay readable.
-    fn typed_card_room(&self, ctx: &egui::Context) -> egui::Rect {
-        if let Some(map) = self.canvas_panes.pane("map") {
-            return map.rect;
-        }
-        let trailing = |rect: egui::Rect| {
-            egui::Rect::from_min_max(
-                egui::pos2(rect.right() - rect.width() * TYPED_CARD_SHARE, rect.top()),
-                rect.max,
+    /// **Where the statement form stands**: where the palette stood as it
+    /// opened, as wide as the palette and with its top where the palette's
+    /// top was, reaching down to `SPACE_4` above the foot of the window's
+    /// content as the statement grows. Typing SQL turns the palette into the
+    /// form in place, so the card the eye is on does not move. A form opened
+    /// straight onto a kept statement, with no palette drawn in this window
+    /// yet, has no palette's place to take: it stands centred across the
+    /// content, at the palette's default width, a third of the way down. That
+    /// is near where the palette opens, not exactly there, since the
+    /// palette's height is not known until it has drawn.
+    fn typed_card_place(&self, ctx: &egui::Context) -> egui::Rect {
+        use meridian_egui::MeridianUi as _;
+        let content = ctx.content_rect();
+        let gutter = spacing::SPACE_4;
+        let at = self.palette_place.unwrap_or_else(|| {
+            let width = ctx.tokens().modal_width_default;
+            egui::Rect::from_min_size(
+                egui::pos2(
+                    content.center().x - width / 2.0,
+                    content.top() + content.height() / 3.0,
+                ),
+                egui::vec2(width, 0.0),
             )
-        };
-        match self.canvas_panes.panes.as_slice() {
-            [one] => trailing(one.rect),
-            _ => trailing(ctx.content_rect()),
-        }
+        });
+        // Kept within the content, should the window have shrunk since the
+        // palette drew.
+        let width = at.width().min(content.width() - 2.0 * gutter).max(0.0);
+        let left = at.left().clamp(
+            content.left() + gutter,
+            (content.right() - gutter - width).max(content.left() + gutter),
+        );
+        let bottom = content.bottom() - gutter;
+        let top = at
+            .top()
+            .clamp(content.top() + gutter, bottom.max(content.top() + gutter));
+        egui::Rect::from_min_max(
+            egui::pos2(left, top),
+            egui::pos2(left + width, bottom.max(top)),
+        )
     }
 
     /// What the row under the statement says now: DuckDB's reason when the
@@ -26838,11 +26875,9 @@ impl CanvasPanes {
 /// crate cannot see this one. One number, named on both sides of the boundary.
 pub const EVEN_CANVAS_SPLIT: f32 = brightfield_workbench::persist::EVEN_CANVAS_SPLIT;
 
-/// **The share of the canvas the statement form stands over** when the canvas
-/// drew no map pane: the trailing 40% of the one pane it drew, or of the
-/// window's content, so the leading 60%, where a grid's first columns are,
-/// stays uncovered.
-pub const TYPED_CARD_SHARE: f32 = 0.4;
+/// The id the chart and Protocol palettes' modal layer is drawn under, which
+/// is also the name of the area egui keeps its rect in.
+const PALETTE_ID: &str = "bf-overlay-palette";
 
 /// **Minimum width of a grid pane in `Rows` layout (in logical points)** at
 /// which the column list sits along the pane's trailing edge beside the rows.
@@ -28949,7 +28984,25 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
             Some(label) => brightfield_engine::SemanticType::Labelled {
                 label: label.clone(),
                 confidence: 1.0,
-                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+                // The facts carry the invalid count, not the sample it was
+                // read from, so it stands for a check of every value.
+                check: if column.invalid > 0 {
+                    brightfield_engine::semantic::ValueCheck::Checked {
+                        checked: column.rows.saturating_sub(column.nulls),
+                        failed: column.invalid,
+                    }
+                } else {
+                    brightfield_engine::semantic::ValueCheck::NoConstraint
+                },
+            },
+            // A column whose values contradict its type carries no label in
+            // its facts, but its failed values still count against its share.
+            None if column.invalid > 0 => brightfield_engine::SemanticType::Unusable {
+                label: String::new(),
+                confidence: 0.0,
+                checked: column.rows.saturating_sub(column.nulls),
+                failed: column.invalid,
+                first_failure: None,
             },
             None => brightfield_engine::SemanticType::NotAsked,
         },
@@ -28982,8 +29035,6 @@ fn band_stats_and_range(profile: &brightfield_engine::ColumnProfile) -> BandRang
         .map(|moments| crate::column_header::BandStats {
             mean: moments.mean,
             mean_text: format!("mean {}", val("mean")),
-            nulls: profile.nulls,
-            nulls_text: String::new(),
             median: moments.median,
             median_text: format!("median {}", val("median")),
             sd: moments.sd,
@@ -29034,8 +29085,8 @@ fn band_drawn_of_receipt(
         cell,
         clip,
         extent: crate::receipt::receipt_extent(),
-        valid: profile.non_null,
-        invalid: 0,
+        valid: crate::receipt::valid_values(profile),
+        invalid: crate::receipt::invalid_values(profile),
         missing: profile.nulls,
         validity: valid_rect,
         segments: [egui::Rect::NOTHING; 3],
@@ -29081,8 +29132,8 @@ fn band_drawn_of_list_line(
         cell: line.line_rect,
         clip,
         extent: line.line_rect.height(),
-        valid: profile.non_null,
-        invalid: 0,
+        valid: crate::receipt::valid_values(profile),
+        invalid: crate::receipt::invalid_values(profile),
         missing: profile.nulls,
         validity: line.valid_rect,
         segments: [egui::Rect::NOTHING; 3],
@@ -31710,6 +31761,36 @@ plot:
         );
     }
 
+    /// A column the header band draws at `0% valid` because its values
+    /// contradict its type reads the same in the receipt the fallback
+    /// profile feeds, though its facts carry no label.
+    #[test]
+    fn the_fallback_profile_keeps_the_failed_values_of_an_unlabelled_column() {
+        let mut col = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
+            name: "when".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 100,
+            nulls: 0,
+            distinct: 100,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        });
+        col.invalid = 100;
+        let fallback = fallback_profile(&col);
+        assert_eq!(crate::receipt::valid_share_text(&fallback), "0%");
+        assert_eq!(crate::receipt::type_label(&fallback), "VARCHAR");
+
+        col.invalid = 0;
+        assert_eq!(
+            crate::receipt::valid_share_text(&fallback_profile(&col)),
+            "100%"
+        );
+    }
+
     #[test]
     fn receipt_fallback_and_drawn_record_reflect_what_was_painted() {
         let col = crate::one_step::ColumnFacts {
@@ -31723,6 +31804,7 @@ plot:
             coordinate: false,
             rows: 50,
             nulls: 5,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,
@@ -31835,6 +31917,7 @@ plot:
             coordinate: true,
             rows: 10,
             nulls: 0,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,
