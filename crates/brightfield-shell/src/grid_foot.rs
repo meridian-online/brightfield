@@ -303,6 +303,8 @@ pub(crate) struct TypedWhere {
     pub(crate) page: GridPage,
     /// How many rows the condition keeps, unless the count failed.
     pub(crate) rows: Option<u64>,
+    /// The column band of the rows the condition keeps.
+    pub(crate) statistics: crate::data_grid::PreviewStatistics,
 }
 
 /// The band's state: the field being edited, if one is, the typed filter the
@@ -635,14 +637,34 @@ impl ChartDoc {
         condition: &str,
         page: GridPage,
         rows: Option<u64>,
+        profile: &crate::typed_sql::TypedProfile,
     ) {
         self.grid_foot.cancel();
         self.grid_cursor = None;
+        let statistics = crate::data_grid::PreviewStatistics::of(profile, &self.column_facts());
         self.grid_foot.typed = Some(TypedWhere {
             view: FootField::Where.with(self.grid_view(), condition),
             page,
             rows,
+            statistics,
         });
+    }
+
+    /// The typed filter's column band from `profile`, the profile of the rows
+    /// it keeps, which lands after them: the rows, the cursor and a field
+    /// being edited stay as they are.
+    pub(crate) fn set_typed_where_statistics(&mut self, profile: &crate::typed_sql::TypedProfile) {
+        let statistics = crate::data_grid::PreviewStatistics::of(profile, &self.column_facts());
+        if let Some(typed) = self.grid_foot.typed.as_mut() {
+            typed.statistics = statistics;
+        }
+    }
+
+    /// The column band of the typed filter the grid previews, while it
+    /// previews one.
+    #[must_use]
+    pub fn typed_where_statistics(&self) -> Option<&crate::data_grid::PreviewStatistics> {
+        self.grid_foot.typed.as_ref().map(|typed| &typed.statistics)
     }
 
     /// Stop previewing a typed filter; the grid reads the applied view again.

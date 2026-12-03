@@ -29,6 +29,16 @@
 //! exactly one query that reads rows is refused before it runs, and the row
 //! under the query line gives DuckDB's reason.
 //!
+//! **The statistics row is the preview's.** Once a read has sent its page, the
+//! same worker profiles every row the statement returns, on a connection of
+//! its own as the page was read, and sends the profile after it: the page does
+//! not wait for the profile. The grid draws the plain header until the profile
+//! lands, then the column band over the preview's own counts, ranges and
+//! histograms, under [`crate::data_grid::PREVIEW_STATISTICS`]. A typed filter
+//! is the statement's rows too, so its band is the filtered rows', never the
+//! loaded table's. An edit stops a profile under way as it stops a read, and a
+//! profile that fails says why in place of the band.
+//!
 //! **Cmd+Enter has two outcomes.** It keeps the statement once a read has
 //! answered the text as it stands; until then it starts that read without
 //! waiting out the pause, and the form stays open.
@@ -114,13 +124,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use brightfield_engine::{
-    preview_first_page_stoppable, preview_row_count_stoppable, statement_reading, FileReader,
-    PreviewOp, PreviewRefusal, PreviewStop, StatementReading, PREVIEW_DEADLINE,
-    PREVIEW_FILE_LIMIT_BYTES,
+    preview_first_page_stoppable, preview_profile_stoppable, preview_row_count_stoppable,
+    statement_reading, FileReader, PreviewOp, PreviewRefusal, PreviewStop, StatementReading,
+    PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
 use crate::generated::{sql_step_name_for, GeneratedStep, StepEffect};
+use crate::one_step::ColumnFacts;
 use crate::operation::{recognise, Recognised};
 use crate::run::Runner;
 
@@ -333,10 +344,44 @@ pub struct TypedAnswer {
     /// the root table, or when this read was refused (too large, too slow), in
     /// which case the grid previews no rows for the filter.
     pub filter_page: Option<GridPage>,
+    /// The profile of every row the statement returns, which the grid's
+    /// statistics row draws: read after the page, so it lands after it.
+    pub profile: TypedProfile,
+}
+
+/// **The profile of a typed statement's rows**, which the grid's statistics
+/// row is drawn from while the statement is previewed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypedProfile {
+    /// The rows are being profiled.
+    Reading,
+    /// Each column of the statement's rows, in the statement's order.
+    Read(Arc<[ColumnFacts]>),
+    /// Why the rows could not be profiled, in DuckDB's or the preview's words.
+    Failed(String),
 }
 
 /// What a worker sends back: the answer, or the text and why it was refused.
 type TypedResult = Result<TypedAnswer, (String, String)>;
+
+/// What a profile stopped by an edit says, until the text comes back to it.
+const PROFILE_STOPPED: &str = "the profile was stopped by an edit";
+
+/// What a worker sends, in order: the read's result, then, when the read
+/// answered, the profile of the statement's rows.
+enum Landed {
+    /// Boxed: an answer carries two pages, and a profile message none.
+    Read(Box<TypedResult>),
+    Profile(TypedProfile),
+}
+
+/// The table a statement's rows are made as, and the read that makes it: what
+/// the worker profiles once the page has been sent.
+struct ProfileOf {
+    root: String,
+    chain: Vec<(String, PreviewOp)>,
+    table: String,
+}
 
 /// A wake shared by the reader and each worker it starts.
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -351,7 +396,11 @@ pub struct TypedReads {
     hooks: PreviewHooks,
     text: String,
     edited: Option<Instant>,
-    in_flight: Option<(String, PreviewStop, Receiver<TypedResult>)>,
+    in_flight: Option<(String, PreviewStop, Receiver<Landed>)>,
+    /// The profile of the shown answer's rows, while the worker that read
+    /// them profiles them. Stopped by an edit as a read is, though not
+    /// counted as a read the text moved past.
+    profiling: Option<(PreviewStop, Receiver<Landed>)>,
     shown: Option<TypedAnswer>,
     refused: Option<(String, String)>,
     started: usize,
@@ -375,6 +424,7 @@ impl TypedReads {
             text: String::new(),
             edited: None,
             in_flight: None,
+            profiling: None,
             shown: None,
             refused: None,
             started: 0,
@@ -398,6 +448,8 @@ impl TypedReads {
     pub fn edit(&mut self, text: &str, now: Instant) {
         if text != self.text {
             text.clone_into(&mut self.text);
+            self.stop_profiling();
+            self.profile_again();
             if self
                 .in_flight
                 .as_ref()
@@ -456,6 +508,7 @@ impl TypedReads {
         if !self.wants_read() {
             return;
         }
+        self.stop_profiling();
         if let Some((_, stop, _)) = self.in_flight.take() {
             stop.stop();
             self.superseded += 1;
@@ -470,10 +523,15 @@ impl TypedReads {
         );
         let stopped = stop.clone();
         std::thread::spawn(move || {
-            if let Some(result) = hooks.read_inside(|| read_typed(&source, &text, &stopped)) {
-                let _ = send.send(result);
+            hooks.read_inside(|| {
+                let (result, profile_of) = read_typed(&source, &text, &stopped)?;
+                let _ = send.send(Landed::Read(Box::new(result)));
                 wake();
-            }
+                let profile = profile_rows(&source, profile_of?, &stopped)?;
+                let _ = send.send(Landed::Profile(profile));
+                wake();
+                Some(())
+            });
         });
         self.in_flight = Some((self.text.clone(), stop, answer));
         self.started += 1;
@@ -482,20 +540,27 @@ impl TypedReads {
     /// Take a finished read off the worker, if one has finished. True when
     /// what is shown or said changed.
     pub fn poll(&mut self) -> bool {
+        let profiled = self.poll_profile();
         let Some((text, _, answer)) = &self.in_flight else {
-            return false;
+            return profiled;
         };
         let result = match answer.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return false,
+            Ok(Landed::Read(result)) => *result,
+            // The worker sends the read's result before any profile.
+            Ok(Landed::Profile(_)) => unreachable!("a profile before its read"),
+            Err(TryRecvError::Empty) => return profiled,
             Err(TryRecvError::Disconnected) => Err((
                 text.clone(),
                 "the preview's read stopped without an answer".to_string(),
             )),
         };
-        self.in_flight = None;
+        let (_, stop, answer) = self.in_flight.take().expect("a read is under way");
         match result {
-            Ok(answer) => {
+            Ok(read) => {
+                if read.profile == TypedProfile::Reading {
+                    self.profiling = Some((stop, answer));
+                }
+                let answer = read;
                 // `edit` stops the read of any text it leaves, so an answer is
                 // to the line's text, and a refusal of earlier text goes: that
                 // text is read again when the line comes back to it
@@ -504,10 +569,86 @@ impl TypedReads {
                 debug_assert_eq!(answer.text, self.text);
                 self.refused = None;
                 self.shown = Some(answer);
+                // A profile quick enough to be sent already is taken now.
+                self.poll_profile();
             }
             Err(refused) => self.refused = Some(refused),
         }
         true
+    }
+
+    /// Take the profile of the shown answer's rows off the worker, if it has
+    /// been sent. True when it was.
+    fn poll_profile(&mut self) -> bool {
+        let Some((_, answer)) = &self.profiling else {
+            return false;
+        };
+        let profile = match answer.try_recv() {
+            Ok(Landed::Profile(profile)) => profile,
+            Ok(Landed::Read(_)) => unreachable!("one read per worker"),
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                TypedProfile::Failed("the profile's read stopped without an answer".to_string())
+            }
+        };
+        self.profiling = None;
+        if let Some(shown) = self.shown.as_mut() {
+            shown.profile = profile;
+        }
+        true
+    }
+
+    /// Stop the profile under way. The shown answer says its profile was
+    /// stopped, and [`Self::profile_again`] profiles its rows again when the
+    /// text comes back to it.
+    fn stop_profiling(&mut self) {
+        if let Some((stop, _)) = self.profiling.take() {
+            stop.stop();
+            if let Some(shown) = self.shown.as_mut() {
+                if shown.profile == TypedProfile::Reading {
+                    shown.profile = TypedProfile::Failed(PROFILE_STOPPED.to_string());
+                }
+            }
+        }
+    }
+
+    /// When the text is back to the shown answer's and that answer's profile
+    /// was stopped by an edit, profile its rows again on a worker: the page
+    /// stands, so only the profile is read.
+    fn profile_again(&mut self) {
+        let Some(shown) = self.shown.as_mut() else {
+            return;
+        };
+        if shown.text != self.text
+            || shown.profile != TypedProfile::Failed(PROFILE_STOPPED.to_string())
+        {
+            return;
+        }
+        shown.profile = TypedProfile::Reading;
+        let stop = PreviewStop::default();
+        let (send, answer) = channel();
+        let (source, text, hooks, wake) = (
+            self.source.clone(),
+            self.text.clone(),
+            self.hooks.clone(),
+            self.wake.clone(),
+        );
+        let stopped = stop.clone();
+        std::thread::spawn(move || {
+            hooks.read_inside(|| {
+                let profile = profile_rows(&source, profile_of(&source, &text), &stopped)?;
+                let _ = send.send(Landed::Profile(profile));
+                wake();
+                Some(())
+            });
+        });
+        self.profiling = Some((stop, answer));
+    }
+
+    /// Whether the shown answer's rows are being profiled.
+    #[must_use]
+    pub const fn profiling(&self) -> bool {
+        self.profiling.is_some()
     }
 
     /// The last answer whose rows read, whatever the text is now.
@@ -543,6 +684,7 @@ impl TypedReads {
         if let Some((_, stop, _)) = self.in_flight.take() {
             stop.stop();
         }
+        self.stop_profiling();
         self.edited = None;
     }
 
@@ -597,32 +739,70 @@ pub fn spawn_row_count(
     answer
 }
 
+/// The read that makes `text`'s rows as a table of `source`: the steps it
+/// reads and theirs, then the statement as a step of its own. A statement
+/// DuckDB cannot parse is read after no step.
+fn profile_of(source: &TypedSource, text: &str) -> ProfileOf {
+    let mut chain = match statement_reading(text) {
+        Ok(reading) => source.chain_reading(&reading.tables),
+        Err(_) => Vec::new(),
+    };
+    let table = free_step_name(&source.root_table, &chain);
+    chain.push((table.clone(), PreviewOp::Statement(text.to_string())));
+    let (root, chain) = source.read_over(chain);
+    ProfileOf { root, chain, table }
+}
+
+/// **Profile every row a statement returns**, the table `of` makes, on a
+/// connection of its own under the preview's limits, leaving out the columns
+/// the applied grid hides. `None` when it was stopped.
+fn profile_rows(source: &TypedSource, of: ProfileOf, stop: &PreviewStop) -> Option<TypedProfile> {
+    let hidden = source.raw_columns();
+    match preview_profile_stoppable(
+        &source.data,
+        source.reader,
+        &of.root,
+        &of.chain,
+        &of.table,
+        PREVIEW_FILE_LIMIT_BYTES,
+        PREVIEW_DEADLINE,
+        stop,
+    ) {
+        Ok((_, columns)) => Some(TypedProfile::Read(
+            columns
+                .iter()
+                .filter(|column| !hidden.contains(&column.name))
+                .map(crate::one_step::facts_of_column)
+                .collect(),
+        )),
+        Err(PreviewRefusal::Superseded) => None,
+        Err(refusal) => Some(TypedProfile::Failed(refusal.to_string())),
+    }
+}
+
 /// One read of `text` against `source`: its reading, its page, arc's
-/// reading, and the filter's count, checking `stop` between them. `None` when
-/// it was stopped.
+/// reading, and the filter's count, checking `stop` between them, with what
+/// the worker profiles once the answer is sent when the page read. `None`
+/// when it was stopped.
 ///
 /// The statement is parsed first, here on the worker, so its page is read
 /// after only the steps it reads and theirs. A statement DuckDB cannot parse
 /// is read after no step, and its preview refuses it in DuckDB's words.
-fn read_typed(source: &TypedSource, text: &str, stop: &PreviewStop) -> Option<TypedResult> {
+fn read_typed(
+    source: &TypedSource,
+    text: &str,
+    stop: &PreviewStop,
+) -> Option<(TypedResult, Option<ProfileOf>)> {
     let parsed = statement_reading(text);
     if stop.is_stopped() {
         return None;
     }
-    let mut chain = match &parsed {
-        Ok(reading) => source.chain_reading(&reading.tables),
-        Err(_) => Vec::new(),
-    };
-    chain.push((
-        free_step_name(&source.root_table, &chain),
-        PreviewOp::Statement(text.to_string()),
-    ));
-    let (root, chain) = source.read_over(chain);
+    let of = profile_of(source, text);
     let page = match preview_first_page_stoppable(
         &source.data,
         source.reader,
-        &root,
-        &chain,
+        &of.root,
+        &of.chain,
         PREVIEW_ROWS,
         PREVIEW_FILE_LIMIT_BYTES,
         PREVIEW_DEADLINE,
@@ -632,7 +812,7 @@ fn read_typed(source: &TypedSource, text: &str, stop: &PreviewStop) -> Option<Ty
             crate::data_grid::page_of_hiding(&batches, &source.shown, &source.raw_columns())
         }
         Err(PreviewRefusal::Superseded) => return None,
-        Err(refusal) => return Some(Err((text.to_string(), refusal.to_string()))),
+        Err(refusal) => return Some((Err((text.to_string(), refusal.to_string())), None)),
     };
     if stop.is_stopped() {
         return None;
@@ -697,14 +877,18 @@ fn read_typed(source: &TypedSource, text: &str, stop: &PreviewStop) -> Option<Ty
         }
         _ => (None, None),
     };
-    Some(Ok(TypedAnswer {
-        text: text.to_string(),
-        page,
-        reading,
-        recognised,
-        filter_rows,
-        filter_page,
-    }))
+    Some((
+        Ok(TypedAnswer {
+            text: text.to_string(),
+            page,
+            reading,
+            recognised,
+            filter_rows,
+            filter_page,
+            profile: TypedProfile::Reading,
+        }),
+        Some(of),
+    ))
 }
 
 /// A table name for the typed statement's own step that neither the root

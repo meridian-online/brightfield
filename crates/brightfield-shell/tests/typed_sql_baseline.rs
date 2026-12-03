@@ -2,7 +2,8 @@
 //!
 //! The palette pair is the statement form over the housing file: the card
 //! with no scrim, standing over the map pane, and the grid previewing the
-//! statement's first page under the preview label. The spine pair is the same
+//! statement's first page under the preview label, with the column band of
+//! the statement's own rows. The spine pair is the same
 //! statement kept with Cmd+Enter: its step and table at the foot of the
 //! Protocol with the not-recorded dot, and its table in the grid.
 //!
@@ -84,12 +85,12 @@ fn script(keep: bool) -> Vec<Vec<egui::Event>> {
 }
 
 /// Whether the window has nothing on a worker that the picture waits for:
-/// the statement on the form has been answered, each kept statement's rows
-/// have been counted, the grid's preview has been read, and the columns of
+/// the statement on the form has been answered and its rows profiled for the
+/// grid's column band, each kept statement's rows have been counted, the grid's preview has been read, and the columns of
 /// the table the inspector describes have been read.
 fn settled(app: &MeridianApp) -> bool {
     if app.typed_statement().is_some() {
-        return app.typed_said().is_some();
+        return app.typed_said().is_some() && !app.typed_profile_pending();
     }
     app.chart_doc()
         .typed_steps()
