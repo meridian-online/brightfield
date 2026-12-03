@@ -14945,7 +14945,7 @@ impl MeridianApp {
         if let Some(step) = self.making_grid_step() {
             return Some(step);
         }
-        let Some(Overlay::Statement(card)) = &self.overlay else {
+        let Some(Overlay::Statement(_)) = &self.overlay else {
             return None;
         };
         let answer = self.typed.as_ref()?.shown()?;
@@ -14992,6 +14992,17 @@ impl MeridianApp {
         }
         self.typed_where_in_grid = None;
         self.charts.doc.clear_typed_where();
+        // These rows draw a band, so a profile stopped while nothing drew one
+        // is read again.
+        if answer.profile == crate::typed_sql::TypedProfile::Stopped {
+            if let Some(typed) = self.typed.as_mut() {
+                typed.profile_if_stopped();
+            }
+        }
+        let Some(Overlay::Statement(card)) = &self.overlay else {
+            return None;
+        };
+        let answer = self.typed.as_ref()?.shown()?;
         let step = self.kept_name(answer, card.replacing());
         if self.typed_in_grid.as_deref() != Some(answer.text.as_str())
             || self.charts.doc.grid_preview().is_none()

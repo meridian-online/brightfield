@@ -689,6 +689,12 @@ impl TypedReads {
         self.stop_profiling();
     }
 
+    /// Profile the shown answer's rows again when their profile was stopped
+    /// and the answer is the text's: a view that draws the band wants it.
+    pub(crate) fn profile_if_stopped(&mut self) {
+        self.profile_again();
+    }
+
     /// Whether the shown answer's rows are being profiled.
     #[must_use]
     pub const fn profiling(&self) -> bool {
