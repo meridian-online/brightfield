@@ -104,7 +104,7 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
     let Some((mut raw, unknown)) = stand_in_text(dir) else {
         return Err(refused);
     };
-    point_sql_at(&mut raw, dir);
+    let pointed = point_sql_at(&mut raw, dir);
     let text = serde_yaml::to_string(&raw).map_err(Error::from)?;
     let scratch = tempfile::tempdir().map_err(|source| Error::FileRead {
         path: std::env::temp_dir(),
@@ -113,6 +113,23 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
     let copy = scratch.path().join(MANIFEST_FILENAME);
     std::fs::write(&copy, text).map_err(|source| Error::FileRead { path: copy, source })?;
     let mut reading = arc::spec::read_protocol(scratch.path(), options)?;
+    // arc names a SQL file it could not read by the path it was given: put back the path in the
+    // Protocol's folder, which the spine matches its warnings on.
+    let as_written = |text: &mut String| {
+        for (path, file) in &pointed {
+            *text = text.replace(path.as_str(), file);
+        }
+    };
+    reading.warnings.iter_mut().for_each(as_written);
+    for statement in reading
+        .steps
+        .iter_mut()
+        .flat_map(|s| s.statements.iter_mut())
+    {
+        if let Some(unread) = statement.unread.as_mut() {
+            as_written(unread);
+        }
+    }
     for step in &mut reading.steps {
         let Some(u) = unknown.iter().find(|u| u.step == step.name) else {
             continue;
@@ -196,15 +213,21 @@ fn stand_in_step(step: &mut Mapping) -> Option<Unknown> {
     })
 }
 
-/// Name each SQL file of the manifest `raw` by its path in `dir`, so arc reads it from there.
-fn point_sql_at(raw: &mut Value, dir: &Path) {
+/// Name each SQL file of the manifest `raw` by its path in `dir`, so arc reads it from there, and
+/// answer each path given with the file as written, longest path first.
+fn point_sql_at(raw: &mut Value, dir: &Path) -> Vec<(String, String)> {
+    let mut pointed = Vec::new();
     for step in steps_mut(raw) {
         for key in SQL_KEYS {
             if let Some(Value::String(file)) = step.get_mut(*key) {
-                *file = dir.join(&*file).to_string_lossy().into_owned();
+                let path = dir.join(&*file).to_string_lossy().into_owned();
+                pointed.push((path.clone(), std::mem::replace(file, path)));
             }
         }
     }
+    // A path that begins another is put back after it, so it does not cut the longer one short.
+    pointed.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    pointed
 }
 
 /// Give each stand-in step of `manifest` its operator and `with:` block again.

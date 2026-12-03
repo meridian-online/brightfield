@@ -678,3 +678,33 @@ fn an_unknown_operator_is_named_ahead_of_an_earlier_step_beyond_the_edition() {
         assert_eq!(b.reason, Reason::UnknownOperator("geocode@1".into()));
     }
 }
+
+/// A SQL file the stand-in read could not find is named by its path in the Protocol's folder, as
+/// arc names it in a Protocol with no unknown operator, so the spine can say the file is absent.
+#[test]
+fn a_missing_sql_file_beside_an_unknown_operator_is_named_as_written() {
+    let dir = protocol(
+        "unknown_operator_missing_sql",
+        "name: missing\nengine: duckdb\nsteps:\n  - name: places\n    sql: sql/places.sql\n  - name: geocode_places\n    op: geocode@1\n",
+        &[],
+    );
+    let reading = brightfield_shell::unknown_operator::read_protocol(
+        &dir,
+        &arc::spec::ReadOptions::default(),
+    )
+    .expect("arc reads it with the step stood in");
+    assert!(
+        reading
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("could not read sql/places.sql: ")),
+        "{:?}",
+        reading.warnings
+    );
+    let folder = dir.to_string_lossy();
+    assert!(
+        !reading.warnings.iter().any(|w| w.contains(folder.as_ref())),
+        "{:?}",
+        reading.warnings
+    );
+}
