@@ -4583,6 +4583,10 @@ pub struct MeridianApp {
     /// The recorded step whose model file was last read for the Editor, with its text, or `None`
     /// for a file that did not read ([`Self::step_sql_in_front`]).
     step_sql_read: Option<(String, Option<String>)>,
+    /// The last step a Save or Run recorded the grid's view as, once the view is recorded whole:
+    /// the table [`Self::adopt_saved_protocol`] puts in the grid, so the rows the view showed stay
+    /// on screen as that step's.
+    view_recorded_as: Option<String>,
     /// The text of the answer whose filter the grid previews on the loaded
     /// table ([`ChartDoc::preview_typed_where`]), so a frame hands the preview
     /// over when a new answer is read rather than each time it draws.
@@ -5219,6 +5223,7 @@ impl MeridianApp {
             typed_in_grid: None,
             operation: operation_host::OperationHost::new(),
             step_sql_read: None,
+            view_recorded_as: None,
             typed_where_in_grid: None,
             typed_counts: Vec::new(),
             overlay_keys: OverlayKeys::from_registry(),
@@ -22070,6 +22075,10 @@ impl MeridianApp {
             self.charts.doc.mark_grid_order_recorded();
             recorded.push(name);
         }
+        // The view is recorded whole, so the grid goes on to the last step it was recorded as.
+        if self.charts.doc.grid_condition_held().is_none() {
+            self.view_recorded_as = recorded.last().cloned();
+        }
         Ok(recorded)
     }
 
@@ -22171,8 +22180,15 @@ impl MeridianApp {
     /// Run go on writing the load and running the folder, and the charts stay
     /// on the load's table. The ledger rail takes the default a Protocol of
     /// several steps opens with, and the newest step arc recorded is selected.
+    ///
+    /// A grid view recorded whole leaves its last step's table in the grid, as
+    /// opening the Protocol again puts it there
+    /// ([`Self::front_the_last_recorded_step`]): the rows the view showed stay
+    /// on screen, now the step's, rather than the grid going back to the whole
+    /// table.
     fn adopt_saved_protocol(&mut self) {
         self.step_sql_read = None;
+        let view_recorded_as = self.view_recorded_as.take();
         let Some(source) = self.protocol.doc.model.source().cloned() else {
             return;
         };
@@ -22199,6 +22215,14 @@ impl MeridianApp {
                 self.hold_moved_node(false);
                 if let Some(newest) = newest {
                     self.protocol.doc.model.select_step_table(&newest);
+                }
+                if let Some(node) = view_recorded_as
+                    .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
+                {
+                    self.canvas_holds = CanvasHolds::View {
+                        node,
+                        view: NodeView::Grid,
+                    };
                 }
                 self.apply_rail_defaults();
                 self.say_folder_refused();
