@@ -12438,7 +12438,8 @@ impl MeridianApp {
     /// live standalone chart to show its rows beside, a table's grid with a
     /// chart that reads it, or a chart whose rows the split would open. What
     /// [`Self::split_canvas`] does, asked without doing it, so Split is greyed
-    /// with its sentence wherever it would change nothing.
+    /// with its sentence over the graph
+    /// (`the_protocol_palette_greys_split_over_the_graph_with_its_sentence`).
     fn canvas_splits(&self) -> bool {
         if self.standalone_chart_can_split() || self.split_partner().is_some() {
             return true;
