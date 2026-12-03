@@ -62,7 +62,8 @@
 //! exists to reject, and at crosswalk scale it is the first thing that would
 //! fall over.
 //!
-//! **A scroll never waits on a read.** Once the screen comes within
+//! **A scroll is drawn from rows already read** (`tests/grid_fast_scroll.rs`
+//! holds it over the housing Parquet). Once the screen comes within
 //! three quarters of the margin of an edge of the held window, the next window
 //! is read on a worker thread through a second connection
 //! ([`brightfield_engine::Session::region_reader`]) and held when it lands, so

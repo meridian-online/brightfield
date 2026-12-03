@@ -2315,7 +2315,7 @@ impl Session {
     /// The SQL [`Self::execute_step_rows_window_view`] runs for the same
     /// arguments, for a reader on another connection
     /// ([`Self::region_reader`]) to run off the UI thread: the grid reads the
-    /// window ahead of a scroll this way, so the frame never waits on it.
+    /// window ahead of a scroll this way, so the frame does not wait on it.
     ///
     /// # Errors
     ///
