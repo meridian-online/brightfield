@@ -665,9 +665,14 @@ impl TypedReads {
         let stopped = stop.clone();
         let held = Arc::clone(&self.profiles_held);
         std::thread::spawn(move || {
-            if let Some(profile) = hooks
-                .read_inside(|| profile_rows(&source, profile_of(&source, &text), &held, &stopped))
-            {
+            if let Some(profile) = hooks.read_inside(|| {
+                profile_rows(
+                    &source,
+                    profile_of(&source, &text, statement_reading(&text).as_ref()),
+                    &held,
+                    &stopped,
+                )
+            }) {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
             }
@@ -683,8 +688,9 @@ impl TypedReads {
     }
 
     /// Stop the profile of the shown answer's rows when nothing will draw it,
-    /// so it holds no preview gate: the text is not profiled again until an
-    /// edit leaves it and comes back.
+    /// so it holds no preview gate. The rows are profiled again when a view
+    /// that draws the band asks ([`Self::profile_if_stopped`]), or when an
+    /// edit leaves the text and comes back.
     pub(crate) fn stop_unwanted_profile(&mut self) {
         self.stop_profiling();
     }
@@ -790,10 +796,15 @@ pub fn spawn_row_count(
 }
 
 /// The read that makes `text`'s rows as a table of `source`: the steps it
-/// reads and theirs, then the statement as a step of its own. A statement
-/// DuckDB cannot parse is read after no step.
-fn profile_of(source: &TypedSource, text: &str) -> ProfileOf {
-    let mut chain = match statement_reading(text) {
+/// reads and theirs, then the statement as a step of its own. `reading` is
+/// the statement's parse; a statement DuckDB cannot parse is read after no
+/// step.
+fn profile_of<E>(
+    source: &TypedSource,
+    text: &str,
+    reading: Result<&StatementReading, E>,
+) -> ProfileOf {
+    let mut chain = match reading {
         Ok(reading) => source.chain_reading(&reading.tables),
         Err(_) => Vec::new(),
     };
@@ -858,7 +869,7 @@ fn read_typed(
     if stop.is_stopped() {
         return None;
     }
-    let of = profile_of(source, text);
+    let of = profile_of(source, text, parsed.as_ref());
     let page = match preview_first_page_stoppable(
         &source.data,
         source.reader,
