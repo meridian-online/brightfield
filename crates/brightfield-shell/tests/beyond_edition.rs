@@ -662,3 +662,19 @@ fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine()
         "the Run names the step and a newer Brightfield: {raised:?}"
     );
 }
+
+/// A Protocol with a command step before a step whose operator this Brightfield does not know is
+/// named for the operator, in the managed edition too: the full edition would not run it either.
+#[test]
+fn an_unknown_operator_is_named_ahead_of_an_earlier_step_beyond_the_edition() {
+    let dir = protocol(
+        "command_then_unknown_operator",
+        "name: mixed\nengine: duckdb\nsteps:\n  - name: clean\n    command: uv run clean.py\n  - name: geocode_places\n    op: geocode@1\n",
+        &[],
+    );
+    for edition in [Edition::Managed, Edition::Full] {
+        let b = beyond_edition::of_folder(&dir, edition).expect("a step is found");
+        assert_eq!(b.step, "geocode_places", "{edition:?}");
+        assert_eq!(b.reason, Reason::UnknownOperator("geocode@1".into()));
+    }
+}

@@ -31079,23 +31079,16 @@ fn classify_protocol_run_outcome(
         ProtocolRunFailureKind::StepFailed
     } else if finished.record.is_none() {
         if dir.join("arcform.yaml").is_file() {
-            match brightfield_protocol::Manifest::load(dir) {
-                Err(_) => ProtocolRunFailureKind::ManifestInvalid,
-                Ok(manifest) => {
-                    if crate::beyond_edition::beyond_edition(
-                        dir,
-                        &manifest,
-                        crate::edition::current(),
-                    )
-                    .is_some()
-                    {
-                        ProtocolRunFailureKind::EditionRefused
-                    } else if crate::trust::revoked_and_untrusted(dir) {
-                        ProtocolRunFailureKind::Untrusted
-                    } else {
-                        ProtocolRunFailureKind::RunnerError
-                    }
-                }
+            // Asked first, as it reads past a step whose operator arc does not know, which arc's
+            // own load refuses: a Protocol held back for that is refused, not malformed.
+            if crate::beyond_edition::of_folder(dir, crate::edition::current()).is_some() {
+                ProtocolRunFailureKind::EditionRefused
+            } else if brightfield_protocol::Manifest::load(dir).is_err() {
+                ProtocolRunFailureKind::ManifestInvalid
+            } else if crate::trust::revoked_and_untrusted(dir) {
+                ProtocolRunFailureKind::Untrusted
+            } else {
+                ProtocolRunFailureKind::RunnerError
             }
         } else {
             ProtocolRunFailureKind::RunnerError

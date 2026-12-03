@@ -148,10 +148,18 @@ pub fn of_folder(dir: &Path, edition: Edition) -> Option<BeyondEdition> {
 }
 
 /// The first step of `manifest`, a Protocol in `dir`, that `edition` cannot run: its steps in
-/// order, then its hooks. `dir` is where its steps' SQL files are read from.
+/// order, then its hooks. A step whose operator this Brightfield does not know is named ahead of
+/// any other, since no edition of this Brightfield runs it, and the band then sends the analyst to
+/// a newer one rather than to the full edition
+/// (`an_unknown_operator_is_named_ahead_of_an_earlier_step_beyond_the_edition`). `dir` is where
+/// its steps' SQL files are read from.
 #[must_use]
 pub fn beyond_edition(dir: &Path, manifest: &Manifest, edition: Edition) -> Option<BeyondEdition> {
-    every_step_beyond(dir, manifest, edition).into_iter().next()
+    let every = every_step_beyond(dir, manifest, edition);
+    match every.iter().position(BeyondEdition::wants_newer) {
+        Some(at) => every.into_iter().nth(at),
+        None => every.into_iter().next(),
+    }
 }
 
 /// The steps of `manifest`, a Protocol in `dir`, that `edition` cannot run, in the order
