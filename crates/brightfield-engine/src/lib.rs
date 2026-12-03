@@ -447,8 +447,9 @@ pub struct LoadOptions {
     /// Shutting acquisition app-wide would be the wrong reading twice over.
     /// The full edition may load any DuckDB extension, so a spec using
     /// `spatial` there must still draw; and the managed edition already
-    /// acquires nothing on any connection, through [`Extensions::BuiltIn`], so
-    /// it needs no help from this field. Giving a composition session the
+    /// refuses an install on each connection through [`Extensions::BuiltIn`],
+    /// as `managed_refuses_install_and_load_of_anything_else` holds, so it
+    /// needs no help from this field. Giving a composition session the
     /// bundle would only make `INSTALL spatial` fail on it.
     pub type_source: Option<semantic::TypeSourceSpec>,
     /// Labels already settled, column name to label: one an analyst accepted,
