@@ -6272,7 +6272,9 @@ impl MeridianApp {
     ///
     /// With no condition, the band describes the whole table again. A read
     /// that cannot be made (a file over the preview's size, a condition
-    /// DuckDB refuses) leaves the band on the whole table's figures.
+    /// DuckDB refuses, a read that runs out of time) leaves the band on the
+    /// whole table's figures, and is not read again until the condition or
+    /// the file changes.
     fn follow_grid_condition(&mut self, ctx: &egui::Context) {
         let condition = self
             .charts
@@ -6300,11 +6302,14 @@ impl MeridianApp {
         ));
         key.table = GRID_ROWS_TABLE.to_string();
         let hooks = self.charts.doc.preview_hooks().beside_the_grid();
+        // Asked as the inspector asks, once per frame for what it shows: a
+        // refusal that may pass, such as running out of time, is read again
+        // only when the condition or the file changes, not on every frame.
         match self.charts.grid_rows_profiles.read_profiles(
             key,
             &source,
             &hooks,
-            false,
+            true,
             Some(ctx.clone()),
         ) {
             PreviewProfilesRead::Read(table) => {
@@ -16872,11 +16877,6 @@ impl MeridianApp {
         }
     }
 
-    /// The count clause the status band's right end carries beside `idle` or
-    /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
-    ///
-    /// Chosen from what the canvas holds so a grid view of one table does not
-    /// inherit a stale row count from a chart composed over another table.
     /// The count the status band's trailing entry opens with this frame, such
     /// as `8,831 of 16,640 rows` — a test hook, since the band's text is
     /// painted rather than kept.
@@ -16886,6 +16886,11 @@ impl MeridianApp {
         self.status_count(self.graph_on_canvas())
     }
 
+    /// The count clause the status band's right end carries beside `idle` or
+    /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
+    ///
+    /// Chosen from what the canvas holds so a grid view of one table does not
+    /// inherit a stale row count from a chart composed over another table.
     fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
         if graph_on_canvas {
             return Some(self.protocol.doc.model.graph_counts());
