@@ -1752,6 +1752,13 @@ impl<'a> EngineRows<'a> {
         self.cache.error.as_deref()
     }
 
+    /// Whether a window is being read ahead on a worker and has not been held
+    /// yet: [`RowSource::prepare`] holds it on the first call after it lands.
+    #[must_use]
+    pub const fn reading_ahead(&self) -> bool {
+        self.cache.ahead.is_some()
+    }
+
     /// Hold the page a read ahead brought back, if it has landed. With
     /// `wait`, block until it does. Whether a page was taken.
     ///

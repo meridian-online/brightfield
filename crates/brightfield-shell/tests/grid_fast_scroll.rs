@@ -9,10 +9,16 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use brightfield_engine::coordinator::Coordinator;
+use brightfield_engine::RowsView;
 use brightfield_shell::app::ChartDoc;
-use brightfield_shell::data_grid::DataGridItem;
+use brightfield_shell::data_grid::{
+    DataGridItem, EngineRows, GridCache, RowSource, Shown, PAGE_PAD,
+};
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::LiveDashboard;
+use brightfield_spec::analysis::analyse_spec;
+use brightfield_spec::{parse_spec, Format};
 use brightfield_workbench::{Item, ItemCtx, PaneKey};
 
 /// One frame at 60 Hz, the pace a window draws at.
@@ -201,5 +207,53 @@ fn a_fast_wheel_down_the_housing_grid_never_waits_and_shows_every_value() {
     assert!(
         item.waits() > waits_before,
         "the jump outran the held window and was read on a frame"
+    );
+}
+
+/// The same scroll, one step at a time, with each read ahead let land before
+/// the next step: whatever the machine's pace, a scroll that moves twenty rows
+/// a step down nearly 5,000 rows crosses the held window about ten times, and
+/// is served from rows read ahead every time.
+#[test]
+fn each_window_a_scroll_reaches_was_read_ahead_of_it() {
+    let parsed = parse_spec(&housing_spec(), Format::Yaml).expect("parse");
+    let analysis = analyse_spec(&parsed.spec).expect("analyse");
+    let coordinator = Coordinator::load(parsed.spec, analysis, None).expect("load");
+    let session = coordinator.session();
+    let view = RowsView::default();
+    let shown = Shown::new();
+    let mut cache = GridCache::default();
+    let mut rows = EngineRows::new(session, 1, 0, 0, &view, &shown, &mut cache);
+    let mut read_ahead = 0;
+    let mut top = 0;
+    while top < 5_000 {
+        let visible = top..top + 40;
+        rows.prepare(visible.clone());
+        if rows.reading_ahead() {
+            read_ahead += 1;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while rows.reading_ahead() {
+                assert!(Instant::now() < deadline, "the read ahead never landed");
+                std::thread::sleep(Duration::from_millis(2));
+                rows.prepare(visible.clone());
+            }
+        }
+        assert!(
+            (0..rows.columns().len()).all(|col| rows.cell_text(visible.end - 1, col).is_some()),
+            "row {} is held with its values",
+            visible.end - 1
+        );
+        top += 20;
+    }
+    assert!(rows.error().is_none(), "{:?}", rows.error());
+    drop(rows);
+    assert!(
+        read_ahead >= 5_000 / (2 * PAGE_PAD as usize),
+        "the scroll read ahead only {read_ahead} times"
+    );
+    assert_eq!(
+        cache.waits(),
+        0,
+        "a step reached rows that had not been read ahead of it"
     );
 }
