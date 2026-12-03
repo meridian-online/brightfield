@@ -28949,7 +28949,16 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
             Some(label) => brightfield_engine::SemanticType::Labelled {
                 label: label.clone(),
                 confidence: 1.0,
-                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+                // The facts carry the invalid count, not the sample it was
+                // read from, so it stands for a check of every value.
+                check: if column.invalid > 0 {
+                    brightfield_engine::semantic::ValueCheck::Checked {
+                        checked: column.rows.saturating_sub(column.nulls),
+                        failed: column.invalid,
+                    }
+                } else {
+                    brightfield_engine::semantic::ValueCheck::NoConstraint
+                },
             },
             None => brightfield_engine::SemanticType::NotAsked,
         },
@@ -28982,8 +28991,6 @@ fn band_stats_and_range(profile: &brightfield_engine::ColumnProfile) -> BandRang
         .map(|moments| crate::column_header::BandStats {
             mean: moments.mean,
             mean_text: format!("mean {}", val("mean")),
-            nulls: profile.nulls,
-            nulls_text: String::new(),
             median: moments.median,
             median_text: format!("median {}", val("median")),
             sd: moments.sd,
@@ -29034,8 +29041,8 @@ fn band_drawn_of_receipt(
         cell,
         clip,
         extent: crate::receipt::receipt_extent(),
-        valid: profile.non_null,
-        invalid: 0,
+        valid: crate::receipt::valid_values(profile),
+        invalid: crate::receipt::invalid_values(profile),
         missing: profile.nulls,
         validity: valid_rect,
         segments: [egui::Rect::NOTHING; 3],
@@ -29081,8 +29088,8 @@ fn band_drawn_of_list_line(
         cell: line.line_rect,
         clip,
         extent: line.line_rect.height(),
-        valid: profile.non_null,
-        invalid: 0,
+        valid: crate::receipt::valid_values(profile),
+        invalid: crate::receipt::invalid_values(profile),
         missing: profile.nulls,
         validity: line.valid_rect,
         segments: [egui::Rect::NOTHING; 3],
@@ -31723,6 +31730,7 @@ plot:
             coordinate: false,
             rows: 50,
             nulls: 5,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,
@@ -31835,6 +31843,7 @@ plot:
             coordinate: true,
             rows: 10,
             nulls: 0,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,
