@@ -136,8 +136,8 @@ pub fn type_label(profile: &ColumnProfile) -> &str {
 ///
 /// FineType checks a bounded sample of a labelled column's values against the
 /// type's own constraint ([`brightfield_engine::semantic::FinetypeBundle::CHECK_ROWS`]),
-/// so the count is that sample's failure rate carried over to every non-null
-/// value, and at least one when any checked value failed. A column whose values
+/// so the count is that sample's failure rate carried over to the column's
+/// non-null values, and at least one when any checked value failed. A column whose values
 /// nothing checked (no FineType type, a type with no constraint, a label given
 /// rather than asked) has none: nothing says its values are wrong.
 #[must_use]
