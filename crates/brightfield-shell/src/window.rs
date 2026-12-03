@@ -3241,6 +3241,25 @@ impl Restricted {
         }
     }
 
+    /// What a greyed Run says over this Protocol: the step that holds it back and why, or, when
+    /// nothing but trust does, that it needs trusting. `{command}` stands for the command's label.
+    #[must_use]
+    pub fn run_refused(&self) -> String {
+        match &self.beyond {
+            Some(beyond) => {
+                let why = crate::beyond_edition::sentence(beyond);
+                let mut chars = why.chars();
+                let why = chars.next().map_or_else(String::new, |first| {
+                    first.to_lowercase().chain(chars).collect()
+                });
+                format!("This Protocol is restricted: {why}")
+            }
+            None => brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted)
+                .default_sentence()
+                .to_string(),
+        }
+    }
+
     /// Whether the band offers Trust: not when the Protocol is held for a step this edition cannot
     /// run, which trust would not let run.
     #[must_use]
@@ -13828,6 +13847,17 @@ impl MeridianApp {
             instead.push((
                 brightfield_keys::Need::Condition(Condition::RowsFitASheet),
                 format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+            ));
+        }
+
+        // A restricted Protocol is one Run has nothing it may act on, so Run
+        // greys for the restriction's reason: the step this edition or this
+        // Brightfield cannot run, or the trust it lacks. The sentence for a
+        // window holding no Protocol would send the analyst to open one.
+        if let Some(restricted) = &self.restricted {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::ProtocolToRun),
+                restricted.run_refused(),
             ));
         }
 

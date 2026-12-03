@@ -447,6 +447,13 @@ fn a_trusted_protocol_beyond_the_edition_opens_restricted_in_the_window() {
         "{said}"
     );
     assert!(!restricted.offers_trust(), "trust would not lift it");
+    assert_eq!(
+        app.availability_of("run-protocol")
+            .as_ref()
+            .and_then(brightfield_keys::Availability::missing),
+        Some("This Protocol is restricted: step clean runs uv, which this edition can't run."),
+        "a greyed Run names the step that holds it back"
+    );
     assert!(
         !app.run_protocol(&ctx),
         "a Protocol beyond the edition does not run"
@@ -639,6 +646,16 @@ fn a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine()
         .collect();
     steps.dedup();
     assert_eq!(steps, ["places", "geocode_places", "summary"]);
+    assert_eq!(
+        app.availability_of("run-protocol")
+            .as_ref()
+            .and_then(brightfield_keys::Availability::missing),
+        Some(
+            "This Protocol is restricted: step geocode_places uses the operator geocode@1, which \
+             this Brightfield does not know, though a newer one may."
+        ),
+        "a greyed Run names the step that holds it back"
+    );
     assert!(
         !app.run_protocol(&ctx),
         "a Protocol with an unknown operator does not run"

@@ -851,6 +851,14 @@ fn an_untrusted_hand_written_protocol_records_nothing() {
         }
     }
     assert_eq!(
+        win.app
+            .availability_of("run-protocol")
+            .as_ref()
+            .and_then(brightfield_keys::Availability::missing),
+        Some("Run needs the Protocol trusted: trust it from the band over its canvas."),
+        "a greyed Run asks for trust, not for a Protocol to be opened"
+    );
+    assert_eq!(
         win.app.unheld_grid_said(),
         Some(brightfield_shell::window::UNHELD_UNTRUSTED),
     );
