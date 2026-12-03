@@ -119,6 +119,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -361,6 +362,22 @@ pub enum TypedProfile {
     Failed(String),
 }
 
+impl TypedProfile {
+    /// Whether `self` and `other` are the same profile: the same columns read
+    /// (one read, so one allocation), both still reading, or the same reason.
+    /// Compared without the figures, so a `NaN` moment does not make a
+    /// profile differ from itself.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Read(a), Self::Read(b)) => Arc::ptr_eq(a, b),
+            (Self::Reading, Self::Reading) => true,
+            (Self::Failed(a), Self::Failed(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// What a worker sends back: the answer, or the text and why it was refused.
 type TypedResult = Result<TypedAnswer, (String, String)>;
 
@@ -401,6 +418,9 @@ pub struct TypedReads {
     /// them profiles them. Stopped by an edit as a read is, though not
     /// counted as a read the text moved past.
     profiling: Option<(PreviewStop, Receiver<Landed>)>,
+    /// While on, a worker waits before it profiles, until it is let go or
+    /// stopped: what a test holds a profile under way with.
+    profiles_held: Arc<AtomicBool>,
     shown: Option<TypedAnswer>,
     refused: Option<(String, String)>,
     started: usize,
@@ -425,6 +445,7 @@ impl TypedReads {
             edited: None,
             in_flight: None,
             profiling: None,
+            profiles_held: Arc::default(),
             shown: None,
             refused: None,
             started: 0,
@@ -522,16 +543,25 @@ impl TypedReads {
             self.wake.clone(),
         );
         let stopped = stop.clone();
+        let held = Arc::clone(&self.profiles_held);
         std::thread::spawn(move || {
-            hooks.read_inside(|| {
-                let (result, profile_of) = read_typed(&source, &text, &stopped)?;
-                let _ = send.send(Landed::Read(Box::new(result)));
-                wake();
-                let profile = profile_rows(&source, profile_of?, &stopped)?;
+            let Some((result, profile_of)) =
+                hooks.read_inside(|| read_typed(&source, &text, &stopped))
+            else {
+                return;
+            };
+            let _ = send.send(Landed::Read(Box::new(result)));
+            wake();
+            // The gate is let go between the page and the profile, so another
+            // preview read waiting for it goes ahead of a long profile.
+            let Some(of) = profile_of else {
+                return;
+            };
+            if let Some(profile) = hooks.read_inside(|| profile_rows(&source, of, &held, &stopped))
+            {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
-                Some(())
-            });
+            }
         });
         self.in_flight = Some((self.text.clone(), stop, answer));
         self.started += 1;
@@ -634,15 +664,23 @@ impl TypedReads {
             self.wake.clone(),
         );
         let stopped = stop.clone();
+        let held = Arc::clone(&self.profiles_held);
         std::thread::spawn(move || {
-            hooks.read_inside(|| {
-                let profile = profile_rows(&source, profile_of(&source, &text), &stopped)?;
+            if let Some(profile) = hooks
+                .read_inside(|| profile_rows(&source, profile_of(&source, &text), &held, &stopped))
+            {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
-                Some(())
-            });
+            }
         });
         self.profiling = Some((stop, answer));
+    }
+
+    /// Hold every profile of this reader before it reads while `held`, so a
+    /// test can edit while a profile is under way.
+    #[doc(hidden)]
+    pub fn hold_profiles(&self, held: bool) {
+        self.profiles_held.store(held, Ordering::SeqCst);
     }
 
     /// Whether the shown answer's rows are being profiled.
@@ -755,8 +793,19 @@ fn profile_of(source: &TypedSource, text: &str) -> ProfileOf {
 
 /// **Profile every row a statement returns**, the table `of` makes, on a
 /// connection of its own under the preview's limits, leaving out the columns
-/// the applied grid hides. `None` when it was stopped.
-fn profile_rows(source: &TypedSource, of: ProfileOf, stop: &PreviewStop) -> Option<TypedProfile> {
+/// the applied grid hides, once `held` is off. `None` when it was stopped.
+fn profile_rows(
+    source: &TypedSource,
+    of: ProfileOf,
+    held: &AtomicBool,
+    stop: &PreviewStop,
+) -> Option<TypedProfile> {
+    while held.load(Ordering::SeqCst) {
+        if stop.is_stopped() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let hidden = source.raw_columns();
     match preview_profile_stoppable(
         &source.data,

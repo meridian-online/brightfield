@@ -14972,7 +14972,11 @@ impl MeridianApp {
                         self.typed_where_in_grid = None;
                     }
                 }
-            } else if self.typed_profile_in_grid.as_ref() != Some(&answer.profile) {
+            } else if !self
+                .typed_profile_in_grid
+                .as_ref()
+                .is_some_and(|p| p.same(&answer.profile))
+            {
                 // The rows' profile landed after them: the band takes it, and
                 // the cursor and a field being edited stay where they are.
                 let profile = answer.profile.clone();
@@ -14996,7 +15000,11 @@ impl MeridianApp {
                     .with_statistics(statistics);
             self.charts.doc.show_typed_preview(preview);
             self.typed_profile_in_grid = Some(profile);
-        } else if self.typed_profile_in_grid.as_ref() != Some(&answer.profile) {
+        } else if !self
+            .typed_profile_in_grid
+            .as_ref()
+            .is_some_and(|p| p.same(&answer.profile))
+        {
             // The rows' profile landed after them: the band takes it, and the
             // cursor stays where it is.
             let profile = answer.profile.clone();
