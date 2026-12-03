@@ -2005,9 +2005,16 @@ impl PreviewStatistics {
                     .iter()
                     .map(|preview| match loaded.get(&preview.column) {
                         Some(known) if known.storage == preview.storage => {
+                            // The loaded column's invalid count is of its own
+                            // rows: the statement's rows carry it at the same rate.
                             crate::one_step::ColumnFacts {
                                 rows: preview.rows,
                                 nulls: preview.nulls,
+                                invalid: crate::column_header::invalid_share_of(
+                                    known.invalid,
+                                    known.rows.saturating_sub(known.nulls),
+                                    preview.rows.saturating_sub(preview.nulls),
+                                ),
                                 min: preview.min.clone(),
                                 max: preview.max.clone(),
                                 moments: preview.moments.clone(),
@@ -3913,6 +3920,7 @@ mod tests {
         let mut labelled = column("age", "BIGINT", 100, 4);
         labelled.label = Some("representation.numeric.integer_number".to_string());
         labelled.leaf = "integer_number".to_string();
+        labelled.invalid = 48;
         let mut price = column("price", "DOUBLE", 100, 0);
         price.label = Some("representation.numeric.decimal_number".to_string());
         let loaded = ColumnBandFacts::new(&[labelled, price]);
@@ -3929,6 +3937,10 @@ mod tests {
         let age = facts.get("age").expect("age");
         assert_eq!((age.rows, age.nulls), (12, 1), "the typed rows' counts");
         assert_eq!(age.leaf, "integer_number", "the loaded column's label");
+        assert_eq!(
+            age.invalid, 5,
+            "48 of 96 values failed the type, carried to 11 at the same rate, not copied"
+        );
         assert_eq!(facts.get("price").expect("price").label, None);
         assert_eq!(facts.get("price").expect("price").leaf, "VARCHAR");
         assert_eq!(facts.get("n").expect("n").rows, 12);

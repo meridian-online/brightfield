@@ -520,7 +520,7 @@ impl ColumnBandFacts {
 /// the table, and the filtered rows carry no type source to check again, so
 /// the rate is what is known. A column with failures keeps at least one
 /// while any value remains, so the band still shows the type failed there.
-fn invalid_share_of(invalid: u64, had: u64, kept: u64) -> u64 {
+pub(crate) fn invalid_share_of(invalid: u64, had: u64, kept: u64) -> u64 {
     if invalid == 0 || had == 0 || kept == 0 {
         return 0;
     }
