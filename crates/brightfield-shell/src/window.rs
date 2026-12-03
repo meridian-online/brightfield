@@ -5832,8 +5832,24 @@ impl MeridianApp {
     /// a Save may not. A launch's restore, and a window holding unsaved work, report the folder in
     /// the banner and leave it to the next open or run to ask. In the full edition the banner names System Settings, since a grant there is not
     /// Brightfield's to make.
+    ///
+    /// A lay-out again (`Ask::Not`) reads the models again but no run, so the refusals the last
+    /// run reported stay in the banner until the next run lands; an open or a run landing
+    /// (`Ask::Now`) drops them, and a run landing notes its own after this call.
     fn say_refused(&mut self, ask: Ask) {
-        let was = std::mem::replace(&mut self.refused, self.protocol.doc.model.refusals());
+        let mut now = self.protocol.doc.model.refusals();
+        if ask == Ask::Not {
+            for run in self
+                .refused
+                .iter()
+                .filter(|r| r.during == crate::refusal::RefusedDuring::Run)
+            {
+                if now.iter().all(|r| r.path != run.path) {
+                    now.push(run.clone());
+                }
+            }
+        }
+        let was = std::mem::replace(&mut self.refused, now);
         // Printed once per path: a lay-out again after a run reads the same refusals.
         for refusal in self.refused.iter().filter(|r| !was.contains(r)) {
             eprintln!("refused access: {}", refusal.path.display());
