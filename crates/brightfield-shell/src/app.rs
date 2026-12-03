@@ -3470,6 +3470,16 @@ impl ChartDoc {
         column: &str,
         table: &[ColumnProfile],
     ) -> bool {
+        if self
+            .shelf_load
+            .as_ref()
+            .is_some_and(|l| l.row.is_none() && l.channel == channel && l.column == column)
+        {
+            // Its page is already loading, as a preview or kept: asked for
+            // again, as a chip still under the pointer after its click asks, it
+            // is not waited for.
+            return false;
+        }
         // A column kept while its page loads is part of the spec this one is
         // put on, so it lands first.
         self.settle_shelf_keep();
@@ -3484,14 +3494,6 @@ impl ChartDoc {
             // The cursor came back to the column drawn: a page loading for
             // another is not wanted.
             self.cancel_shelf_load();
-            return false;
-        }
-        if self
-            .shelf_load
-            .as_ref()
-            .is_some_and(|l| l.row.is_none() && l.channel == channel && l.column == column)
-        {
-            // Its page is already loading.
             return false;
         }
         let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
