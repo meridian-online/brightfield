@@ -31750,7 +31750,10 @@ plot:
         assert_eq!(crate::receipt::type_label(&fallback), "VARCHAR");
 
         col.invalid = 0;
-        assert_eq!(crate::receipt::valid_share_text(&fallback_profile(&col)), "100%");
+        assert_eq!(
+            crate::receipt::valid_share_text(&fallback_profile(&col)),
+            "100%"
+        );
     }
 
     #[test]
