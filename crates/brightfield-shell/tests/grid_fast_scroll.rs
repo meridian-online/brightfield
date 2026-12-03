@@ -1,5 +1,6 @@
 //! A fast wheel down the grid over the California Housing Parquet keeps up:
-//! the frame never waits on a read, and every row it shows carries its values.
+//! each window it reaches was read ahead of it, and every row it shows carries
+//! its values.
 //!
 //! The grid holds a window of rows around the screen and reads the next one on
 //! a worker while the held one still covers it, so a scroll is served from
@@ -118,7 +119,7 @@ fn wheel(unit: egui::MouseWheelUnit, down: f32) -> Vec<egui::Event> {
 }
 
 #[test]
-fn a_fast_wheel_down_the_housing_grid_never_waits_and_shows_every_value() {
+fn a_fast_wheel_down_the_housing_grid_shows_every_value() {
     let mut doc = live_doc(&housing_spec());
     let mut item = DataGridItem::new();
     let ctx = egui::Context::default();

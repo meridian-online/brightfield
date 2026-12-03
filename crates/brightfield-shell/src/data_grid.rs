@@ -1857,7 +1857,7 @@ impl<'a> EngineRows<'a> {
 impl RowSource for EngineRows<'_> {
     /// Serves `visible` from the held window when it can, and reads the next
     /// window on a worker while the held one still covers the screen, so a
-    /// scroll never waits on a read. Only rows the held window does not cover
+    /// scroll is drawn from rows already held. Only rows the held window does not cover
     /// are read on this frame: a jump, or a scroll faster than the read ahead.
     fn prepare(&mut self, visible: Range<u64>) {
         debug_assert_eq!(
