@@ -692,9 +692,9 @@ struct ShelfLoad {
     /// The edits that put it there, onto the kept spec.
     ///
     /// Nothing replaces the kept page while this loads: every edit to it (a
-    /// switch, a settings row, an undo, another column), a version drawn and a
-    /// document handed over either lets a kept load land first or drops a
-    /// preview's. What may change meanwhile is the page's layout, which the pane
+    /// switch, a settings row, an undo, another column, a restack in columns),
+    /// a version drawn and a document handed over either lets a kept load land
+    /// first or drops a preview's. What may change meanwhile is the page's layout, which the pane
     /// writes into its spec as it resizes, and a landed page takes the layout
     /// drawn now.
     edits: Vec<ChartEdit>,
@@ -5799,6 +5799,17 @@ impl ChartDoc {
     pub fn set_column_stack(&mut self, stack: bool) -> bool {
         if self.drawn_over.is_some() || self.tile_columns.is_empty() {
             return false;
+        }
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.is_column_stacked() != stack)
+        {
+            // A restack renames the plots a shelf load's edits were put on: a
+            // kept load lands on the stacking it was made for first, and a
+            // preview's is dropped.
+            self.settle_shelf_keep();
+            self.cancel_shelf_load();
         }
         let Some(live) = self.live.as_mut() else {
             return false;

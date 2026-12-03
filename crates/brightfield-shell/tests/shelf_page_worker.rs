@@ -595,3 +595,40 @@ fn a_colour_kept_while_its_page_loads_survives_a_resize() {
         "fixture check: the resize did not move the hero"
     );
 }
+
+/// **A column kept while its page loads lands on the plot it was kept on when
+/// the page is restacked in columns meanwhile.** A restack renames the page's
+/// plots; the keep lands first, on the stacking it was made for, so Save writes
+/// the column on the map.
+#[test]
+fn a_colour_kept_while_its_page_loads_is_saved_on_the_map_after_a_restack() {
+    let mut win = Window::open("restack");
+    win.open_colour_list();
+    win.walk_to_before(NET);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+    // Whichever stacking the page is in, the other one: a call that asks for the
+    // stacking it already has changes nothing and answers false.
+    let doc = win.app.chart_doc_mut();
+    assert!(
+        doc.set_column_stack(true) || doc.set_column_stack(false),
+        "fixture check: the page did not restack"
+    );
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+
+    let ctx = win.ctx.clone();
+    win.app
+        .save_protocol(&ctx)
+        .expect("a data file's window has a Protocol to save")
+        .expect("the Protocol saves");
+    let saved = walk_yaml(&win.folder)
+        .into_iter()
+        .find(|t| t.contains(&format!("fill: {NET}")));
+    assert!(
+        saved.is_some(),
+        "the Save did not write net on the map's colour after the restack"
+    );
+}
