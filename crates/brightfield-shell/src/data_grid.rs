@@ -1218,7 +1218,7 @@ impl MeridianTableDelegate<'_> {
 /// result set.
 ///
 /// It is as wide as it is so a scroll is served from held rows while the next
-/// window is read on a worker: the read starts [`READ_AHEAD_AT`] rows from an
+/// window is read on a worker: the read starts 192 rows (three quarters of the margin) from an
 /// edge, which a wheel turned faster than a hand turns one (twenty rows a
 /// frame) takes about ten frames to cross, while reading a window past row
 /// 8,000 of the California Housing Parquet's 16,640 took 10 to 20 ms in a
