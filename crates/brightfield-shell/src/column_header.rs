@@ -487,6 +487,45 @@ impl ColumnBandFacts {
     pub fn tint_index(&self, facts: &ColumnFacts) -> usize {
         self.tints.get(&facts.storage).copied().unwrap_or(0)
     }
+
+    /// **These facts, measured over fewer rows**: each column `profiles`
+    /// names takes its row and null counts, its bounds and its moments from
+    /// that profile, and keeps everything else (its label, tile, glyph and
+    /// how its values are shown), which the rows a filter keeps cannot
+    /// change. A column `profiles` does not name keeps its own figures.
+    ///
+    /// The grid's band reads this while a `where` holds, so its counts,
+    /// ranges and histograms describe the rows the grid shows rather than
+    /// the whole table.
+    #[must_use]
+    pub fn narrowed(&self, profiles: &[brightfield_engine::ColumnProfile]) -> Self {
+        let mut narrowed = self.clone();
+        for profile in profiles {
+            if let Some(facts) = narrowed.by_name.get_mut(&profile.name) {
+                let had = facts.rows.saturating_sub(facts.nulls);
+                facts.invalid = invalid_share_of(facts.invalid, had, profile.non_null);
+                facts.rows = profile.non_null.saturating_add(profile.nulls);
+                facts.nulls = profile.nulls;
+                facts.min.clone_from(&profile.min);
+                facts.max.clone_from(&profile.max);
+                facts.moments.clone_from(&profile.moments);
+            }
+        }
+        narrowed
+    }
+}
+
+/// The table's `invalid` count of `had` values carried to `kept` of them at
+/// the same rate. The count is the FineType sample's failure rate scaled to
+/// the table, and the filtered rows carry no type source to check again, so
+/// the rate is what is known. A column with failures keeps at least one
+/// while any value remains, so the band still shows the type failed there.
+fn invalid_share_of(invalid: u64, had: u64, kept: u64) -> u64 {
+    if invalid == 0 || had == 0 || kept == 0 {
+        return 0;
+    }
+    let scaled = u128::from(invalid) * u128::from(kept) / u128::from(had);
+    u64::try_from(scaled).unwrap_or(u64::MAX).clamp(1, kept)
 }
 
 // ---------------------------------------------------------------------------
@@ -1369,6 +1408,35 @@ mod tests {
             icon: None,
             representation: crate::representation::Representation::default(),
         }
+    }
+
+    /// **A narrowed band keeps the table's invalid rate**: the whole table's
+    /// count measured against a filter's few rows would read as none valid.
+    #[test]
+    fn narrowed_carries_the_invalid_rate_to_the_kept_rows() {
+        let mut column = facts(16_640);
+        column.invalid = 832;
+        let band = ColumnBandFacts::new(&[column]);
+        let profile = |non_null| brightfield_engine::ColumnProfile {
+            name: "n".to_owned(),
+            type_name: "BIGINT".to_owned(),
+            non_null,
+            nulls: 0,
+            distinct: non_null,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        let narrowed = band.narrowed(&[profile(800)]);
+        let kept = narrowed.by_name.get("n").expect("the column");
+        assert_eq!((kept.rows, kept.invalid), (800, 40));
+        let few = band.narrowed(&[profile(3)]);
+        assert_eq!(few.by_name.get("n").expect("the column").invalid, 1);
+        let none = band.narrowed(&[profile(0)]);
+        assert_eq!(none.by_name.get("n").expect("the column").invalid, 0);
     }
 
     /// **The band's count is the share of rows holding a valid value**, and

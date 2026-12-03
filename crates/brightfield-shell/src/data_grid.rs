@@ -62,6 +62,20 @@
 //! exists to reject, and at crosswalk scale it is the first thing that would
 //! fall over.
 //!
+//! **A scroll is drawn from rows already read** (`tests/grid_fast_scroll.rs`
+//! holds it over the housing Parquet). Once the screen comes within
+//! three quarters of the margin of an edge of the held window, the next window
+//! is read on a worker thread through a second connection
+//! ([`brightfield_engine::Session::region_reader`]) and held when it lands, so
+//! the rows a scroll reaches are already held. A frame reads for itself only
+//! when the screen is past the held window, after a jump, and then it draws the
+//! rows with their values on that frame rather than leaving them blank. The
+//! read grows with how deep the window is, because the order that keeps windows
+//! stable is a sort over everything before it, which is why it is kept off the
+//! frame. The red outlines a debug build draws around rows during a scroll are
+//! egui's check that a widget's rect kept its id, which a scrolled row trips by
+//! landing where another was; a release build does not draw them.
+//!
 //! # A view, and a preview
 //!
 //! **A view** is the condition and order the grid's foot row asks
@@ -1202,7 +1216,14 @@ impl MeridianTableDelegate<'_> {
 /// bound on what this module ever holds client-side is therefore
 /// `visible + 2 * PAGE_PAD` rows — a function of the viewport, never of the
 /// result set.
-pub const PAGE_PAD: u64 = 128;
+///
+/// It is as wide as it is so a scroll is served from held rows while the next
+/// window is read on a worker: the read starts 192 rows (three quarters of the margin) from an
+/// edge, which a wheel turned faster than a hand turns one (twenty rows a
+/// frame) takes about ten frames to cross, while reading a window past row
+/// 8,000 of the California Housing Parquet's 16,640 took 10 to 20 ms in a
+/// release build.
+pub const PAGE_PAD: u64 = 256;
 
 /// One fetched window of a step's rows.
 #[derive(Clone, Debug, Default)]
@@ -1574,7 +1595,40 @@ pub struct GridCache {
     shown: Shown,
     /// The last read failure, shown under the table until a read succeeds.
     error: Option<String>,
+    /// The window being read ahead of the scroll on a worker, if one is.
+    ahead: Option<ReadAhead>,
+    /// Whether a read ahead failed under this key, so none is tried again
+    /// until the key changes and the frame reads for itself as before.
+    ahead_failed: bool,
+    /// How many times a frame waited on a read because the rows it showed
+    /// were not held: a jump, or a scroll that outran the read ahead.
+    waits: u64,
 }
+
+/// A window read on a worker thread, through a second connection, while the
+/// held window still covers the screen. It lands on a later frame.
+struct ReadAhead {
+    /// The rows it reads.
+    window: Range<u64>,
+    /// Where the worker sends the page, or why it could not read it.
+    landed: std::sync::mpsc::Receiver<Result<GridPage, String>>,
+    /// Stops the worker's query when the read is no longer wanted.
+    interrupt: std::sync::Arc<duckdb::InterruptHandle>,
+}
+
+impl Drop for ReadAhead {
+    fn drop(&mut self) {
+        // A read whose page was taken has finished, and an interrupt then
+        // reaches no query; one still running is no longer wanted.
+        self.interrupt.interrupt();
+    }
+}
+
+/// How close the screen may come to an edge of the held window, in rows,
+/// before the next window is read ahead of it. Three quarters of the margin,
+/// so the read starts after the first few rows of a scroll and has the rest of
+/// the margin to land in.
+const READ_AHEAD_AT: u64 = PAGE_PAD * 3 / 4;
 
 impl GridCache {
     /// How many rows are held client-side right now — what the
@@ -1582,6 +1636,14 @@ impl GridCache {
     #[must_use]
     pub fn held_rows(&self) -> usize {
         self.rows.len()
+    }
+
+    /// How many times a frame waited on a read for rows it was about to
+    /// show. A scroll that the read ahead keeps up with adds none; a jump
+    /// past the held window adds one.
+    #[must_use]
+    pub const fn waits(&self) -> u64 {
+        self.waits
     }
 }
 
@@ -1641,6 +1703,8 @@ impl<'a> EngineRows<'a> {
             cache.columns.clear();
             cache.window = 0..0;
             cache.rows.clear();
+            cache.ahead = None;
+            cache.ahead_failed = false;
             cache.instance = Some(instance);
             cache.generation = Some(generation);
             cache.mark = Some(mark_index);
@@ -1687,9 +1751,114 @@ impl<'a> EngineRows<'a> {
     pub fn error(&self) -> Option<&str> {
         self.cache.error.as_deref()
     }
+
+    /// Whether a window is being read ahead on a worker and has not been held
+    /// yet: [`RowSource::prepare`] holds it on the first call after it lands.
+    #[must_use]
+    pub const fn reading_ahead(&self) -> bool {
+        self.cache.ahead.is_some()
+    }
+
+    /// Hold the page a read ahead brought back, if it has landed. With
+    /// `wait`, block until it does. Whether a page was taken.
+    ///
+    /// A read ahead that failed is dropped and not tried again under this
+    /// key: the frame reads for itself, and says why when that fails too.
+    fn take_landed(&mut self, wait: bool) -> bool {
+        let Some(ahead) = &self.cache.ahead else {
+            return false;
+        };
+        let landed = if wait {
+            ahead.landed.recv().map_err(|_| String::new())
+        } else {
+            match ahead.landed.try_recv() {
+                Ok(landed) => Ok(landed),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(String::new()),
+            }
+        };
+        self.cache.ahead = None;
+        match landed.and_then(|page| page) {
+            Ok(page) if !page.columns.is_empty() || self.cache.columns.is_empty() => {
+                self.cache.window = page.window;
+                self.cache.columns = page.columns;
+                self.cache.rows = page.rows;
+                self.cache.error = None;
+                true
+            }
+            _ => {
+                self.cache.ahead_failed = true;
+                false
+            }
+        }
+    }
+
+    /// Start reading the window around `visible` on a worker when the screen
+    /// has come within [`READ_AHEAD_AT`] rows of an edge of the held window
+    /// that is not an end of the table, and no read is under way.
+    fn read_ahead(&mut self, visible: &Range<u64>) {
+        let cache = &*self.cache;
+        if cache.ahead.is_some() || cache.ahead_failed {
+            return;
+        }
+        let total = cache.total;
+        let held = &cache.window;
+        let near_top = held.start > 0 && visible.start - held.start < READ_AHEAD_AT;
+        let near_foot = held.end < total && held.end - visible.end < READ_AHEAD_AT;
+        if !near_top && !near_foot {
+            return;
+        }
+        let start = visible.start.saturating_sub(PAGE_PAD).min(total);
+        let end = visible.end.saturating_add(PAGE_PAD).min(total);
+        let sql = self.session.step_rows_window_view_sql(
+            self.mark_index,
+            start,
+            end - start,
+            RowsAudience::Reader,
+            self.view,
+        );
+        let (Ok(sql), Ok(reader)) = (sql, self.session.region_reader()) else {
+            self.cache.ahead_failed = true;
+            return;
+        };
+        let hidden = self.session.hidden_columns().clone();
+        let shown = self.shown.clone();
+        let interrupt = reader.interrupt_handle();
+        let (send, landed) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("grid-read-ahead".to_owned())
+            .spawn(move || {
+                let page = reader
+                    .query(&sql)
+                    .map_err(|e| e.to_string())
+                    .map(|batches| {
+                        let (columns, rows) = tabulate(&batches, &hidden, &shown);
+                        GridPage {
+                            window: start..start + rows.len() as u64,
+                            columns,
+                            rows,
+                        }
+                    });
+                // The grid may have moved on and dropped the receiver.
+                let _ = send.send(page);
+            });
+        if spawned.is_err() {
+            self.cache.ahead_failed = true;
+            return;
+        }
+        self.cache.ahead = Some(ReadAhead {
+            window: start..end,
+            landed,
+            interrupt,
+        });
+    }
 }
 
 impl RowSource for EngineRows<'_> {
+    /// Serves `visible` from the held window when it can, and reads the next
+    /// window on a worker while the held one still covers the screen, so a
+    /// scroll is drawn from rows already held. Only rows the held window does not cover
+    /// are read on this frame: a jump, or a scroll faster than the read ahead.
     fn prepare(&mut self, visible: Range<u64>) {
         debug_assert_eq!(
             (self.cache.instance, self.cache.generation, self.cache.mark),
@@ -1700,7 +1869,10 @@ impl RowSource for EngineRows<'_> {
             ),
             "EngineRows::new keys the cache before the table draws"
         );
-        if visible.start >= self.cache.window.start && visible.end <= self.cache.window.end {
+        self.take_landed(false);
+        let held = &self.cache.window;
+        if visible.start >= held.start && visible.end <= held.end {
+            self.read_ahead(&visible);
             return; // served from the held window
         }
         let total = self.cache.total;
@@ -1709,6 +1881,19 @@ impl RowSource for EngineRows<'_> {
         if start >= end {
             return; // an empty materialisation has no window to fetch
         }
+        self.cache.waits += 1;
+        // A read ahead already under way over these rows lands sooner than a
+        // new read would.
+        if self
+            .cache
+            .ahead
+            .as_ref()
+            .is_some_and(|a| a.window.start <= visible.start && visible.end <= a.window.end)
+            && self.take_landed(true)
+        {
+            return;
+        }
+        self.cache.ahead = None;
         match fetch_page_shown(
             self.session,
             self.mark_index,
@@ -1752,9 +1937,8 @@ impl RowSource for EngineRows<'_> {
 // The preview — the first page of a generated step nobody has run.
 // ---------------------------------------------------------------------------
 
-/// How many rows a preview reads: the first page, the window the grid fetches
-/// first for a table it holds.
-pub const PREVIEW_ROWS: u64 = PAGE_PAD;
+/// How many rows a preview reads: the first page.
+pub const PREVIEW_ROWS: u64 = 128;
 
 /// The line a preview's rows stand under, saying what they are and what they
 /// are not.
@@ -2804,6 +2988,13 @@ impl DataGridItem {
     pub fn held_rows(&self) -> usize {
         self.cache.held_rows()
     }
+
+    /// How many times a frame waited on a read for rows it was about to show
+    /// — see [`GridCache::waits`].
+    #[must_use]
+    pub const fn waits(&self) -> u64 {
+        self.cache.waits()
+    }
 }
 
 impl DataGridItem {
@@ -3116,7 +3307,8 @@ impl Item<ChartDoc> for DataGridItem {
         // before it draws because the item cannot see where it is; and the
         // profile of the table's columns, which a document composed from an
         // authored spec rather than opened from a data file does not carry.
-        let facts = doc.column_facts();
+        // While a `where` holds, the profile is of the rows it keeps.
+        let facts = doc.grid_band_facts();
         let header = match doc.grid_density {
             Some(density) if !facts.is_empty() => HeaderStyle::Band {
                 density,
