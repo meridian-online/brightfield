@@ -3133,7 +3133,7 @@ pub const NEW_PROTOCOL: &str = "new-protocol";
 pub const QUICK_OPEN: &str = "quick-open";
 
 /// The verb that raises the open picker, Cmd+O by the registry.
-const OPEN_VERB: &str = "open";
+pub(crate) const OPEN_VERB: &str = "open";
 
 /// The name a banner calls `path` by: its last part, or the whole path when it has none.
 fn display_name(path: &std::path::Path) -> String {
