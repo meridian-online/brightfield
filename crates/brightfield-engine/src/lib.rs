@@ -2014,7 +2014,8 @@ impl Session {
     }
 
     /// A reader on a second connection to this session's database, for a
-    /// worker thread. Tables and views the session made are visible to it;
+    /// worker thread: the regions' reads, and the grid's read ahead of a
+    /// scroll. Tables and views the session made are visible to it;
     /// connection-local TEMP tables are not (see [`RegionReader`]).
     /// [`Session::materialise_source`] narrows global memory settings while it
     /// copies, so a region read should not run during an open's materialise.
@@ -2309,6 +2310,25 @@ impl Session {
         self.query_arrow_raw(&sql).map_err(|e| {
             self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
         })
+    }
+
+    /// The SQL [`Self::execute_step_rows_window_view`] runs for the same
+    /// arguments, for a reader on another connection
+    /// ([`Self::region_reader`]) to run off the UI thread: the grid reads the
+    /// window ahead of a scroll this way, so the frame never waits on it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_step_rows_window_view`], short of running the page.
+    pub fn step_rows_window_view_sql(
+        &self,
+        index: usize,
+        offset: u64,
+        limit: u64,
+        audience: RowsAudience,
+        view: &RowsView,
+    ) -> Result<String, EngineError> {
+        self.window_view_sql(index, offset, limit, audience, view)
     }
 
     /// The SQL of the window `view` reads: the page, ordered.
