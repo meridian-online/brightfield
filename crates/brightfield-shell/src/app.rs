@@ -5803,7 +5803,7 @@ impl ChartDoc {
         if self
             .live
             .as_ref()
-            .is_some_and(|live| live.is_column_stacked() != stack)
+            .is_some_and(|live| live.restacks_to(stack))
         {
             // A restack renames the plots a shelf load's edits were put on: a
             // kept load lands on the stacking it was made for first, and a
