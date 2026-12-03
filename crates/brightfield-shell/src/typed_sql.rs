@@ -8,10 +8,10 @@
 //! of the text or a character that cannot continue an identifier
 //! ([`crate::overlays::is_statement`]): `selection` is a search, and `select*`
 //! is a statement. No key is added for it. The palette turns into the
-//! statement form, a card with no scrim that stands over the map pane and
-//! clear of the grid; where the canvas drew one pane, as over a node's grid,
-//! it falls back to the trailing 40% of that pane, which covers the grid's
-//! trailing columns. Enter adds a line, Cmd+Enter keeps and Esc closes and
+//! statement form, a card with no scrim that stands where the palette stood
+//! as it opened, as wide as the palette, and grows down towards the foot of
+//! the window a line at a time, so the card does not move as the typed text
+//! becomes a statement. Enter adds a line, Cmd+Enter keeps and Esc closes and
 //! keeps nothing. Opening another document closes it and drops what was
 //! typed. This is the chart palette of a window whose Protocol
 //! came from a data file; anywhere else the text stays a search.

@@ -41,6 +41,7 @@ fn facts(column: &str, label: Option<&str>) -> ColumnFacts {
         coordinate: false,
         rows: 240,
         nulls: 4,
+        invalid: 0,
         min: None,
         max: None,
         moments: None,
