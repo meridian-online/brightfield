@@ -283,10 +283,17 @@ fn a_native_type_source_costs_the_session_acquisition_but_not_autoload() {
         "autoload was switched off, which stops a Parquet file opening"
     );
 
-    // With no type source the session is untouched.
-    let (autoinstall, autoload, _) = settings(None);
+    // With no type source the session is untouched, even loaded in the same
+    // process right after one that carried a bundle: the bound is that
+    // connection's, not the application's, so a composition session can still
+    // install `spatial`.
+    let (autoinstall, autoload, repo) = settings(None);
     assert_eq!(autoinstall, "true");
     assert_eq!(autoload, "true");
+    assert!(
+        !repo.contains("/dev/null/"),
+        "a session without a type source lost its extension repository: {repo}"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }
