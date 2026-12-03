@@ -1,0 +1,138 @@
+//! **The navigator rail's spine draws an opened file's names in full** at the
+//! rail's default width, before the Protocol has run.
+//!
+//! Each step row keeps a timeline column and a duration once a step has a
+//! timing to put in them. Before a run nothing has one, and the empty columns
+//! took half of a 240 rail's row: the table `california_housing_sample` was
+//! drawn as `californi…`. A spine with no timings now draws no timeline
+//! column, so the names take that room.
+//!
+//! Read off the frame's own text shapes, as cut, rather than off a document
+//! field, because the claim is about what a person reads.
+
+use std::path::PathBuf;
+
+use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::SpineRole;
+use brightfield_shell::window::{Boot, MeridianApp};
+
+const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
+
+/// Point the Protocols folder and the config directory at scratch folders of
+/// this process's, so nothing is read from or written to the home directory.
+fn hermetic() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("spine-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for sub in ["config", "protocols", "data"] {
+            std::fs::create_dir_all(root.join(sub)).expect("a scratch folder");
+        }
+        std::env::set_var(
+            brightfield_shell::startup::CONFIG_DIR_VAR,
+            root.join("config"),
+        );
+        std::env::set_var(
+            brightfield_shell::protocols_dir::PROTOCOLS_DIR_VAR,
+            root.join("protocols"),
+        );
+        root
+    })
+    .clone()
+}
+
+/// A copy of the committed fixture `name` in a folder of this test's own,
+/// named `mode`'s way so two tests never share one.
+fn fixture(name: &str, mode: Mode) -> PathBuf {
+    let committed = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(name);
+    let dir = hermetic().join("data").join(format!("{name}-{mode:?}"));
+    std::fs::create_dir_all(&dir).expect("a fixture folder");
+    let copy = dir.join(name);
+    std::fs::copy(&committed, &copy).unwrap_or_else(|e| panic!("copy {name}: {e}"));
+    copy
+}
+
+/// The text each spine row drew, by its label: every galley whose origin is
+/// in the row's rect, as cut, joined.
+fn spine_text(file: &str, mode: Mode) -> Vec<(SpineRole, String, String)> {
+    let path = fixture(file, mode);
+    let boot = Boot::data_file(path.to_str().expect("a utf-8 path"))
+        .unwrap_or_else(|e| panic!("open {file}: {e}"));
+    let mut app = MeridianApp::headless(boot, mode);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let mut shapes = Vec::new();
+    for _ in 0..4 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        shapes = ctx.run_ui(raw, |ui| app.draw(ui)).shapes;
+    }
+    let mut texts = Vec::new();
+    for clipped in &shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    app.spine_rows()
+        .iter()
+        .map(|row| {
+            let drawn: Vec<&str> = texts
+                .iter()
+                .filter(|(at, _)| row.rect.contains(*at))
+                .map(|(_, s)| s.as_str())
+                .collect();
+            (row.role, row.label.clone(), drawn.join(" "))
+        })
+        .collect()
+}
+
+/// Every galley in `shape`, as drawn (an elided galley's rows end in `…`),
+/// with where it was put.
+fn collect(shape: &egui::epaint::Shape, into: &mut Vec<(egui::Pos2, String)>) {
+    match shape {
+        egui::epaint::Shape::Text(t) => {
+            let drawn: String = t.galley.rows.iter().map(|r| r.text()).collect();
+            into.push((t.pos, drawn));
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for s in shapes {
+                collect(s, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The row named `label` drew `label` whole.
+fn reads_in_full(rows: &[(SpineRole, String, String)], label: &str, mode: Mode) {
+    let (_, _, drawn) = rows
+        .iter()
+        .find(|(_, l, _)| l == label)
+        .unwrap_or_else(|| panic!("{mode:?}: no spine row named {label:?}: {rows:?}"));
+    assert_eq!(
+        drawn, label,
+        "{mode:?}: the spine row for {label:?} drew {drawn:?} at the rail's default width"
+    );
+}
+
+/// The bundled start's file: both the file row and the table row read whole.
+#[test]
+fn the_bundled_starts_file_and_table_read_in_full_before_a_run() {
+    for mode in MODES {
+        let rows = spine_text("california_housing.parquet", mode);
+        reads_in_full(&rows, "./california_housing.parquet", mode);
+        reads_in_full(&rows, "california_housing", mode);
+    }
+}
+
+/// The baseline's fixture: the table row reads whole.
+#[test]
+fn the_baseline_fixtures_table_reads_in_full_before_a_run() {
+    for mode in MODES {
+        let rows = spine_text("california_housing_sample.csv", mode);
+        reads_in_full(&rows, "california_housing_sample", mode);
+    }
+}
