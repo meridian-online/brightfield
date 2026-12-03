@@ -16,12 +16,13 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::grid_foot::FootField;
 #[cfg(unix)]
 use brightfield_shell::overlays::CloseAnswer;
+use brightfield_shell::protocol::NodeView;
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
 #[cfg(unix)]
 use brightfield_shell::window::GRID_FOOT_STATUS_ID;
-use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::window::{Boot, CanvasHolds, MeridianApp};
 use brightfield_workbench::arrangement::LEDGER_RAIL;
 
 /// The table the housing file's load makes.
@@ -446,6 +447,56 @@ fn after_save_the_window_shows_the_protocols_steps() {
         "the newest step is not selected: {:?}",
         model.selected()
     );
+}
+
+/// A Save that records the grid's condition leaves the grid on the step it
+/// recorded, showing the rows the condition kept with the condition in its
+/// `where` field, as opening the Protocol again would show it: the grid does
+/// not go back to the whole table.
+#[test]
+fn after_save_the_grid_shows_the_recorded_filters_rows() {
+    let mut win = Window::open("grid-stays");
+    win.apply(Some("house_age > 28"), None);
+    win.save().expect("the Save records");
+
+    let model = win.app.protocol_model();
+    let node = model
+        .node_of_step_table(FILTER_STEP)
+        .expect("the filter's table is a node")
+        .clone();
+    assert_eq!(
+        win.app.canvas_holds(),
+        &CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        },
+        "the canvas left the filter's table"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win
+        .app
+        .chart_doc()
+        .grid_preview()
+        .is_none_or(|p| p.page().is_none() && p.refusal().is_none())
+    {
+        assert!(Instant::now() < deadline, "the filter's rows never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+        win.run(Vec::new());
+    }
+    let preview = win.app.chart_doc().grid_preview().expect("a preview");
+    assert_eq!(preview.step(), FILTER_STEP);
+    let page = preview.page().expect("the filter's rows");
+    let at = page
+        .columns
+        .iter()
+        .position(|c| c.name == "house_age")
+        .expect("a house_age column");
+    assert!(!page.rows.is_empty(), "the filter kept no rows");
+    for row in &page.rows {
+        let age: f64 = row[at].full().parse().expect("a number");
+        assert!(age > 28.0, "a row the filter drops is shown: {age}");
+    }
 }
 
 #[test]

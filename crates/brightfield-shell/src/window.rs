@@ -3133,7 +3133,7 @@ pub const NEW_PROTOCOL: &str = "new-protocol";
 pub const QUICK_OPEN: &str = "quick-open";
 
 /// The verb that raises the open picker, Cmd+O by the registry.
-const OPEN_VERB: &str = "open";
+pub(crate) const OPEN_VERB: &str = "open";
 
 /// The name a banner calls `path` by: its last part, or the whole path when it has none.
 fn display_name(path: &std::path::Path) -> String {
@@ -3708,6 +3708,12 @@ struct ChartView {
     /// The column profiles of the tables the inspector has been asked about;
     /// see [`MeridianApp::column_facts_for`].
     column_profiles: ColumnProfiles,
+    /// The column profiles of the rows the grid's `where` keeps, which its
+    /// header band draws while the condition holds; see
+    /// [`MeridianApp::follow_grid_condition`]. Apart from
+    /// [`Self::column_profiles`], so a read of the inspector's does not stop
+    /// one of these, nor one of these the inspector's.
+    grid_rows_profiles: ColumnProfiles,
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
@@ -4277,6 +4283,9 @@ pub struct MeridianApp {
     /// Whether a saved Protocol's open, asked for in a frame, runs on a worker
     /// ([`Self::opening_protocols_on_a_worker`]).
     opens_on_a_worker: bool,
+    /// Whether the chart's shelf loads its pages on a worker
+    /// ([`Self::loading_shelf_pages_on_a_worker`]).
+    shelf_pages_on_a_worker: bool,
     /// The runs this window started and has not landed, at most one per
     /// Protocol folder — see [`PendingRun`] and [`MeridianApp::run_protocol`].
     running: Vec<PendingRun>,
@@ -4583,6 +4592,10 @@ pub struct MeridianApp {
     /// The recorded step whose model file was last read for the Editor, with its text, or `None`
     /// for a file that did not read ([`Self::step_sql_in_front`]).
     step_sql_read: Option<(String, Option<String>)>,
+    /// The last step a Save or Run recorded the grid's view as, once the view is recorded whole:
+    /// the table [`Self::adopt_saved_protocol`] puts in the grid, so the rows the view showed stay
+    /// on screen as that step's.
+    view_recorded_as: Option<String>,
     /// The text of the answer whose filter the grid previews on the loaded
     /// table ([`ChartDoc::preview_typed_where`]), so a frame hands the preview
     /// over when a new answer is read rather than each time it draws.
@@ -5070,6 +5083,7 @@ impl MeridianApp {
                 inspector_retype,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
+                grid_rows_profiles: ColumnProfiles::default(),
                 shelf: ShelfHold::new(),
                 draft: None,
                 four_square: None,
@@ -5133,6 +5147,7 @@ impl MeridianApp {
             fetching: None,
             opening: None,
             opens_on_a_worker: false,
+            shelf_pages_on_a_worker: false,
             running: Vec::new(),
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
@@ -5225,6 +5240,7 @@ impl MeridianApp {
             typed_in_grid: None,
             operation: operation_host::OperationHost::new(),
             step_sql_read: None,
+            view_recorded_as: None,
             typed_where_in_grid: None,
             typed_counts: Vec::new(),
             overlay_keys: OverlayKeys::from_registry(),
@@ -5825,8 +5841,24 @@ impl MeridianApp {
     /// a Save may not. A launch's restore, and a window holding unsaved work, report the folder in
     /// the banner and leave it to the next open or run to ask. In the full edition the banner names System Settings, since a grant there is not
     /// Brightfield's to make.
+    ///
+    /// A lay-out again (`Ask::Not`) reads the models again but no run, so the refusals the last
+    /// run reported stay in the banner until the next run lands; an open or a run landing
+    /// (`Ask::Now`) drops them, and a run landing notes its own after this call.
     fn say_refused(&mut self, ask: Ask) {
-        let was = std::mem::replace(&mut self.refused, self.protocol.doc.model.refusals());
+        let mut now = self.protocol.doc.model.refusals();
+        if ask == Ask::Not {
+            for run in self
+                .refused
+                .iter()
+                .filter(|r| r.during == crate::refusal::RefusedDuring::Run)
+            {
+                if now.iter().all(|r| r.path != run.path) {
+                    now.push(run.clone());
+                }
+            }
+        }
+        let was = std::mem::replace(&mut self.refused, now);
         // Printed once per path: a lay-out again after a run reads the same refusals.
         for refusal in self.refused.iter().filter(|r| !was.contains(r)) {
             eprintln!("refused access: {}", refusal.path.display());
@@ -6260,6 +6292,86 @@ impl MeridianApp {
                 for_inspector,
             ),
         }
+    }
+
+    /// **Measure the grid's columns over the rows its `where` keeps**, so the
+    /// header band's counts, ranges and histograms describe the rows the grid
+    /// shows. The rows are read as a preview reads a step's table: the data
+    /// file loaded on a connection of its own, the condition kept as one more
+    /// step, and that table profiled on a worker, under the preview's limits.
+    /// An answer is kept against the condition and the file, so returning to
+    /// a condition already read reads nothing.
+    ///
+    /// With no condition, the band describes the whole table again. A read
+    /// that cannot be made (a file over the preview's size, a condition
+    /// DuckDB refuses, a read that runs out of time) leaves the band on the
+    /// whole table's figures, and is not read again until the condition or
+    /// the file changes.
+    fn follow_grid_condition(&mut self, ctx: &egui::Context) {
+        let condition = self
+            .charts
+            .doc
+            .grid_view()
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned);
+        let Some(condition) = condition else {
+            self.charts.doc.clear_grid_rows_facts();
+            // A condition kept again after this is a fresh ask, and a read
+            // of the one cleared stops rather than holding the preview gate.
+            self.charts.grid_rows_profiles.stop_the_inspectors();
+            return;
+        };
+        if self.charts.doc.column_facts().is_empty() {
+            return;
+        }
+        // Only the file's own table is measured. After a move the grid reads
+        // a copy of another node's rows, and a model's join is held by no
+        // file: both keep their own figures.
+        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
+        let own_table = !(self.has_moved() || in_join);
+        let Some(source) = self.typed_source(None).filter(|_| own_table) else {
+            self.charts.doc.clear_grid_rows_facts();
+            self.charts.grid_rows_profiles.stop_the_inspectors();
+            return;
+        };
+        let mut key = ColumnProfiles::key(&source.root_table, None, &source);
+        key.chain.1.push((
+            GRID_ROWS_TABLE.to_string(),
+            brightfield_engine::PreviewOp::Where(condition.clone()),
+        ));
+        key.table = GRID_ROWS_TABLE.to_string();
+        let hooks = self.charts.doc.preview_hooks().beside_the_grid();
+        // Asked as the inspector asks, once per frame for what it shows: a
+        // refusal that may pass, such as running out of time, is read again
+        // only when the condition or the file changes, not on every frame.
+        match self.charts.grid_rows_profiles.read_profiles(
+            key,
+            &source,
+            &hooks,
+            true,
+            Some(ctx.clone()),
+        ) {
+            PreviewProfilesRead::Read(table) => {
+                if self.charts.doc.grid_band_condition() != Some(condition.as_str()) {
+                    self.charts
+                        .doc
+                        .set_grid_rows_profile(condition, &table.profiles);
+                }
+            }
+            PreviewProfilesRead::Reading => {}
+            PreviewProfilesRead::Failed(_) => self.charts.doc.clear_grid_rows_facts(),
+        }
+    }
+
+    /// Whether the grid's band is waiting on a read of the rows its `where`
+    /// keeps.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn grid_rows_profile_under_way(&self) -> bool {
+        self.charts.grid_rows_profiles.is_reading()
     }
 
     /// Whether the inspector is describing a step's table whose columns it
@@ -7318,6 +7430,26 @@ impl MeridianApp {
     /// the window's thread again.
     pub fn set_opening_protocols_on_a_worker(&mut self, on: bool) {
         self.opens_on_a_worker = on;
+    }
+
+    /// Load the page the chart's shelf draws (a column under the list's cursor or a chip's, a
+    /// column kept, a typed settings row) on a worker, drawing the page the window has until it
+    /// lands (`ChartDoc::poll_shelf_load`). A page's load opens a DuckDB session over the chart's
+    /// data and runs every mark, which over a file of thousands of rows held the window's thread
+    /// long enough for macOS to show the wait cursor on each column changed.
+    ///
+    /// `main` turns it on. It is off by default so a suite that previews or keeps a column in
+    /// one frame reads the page in the next without waiting on a thread.
+    #[must_use]
+    pub fn loading_shelf_pages_on_a_worker(mut self) -> Self {
+        self.shelf_pages_on_a_worker = true;
+        self
+    }
+
+    /// [`Self::loading_shelf_pages_on_a_worker`] for a window already built, or `false` to load
+    /// them on the window's thread again.
+    pub fn set_loading_shelf_pages_on_a_worker(&mut self, on: bool) {
+        self.shelf_pages_on_a_worker = on;
     }
 
     /// The path of the saved Protocol opening on a worker, while one is.
@@ -8400,6 +8532,15 @@ impl MeridianApp {
         // out, so the frame draws the document and not one more frame of what it replaces; and
         // before the queue is taken, so what was asked for behind it opens over it.
         self.poll_opening(&ctx);
+        // A shelf page a worker finished loading since the last frame, drawn on this one. The
+        // switch is put on the document each frame, since a document opened since is a new one.
+        self.charts
+            .doc
+            .set_shelf_pages_on_a_worker(self.shelf_pages_on_a_worker);
+        self.charts.doc.poll_shelf_load();
+        if self.charts.doc.shelf_page_loading() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
         if let Some((paths, how)) = self.pending_open.take() {
@@ -9340,6 +9481,7 @@ impl MeridianApp {
             let asked = self.charts.inspector_inspected.take_asked();
             let inspected = self.inspected_table(asked);
             self.charts.inspector_inspected.set(inspected);
+            self.follow_grid_condition(ui.ctx());
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
@@ -13190,7 +13332,7 @@ impl MeridianApp {
     fn chip_preview_is_up(&self) -> bool {
         match (
             &self.charts.shelf.chip_preview,
-            self.charts.doc.shelf_preview(),
+            self.charts.doc.shelf_preview_asked(),
         ) {
             (Some((channel, column)), Some((up, shown))) => *channel == up && column == shown,
             _ => false,
@@ -16010,6 +16152,8 @@ impl MeridianApp {
     fn keep_unsaved(&mut self) -> Result<(), String> {
         self.keep_editor_buffer()?;
         self.keep_model_draft()?;
+        // A column kept while its page loaded is one of the edits kept.
+        self.charts.doc.settle_shelf_keep();
         if !self.charts.doc.has_unsaved_work() {
             return Ok(());
         }
@@ -16834,6 +16978,15 @@ impl MeridianApp {
             Some(sel) => format!("{node} \u{b7} {activity} \u{b7} {sel}"),
             None => format!("{node} \u{b7} {activity}"),
         }
+    }
+
+    /// The count the status band's trailing entry opens with this frame, such
+    /// as `8,831 of 16,640 rows` — a test hook, since the band's text is
+    /// painted rather than kept.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn status_count_words(&self) -> Option<String> {
+        self.status_count(self.graph_on_canvas())
     }
 
     /// The count clause the status band's right end carries beside `idle` or
@@ -21774,6 +21927,8 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return Some(Err(FOLDER_GONE_TITLE.to_string()));
         }
+        // A column kept while its page loaded is one of the edits Save writes.
+        self.charts.doc.settle_shelf_keep();
         // A Protocol's panel open from its tile is saved to its own file: the
         // Protocol around it is the agent's, and this window writes nothing
         // else of it.
@@ -22107,6 +22262,10 @@ impl MeridianApp {
             self.charts.doc.mark_grid_order_recorded();
             recorded.push(name);
         }
+        // The view is recorded whole, so the grid goes on to the last step it was recorded as.
+        if self.charts.doc.grid_condition_held().is_none() {
+            self.view_recorded_as = recorded.last().cloned();
+        }
         Ok(recorded)
     }
 
@@ -22208,8 +22367,15 @@ impl MeridianApp {
     /// Run go on writing the load and running the folder, and the charts stay
     /// on the load's table. The ledger rail takes the default a Protocol of
     /// several steps opens with, and the newest step arc recorded is selected.
+    ///
+    /// A grid view recorded whole leaves its last step's table in the grid, as
+    /// opening the Protocol again puts it there
+    /// ([`Self::front_the_last_recorded_step`]): the rows the view showed stay
+    /// on screen, now the step's, rather than the grid going back to the whole
+    /// table.
     fn adopt_saved_protocol(&mut self) {
         self.step_sql_read = None;
+        let view_recorded_as = self.view_recorded_as.take();
         let Some(source) = self.protocol.doc.model.source().cloned() else {
             return;
         };
@@ -22234,8 +22400,19 @@ impl MeridianApp {
                 self.protocol.doc.open(inputs);
                 self.bump_step_values_revision();
                 self.hold_moved_node(false);
-                if let Some(newest) = newest {
-                    self.protocol.doc.model.select_step_table(&newest);
+                if let Some(newest) = &newest {
+                    self.protocol.doc.model.select_step_table(newest);
+                }
+                // Only when the view's step is the newest: a statement kept after the view
+                // is the last thing made, and the spine selects its step.
+                if let Some(node) = view_recorded_as
+                    .filter(|step| newest.as_ref() == Some(step))
+                    .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
+                {
+                    self.canvas_holds = CanvasHolds::View {
+                        node,
+                        view: NodeView::Grid,
+                    };
                 }
                 self.apply_rail_defaults();
                 self.say_folder_refused();
@@ -25606,6 +25783,12 @@ fn place_move_verb(current: Option<usize>, target: usize, len: usize) -> Option<
 
 /// The stable id for a transient graph yank confirmation in the status band.
 const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
+
+/// The name the rows the grid's `where` keeps are made under, on the preview
+/// connection that measures them for the header band
+/// ([`MeridianApp::follow_grid_condition`]). Chosen to stay clear of a step's
+/// name: arc names a step after its table, in plain words.
+const GRID_ROWS_TABLE: &str = "__brightfield_grid_rows";
 
 /// The stable id for the status band's trailing count and idle line.
 const IDLE_STATUS_ID: &str = "chart-idle";

@@ -9,6 +9,9 @@
 //! nobody.
 #![cfg(unix)]
 
+#[path = "support/operations.rs"]
+mod operations;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -316,6 +319,73 @@ fn a_run_refused_a_path_raises_the_banner_saying_the_run_could_not_finish() {
         "the refused-access banner came down"
     );
     let _ = fs::remove_dir_all(&tmp);
+}
+
+/// A refused run's path stays in the banner when the Protocol is laid out again without a run,
+/// as keeping a step does: only the next run takes it down. Driven on
+/// a data file's Protocol, whose run lands on its graph, with a runner that prints DuckDB's
+/// refusal and exits 1 in place of arc.
+#[test]
+fn a_refused_runs_banner_stands_after_a_step_is_kept() {
+    let mut win = operations::OpWindow::on_copy_of("california_housing_sample.csv");
+    let tmp = tempfile::Builder::new()
+        .prefix("bf-refused-keep-")
+        .tempdir()
+        .expect("a scratch folder");
+    let runner = tmp.path().join("refused-runner.sh");
+    fs::write(
+        &runner,
+        "#!/bin/sh\necho 'IO Error: Cannot open file \"/refused/housing.csv\": Operation not permitted' >&2\nexit 1\n",
+    )
+    .expect("write the runner");
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("chmod the runner");
+    win.app.set_runner(Some(Runner::at(&runner)));
+    win.settle();
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run started");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.refused().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the refused run never raised the banner"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        win.settle();
+    }
+    win.app.set_runner(Some(operations::runner()));
+
+    let table = win.table();
+    let request = brightfield_shell::operation::StepRequest {
+        long_name: "limit-rows".to_string(),
+        on: Some(table.clone()),
+        reads: Vec::new(),
+        args: vec![("count".to_string(), "10".to_string())],
+    };
+    assert!(
+        win.app.keep_draft(
+            &ctx,
+            "first_10".to_string(),
+            request,
+            format!("SELECT * FROM {table} LIMIT 10"),
+        ),
+        "the step was kept"
+    );
+    win.settle();
+
+    assert_eq!(win.app.refused().len(), 1, "{:?}", win.app.refused());
+    assert_eq!(
+        win.app.refused()[0].path,
+        PathBuf::from("/refused/housing.csv")
+    );
+    assert_eq!(win.app.refused()[0].during, RefusedDuring::Run);
+    let body = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == REFUSED_TITLE)
+        .and_then(|n| n.body.clone())
+        .expect("the refused-access banner still stands");
+    assert!(body.contains("/refused/housing.csv"), "{body}");
 }
 
 /// A Protocol an agent drew panels for is captured as its panels, not its graph, and still reads
