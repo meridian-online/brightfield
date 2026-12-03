@@ -1255,25 +1255,29 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         .as_ref()
         .map_or(0.0, |(g, _)| g.size().x + spacing::SPACE_3);
 
+    // The title or crumbs take what the switcher, state note and any trailing
+    // controls leave: the switcher is measured first, in a pass that paints
+    // and senses nothing, and the title, or the crumb that would run into
+    // them, is cut short with an ellipsis while still keeping a readable stub.
+    let trailing_reserve = f32::from(subject.trailing_reserve);
+    let normal_limit =
+        right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4) - state_reserved;
+    let limit =
+        (normal_limit - trailing_reserve).max((x + spacing::SPACE_4 * 2.0).min(normal_limit));
     if subject.breadcrumb.is_empty() {
-        let galley =
-            ui.painter()
-                .layout_no_wrap(subject.title.clone(), ui_font(), colour(sem.text.primary));
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            subject.title.clone(),
+            ui_font(),
+            colour(sem.text.primary),
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((limit - x).max(0.0));
+        let galley = ui.painter().layout_job(job);
         let size = galley.size();
         let at = egui::pos2(x, rect.center().y - size.y / 2.0);
         ui.painter().galley(at, galley, colour(sem.text.primary));
         drawn.title = Some(egui::Rect::from_min_size(at, size));
         x += size.x;
     } else {
-        // The crumbs take what the switcher, state note and any trailing controls
-        // leave: the switcher is measured first, in a pass that paints and
-        // senses nothing, and the crumb that would run into them is cut short
-        // with an ellipsis while still keeping a readable stub.
-        let trailing_reserve = f32::from(subject.trailing_reserve);
-        let normal_limit =
-            right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4) - state_reserved;
-        let limit =
-            (normal_limit - trailing_reserve).max((x + spacing::SPACE_4 * 2.0).min(normal_limit));
         x = header_crumbs(ui, rect, x, limit, &subject.breadcrumb, mode, &mut drawn);
     }
 

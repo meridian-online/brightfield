@@ -422,3 +422,46 @@ fn a_window_without_a_data_file_reads_select_as_a_search() {
     win.type_text("select");
     assert_eq!(win.app.typed_statement(), None);
 }
+
+#[test]
+fn the_typed_grid_title_is_cut_short_of_the_layout_switch_in_a_narrow_window() {
+    let (mut win, _f) = Window::housing(&TempDir::new("narrow-title"));
+    win.key(egui::Key::Space);
+    win.type_text("select * from california_housing order by median_income desc");
+    assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
+    win.settle();
+    for width in [1000.0, 900.0, 800.0] {
+        win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
+        win.settle();
+        let raw = egui::RawInput {
+            screen_rect: Some(win.screen),
+            time: Some(win.time + 1.0),
+            ..Default::default()
+        };
+        let out = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+        let texts = brightfield_shell::text_ink::flattened_text(&out.shapes);
+        let header = win
+            .app
+            .canvas_panes()
+            .pane("grid")
+            .expect("the grid pane is drawn beside the chart")
+            .header;
+        let title = texts
+            .iter()
+            .find(|t| t.text.starts_with("Grid \u{b7}") && header.intersects(t.ink))
+            .unwrap_or_else(|| panic!("width={width}: the grid pane's title was not drawn"));
+        let switch = win
+            .app
+            .chart_doc()
+            .grid_layout_switch
+            .as_ref()
+            .unwrap_or_else(|| panic!("width={width}: the layout switch was not drawn"))
+            .rect;
+        assert!(
+            title.ink.right() < switch.left(),
+            "width={width}: the title {:?} at {:?} runs under the layout switch at {switch:?}",
+            title.text,
+            title.ink
+        );
+    }
+}

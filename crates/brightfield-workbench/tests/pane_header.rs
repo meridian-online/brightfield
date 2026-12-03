@@ -256,3 +256,32 @@ fn a_narrow_header_leaves_the_general_crumbs_out_before_it_cuts_the_last() {
         "every general crumb was kept: {narrow:?}"
     );
 }
+
+#[test]
+fn a_long_plain_title_is_cut_short_of_the_trailing_reserve() {
+    let reserve: u16 = 160;
+    let width = 420.0;
+    let subject = Subject::new(
+        "Grid \u{b7} select region, sum(installs_30d_rolling_average) from installs group by region",
+        Icon("table"),
+        BindingContext::Workspace,
+    )
+    .with_trailing_reserve(reserve);
+    let header = &frames(width, &subject, vec![vec![]])[0];
+    let title = header.title.expect("the title was drawn");
+    assert!(
+        title.right() <= width - f32::from(reserve),
+        "the title {title:?} runs into the {reserve}-point reserve at the trailing end"
+    );
+    assert!(
+        title.width() > 40.0,
+        "the title {title:?} was cut to less than a readable stub"
+    );
+
+    let wide = &frames(1600.0, &subject, vec![vec![]])[0];
+    let whole = wide.title.expect("the title was drawn");
+    assert!(
+        whole.width() > title.width(),
+        "a wide header cut the title as short as a narrow one"
+    );
+}
