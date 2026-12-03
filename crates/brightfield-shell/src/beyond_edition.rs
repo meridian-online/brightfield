@@ -22,6 +22,12 @@
 //!
 //! The lifecycle hooks are steps too, and are asked about the same way, after the steps.
 //!
+//! In the full and managed editions alike, a step whose operator this Brightfield's arc does not
+//! know, which a Protocol written for a newer arc may hold, is beyond it too
+//! ([`Reason::UnknownOperator`], `a_step_whose_operator_arc_does_not_know_is_beyond_every_edition`):
+//! the Protocol opens restricted, read past that step ([`crate::unknown_operator`]), and the band
+//! says a newer Brightfield may run it rather than sending the analyst to the full edition.
+//!
 //! Which operators start which program is read from arc's operator code at the revision this
 //! workspace pins, and kept in [`OPERATORS`]. An operator not listed there, which a newer arc may
 //! add, is taken to start a program of its own until it is listed: the managed edition opens the
@@ -60,7 +66,47 @@ pub enum Reason {
     Install(String),
     /// An `UPDATE EXTENSIONS`, which would download every installed extension again.
     UpdateExtensions,
+    /// An operator this Brightfield's arc does not know, as the step names it (`name` or
+    /// `name@<version>`): one a newer arc may have. Beyond every edition.
+    UnknownOperator(String),
 }
+
+impl BeyondEdition {
+    /// Whether a newer Brightfield, rather than the full edition, is what may run the step.
+    #[must_use]
+    pub fn wants_newer(&self) -> bool {
+        matches!(self.reason, Reason::UnknownOperator(_))
+    }
+
+    /// The headline of a banner that says the step was not run.
+    #[must_use]
+    pub fn title(&self) -> &'static str {
+        if self.wants_newer() {
+            NEWER_TITLE
+        } else {
+            EDITION_TITLE
+        }
+    }
+
+    /// Where the step runs, said after [`sentence`]: the full edition, or a newer Brightfield,
+    /// with where to get it.
+    #[must_use]
+    pub fn runs_it(&self) -> String {
+        let url = crate::edition::full_edition_url();
+        if self.wants_newer() {
+            format!("A newer Brightfield may run it: {url}")
+        } else {
+            format!("The full edition runs it: {url}")
+        }
+    }
+}
+
+/// The headline of a banner that says a step this edition cannot run was not run, or was added.
+pub const EDITION_TITLE: &str = "This edition can't run this Protocol";
+
+/// The headline of a banner that says a step whose operator this Brightfield does not know was not
+/// run.
+pub const NEWER_TITLE: &str = "This Brightfield can't run this Protocol";
 
 /// The DuckDB extensions built into the managed edition, which a step may load (and whose
 /// standalone `INSTALL <name>` / `INSTALL <name> FROM core` arc skips): the engine's list, since
@@ -92,19 +138,28 @@ pub const OPERATORS: &[(&str, Option<&str>)] = &[
 const EXTENSION_KEYS: &[&str] = &["extension"];
 
 /// The first step of the Protocol in `dir` that `edition` cannot run, reading its manifest from
-/// there. A folder whose manifest does not load answers `None`: what is wrong with it is said by
+/// there, past a step whose operator arc does not know. A folder whose manifest does not load
+/// otherwise answers `None`: what is wrong with it is said by
 /// whatever tries to open or run it.
 #[must_use]
 pub fn of_folder(dir: &Path, edition: Edition) -> Option<BeyondEdition> {
-    let manifest = Manifest::load(dir).ok()?;
+    let manifest = crate::unknown_operator::load_manifest(dir).ok()?;
     beyond_edition(dir, &manifest, edition)
 }
 
 /// The first step of `manifest`, a Protocol in `dir`, that `edition` cannot run: its steps in
-/// order, then its hooks. `dir` is where its steps' SQL files are read from.
+/// order, then its hooks. A step whose operator this Brightfield does not know is named ahead of
+/// any other, since no edition of this Brightfield runs it, and the band then sends the analyst to
+/// a newer one rather than to the full edition
+/// (`an_unknown_operator_is_named_ahead_of_an_earlier_step_beyond_the_edition`). `dir` is where
+/// its steps' SQL files are read from.
 #[must_use]
 pub fn beyond_edition(dir: &Path, manifest: &Manifest, edition: Edition) -> Option<BeyondEdition> {
-    every_step_beyond(dir, manifest, edition).into_iter().next()
+    let every = every_step_beyond(dir, manifest, edition);
+    match every.iter().position(BeyondEdition::wants_newer) {
+        Some(at) => every.into_iter().nth(at),
+        None => every.into_iter().next(),
+    }
 }
 
 /// The steps of `manifest`, a Protocol in `dir`, that `edition` cannot run, in the order
@@ -165,11 +220,20 @@ pub fn sentence(b: &BeyondEdition) -> String {
             "Step {step} updates DuckDB extensions, and this edition installs no extensions: it \
              runs only the ones built into it."
         ),
+        Reason::UnknownOperator(op) => format!(
+            "Step {step} uses the operator {op}, which this Brightfield does not know, though a \
+             newer one may."
+        ),
     }
 }
 
 /// Why `edition` cannot run `step`, if it cannot.
 fn step_beyond(dir: &Path, step: &Step, edition: Edition) -> Option<Reason> {
+    if let Some(op) = &step.op {
+        if !crate::unknown_operator::is_known(op) {
+            return Some(Reason::UnknownOperator(op.trim().to_string()));
+        }
+    }
     if !edition.allows(Capability::CommandSteps) {
         if let Some(command) = &step.command {
             return Some(Reason::CommandStep(program_of(command)));

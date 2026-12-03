@@ -384,7 +384,9 @@ fn check_contents(
 ) -> Result<(), String> {
     let text = read_text(archive, plan, Path::new(MANIFEST), named)?
         .ok_or_else(|| format!("{named} holds no {MANIFEST}."))?;
-    let manifest = arc::spec::Manifest::from_yaml_str(&text)
+    // A step whose operator this Brightfield does not know is read past, so a Protocol made with
+    // a newer arc unpacks and opens restricted, naming the step, rather than being refused here.
+    let manifest = crate::unknown_operator::manifest_from_text(&text)
         .map_err(|e| format!("{named}'s {MANIFEST} is not a Protocol arc reads: {e}"))?;
     let root = Path::new("");
     let refuse = |what: &str, path: &str| -> Result<(), String> {

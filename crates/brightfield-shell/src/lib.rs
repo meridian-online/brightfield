@@ -219,6 +219,7 @@ pub mod trust;
 pub mod type_glyph;
 pub mod typed_card;
 pub mod typed_sql;
+pub mod unknown_operator;
 pub mod user_agent;
 pub mod versions;
 pub mod watch;

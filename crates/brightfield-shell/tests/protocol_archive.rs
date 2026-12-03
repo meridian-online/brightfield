@@ -2101,3 +2101,45 @@ fn trust_over_a_draft_asks_the_close_question_first() {
     assert!(app.has_unsaved_work(), "and nothing was dropped unasked");
     assert!(Store::current().is_trusted(&dir), "the trust is recorded");
 }
+
+/// An archive of a Protocol made with a newer arc, with a step whose operator this Brightfield does
+/// not know, unpacks, and its folder is held back for that step, as a folder opened from disk is;
+/// a step that is two kinds at once is still refused in arc's words.
+#[test]
+fn an_archive_with_an_operator_this_brightfield_does_not_know_unpacks() {
+    let dir = input("unknown-operator");
+    let into = input("unknown-operator-into");
+    let zip = dir.join("newer.zip");
+    zip_of(
+        &zip,
+        &[
+            (
+                "newer/arcform.yaml",
+                b"name: newer\nengine: duckdb\nsteps:\n  - name: places\n    sql: sql/places.sql\n  - name: geocode_places\n    op: geocode@1\n    with:\n      table: places\n",
+            ),
+            (
+                "newer/sql/places.sql",
+                b"CREATE TABLE places AS SELECT 'Hobart' AS city;\n",
+            ),
+        ],
+    );
+    let unpacked = protocol_archive::unpack(&zip, &into).expect("it unpacks");
+    let held = brightfield_shell::beyond_edition::of_folder(
+        &unpacked,
+        brightfield_shell::edition::current(),
+    )
+    .expect("it is held for the step");
+    assert_eq!(held.step, "geocode_places");
+    assert!(held.wants_newer());
+
+    let both = dir.join("both.zip");
+    zip_of(
+        &both,
+        &[(
+            "both/arcform.yaml",
+            b"name: both\nengine: duckdb\nsteps:\n  - name: a\n    op: geocode@1\n    command: echo\n",
+        )],
+    );
+    let refused = protocol_archive::unpack(&both, &into).expect_err("it is refused");
+    assert!(refused.contains("not a Protocol arc reads"), "{refused}");
+}

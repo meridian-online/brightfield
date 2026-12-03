@@ -336,7 +336,7 @@ impl OpenProblem {
 /// sign of panels someone else wrote.
 #[must_use]
 pub fn agent_panels_in(dir: &Path) -> bool {
-    let own = arc::spec::Manifest::load(dir)
+    let own = crate::unknown_operator::load_manifest(dir)
         .ok()
         .map(|manifest| panel_file(dir, &manifest.name));
     panel_paths(dir)
@@ -361,6 +361,8 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
     if !dir.join(MANIFEST_FILENAME).is_file() {
         return Err(OpenProblem::NotAProtocol(dir.to_path_buf()));
     }
+    // arc's strict load: this live open goes on to arc's database path and panel check, which
+    // refuse a step whose operator arc does not know however the manifest is read here.
     let manifest = arc::spec::Manifest::load(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
     let db = arc::spec::protocol_db_path(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
     let paths = panel_paths(dir);
@@ -472,7 +474,8 @@ pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenPr
     if !dir.join(MANIFEST_FILENAME).is_file() {
         return Err(OpenProblem::NotAProtocol(dir.to_path_buf()));
     }
-    let manifest = arc::spec::Manifest::load(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
+    let manifest =
+        crate::unknown_operator::load_manifest(dir).map_err(|e| OpenProblem::Arc(e.to_string()))?;
     let paths = panel_paths(dir);
     if paths.is_empty() {
         return Err(OpenProblem::NoPanels {
