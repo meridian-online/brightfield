@@ -4,8 +4,10 @@
 //! The palette is a modal layer over a scrim, and a statement is typed to be
 //! read against the rows the grid shows, so the form is drawn by brightfield
 //! in an area of its own with no scrim: the page stays as bright as it was and
-//! the grid beside the card stays readable while its rows follow the text.
-//! It holds the statement in a monospace field that grows a line at a time,
+//! the grid around the card stays readable while its rows follow the text.
+//! The form stands where the palette stood, as wide as it and with its top
+//! where the palette's was, so the card does not move as the text on its
+//! query line becomes a statement. It holds the statement in a monospace field that grows a line at a time,
 //! the one row under it saying what keeping the statement would make, and the
 //! hints for its two keys.
 
@@ -128,13 +130,14 @@ impl StatementCard {
         self.rect
     }
 
-    /// **Draw the card at the top of `room`**, as wide as `room` less
-    /// `SPACE_4` each side, with `said` in the row under the field. Cmd+Enter
-    /// and Esc are taken before the field draws, so neither reaches it.
+    /// **Draw the card at the top left of `place`**, as wide as `place` and
+    /// growing no taller than it, with `said` in the row under the field.
+    /// Cmd+Enter and Esc are taken before the field draws, so neither reaches
+    /// it.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        room: egui::Rect,
+        place: egui::Rect,
         said: Option<&TypedSaid>,
     ) -> Option<CardEvent> {
         let keep = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -165,15 +168,14 @@ impl StatementCard {
         if self.focus || ctx.memory(|m| m.focused().is_none()) {
             ctx.memory_mut(|m| m.request_focus(field));
         }
-        let gutter = spacing::SPACE_4;
-        let width = (room.width() - 2.0 * gutter).max(0.0);
-        let tallest = (room.height() - 2.0 * gutter).max(0.0);
+        let width = place.width().max(0.0);
+        let tallest = place.height().max(0.0);
         let field_room = (tallest - self.chrome_height).max(0.0);
         let chrome = ModalChrome::new().title("SQL").without_esc_hint();
         let mut field_height = 0.0;
         let shown = egui::Area::new(egui::Id::new(STATEMENT_CARD_ID))
             .order(egui::Order::Foreground)
-            .fixed_pos(room.min + egui::vec2(gutter, gutter))
+            .fixed_pos(place.min)
             .constrain(false)
             .fade_in(false)
             .show(ctx, |ui| {
@@ -183,7 +185,8 @@ impl StatementCard {
                         semantic(ui.visuals().dark_mode).text.muted,
                     );
                     // The chrome sets the card to a width rung; the form is as
-                    // wide as the room it stands in instead.
+                    // wide as the place it stands in instead, which is the
+                    // palette's width.
                     let inner = width - 2.0 * (t.modal_padding + 1.0);
                     ui.set_width(inner.max(0.0));
                     ui.set_max_height(tallest);
