@@ -724,6 +724,107 @@ fn load_page(
     })
 }
 
+/// A page asked of [`ShelfWorker`]: what [`load_page`] takes, and where to send
+/// the page.
+struct PageRequest {
+    spec: brightfield_spec::ast::Spec,
+    dir: Option<std::path::PathBuf>,
+    viewport: brightfield_spec::layout::Rect,
+    mode: Mode,
+    region_columns: Vec<crate::regions::KnownColumn>,
+    stacked: bool,
+    send: std::sync::mpsc::Sender<LoadedPage>,
+}
+
+/// **The one thread the shelf's pages load on.**
+///
+/// A load opens a DuckDB session over the chart's data and runs every mark, and
+/// one already running cannot be stopped. A cursor held down on a column list,
+/// or a title typed into a settings row, asks for a page on almost every frame;
+/// a thread for each would run dozens of loads at once, each holding its own
+/// copy of the data, and the page finally wanted would wait behind them all. So
+/// one load runs at a time, and a request made meanwhile waits in a single slot,
+/// where a newer request replaces it. The thread ends when the slot is empty.
+#[derive(Default)]
+struct ShelfWorker {
+    /// The newest request not yet taken.
+    next: std::sync::Arc<std::sync::Mutex<Option<PageRequest>>>,
+    /// Whether a thread is serving the slot.
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How many loads have begun, for a test that holds requests made during a
+    /// load to one more.
+    begun: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ShelfWorker {
+    /// Ask for `request`'s page, replacing any request still waiting. `Err`
+    /// when no thread could be started to serve it; the request is withdrawn.
+    fn ask(&self, request: PageRequest) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        *self
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+        if self.busy.swap(true, Ordering::AcqRel) {
+            // The thread serving the slot takes it once its load finishes.
+            return Ok(());
+        }
+        let (next, busy, begun) = (self.next.clone(), self.busy.clone(), self.begun.clone());
+        let spawned = std::thread::Builder::new()
+            .name("shelf-page".to_string())
+            .spawn(move || Self::serve(&next, &busy, &begun));
+        if let Err(e) = spawned {
+            self.next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            self.busy.store(false, Ordering::Release);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Load the slot's requests, newest first, until it is empty.
+    fn serve(
+        next: &std::sync::Mutex<Option<PageRequest>>,
+        busy: &std::sync::atomic::AtomicBool,
+        begun: &std::sync::atomic::AtomicUsize,
+    ) {
+        use std::sync::atomic::Ordering;
+        let take = || {
+            next.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
+        loop {
+            if let Some(r) = take() {
+                begun.fetch_add(1, Ordering::Relaxed);
+                // A request replaced since has dropped its receiver.
+                let _ = r.send.send(load_page(
+                    r.spec,
+                    r.dir.as_deref(),
+                    r.viewport,
+                    r.mode,
+                    r.region_columns,
+                    r.stacked,
+                ));
+                continue;
+            }
+            busy.store(false, Ordering::Release);
+            // A request put in after the slot was found empty, whose asker saw
+            // this thread still busy, is served here unless another thread has
+            // since started for it.
+            let waiting = next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if !waiting || busy.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        }
+    }
+}
+
 /// **A column the shelf's list is drawing on a channel and has not kept.**
 ///
 /// The page is drawn from the previewed spec while the cursor is on the
@@ -1465,6 +1566,8 @@ pub struct ChartDoc {
     /// Whether the shelf's pages load on a worker
     /// ([`Self::set_shelf_pages_on_a_worker`]).
     shelf_pages_on_a_worker: bool,
+    /// The thread those pages load on. See [`ShelfWorker`].
+    shelf_worker: ShelfWorker,
     /// The columns the shelf kept since the last Save, which `u` takes back one
     /// at a time. See [`ShelfUndo`].
     shelf_undo: ShelfUndo,
@@ -1845,6 +1948,7 @@ impl ChartDoc {
             shelf_preview: None,
             shelf_load: None,
             shelf_pages_on_a_worker: false,
+            shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
@@ -1947,6 +2051,7 @@ impl ChartDoc {
             shelf_preview: None,
             shelf_load: None,
             shelf_pages_on_a_worker: false,
+            shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
@@ -3661,6 +3766,14 @@ impl ChartDoc {
         }
     }
 
+    /// How many of the shelf's pages have begun loading on its worker.
+    #[must_use]
+    pub fn shelf_pages_begun(&self) -> usize {
+        self.shelf_worker
+            .begun
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Whether a shelf page is loading on a worker.
     #[must_use]
     pub fn shelf_page_loading(&self) -> bool {
@@ -3689,22 +3802,18 @@ impl ChartDoc {
         let region_columns = live.region_columns().to_vec();
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         let (send, answer) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("shelf-page".to_string())
-            .spawn(move || {
-                // A load asked for again since has dropped the receiver.
-                let _ = send.send(load_page(
-                    spec,
-                    dir.as_deref(),
-                    viewport,
-                    mode,
-                    region_columns,
-                    stacked,
-                ));
-            });
-        if let Err(e) = spawned {
-            // No thread to load on: it loads here, as it did before there was one.
-            eprintln!("warning: loading the chart's page on the window's thread: {e}");
+        let asked = self.shelf_worker.ask(PageRequest {
+            spec,
+            dir,
+            viewport,
+            mode,
+            region_columns,
+            stacked,
+            send,
+        });
+        if let Err(e) = asked {
+            // No thread to load on: the page drawn stays, and the preview is not drawn.
+            eprintln!("warning: no thread to load the chart's page on: {e}");
             self.cancel_shelf_load();
             return false;
         }

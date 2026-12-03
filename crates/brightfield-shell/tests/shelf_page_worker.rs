@@ -521,3 +521,36 @@ fn a_column_asked_for_again_while_its_kept_page_loads_does_not_wait() {
         "the kept column did not mark the window unsaved"
     );
 }
+
+/// **Columns passed while a page loads are not each loaded.** Four `j`s on four
+/// frames, the first page still loading under the last: the page under way runs
+/// to its end and the last column's page loads next, and the two between are
+/// never loaded. The map then wears the column the cursor stopped on.
+#[test]
+fn columns_passed_while_a_page_loads_load_only_the_last() {
+    let mut win = Window::open("burst");
+    win.open_colour_list();
+    let before = win.app.chart_doc().shelf_pages_begun();
+
+    for _ in 0..4 {
+        win.run(Window::letter_events(egui::Key::J, "j"));
+    }
+    assert!(
+        win.loading(),
+        "fixture check: the first page landed before the fourth `j`"
+    );
+    let stopped_on = win.cursor().expect("the list has a cursor");
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+    win.settle();
+
+    let loads = win.app.chart_doc().shelf_pages_begun() - before;
+    assert!(
+        loads <= 2,
+        "four columns passed while a page loaded began {loads} loads"
+    );
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(stopped_on.as_str()),
+        "the map does not wear the column the cursor stopped on"
+    );
+}
