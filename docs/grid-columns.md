@@ -31,17 +31,29 @@ Resolved x scales and suppressed x-axis titles are applied ephemerally to the in
 
 `receipt::draw_receipt` (and `draw_receipt_titled` for columns carrying a representation unit suffix such as `price · $`) sets each column's whole-table statistics in two columns with labels left of right-aligned values, in Inter with tabular figures (`tnum`, `zero`):
 
-- **Numeric columns**: type once, then `min`, `max`, `p5`, `p95`, `p25`, `p75`, `median`, `mean`, `sd`, `distinct`, and one `valid` share (replacing separate missing and null counts).
+- **Numeric columns**: type once, then `min`, `max`, `p5`, `p95`, `p25`, `p75`, `median`, `mean`, `sd`, `distinct`, and one `valid` share (see [The valid share](#the-valid-share)).
 - **Temporal columns**: type once, then `min`, `max`, `p5`, `p95`, `p25`, `p75`, `median`, `distinct`, and `valid`. Temporal ranges format at a resolution that fits the span: spans over 48 hours print dates, spans over 2 hours print date and minutes, and shorter spans print full timestamps, fitted so the two ends never run together.
 - **Text and categorical columns**: type once, then `distinct`, `top` (approximate most frequent value from `approx_top_k(col, 10)[1]`, where DuckDB tracks about 30 candidates, with no count), and `valid`.
 
 Columns the chart generator omits (all-null, one-value, identifier, an integer column that numbers the rows, or free text too wide to rank) still get a line in `list` and a row in `charts`, with an empty chart place and the generator's omission reason on hover.
 
+## The valid share
+
+Every place the grid states how complete a column is - the column header band's count at the trailing end of its validity band, the receipt's `valid` line, the `list` line's share and the `valid` sort - states one figure: the share of the column's rows that hold a value valid for its FineType type, as a percentage (`receipt::valid_share_text`, `receipt::share_text`). It replaces the band's old `N missing` count and the full band's `nulls N` statistic, which stated the same rows twice.
+
+- **A null counts against it.** The share is over every row, so a null is a row without a valid value, as a value that fails its type is.
+- **A failed value counts against it.** FineType checks up to 500 of a labelled column's non-null values against its type's constraint (`FinetypeBundle::CHECK_ROWS`). `receipt::invalid_values` carries that sample's failure rate over to all the column's non-null values, and counts at least one when any checked value failed, so a column with a failure never reads `100%`. A column whose values contradict its type (`SemanticType::Unusable`) is held to the same rate.
+- **A column nothing checked shows the share of rows that carry a value.** No FineType type, a type whose catalogue entry constrains nothing, a label the profile was given, and a label the catalogue does not know all leave the values unchecked, and nothing says one of them is wrong.
+- **The band draws the failed values.** The validity band's invalid segment, in the status critical ink, takes the failed values' width between the valid and missing segments.
+- **Format.** A whole percentage when it is whole, else one decimal place, never `0%` or `100%` unless exact, and a dash for a table with no rows.
+
+The inspector's distribution bar still names its missing rows: it draws each value's own rows, and its last bar is the nulls.
+
 ## Sorting
 
 Both `list` and `charts` (and the wide side list) sit under a shared sortable heading strip (`column_rows::draw_heading_strip`) with five fields: `index`, `name`, `valid`, `median`, and `range`. Clicking a field sorts ascending; clicking the active field again flips direction; clicking `index` ascending restores source order. One `GridSort` is shared across `list`, `charts`, and the side list and saved per document.
 
-`column_order::ordered` sorts by `non_null / (non_null + nulls)` for `valid`, case-insensitively for `name`, and by kind then value for `median` and `range`: numbers first, then dates and timestamps (compared as ISO text), then times of day as their own kind, then text (sorted by `top` value). Columns with no value for the chosen field stay last in both ascending and descending directions, and ties always preserve source order.
+`column_order::ordered` sorts by the valid share (see [The valid share](#the-valid-share)) for `valid`, case-insensitively for `name`, and by kind then value for `median` and `range`: numbers first, then dates and timestamps (compared as ISO text), then times of day as their own kind, then text (sorted by `top` value). Columns with no value for the chosen field stay last in both ascending and descending directions, and ties always preserve source order.
 
 ## FineType glyphs
 
@@ -58,9 +70,28 @@ Every place the grid names a column - the compact and full column header bands o
 - **Unrun steps**: a step whose table is `NodeRows::NotReached` keeps its 128-row `GridPreview` in `rows`, and draws `list`, `charts`, and the wide side list from `preview_profile_stoppable` via `ColumnProfiles` with static preview bars, `brush_enabled: false`, and the notice `"Run the step to brush its columns"`. Dragging across a preview sparkline never creates a selection or mutates the background table.
 - **One tile per column, viewport-scoped for wide tables**: each column has one tile in `LiveDashboard`, drawn bare in `list` (`PlotAppearance::Sparkline`) and full in `charts` or an opened list line (`PlotAppearance::Full`), so a column's bins, scale and crossfilter selection can never diverge between them. On wide tables (over 24 columns), `PlotPlacement::{Hero, Tile, Skip}`, `Coordinator::apply_state_for`, and `LiveDashboard::mark_cache` compose and query only the plots on screen per brush, and `Profiler::profile_described` profiles wide tables in 64-column chunks.
 
+## Scrolling the rows
+
+The rows layout holds a window of rows around the screen, 256 rows of margin each side (`PAGE_PAD` in `data_grid.rs`), and reads nothing else. Once the screen comes within 192 rows of an edge of that window, the next window is read on a worker thread through a second DuckDB connection and held when it lands, so a scroll is drawn from rows already held. A frame reads for itself only when the screen has gone past the held window, as after a jump, and then draws those rows with their values on that frame.
+
+The read is kept off the frame because it grows with depth: windows are taken under an order over every column, so that adjacent windows neither repeat nor lose a row, and reaching row 10,000 sorts everything before it. Over the 16,640 rows of the California Housing Parquet, reading on the frame added 10 to 20 ms to each frame that crossed into a new window past row 8,000, against 2 to 4 ms for a frame drawn from held rows. `tests/grid_fast_scroll.rs` holds this over that file twice. One test scrolls twenty rows a step for nearly 5,000 rows, letting each read ahead land before the next step, and holds that every window the scroll reaches was read ahead of it, in any build. The other turns the wheel twenty rows a frame at 60 Hz and holds that no frame draws a row on screen without its values, and, in a release build, that no frame waited on a read.
+
+The red outlines a debug build draws around rows during a fast scroll are egui's debug check that a widget's rect kept its id (`warn_if_rect_changes_id`, on under `debug_assertions` only): a scrolled row lands on the rect another row had a frame before. A release build does not draw them.
+
 ## The foot in a narrow pane
 
 The band under the grid holds the `where` and `order by` fields and, at its trailing end, the count of rows and columns. The fields come first: each keeps its word and at least 40 points after it (`FIELD_FLOOR` in `grid_foot.rs`), and the count takes what is left, cut short with an ellipsis, or is left out when nothing is left. Before this rule the count was laid out first at its full width and the words drawn wherever the room put them, so in a pane about 380 points wide `order by` was drawn into `14,132 rows · 24 columns`. The fields take typing and the count only reports, so the count gives way. `tests/text_ink_frame.rs` holds it in a 760-point window.
+
+## The header band under a `where`
+
+While the grid's `where` holds a condition (typed in the field, kept from the palette's SQL, or kept from a brush), the rows header band describes the rows the condition keeps, not the whole table: each column's row and null counts, its range, its moments and its histogram. The status band's count already follows the condition, through the grid's own row count on a grid view and through the condition the grid publishes into the dashboard's conjunctive selections on a dashboard.
+
+- **How the rows are measured (`MeridianApp::follow_grid_condition`)**: as a preview measures a step's table. The data file is loaded on a connection of its own, the condition is kept as one more step, and that table is profiled on a worker by the engine's profile pass, under the preview's size, memory and time limits. The answer is kept in a `ColumnProfiles` of the grid's own, apart from the inspector's, so the two never stop each other's reads.
+- **Which table is measured**: only the table the data file opened as, under the window's casts. After a move to another node, whose rows the grid reads from a copy of its own (cast or not, sampled or not), and on a model's join, which no file holds, the band keeps that table's own figures.
+- **What changes in a column's facts (`ColumnBandFacts::narrowed`)**: only the figures measured over rows. The label, tile, glyph and representation stay those of the opened table, since a filter cannot change what a column is, and the preview connection carries no type source to say it again. The invalid count is the one measured figure the preview cannot measure again, for the same reason, so it is carried to the kept rows at the table's rate (at least one while the column had failures and any value remains). Measured against the filter's few rows, the whole table's count would read as no value valid.
+- **While a read is under way**: the band keeps the last answer, as the grid's row count does, and the whole table's figures until the first answer under a condition lands. With the condition cleared, the band describes the whole table at once.
+- **A read that cannot be made** (a file over the preview's size limit, a condition DuckDB refuses on the preview connection, a read that runs out of time) leaves the band on the whole table's figures rather than showing none, and is not read again until the condition or the file changes, so a slow profile does not hold the preview gate frame after frame.
+- **Only the applied condition is measured**: text still being typed in `where`, or a palette statement not yet kept, moves the rows and their count but not the band, so a profile is not read per keystroke.
 
 ## Keeping a brush as a filter
 
