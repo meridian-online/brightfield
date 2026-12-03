@@ -12,6 +12,8 @@ The grid pane's header carries a three-word layout switch: `rows · list · char
 
 When the layout is `list` or `charts`, the pane header adds a second switch to the left of the layout switch: `auto · linear · log · symlog`. Per-histogram scale switches are suppressed on grid column tiles so one pane-wide control governs the view; standalone charts and hero histograms keep their own scale switches. Both the split dashboard's grid pane and the spine's grid view (`NodeView::Grid`) draw the same header switches (the retired ledger Rows spot switch is not present).
 
+The switches keep their room at the header's trailing end (`grid_trailing_reserve`), and what leads the header gives way to them: the crumbs, or the plain title when there are none (`Grid · <step>` while the grid previews a typed statement), are cut short with an ellipsis before that room, keeping at least a readable stub. Before the title took the same limit as the crumbs it was drawn at its full width, and in a narrow split grid pane (a 1000-point window or less) the layout switch was drawn over the title's end or, with no room left, not drawn at all. `a_long_plain_title_is_cut_short_of_the_trailing_reserve` (workbench) and `the_typed_grid_title_is_cut_short_of_the_layout_switch_in_a_narrow_window` (shell) hold it.
+
 Legacy layout files storing `grid_layout: columns` open on `charts`, which matches what the older layout drew. Unknown future words in saved `grid_layout`, `grid_sort.field`, or `grid_scale` fields fall back to their defaults (`rows`, `index`, `auto`) so layout files written by newer builds load without error.
 
 ## Scale resolution
