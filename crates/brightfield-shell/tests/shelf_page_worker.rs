@@ -21,6 +21,7 @@ use brightfield_shell::data_grid::DATA;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
+use brightfield_workbench::channel::ShelfChannel;
 use brightfield_workbench::PaneKey;
 
 /// The rows the map draws: the count the slow colour change was seen on.
@@ -478,5 +479,45 @@ fn a_second_channel_changed_before_the_first_keep_lands_keeps_both() {
     assert!(
         y.as_deref().is_some_and(|c| c != "latitude"),
         "the column kept on y is not drawn: y reads {y:?}"
+    );
+}
+
+/// **A column asked for again while its kept page loads is not waited for.** A
+/// chip clicked while its page loads is kept, and the pointer still on the chip
+/// asks for the same column on the next frame; that request returns with the
+/// page still loading, and the column is kept once it lands.
+#[test]
+fn a_column_asked_for_again_while_its_kept_page_loads_does_not_wait() {
+    let mut win = Window::open("again");
+    win.open_colour_list();
+    win.walk_to_before(DEPTH);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+
+    // No table is handed over: a request for the column already loading
+    // returns before the table is read. One that waited would land the keep
+    // first, and the page would no longer be loading.
+    win.app
+        .chart_doc_mut()
+        .preview_shelf_column(0, ShelfChannel::Colour, DEPTH, &[]);
+    assert!(
+        win.loading(),
+        "asking for the column again waited for its kept page to land"
+    );
+
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(DEPTH),
+        "the column kept is not drawn on colour"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the kept column did not mark the window unsaved"
     );
 }
