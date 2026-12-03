@@ -727,8 +727,8 @@ pub fn is_fractional_storage(storage: &str) -> bool {
 /// [`format_value`] when the column holds fractional numbers, and the engine's
 /// text unchanged otherwise, which
 /// `a_value_reads_at_two_places_and_a_whole_one_as_digits` pins. The band's
-/// range row reaches this only for a column that is not a date or a
-/// timestamp: [`range_bounds`] sends those through
+/// range row does not print a date or a timestamp through this:
+/// [`range_bounds`] sends those through
 /// [`crate::receipt::fitted_temporal_bounds`]. The inspector's rail keeps the
 /// engine's text whole, so the exact bound stays one click away.
 #[must_use]
