@@ -981,8 +981,12 @@ fn a_file_inside_a_broken_protocol_folder_says_only_that_it_failed() {
     for (folder, on_a_worker) in [("broken_inside", false), ("broken_inside_worker", true)] {
         let dir = scratch().join("input").join(folder).join("shipped_broken");
         std::fs::create_dir_all(&dir).unwrap();
-        // A manifest that does not read, so the open fails.
+        // A manifest that does not read, so the open fails. Trusted, so it is read as the app
+        // reads it (on a worker, for the second run) rather than opened restricted.
         std::fs::write(dir.join("arcform.yaml"), "name: [unclosed\nsteps: {\n").unwrap();
+        brightfield_shell::trust::Store::current()
+            .trust(&dir)
+            .expect("the Protocol is trusted");
         let csv = housing_copy(folder, "airports.csv");
         let inside = dir.join("airports.csv");
         std::fs::copy(&csv, &inside).unwrap();
