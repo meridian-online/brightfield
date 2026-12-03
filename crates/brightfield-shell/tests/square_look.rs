@@ -628,3 +628,37 @@ fn the_row_the_canvas_holds_is_washed_and_the_head_carries_a_bar_for_the_graph()
         );
     }
 }
+
+/// The code editor's surface fills the pane it is given from edge to edge, so
+/// it is a band and stays square: no fill it paints, the surface or its status
+/// line, rounds a corner, whatever the control rung says.
+#[test]
+fn the_code_editor_fills_its_pane_square() {
+    use brightfield_shell::editor::{code_surface, Access};
+    for mode in MODES {
+        let mut text = String::from("version: 1\nsteps: []\n");
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(480.0, 240.0))
+            .build_ui(move |ui| {
+                code_surface(ui, "square-editor", &mut text, Access::Editable, mode);
+            });
+        harness.run();
+        let fills: Vec<RectShape> = rect_shapes(&harness.output().shapes)
+            .into_iter()
+            .filter(|r| r.fill != egui::Color32::TRANSPARENT)
+            .collect();
+        assert!(
+            fills.iter().any(|r| r.rect.width() > 400.0 && r.rect.height() > 150.0),
+            "{mode:?}: no fill the size of the editor's surface was painted: {:?}",
+            fills.iter().map(|r| r.rect).collect::<Vec<_>>()
+        );
+        for fill in &fills {
+            assert_eq!(
+                fill.corner_radius,
+                egui::CornerRadius::ZERO,
+                "{mode:?}: the fill at {:?} rounds its corners",
+                fill.rect
+            );
+        }
+    }
+}
