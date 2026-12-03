@@ -431,6 +431,25 @@ pub struct LoadOptions {
     ///
     /// A source that loads nothing native — the default — declares `false` and
     /// costs the session nothing.
+    ///
+    /// # It is the session's cost, not the application's
+    ///
+    /// The bound reaches the one connection this field relaxes, and no other.
+    /// A packaged build with a FineType bundle beside it still downloads
+    /// `spatial` from DuckDB's repository when it composes a spec that needs
+    /// it, and that is intended: a composition session is loaded without a
+    /// type source, so signature checking is on for it and an extension it
+    /// installs is checked before it loads. (A Protocol's run is further off
+    /// still: `arc` runs its steps in a DuckDB CLI process of their own.) Only
+    /// the loads that ask a column what it means carry the bundle: the column
+    /// profile behind a data file's or a table's grid.
+    ///
+    /// Shutting acquisition app-wide would be the wrong reading twice over.
+    /// The full edition may load any DuckDB extension, so a spec using
+    /// `spatial` there must still draw; and the managed edition already
+    /// acquires nothing on any connection, through [`Extensions::BuiltIn`], so
+    /// it needs no help from this field. Giving a composition session the
+    /// bundle would only make `INSTALL spatial` fail on it.
     pub type_source: Option<semantic::TypeSourceSpec>,
     /// Labels already settled, column name to label: one an analyst accepted,
     /// or one a cast copy was made from.
@@ -474,6 +493,8 @@ impl LoadOptions {
     /// The network policy is left at the default. What a bundle costs the
     /// session is described on [`LoadOptions::type_source`] and applied by the
     /// engine, so a caller cannot get it wrong by forgetting a second field.
+    /// That cost falls on a session loaded with these options and on no other
+    /// session the application opens.
     #[must_use]
     pub fn packaged() -> Self {
         static BUNDLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
