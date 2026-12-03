@@ -148,7 +148,7 @@ const _: () = assert!(RANGE_GAP >= text_ink::MIN_OVERLAP);
 /// between them. The column claims the width to keep both bounds whole at this
 /// gap ([`band_content_width`]), so the wider gap costs no characters up to
 /// [`RANGE_CLAIM_MAX`].
-pub const RANGE_ROW_GAP: f32 = spacing::SPACE_4;
+const RANGE_ROW_GAP: f32 = spacing::SPACE_4;
 
 const _: () = assert!(RANGE_ROW_GAP >= text_ink::MIN_OVERLAP);
 
