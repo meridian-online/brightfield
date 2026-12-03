@@ -22,10 +22,11 @@
 //!
 //! The lifecycle hooks are steps too, and are asked about the same way, after the steps.
 //!
-//! In every edition, a step whose operator this Brightfield's arc does not know, which a Protocol
-//! written for a newer arc may hold, is beyond it too ([`Reason::UnknownOperator`]): the Protocol
-//! opens restricted, read past that step ([`crate::unknown_operator`]), and the band says a newer
-//! Brightfield may run it rather than sending the analyst to the full edition.
+//! In the full and managed editions alike, a step whose operator this Brightfield's arc does not
+//! know, which a Protocol written for a newer arc may hold, is beyond it too
+//! ([`Reason::UnknownOperator`], `a_step_whose_operator_arc_does_not_know_is_beyond_every_edition`):
+//! the Protocol opens restricted, read past that step ([`crate::unknown_operator`]), and the band
+//! says a newer Brightfield may run it rather than sending the analyst to the full edition.
 //!
 //! Which operators start which program is read from arc's operator code at the revision this
 //! workspace pins, and kept in [`OPERATORS`]. An operator not listed there, which a newer arc may

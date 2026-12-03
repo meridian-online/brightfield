@@ -4,7 +4,8 @@
 //! of the arc this workspace pins, or a version of one that arc does not have: a Protocol written
 //! for a newer arc. Refused whole, the analyst sees nothing of it. Brightfield reads it instead,
 //! and opens it restricted, naming the step ([`crate::beyond_edition::Reason::UnknownOperator`]):
-//! its spine, steps and SQL are drawn, and nothing in it runs.
+//! its spine, steps and SQL are drawn, and Run is refused
+//! (`a_trusted_protocol_with_an_unknown_operator_opens_restricted_with_its_spine`).
 //!
 //! To read it, each such step is handed to arc as a stand-in arc does know: a `command:` step that
 //! keeps the step's name, `depends_on:` and `produces:`, and runs nothing, since a Protocol holding
@@ -89,7 +90,7 @@ pub fn load_manifest(dir: &Path) -> arc::spec::Result<Manifest> {
 
 /// [`arc::spec::read_protocol`] of the Protocol in `dir`, read past each step whose operator arc
 /// does not know: such a step reads as an operator step whose operator is not known, declaring
-/// only what its `depends_on:` and `produces:` say.
+/// what its `depends_on:` and `produces:` say.
 ///
 /// # Errors
 ///
