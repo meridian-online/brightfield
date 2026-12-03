@@ -28960,6 +28960,15 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
                     brightfield_engine::semantic::ValueCheck::NoConstraint
                 },
             },
+            // A column whose values contradict its type carries no label in
+            // its facts, but its failed values still count against its share.
+            None if column.invalid > 0 => brightfield_engine::SemanticType::Unusable {
+                label: String::new(),
+                confidence: 0.0,
+                checked: column.rows.saturating_sub(column.nulls),
+                failed: column.invalid,
+                first_failure: None,
+            },
             None => brightfield_engine::SemanticType::NotAsked,
         },
         moments: column.moments.clone(),
@@ -31715,6 +31724,33 @@ plot:
             root.join("other").join("x.yaml").to_string_lossy(),
             "a `..` after a link is the parent of the link's target"
         );
+    }
+
+    /// A column the header band draws at `0% valid` because its values
+    /// contradict its type reads the same in the receipt the fallback
+    /// profile feeds, though its facts carry no label.
+    #[test]
+    fn the_fallback_profile_keeps_the_failed_values_of_an_unlabelled_column() {
+        let mut col = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
+            name: "when".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 100,
+            nulls: 0,
+            distinct: 100,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        });
+        col.invalid = 100;
+        let fallback = fallback_profile(&col);
+        assert_eq!(crate::receipt::valid_share_text(&fallback), "0%");
+        assert_eq!(crate::receipt::type_label(&fallback), "VARCHAR");
+
+        col.invalid = 0;
+        assert_eq!(crate::receipt::valid_share_text(&fallback_profile(&col)), "100%");
     }
 
     #[test]
