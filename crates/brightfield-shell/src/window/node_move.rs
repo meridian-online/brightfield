@@ -48,8 +48,8 @@ pub(super) struct Moved {
     profiles: Vec<brightfield_engine::ColumnProfile>,
     /// The casts the chart document's session reads [`Self::rows`] through,
     /// each a column and the SQL that casts it: those FineType's cast plan
-    /// made as a sampled copy opened, and none for a copy opened as it was
-    /// written.
+    /// made as a sampled copy opened. A ran table's copy is opened as it was
+    /// written, and this is empty.
     casts: Vec<(String, String)>,
     /// Cache key in [`crate::table_session::TableSessions`] when the node opened via the step-table
     /// session cache rather than a sampled preview.
