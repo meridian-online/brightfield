@@ -884,8 +884,8 @@ fn strip_action(
 /// What a collapsed side rail's stub carries, when it carries one: the words
 /// [`rail_stub`] sets on their side under the collapse control.
 ///
-/// `None` is a caller whose stub draws no label, only the control that
-/// reopens the rail. The window's navigator and inspector stubs pass one, so
+/// `None` is a caller whose stub draws the control that reopens the rail and
+/// no label. The window's navigator and inspector stubs pass one, so
 /// a collapsed side rail still says what it hides.
 pub struct StubLabel {
     /// The rail's own name, drawn on its own in every state — never
