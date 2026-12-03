@@ -335,7 +335,6 @@ fn the_grid_as_the_canvas_view_draws_the_full_band() {
             .as_ref()
             .unwrap_or_else(|| panic!("the full band states the statistics: {cell:?}"));
         assert!(stats.mean_text.starts_with("mean "));
-        assert!(stats.nulls_text.starts_with("nulls "));
         assert!(stats.median_text.starts_with("median "));
         assert!(stats.sd_text.starts_with("sd "));
         assert!(stats.distinct_text.ends_with(" distinct"));
@@ -444,8 +443,12 @@ fn the_bands_values_are_the_values_the_file_holds() {
             "{name}: the valid count is the rows less the missing ones"
         );
         assert_eq!(
-            stats.nulls as usize, want.nulls,
-            "{name}: the nulls caption"
+            cell.count_text,
+            format!(
+                "{} valid",
+                brightfield_shell::receipt::share_text(cell.valid, want.rows as u64)
+            ),
+            "{name}: the band's count is the share of its rows that hold a valid value"
         );
         assert_eq!(
             stats.distinct as usize, want.distinct,
