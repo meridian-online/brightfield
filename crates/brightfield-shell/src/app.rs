@@ -3874,9 +3874,11 @@ impl ChartDoc {
     }
 
     /// **Draw the shelf's page if its worker has loaded it**: called once a
-    /// frame. A page loaded over a kept spec that has since been replaced is
-    /// dropped. A keep asked for while it loaded is kept now. Returns whether a
-    /// page landed, drawn or not.
+    /// frame. The page is drawn at the viewport and ink the window has now, and
+    /// a keep asked for while it loaded is kept. Nothing compares specs here:
+    /// every edit to the kept page, a version drawn and a document replaced
+    /// either lets a kept load land first or drops a preview's. Returns whether
+    /// a page landed, drawn or not.
     pub fn poll_shelf_load(&mut self) -> bool {
         let Some(load) = self.shelf_load.as_ref() else {
             return false;
