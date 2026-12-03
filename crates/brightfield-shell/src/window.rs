@@ -22213,10 +22213,13 @@ impl MeridianApp {
                 self.protocol.doc.open(inputs);
                 self.bump_step_values_revision();
                 self.hold_moved_node(false);
-                if let Some(newest) = newest {
-                    self.protocol.doc.model.select_step_table(&newest);
+                if let Some(newest) = &newest {
+                    self.protocol.doc.model.select_step_table(newest);
                 }
+                // Only when the view's step is the newest: a statement kept after the view
+                // is the last thing made, and the spine selects its step.
                 if let Some(node) = view_recorded_as
+                    .filter(|step| newest.as_ref() == Some(step))
                     .and_then(|step| self.protocol.doc.model.node_of_step_table(&step).cloned())
                 {
                     self.canvas_holds = CanvasHolds::View {
