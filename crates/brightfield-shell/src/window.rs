@@ -6287,12 +6287,25 @@ impl MeridianApp {
             .map(str::to_owned);
         let Some(condition) = condition else {
             self.charts.doc.clear_grid_rows_facts();
+            // A condition kept again after this is a fresh ask, and a read
+            // of the one cleared stops rather than holding the preview gate.
+            self.charts.grid_rows_profiles.stop_the_inspectors();
             return;
         };
         if self.charts.doc.column_facts().is_empty() {
             return;
         }
-        let Some(source) = self.typed_source(None) else {
+        // The rows the grid reads: the file's own table, or after a move the
+        // copy of the held node's rows. A model's join, which no file holds,
+        // keeps its own figures.
+        let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
+        let source = match self.moved_rows_source() {
+            _ if in_join => None,
+            None => self.typed_source(None),
+            Some(moved) => moved,
+        };
+        let Some(source) = source else {
+            self.charts.doc.clear_grid_rows_facts();
             return;
         };
         let mut key = ColumnProfiles::key(&source.root_table, None, &source);

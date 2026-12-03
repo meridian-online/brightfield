@@ -473,6 +473,30 @@ impl MeridianApp {
         self.settled_canvas = self.canvas_holds.clone();
     }
 
+    /// **What the rows the grid shows are read from, after a move**: `None`
+    /// while the grid holds the table the file opened as; otherwise the copy
+    /// of the held node's rows, read as a file of its own under the node's
+    /// label, or `Some(None)` when there is no such copy to read. The grid's
+    /// header band measures the rows its `where` keeps over this, so it
+    /// describes the rows the grid reads rather than the opened table's.
+    pub(super) fn moved_rows_source(&self) -> Option<Option<crate::typed_sql::TypedSource>> {
+        let moved = self.moved.as_ref()?;
+        let Some(reader) = brightfield_engine::FileReader::for_path(&moved.rows) else {
+            return Some(None);
+        };
+        Some(Some(crate::typed_sql::TypedSource {
+            data: moved.rows.clone(),
+            reader,
+            root_table: self.protocol.doc.model.node_label(&moved.node).to_string(),
+            steps: Vec::new(),
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::default(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        }))
+    }
+
     fn step_profile_key(
         &self,
         node: &AssetId,
