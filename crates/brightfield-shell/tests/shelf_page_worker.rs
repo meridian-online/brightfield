@@ -554,3 +554,43 @@ fn columns_passed_while_a_page_loads_load_only_the_last() {
         "the map does not wear the column the cursor stopped on"
     );
 }
+
+/// **A column kept while its page loads survives the window resizing.** The
+/// pane writes its new size into the page's spec as it reflows; the kept page
+/// still lands, drawn at the new size.
+#[test]
+fn a_colour_kept_while_its_page_loads_survives_a_resize() {
+    let mut win = Window::open("resize");
+    win.open_colour_list();
+    win.walk_to_before(MAG);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+    let before = win.app.composed_plot_rects()[0];
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 760.0));
+    win.settle();
+    assert!(
+        win.loading(),
+        "fixture check: the page landed before the resize was drawn"
+    );
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(MAG),
+        "the column kept before the resize is not drawn on colour"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the kept column's edit was lost when the window resized"
+    );
+    assert_ne!(
+        win.app.composed_plot_rects()[0],
+        before,
+        "fixture check: the resize did not move the hero"
+    );
+}

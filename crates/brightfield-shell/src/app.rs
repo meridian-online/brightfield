@@ -689,13 +689,15 @@ struct ShelfLoad {
     column: String,
     /// The settings row whose typed value is drawn, when the preview is a row's.
     row: Option<&'static str>,
-    /// The edits that put it there, onto [`Self::over`].
+    /// The edits that put it there, onto the kept spec.
+    ///
+    /// Nothing replaces the kept page while this loads: every edit to it (a
+    /// switch, a settings row, an undo, another column), a version drawn and a
+    /// document handed over either lets a kept load land first or drops a
+    /// preview's. What may change meanwhile is the page's layout, which the pane
+    /// writes into its spec as it resizes, and a landed page takes the layout
+    /// drawn now.
     edits: Vec<ChartEdit>,
-    /// The kept spec the edits were put on. A load lands only while the kept
-    /// spec is still this one: a page loaded over a spec that a switch, an undo
-    /// or another document has since replaced is a picture of nothing on
-    /// screen, and is dropped.
-    over: brightfield_spec::ast::Spec,
     /// The plot to keep it on once it lands, when a keep asked for it before it
     /// had.
     keep: Option<usize>,
@@ -799,15 +801,31 @@ impl ShelfWorker {
         loop {
             if let Some(r) = take() {
                 begun.fetch_add(1, Ordering::Relaxed);
+                let PageRequest {
+                    spec,
+                    dir,
+                    viewport,
+                    mode,
+                    region_columns,
+                    stacked,
+                    send,
+                } = r;
+                // A load that panics fails its own request and no other: the
+                // thread goes on serving the slot, so a keep waiting on a later
+                // load is not left waiting on a thread that has gone.
+                let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    load_page(
+                        spec,
+                        dir.as_deref(),
+                        viewport,
+                        mode,
+                        region_columns,
+                        stacked,
+                    )
+                }))
+                .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
                 // A request replaced since has dropped its receiver.
-                let _ = r.send.send(load_page(
-                    r.spec,
-                    r.dir.as_deref(),
-                    r.viewport,
-                    r.mode,
-                    r.region_columns,
-                    r.stacked,
-                ));
+                let _ = send.send(page);
                 continue;
             }
             busy.store(false, Ordering::Release);
@@ -2210,6 +2228,9 @@ impl ChartDoc {
     /// and the chart put back as it was by [`Self::unstash`]. The document is
     /// left empty, for [`ChartDoc::open`] to fill.
     pub(crate) fn stash(&mut self) -> ChartStash {
+        // A column kept while its page loads is the stashed chart's edit.
+        self.settle_shelf_keep();
+        self.cancel_shelf_load();
         ChartStash {
             composed: std::mem::replace(&mut self.composed, Composed::empty()),
             live: self.live.take(),
@@ -2240,6 +2261,7 @@ impl ChartDoc {
     /// Put a live, session-holding dashboard behind this document — the boot
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
+        self.forget_shelf_load();
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
     }
@@ -2247,6 +2269,8 @@ impl ChartDoc {
     /// Take the live dashboard out of this document so it can be parked back in
     /// the session cache when moving between nodes.
     pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
+        self.settle_shelf_keep();
+        self.cancel_shelf_load();
         self.live.take()
     }
 
@@ -3661,16 +3685,6 @@ impl ChartDoc {
         }
     }
 
-    /// The spec of the page the shelf's previews are put on: the kept page's
-    /// when a preview is up, and the page drawn's otherwise.
-    fn shelf_kept_spec(&self) -> Option<brightfield_spec::ast::Spec> {
-        match (&self.shelf_preview, &self.live) {
-            (Some(preview), _) => Some(preview.kept.0.spec_without_grid_scales()),
-            (None, Some(live)) => Some(live.spec_without_grid_scales()),
-            (None, None) => None,
-        }
-    }
-
     /// **Draw the page loaded from `spec` as the shelf's preview**, keeping the
     /// page it replaces so backing out puts it back as it stood: the tail a
     /// column's preview and a typed row's share. A spec the engine will not load
@@ -3794,7 +3808,7 @@ impl ChartDoc {
     ) -> bool {
         // A keep under way is never replaced: it lands first.
         self.settle_shelf_keep();
-        let (Some(over), Some(live)) = (self.shelf_kept_spec(), self.live.as_ref()) else {
+        let Some(live) = self.live.as_ref() else {
             return false;
         };
         let viewport = live.viewport();
@@ -3825,7 +3839,6 @@ impl ChartDoc {
             column,
             row,
             edits,
-            over,
             keep: None,
             answer,
         });
@@ -3887,10 +3900,6 @@ impl ChartDoc {
             return;
         };
         self.activity.end(Activity::EngineQuery);
-        if self.shelf_kept_spec().as_ref() != Some(&load.over) {
-            // The page it was put on is not the one under the shelf now.
-            return;
-        }
         // The window may have resized or changed its ink while the page loaded.
         let page = page.map(|(mut live, mut composed)| {
             if let Some(shown) = self.live.as_ref() {
@@ -4685,6 +4694,8 @@ impl ChartDoc {
         kind: brightfield_protocol::chart_history::HistoryKind,
         text: &str,
     ) -> bool {
+        // A column kept while its page loads is on the page a version replaces.
+        self.settle_shelf_keep();
         self.drop_shelf_preview();
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
