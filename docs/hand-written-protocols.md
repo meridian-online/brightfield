@@ -76,7 +76,9 @@ A declaration names an asset but no verb, so only a `sql:` statement can be read
 
 ## What the window refuses
 
-Only what arc refuses to load: a manifest that will not parse, a step kind arc does not know, an operator or version the pinned arc does not hold, and a step that reads data only a later step makes. The window says what arc said, naming the step and the file, on every route, before and after trust.
+Only what arc refuses to load: a manifest that will not parse, a step kind arc does not know, an operator or version the pinned arc does not hold, and a step that reads data only a later step makes. The window says what arc said, naming the step and the file, before and after trust.
+
+Brightfield adds one refusal of its own: a Protocol manifest must be named `arcform.yaml` to open through arc, since arc reads a folder by that name and a manifest under another name would have a sibling read in its place.
 
 `BRIGHTFIELD_PROTOCOL_OFFLINE` stays for the screenshot tools and Brightfield's own shipped starts: when it is set, the open uses the offline loader as before. No text a person sees on the hand-written route names it.
 
@@ -107,6 +109,7 @@ The editing offered is what the window offers for its own Protocols and no more.
 ### What is not there yet
 
 - **Run from the window needs a held table.** Run is greyed on a trusted hand-written Protocol until the window holds one of its tables, and a table is held only from the grid of a table a run made. So a hand-written Protocol that has never run is first run with `arc run` outside the window.
+- **A refusal on the agent-panels route is not shown.** When arc refuses the manifest of a Protocol that opens as agent-written panels, the panels open with no steps beside them and arc's words go only to the error stream.
 - **A failed re-read after a run is silent.** If the held table's rows cannot be read again when a run lands, or the run no longer makes the table, the grid keeps the earlier rows with no message.
 
 ## What this leaves out
