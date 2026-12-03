@@ -148,6 +148,11 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
             as_written(&mut said);
             Error::SqlReader(said)
         }
+        // A check or measure whose file is not one query is refused naming the file.
+        Error::ManifestValidation(mut said) => {
+            as_written(&mut said);
+            Error::ManifestValidation(said)
+        }
         other => other,
     })?;
     reading.warnings.iter_mut().for_each(as_written);

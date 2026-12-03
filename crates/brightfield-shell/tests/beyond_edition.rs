@@ -729,3 +729,34 @@ fn an_unknown_operator_of_no_version_reads_as_version_unknown() {
         .expect("its operator is named");
     assert_eq!((op.name.as_str(), op.version.as_str()), ("geocode", "?"));
 }
+
+/// A check beside an unknown operator whose file is not one query is refused naming its file as
+/// written, as it is in a Protocol with no unknown operator.
+#[test]
+fn a_refused_check_beside_an_unknown_operator_names_its_file_as_written() {
+    let dir = protocol(
+        "unknown_operator_two_query_check",
+        "name: checked\nengine: duckdb\nsteps:\n  - name: places\n    sql: sql/places.sql\n  - name: geocode_places\n    op: geocode@1\n  - name: no_empty_city\n    check: checks/no_empty_city.sql\n    risk: a place with no city is not drawn\n",
+        &[
+            (
+                "sql/places.sql",
+                "CREATE TABLE places AS SELECT 'Hobart' AS city;",
+            ),
+            (
+                "checks/no_empty_city.sql",
+                "SELECT * FROM places WHERE city = '';\nSELECT 1;\n",
+            ),
+        ],
+    );
+    let refused = brightfield_shell::unknown_operator::read_protocol(
+        &dir,
+        &arc::spec::ReadOptions::default(),
+    )
+    .expect_err("a check of two queries is refused")
+    .to_string();
+    assert!(refused.contains("checks/no_empty_city.sql"), "{refused}");
+    assert!(
+        !refused.contains(dir.to_string_lossy().as_ref()),
+        "{refused}"
+    );
+}
