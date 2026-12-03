@@ -1,6 +1,6 @@
 //! **SQL typed on the chart palette's query line**: text that reads as a
 //! statement turns the palette into the statement form, a card with no scrim
-//! that stands clear of the grid, and the grid previews the statement's rows
+//! that stands where the palette stood, and the grid previews the statement's rows
 //! once the text has rested.
 //!
 //! The window is handed the `brightfield-shell` binary cargo built for this
@@ -210,6 +210,20 @@ impl Window {
 
     /// Whether the last frame painted a rect over the whole screen in either
     /// theme's scrim ink: the backdrop a modal layer dims the page with.
+    /// Where egui drew the palette's card on the last frame.
+    fn palette_rect(&self) -> egui::Rect {
+        self.ctx
+            .memory(|m| m.area_rect(egui::Id::new("bf-overlay-palette")))
+            .expect("the palette drew its card")
+    }
+
+    /// Whether the statement form's card stands with its top left within a
+    /// pixel of `at`, as wide as `width` within a pixel.
+    fn card_stands_at(&self, at: egui::Pos2, width: f32) -> bool {
+        let card = self.app.typed_card_rect().expect("the form drew its card");
+        (card.min - at).length() <= 1.0 && (card.width() - width).abs() <= 1.0
+    }
+
     fn painted_a_scrim(&self) -> bool {
         let scrims = [false, true].map(|dark| {
             meridian_egui::theme::to_color32(meridian_design::semantic(dark).surfaces.scrim)
@@ -259,7 +273,7 @@ fn a_statement_on_the_query_line_turns_the_palette_into_the_statement_form() {
 }
 
 #[test]
-fn enter_adds_a_line_and_the_card_grows_up_to_the_tile() {
+fn enter_adds_a_line_and_the_card_grows_down_to_the_foot_of_the_window() {
     let (mut win, _f) = Window::housing(&TempDir::new("lines"));
     win.key(egui::Key::Space);
     win.type_text("select *");
@@ -272,28 +286,52 @@ fn enter_adds_a_line_and_the_card_grows_up_to_the_tile() {
     );
     let two = win.app.typed_card_rect().unwrap();
     assert!(two.height() > one.height());
+    assert_eq!(two.min, one.min, "the card moved as it grew");
     for _ in 0..80 {
         win.key(egui::Key::Enter);
     }
-    let map = win.app.canvas_panes().pane("map").unwrap().rect;
-    assert!(map.contains_rect(win.app.typed_card_rect().unwrap()));
+    let tallest = win.app.typed_card_rect().unwrap();
+    assert_eq!(tallest.min, one.min, "the card moved as it grew");
+    assert!(win.screen.contains_rect(tallest));
+    assert!(tallest.bottom() > win.screen.bottom() - 40.0);
 }
 
 #[test]
-fn the_card_stands_clear_of_the_grid_with_no_scrim() {
+fn the_card_stands_where_the_palette_stood_with_no_scrim() {
     let (mut win, _f) = Window::housing(&TempDir::new("scrim"));
     win.key(egui::Key::Space);
     // The palette is a modal layer, so its frame paints the scrim: what tells
     // this check from one that could never see a scrim at all.
     assert!(win.painted_a_scrim(), "the palette dims the page");
-    win.type_text("select * from california_housing");
-    let card = win.app.typed_card_rect().unwrap();
-    let grid = win.app.canvas_panes().pane("grid").unwrap().rect;
-    assert!(!card.intersects(grid));
+    let palette = win.palette_rect();
+    // The palette's own place moves as its rows narrow to the typed text;
+    // the form stands where the palette opened.
+    win.type_text("sel");
+    win.type_text("ect * from california_housing");
+    assert!(
+        win.card_stands_at(palette.min, palette.width()),
+        "the card {:?} moved from the palette's place {palette:?}",
+        win.app.typed_card_rect()
+    );
     assert!(
         !win.painted_a_scrim(),
         "a rect over the whole screen in the scrim ink was painted"
     );
+}
+
+#[test]
+fn a_form_that_turns_back_into_the_search_and_into_a_form_again_stays_put() {
+    let (mut win, _f) = Window::housing(&TempDir::new("stays"));
+    win.key(egui::Key::Space);
+    let palette = win.palette_rect();
+    win.type_text("select");
+    assert!(win.card_stands_at(palette.min, palette.width()));
+    win.erase_all();
+    win.type_text("clear");
+    assert_eq!(win.app.typed_statement(), None);
+    win.erase_all();
+    win.type_text("select 1");
+    assert!(win.card_stands_at(palette.min, palette.width()));
 }
 
 #[test]
