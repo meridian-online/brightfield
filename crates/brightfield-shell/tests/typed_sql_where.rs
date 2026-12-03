@@ -394,4 +394,13 @@ fn a_kept_typed_filter_narrows_the_header_band_and_the_status_count() {
     win.settle();
     assert_eq!(win.app.chart_doc().grid_band_condition(), None);
     assert_eq!(win.band("house_age").0, 16_640);
+
+    win.keep(FILTER);
+    win.await_band();
+    assert_eq!(
+        win.app.chart_doc().grid_band_condition(),
+        Some("house_age > 28"),
+        "the same condition kept again is measured again"
+    );
+    assert_eq!(win.band("house_age").0, 8_831);
 }

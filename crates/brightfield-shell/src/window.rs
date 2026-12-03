@@ -6295,16 +6295,12 @@ impl MeridianApp {
         if self.charts.doc.column_facts().is_empty() {
             return;
         }
-        // The rows the grid reads: the file's own table, or after a move the
-        // copy of the held node's rows. A model's join, which no file holds,
-        // keeps its own figures.
+        // Only the file's own table is measured. After a move the grid reads
+        // a copy of another node's rows, and a model's join is held by no
+        // file: both keep their own figures.
         let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
-        let source = match self.moved_rows_source() {
-            _ if in_join => None,
-            None => self.typed_source(None),
-            Some(moved) => moved,
-        };
-        let Some(source) = source else {
+        let own_table = !(self.has_moved() || in_join);
+        let Some(source) = self.typed_source(None).filter(|_| own_table) else {
             self.charts.doc.clear_grid_rows_facts();
             return;
         };
