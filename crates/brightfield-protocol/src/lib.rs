@@ -29,6 +29,7 @@
 //! panel and the headless shot).
 
 pub mod chain;
+pub mod chart_file;
 pub mod chart_history;
 pub mod chart_text;
 pub mod collapse;
@@ -40,6 +41,7 @@ pub mod error;
 pub mod graph;
 pub mod layout;
 pub mod manifest;
+pub mod marks;
 pub mod nav;
 pub mod panel;
 pub mod preview;
@@ -69,7 +71,8 @@ pub use contract_graph::{
 pub use cte::{contract_sql, cte_id, explode_ctes, manifest_sql};
 pub use error::Error;
 pub use graph::{
-    degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade, Edge, Seam, SeamKind,
+    build_graph_from_reading, degrades, AssetGraph, AssetKind, AssetNode, Degradation, Degrade,
+    Edge, Seam, SeamKind,
 };
 pub use layout::{layout, Flow, Layout, LayoutConfig};
 pub use manifest::{

@@ -73,6 +73,38 @@ pub struct ColumnProfile {
     /// [`ColumnMoments`]. `None` for a column with no moment defined over it:
     /// a VARCHAR, a temporal column, or a numeric one with no non-null row.
     pub moments: Option<ColumnMoments>,
+    /// The quantiles of a date, time or timestamp column, as the values themselves
+    /// rather than as numbers — see [`TemporalQuantiles`]. `None` for any
+    /// other column, and for a temporal one with no non-null row.
+    pub temporal: Option<TemporalQuantiles>,
+    /// The most frequent value of a column that is neither numeric nor
+    /// temporal, as text. `None` for numeric and temporal columns, for nested
+    /// types, and for a column with no non-null row.
+    ///
+    /// Approximate: it is the first of DuckDB's `approx_top_k` over ten, whose
+    /// state stays small however many distinct values the column has. A value
+    /// over about a thirtieth of the rows is named reliably; below that, or
+    /// where two values tie, it may name another, and in
+    /// a column whose values are each different it names an arbitrary one of
+    /// them, so a reader should weigh it against [`ColumnProfile::distinct`].
+    pub top: Option<String>,
+}
+
+/// Where a date, time or timestamp column's values fall, picked from the values
+/// themselves (`quantile_disc`) and rendered by DuckDB, so a reader sees a date
+/// that is in the column rather than an interpolated one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemporalQuantiles {
+    /// The 5th percentile.
+    pub p5: String,
+    /// The lower quartile.
+    pub p25: String,
+    /// The median.
+    pub median: String,
+    /// The upper quartile.
+    pub p75: String,
+    /// The 95th percentile.
+    pub p95: String,
 }
 
 /// How many equal-width buckets the distribution pass counts a numeric column
@@ -188,6 +220,19 @@ pub struct ColumnMoments {
     /// median is, so 1 to 100 gives 75.25. `None` where DuckDB answers no
     /// value.
     pub upper_quartile: Option<f64>,
+    /// `quantile_cont("col", 0.05)` — the 5th percentile, interpolated as the
+    /// median is.
+    pub p5: Option<f64>,
+    /// `quantile_cont("col", 0.25)` — the lower quartile, so 1 to 100 gives
+    /// 25.75.
+    pub lower_quartile: Option<f64>,
+    /// `quantile_cont("col", 0.95)` — the 95th percentile.
+    pub p95: Option<f64>,
+    /// `skewness("col")` — positive for a long right tail, zero for a
+    /// symmetric column. `None` where DuckDB answers no value, which is a
+    /// constant column or one with two or fewer finite values; non-finite
+    /// values and those of 1e100 or more in size are left out.
+    pub skew: Option<f64>,
     /// `stddev_samp("col")`. `None` where the sample deviation is undefined,
     /// which is a column with one non-null row.
     pub sd: Option<f64>,
@@ -336,6 +381,22 @@ pub(crate) fn is_moment_type(duckdb_type: &str) -> bool {
         return false;
     }
     is_min_max_type(duckdb_type)
+}
+
+/// Whether a DuckDB column type is one the most frequent value is stated for:
+/// neither numeric nor temporal, and not a nested or binary type, whose values
+/// are not something a one-line receipt can show.
+pub(crate) fn is_top_type(duckdb_type: &str) -> bool {
+    let upper = duckdb_type.trim().to_ascii_uppercase();
+    if upper.ends_with(']') {
+        return false;
+    }
+    let base = upper.split('(').next().unwrap_or(&upper).trim();
+    !is_min_max_type(duckdb_type)
+        && !matches!(
+            base,
+            "BLOB" | "BYTEA" | "STRUCT" | "MAP" | "LIST" | "UNION" | "ARRAY"
+        )
 }
 
 /// Read a nullable DOUBLE cell from row 0. `None` on SQL NULL — an all-null

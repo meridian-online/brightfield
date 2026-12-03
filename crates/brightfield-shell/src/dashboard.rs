@@ -48,12 +48,14 @@
 //!
 //! # What is skipped, and why that is a feature
 //!
-//! A tile drawn badly is worse than a tile not drawn. Four things earn an
+//! A tile drawn badly is worse than a tile not drawn. Five things earn an
 //! omission, each recorded with its reason on [`Dashboard::omitted`] and
 //! written into the emitted spec as a comment: a column holding one distinct
 //! value (its histogram is one bar and its ranking one row), a column holding
 //! no values at all, a column whose meaning is to identify rather than to
-//! describe, and a column no kind in this build can draw — which is where a
+//! describe, an integer column that numbers the rows (a row id: its histogram
+//! is a flat block, and its label says only that it is an integer), and a
+//! column no kind in this build can draw — which is where a
 //! free-text column too wide to read as a category lands, by way of
 //! [`crate::chart_kinds::fields_of`]'s own ceiling.
 //!
@@ -249,19 +251,6 @@ pub const HERO_BOUND: u32 = 0;
 /// quietly overprinting a row.
 pub const MIN_ROW_HEIGHT: f32 = 128.0;
 
-/// The share of a transposed row's width the **numbers** take, the histogram
-/// taking the rest.
-///
-/// The summaries are two-ended rows — `mean 3.87` at the leading edge and
-/// `nulls 0` at the trailing one — and they elide when the box narrows, so
-/// the failure this share prevents is not a collision but an unreadable
-/// pair. At the 1440-point window the grid pane leaves about 1080 points of
-/// content, which puts the numbers at 450 and the picture at 630: enough for
-/// `median 261,100` and `sd 115,396` to stand at opposite ends of one row
-/// without meeting. A share rather than a fixed width, because a fixed width
-/// takes the whole row at a narrow window and leaves the picture nothing.
-pub const ROW_SUMMARY_SHARE: f32 = 0.42;
-
 /// The height the composed page needs for `tiles` drawn as **rows**, given
 /// the `offered` height of the grid pane they stand in.
 ///
@@ -450,6 +439,11 @@ pub struct Tile {
     /// [`Tile::column`]'s longitude, for [`chart_kinds::POINT_MAP`]. `None`
     /// for the rest of the kinds this dashboard draws, each one column.
     paired: Option<(String, Field)>,
+    /// Whether a point map draws the countries behind its points, and if so
+    /// whether those points reach below 60°S — see
+    /// [`chart_kinds::backdrop_layer`]. `None` for the other kinds' tiles, and for a
+    /// map whose Protocol holds no countries table.
+    backdrop: Option<bool>,
 }
 
 impl Tile {
@@ -528,6 +522,10 @@ pub enum Omission {
         /// The label that said so.
         label: String,
     },
+    /// The column numbers the rows: whole numbers in an unbroken run, one to a
+    /// row, as a row id or a sequence number is. The private
+    /// `numbers_the_rows` holds the rule.
+    NumbersRows,
     /// Nothing in this build draws it: a category too wide to read, a name that
     /// cannot be written into the emitted SQL, or a type no kind's slot takes.
     NoPicture,
@@ -541,6 +539,10 @@ impl std::fmt::Display for Omission {
             Self::Identifies { label } => {
                 write!(f, "{label} — it identifies rather than describes")
             }
+            Self::NumbersRows => f.write_str(
+                "it numbers the rows, one whole number to a row in an unbroken run, \
+                 so every bin of it holds the same count",
+            ),
             Self::NoPicture => f.write_str("no chart in this build fits it"),
         }
     }
@@ -578,6 +580,10 @@ pub struct Dashboard {
     /// The file's columns were cast from their labels before it was opened, as a Protocol's grid
     /// copy is: a column whose label FineType's projection casts holds the cast values.
     cast_before_open: bool,
+    /// The Parquet copy of the Protocol's countries table the point map draws behind its points,
+    /// declared beside the file under [`crate::boundaries::COUNTRIES`]. `None` when the Protocol
+    /// holds no such table, or this dashboard has no point map.
+    countries: Option<std::path::PathBuf>,
 }
 
 impl Dashboard {
@@ -616,7 +622,12 @@ impl Dashboard {
             // reads back by column and by kind.
             if let Some((lon_i, lat_i, rule)) = pair {
                 if i == lon_i.min(lat_i) {
-                    tiles.push(point_map_tile_for(&columns[lon_i], &columns[lat_i], rule));
+                    tiles.push(point_map_tile_for(
+                        &columns[lon_i],
+                        &columns[lat_i],
+                        rule,
+                        None,
+                    ));
                 }
             }
             match tile_for(column, &taken) {
@@ -635,7 +646,37 @@ impl Dashboard {
             columns: columns.to_vec(),
             records: BTreeMap::new(),
             cast_before_open: false,
+            countries: None,
         }
+    }
+
+    /// This dashboard with the countries at `file` drawn behind its point map: `file` is a copy of
+    /// the Protocol's [`crate::boundaries::COUNTRIES`] table, declared as a source of that name.
+    /// A dashboard with no point map is handed back as it was, declaring nothing.
+    ///
+    /// Whether the map keeps Antarctica is read off the latitude's profile: it does when the
+    /// column's minimum is south of [`chart_kinds::ANTARCTIC_LATITUDE`].
+    #[must_use]
+    pub(crate) fn with_countries(mut self, file: std::path::PathBuf) -> Self {
+        let mut drawn = false;
+        for tile in &mut self.tiles {
+            let (Some((lat, _)), ChosenBy::CoordinatePair { rule, .. }) =
+                (tile.paired.as_ref(), &tile.chosen_by)
+            else {
+                continue;
+            };
+            let profile = |name: &str| self.columns.iter().find(|c| c.name == name);
+            let (Some(lon), Some(lat)) = (profile(&tile.column), profile(lat)) else {
+                continue;
+            };
+            let rule = *rule;
+            *tile = point_map_tile_for(lon, lat, rule, Some(reaches_below_60s(lat)));
+            drawn = true;
+        }
+        if drawn {
+            self.countries = Some(file);
+        }
+        self
     }
 
     /// This dashboard with the column record's `fields`, and whether the file's columns were
@@ -901,6 +942,14 @@ impl Dashboard {
             &self.casts,
             &self.derived_columns(),
         ));
+        if let Some(file) = &self.countries {
+            let _ = writeln!(out, "  {}:", crate::boundaries::COUNTRIES);
+            let _ = writeln!(
+                out,
+                "    file: '{}'",
+                file.to_string_lossy().replace('\'', "''")
+            );
+        }
         let Some(hero) = self.hero_index() else {
             let _ = writeln!(out, "vconcat:");
             for row in self.tiles.chunks(TILES_PER_ROW) {
@@ -1040,6 +1089,12 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
             },
         ),
     };
+    // Asked of a column about to be binned, whichever door called it a
+    // measure: a label that reads "an integer" says nothing about what the
+    // integer is for.
+    if field.ty == FieldType::Quantitative && bucket.is_none() && numbers_the_rows(column) {
+        return Err(Omission::NumbersRows);
+    }
     let kind = kind_for(&field).ok_or(Omission::NoPicture)?;
     let binding = kind.bind(std::slice::from_ref(&field)).ok();
     let block = binding
@@ -1053,7 +1108,36 @@ fn tile_for(column: &ColumnProfile, taken: &[String]) -> Result<Tile, Omission> 
         chosen_by,
         resampled: bucket.map(|(_, step)| step),
         paired: None,
+        backdrop: None,
     })
+}
+
+/// Whether `column` numbers the rows: an integer column whose values run from
+/// its minimum to its maximum without a gap, each on one row. A row id, a
+/// passenger number and a sequence number are such columns, and a histogram of
+/// one is a flat block, every bin holding the same count.
+///
+/// Read off the profile: the type is an integer, and the run from `min` to
+/// `max` is exactly as long as the count of rows that hold a value. The profile's
+/// distinct count is approximate, so it is asked only to be within a tenth of
+/// that count, which is what tells a run from a column that repeats some
+/// values and skips as many.
+///
+/// An id with gaps, such as one that survived deleted rows, is not caught:
+/// nothing in a profile tells it from a measure that happens never to repeat.
+fn numbers_the_rows(column: &ColumnProfile) -> bool {
+    if !chart_kinds::is_integer_type(&column.type_name) {
+        return false;
+    }
+    let end = |text: &Option<String>| text.as_deref()?.trim().parse::<i128>().ok();
+    let (Some(min), Some(max)) = (end(&column.min), end(&column.max)) else {
+        return false;
+    };
+    // Checked, since a `HUGEINT` column's ends can be further apart than an
+    // `i128` holds.
+    let run = max.checked_sub(min).and_then(|span| span.checked_add(1));
+    run == Some(i128::from(column.non_null))
+        && u128::from(column.distinct) * 10 >= u128::from(column.non_null) * 9
 }
 
 /// The tile a year column gets: its rows counted per year, in time order, by
@@ -1084,6 +1168,7 @@ fn year_tile_for(column: &ColumnProfile, role: ColumnRole) -> Result<Tile, Omiss
         },
         resampled: None,
         paired: None,
+        backdrop: None,
     })
 }
 
@@ -1213,6 +1298,68 @@ pub(crate) fn coordinate_pair(columns: &[ColumnProfile]) -> Option<(usize, usize
     None
 }
 
+/// The column a choropleth fills the world's countries from: its index, how it names its
+/// countries, and which test found it, or `None` when the table has no such column.
+///
+/// Two tests, in strength order, and the first that answers wins, as [`coordinate_pair`]'s do:
+///
+/// - **a finetype label**: `geography.location.country_code` is a two-letter code;
+///   `geography.location.country` is a name;
+/// - **a column name**, case-insensitively: `iso2`, `iso_a2` and `country_code` are two-letter
+///   codes; `iso3`, `iso_a3` and `country_iso3` are three-letter codes; `country`,
+///   `country_name` and `nation` are names.
+///
+/// A candidate holds text and at least one value, and its name can be written into SQL and YAML
+/// unchanged. A profile carries no values of a text column, so a two-letter answer here is read
+/// again from the table's values when the choropleth is chosen
+/// ([`crate::chart_kinds::choose_choropleth`]): a column of three-letter values is joined as
+/// three-letter codes.
+pub(crate) fn country_column(
+    columns: &[ColumnProfile],
+) -> Option<(usize, crate::boundaries::CountryForm, &'static str)> {
+    use crate::boundaries::CountryForm;
+    let eligible = |c: &ColumnProfile| {
+        chart_kinds::nameable(&c.name)
+            && c.non_null > 0
+            && chart_kinds::fields_of(std::slice::from_ref(&ColumnProfile {
+                distinct: 2,
+                ..c.clone()
+            }))
+            .first()
+            .is_some_and(|f| f.ty == FieldType::Categorical)
+    };
+
+    // Tier 1: the finetype label.
+    let labelled = columns.iter().enumerate().find_map(|(i, c)| {
+        if !eligible(c) {
+            return None;
+        }
+        match trusted_label(&c.semantic)? {
+            "geography.location.country_code" => Some((i, CountryForm::Alpha2, "label")),
+            "geography.location.country" => Some((i, CountryForm::Name, "label")),
+            _ => None,
+        }
+    });
+    if labelled.is_some() {
+        return labelled;
+    }
+
+    // Tier 2: the column name.
+    columns.iter().enumerate().find_map(|(i, c)| {
+        if !eligible(c) {
+            return None;
+        }
+        let name = c.name.to_ascii_lowercase();
+        let form = match name.as_str() {
+            "iso2" | "iso_a2" | "country_code" => CountryForm::Alpha2,
+            "iso3" | "iso_a3" | "country_iso3" => CountryForm::Alpha3,
+            "country" | "country_name" | "nation" => CountryForm::Name,
+            _ => return None,
+        };
+        Some((i, form, "name"))
+    })
+}
+
 /// The joint [`chart_kinds::POINT_MAP`] tile over `lon` and `lat`, found by
 /// `rule` — [`coordinate_pair`]'s own account of why these two columns and not
 /// two histograms.
@@ -1225,7 +1372,15 @@ pub(crate) fn coordinate_pair(columns: &[ColumnProfile]) -> Option<(usize, usize
 /// actually called with. They are `expect`s rather than a `Result` because a
 /// caller that reaches here has nothing left to hand back — the two columns
 /// were already promised a tile the moment [`coordinate_pair`] found them.
-fn point_map_tile_for(lon: &ColumnProfile, lat: &ColumnProfile, rule: &'static str) -> Tile {
+///
+/// `backdrop` is [`Tile`]'s field of that name: whether the countries are drawn
+/// behind the points, and if so whether the points reach below 60°S.
+fn point_map_tile_for(
+    lon: &ColumnProfile,
+    lat: &ColumnProfile,
+    rule: &'static str,
+    backdrop: Option<bool>,
+) -> Tile {
     let x = Field::new(&lon.name, FieldType::Quantitative);
     let y = Field::new(&lat.name, FieldType::Quantitative);
     let kind =
@@ -1233,8 +1388,13 @@ fn point_map_tile_for(lon: &ColumnProfile, lat: &ColumnProfile, rule: &'static s
     let binding = kind
         .bind(&[x.clone(), y.clone()])
         .expect("two measures fill the point map's two required slots");
+    let mut options = kind.options();
+    if let Some(below_60s) = backdrop {
+        options.set(chart_kinds::COUNTRIES_BACKDROP, true);
+        options.set(chart_kinds::POINTS_BELOW_60S, below_60s);
+    }
     let block = kind
-        .spec(&binding, &kind.options())
+        .spec(&binding, &options)
         .expect("the point map kind builds its spec");
     Tile {
         kind: kind.id,
@@ -1247,7 +1407,19 @@ fn point_map_tile_for(lon: &ColumnProfile, lat: &ColumnProfile, rule: &'static s
         },
         resampled: None,
         paired: Some((lat.name.clone(), y)),
+        backdrop,
     }
+}
+
+/// Whether any of `lat`'s values lies south of
+/// [`chart_kinds::ANTARCTIC_LATITUDE`], read off the minimum its profile
+/// measured. A profile with no minimum, or one that does not read as a number,
+/// answers no, and the countries behind the map leave Antarctica out.
+pub(crate) fn reaches_below_60s(lat: &ColumnProfile) -> bool {
+    lat.min
+        .as_deref()
+        .and_then(|min| min.trim().parse::<f64>().ok())
+        .is_some_and(|min| min < chart_kinds::ANTARCTIC_LATITUDE)
 }
 
 /// The temporal field a timestamp column is drawn through, and the step it is
@@ -1447,6 +1619,7 @@ fn tile_yaml(tile: &Tile, look: &Look, indent: usize, width: u32, height: u32) -
             indent,
             width,
             height,
+            tile.backdrop,
         ),
         // Unreachable: a tile's kind came from `single_column_kinds` or from
         // `point_map_tile_for`, and a kind reaching here from either one
@@ -1817,6 +1990,8 @@ mod tests {
             min: None,
             max: None,
             semantic: SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         }
     }
@@ -2087,6 +2262,16 @@ mod tests {
         for kind in chart_kinds::registry().kinds() {
             let required = kind.slots.iter().filter(|s| s.required).count();
             if required != 1 {
+                continue;
+            }
+            // A place is read from a column by the kind's own offer, never
+            // from the field type a profile gives, so no column of a generated
+            // dashboard is one.
+            if kind
+                .slots
+                .iter()
+                .any(|s| s.required && s.accepts == [FieldType::Place])
+            {
                 continue;
             }
             assert!(
@@ -2517,6 +2702,89 @@ mod tests {
                 ("notes", &Omission::NoPicture),
             ]
         );
+    }
+
+    /// An integer column of `rows` values from `min` to `max`, `distinct` of
+    /// them different.
+    fn whole(name: &str, rows: u64, distinct: u64, min: i64, max: i64) -> ColumnProfile {
+        ColumnProfile {
+            non_null: rows,
+            min: Some(min.to_string()),
+            max: Some(max.to_string()),
+            ..column(name, "BIGINT", distinct)
+        }
+    }
+
+    /// **A column that numbers the rows gets no tile**: 891 whole numbers from
+    /// 1 to 891, one to a row. Its histogram is a flat block. The label
+    /// FineType gives such a column says it is an integer, which makes it a
+    /// measure, so the rule is asked whichever door chose the field.
+    #[test]
+    fn a_column_that_numbers_the_rows_is_omitted_with_a_reason() {
+        let mut labelled_id = labelled(
+            "PassengerId",
+            "BIGINT",
+            891,
+            "representation.numeric.integer_number",
+        );
+        labelled_id.non_null = 891;
+        labelled_id.min = Some("1".to_string());
+        labelled_id.max = Some("891".to_string());
+        let dash = of(&[
+            labelled_id,
+            // The approximate distinct count reads a little under the rows.
+            whole("row", 891, 868, 0, 890),
+            column("fare", "DOUBLE", 248),
+        ]);
+        assert_eq!(
+            dash.tiles().iter().map(Tile::column).collect::<Vec<_>>(),
+            vec!["fare"]
+        );
+        let left: Vec<(&str, &Omission)> = dash
+            .omitted()
+            .iter()
+            .map(|o| (o.column.as_str(), &o.because))
+            .collect();
+        assert_eq!(
+            left,
+            vec![
+                ("PassengerId", &Omission::NumbersRows),
+                ("row", &Omission::NumbersRows),
+            ]
+        );
+        assert!(
+            dash.to_spec().contains("PassengerId: it numbers the rows"),
+            "the written spec says why the column has no tile:\n{}",
+            dash.to_spec()
+        );
+    }
+
+    /// **A measure is not taken for a row number.** Each of these is an
+    /// integer column that fails one part of the rule and keeps its histogram:
+    /// a run with gaps, a range as long as the rows whose values repeat, a run
+    /// shorter than the rows, a run of whole numbers stored as `DOUBLE`, a
+    /// column with no measured ends, and one whose ends are a `HUGEINT`'s.
+    #[test]
+    fn an_integer_measure_keeps_its_histogram() {
+        let mut stored_as_double = whole("score", 100, 100, 1, 100);
+        stored_as_double.type_name = "DOUBLE".to_string();
+        let mut ends_of_a_hugeint = whole("wide", 100, 100, 0, 0);
+        ends_of_a_hugeint.type_name = "HUGEINT".to_string();
+        ends_of_a_hugeint.min = Some(i128::MIN.to_string());
+        ends_of_a_hugeint.max = Some(i128::MAX.to_string());
+        let dash = of(&[
+            whole("gapped", 100, 100, 1, 250),
+            whole("repeating", 100, 60, 1, 100),
+            whole("age", 891, 88, 0, 80),
+            stored_as_double,
+            column("unmeasured", "BIGINT", 100),
+            ends_of_a_hugeint,
+        ]);
+        assert_eq!(
+            dash.tiles().iter().map(Tile::column).collect::<Vec<_>>(),
+            vec!["gapped", "repeating", "age", "score", "unmeasured", "wide"]
+        );
+        assert!(dash.omitted().is_empty(), "{:?}", dash.omitted());
     }
 
     /// Every column ends in exactly one of the two lists, so a reader counting
@@ -3160,6 +3428,8 @@ mod tests {
             min: values.first().cloned(),
             max: values.last().cloned(),
             semantic: SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         };
         let source = Dashboard::of(&csv, std::slice::from_ref(&profile)).to_spec();

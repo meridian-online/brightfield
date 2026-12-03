@@ -354,7 +354,8 @@ fn layout_remembering(recents: &[(&str, &str, RunState, u64)]) -> SavedLayout {
             // default rather than varying it — a row's grid layout is what
             // reopening it restores, not what listing it draws.
             grid_layout: brightfield_workbench::GridLayout::default(),
-            grid_spot: brightfield_workbench::GridSpot::default(),
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
             opened_at: now - ago,
         })
         .collect();
@@ -2791,6 +2792,10 @@ fn a_failed_step_anywhere_beats_a_success_anywhere() {
 /// session", with an empty row list against `["edgar-gleif-crosswalk"]`.
 #[test]
 fn going_home_returns_to_the_door_but_keeps_the_session() {
+    // The window is built here rather than by `Window::open`, which points
+    // the Protocols folder at the empty one, so this does: otherwise the
+    // developer's own Protocols are listed beside the session's row.
+    no_protocols_folder();
     let mut layout = default_layout();
     layout.opened = Some(starts::CROSSWALK.to_string());
 

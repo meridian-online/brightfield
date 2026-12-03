@@ -113,6 +113,8 @@ fn column(name: &str, type_name: &str, distinct: u64) -> ColumnProfile {
         min: None,
         max: None,
         semantic: SemanticType::NotAsked,
+        temporal: None,
+        top: None,
         moments: None,
     }
 }
@@ -965,7 +967,8 @@ fn a_multi_measure_file_still_opens_on_a_distribution_per_column() {
         let reading = (depth - TROUGH).abs() * 4;
         let _ = writeln!(
             csv,
-            "{depth},{reading},{},r{},2020-01-{:02}",
+            "{},{reading},{},r{},2020-01-{:02}",
+            depth * 2,
             depth * 10,
             depth % 4,
             depth % 28 + 1

@@ -1,0 +1,13 @@
+name: command-undeclared-between
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: load_orders
+    sql: models/load_orders.sql
+    description: Load the raw orders CSV
+  - name: check_notes
+    command: "true"
+    description: Run an undeclared command between data steps
+  - name: summarise_orders
+    sql: models/summarise_orders.sql
+    description: Summarise order totals by customer

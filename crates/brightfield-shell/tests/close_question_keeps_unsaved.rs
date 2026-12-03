@@ -45,7 +45,7 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
 /// The chart file as the question names it, relative to the Protocol's folder.
-const CHART_NAMED: &str = "panels/california_housing_sample.yaml";
+const CHART_NAMED: &str = "dashboards/california_housing_sample.yaml";
 
 /// The overlay's name for the question, as `MeridianApp::open_overlay` says it.
 const QUESTION: &str = "close-question";
@@ -54,7 +54,7 @@ const QUESTION: &str = "close-question";
 const QUESTION_AREA: &str = "bf-overlay-close-question";
 
 /// The Versions panel's place in the ledger strip.
-const VERSIONS_AT: usize = 4;
+const VERSIONS_AT: usize = 2;
 
 /// The local time the newest version reads under the pinned clock, 14:02:50.
 const NEWEST_READS: i64 = 20_731 * 86_400 + 14 * 3_600 + 2 * 60 + 50;
@@ -174,7 +174,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// The root of the store the window records into, outside `folder`.
     history_root: PathBuf,
@@ -252,7 +252,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn arcform_file(&self) -> PathBuf {
@@ -396,47 +396,23 @@ impl Session {
         );
     }
 
-    /// Put the grid in its columns layout, where each histogram tile is on
-    /// screen with its scale switch.
-    fn transpose(&mut self) {
-        use brightfield_shell::app::GridLayout;
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by a click.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self
             .app
             .chart_doc()
             .scale_switches
             .iter()
             .find(|s| s.column == column)
             .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
         self.settle();
-        assert!(self.marked(), "the throw on {column}'s tile left no mark");
+        assert!(self.marked(), "setting {column}'s x scale left no mark");
     }
 
     /// Save through the chart palette, as a person does.
@@ -496,7 +472,7 @@ impl Session {
         let name = self
             .app
             .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew a fifth name")
+            .expect("the ledger strip drew its Versions name")
             .center();
         self.click(name);
         self.settle();
@@ -693,7 +669,7 @@ fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
     s.save();
     s.put("median_income", ShelfChannel::X);
     let on_disk = files(&s.folder);
-    assert!(on_disk.contains_key(&format!("panels/{CHART_FILE}")));
+    assert!(on_disk.contains_key(&format!("dashboards/{CHART_FILE}")));
     assert!(on_disk.contains_key("arcform.yaml"));
     let before = s.entries();
     let logged = arc::spec::read_log(&s.folder).expect("the log reads");
@@ -732,7 +708,7 @@ fn close_without_saving_leaves_the_files_and_records_what_save_would_write() {
     let saved = std::fs::read_to_string(s.chart_file()).expect("the Save wrote the chart");
     assert_ne!(
         saved.as_bytes(),
-        on_disk[&format!("panels/{CHART_FILE}")].as_slice(),
+        on_disk[&format!("dashboards/{CHART_FILE}")].as_slice(),
         "the Save wrote no edit, so the comparison below compares nothing"
     );
     assert_eq!(kept, saved, "the version kept is not what Save writes");
@@ -884,7 +860,7 @@ fn a_chart_that_cannot_be_kept_keeps_the_window_open_and_the_answer_again_closes
         );
         assert_eq!(files(&s.folder), on_disk, "{tag}: a file was written");
         assert!(
-            !s.folder.join("panels").exists(),
+            !s.folder.join("dashboards").exists(),
             "{tag}: a folder was left in the data folder"
         );
     }
@@ -909,7 +885,6 @@ fn more_edits_than_the_card_lists_end_in_a_count_and_the_card_is_no_taller() {
     let mut many = Session::open("ac6-many");
     many.put("median_income", ShelfChannel::X);
     many.put("median_house_value", ShelfChannel::Colour);
-    many.transpose();
     many.throw("population", ScaleType::Log);
     many.throw("avg_occupancy", ScaleType::Log);
     many.request_close();

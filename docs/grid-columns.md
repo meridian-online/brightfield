@@ -1,0 +1,83 @@
+# The grid's column views
+
+Every table Brightfield shows in the grid - the opening table on the first screen, the same table in the spine's grid view, and any table a later Protocol step makes - opens through the same view, with the same switches, receipts, sort order, scale rule, FineType glyphs and brush behaviour. Nothing here writes a chart, spec or layout into the Protocol folder: generated column dashboards stay in memory, and layout, sort and scale choices live per document in the workspace's `Recent` record.
+
+## Layouts and header switches
+
+The grid pane's header carries a three-word layout switch: `rows · list · charts`.
+
+- **`rows`** draws the table's rows under the column header band (compact in the split dashboard, full in the spine's grid view). A fresh document opens on `rows`. When the grid pane is at least 900 points wide (`SIDE_LIST_FROM = 900.0`), a 340-point column list (`SIDE_LIST_WIDTH = 340.0`) appears automatically along the pane's trailing edge beside the rows, separated by a 1-point hairline. Below 900 points, the rows take the full pane width.
+- **`list`** draws one 30-point line per column (`LINE_HEIGHT = 30.0`): its 1-based source sequence index, FineType glyph, name, a bare brushable sparkline (the column's tile drawn with no axes or labels), valid share, median (most frequent value for text), and range (distinct count for text). Clicking a line outside a sparkline brush drag opens that column's full chart row directly beneath it; a second click closes it, and several lines may stay open at once. Open lines are ephemeral per pane and are not saved. In the 340-point side list, opening a line stacks the receipt above the histogram.
+- **`charts`** draws one fixed-height chart row per column: the compact numbers receipt beside the column's histogram (or stacked above it when narrow), with a value strip (`STRIP_HEIGHT = 9.0`, shaded by bucket count from `ColumnMoments::rug`) and a quartile ladder (`LADDER_HEIGHT = 11.0`, showing a p5 to p95 line, a p25 to p75 bar, and a median notch) beneath the histogram, both aligned through the tile's resolved x scale. Chart rows draw no x-axis title, since the receipt names the column.
+
+When the layout is `list` or `charts`, the pane header adds a second switch to the left of the layout switch: `auto · linear · log · symlog`. Per-histogram scale switches are suppressed on grid column tiles so one pane-wide control governs the view; standalone charts and hero histograms keep their own scale switches. Both the split dashboard's grid pane and the spine's grid view (`NodeView::Grid`) draw the same header switches (the retired ledger Rows spot switch is not present).
+
+Legacy layout files storing `grid_layout: columns` open on `charts`, which matches what the older layout drew. Unknown future words in saved `grid_layout`, `grid_sort.field`, or `grid_scale` fields fall back to their defaults (`rows`, `index`, `auto`) so layout files written by newer builds load without error.
+
+## Scale resolution
+
+`grid_scale::resolve` turns the pane's chosen `GridScale` and a column's whole-table `ColumnMoments` into a resolved `ScaleType` and optional row note:
+
+- **`auto`**: selects `log` with the row note `"log x"` when `skew > 3.0` and `min > 0.0`; otherwise selects `linear` with no note.
+- **`log`**: selects `log` when `min > 0.0`; otherwise falls back to `linear` with the row note `"linear: has zeros or negatives"`.
+- **`symlog`** and **`linear`**: apply as chosen with no note.
+- **No moments**: selects `linear` with no note.
+
+Resolved x scales and suppressed x-axis titles are applied ephemerally to the in-memory `LiveDashboard` (`apply_grid_scales`) and stripped before any save, edit or undo (`spec_without_grid_scales`). They never dirty the document or touch files on disk.
+
+## Compact receipt
+
+`receipt::draw_receipt` (and `draw_receipt_titled` for columns carrying a representation unit suffix such as `price · $`) sets each column's whole-table statistics in two columns with labels left of right-aligned values, in Inter with tabular figures (`tnum`, `zero`):
+
+- **Numeric columns**: type once, then `min`, `max`, `p5`, `p95`, `p25`, `p75`, `median`, `mean`, `sd`, `distinct`, and one `valid` share (replacing separate missing and null counts).
+- **Temporal columns**: type once, then `min`, `max`, `p5`, `p95`, `p25`, `p75`, `median`, `distinct`, and `valid`. Temporal ranges format at a resolution that fits the span: spans over 48 hours print dates, spans over 2 hours print date and minutes, and shorter spans print full timestamps, fitted so the two ends never run together.
+- **Text and categorical columns**: type once, then `distinct`, `top` (approximate most frequent value from `approx_top_k(col, 10)[1]`, where DuckDB tracks about 30 candidates, with no count), and `valid`.
+
+Columns the chart generator omits (all-null, one-value, identifier, an integer column that numbers the rows, or free text too wide to rank) still get a line in `list` and a row in `charts`, with an empty chart place and the generator's omission reason on hover.
+
+## Sorting
+
+Both `list` and `charts` (and the wide side list) sit under a shared sortable heading strip (`column_rows::draw_heading_strip`) with five fields: `index`, `name`, `valid`, `median`, and `range`. Clicking a field sorts ascending; clicking the active field again flips direction; clicking `index` ascending restores source order. One `GridSort` is shared across `list`, `charts`, and the side list and saved per document.
+
+`column_order::ordered` sorts by `non_null / (non_null + nulls)` for `valid`, case-insensitively for `name`, and by kind then value for `median` and `range`: numbers first, then dates and timestamps (compared as ISO text), then times of day as their own kind, then text (sorted by `top` value). Columns with no value for the chosen field stay last in both ascending and descending directions, and ties always preserve source order.
+
+## FineType glyphs
+
+Every place the grid names a column - the compact and full column header bands over `rows`, the compact receipt, chart rows, list lines, and the side list - draws a Tabler icon from `meridian-egui` through `type_glyph::glyph_for`, in this precedence order:
+
+1. **Paired or marked coordinate** (`ColumnFacts::coordinate`): always `current-location`, whatever the label.
+2. **Catalogue icon override** (`SemanticType::Labelled`): when `SchemaCatalogue::icon(label)` names an icon present in `meridian_egui::icons::Icon::by_name`, that icon wins.
+3. **FineType family table** (`SemanticType::Labelled`): the label's first two dot-separated segments (`domain.family`, covering all 45 families in the vendored taxonomy).
+4. **Storage fallback** (`Unlabelled`, `NotAsked`, `Unanswered`, or `Unusable`, since the generator distrusts unusable labels): numeric -> `hash`, temporal -> `clock`, text -> `letter-case`, boolean -> `toggle-left`, array/list (checked on the raw storage string's trailing `]` before stripping type parameters) and all other types -> `question-mark`.
+
+## Any table and wide tables
+
+- **Ran step tables (`table_session.rs`)**: `TableSessions` keeps an LRU cache of up to 8 in-memory `LiveDashboard` entries keyed by `ProfileKey`. When opening a ran step's grid, `node_rows::rows_from_run` snapshots the step's table from the Protocol's last run database into a process-scoped temporary directory outside the Protocol folder, profiles it with the opening file's FineType `type_source`, and loads an in-memory `Dashboard::of` session. If the step's run predates an upstream edit, the pane header displays the spine's stale state words beside the table name while still allowing brushing over that run's table.
+- **Unrun steps**: a step whose table is `NodeRows::NotReached` keeps its 128-row `GridPreview` in `rows`, and draws `list`, `charts`, and the wide side list from `preview_profile_stoppable` via `ColumnProfiles` with static preview bars, `brush_enabled: false`, and the notice `"Run the step to brush its columns"`. Dragging across a preview sparkline never creates a selection or mutates the background table.
+- **One tile per column, viewport-scoped for wide tables**: each column has one tile in `LiveDashboard`, drawn bare in `list` (`PlotAppearance::Sparkline`) and full in `charts` or an opened list line (`PlotAppearance::Full`), so a column's bins, scale and crossfilter selection can never diverge between them. On wide tables (over 24 columns), `PlotPlacement::{Hero, Tile, Skip}`, `Coordinator::apply_state_for`, and `LiveDashboard::mark_cache` compose and query only the plots on screen per brush, and `Profiler::profile_described` profiles wide tables in 64-column chunks.
+
+## The foot in a narrow pane
+
+The band under the grid holds the `where` and `order by` fields and, at its trailing end, the count of rows and columns. The fields come first: each keeps its word and at least 40 points after it (`FIELD_FLOOR` in `grid_foot.rs`), and the count takes what is left, cut short with an ellipsis, or is left out when nothing is left. Before this rule the count was laid out first at its full width and the words drawn wherever the room put them, so in a pane about 380 points wide `order by` was drawn into `14,132 rows · 24 columns`. The fields take typing and the count only reports, so the count gives way. `tests/text_ink_frame.rs` holds it in a 760-point window.
+
+## Keeping a brush as a filter
+
+An active brush or selection on any chart over the grid (a column list sparkline, a chart row histogram, the wide side list, or a dashboard tile) can be promoted into the grid's footer `where` filter with **Keep as filter** (`keep-selection-as-filter`, bound to `Shift+W` in both Workspace and Grid contexts).
+
+- **Where it appears**: as an accent-toned clickable `Keep as filter` entry (`grid-keep-brush`) in the status band immediately after the brushed SQL readout and selected-row count, as a `Keep as filter` button beside `Clear selection` in the chart toolbar (hidden at rest while nothing is brushed), in the command palette, and in the Edit menu beside `Clear selection`.
+- **What it does (`ChartDoc::keep_selection_as_filter`)**: reads the executable DuckDB SQL from active chart gestures on conjunctive selections (`select: crossfilter` or `select: intersect`, excluding the grid's own `GRID_CONTRIBUTOR` clause and unwrapping single-element conjunctions), validates the resulting `RowsView` against DuckDB, retires those ephemeral brush gestures, and applies the condition to the grid's `where` (`apply_foot_view`). Because `apply_grid_view` publishes the grid condition under `GRID_CONTRIBUTOR` into every `crossfilter` and `intersect` selection, the charts and grid rows remain narrowed to the kept condition, the unrecorded dot appears on `where` and the window title, and the existing Save path records it through `arc` as a `filter-rows` step named by its effect (`<table>_filtered_by_<column>` for a single column, `<table>_filtered` for multiple). Non-conjunctive selections (such as `highlight` / `single` or `union`) are not offered for promotion and refuse cleanly without clearing the selection.
+- **Combining with an existing view**: if the grid already holds an unrecorded `where`, the brushed condition is conjoined onto it with `AND` (parenthesising operands only when needed for precedence), and any pending `order by` is preserved. Over an unrun step's preview, or while a recorded `where` is held read-only alongside a pending `order by`, the action refuses cleanly and leaves the brush intact.
+- **Needs**: requires `Selected::Rows` and `Condition::SelectionHeld` (rather than `Selected::Chart`) so brushing inside the spine's `NodeView::Grid` can also be kept.
+
+## Design rulings and reasons
+
+- **Both modes behind one switch (`rows · list · charts`)**: rows give a sense of individual records that aggregates cannot, so a fresh document still opens on `rows`; the columns view offers both the dense one-line `list` (for wide scanning while keeping the brush) and full `charts` rows without hiding a second switch.
+- **Side list appears automatically at >= 900 pt (340 pt wide) with no toggle**: when a pane is wide enough to keep roughly five data columns legible beside the list, showing the brushable column list beside the rows pairs record-level reading with column-level filtering with zero extra chrome.
+- **Sequence index and click-sortable fields instead of a named order picker**: an explicit 1-based source index and sortable headings work for any table whether loaded from a file or produced by a step, and clicking `index` always restores source order.
+- **Every table behaves identically**: opening a ran step's table through the same in-memory `Dashboard::of` + `LiveDashboard` pipeline as the opening file keeps brushing, sorting, scaling, receipts and glyphs consistent across the whole workspace.
+- **Unrun steps disable brushing and say why**: brushing a 128-row preview would look like a whole-table answer when it is not; showing the preview's columns with brushing off and `"Run the step to brush its columns"` keeps the scope honest.
+- **FineType family glyphs rather than a coarse numeric/text split**: per-family Tabler icons reflect the semantic richness FineType detects while staying small enough to learn at a glance, with catalogue icons winning when specified.
+- **Whole-table statistics and bounded top-value aggregate**: all receipt statistics ride the aggregate profile pass (`approx_top_k` with no count, guarded `skewness`, single `quantile_cont` list, running as one aggregate query up to 64 columns and one aggregate query per 64-column chunk for tables wider than 64 columns) so profiling stays bounded in memory and brushing never re-runs profile scans.
+- **Ephemeral grid views until kept**: nothing writes generated charts, layouts, sorts or scales into the Protocol folder; promoting a brush into the grid's `where` via `Keep as filter` (`Shift+W`) bridges ephemeral exploration into the existing `filter-rows` Save path without adding a second save mechanism.
+- **Rulings taken for Keep as filter**: `Shift+W` pairs with `w` (`where`) and takes precedence over bare `w`; keeping retires the ephemeral brush gesture so the condition is not held twice while `GRID_CONTRIBUTOR` keeps all charts narrowed; keeping a second brush conjoins onto an existing unrecorded `where` with `AND` rather than replacing it; the layout (`list`, `charts`, or `rows`) is preserved on keep so an explorer can brush another column without losing their place.
+- **Spine grid view carries the same switches as the dashboard grid**: because the ledger's Rows spot was retired, the spine's `NodeView::Grid` header carries the layout (`rows · list · charts`) and scale (`auto · linear · log · symlog` in `list`/`charts`) switches matching the split dashboard's grid pane.

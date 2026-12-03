@@ -44,13 +44,14 @@
 //! [`crate::window::MeridianApp`] wires the document to the dock.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brightfield_protocol::contract::Outcome;
 use brightfield_protocol::contract::{SkipReason, StepState};
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig, Rect};
+use brightfield_protocol::marks::StepMark;
 use brightfield_protocol::panel::{
     inspector_for, kind_label, outline_rows, InspectorFacts, OutlineRow,
 };
@@ -173,6 +174,20 @@ pub struct ProtocolInputs {
     /// The joins the Protocol's model makes between its tables, when its folder
     /// holds a model file: what the spine leads with. `None` otherwise.
     pub model_joins: Option<ModelJoins>,
+    /// Edits noticed between disk models and the adopted run record, and steps
+    /// dragged stale downstream of them.
+    pub edits: EditOverlay,
+    /// Arc's own reading of the Protocol, populated on the arc-reading open
+    /// route ([`load_protocol_through_arc`]) and `None` elsewhere.
+    pub reading: Option<arc::spec::ProtocolReading>,
+    /// What each step of a hand-written Protocol lacks against the open
+    /// standard, computed once from [`Self::reading`]
+    /// ([`brightfield_protocol::marks::step_marks`]). Empty off that route,
+    /// and for a step that meets the standard.
+    pub marks: BTreeMap<StepId, Vec<StepMark>>,
+    /// Folder holding the manifest when loaded from disk (`None` for in-memory
+    /// starts or empty documents).
+    pub manifest_dir: Option<PathBuf>,
 }
 
 impl ProtocolInputs {
@@ -212,6 +227,10 @@ impl ProtocolInputs {
             folder_refused: None,
             typed: BTreeMap::new(),
             model_joins: None,
+            edits: EditOverlay::default(),
+            reading: None,
+            marks: BTreeMap::new(),
+            manifest_dir: None,
         }
     }
 
@@ -287,6 +306,30 @@ impl ProtocolInputs {
         self.table = Some(table);
     }
 
+    /// Name `table` as the relation an engine session holds, **adding no
+    /// dashboard**: the way a window that moved to another node of its graph
+    /// holds it. A generated dashboard is made only for the table the file
+    /// opened as, so moving to a node gives that node no chart it did not have.
+    pub fn hold_node(&mut self, table: AssetId) {
+        self.table = Some(table);
+    }
+
+    /// Hang the chart and dashboard files a Protocol folder holds on the four
+    /// graphs, as [`Self::hold_table`] does the generated dashboard. Called
+    /// after `hold_table`, so a saved dashboard that is the generated one's
+    /// node is not added a second time.
+    pub fn add_chart_files(&mut self, files: &[brightfield_protocol::chart_file::ChartFile]) {
+        let protocol = self.protocol.clone();
+        for graph in [
+            &mut self.graph_collapsed,
+            &mut self.graph_full,
+            &mut self.graph_exploded,
+            &mut self.graph_contracted,
+        ] {
+            brightfield_protocol::chart_file::add_chart_files(graph, &protocol, files);
+        }
+    }
+
     /// Adopt the newest record in the Protocol folder `dir` of a run of `protocol` that matches
     /// these steps ([`Self::adopt_run`]), noting whether it was a preview
     /// ([`crate::run::preview_ids`]).
@@ -295,6 +338,23 @@ impl ProtocolInputs {
             if self.adopt_run(&view) {
                 self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
                 return;
+            }
+        }
+    }
+
+    /// Compare each SQL step's text on disk against the adopted run record's
+    /// recorded `sql_text` and mark modified steps and downstream dependents
+    /// in [`Self::edits`].
+    pub fn mark_stale_edits(&mut self, disk_sql: &BTreeMap<String, String>) {
+        self.edits = EditOverlay::default();
+        for (step, disk_text) in disk_sql {
+            let Some(ran_text) = self.steps.get(step).and_then(|s| s.sql_text.as_deref()) else {
+                continue;
+            };
+            let disk_norm = disk_text.replace("\r\n", "\n");
+            let ran_norm = ran_text.replace("\r\n", "\n");
+            if disk_norm.trim_end() != ran_norm.trim_end() {
+                self.edits.mark_edited(step.clone(), &self.graph_full);
             }
         }
     }
@@ -341,6 +401,7 @@ impl ProtocolInputs {
         self.steps.clone_from(&view.steps);
         self.run = Some(view.run.clone());
         self.run_is_preview = false;
+        self.edits = EditOverlay::default();
         // The record's sheet lists the steps it ran; a typed step keeps the
         // declaration's row after them, as the spine keeps it at the foot.
         let waiting: Vec<_> = self
@@ -369,17 +430,20 @@ pub fn offline_optin() -> bool {
     std::env::var(OFFLINE_VAR).is_ok()
 }
 
-/// The refusal shown for `what`, a run-less manifest this process did not opt
-/// in to.
+/// The refusal message retained for callers checking the [`OFFLINE_VAR`]
+/// contract directly (such as [`crate::starts`]).
 ///
-/// # The rule, stated once because it had already been restated
+/// Hand-written Protocol manifests named `arcform.yaml` now open through
+/// [`load_protocol_through_arc`] (refusing in arc's own words when arc refuses
+/// them), while [`OFFLINE_VAR`] selects the offline manifest-route rendering
+/// ([`load_protocol_offline`]) for screenshot tools and shipped starts.
+///
+/// # The original disclosure rule
 ///
 /// The default input to this view is an **emitted Protocol+Run contract**: a
-/// graph a run actually produced. A manifest is the other thing — the graph a
-/// protocol *declares* — and nothing on the canvas distinguishes the two. So a
-/// manifest may only be rendered where something else makes the difference
-/// plain, and [`OFFLINE_VAR`] is that something for a path handed in from
-/// outside.
+/// graph a run actually produced. A manifest is the other thing - the graph a
+/// protocol *declares* - and [`OFFLINE_VAR`] opts screenshot tooling into
+/// rendering a manifest offline without a run.
 ///
 /// The qualifier that is **not** part of it: this is about the artifact class,
 /// not about who named the artifact. A defence of the form "the user named
@@ -475,11 +539,128 @@ pub fn load_protocol_offline(spec_path: &str) -> Result<ProtocolInputs, String> 
         .map_err(|e| format!("protocol parse error: {e}"))?;
     let dir = Path::new(spec_path)
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
     let mut inputs = inputs_from(&manifest, &sources);
+    inputs.manifest_dir = Some(dir.to_path_buf());
     inputs.model_joins = ModelJoins::read(dir);
+    inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
     Ok(inputs)
+}
+
+/// Load a Protocol folder through arc's own reading ([`arc::spec::read_protocol`]),
+/// without running any step or writing to the folder.
+///
+/// Builds the four graphs from [`brightfield_protocol::build_graph_from_reading`]
+/// (keeping the existing CTE fold over model files on disk), attaches any model
+/// joins and chart files beside the manifest, and adopts the newest run record
+/// in `dir` when one matches.
+///
+/// # Errors
+/// Arc's own refusal text when `arc::spec::read_protocol` refuses the folder,
+/// or the manifest error if `arcform.yaml` cannot be loaded.
+pub fn load_protocol_through_arc(
+    dir: &Path,
+    duckdb: Option<&Path>,
+) -> Result<ProtocolInputs, String> {
+    load_protocol_through_arc_with_typed(dir, duckdb, &[])
+}
+
+/// [`load_protocol_through_arc`], with `typed`, the steps kept in the window
+/// and not yet recorded, laid out after the folder's own in the order given.
+///
+/// arc has not read a step no file holds, so each is added to its reading as
+/// the one statement it will be recorded as: a `CREATE` of the step's table
+/// from the tables the step reads ([`crate::typed_sql::TypedStep::reads`]).
+/// They are named in [`ProtocolInputs::typed`], so the spine marks them not
+/// recorded and a run's record is compared with the steps less them. Once
+/// recorded, a step is read by arc as any other.
+///
+/// # Errors
+///
+/// As [`load_protocol_through_arc`].
+pub fn load_protocol_through_arc_with_typed(
+    dir: &Path,
+    duckdb: Option<&Path>,
+    typed: &[crate::typed_sql::TypedStep],
+) -> Result<ProtocolInputs, String> {
+    let options = arc::spec::ReadOptions {
+        duckdb: duckdb.map(Path::to_path_buf),
+    };
+    let mut reading = arc::spec::read_protocol(dir, &options).map_err(|e| e.to_string())?;
+    let mut manifest = arc::spec::Manifest::load(dir).map_err(|e| e.to_string())?;
+    let sources = brightfield_protocol::graph::load_model_sources(&manifest, dir);
+    for step in typed {
+        manifest
+            .steps
+            .push(crate::one_step::typed_manifest_step(&step.name)?);
+        add_kept_step(&mut reading, step);
+    }
+    let graph_full = brightfield_protocol::build_graph_from_reading(&manifest, &reading);
+    let mut inputs = inputs_from_graph(
+        manifest.name.clone(),
+        graph_full,
+        &manifest_sql(&sources),
+        Some(reading),
+    );
+    inputs.manifest_dir = Some(dir.to_path_buf());
+    inputs.model_joins = ModelJoins::read(dir);
+    inputs.add_chart_files(&crate::chart_files::chart_files_in(dir, None));
+    inputs.typed = typed.iter().map(|t| (t.name.clone(), t.rows)).collect();
+    inputs.adopt_newest_run(dir, &manifest.name);
+    Ok(inputs)
+}
+
+/// Add the kept step `step` to `reading` as arc will read it once recorded:
+/// a SQL step of one statement that creates the step's table from the tables
+/// it reads.
+fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_sql::TypedStep) {
+    use arc::spec::{AssetReading, Declared, StatementReading, StepKind, StepReading};
+    let table = step.name.to_lowercase();
+    let mut reads: Vec<String> = step.reads.iter().map(|t| t.to_lowercase()).collect();
+    reads.sort();
+    reads.dedup();
+    // Before the hooks arc lists after the pipeline's steps, as a step of the
+    // pipeline is.
+    let at = reading
+        .steps
+        .iter()
+        .rposition(|s| s.kind != StepKind::Hook)
+        .map_or(0, |last| last + 1);
+    reading.steps.insert(
+        at,
+        StepReading {
+            name: step.name.clone(),
+            kind: StepKind::Sql,
+            operator: None,
+            statements: vec![StatementReading {
+                index: 1,
+                line: 1,
+                byte_range: None,
+                reads: reads.clone(),
+                creates: vec![table.clone()],
+                changes: Vec::new(),
+                internal: Vec::new(),
+                read_by: "brightfield".to_string(),
+                unread: None,
+            }],
+            reads,
+            creates: vec![table.clone()],
+            changes: Vec::new(),
+            depends_on: Declared::Absent,
+            produces: Declared::Absent,
+        },
+    );
+    if !reading.assets.iter().any(|a| a.name == table) {
+        reading.assets.push(AssetReading {
+            name: table,
+            kind: "table".to_string(),
+            created_by: vec![step.name.clone()],
+            changed_by: Vec::new(),
+        });
+        reading.assets.sort_by(|a, b| a.name.cmp(&b.name));
+    }
 }
 
 /// The same load over manifest **text** and its models' text, rather than a
@@ -637,6 +818,10 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         folder_refused: None,
         typed: BTreeMap::new(),
         model_joins: None,
+        edits: EditOverlay::default(),
+        reading: None,
+        marks: BTreeMap::new(),
+        manifest_dir: None,
     })
 }
 
@@ -678,6 +863,20 @@ fn inputs_from(
     sources: &BTreeMap<StepId, Result<String, String>>,
 ) -> ProtocolInputs {
     let graph_full = brightfield_protocol::graph::build_graph(manifest, sources);
+    inputs_from_graph(
+        manifest.name.clone(),
+        graph_full,
+        &manifest_sql(sources),
+        None,
+    )
+}
+
+fn inputs_from_graph(
+    protocol: String,
+    graph_full: AssetGraph,
+    sql_by_step: &BTreeMap<StepId, String>,
+    reading: Option<arc::spec::ProtocolReading>,
+) -> ProtocolInputs {
     let graph_collapsed = collapse_families(&graph_full);
     // EXPLODE, THEN COLLAPSE — the order is load-bearing, not a preference.
     //
@@ -693,7 +892,7 @@ fn inputs_from(
     // way round is the one bug this line cannot show on the crosswalk (whose
     // only CTE-bearing step is outside every family), so it is asserted in
     // `explode_then_collapse_keeps_the_ctes` rather than left to the surface.
-    let graph_exploded = collapse_families(&explode_ctes(&graph_full, &manifest_sql(sources)));
+    let graph_exploded = collapse_families(&explode_ctes(&graph_full, sql_by_step));
     // CONTRACT LAST — after the explode and after the collapse, and that is the
     // same kind of fact as the line above rather than a preference.
     //
@@ -709,7 +908,7 @@ fn inputs_from(
     let graph_contracted = brightfield_protocol::contract_chains(&graph_collapsed);
     let sheet_rows = synth_sheet_rows(&graph_full);
     ProtocolInputs {
-        protocol: manifest.name.clone(),
+        protocol,
         graph_collapsed,
         graph_full,
         graph_exploded,
@@ -734,6 +933,13 @@ fn inputs_from(
         folder_refused: None,
         typed: BTreeMap::new(),
         model_joins: None,
+        edits: EditOverlay::default(),
+        marks: reading
+            .as_ref()
+            .map(brightfield_protocol::marks::step_marks)
+            .unwrap_or_default(),
+        reading,
+        manifest_dir: None,
     }
 }
 
@@ -815,8 +1021,8 @@ impl NodeView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpineMarker {
     /// The thing exists: an asset the Protocol reads off disk, an asset a run
-    /// materialised, a dashboard Brightfield composed, or a step that ran to
-    /// success.
+    /// materialised or left in place by skipping its step as current, a
+    /// dashboard Brightfield composed, or a step that ran to success.
     Filled,
     /// The thing does not exist yet: a step that has not run to success, or an
     /// asset nothing has materialised.
@@ -955,9 +1161,27 @@ pub struct SpineRow {
     pub fold: Option<SpineFold>,
     /// Where the row sits in the gutter that draws the graph's edges.
     pub lanes: Lanes,
+    /// On a step row, what the step lacks against the open standard and how
+    /// to fix it, one sentence per mark ([`StepMark::words`]). The row draws a
+    /// warning flag after its name and says these on hover. Empty on a row
+    /// that is not a step and on a step that meets the standard.
+    pub marks: Vec<String>,
+    /// The words the list draws for the row's name, when they are not
+    /// [`Self::label`]. On a step row whose name is the name of the table it
+    /// makes, as a typed SQL step's is, this is the step's kind (`sql`), the
+    /// way the load step reads `load` above its table: the step and its table
+    /// otherwise read as one name listed twice. [`Self::label`] stays the
+    /// step's name, which is what identifies it.
+    pub shown: Option<String>,
 }
 
 impl SpineRow {
+    /// The words the list draws for the row's name.
+    #[must_use]
+    pub fn shown(&self) -> &str {
+        self.shown.as_deref().unwrap_or(&self.label)
+    }
+
     /// A row with no state, output, timing, fold or lanes, which the spine
     /// fills in afterwards where they apply.
     #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
@@ -987,6 +1211,8 @@ impl SpineRow {
             timing: None,
             fold: None,
             lanes: Lanes::default(),
+            marks: Vec::new(),
+            shown: None,
         }
     }
 }
@@ -1015,7 +1241,17 @@ fn fill_lanes(graph: &AssetGraph, rows: &mut [SpineRow]) {
             }
         }
     }
-    let step_row = |at: usize| (at > 0 && rows[at - 1].role == SpineRole::Step).then(|| at - 1);
+    let step_row = |at: usize| {
+        if at == 0 || rows[at - 1].role != SpineRole::Step {
+            return None;
+        }
+        let produces_asset = rows[at]
+            .id
+            .as_ref()
+            .and_then(|id| graph.nodes.get(id))
+            .is_some_and(|node| node.step.as_deref() == Some(rows[at - 1].label.as_str()));
+        produces_asset.then_some(at - 1)
+    };
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for &at in asset_row.values() {
         if let Some(step) = step_row(at) {
@@ -1325,6 +1561,17 @@ fn counted(n: usize, noun: &str) -> String {
     }
 }
 
+/// What a step is, as a spine row names a step whose own name says nothing the
+/// table under it does not: the operation it runs, or `sql`. `None` for a
+/// command or a step the graph cannot read, which keep their names.
+fn step_kind_name(graph: &AssetGraph, step: &StepId) -> Option<String> {
+    match graph.seams.get(step).map(|seam| &seam.kind) {
+        Some(SeamKind::Op { name, .. }) => Some(name.clone()),
+        Some(SeamKind::Sql { .. }) => Some("sql".to_string()),
+        Some(SeamKind::Command | SeamKind::Opaque) | None => None,
+    }
+}
+
 /// The word a seam's kind is drawn as — the steps sheet's own vocabulary, so
 /// one step named in two places is named the same way twice.
 fn seam_kind_word(graph: &AssetGraph, step: &StepId) -> &'static str {
@@ -1526,9 +1773,15 @@ pub struct ProtocolModel {
     run: Option<RunView>,
     /// Whether `run` is a preview — see [`ProtocolInputs::run_is_preview`].
     run_is_preview: bool,
+    /// Each step's line as it finished on the live stream; see
+    /// [`ProtocolModel::push_step_line`].
+    step_lines: Vec<String>,
     /// What the last run started from this window printed — see
     /// [`ProtocolModel::run_log`].
     run_log: Option<String>,
+    /// Whether [`Self::run_log`] is the log of a run that wrote no record, so
+    /// that any record the model holds is older than it.
+    run_log_unrecorded: bool,
     /// Nav over the collapsed graph (stable ids across a fold).
     nav: ProtocolNav,
     sheet: StepsSheet,
@@ -1608,24 +1861,44 @@ pub struct ProtocolModel {
     tiles: Vec<ColumnFacts>,
     /// The asset those columns hang under.
     table: Option<AssetId>,
+    /// The chart or dashboard node whose file the chart document holds: the
+    /// page [`Self::dashboard`] names when a document opens, and `None` once
+    /// the window moves to a node no chart it holds reads. See
+    /// [`Self::held_chart`].
+    held_chart: Option<AssetId>,
     /// The spec brightfield wrote when a data file was opened, and where it
     /// would be written. `None` for a Protocol read off disk.
     source: Option<OneStepProtocol>,
-    /// The steps arc generated after the load, when the folder holds any. See
+    /// Whether the tables have a grid to open though none is held yet. See
+    /// [`Self::set_offers_views`].
+    offers_views: bool,
+    /// The generated steps in this Protocol, when the folder holds any. See
     /// [`ProtocolInputs::generated`].
     generated: Option<crate::generated::GeneratedProtocol>,
+    /// Disk SQL edits since the adopted run, and steps dragged stale downstream.
+    edits: EditOverlay,
+    /// Arc's own reading of this Protocol, when opened through
+    /// [`load_protocol_through_arc`].
+    reading: Option<arc::spec::ProtocolReading>,
+    /// See [`ProtocolInputs::marks`].
+    marks: BTreeMap<StepId, Vec<StepMark>>,
     /// See [`ProtocolInputs::folder_refused`].
     folder_refused: Option<String>,
     /// See [`ProtocolInputs::typed`].
     typed: BTreeMap<StepId, Option<u64>>,
     /// See [`ProtocolInputs::model_joins`].
     model_joins: Option<ModelJoins>,
+    /// See [`ProtocolInputs::manifest_dir`].
+    manifest_dir: Option<PathBuf>,
     /// Which column the chart document has selected — a tile's, or a column
     /// of the table the dashboard draws no tile for — mirrored in from it each
     /// frame so the rail's highlight and the inspector's heading cannot name
     /// two different columns. The inspector's heading is a tile's, so a
     /// selected column with no tile is highlighted and has no heading.
     selected_column: Option<String>,
+    /// The columns of a step's preview while the grid shows one in place of
+    /// the held table's rows ([`Self::set_previewed_columns`]).
+    previewed_columns: Option<(AssetId, Vec<String>)>,
     /// A column row the reader clicked, drained by the window and handed to
     /// the chart document. The outline cannot write the chart document itself
     /// — an item is handed its own document and no other — so the pick is
@@ -1711,16 +1984,25 @@ impl ProtocolModel {
             steps: inputs.steps,
             run: inputs.run,
             run_is_preview: inputs.run_is_preview,
+            step_lines: Vec::new(),
             run_log: None,
+            run_log_unrecorded: false,
             columns: inputs.columns,
             tiles: inputs.tiles,
             table: inputs.table,
+            held_chart: None,
             source: inputs.source,
+            offers_views: false,
             generated: inputs.generated,
+            edits: inputs.edits,
+            reading: inputs.reading,
+            marks: inputs.marks,
             folder_refused: inputs.folder_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
+            manifest_dir: inputs.manifest_dir,
             selected_column: None,
+            previewed_columns: None,
             column_pick: None,
             on_column_row: false,
             column_put: None,
@@ -1753,6 +2035,8 @@ impl ProtocolModel {
             key_table: protocol_key_table(),
             keys_answered: Vec::new(),
         };
+        // A document opens with the chart document holding its table's page.
+        model.held_chart = model.dashboard().cloned();
         // Seed the nav's spatial geometry from the collapsed layout so the very
         // first keystroke moves along the drawn flow.
         model.sync_nav_geometry();
@@ -2111,6 +2395,122 @@ impl ProtocolModel {
         }
     }
 
+    /// **What `node` stands on** in the Protocol's graph: the step that makes it and each step
+    /// upstream of it, by the edges into it and its ancestors, and the files among those
+    /// ancestors, by their labels. A node the graph lacks stands on nothing it knows of.
+    #[must_use]
+    pub fn upstream_of(&self, node: &AssetId) -> crate::node_preview::Upstream {
+        let graph = &self.graph_full;
+        let mut seen: BTreeSet<AssetId> = BTreeSet::new();
+        let mut steps = BTreeSet::new();
+        let mut frontier = vec![node.clone()];
+        if !graph.nodes.contains_key(node) {
+            return crate::node_preview::Upstream::default();
+        }
+        seen.insert(node.clone());
+        while let Some(at) = frontier.pop() {
+            if let Some(step) = graph.nodes.get(&at).and_then(|n| n.step.clone()) {
+                steps.insert(step);
+            }
+            for edge in graph.edges.iter().filter(|edge| edge.to == at) {
+                if let Some(via) = &edge.via {
+                    steps.insert(via.clone());
+                }
+                if seen.insert(edge.from.clone()) {
+                    frontier.push(edge.from.clone());
+                }
+            }
+        }
+        let files = seen
+            .iter()
+            .filter_map(|id| graph.nodes.get(id))
+            .filter(|n| n.kind == AssetKind::File)
+            .map(|n| n.label.clone());
+        crate::node_preview::Upstream::new(steps, files)
+    }
+
+    /// Take on the newest record in the Protocol folder `dir` of a run of these steps, as
+    /// [`ProtocolInputs::adopt_newest_run`] does for a declaration, keeping the graph as it is:
+    /// how a preview the window ran to show a node lands, with no lay-out afresh. Answers whether
+    /// a record was taken on.
+    pub fn adopt_newest_run(&mut self, dir: &Path) -> bool {
+        let declared: BTreeSet<&StepId> = self
+            .graph_full
+            .seams
+            .keys()
+            .filter(|step| !self.typed.contains_key(*step))
+            .collect();
+        let Some(view) = crate::run::records_newest_first(dir, &self.protocol).find(|view| {
+            view.steps.keys().collect::<BTreeSet<_>>() == declared
+                && view.run.protocol == self.protocol
+        }) else {
+            return false;
+        };
+        let held = self.run.as_ref().map(|run| run.run_id.clone());
+        self.statuses = view.seam_statuses();
+        self.assets.clone_from(&view.assets);
+        self.steps.clone_from(&view.steps);
+        self.edits = EditOverlay::default();
+        self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
+        self.run = Some(view.run.clone());
+        let waiting: Vec<StepRow> = self
+            .sheet
+            .rows()
+            .iter()
+            .filter(|row| self.typed.contains_key(&row.name))
+            .cloned()
+            .collect();
+        let mut rows = StepsSheet::from_view(&view).rows().to_vec();
+        rows.extend(waiting);
+        self.sheet = StepsSheet::from_rows(rows);
+        // A record of another run than the one held is newer than the log of
+        // a run that wrote none, so it is the last run's now. The same record
+        // taken on again is not: that run is still the older one.
+        if held.as_deref() != Some(view.run.run_id.as_str()) {
+            self.run_log_unrecorded = false;
+        }
+        true
+    }
+
+    /// The per-step lines recorded as steps finished during the current or
+    /// last run; see [`Self::push_step_line`].
+    #[must_use]
+    pub fn step_lines(&self) -> &[String] {
+        &self.step_lines
+    }
+
+    /// Append one step's completion line to the console's run log.
+    ///
+    /// Called during a run as each step turns terminal on the live stream, and
+    /// again to restore those lines onto the reloaded model when the run lands.
+    /// Clears any earlier run's captured log so [`Self::latest_log_entry`]
+    /// reports the live step line until the finished run's log arrives.
+    pub fn push_step_line(&mut self, line: String) {
+        self.run_log = None;
+        self.run_log_unrecorded = false;
+        self.step_lines.push(line);
+    }
+
+    /// Clear any previous run's step lines and captured log when a new run
+    /// begins.
+    pub fn begin_run_log(&mut self) {
+        self.step_lines.clear();
+        self.run_log = None;
+        self.run_log_unrecorded = false;
+    }
+
+    /// Clear accumulated step lines before replacing them from a landed run.
+    pub fn clear_step_lines(&mut self) {
+        self.step_lines.clear();
+    }
+
+    /// Whether the console is showing live step lines from a run whose
+    /// captured log has not landed yet.
+    #[must_use]
+    pub fn has_live_step_lines(&self) -> bool {
+        !self.step_lines.is_empty() && self.run_log.is_none()
+    }
+
     /// What the last run started from this window printed, when this window
     /// started one.
     ///
@@ -2118,16 +2518,148 @@ impl ProtocolModel {
     /// [`ProtocolInputs`]: the inputs are what is on disk, and `arc` writes a
     /// contract and a status stream and no log. So a document opened from a
     /// record has a run and no log, and the Log pane draws the run's header
-    /// alone; a document whose run was taken in this window draws the header
-    /// and what the run printed, which is where a failed step's error text is.
+    /// alone; a document whose run was taken in this window draws the header,
+    /// any live step lines, and what the run printed, which is where a failed
+    /// step's error text is.
     #[must_use]
     pub fn run_log(&self) -> Option<&str> {
         self.run_log.as_deref()
     }
 
     /// Keep `log` as what the last run printed — see [`Self::run_log`].
+    /// Step lines pushed during the run stay ahead of it in the Run log pane.
     pub fn set_run_log(&mut self, log: String) {
         self.run_log = Some(log);
+        self.run_log_unrecorded = false;
+    }
+
+    /// Keep `log` as what the last run printed, for a run that ended before
+    /// `arc` wrote a record: any record the model holds is an earlier run's,
+    /// so [`Self::latest_log_entry`] and [`Self::problems`] stop reading it.
+    pub fn set_unrecorded_run_log(&mut self, log: String) {
+        self.run_log = Some(log);
+        self.run_log_unrecorded = true;
+    }
+
+    /// **The line the console's run panes head with**: which run, and what it
+    /// came to.
+    ///
+    /// The record's run id and outcome, with a preview named ahead of its id,
+    /// as the strip names it, so the panes never present a preview as the
+    /// Protocol's run. Where the last run taken in this window wrote no
+    /// record, [`NO_RECORD_HEADING`] instead, since any record held is an
+    /// earlier run's. With neither, the not-run word.
+    #[must_use]
+    pub fn run_heading(&self) -> String {
+        if self.last_run_unrecorded() {
+            return NO_RECORD_HEADING.to_owned();
+        }
+        self.run().map_or_else(
+            || self.last_run_word().to_string(),
+            |run| {
+                if self.run_is_preview() {
+                    format!(
+                        "{} \u{b7} {} \u{b7} {}",
+                        self.last_run_label(),
+                        run.run_id,
+                        self.last_run_word()
+                    )
+                } else {
+                    format!("{} \u{b7} {}", run.run_id, self.last_run_word())
+                }
+            },
+        )
+    }
+
+    /// Whether the last run taken in this window ended without a record — see
+    /// [`Self::set_unrecorded_run_log`].
+    #[must_use]
+    pub fn last_run_unrecorded(&self) -> bool {
+        self.run_log.is_some() && self.run_log_unrecorded
+    }
+
+    /// **The console's latest entry**: the one line its strip carries, open
+    /// or collapsed.
+    ///
+    /// While a run is streaming step lines, the newest step line (`load · ok`,
+    /// or `load · ok · 1.2s` when the stream supplies a duration).
+    /// Otherwise the run's state, `last run · <word>`, read off the run record,
+    /// which is the one typed source for it. Where the last run taken in this
+    /// window ended before `arc` wrote a record, the log's last line instead,
+    /// even over an earlier run's record: that record is not this run's, and
+    /// the log says why this one stopped.
+    ///
+    /// `None` for a Protocol with **no steps**, which is what a composed
+    /// dashboard's window holds: a run of no steps has no state worth a line,
+    /// and the strip draws its names alone.
+    #[must_use]
+    pub fn latest_log_entry(&self) -> Option<String> {
+        if self.sheet.is_empty() {
+            return None;
+        }
+        if self.has_live_step_lines() {
+            return self.step_lines.last().cloned();
+        }
+        let logged = self
+            .run_log()
+            .filter(|_| self.run.is_none() || self.run_log_unrecorded)
+            .and_then(|log| log.lines().map(str::trim).rfind(|line| !line.is_empty()))
+            .or_else(|| {
+                (self.run.is_none() || self.run_log_unrecorded)
+                    .then(|| self.step_lines.last().map(String::as_str))
+                    .flatten()
+            });
+        Some(logged.map_or_else(
+            || format!("{} \u{b7} {}", self.last_run_label(), self.last_run_word()),
+            str::to_owned,
+        ))
+    }
+
+    /// **The last run's problems**: each step the run record marks failed, in
+    /// run order, with what the record says of it.
+    ///
+    /// Empty where no run stands behind the document, where the last run in
+    /// this window wrote no record (the record held is an earlier run's), and
+    /// where the run had no failed step. What a step's message is: the issue the graph carries
+    /// on each asset the step makes, which says what the failure left
+    /// unmade, or [`NO_MESSAGE`] where the graph carries no issue for it,
+    /// since the run record carries no error text of its own.
+    #[must_use]
+    pub fn problems(&self) -> Vec<Problem> {
+        if self.run.is_none() || self.last_run_unrecorded() {
+            return Vec::new();
+        }
+        let mut failed: Vec<&StepView> = self
+            .steps
+            .values()
+            .filter(|step| step.state == StepState::Failed)
+            .collect();
+        failed.sort_by_key(|step| {
+            self.graph_full
+                .seams
+                .get(&step.name)
+                .map_or(usize::MAX, |seam| seam.index)
+        });
+        failed
+            .into_iter()
+            .map(|step| {
+                let issues: Vec<&str> = self
+                    .graph_full
+                    .nodes
+                    .values()
+                    .filter(|node| node.step.as_ref() == Some(&step.name))
+                    .filter_map(|node| node.issue.as_deref())
+                    .collect();
+                Problem {
+                    step: step.label.clone(),
+                    message: if issues.is_empty() {
+                        NO_MESSAGE.to_owned()
+                    } else {
+                        issues.join("; ")
+                    },
+                }
+            })
+            .collect()
     }
 
     /// The word the ledger strip's summary reads after *last run*.
@@ -2256,7 +2788,30 @@ impl ProtocolModel {
         let mut out = Vec::with_capacity(rows.len() + self.columns.len());
         for row in rows {
             let under = row.id == *table;
+            let row_id = row.id.clone();
             out.push(row);
+            if let Some((_, previewed)) = self
+                .previewed_columns
+                .as_ref()
+                .filter(|(node, _)| row_id == *node)
+            {
+                // A step's preview is not profiled, so a column carries a type
+                // only where the held table has one of its name.
+                out.extend(previewed.iter().map(|name| {
+                    let leaf = self
+                        .columns
+                        .iter()
+                        .find(|c| c.column == *name)
+                        .map(|c| c.leaf.clone())
+                        .unwrap_or_default();
+                    OutlineRow::column(
+                        column_row_id(&row_id, name),
+                        name.clone(),
+                        leaf,
+                        self.selected_column.as_deref() == Some(name.as_str()),
+                    )
+                }));
+            }
             if under {
                 out.extend(self.columns.iter().map(|c| {
                     OutlineRow::column(
@@ -2279,9 +2834,20 @@ impl ProtocolModel {
     /// come to disagree about which columns a table has.
     #[must_use]
     pub fn column_rows(&self) -> Vec<OutlineRow> {
+        // While the grid previews a step, the rows are that step's columns
+        // and not the held table's, which the outline lists under its own row.
+        let previewed = self
+            .previewed_columns
+            .as_ref()
+            .map(|(node, _)| column_row_id(node, ""));
         self.outline()
             .into_iter()
             .filter(|row| row.depth > 0)
+            .filter(|row| {
+                previewed
+                    .as_ref()
+                    .is_none_or(|prefix| row.id.starts_with(prefix.as_str()))
+            })
             .collect()
     }
 
@@ -2307,12 +2873,15 @@ impl ProtocolModel {
     /// the graph while no chart is open. A `grid` row there would be a row
     /// whose click the next frame's reconciliation takes back.
     ///
-    /// The order is the outline's and is not re-derived here, for the reason
+    /// For Protocols not opened through arc's reading, the order is the
+    /// outline's topological order and is not re-derived here, for the reason
     /// [`ProtocolModel::column_rows`] is a filter: the rail, the canvas and the
-    /// render proof read one topological order or they read two. A Protocol
-    /// whose model joins its tables moves each table's rows as a whole, and
-    /// keeps the outline's order inside each: see
-    /// [`ProtocolModel::spine_with_joins`].
+    /// render proof read one topological order. A Protocol opened through
+    /// [`load_protocol_through_arc`] instead orders units by manifest step
+    /// index so steps with no data declaration, in-place changes, and shared
+    /// targets stay in the Protocol's run order. A Protocol whose model joins
+    /// its tables moves each table's rows as a whole, and keeps that order
+    /// inside each: see [`ProtocolModel::spine_with_joins`].
     #[must_use]
     pub fn spine(&self) -> Vec<SpineRow> {
         self.spine_with_joins().rows
@@ -2340,7 +2909,9 @@ impl ProtocolModel {
     /// so no row stands above an asset it is made from.
     ///
     /// A Protocol with no model, or a model that joins no two tables the spine
-    /// lists, keeps the outline's order, with no model step, heading or curve.
+    /// lists, keeps the outline's order (or manifest run order when opened
+    /// through [`load_protocol_through_arc`]), with no model step, heading or
+    /// curve.
     #[must_use]
     pub fn spine_with_joins(&self) -> Spine {
         let graph = self.spine_graph();
@@ -2427,12 +2998,89 @@ impl ProtocolModel {
         crate::spine::timings(&times)
     }
 
+    /// Arc's own reading of this Protocol, when opened through
+    /// [`load_protocol_through_arc`].
+    #[must_use]
+    pub fn reading(&self) -> Option<&arc::spec::ProtocolReading> {
+        self.reading.as_ref()
+    }
+
+    fn make_step_row(
+        &self,
+        graph: &AssetGraph,
+        timings: &BTreeMap<String, Timing>,
+        step: &StepId,
+        status: SeamStatus,
+        typed: Option<&Option<u64>>,
+        struck: bool,
+    ) -> SpineRow {
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        let effective = self.edits.apply(step, recorded);
+        // A step made from typed SQL is in no run's record yet.
+        let state = if typed.is_some() {
+            SpineState::NotRun
+        } else {
+            crate::spine::spine_state(status, effective)
+        };
+        let (word, marker) = match typed {
+            Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
+            None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
+            None if status == SeamStatus::Ok => (status_word(status), SpineMarker::Filled),
+            None => (status_word(status), SpineMarker::Hollow),
+        };
+        // What a step that ran made: how many tables.
+        let made = graph
+            .nodes
+            .values()
+            .filter(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular())
+            .count();
+        let mut step_row = SpineRow::plain(
+            step.clone(),
+            format!("{} \u{b7} {word}", seam_kind_word(graph, step)),
+            0,
+            marker,
+            SpineRole::Step,
+            false,
+            None,
+            None,
+            struck,
+        );
+        step_row.state = Some(state);
+        step_row.marks = self
+            .marks
+            .get(step)
+            .map(|marks| marks.iter().map(StepMark::words).collect())
+            .unwrap_or_default();
+        // A step named as the table it makes is drawn by its kind, so the two
+        // rows do not read as one name listed twice.
+        let names_its_table = graph
+            .nodes
+            .values()
+            .any(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular() && n.label == *step);
+        if names_its_table {
+            step_row.shown = step_kind_name(graph, step);
+        }
+        // A step made from typed SQL says so where a step that ran says
+        // what it made, since its mark alone reads as any step not run.
+        step_row.output = if typed.is_some() {
+            Some(NOT_RECORDED.to_string())
+        } else {
+            (state == SpineState::Ok && made > 0).then(|| counted(made, "table"))
+        };
+        step_row.timing = timings.get(step).cloned();
+        step_row
+    }
+
     /// The spine's rows of `graph` in the outline's order, one [`SpineUnit`]
-    /// per asset.
+    /// per asset, or in manifest run order with step-only units for steps that
+    /// own no asset node when opened through [`load_protocol_through_arc`].
     fn spine_units(&self, graph: &AssetGraph) -> Vec<SpineUnit> {
         let timings = self.spine_timings();
         let assets = outline_rows(graph, &self.statuses, self.selected.as_ref());
         let mut units = Vec::with_capacity(assets.len());
+        let mut listed_steps: BTreeSet<StepId> = BTreeSet::new();
         for row in assets {
             let mut rows = Vec::with_capacity(2 + NodeView::ALL.len());
             let node = graph.nodes.get(&row.id);
@@ -2468,49 +3116,8 @@ impl ProtocolModel {
             let typed = step.and_then(|step| self.typed.get(step));
             let struck = step.is_some_and(|step| self.removing.contains(step));
             if let Some(step) = step {
-                let (word, marker) = match typed {
-                    Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
-                    None if row.status == SeamStatus::Ok => {
-                        (status_word(row.status), SpineMarker::Filled)
-                    }
-                    None => (status_word(row.status), SpineMarker::Hollow),
-                };
-                // A step made from typed SQL is in no run's record yet.
-                let state = if typed.is_some() {
-                    SpineState::NotRun
-                } else {
-                    let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
-                        run_state_recorded(Some(s.state), s.skip_reason_kind())
-                    });
-                    crate::spine::spine_state(row.status, recorded)
-                };
-                // What a step that ran made: how many tables.
-                let made = graph
-                    .nodes
-                    .values()
-                    .filter(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular())
-                    .count();
-                let mut step_row = SpineRow::plain(
-                    step.clone(),
-                    format!("{} \u{b7} {word}", seam_kind_word(graph, step)),
-                    0,
-                    marker,
-                    SpineRole::Step,
-                    false,
-                    None,
-                    None,
-                    struck,
-                );
-                step_row.state = Some(state);
-                // A step made from typed SQL says so where a step that ran says
-                // what it made, since its mark alone reads as any step not run.
-                step_row.output = if typed.is_some() {
-                    Some(NOT_RECORDED.to_string())
-                } else {
-                    (state == SpineState::Ok && made > 0).then(|| counted(made, "table"))
-                };
-                step_row.timing = timings.get(step).cloned();
-                rows.push(step_row);
+                listed_steps.insert(step.clone());
+                rows.push(self.make_step_row(graph, &timings, step, row.status, typed, struck));
             }
             let exists = match row.kind {
                 // A family tile stands for the assets a collapse absorbed. It
@@ -2522,16 +3129,17 @@ impl ProtocolModel {
                 AssetKind::Source => true,
                 // Everything else exists when nothing in this Protocol
                 // produces it — an input off disk — or when a run recorded it
-                // materialised.
+                // materialised, or left it in place by skipping its step as
+                // current.
                 _ => {
                     step.is_none()
                         || self
                             .assets
                             .get(&row.id)
-                            .is_some_and(|meta| meta.materialized)
+                            .is_some_and(|meta| meta.materialized || meta.in_place)
                 }
             };
-            let has_views = self.table.is_some() && row.kind.is_tabular();
+            let has_views = self.has_views() && row.kind.is_tabular();
             let (kind, marker) = match typed {
                 Some(Some(rows)) => (
                     format!(
@@ -2595,6 +3203,86 @@ impl ProtocolModel {
                 at,
                 rows,
             });
+        }
+        // On a Protocol opened through arc's reading, every non-gate step appears
+        // in the spine in manifest run order, including steps that change an
+        // existing asset (upsert/update) or earlier creators of a shared asset
+        // that own no asset node of their own.
+        if self.reading.is_some() {
+            let family_nodes: BTreeSet<&AssetId> = graph
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.kind == AssetKind::Family)
+                .map(|(id, _)| id)
+                .collect();
+            for seam in graph.seams.values() {
+                if seam.gate
+                    || listed_steps.contains(&seam.step)
+                    || family_nodes.contains(&seam.step)
+                {
+                    continue;
+                }
+                let status = self
+                    .statuses
+                    .get(&seam.step)
+                    .copied()
+                    .unwrap_or(SeamStatus::NotRun);
+                let typed = self.typed.get(&seam.step);
+                let struck = self.removing.contains(&seam.step);
+                let step_row =
+                    self.make_step_row(graph, &timings, &seam.step, status, typed, struck);
+                units.push(SpineUnit {
+                    node: format!("step-only.{}", seam.step),
+                    label: seam.step.clone(),
+                    tabular: false,
+                    at: 0,
+                    rows: vec![step_row],
+                });
+            }
+            let unit_key = |unit: &SpineUnit, pos: usize| -> (usize, u8, usize) {
+                if let Some(step_name) = unit
+                    .rows
+                    .iter()
+                    .find(|r| r.role == SpineRole::Step)
+                    .map(|r| &r.label)
+                {
+                    let idx = graph.seams.get(step_name).map_or(usize::MAX, |s| s.index);
+                    return (idx, 1, pos);
+                }
+                if let Some(node) = graph.nodes.get(&unit.node) {
+                    if node.kind == AssetKind::Family {
+                        let idx = graph.seams.get(&node.id).map_or(usize::MAX, |s| s.index);
+                        return (idx, 1, pos);
+                    }
+                    // External input asset: place just before the earliest step that reads it.
+                    let first_consumer = graph
+                        .edges
+                        .iter()
+                        .filter(|e| e.from == unit.node && e.to != unit.node)
+                        .filter_map(|e| e.via.as_ref().and_then(|v| graph.seams.get(v)))
+                        .map(|s| s.index)
+                        .min();
+                    if let Some(idx) = first_consumer {
+                        return (idx, 0, pos);
+                    }
+                    // Uncreated asset modified in place (e.g. change before create): place after
+                    // the earliest step that writes to it.
+                    let first_writer = graph
+                        .edges
+                        .iter()
+                        .filter(|e| e.to == unit.node)
+                        .filter_map(|e| e.via.as_ref().and_then(|v| graph.seams.get(v)))
+                        .map(|s| s.index)
+                        .min();
+                    if let Some(idx) = first_writer {
+                        return (idx, 2, pos);
+                    }
+                }
+                (usize::MAX, 0, pos)
+            };
+            let mut indexed: Vec<(usize, SpineUnit)> = units.into_iter().enumerate().collect();
+            indexed.sort_by_key(|(pos, unit)| unit_key(unit, *pos));
+            units = indexed.into_iter().map(|(_, unit)| unit).collect();
         }
         units
     }
@@ -2670,7 +3358,28 @@ impl ProtocolModel {
     /// leaving their trailing ends clear — the spine's for the graph chip.
     #[must_use]
     pub fn outline_caption(&self) -> String {
-        caption(&["OUTLINE", &counted(self.columns.len(), "column")])
+        let columns = self
+            .previewed_columns
+            .as_ref()
+            .map_or(self.columns.len(), |(_, columns)| columns.len());
+        caption(&["OUTLINE", &counted(columns, "column")])
+    }
+
+    /// **List the columns of the preview of `node` in the Outline in place of
+    /// the held table's**, or the held table's again with `None`. The grid of
+    /// a step that is kept or recorded and not yet run shows the step's
+    /// preview while the window still holds the table it reads, so the
+    /// Outline beside a column the step renamed, hid or added would otherwise
+    /// list the table before it. The columns are rows under the node's own
+    /// row, where a run's profile puts them once the step has run.
+    pub fn set_previewed_columns(&mut self, columns: Option<(AssetId, Vec<String>)>) {
+        self.previewed_columns = columns;
+    }
+
+    /// Whether the held table has a column named `name`: what a click on an
+    /// Outline row can select, since a preview's own column has no profile.
+    fn holds_column(&self, name: &str) -> bool {
+        self.columns.iter().any(|c| c.column == name)
     }
 
     /// The label of the table this Protocol produces — what a view of it is
@@ -2711,22 +3420,117 @@ impl ProtocolModel {
         })
     }
 
-    /// The charts that read `table`: the dashboard nodes an edge out of it
-    /// reaches in the collapsed graph, in the order the graph lists its edges.
+    /// **The chart or dashboard node whose file the chart document holds**:
+    /// the one chart the window can draw. It is [`Self::dashboard`] when a
+    /// document opens, and `None` after the window moves to a node no chart
+    /// it holds reads, where [`Self::dashboard`] keeps answering for the held
+    /// table.
+    #[must_use]
+    pub const fn held_chart(&self) -> Option<&AssetId> {
+        self.held_chart.as_ref()
+    }
+
+    /// Name `chart` as the node whose file the chart document holds.
+    pub fn set_held_chart(&mut self, chart: Option<AssetId>) {
+        self.held_chart = chart;
+    }
+
+    /// **The dashboards whose spine row puts a page on the canvas**, each with
+    /// the table it reads: the chart the document holds, over the held table,
+    /// then each table's generated dashboard. A generated dashboard's page is
+    /// the one its table opens on, so after the window has moved, the opened
+    /// table's dashboard row still leads back to it. A saved chart the
+    /// document does not hold is selected by its row instead.
+    #[must_use]
+    pub fn row_pages(&self) -> Vec<(AssetId, AssetId)> {
+        let mut pages: Vec<(AssetId, AssetId)> = self
+            .held_chart
+            .clone()
+            .zip(self.table.clone())
+            .into_iter()
+            .collect();
+        if self.table.is_none() {
+            return pages;
+        }
+        for edge in &self.graph_collapsed.edges {
+            let generated = brightfield_protocol::graph::generated_dashboard_id(&edge.from);
+            if edge.to == generated
+                && self.is_chart_node(&edge.to)
+                && !pages.iter().any(|(page, _)| *page == edge.to)
+            {
+                pages.push((edge.to.clone(), edge.from.clone()));
+            }
+        }
+        pages
+    }
+
+    /// The kind the collapsed graph gives `node`, when it has it.
+    #[must_use]
+    pub fn kind_of(&self, node: &AssetId) -> Option<AssetKind> {
+        self.graph_collapsed.nodes.get(node).map(|n| n.kind)
+    }
+
+    /// Whether `node` is a chart or dashboard node of the collapsed graph.
+    #[must_use]
+    pub fn is_chart_node(&self, node: &AssetId) -> bool {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+    }
+
+    /// **Hold `table` in place of the table held now**, with its `columns` and
+    /// `tiles`, and `chart` as the node the chart document holds: what a move
+    /// to another node of the graph changes. The graph, the spine's folds,
+    /// the selection and the run are kept, and the graph gains no dashboard
+    /// for it, as with [`ProtocolInputs::hold_node`]
+    /// (`moving_to_another_node_adds_no_dashboard_to_it`).
+    pub fn hold_node(
+        &mut self,
+        table: AssetId,
+        columns: Vec<ColumnFacts>,
+        tiles: Vec<ColumnFacts>,
+        chart: Option<AssetId>,
+    ) {
+        self.table = Some(table);
+        self.columns = columns;
+        self.tiles = tiles;
+        self.held_chart = chart;
+        // A column of the table the window left names nothing in this one.
+        self.selected_column = None;
+        self.on_column_row = false;
+        self.column_list = None;
+    }
+
+    /// The charts that read `table`: the chart and dashboard nodes an edge out
+    /// of it reaches in the collapsed graph, then the dashboards reached from
+    /// those charts, each in the order the graph lists its edges, without repeats.
     ///
-    /// [`Self::dashboard`] answers the first of these for the held table, which
-    /// is the page the canvas opens on. This answers all of them for any node,
-    /// which is what the Chart activity asks: none, one, or several.
+    /// [`Self::dashboard`] answers the first dashboard of these for the held
+    /// table, which is the page the canvas opens on. This answers all of them
+    /// for any node, which is what the Chart activity asks: none, one, or
+    /// several.
     #[must_use]
     pub fn charts_reading(&self, table: &AssetId) -> Vec<AssetId> {
         let graph = &self.graph_collapsed;
+        let kind_of = |id: &AssetId| graph.nodes.get(id).map(|n| n.kind);
         let mut charts: Vec<AssetId> = Vec::new();
         for edge in &graph.edges {
             if edge.from == *table
-                && graph
-                    .nodes
-                    .get(&edge.to)
-                    .is_some_and(|n| n.kind == AssetKind::Dashboard)
+                && matches!(
+                    kind_of(&edge.to),
+                    Some(AssetKind::Chart | AssetKind::Dashboard)
+                )
+                && !charts.contains(&edge.to)
+            {
+                charts.push(edge.to.clone());
+            }
+        }
+        let direct = charts.clone();
+        for edge in &graph.edges {
+            if direct.contains(&edge.from)
+                && kind_of(&edge.from) == Some(AssetKind::Chart)
+                && kind_of(&edge.to) == Some(AssetKind::Dashboard)
                 && !charts.contains(&edge.to)
             {
                 charts.push(edge.to.clone());
@@ -2735,31 +3539,93 @@ impl ProtocolModel {
         charts
     }
 
-    /// The table the chart `chart` reads: the tabular node an edge into it
-    /// comes from in the collapsed graph. `None` for a node that is not a chart,
-    /// or a chart no table feeds.
+    /// The tables the chart or dashboard `chart` reads: the tabular nodes an
+    /// edge into it comes from, then those that feed the charts it arranges, in
+    /// the collapsed graph and without repeats. Empty for a node that is
+    /// neither, or one no table feeds.
+    #[must_use]
+    pub fn tables_read_by(&self, chart: &AssetId) -> Vec<&AssetId> {
+        let graph = &self.graph_collapsed;
+        let is_chart = |id: &AssetId| {
+            graph
+                .nodes
+                .get(id)
+                .is_some_and(|n| matches!(n.kind, AssetKind::Chart | AssetKind::Dashboard))
+        };
+        if !is_chart(chart) {
+            return Vec::new();
+        }
+        fn tables_into<'g>(graph: &'g AssetGraph, target: &AssetId) -> Vec<&'g AssetId> {
+            graph
+                .edges
+                .iter()
+                .filter(|edge| {
+                    edge.to == *target
+                        && graph
+                            .nodes
+                            .get(&edge.from)
+                            .is_some_and(|n| n.kind.is_tabular())
+                })
+                .map(|edge| &edge.from)
+                .collect()
+        }
+        let mut tables = tables_into(graph, chart);
+        let arranged: Vec<&AssetId> = graph
+            .edges
+            .iter()
+            .filter(|e| {
+                e.to == *chart
+                    && graph
+                        .nodes
+                        .get(&e.from)
+                        .is_some_and(|n| n.kind == AssetKind::Chart)
+            })
+            .map(|e| &e.from)
+            .collect();
+        for feeder in arranged {
+            for table in tables_into(graph, feeder) {
+                if !tables.contains(&table) {
+                    tables.push(table);
+                }
+            }
+        }
+        let mut seen = Vec::new();
+        tables.retain(|t| {
+            let fresh = !seen.contains(t);
+            seen.push(*t);
+            fresh
+        });
+        tables
+    }
+
+    /// The first of [`Self::tables_read_by`]: the table the chart `chart`
+    /// reads. `None` for a node that is not a chart, or a chart no table feeds.
     #[must_use]
     pub fn table_read_by(&self, chart: &AssetId) -> Option<&AssetId> {
-        let graph = &self.graph_collapsed;
-        graph
-            .nodes
-            .get(chart)
-            .filter(|n| n.kind == AssetKind::Dashboard)?;
-        graph.edges.iter().find_map(|edge| {
-            (edge.to == *chart
-                && graph
-                    .nodes
-                    .get(&edge.from)
-                    .is_some_and(|n| n.kind.is_tabular()))
-            .then_some(&edge.from)
-        })
+        self.tables_read_by(chart).into_iter().next()
     }
 
     /// Whether `node` is a node of the collapsed graph a grid can list — the
     /// nodes the spine gives a `grid` row.
     #[must_use]
     pub fn is_viewable(&self, node: &AssetId) -> bool {
-        self.table.is_some() && viewable_nodes(&self.graph_collapsed).any(|id| id == node)
+        self.has_views() && viewable_nodes(&self.graph_collapsed).any(|id| id == node)
+    }
+
+    /// Whether the Protocol's tables have views to open: the window holds
+    /// one of them, or they are offered before it does
+    /// ([`Self::set_offers_views`]).
+    #[must_use]
+    pub const fn has_views(&self) -> bool {
+        self.table.is_some() || self.offers_views
+    }
+
+    /// Say whether the tables of this Protocol have a grid to open though the
+    /// window holds none of them yet: a Protocol Brightfield did not make,
+    /// whose tables are opened from its last run once it is trusted. The
+    /// window says so each frame, since it knows what stands over the Protocol.
+    pub fn set_offers_views(&mut self, offers: bool) {
+        self.offers_views = offers;
     }
 
     /// **Every table and view of the Protocol**, for quick open: each node
@@ -2867,6 +3733,39 @@ impl ProtocolModel {
     #[must_use]
     pub fn content_hash_of(&self, node: &AssetId) -> Option<&str> {
         self.assets.get(node)?.content_hash.as_deref()
+    }
+
+    /// Whether any step in the Protocol has an edit recorded since the last run.
+    #[must_use]
+    pub fn has_stale_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    /// The stale run state for the step producing `node`, if any.
+    #[must_use]
+    pub fn node_stale_state(&self, node: &AssetId) -> Option<RunState> {
+        let graph = self
+            .graph_collapsed
+            .nodes
+            .get(node)
+            .or_else(|| self.graph_full.nodes.get(node))?;
+        let step = graph.step.as_ref()?;
+        if self.typed.contains_key(step) {
+            return None;
+        }
+        let status = self
+            .statuses
+            .get(step)
+            .copied()
+            .unwrap_or(SeamStatus::NotRun);
+        if matches!(status, SeamStatus::Running | SeamStatus::Failed) {
+            return None;
+        }
+        let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind())
+        });
+        let effective = self.edits.apply(step, recorded);
+        effective.is_stale().then_some(effective)
     }
 
     /// The node of the table the step `name` makes, found by its label in the
@@ -3266,6 +4165,28 @@ impl ProtocolModel {
         )
     }
 
+    /// The folder holding the manifest this model was loaded from on disk, when
+    /// loaded offline (`None` for in-memory starts and empty documents).
+    #[must_use]
+    pub fn manifest_dir(&self) -> Option<&Path> {
+        self.manifest_dir.as_deref()
+    }
+
+    /// The producing step of the node the Step section describes when that step
+    /// is an operator step (`SeamKind::Op`), or `None` for non-operator steps
+    /// and unselected states.
+    #[must_use]
+    pub fn inspected_operator_step(&self, canvas_node: Option<&AssetId>) -> Option<&str> {
+        let id = self.selected.as_ref().or(canvas_node)?;
+        let step = self.graph_collapsed.nodes.get(id)?.step.as_deref()?;
+        let seam = self
+            .graph_collapsed
+            .seams
+            .get(step)
+            .or_else(|| self.graph_full.seams.get(step))?;
+        matches!(seam.kind, SeamKind::Op { .. }).then_some(step)
+    }
+
     /// The four crumbs that place a view of `node`, which the window's title
     /// reads: the file `node`'s
     /// step read, the step's own name, `node`'s name and `view`.
@@ -3352,6 +4273,58 @@ impl ProtocolModel {
             }
         };
         Some(vec![made_by, asset.label.clone()])
+    }
+
+    /// The display label of `node` in the collapsed graph, falling back to its
+    /// raw id when absent.
+    #[must_use]
+    pub fn node_label<'a>(&'a self, node: &'a AssetId) -> &'a str {
+        self.graph_collapsed
+            .nodes
+            .get(node)
+            .map_or(node.as_str(), |n| n.label.as_str())
+    }
+
+    /// The measured row count of `node`, when a run recorded one.
+    #[must_use]
+    pub fn node_row_count(&self, node: &AssetId) -> Option<u64> {
+        self.assets.get(node).and_then(|meta| meta.row_count)
+    }
+
+    /// Whether `node` is a tabular asset whose rows a non-preview run produced:
+    /// its asset was materialised (or measured when skipped as current) by a
+    /// recorded run, and its producing step is not a typed draft waiting to be
+    /// saved.
+    #[must_use]
+    pub fn node_has_run(&self, node: &AssetId) -> bool {
+        if self.run_is_preview() {
+            return false;
+        }
+        let Some(asset) = self.graph_collapsed.nodes.get(node) else {
+            return false;
+        };
+        if !asset.kind.is_tabular() {
+            return false;
+        }
+        if asset
+            .step
+            .as_deref()
+            .is_some_and(|step| self.typed.contains_key(step))
+        {
+            return false;
+        }
+        if self
+            .assets
+            .get(node)
+            .is_some_and(|meta| meta.materialized || meta.row_count.is_some())
+        {
+            return true;
+        }
+        asset.step.as_deref().is_some_and(|step| {
+            self.steps.get(step).is_some_and(|detail| {
+                run_state_recorded(Some(detail.state), detail.skip_reason_kind()) == RunState::Fresh
+            })
+        })
     }
 
     /// The pane header's right end for `node`: its kind, then its rows when a
@@ -3982,6 +4955,23 @@ pub struct ProtocolDoc {
     /// and cleared per frame by it for the reason
     /// [`ProtocolDoc::canvas_chips`] is.
     pub outline_chips: Vec<OutlineChipDrawn>,
+    /// What the Step section draws below the node's facts when the producing
+    /// step is an operator step. Written by the window each frame from
+    /// [`crate::operation::StepDescriptions`]; `None` for non-operator steps or
+    /// when no Protocol folder or runner backs the document.
+    pub step_values: Option<StepValuesView>,
+}
+
+/// The state of arc's `arc step describe` answer for the Step section's
+/// currently inspected operator step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StepValuesView {
+    /// Waiting on the worker thread running `arc step describe`.
+    Pending,
+    /// Arc answered with the step's values, reads and writes.
+    Ready(crate::operation::StepValues),
+    /// Arc refused the describe ask with this sentence.
+    Failed(String),
 }
 
 /// One **view chip on the graph** as it was drawn — which view of which node,
@@ -4026,6 +5016,11 @@ pub struct SpineRowDrawn {
     /// Where the row's fold control was drawn, on the row of a parameterised
     /// family. A click there folds or unfolds the family.
     pub fold_rect: Option<egui::Rect>,
+    /// Where a step row drew its warning flag, after its name: the step lacks
+    /// something against the open standard ([`SpineRow::marks`]), and hovering
+    /// the row says what and how to fix it. `None` on a row with no marks
+    /// (`an_unmarked_hand_written_protocol_draws_no_flag`).
+    pub flag: Option<egui::Rect>,
     /// Which band it belongs to.
     pub role: SpineRole,
     /// The whole row.
@@ -4317,6 +5312,7 @@ impl ProtocolDoc {
             returns_to: None,
             canvas_chips: Vec::new(),
             outline_chips: Vec::new(),
+            step_values: None,
         }
     }
 
@@ -4343,6 +5339,7 @@ impl ProtocolDoc {
             returns_to: None,
             canvas_chips: Vec::new(),
             outline_chips: Vec::new(),
+            step_values: None,
         }
     }
 
@@ -4371,6 +5368,12 @@ impl ProtocolDoc {
         self.place_ask.take()
     }
 
+    /// Record what a reader asked of an open place drawn outside this pane:
+    /// the model's, which the window draws beside the model pane.
+    pub(crate) fn ask_place(&mut self, ask: PlaceAsk) {
+        self.place_ask = Some(ask);
+    }
+
     /// Take the graph chip's click, if the spine's head was clicked this frame.
     ///
     /// [`ProtocolDoc::take_canvas_pick`]'s twin, and separate from it because
@@ -4392,6 +5395,7 @@ impl ProtocolDoc {
     pub fn open(&mut self, inputs: ProtocolInputs) {
         self.model = ProtocolModel::new(inputs, self.model.flow());
         self.canvas.invalidate();
+        self.step_values = None;
     }
 
     /// The identity of the raster this document would present right now.
@@ -4668,11 +5672,14 @@ impl Item<ProtocolDoc> for OutlinePane {
         };
         let outline_caption = doc.model.outline_caption();
         let holds = doc.canvas_holds.clone();
-        // A column's row offers the column verbs only while the dashboard holds
-        // the canvas: the hero they put a column on is drawn there and nowhere
-        // else, and a chip that put a column on a chart nobody can see would be
-        // a control that does nothing visible.
-        let verbs = matches!(holds, crate::window::CanvasHolds::Dashboard { .. });
+        // A column's row offers the column verbs only while the dashboard or a
+        // draft holds the canvas: the hero they put a column on is drawn there
+        // and nowhere else, and a chip that put a column on a chart nobody can
+        // see would be a control that does nothing visible.
+        let verbs = matches!(
+            holds,
+            crate::window::CanvasHolds::Dashboard { .. } | crate::window::CanvasHolds::Draft { .. }
+        );
         let mut outline_chips: Vec<OutlineChipDrawn> = Vec::new();
         let mut put: Option<(String, &'static str)> = None;
         let mut drawn: Vec<SpineRowDrawn> = Vec::new();
@@ -4680,13 +5687,10 @@ impl Item<ProtocolDoc> for OutlinePane {
         let mut clicked: Option<AssetId> = None;
         let mut column: Option<String> = None;
         let mut pick: Option<crate::window::CanvasHolds> = None;
-        // The dashboard the canvas opens on, and the table it reads — what a
-        // click on the dashboard's own row puts on the canvas.
-        let dashboard = doc
-            .model
-            .dashboard()
-            .cloned()
-            .zip(doc.model.table().cloned());
+        // The pages a click on a dashboard's own row puts on the canvas, each
+        // with the table it reads: the chart the document holds, and each
+        // table's generated dashboard, which moves the window back to it.
+        let pages = doc.model.row_pages();
         let mut graph_picked = false;
         let mut fold_family: Option<AssetId> = None;
         // The list a shelf cell opens takes the columns' place while it is open.
@@ -4700,61 +5704,24 @@ impl Item<ProtocolDoc> for OutlinePane {
         // and not a way anywhere. See `spine_head_row`.
         // An overridden spine is the Protocol's, whose graph the canvas is not holding, so the
         // chip there is a readout.
-        let chip_live = overridden.is_none() && doc.model.table().is_some();
+        let chip_live = overridden.is_none() && doc.model.has_views();
         let holds_graph =
             overridden.is_none() && matches!(holds, crate::window::CanvasHolds::Graph);
         let mut ask: Option<SpineAsk> = None;
-        // The open places stand above the spine and do not scroll with it.
-        // They take at most a third of the pane, and scroll in their own
-        // area past that, so a long list never squeezes the spine out. The
-        // model's spine, drawn in this pane's place, has none.
-        let mut place_ask: Option<PlaceAsk> = None;
-        let mut places_drawn: Vec<PlaceDrawn> = Vec::new();
-        if overridden.is_none() && !doc.places.is_empty() {
-            let current = doc.places.iter().position(|p| p.current);
-            // The current place is scrolled into view when it changes, and
-            // not on every frame, which would undo the reader's own scroll.
-            let shown_id = ui.id().with("open_places_current");
-            let moved = ui.data_mut(|d| {
-                let last = d.get_temp::<Option<usize>>(shown_id);
-                d.insert_temp(shown_id, current);
-                last != Some(current)
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("open_places")
-                .max_height(ui.available_height() * PLACES_MAX_SHARE)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for (index, place) in doc.places.iter().enumerate() {
-                        let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
-                            .current(place.current)
-                            .dirty(place.dirty);
-                        let drawn = meridian_egui::vertical_tab(ui, tab);
-                        if place.current && moved {
-                            drawn.response.scroll_to_me(None);
-                        }
-                        places_drawn.push(PlaceDrawn {
-                            rect: drawn.response.rect,
-                            label: format!("{} \u{b7} {}", place.node, place.activity),
-                            current: place.current,
-                        });
-                        if drawn.close_clicked {
-                            place_ask = Some(PlaceAsk::Close(index));
-                        } else if drawn.clicked {
-                            place_ask = Some(PlaceAsk::Go(index));
-                        }
-                    }
-                });
-            ui.add_space(spacing::SPACE_2);
-            doc.spine_body = Some(ui.available_rect_before_wrap());
-        } else {
+        // The open places stand above the spine and do not scroll with it
+        // (`places_ui`). The model's, while its spine stands in for this
+        // document's, are drawn here too.
+        if doc.places.is_empty() {
             doc.spine_body = Some(ui.max_rect());
-        }
-        doc.places_drawn = places_drawn;
-        if place_ask.is_some() {
-            doc.place_ask = place_ask;
-            cx.request_repaint();
+            doc.places_drawn.clear();
+        } else {
+            let (drawn, place_ask) = places_ui(ui, &doc.places);
+            doc.spine_body = Some(ui.available_rect_before_wrap());
+            doc.places_drawn = drawn;
+            if place_ask.is_some() {
+                doc.place_ask = place_ask;
+                cx.request_repaint();
+            }
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -4842,11 +5809,12 @@ impl Item<ProtocolDoc> for OutlinePane {
                         // The dashboard's row is an asset row, and what it
                         // moves is the canvas, as the view row it replaced
                         // did: the page is what a reader clicks it to see.
-                        (SpineRole::Asset, Some(id), _)
-                            if dashboard.as_ref().is_some_and(|(d, _)| d == id) =>
-                        {
-                            if let Some((node, table)) = dashboard.clone() {
-                                pick = Some(crate::window::CanvasHolds::Dashboard { node, table });
+                        (SpineRole::Asset, Some(id), _) if pages.iter().any(|(d, _)| d == id) => {
+                            if let Some((node, table)) = pages.iter().find(|(d, _)| d == id) {
+                                pick = Some(crate::window::CanvasHolds::Dashboard {
+                                    node: node.clone(),
+                                    table: table.clone(),
+                                });
                             }
                         }
                         (SpineRole::Asset, Some(id), _) => clicked = Some(id.clone()),
@@ -4894,7 +5862,7 @@ impl Item<ProtocolDoc> for OutlinePane {
         if let Some(id) = clicked {
             doc.model.select_id(id);
         }
-        if let Some(column) = column {
+        if let Some(column) = column.filter(|column| doc.model.holds_column(column)) {
             doc.model.pick_column(&column);
             cx.request_repaint();
         }
@@ -4932,6 +5900,58 @@ pub struct PlaceTab {
     pub current: bool,
     /// Whether it holds an unsaved draft.
     pub dirty: bool,
+}
+
+/// **Draw the open places** above a spine, top to bottom, answering where
+/// each was drawn and what the reader asked of one this frame.
+///
+/// They take at most [`PLACES_MAX_SHARE`] of the pane and scroll in their own
+/// area past that, so the spine keeps the rest of the pane however long the
+/// list. The current place is scrolled into view when it changes, and not on
+/// every frame, which would undo the reader's own scroll. Shared by the Protocol's spine and the
+/// model's, which the window draws beside the model pane.
+pub fn places_ui(ui: &mut egui::Ui, places: &[PlaceTab]) -> (Vec<PlaceDrawn>, Option<PlaceAsk>) {
+    let mut place_ask: Option<PlaceAsk> = None;
+    let mut places_drawn: Vec<PlaceDrawn> = Vec::new();
+    let current = places.iter().position(|p| p.current);
+    let shown_id = ui.id().with("open_places_current");
+    let moved = ui.data_mut(|d| {
+        let last = d.get_temp::<Option<usize>>(shown_id);
+        d.insert_temp(shown_id, current);
+        last != Some(current)
+    });
+    egui::ScrollArea::vertical()
+        .id_salt("open_places")
+        .max_height(ui.available_height() * PLACES_MAX_SHARE)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // The last place is never closed, so a lone place has no close
+            // control to offer.
+            let closable = places.len() > 1;
+            for (index, place) in places.iter().enumerate() {
+                let tab = meridian_egui::VerticalTab::new(&place.node, place.activity)
+                    .current(place.current)
+                    .dirty(place.dirty)
+                    .closable(closable);
+                let drawn = meridian_egui::vertical_tab(ui, tab);
+                if place.current && moved {
+                    drawn.response.scroll_to_me(None);
+                }
+                places_drawn.push(PlaceDrawn {
+                    rect: drawn.response.rect,
+                    label: format!("{} \u{b7} {}", place.node, place.activity),
+                    current: place.current,
+                });
+                if drawn.close_clicked {
+                    place_ask = Some(PlaceAsk::Close(index));
+                } else if drawn.clicked {
+                    place_ask = Some(PlaceAsk::Go(index));
+                }
+            }
+        });
+    ui.add_space(spacing::SPACE_2);
+    (places_drawn, place_ask)
 }
 
 /// The most of the spine pane's height the open places take before they
@@ -5116,6 +6136,7 @@ fn list_records(shown: &crate::shelf::ListDrawn) -> Vec<SpineRowDrawn> {
         mark: None,
         duration: None,
         fold_rect: None,
+        flag: None,
         role: SpineRole::Caption,
         rect: shown.heading,
         name_rect: shown.heading_name,
@@ -5137,6 +6158,7 @@ fn list_records(shown: &crate::shelf::ListDrawn) -> Vec<SpineRowDrawn> {
             mark: None,
             duration: None,
             fold_rect: None,
+            flag: None,
             role: SpineRole::Column,
             rect: row.rect,
             name_rect: row.name_rect,
@@ -5192,6 +6214,7 @@ fn caption_row(ui: &mut egui::Ui, text: &str, mode: Mode) -> SpineRowDrawn {
         mark: None,
         duration: None,
         fold_rect: None,
+        flag: None,
         role: SpineRole::Caption,
         rect,
         name_rect,
@@ -5310,6 +6333,7 @@ fn spine_head_row(
             mark: None,
             duration: None,
             fold_rect: None,
+            flag: None,
             role: SpineRole::Caption,
             rect,
             name_rect,
@@ -5408,7 +6432,7 @@ fn spine_row(
                 to_below: &row.lanes.to_below,
             },
             mark,
-            &row.label,
+            row.shown(),
         )
         .focused(on_canvas)
         .cursor(row.selected);
@@ -5459,10 +6483,24 @@ fn spine_row(
         Kept {
             timeline_kept,
             output_kept,
+            name_room_right,
         },
     ) = step_row_name_rect(ui, rect, row, lanes, fold_rect);
 
     let ink = semantic(mode.is_dark());
+    let flag = if row.marks.is_empty() {
+        None
+    } else {
+        // The words are on hover over the whole row, whether or not the row
+        // had room for the flag, and on a row a pick has disabled as well.
+        let words = row.marks.join("\n\n");
+        if drawn.response.enabled() {
+            drawn.response.clone().on_hover_text(words);
+        } else {
+            drawn.response.clone().on_disabled_hover_text(words);
+        }
+        step_row_flag(ui, rect, name_rect, name_room_right, mode)
+    };
     if row.struck && name_rect.width() > 0.0 {
         let name_ink = match entry {
             StepEntry::Step => ink.text.primary,
@@ -5496,6 +6534,7 @@ fn spine_row(
                 .filter(|_| entry == StepEntry::Step && timeline_kept)
                 .map(str::to_string),
             fold_rect,
+            flag,
             role: row.role,
             rect,
             name_rect,
@@ -5513,6 +6552,47 @@ fn spine_row(
             fold: drawn.fold_clicked,
         },
     )
+}
+
+/// The warning flag a step row draws after its name when the step lacks
+/// something against the open standard: a dot in the warning ink with `!` in
+/// it, the same treatment as a graph node's issue badge, and the marks' words
+/// on hover over the whole row, so the flag says why rather than only that.
+///
+/// `None` when the name's room has no space left for it before the next
+/// column the row kept, and then the flag is not drawn; the row's hover still
+/// gives the words.
+fn step_row_flag(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    name_rect: egui::Rect,
+    room_right: f32,
+    mode: Mode,
+) -> Option<egui::Rect> {
+    let size = meridian_design::typography::UI_SIZE;
+    let left = name_rect.right() + spacing::SPACE_2;
+    if name_rect.width() <= 0.0 || left + size > room_right.min(rect.right()) {
+        return None;
+    }
+    let flag = egui::Rect::from_min_size(
+        egui::pos2(left, rect.center().y - size / 2.0),
+        egui::vec2(size, size),
+    );
+    let warning = semantic(mode.is_dark()).role(meridian_design::Role::Warning);
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.circle_filled(
+        flag.center(),
+        size / 2.0,
+        chrome::colour(warning.background.base),
+    );
+    painter.text(
+        flag.center(),
+        egui::Align2::CENTER_CENTER,
+        "!",
+        egui::FontId::proportional(size * 0.8),
+        chrome::colour(warning.foreground.base),
+    );
+    Some(flag)
 }
 
 /// What a click on one spine row asked for.
@@ -5581,7 +6661,7 @@ fn step_row_name_rect(
             )
             .size()
     };
-    let name = width(&row.label);
+    let name = width(row.shown());
     let floor = name.x.min(4.0 * meridian_design::typography::UI_SIZE);
     let output = row.output.as_deref().map(|o| width(o).x);
     let duration_right = rect.right() - t.space[4];
@@ -5606,6 +6686,7 @@ fn step_row_name_rect(
         Kept {
             timeline_kept,
             output_kept,
+            name_room_right: right,
         },
     )
 }
@@ -5617,6 +6698,9 @@ struct Kept {
     timeline_kept: bool,
     /// What the row produced.
     output_kept: bool,
+    /// Where the name's room ends: the start of the next column the row
+    /// kept, less the gap before it.
+    name_room_right: f32,
 }
 
 /// One outline row: status dot, label, kind — and, when it is the selection,
@@ -5743,6 +6827,7 @@ fn outline_row(
             mark: None,
             duration: None,
             fold_rect: None,
+            flag: None,
             role: SpineRole::Column,
             rect,
             name_rect,
@@ -6186,14 +7271,15 @@ impl Item<ProtocolDoc> for InspectorPane {
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         let facts = doc.model.inspector(doc.canvas_holds.node());
         let mode = cx.mode;
-        // The hint band draws while the graph is on the canvas, and the key feed
-        // runs under that condition plus no overlay open. With an overlay open the
-        // hint band still reads `y yank` and this clause is still drawn while the
-        // key goes to the overlay: the same exposure for both, kept deliberately so
-        // the two say the same thing. `CanvasHolds::Graph` is the latched form of
-        // the graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
-        // at the head of a frame and then mirrors it onto this document, and the
-        // mirror is the assignment beside that call rather than something
+        // The status band carries the graph's key grammar while the graph is on
+        // the canvas, and the key feed runs under that condition plus no
+        // overlay open. With an overlay open the status band still reads
+        // `y yank` and this clause is still drawn while the key goes to the
+        // overlay: the same exposure for both, kept deliberately so the two say
+        // the same thing. `CanvasHolds::Graph` is the latched form of the
+        // graph-on-canvas condition. `MeridianApp::draw` reconciles the latch
+        // at the head of a frame and then mirrors it onto this document, and
+        // the mirror is the assignment beside that call rather than something
         // `reconcile_canvas_holds` does — that method writes the window's own
         // field. `a_windows_latched_canvas_agrees_with_the_derived_answer`
         // pins the latch against the derived answer on a manifest window and on
@@ -6201,11 +7287,20 @@ impl Item<ProtocolDoc> for InspectorPane {
         let key_grammar_fed = matches!(doc.canvas_holds, crate::window::CanvasHolds::Graph);
         // Shrunk to its content's height, since this is one section of the
         // inspector and the sections below it follow where it ends.
+        let step_values = doc.step_values.as_ref();
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
-            .show(ui, |ui| inspector_body(ui, &facts, mode, key_grammar_fed));
+            .show(ui, |ui| {
+                inspector_body(ui, &facts, step_values, mode, key_grammar_fed);
+            });
     }
 }
+
+/// The heading the Step section draws over a picked step's reason.
+pub const REASON_LABEL: &str = "Why";
+
+/// Muted line drawn in the Step section while `arc step describe` is in flight.
+pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
 
 /// Render the selected asset's fields with explainers.
 ///
@@ -6218,7 +7313,13 @@ impl Item<ProtocolDoc> for InspectorPane {
 /// names `y` when it is fed, and drops the clause when it is not: this pane
 /// draws on a data-file window too, where no keystroke reaches the model,
 /// and a hint for a key that does nothing is worse than no hint.
-fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_grammar_fed: bool) {
+fn inspector_body(
+    ui: &mut egui::Ui,
+    facts: &InspectorFacts,
+    step_values: Option<&StepValuesView>,
+    mode: Mode,
+    key_grammar_fed: bool,
+) {
     let sem = semantic(mode.is_dark());
     ui.label(
         egui::RichText::new(&facts.label)
@@ -6261,6 +7362,19 @@ fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_gra
             "Fetched from outside the build — nothing in the protocol produces it.",
             false,
         ),
+    }
+
+    // Why the step is in the Protocol, in its author's words, beside the step
+    // it is the reason for: what it does follows in the Transform below.
+    if let Some(reason) = &facts.reason {
+        field(
+            ui,
+            mode,
+            REASON_LABEL,
+            reason,
+            "What this step is for in the Protocol, as its author wrote it.",
+            false,
+        );
     }
 
     if let Some(t) = &facts.transform {
@@ -6354,9 +7468,34 @@ fn inspector_body(ui: &mut egui::Ui, facts: &InspectorFacts, mode: Mode, key_gra
             mode,
             "Issue",
             issue,
-            "Why this step is degraded / opaque.",
+            "Why this step is degraded or opaque, or what it lacks against the open standard and \
+             how to fix it.",
             false,
         );
+    }
+
+    if let Some(step_values) = step_values {
+        match step_values {
+            StepValuesView::Pending => {
+                ui.add_space(spacing::SPACE_4);
+                ui.label(
+                    egui::RichText::new(ASKING_STEP_VALUES)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.muted)),
+                );
+            }
+            StepValuesView::Ready(values) => {
+                crate::step_values::draw_step_values(ui, values, mode);
+            }
+            StepValuesView::Failed(sentence) => {
+                ui.add_space(spacing::SPACE_4);
+                ui.label(
+                    egui::RichText::new(sentence)
+                        .font(ui_font())
+                        .color(chrome::colour(sem.text.secondary)),
+                );
+            }
+        }
     }
 }
 
@@ -6434,7 +7573,7 @@ impl Item<ProtocolDoc> for StepsPane {
     }
 }
 
-/// The ledger rail's Log pane: the log of the last run.
+/// The console's Run log pane: the log of the last run.
 ///
 /// A unit struct for [`StepsPane`]'s reason — it holds no view-local state.
 ///
@@ -6466,7 +7605,10 @@ impl Item<ProtocolDoc> for LogPane {
     /// — `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
     /// reads both off one frame.
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
-        (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
+        (doc.model.run().is_none()
+            && doc.model.run_log().is_none()
+            && doc.model.step_lines().is_empty())
+        .then(|| {
             EmptyState::new(
                 ICON_LOG,
                 not_run_headline(),
@@ -6476,34 +7618,57 @@ impl Item<ProtocolDoc> for LogPane {
     }
 
     fn describe(&self, _doc: &ProtocolDoc) -> Subject {
-        Subject::new("Log", ICON_LOG, BindingContext::Protocol)
+        Subject::new("Run log", ICON_LOG, BindingContext::Protocol)
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
-        run_header(ui, &doc.model, cx.mode);
-        if let Some(log) = doc.model.run_log() {
-            let sem = semantic(cx.mode.is_dark());
+        let sem = semantic(cx.mode.is_dark());
+        if doc.model.has_live_step_lines() {
+            ui.label(
+                egui::RichText::new(status_word(SeamStatus::Running))
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.muted)),
+            );
+        } else {
+            run_header(ui, &doc.model, cx.mode);
+        }
+        let lines = doc.model.step_lines();
+        let log = doc
+            .model
+            .run_log()
+            .map(str::trim_end)
+            .filter(|text| !text.is_empty());
+        if !lines.is_empty() || log.is_some() {
             egui::ScrollArea::vertical()
                 .id_salt("run-log")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(log.trim_end())
-                            .font(mono_font())
-                            .color(chrome::colour(sem.text.secondary)),
-                    );
+                    for line in lines {
+                        ui.label(
+                            egui::RichText::new(line)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    }
+                    if let Some(log) = log {
+                        ui.label(
+                            egui::RichText::new(log)
+                                .font(mono_font())
+                                .color(chrome::colour(sem.text.secondary)),
+                        );
+                    }
                 });
         }
     }
 }
 
-/// The ledger rail's Quality pane: the quality output of the last run, per
-/// step.
+/// The console's Problems pane: each step the last run failed, with what the
+/// run record says of it.
 ///
-/// [`LogPane`]'s twin, and separate from it for the reason the contract gives
-/// them separate names on the strip: a log is the run's narration and a
-/// quality output is its measurements, and a reader looking for one is not
-/// looking for the other.
+/// [`LogPane`]'s twin, and separate from it: a log is the run's narration and
+/// its problems are what went wrong, and a reader looking for one is not
+/// looking for the other. Its id is the Quality pane's it was, so a layout
+/// that names that pane still loads.
 struct QualityPane;
 
 impl Item<ProtocolDoc> for QualityPane {
@@ -6511,27 +7676,83 @@ impl Item<ProtocolDoc> for QualityPane {
         QUALITY
     }
 
-    /// [`LogPane::empty_state`]'s twin, over the same predicate: the quality
-    /// output is a product of a run, so no run is no output.
+    /// [`LogPane::empty_state`]'s twin, over the same predicate: with no run
+    /// and no log it shows the not-run state, and a run that left a log and
+    /// no record is one the body says so of.
     fn empty_state(&self, doc: &ProtocolDoc) -> Option<EmptyState> {
-        doc.model.run().is_none().then(|| {
+        (doc.model.run().is_none() && doc.model.run_log().is_none()).then(|| {
             EmptyState::new(
                 ICON_QUALITY,
                 not_run_headline(),
-                "The last run's quality output appears here, per step, once the \
+                "Each step the last run failed appears here, with why, once the \
                  Protocol runs.",
             )
         })
     }
 
     fn describe(&self, _doc: &ProtocolDoc) -> Subject {
-        Subject::new("Quality", ICON_QUALITY, BindingContext::Protocol)
+        Subject::new("Problems", ICON_QUALITY, BindingContext::Protocol)
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
         run_header(ui, &doc.model, cx.mode);
+        let sem = semantic(cx.mode.is_dark());
+        let problems = doc.model.problems();
+        if problems.is_empty() {
+            let said = if doc.model.last_run_unrecorded() {
+                NO_RECORD
+            } else {
+                NO_PROBLEMS
+            };
+            ui.label(
+                egui::RichText::new(said)
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.secondary)),
+            );
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("run-problems")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for problem in &problems {
+                    ui.label(
+                        egui::RichText::new(&problem.step)
+                            .font(ui_font())
+                            .color(status_colour(SeamStatus::Failed, cx.mode)),
+                    );
+                    ui.label(
+                        egui::RichText::new(&problem.message)
+                            .font(mono_font())
+                            .color(chrome::colour(sem.text.secondary)),
+                    );
+                    ui.add_space(spacing::SPACE_4);
+                }
+            });
     }
 }
+
+/// One failed step of the last run, as the console's Problems pane lists it:
+/// see [`ProtocolModel::problems`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The step's label, as the spine names it.
+    pub step: String,
+    /// What the run record says of the failure.
+    pub message: String,
+}
+
+/// A failed step's message where the run record says nothing of it.
+pub const NO_MESSAGE: &str = "The run record gives no reason.";
+
+/// What the run panes head with when the last run wrote no record.
+pub const NO_RECORD_HEADING: &str = "last run \u{b7} no record";
+
+/// What Problems says when the last run wrote no record.
+pub const NO_RECORD: &str = "The last run wrote no record. The run log says why.";
+
+/// What Problems says over a run that had none.
+pub const NO_PROBLEMS: &str = "The last run had no problems.";
 
 /// [`NOT_RUN`] as a headline: sentence case, which the item-registry audit
 /// requires of an empty state's headline and which `NOT_RUN` itself is not,
@@ -6551,23 +7772,7 @@ fn not_run_headline() -> String {
 /// the rail open and the rail closed report one state.
 fn run_header(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
     let sem = semantic(mode.is_dark());
-    let line = model.run().map_or_else(
-        || model.last_run_word().to_string(),
-        |run| {
-            // A preview says so ahead of its id, as the strip does, so the run panes never
-            // present a preview as the Protocol's run.
-            if model.run_is_preview() {
-                format!(
-                    "{} \u{b7} {} \u{b7} {}",
-                    model.last_run_label(),
-                    run.run_id,
-                    model.last_run_word()
-                )
-            } else {
-                format!("{} \u{b7} {}", run.run_id, model.last_run_word())
-            }
-        },
-    );
+    let line = model.run_heading();
     ui.label(
         egui::RichText::new(line)
             .font(ui_font())
@@ -6629,6 +7834,38 @@ fn status_word(s: SeamStatus) -> &'static str {
         SeamStatus::Failed => "failed",
         SeamStatus::NotRun => NOT_RUN,
     }
+}
+
+/// Format one step's console line from a live stream entry:
+/// `"{step} · {word}"`, with `" · {duration}"` appended when the stream
+/// carried a duration (`duration_sec` or a `running` timestamp before the
+/// terminal event; today's `arc` writes only `{step, state, ts}` on
+/// completion, so real runs produce `"{step} · {word}"` until `arc` emits
+/// timing on the stream).
+///
+/// Uses `status_word` for the state word and [`crate::spine::duration_text`]
+/// for the duration. Returns `None` while the step is still `"running"`.
+#[must_use]
+pub fn format_step_line(
+    step: &str,
+    entry: &brightfield_protocol::stream::StepStreamEntry,
+) -> Option<String> {
+    if entry.state == "running" {
+        return None;
+    }
+    let word = match entry.state.as_str() {
+        "success" => status_word(SeamStatus::Ok),
+        "failed" | "error" => status_word(SeamStatus::Failed),
+        "skipped" => status_word(SeamStatus::Skipped),
+        other => other,
+    };
+    Some(match entry.duration_ms {
+        Some(ms) => format!(
+            "{step} \u{b7} {word} \u{b7} {}",
+            crate::spine::duration_text(ms)
+        ),
+        None => format!("{step} \u{b7} {word}"),
+    })
 }
 
 fn node_rect(origin: egui::Pos2, r: &Rect) -> egui::Rect {
@@ -6695,6 +7932,7 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
         AssetKind::Family => "family · a collapsed group of parameterised steps",
         AssetKind::Opaque => "opaque · a degraded or unreadable step",
         AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
+        AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
     }
 }
 
@@ -6860,13 +8098,13 @@ pub(crate) fn human_bytes(b: u64) -> String {
     format!("{v:.1} {}", UNITS[i])
 }
 
-/// The bottom key-hint bar + a flow/state indicator (read-only — no model
-/// mutation, so it is a free function).
-pub(crate) fn hint_ui(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
-    let sem = semantic(mode.is_dark());
+/// The key grammar line for the graph canvas or its steps sheet, drawn in the
+/// status band's centre while the graph holds the canvas.
+#[must_use]
+pub(crate) fn graph_grammar_line(model: &ProtocolModel) -> &'static str {
     // The motion keys follow the drawn flow: along it, produce/consume; across
     // it, siblings. Spell out which keys are which for the current axis.
-    let hint = if model.show_sheet() {
+    if model.show_sheet() {
         // The sheet takes j/k for row motion, so spell out the way back to the canvas.
         "j/k rows   S / Esc / ⌫ back to canvas   y yank"
     } else {
@@ -6878,54 +8116,7 @@ pub(crate) fn hint_ui(ui: &mut egui::Ui, model: &ProtocolModel, mode: Mode) {
                 "h/l producer·consumer   j/k siblings   za fold   t flip   Enter lineage   Esc/⌫ widen   S steps   y yank"
             }
         }
-    };
-    // `horizontal_centered`, like the top bar — the band's height is
-    // `BAR_HEIGHT`, pinned by the panel's `exact_size`, and this fills and
-    // vertically centres within it. A content-driven `horizontal` with manual
-    // `add_space` padding instead grows to whatever its row plus that padding
-    // comes to, and when that exceeds `BAR_HEIGHT` egui does not clip it: the
-    // panel frame reports the pinned height but is laid out past the window
-    // edge, and the dock below is handed the overrun as unbudgeted slack. Filling
-    // the band keeps the key-hint row exactly one `BAR_HEIGHT` tall, whatever the
-    // style makes a row of labels measure.
-    ui.horizontal_centered(|ui| {
-        // Small and proportional — what this bar has always rendered. `main`
-        // wrote `.monospace().small()`, but `.small()` came last and both call
-        // `text_style()`, which overwrites unconditionally, so Small won and the
-        // mono never took effect. Making it mono would be a new design decision
-        // rather than a restoration, so it keeps the face it has today.
-        ui.label(
-            egui::RichText::new(hint)
-                .small()
-                .color(chrome::colour(sem.text.muted)),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(addr) = model.yank_flash() {
-                ui.label(
-                    egui::RichText::new(format!("yanked {addr}"))
-                        .font(ui_font())
-                        .color(chrome::tone_colour(Tone::Accent, mode)),
-                );
-            } else if model.is_drilled() {
-                ui.label(
-                    egui::RichText::new("focused — Esc to widen")
-                        .font(ui_font())
-                        .color(chrome::tone_colour(Tone::Accent, mode)),
-                );
-            } else {
-                let state = if model.is_expanded() {
-                    "family: expanded"
-                } else {
-                    "family: collapsed"
-                };
-                ui.label(
-                    egui::RichText::new(state)
-                        .font(ui_font())
-                        .color(chrome::colour(sem.text.muted)),
-                );
-            }
-        });
-    });
+    }
 }
 
 // A convenience the shot/live binaries share: build the host on a device.
@@ -6972,6 +8163,142 @@ mod tests {
     fn model() -> ProtocolModel {
         let inputs = load_protocol_offline(EDGAR).expect("load edgar_gleif");
         ProtocolModel::new(inputs, Flow::Vertical)
+    }
+
+    /// The text each shape painted, nested shapes included.
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_string()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// **Every step of every Protocol the front door opens says why it is in
+    /// the Protocol, and picking it draws that reason in the Step section.**
+    ///
+    /// The getting-started Protocols are there to show a newcomer how an
+    /// analysis is built, so a step that loses its reason, or a Step section
+    /// that stops drawing it, fails here. Each step's table is picked the way
+    /// a click on its row picks it, and the section is drawn in a headless
+    /// frame and read back as painted text.
+    #[test]
+    fn every_step_of_a_door_protocol_shows_its_reason_when_picked() {
+        let ctx = egui::Context::default();
+        let mut checked = 0;
+        for start in crate::starts::on_door() {
+            let Some(shipped) = &start.protocol else {
+                continue;
+            };
+            let text = shipped
+                .manifest()
+                .expect("a shipped Protocol ships its manifest");
+            let models: Vec<(&str, &str)> = shipped
+                .files
+                .iter()
+                .filter(|(path, _)| path.ends_with(".sql"))
+                .filter_map(|(path, bytes)| Some((*path, std::str::from_utf8(bytes).ok()?)))
+                .collect();
+            let manifest = brightfield_protocol::parse_manifest_str(text).expect("parses");
+            let inputs =
+                load_protocol_str(text, &models).unwrap_or_else(|e| panic!("{}: {e}", start.id));
+            let mut model = ProtocolModel::new(inputs, Flow::Vertical);
+            for step in &manifest.steps {
+                let reason = step
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| panic!("{}: step {} gives no reason", start.id, step.name));
+                let node = model
+                    .graph_collapsed
+                    .nodes
+                    .values()
+                    .find(|node| node.step.as_deref() == Some(step.name.as_str()))
+                    .map(|node| node.id.clone())
+                    .unwrap_or_else(|| panic!("{}: step {} has no node", start.id, step.name));
+                model.select_id(node);
+                let facts = model.inspector(None);
+                assert_eq!(
+                    facts.reason.as_deref(),
+                    Some(reason),
+                    "{}: picking {} carries its reason",
+                    start.id,
+                    step.name
+                );
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    inspector_body(ui, &facts, None, Mode::Light, true);
+                });
+                let painted = painted_text(&output.shapes);
+                assert!(
+                    painted.iter().any(|t| *t == REASON_LABEL.to_uppercase()),
+                    "{}: {} draws no {REASON_LABEL} heading in {painted:?}",
+                    start.id,
+                    step.name
+                );
+                assert!(
+                    painted.iter().any(|t| t == reason),
+                    "{}: {} draws no reason in {painted:?}",
+                    start.id,
+                    step.name
+                );
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 10,
+            "the door's Protocols have their steps: {checked}"
+        );
+    }
+
+    #[test]
+    fn inspector_body_draws_pending_and_failed_step_values() {
+        let facts = InspectorFacts {
+            present: true,
+            label: "build/out.parquet".to_string(),
+            address: "file.umap-step.build/out.parquet".to_string(),
+            kind: AssetKind::Dataset,
+            producing_step: Some("project".to_string()),
+            ..InspectorFacts::empty()
+        };
+        let ctx = egui::Context::default();
+        let pending = ctx.run_ui(egui::RawInput::default(), |ui| {
+            inspector_body(
+                ui,
+                &facts,
+                Some(&StepValuesView::Pending),
+                Mode::Light,
+                true,
+            );
+        });
+        let pending_texts = painted_text(&pending.shapes);
+        assert!(
+            pending_texts.iter().any(|t| t == ASKING_STEP_VALUES),
+            "pending state draws asking line: {pending_texts:?}"
+        );
+
+        let sentence = "step 'project' uses unknown operator 'not_an_operator'";
+        let failed = ctx.run_ui(egui::RawInput::default(), |ui| {
+            inspector_body(
+                ui,
+                &facts,
+                Some(&StepValuesView::Failed(sentence.to_string())),
+                Mode::Light,
+                true,
+            );
+        });
+        let failed_texts = painted_text(&failed.shapes);
+        assert!(
+            failed_texts.iter().any(|t| t == sentence),
+            "failed state draws arc's refusal sentence: {failed_texts:?}"
+        );
     }
 
     /// A theme switch invalidates the cached DAG raster, and does so through
@@ -8543,6 +9870,49 @@ steps:
             run_state_recorded(facts.step_state, facts.skip_reason),
             RunState::Fresh,
             "data channel: the typed hash-clean skip is proof of freshness"
+        );
+    }
+}
+
+#[cfg(test)]
+mod marked_step_staleness {
+    use super::*;
+
+    fn open(shape: &str) -> ProtocolInputs {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/hand-written")
+            .join(shape);
+        load_protocol_through_arc(&dir, None).unwrap_or_else(|e| panic!("{shape}: {e}"))
+    }
+
+    /// A step that declares no data is outside the staleness computed over
+    /// data edges: Brightfield cannot know what depends on it, so an edit to
+    /// it marks no later step out of date.
+    #[test]
+    fn editing_an_undeclared_step_marks_no_later_step_out_of_date() {
+        let inputs = open("command_undeclared_between");
+        assert!(
+            inputs.marks.contains_key("check_notes"),
+            "{:?}",
+            inputs.marks
+        );
+        let mut edits = EditOverlay::default();
+        edits.mark_edited("check_notes", &inputs.graph_full);
+        assert_eq!(
+            edits.apply("check_notes", RunState::Fresh),
+            RunState::StaleOwnEdit
+        );
+        assert_eq!(
+            edits.apply("summarise_orders", RunState::Fresh),
+            RunState::Fresh
+        );
+
+        // A data step's edit still drags what reads it.
+        let mut edits = EditOverlay::default();
+        edits.mark_edited("load_orders", &inputs.graph_full);
+        assert_eq!(
+            edits.apply("summarise_orders", RunState::Fresh),
+            RunState::StaleUpstream
         );
     }
 }

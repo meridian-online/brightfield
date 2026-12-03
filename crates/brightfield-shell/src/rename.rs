@@ -344,7 +344,7 @@ pub fn follow_a_move(dir: &Path) -> Vec<String> {
 /// Rewrite each source path in the Protocol in `dir` that is written relative to its folder and
 /// points outside it, so it points from `dir` at the file it pointed at from `was`: the paths in
 /// `packages/*/datapackage.json`, in `.sources.json`, and in the model. The data each saved chart
-/// under `panels/` reads, an absolute path inside the folder, is pointed inside `dir`, and so is a
+/// under `charts/`, `dashboards/` and (saved by an earlier build) `panels/` reads, an absolute path inside the folder, is pointed inside `dir`, and so is a
 /// source file inside the folder that a load step's SQL or `.sources.json` names by its absolute
 /// path (`a_source_inside_the_protocol_follows_a_rename`). Answers how many were rewritten. A
 /// file that is not there is passed over.
@@ -359,7 +359,9 @@ pub fn repair(dir: &Path, was: &Path) -> Result<usize, String> {
     count += repair_packages(dir, was)?;
     count += repair_sources(dir, was)?;
     count += repair_model(dir, was)?;
-    count += repair_panels(&dir.join("panels"), dir, was)?;
+    for folder in ["panels", "charts", "dashboards"] {
+        count += repair_panels(&dir.join(folder), dir, was)?;
+    }
     count += repair_step_sql(&dir.join("models"), dir, was)?;
     Ok(count)
 }
@@ -389,61 +391,111 @@ fn repair_step_sql(models: &Path, dir: &Path, was: &Path) -> Result<usize, Strin
     Ok(count)
 }
 
+/// `sql` with each single-quoted literal rewritten by `rewrite` when it returns `Some`, and how
+/// many literals changed. SQL line comments (`--`), block comments (`/* ... */`), and
+/// double-quoted identifiers (`"..."`) are copied untouched; doubled single quotes (`''`) inside a
+/// literal are unescaped before `rewrite` and re-escaped when written back.
+pub(crate) fn rewrite_sql_literals(
+    sql: &str,
+    mut rewrite: impl FnMut(&str) -> Option<String>,
+) -> (String, usize) {
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut changed = 0;
+    let mut i = 0;
+    let mut copy_from = 0;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'"' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        if bytes.get(i + 1) == Some(&b'"') {
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' => {
+                out.push_str(&sql[copy_from..i]);
+                let open = i;
+                i += 1;
+                let mut close = None;
+                while i < bytes.len() {
+                    if bytes[i] == b'\'' {
+                        if bytes.get(i + 1) == Some(&b'\'') {
+                            i += 2;
+                            continue;
+                        }
+                        close = Some(i);
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                let Some(end) = close else {
+                    out.push_str(&sql[open..]);
+                    return (out, changed);
+                };
+                let written = &sql[open + 1..end];
+                let value = written.replace("''", "'");
+                match rewrite(&value) {
+                    Some(replacement) => {
+                        let fixed = replacement.replace('\'', "''");
+                        if fixed != written {
+                            changed += 1;
+                        }
+                        out.push('\'');
+                        out.push_str(&fixed);
+                        out.push('\'');
+                    }
+                    None => {
+                        out.push('\'');
+                        out.push_str(written);
+                        out.push('\'');
+                    }
+                }
+                copy_from = i;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    out.push_str(&sql[copy_from..]);
+    (out, changed)
+}
+
 /// `sql` with each single-quoted literal naming a path inside `was` written again inside `dir`,
 /// and how many were. A doubled quote inside a literal is a quote, as SQL writes it.
 fn moved_sql_literals(sql: &str, dir: &Path, was: &Path) -> (String, usize) {
-    let mut out = String::with_capacity(sql.len());
-    let mut changed = 0;
-    let mut rest = sql;
-    while let Some(open) = rest.find('\'') {
-        out.push_str(&rest[..open]);
-        let body = &rest[open + 1..];
-        // The closing quote: the first not doubled.
-        let mut end = None;
-        let mut i = 0;
-        let bytes = body.as_bytes();
-        while i < bytes.len() {
-            if bytes[i] == b'\'' {
-                if bytes.get(i + 1) == Some(&b'\'') {
-                    i += 2;
-                    continue;
-                }
-                end = Some(i);
-                break;
-            }
-            i += 1;
-        }
-        let Some(end) = end else {
-            out.push_str(&rest[open..]);
-            return (out, changed);
-        };
-        let written = &body[..end];
-        let value = written.replace("''", "'");
-        match inside_of(Path::new(&value), was) {
-            Some(inside) => {
-                let fixed = dir.join(inside).to_string_lossy().replace('\'', "''");
-                if fixed != written {
-                    changed += 1;
-                }
-                out.push('\'');
-                out.push_str(&fixed);
-                out.push('\'');
-            }
-            None => {
-                out.push('\'');
-                out.push_str(written);
-                out.push('\'');
-            }
-        }
-        rest = &body[end + 1..];
-    }
-    out.push_str(rest);
-    (out, changed)
+    rewrite_sql_literals(sql, |value| {
+        inside_of(Path::new(value), was)
+            .map(|inside| dir.join(inside).to_string_lossy().into_owned())
+    })
 }
 
 /// The data a saved chart reads, which Save writes as an absolute path to the grid copy inside the
 /// Protocol (`.grid/<table>.parquet`): each `file:` naming a place inside `was` is written again
-/// inside `dir`. Every chart file under `panels/` is read, the folders of table and join grids'
+/// inside `dir`. Every chart file under those folders is read, the folders of table and join grids'
 /// charts included; each other line is kept as it was.
 fn repair_panels(panels: &Path, dir: &Path, was: &Path) -> Result<usize, String> {
     let Ok(entries) = std::fs::read_dir(panels) else {
@@ -624,6 +676,44 @@ fn inside_of<'a>(path: &'a Path, was: &Path) -> Option<&'a Path> {
     })
 }
 
+/// Rewrite every resource `path` (string or array of strings) in a `datapackage.json` document
+/// using `rewrite`, returning the updated document when at least one path changed and the count
+/// of rewritten paths.
+pub(crate) fn rewrite_package_json(
+    text: &str,
+    mut rewrite: impl FnMut(&str) -> Option<String>,
+) -> Result<(Option<Value>, usize), String> {
+    let mut package: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut changed = 0;
+    for resource in package
+        .get_mut("resources")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        match resource.get_mut("path") {
+            Some(Value::String(path)) => {
+                if let Some(fixed) = rewrite(path).filter(|f| f != path) {
+                    *path = fixed;
+                    changed += 1;
+                }
+            }
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if let Value::String(path) = item {
+                        if let Some(fixed) = rewrite(path).filter(|f| f != path) {
+                            *path = fixed;
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(((changed > 0).then_some(package), changed))
+}
+
 /// The data packages' resource paths, each relative to its package's own folder.
 fn repair_packages(dir: &Path, was: &Path) -> Result<usize, String> {
     let Ok(entries) = std::fs::read_dir(dir.join("packages")) else {
@@ -635,25 +725,44 @@ fn repair_packages(dir: &Path, was: &Path) -> Result<usize, String> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let mut package: Value =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let inside = Path::new("packages").join(entry.file_name());
         let (from, to) = (was.join(&inside), dir.join(&inside));
-        let mut changed = 0;
-        for resource in package
-            .get_mut("resources")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            changed += repair_value(resource.get_mut("path"), &from, &to, was);
-        }
-        if changed > 0 {
+        let (updated, changed) = rewrite_package_json(&text, |p| repaired(p, &from, &to, was))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(package) = updated {
             crate::column_record::write_package(&path, &package)?;
             count += changed;
         }
     }
     Ok(count)
+}
+
+/// Rewrite the string fields named by `fields` (each a `(list, key)` pair) in a `.sources.json`
+/// document using `rewrite`, returning the updated document when at least one entry changed and
+/// the count of rewritten entries.
+pub(crate) fn rewrite_sources_json(
+    text: &str,
+    fields: &[(&str, &str)],
+    mut rewrite: impl FnMut(&str) -> Option<String>,
+) -> Result<(Option<Value>, usize), String> {
+    let mut value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut changed = 0;
+    for &(list, key) in fields {
+        for item in value
+            .get_mut(list)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(Value::String(named)) = item.get_mut(key) {
+                if let Some(fixed) = rewrite(named).filter(|f| f != named) {
+                    *named = fixed;
+                    changed += 1;
+                }
+            }
+        }
+    }
+    Ok(((changed > 0).then_some(value), changed))
 }
 
 /// The tables and skipped files `.sources.json` records, relative to the Protocol folder, and those
@@ -663,34 +772,45 @@ fn repair_sources(dir: &Path, was: &Path) -> Result<usize, String> {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(0);
     };
-    let mut value: Value =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut count = 0;
-    for (list, key) in [("tables", "file"), ("skipped", "path")] {
-        for item in value
-            .get_mut(list)
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            count += repair_value(item.get_mut(key), was, dir, was);
-            // A source kept in the folder, named by its absolute path, is pointed inside `dir`.
-            if let Some(named) = item.get_mut(key) {
-                let fixed = named
-                    .as_str()
-                    .and_then(|p| inside_of(Path::new(p), was))
-                    .map(|inside| dir.join(inside).to_string_lossy().into_owned());
-                if let Some(fixed) = fixed.filter(|f| named.as_str() != Some(f.as_str())) {
-                    *named = Value::String(fixed);
-                    count += 1;
-                }
-            }
-        }
-    }
-    if count > 0 {
+    let (updated, count) =
+        rewrite_sources_json(&text, &[("tables", "file"), ("skipped", "path")], |p| {
+            repaired(p, was, dir, was).or_else(|| {
+                // A source kept in the folder, named by its absolute path, is pointed inside `dir`.
+                inside_of(Path::new(p), was)
+                    .map(|inside| dir.join(inside).to_string_lossy().into_owned())
+            })
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(value) = updated {
         write_json(&path, &value)?;
     }
     Ok(count)
+}
+
+/// Rewrite each dataset's `source_file` and each skipped source's `path` in a `model.ossie.yaml`
+/// document using `rewrite`, returning the updated YAML text when at least one path changed and
+/// the count of rewritten entries.
+pub(crate) fn rewrite_model_text(
+    text: &str,
+    mut rewrite: impl FnMut(&str) -> Option<String>,
+) -> Result<(Option<String>, usize), String> {
+    let mut model = brightfield_ossie::read(text).map_err(|e| e.to_string())?;
+    let mut count = 0;
+    for dataset in &mut model.datasets {
+        if let Some(fixed) =
+            rewrite(&dataset.meta.source_file).filter(|f| f != &dataset.meta.source_file)
+        {
+            dataset.meta.source_file = fixed;
+            count += 1;
+        }
+    }
+    for skipped in &mut model.meta.skipped_sources {
+        if let Some(fixed) = rewrite(&skipped.path).filter(|f| f != &skipped.path) {
+            skipped.path = fixed;
+            count += 1;
+        }
+    }
+    Ok(((count > 0).then(|| brightfield_ossie::write(&model)), count))
 }
 
 /// Each dataset's source file and each skipped source the model records, relative to the
@@ -700,40 +820,12 @@ fn repair_model(dir: &Path, was: &Path) -> Result<usize, String> {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(0);
     };
-    let mut model =
-        brightfield_ossie::read(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut count = 0;
-    for dataset in &mut model.datasets {
-        if let Some(fixed) = repaired(&dataset.meta.source_file, was, dir, was) {
-            dataset.meta.source_file = fixed;
-            count += 1;
-        }
-    }
-    for skipped in &mut model.meta.skipped_sources {
-        if let Some(fixed) = repaired(&skipped.path, was, dir, was) {
-            skipped.path = fixed;
-            count += 1;
-        }
-    }
-    if count > 0 {
-        std::fs::write(&path, brightfield_ossie::write(&model))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (updated, count) = rewrite_model_text(&text, |p| repaired(p, was, dir, was))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(text) = updated {
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(count)
-}
-
-/// [`repaired`] over a JSON string in place, answering 1 when it was rewritten.
-fn repair_value(value: Option<&mut Value>, from: &Path, to: &Path, was: &Path) -> usize {
-    let Some(value) = value else {
-        return 0;
-    };
-    match value.as_str().and_then(|p| repaired(p, from, to, was)) {
-        Some(fixed) => {
-            *value = Value::String(fixed);
-            1
-        }
-        None => 0,
-    }
 }
 
 /// `path`, written relative to the folder `from`, written again relative to `to`, when it is
@@ -1025,9 +1117,15 @@ fn record_dir(dir: &Path) -> Result<(), String> {
     write_json(&path, &value)
 }
 
+pub(crate) fn format_json(value: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(value)
+        .map(|text| text + "\n")
+        .map_err(|e| e.to_string())
+}
+
 fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    let text = format_json(value)?;
+    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The database arc keeps for the Protocol in `dir` in its data folder, outside the folder.
@@ -1243,5 +1341,29 @@ mod tests {
             assert!(checked_name(bad).is_err(), "{bad:?}");
         }
         assert_eq!(checked_name("  sales 2024 ").unwrap(), "sales 2024");
+    }
+
+    #[test]
+    fn sql_literal_rewriter_skips_comments_and_identifiers_and_preserves_escapes() {
+        let sql = "-- don't touch '/old/a.csv'\n\
+                   /* block '/old/b.csv' */\n\
+                   SELECT \"/old/c.csv\", '/old/hugh''s.csv' FROM read_csv('/old/hugh''s.csv');\n";
+        let (rewritten, changed) = rewrite_sql_literals(sql, |val| {
+            (val == "/old/hugh's.csv").then(|| "data/hugh's.csv".to_string())
+        });
+        assert_eq!(changed, 2);
+        assert!(
+            rewritten.contains("-- don't touch '/old/a.csv'"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains("/* block '/old/b.csv' */"),
+            "{rewritten}"
+        );
+        assert!(rewritten.contains("\"/old/c.csv\""), "{rewritten}");
+        assert!(
+            rewritten.contains("'data/hugh''s.csv' FROM read_csv('data/hugh''s.csv')"),
+            "{rewritten}"
+        );
     }
 }

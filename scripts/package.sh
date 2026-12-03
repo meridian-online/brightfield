@@ -437,10 +437,12 @@ cat > "$STAGE/README.txt" <<EOF
 brightfield ${VERSION} (${TARGET})
 
 One native application. No server, no webview, no language runtime, and no network
-needed to run — the only thing it asks of the machine is a working graphics
-driver. Nothing here reports anywhere; it reaches out only when a spec names a
-remote source, a DuckLake catalog or a spatial source, or when you open a
-gallery card that says "over the network".
+needed to run: the only thing it asks of the machine is a working graphics
+driver. Nothing is sent unless you turn on usage sending in Brightfield (see
+https://github.com/meridian-online/brightfield/blob/main/docs/telemetry.md);
+otherwise it reaches out only when a spec names a remote source, a DuckLake
+catalog or a spatial source, or when you open a gallery card that says "over
+the network".
 
 Everything under examples/ is local and self-contained EXCEPT examples/remote/,
 which is where the specs that fetch are kept, so that "does this need a

@@ -137,6 +137,8 @@ pub struct NodeHeader {
     pub activities: Option<(Vec<crate::subject::ActivityChoice>, usize)>,
     /// The node's kind and size.
     pub size_note: Option<String>,
+    /// Stale spine state words shown beside the table name.
+    pub state_note: Option<(String, crate::subject::Tone)>,
     /// Whether the pane draws a part of the node, named by its own title. Its
     /// title then follows the node's crumbs as the last one, so the header
     /// still says which part, and which version of it, the pane shows.
@@ -154,6 +156,7 @@ impl NodeHeader {
         }
         subject.activities.clone_from(&self.activities);
         subject.size_note.clone_from(&self.size_note);
+        subject.state_note.clone_from(&self.state_note);
         subject
     }
 }
@@ -200,7 +203,8 @@ impl<'a, D: ?Sized> PaneChrome<'a, D> {
 
     /// What the header of the pane named by [`Self::with_node_header`] did,
     /// once it has drawn. An activity click is already queued as a
-    /// [`Request::Verb`]; a linked crumb's click is the caller's to act on.
+    /// [`Request::VerbByPointer`]; a linked crumb's click is the caller's to
+    /// act on.
     #[must_use]
     pub fn header_drawn(&self) -> Option<&chrome::HeaderDrawn> {
         self.header_drawn.as_ref()
@@ -230,7 +234,7 @@ impl<'a, D: ?Sized> PaneChrome<'a, D> {
                 self.affordances.push((key, rect));
             }
             match drawn.activated {
-                Some(Action::Verb(verb)) => self.requests.push(Request::Verb(verb)),
+                Some(Action::Verb(verb)) => self.requests.push(Request::VerbByPointer(verb)),
                 Some(Action::Open(id)) => self.requests.push(Request::Open(id)),
                 None => {}
             }
@@ -399,7 +403,7 @@ impl<D: ?Sized> egui_tiles::Behavior<PaneKey> for PaneChrome<'_, D> {
         let (mut body, drawn) =
             chrome::pane_frame_drawn(ui, &subject, !tabbed.contains(&tile), mode);
         if let Some(verb) = drawn.activity {
-            requests.push(Request::Verb(verb));
+            requests.push(Request::VerbByPointer(verb));
         }
         if named.is_some() {
             *header_drawn = Some(drawn);
@@ -414,7 +418,7 @@ impl<D: ?Sized> egui_tiles::Behavior<PaneKey> for PaneChrome<'_, D> {
                 affordances.push((key, rect));
             }
             match drawn.activated {
-                Some(Action::Verb(verb)) => requests.push(Request::Verb(verb)),
+                Some(Action::Verb(verb)) => requests.push(Request::VerbByPointer(verb)),
                 Some(Action::Open(id)) => requests.push(Request::Open(id)),
                 None => {}
             }

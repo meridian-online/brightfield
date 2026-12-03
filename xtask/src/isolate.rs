@@ -1,12 +1,13 @@
-//! What the pull-request gate and the nightly gate share: the gate lock, a
-//! run's scratch directory and worktree, and the isolated environment the
-//! tree's `cargo xtask ci` runs under, with its output teed to a log.
+//! What the pull-request gate and the nightly gate share: the lock a lane is
+//! held by, a run's scratch directory and worktree, and the isolated
+//! environment the tree's `cargo xtask ci` runs under, with its output teed to
+//! a log.
 
 use std::fs::{self, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::gate::{output_within, CALL_TIMEOUT};
 use crate::steps::{self, Ctx};
@@ -24,14 +25,14 @@ pub struct Scratch {
     pub tree: Option<PathBuf>,
 }
 
-/// Where a run's worktree goes: under the gate's directory, beside its
+/// Where a run's worktree goes: under its lane's directory, beside the lane's
 /// persistent `target`, as a checkout's tree sits beside its own `target` in
 /// CI. A test that spells a scratch file relative to its working directory
-/// then climbs a few levels to the gate's directory, as it climbs two in CI,
+/// then climbs a few levels to the lane's directory, as it climbs two in CI,
 /// rather than to `/`; a climb to `/` reaches the same file from anywhere
 /// shallower, which `status_rail`'s relative-watch test refuses.
-pub fn tree_beside_target(gate_dir: &Path, run: &str) -> PathBuf {
-    gate_dir.join("trees").join(run)
+pub fn tree_beside_target(lane_dir: &Path, run: &str) -> PathBuf {
+    lane_dir.join("trees").join(run)
 }
 
 impl Drop for Scratch {
@@ -120,8 +121,10 @@ pub enum Unready {
 
 /// The tree's `cargo xtask ci`, unstarted, under the gate's isolated
 /// environment: a fresh HOME and TMPDIR under `scratch_dir`, the real cargo
-/// and rustup homes under `home`, the persistent target directory under
-/// `gate_dir`, the DuckDB CLI the tree pins, and none of the variables
+/// and rustup homes under `home`, the lane's persistent `target` under
+/// `lane_dir`, the DuckDB CLI the tree pins, a copy of which is kept under
+/// `lane_dir` too, so a gate whose branch moves the pin never replaces the
+/// binary the other lane's run is testing with, and none of the variables
 /// `removed_from_child` names, and incremental compilation off. With `open_analytics`, the real
 /// `open-analytics` checkout found from `invoking` too, for the nightly's
 /// report on it; without, the run gets no checkout, so a pull request's gate
@@ -131,7 +134,7 @@ pub fn isolated_ci(
     invoking: &Path,
     tree: &Path,
     home: &Path,
-    gate_dir: &Path,
+    lane_dir: &Path,
     scratch_dir: &Path,
     open_analytics: bool,
 ) -> Result<Command, Unready> {
@@ -152,7 +155,7 @@ pub fn isolated_ci(
         &tree.join("scripts/fetch-duckdb-cli.sh"),
         &host,
         &candidate,
-        &gate_dir.join("duckdb-cli"),
+        &lane_dir.join("duckdb-cli"),
     )
     .map_err(Unready::DuckDb)?;
     let open_analytics = if open_analytics {
@@ -184,7 +187,7 @@ pub fn isolated_ci(
         .env("TMPDIR", &child_tmp)
         .env("CARGO_HOME", real("CARGO_HOME", ".cargo"))
         .env("RUSTUP_HOME", real("RUSTUP_HOME", ".rustup"))
-        .env("CARGO_TARGET_DIR", gate_dir.join("target"))
+        .env("CARGO_TARGET_DIR", lane_dir.join("target"))
         // With it on, each rebuild of a crate leaves its last build's object
         // files behind in `deps`; the tree's crates rebuild in every run
         // anyway, from a new checkout, so it saves no time. See `prune`.
@@ -286,81 +289,88 @@ fn engine_for_tree(
     }
 }
 
-/// Held while a gate builds: an OS advisory lock on `gate.lock` in a
-/// directory. The OS drops it when the holder exits, however it exits, so a
-/// crashed gate never blocks the next one.
+/// Held while a gate builds: an OS advisory lock on a file, `gate.lock` in a
+/// lane's directory or `backstop.lock` in the gate's. The OS drops it when the
+/// holder exits, however it exits, so a crashed gate never blocks the next one.
+/// The holder writes its pid and what it is running into the file, which is
+/// information only: a waiting gate reads it to say who it waits for.
 #[derive(Debug)]
 pub struct Lock {
     _file: fs::File,
 }
 
 impl Lock {
-    /// Take the lock, polling every `poll` while another gate holds it and
-    /// saying once who does (the pid inside the file is information only).
+    /// Take `gate.lock` in `dir`, waiting as `acquire_file` does: the tests'
+    /// way to hold a lane's or the old one-lane gate's lock.
+    #[cfg(test)]
     pub fn acquire(dir: &Path, poll: Duration, say: impl Fn(&str)) -> Result<Lock, String> {
-        Lock::acquire_by(dir, poll, None, say)
+        Lock::acquire_by(&dir.join("gate.lock"), poll, "a gate", say)
     }
 
-    /// `acquire`, giving up once `deadline` has passed with the lock still
-    /// held elsewhere, as `a_lock_wait_past_the_deadline_gives_up` checks. A
-    /// deadline already past still tries the lock once, as
-    /// `a_free_lock_is_taken_even_past_the_deadline` checks.
-    pub fn acquire_until(
-        dir: &Path,
+    /// Take the lock on the file at `path`, polling every `poll` while another
+    /// holds it and saying once who does, and record `what` as its holder.
+    pub fn acquire_file(
+        path: &Path,
         poll: Duration,
-        deadline: SystemTime,
+        what: &str,
         say: impl Fn(&str),
     ) -> Result<Lock, String> {
-        Lock::acquire_by(dir, poll, Some(deadline), say)
+        Lock::acquire_by(path, poll, what, say)
     }
 
-    fn acquire_by(
-        dir: &Path,
-        poll: Duration,
-        deadline: Option<SystemTime>,
-        say: impl Fn(&str),
-    ) -> Result<Lock, String> {
-        let path = dir.join("gate.lock");
+    /// Take the lock on the file at `path` if nobody holds it, recording
+    /// `what` as its holder; `None` when another holds it.
+    pub fn try_take(path: &Path, what: &str) -> Result<Option<Lock>, String> {
         let mut file = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)
+            .open(path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        let mut said = false;
-        loop {
-            match file.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) => {
-                    if deadline.is_some_and(|deadline| SystemTime::now() >= deadline) {
-                        return Err(format!(
-                            "another gate still held {} at the deadline",
-                            path.display()
-                        ));
-                    }
-                    if !said {
-                        said = true;
-                        let owner = fs::read_to_string(&path)
-                            .ok()
-                            .and_then(|t| t.trim().parse::<u32>().ok());
-                        let who = owner.map_or_else(
-                            || "another gate".to_owned(),
-                            |p| format!("another gate (pid {p})"),
-                        );
-                        say(&format!("{who} holds the lock; waiting"));
-                    }
-                    std::thread::sleep(poll);
-                }
-                Err(TryLockError::Error(e)) => {
-                    return Err(format!("cannot lock {}: {e}", path.display()));
-                }
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => {
+                return Err(format!("cannot lock {}: {e}", path.display()));
             }
         }
         file.set_len(0)
-            .and_then(|()| file.write_all(std::process::id().to_string().as_bytes()))
+            .and_then(|()| write!(file, "{} {what}", std::process::id()))
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        Ok(Lock { _file: file })
+        Ok(Some(Lock { _file: file }))
+    }
+
+    /// Who holds the lock at `path`, from what its holder wrote: "another
+    /// gate", with its pid and what it runs when the file says.
+    pub fn holder(path: &Path) -> String {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let text = text.trim();
+        let (pid, what) = text.split_once(' ').unwrap_or((text, ""));
+        match (pid.parse::<u32>().ok(), what.trim()) {
+            (None, _) => "another gate".to_owned(),
+            (Some(pid), "") => format!("another gate (pid {pid})"),
+            (Some(pid), what) => format!("{what} (pid {pid})"),
+        }
+    }
+
+    fn acquire_by(
+        path: &Path,
+        poll: Duration,
+        what: &str,
+        say: impl Fn(&str),
+    ) -> Result<Lock, String> {
+        let mut said = false;
+        loop {
+            if let Some(lock) = Lock::try_take(path, what)? {
+                return Ok(lock);
+            }
+            if !said {
+                said = true;
+                say(&format!("{} holds the lock; waiting", Lock::holder(path)));
+            }
+            std::thread::sleep(poll);
+        }
     }
 }
 
@@ -433,15 +443,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_free_lock_is_taken_even_past_the_deadline() {
-        let dir = scratch("free-late");
-        let past = SystemTime::now() - Duration::from_secs(60);
-        let held = Lock::acquire_until(&dir, Duration::from_millis(10), past, |_| {}).unwrap();
-        drop(held);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
     /// A stand-in for the tree's `fetch-duckdb-cli.sh` whose pin is `pin`:
     /// `--check` accepts a directory whose `duckdb` holds that text, and a
     /// fetch writes it, logging each fetch.
@@ -488,18 +489,18 @@ mod tests {
 
     #[test]
     fn the_tree_sits_beside_the_gate_target_so_relative_climbs_stay_short() {
-        let gate_dir = Path::new("/home/someone/.cache/meridian/gate");
-        let tree = tree_beside_target(gate_dir, "brightfield-gate-1-2");
+        let lane_dir = Path::new("/home/someone/.cache/meridian/gate/lanes/2");
+        let tree = tree_beside_target(lane_dir, "brightfield-gate-1-2");
         let cwd = tree.join("crates/brightfield-shell");
-        let scratch = gate_dir.join("target/tmp/some-test");
+        let scratch = lane_dir.join("target/tmp/some-test");
         let shared = cwd
             .components()
             .zip(scratch.components())
             .take_while(|(a, b)| a == b)
             .count();
         // The climb from a test's working directory to its scratch file stops
-        // at the gate's directory, never at the filesystem root.
-        assert_eq!(shared, gate_dir.components().count());
+        // at the lane's directory, never at the filesystem root.
+        assert_eq!(shared, lane_dir.components().count());
         assert_eq!(cwd.components().count() - shared, 4);
     }
 

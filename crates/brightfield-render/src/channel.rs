@@ -6,9 +6,12 @@
 
 use std::collections::HashMap;
 
-use brightfield_spec::ast::{AggregateFunc, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{
+    AggregateFunc, Component, Mark, ParamNode, PlotNode, SpecValue, ValueOrParamRef,
+};
 use brightfield_spec::layout::{
-    plot_scale_key, resolve_plot_scales_in, PlotAxis, PlotScales, ScaleType,
+    plot_scale_key, resolve_fixed_domains, resolve_plot_scales_in, FixedDomains, PlotAxis,
+    PlotScales, ScaleType,
 };
 use brightfield_spec::vocab::is_colour_literal;
 use brightfield_spec::vocab::MarkKind;
@@ -185,9 +188,18 @@ pub struct ChannelMap {
     map: HashMap<Channel, String>,
     literals: HashMap<Channel, f64>,
     colours: HashMap<Channel, Color>,
+    /// The colour channels that wrote `var(--plot-background)`: painted in the
+    /// surface of whichever theme draws them ([`ChannelMap::colour_in`]).
+    plot_background: Vec<Channel>,
+    /// The non-positional channels bound to a `$param`, which this build does
+    /// not draw from yet but which read data all the same.
+    param_bound: Vec<Channel>,
     label: Option<LabelForm>,
     equal_aspect: bool,
+    stroke_width: Option<f64>,
     projection: MarkProjection,
+    fixed_domains: FixedDomains,
+    beside_cartesian_layers: bool,
     scale_types: PlotScales,
     bands: Vec<Channel>,
 }
@@ -230,12 +242,25 @@ fn written_continuous(
     name.is_some_and(|name| ScaleType::from_wire(name).is_some())
 }
 
+/// Whether `plot` holds a mark, other than a `geo` one, that binds both `x`
+/// and `y` to columns: the layer whose scales a `geo` backdrop on an
+/// unprojected plot draws in ([`ChannelMap::draws_in_plot_scales`]).
+fn binds_cartesian_layer(plot: &PlotNode) -> bool {
+    plot.items.iter().any(|item| match item {
+        Component::Mark(mark) if mark.kind != MarkKind::Geo => {
+            let cm = ChannelMap::from_mark(mark);
+            cm.get(Channel::X).is_some() && cm.get(Channel::Y).is_some()
+        }
+        _ => false,
+    })
+}
+
 /// What the plot's map projection means for one mark on it.
 ///
 /// A projection is a plot attribute in Mosaic, as it is in Observable Plot, and
 /// it replaces the plot's x and y scales. So the question is never "which
 /// projection did this mark ask for" — it is "what does the plot's projection do
-/// to this mark", and there are exactly three answers.
+/// to this mark", and there are exactly four answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MarkProjection {
     /// The plot names no projection. The mark draws at its raw column numbers
@@ -244,6 +269,16 @@ pub enum MarkProjection {
     None,
     /// The plot names a projection and this mark draws through it.
     Through(crate::mark::Projection),
+    /// A `geo` mark on a plot that names no projection. Its longitudes and
+    /// latitudes are taken as they stand, in degrees, which is the plate
+    /// carrée ([`crate::mark::Projection::Equirectangular`] is the identity),
+    /// so it draws as that projection does. What sets it apart from
+    /// `Through(Equirectangular)` is that the plot's x and y are still
+    /// cartesian axes in degrees: a `geo` layer behind a scatter of
+    /// longitudes and latitudes draws in that scatter's scales rather than
+    /// fitting its own, and the plot keeps its frame
+    /// ([`ChannelMap::draws_in_plot_scales`]).
+    PlateCarree,
     /// The plot names a projection and this mark's kind cannot draw through it
     /// ([`MarkKind::draws_through_a_projection`](brightfield_spec::vocab::MarkKind::draws_through_a_projection)).
     ///
@@ -285,9 +320,8 @@ impl MarkProjection {
         named: Option<brightfield_spec::layout::ResolvedProjection>,
     ) -> Self {
         match (kind, named) {
-            (MarkKind::Geo, named) => {
-                Self::Through(named.map(crate::mark::Projection::from).unwrap_or_default())
-            }
+            (MarkKind::Geo, None) => Self::PlateCarree,
+            (MarkKind::Geo, Some(named)) => Self::Through(crate::mark::Projection::from(named)),
             (_, None) => Self::None,
             (kind, Some(named)) if kind.draws_through_a_projection() => {
                 Self::Through(crate::mark::Projection::from(named))
@@ -302,6 +336,7 @@ impl MarkProjection {
     pub fn drawn(self) -> Option<crate::mark::Projection> {
         match self {
             Self::Through(p) => Some(p),
+            Self::PlateCarree => Some(crate::mark::Projection::Equirectangular),
             Self::None | Self::Undrawable(_) => None,
         }
     }
@@ -318,7 +353,7 @@ impl MarkProjection {
     pub fn on_the_plot(self) -> Option<crate::mark::Projection> {
         match self {
             Self::Through(p) | Self::Undrawable(p) => Some(p),
-            Self::None => None,
+            Self::None | Self::PlateCarree => None,
         }
     }
 }
@@ -341,7 +376,32 @@ impl ChannelMap {
 
     /// Insert a channel -> constant COLOUR (e.g. `fill: steelblue`).
     pub fn insert_colour(&mut self, channel: Channel, colour: Color) {
+        self.plot_background.retain(|c| *c != channel);
         self.colours.insert(channel, colour);
+    }
+
+    /// Bind a channel to the page behind the plot, `var(--plot-background)` —
+    /// Observable Plot's own name for it. It reads as a constant colour to
+    /// [`ChannelMap::colour`] (the light surface), and as the surface of the
+    /// theme drawn to [`ChannelMap::colour_in`], which is what a renderer
+    /// paints with.
+    pub fn insert_plot_background(&mut self, channel: Channel) {
+        self.colours
+            .insert(channel, crate::ink::ChartInk::LIGHT.background);
+        if !self.plot_background.contains(&channel) {
+            self.plot_background.push(channel);
+        }
+    }
+
+    /// The constant colour bound to a channel as `ink` paints it: the colour
+    /// written, or for `var(--plot-background)` the chart surface of `ink`'s
+    /// theme.
+    #[must_use]
+    pub fn colour_in(&self, channel: Channel, ink: crate::ink::ChartInk) -> Option<Color> {
+        if self.plot_background.contains(&channel) {
+            return Some(ink.background);
+        }
+        self.colour(channel)
     }
 
     /// The constant colour bound to a channel, if the spec wrote a colour
@@ -392,6 +452,20 @@ impl ChannelMap {
     /// [`ChannelMap::equal_aspect`].
     pub fn set_equal_aspect(&mut self, on: bool) {
         self.equal_aspect = on;
+    }
+
+    /// Set the outline width this mark asked for (the `strokeWidth:` mark
+    /// option), in pixels.
+    pub fn set_stroke_width(&mut self, width: f64) {
+        self.stroke_width = Some(width);
+    }
+
+    /// The outline width this mark wrote, when it wrote a positive number.
+    /// `crate::mark::GeoRenderer` is the one reader: it strokes each shape at
+    /// this width when the mark names a stroke colour.
+    #[must_use]
+    pub fn stroke_width(&self) -> Option<f64> {
+        self.stroke_width
     }
 
     /// Set the transform each positional axis of this mark's plot asked for.
@@ -447,6 +521,65 @@ impl ChannelMap {
     #[must_use]
     pub fn mark_projection(&self) -> MarkProjection {
         self.projection
+    }
+
+    /// Which of the owning plot's positional axes write `Domain: Fixed`.
+    ///
+    /// A plot pins such an axis to the domain its first composition drew, so a
+    /// mark that would widen the domain there widens the pin too. A `geo`
+    /// backdrop on an unprojected plot reads this to leave a fixed axis to the
+    /// plot's other layers (`crate::mark::GeoRenderer`).
+    #[must_use]
+    pub fn fixed_domains(&self) -> FixedDomains {
+        self.fixed_domains
+    }
+
+    /// Set which of the owning plot's axes write `Domain: Fixed`. Called by
+    /// [`ChannelMap::from_mark_in`] and by tests that build a map without a
+    /// spec behind it.
+    pub fn set_fixed_domains(&mut self, fixed: FixedDomains) {
+        self.fixed_domains = fixed;
+    }
+
+    /// Whether this mark's plot holds another layer, not a `geo` one, that
+    /// binds both `x` and `y`. Set by [`ChannelMap::from_mark_in`] from the
+    /// plot's other marks, and by tests that build a map without a spec.
+    pub fn set_beside_cartesian_layers(&mut self, beside: bool) {
+        self.beside_cartesian_layers = beside;
+    }
+
+    /// Whether this mark's plot holds another layer, not a `geo` one, that
+    /// binds both `x` and `y`: the data a `geo` layer is drawn behind. Such a
+    /// layer with a constant fill, or with no fill, is a backdrop and leaves the
+    /// plot's extent to the other layers, projected or not, as they would set
+    /// it with no backdrop
+    /// (`a_geo_backdrop_on_a_projected_map_leaves_the_frame_to_the_points`).
+    /// One whose fill reads a column, an aggregate or a `$param`
+    /// ([`Self::fill_reads_data`]) still frames it. A `geo` layer with no such
+    /// sibling is a map in its own right and fits its own shapes.
+    #[must_use]
+    pub fn beside_cartesian_layers(&self) -> bool {
+        self.beside_cartesian_layers
+    }
+
+    /// Whether this mark's fill reads data: a column, an aggregate or a
+    /// `$param`. A literal colour, or no fill, does not.
+    #[must_use]
+    pub fn fill_reads_data(&self) -> bool {
+        self.get(Channel::Fill).is_some() || self.param_bound.contains(&Channel::Fill)
+    }
+
+    /// Whether this mark is a `geo` layer drawn in its plot's cartesian x and y
+    /// scales: a plot that names no projection, beside a layer that binds `x`
+    /// and `y` (a scatter of longitudes and latitudes, a hexbin).
+    ///
+    /// Such a plot stays cartesian. Its x and y are that layer's columns, in
+    /// degrees, and the shapes' degrees draw through them as they stand: the
+    /// geometry fits no domain of its own, records no projection on the scale
+    /// set, and leaves the plot its frame and axes (`crate::mark::GeoRenderer`).
+    #[must_use]
+    pub fn draws_in_plot_scales(&self) -> bool {
+        self.beside_cartesian_layers && matches!(self.projection, MarkProjection::PlateCarree)
     }
 
     /// Whether this mark wrote `aspectRatio: 1`, asking the positional axes it
@@ -514,7 +647,9 @@ impl ChannelMap {
                         // Unresolvable-but-recognised forms (`currentColor`,
                         // `rgb(…)`) bind NOTHING and keep the default. That is a
                         // gap; see `mark::parse_colour_literal`.
-                        if let Some(colour) = crate::mark::parse_colour_literal(col) {
+                        if crate::mark::names_plot_background(col) {
+                            cm.insert_plot_background(*ch);
+                        } else if let Some(colour) = crate::mark::parse_colour_literal(col) {
                             cm.insert_colour(*ch, colour);
                         }
                     }
@@ -588,6 +723,7 @@ impl ChannelMap {
                         ) {
                             cm.insert(*ch, param_ref.0.clone());
                         } else {
+                            cm.param_bound.push(*ch);
                             eprintln!(
                                 "warning: skipping non-positional channel `{}` \
                                  bound to param `{}` — render-only param channels \
@@ -620,6 +756,16 @@ impl ChannelMap {
         };
         if asks_equal_aspect {
             cm.set_equal_aspect(true);
+        }
+        // `strokeWidth:` as a plain positive number. Anything else (a column,
+        // a `$param`) is not a width this renderer draws, and is left unbound.
+        let stroke_width = match mark.options.get("strokeWidth") {
+            Some(ValueOrParamRef::Value(SpecValue::Integer(i))) => Some(*i as f64),
+            Some(ValueOrParamRef::Value(SpecValue::Float(f))) => Some(*f),
+            _ => None,
+        };
+        if let Some(width) = stroke_width.filter(|w| w.is_finite() && *w > 0.0) {
+            cm.set_stroke_width(width);
         }
         cm.bind_stacked_value_axis(mark);
         // A band channel bound to a plain column. A transform there (a bin, an
@@ -754,6 +900,10 @@ impl ChannelMap {
     ) -> Self {
         let mut cm = Self::from_mark(mark);
         cm.set_projection(MarkProjection::of(mark.kind, plot));
+        cm.set_fixed_domains(plot.map(resolve_fixed_domains).unwrap_or_default());
+        if mark.kind == MarkKind::Geo {
+            cm.set_beside_cartesian_layers(plot.is_some_and(binds_cartesian_layer));
+        }
         cm.set_scale_types(
             plot.map(|plot| resolve_plot_scales_in(plot, params))
                 .unwrap_or_default(),

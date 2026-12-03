@@ -75,6 +75,48 @@ impl std::fmt::Display for BatchAssemblyError {
 
 impl std::error::Error for BatchAssemblyError {}
 
+static DEFAULT_USER_AGENT: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Set the default DuckDB `custom_user_agent` applied to network-capable
+/// connections opened by this engine (for example `brightfield/0.1.9 (macos-aarch64)`).
+pub fn set_default_user_agent(user_agent: String) {
+    if let Ok(mut guard) = DEFAULT_USER_AGENT.write() {
+        *guard = Some(user_agent);
+    }
+}
+
+/// Read the configured default DuckDB `custom_user_agent`, if any.
+pub fn default_user_agent() -> Option<String> {
+    DEFAULT_USER_AGENT
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+/// Open an in-memory DuckDB connection from `config`, setting DuckDB's
+/// `custom_user_agent` option before the database starts when `user_agent` is
+/// supplied. DuckDB refuses to change `custom_user_agent` after open, so it
+/// must be applied through `Config::with`.
+pub fn open_in_memory_with_user_agent(
+    config: duckdb::Config,
+    user_agent: Option<&str>,
+) -> Result<Connection, duckdb::Error> {
+    let config = match user_agent {
+        Some(ua) if !ua.is_empty() => config.with("custom_user_agent", ua)?,
+        _ => config,
+    };
+    Connection::open_in_memory_with_flags(config)
+}
+
+/// Open an in-memory DuckDB connection from `config` carrying the process-wide
+/// default User-Agent registered via [`set_default_user_agent`], if any.
+pub fn open_in_memory_default_user_agent(
+    config: duckdb::Config,
+) -> Result<Connection, duckdb::Error> {
+    let ua = default_user_agent();
+    open_in_memory_with_user_agent(config, ua.as_deref())
+}
+
 /// Assemble a query's result chunks into the single [`RecordBatch`] a mark
 /// draws, or `None` if the query returned nothing. A DuckDB result arrives as
 /// one chunk per ~2048 rows; renderers and the cross-filter coordinator want one
@@ -145,6 +187,25 @@ pub struct DistinctValues {
     /// values and `values` was truncated to the cap.
     pub truncated: bool,
 }
+
+/// The rows of a table that matched no shape through its key, as
+/// [`Session::unmatched`] counts them: how many, and the values of the
+/// analyst's own column they hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Unmatched {
+    /// Every row whose key is null, over the whole table.
+    pub rows: u64,
+    /// Up to five of the values those rows hold, each with its count of rows,
+    /// most rows first and ties in the order of the value. A null or blank
+    /// value is named [`UNMATCHED_BLANK`].
+    pub top: Vec<(String, u64)>,
+}
+
+/// How [`Unmatched::top`] names a value that is null, or blank once trimmed.
+pub const UNMATCHED_BLANK: &str = "(blank)";
+
+/// How many values [`Unmatched::top`] holds at most.
+const UNMATCHED_TOP: usize = 5;
 
 /// Read one cell of an Arrow array as its native [`SpecValue`] variant —
 /// the typed bridge for [`Session::distinct_values`]. `None` for an Arrow
@@ -242,9 +303,10 @@ use brightfield_spec::vocab::MarkKind;
 use brightfield_sql::binding::{Binding, EmittedQuery, ParamValues};
 pub use brightfield_sql::emit::RowsAudience;
 use brightfield_sql::emit::{
-    collect_marks, emit_query_sampled, emit_rows_query, emit_sources, SourceKindTag,
+    collect_marks, emit_query_keyed, emit_rows_query, emit_sources, SourceKindTag,
 };
 use brightfield_sql::ir::{Predicate, SampleRate, SelectionPredicate};
+use brightfield_sql::lower::GeometryKey;
 use brightfield_sql::navigation_filter_pass::NavigationFilterPass;
 use brightfield_sql::passes::Pass;
 
@@ -317,10 +379,12 @@ pub struct LoadOptions {
     ///
     /// With [`Extensions::BuiltIn`] the engine issues no `INSTALL`, whatever
     /// [`LoadOptions::network`] says; automatic install and load are off; the
-    /// extension repository cannot resolve; and a source whose SQL installs an
-    /// extension, updates extensions, or loads a file or an extension that is
-    /// not built in is refused before it runs ([`EngineError::ExtensionRefused`]),
-    /// as `managed_refuses_install_and_load_of_anything_else` holds.
+    /// extension repository cannot resolve; standalone `INSTALL <name>` and
+    /// `INSTALL <name> FROM core` of a built-in extension are skipped; and any
+    /// other install, `UPDATE EXTENSIONS`, or `LOAD` of a file or an extension
+    /// that is not built in is refused before it runs
+    /// ([`EngineError::ExtensionRefused`]), as
+    /// `managed_refuses_install_and_load_of_anything_else` holds.
     pub extensions: Extensions,
     /// Override DuckDB's extension cache directory (its default is
     /// `~/.duckdb`). This is where `LOAD` looks for already-installed
@@ -520,14 +584,15 @@ impl Engine {
             .type_source
             .as_ref()
             .is_some_and(|spec| spec.needs_unsigned_extensions_for(options.extensions));
-        let conn = if relax_signatures {
+        let config = if relax_signatures {
             duckdb::Config::default()
                 .allow_unsigned_extensions()
-                .and_then(Connection::open_in_memory_with_flags)
+                .map_err(|e| EngineError::ConnectionFailed { cause: e })?
         } else {
-            Connection::open_in_memory()
-        }
-        .map_err(|e| EngineError::ConnectionFailed { cause: e })?;
+            duckdb::Config::default()
+        };
+        let conn = open_in_memory_default_user_agent(config)
+            .map_err(|e| EngineError::ConnectionFailed { cause: e })?;
 
         // Where DuckDB is allowed to put what will not fit in memory, chosen
         // rather than inherited. An in-memory database defaults
@@ -881,21 +946,26 @@ impl Engine {
                     },
                 });
             }
-            if options.extensions == Extensions::BuiltIn {
+            let sql_to_run = if options.extensions == Extensions::BuiltIn {
                 if let Some(statement) = extensions::refused_when_built_in(&ddl.sql) {
                     return Err(EngineError::ExtensionRefused {
                         source_name: ddl.view_name.clone(),
                         refusal: statement.refusal(),
                     });
                 }
+                let sql = extensions::skip_built_in_installs(&ddl.sql);
                 // Each source's DDL is emitted as one statement, a `CREATE
                 // VIEW` or an `ATTACH`, so a second one is the spec's text
                 // reaching past it: SQL after a query source's query, or a
                 // source name holding a quote. It could turn automatic install
                 // back on with a `SET` before a reader that is not built in.
+                // Built-in core `INSTALL` statements were blanked out above, so
+                // a source carrying one still reads as one statement here and
+                // is not sent to DuckDB's disabled installer
+                // (`managed_refuses_install_and_load_of_anything_else`).
                 // DuckDB's own parser counts them, so no quoting hides one; a
                 // text that does not parse fails below, in DuckDB's words.
-                if let Ok(count) = probe_statement_count(&ddl.sql, "source") {
+                if let Ok(count) = probe_statement_count(&sql, "source") {
                     if count > 1 {
                         return Err(EngineError::ExtensionRefused {
                             source_name: ddl.view_name.clone(),
@@ -903,8 +973,11 @@ impl Engine {
                         });
                     }
                 }
-            }
-            if let Err(e) = conn.execute_batch(&ddl.sql) {
+                sql
+            } else {
+                std::borrow::Cow::Borrowed(ddl.sql.as_str())
+            };
+            if let Err(e) = conn.execute_batch(&sql_to_run) {
                 return Err(match &ddl.remote_location {
                     // The DDL that failed reaches over the network: say so,
                     // by name, rather than leaving a bare SQL error that
@@ -988,6 +1061,7 @@ impl Engine {
             scan_tally: RefCell::new(None),
             copy_budget_baseline,
             hidden_columns: BTreeSet::new(),
+            geometry_keys: indexmap::IndexMap::new(),
         };
 
         Ok(LoadResult {
@@ -1166,6 +1240,8 @@ pub struct Session {
     copy_budget_baseline: Option<(String, String)>,
     /// See [`Session::hidden_columns`].
     hidden_columns: BTreeSet<String>,
+    /// See [`Session::set_geometry_keys`].
+    geometry_keys: indexmap::IndexMap<String, GeometryKey>,
 }
 
 /// One navigable axis of a navigation extent: the column the gesture moved
@@ -1576,10 +1652,8 @@ impl Session {
         // of an identical predicate by a non-tail source can miss the SQL cache and
         // re-execute — a minor cache-warmth edge, never a wrong result. Linear
         // scan; ≤5 contributors per selection in the corpus.
-        let entries = self.selection_state.entry(name.to_string()).or_default();
-        entries.retain(|(p, _)| p != &contributor);
         let contributor_key = contributor.clone();
-        entries.push((contributor, predicate));
+        self.set_selection_state(name, contributor, predicate);
 
         // 1b. Automatic pre-aggregation: derive/refresh cube serves for this
         // selection's subscriber marks BEFORE dispatch, so the re-queries
@@ -1655,19 +1729,7 @@ impl Session {
         contributor: ComponentPath,
     ) -> Vec<DispatchResult> {
         // 1. Locate and remove the contributor's slot. Silent no-op on miss.
-        let removed = match self.selection_state.get_mut(name) {
-            Some(entries) => {
-                if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
-                    entries.remove(idx);
-                    true
-                } else {
-                    false
-                }
-            }
-            None => false,
-        };
-
-        if !removed {
+        if !self.clear_selection_state(name, contributor) {
             return Vec::new();
         }
 
@@ -1705,6 +1767,92 @@ impl Session {
         }
 
         results
+    }
+
+    /// Emit the SQL query that [`Self::execute_mark`] would run for `index`
+    /// under the session's current param, selection, and navigation state,
+    /// without executing it against DuckDB.
+    ///
+    /// # Errors
+    ///
+    /// Propagates query-emission failures as [`EngineError::EmitFailed`].
+    pub fn emitted_sql_for_mark(&self, index: usize) -> Result<String, EngineError> {
+        let params = if self.param_state.is_empty() {
+            None
+        } else {
+            Some(&self.param_state)
+        };
+        let selections = self.selection_predicates_for_emit();
+        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
+            None
+        } else {
+            Some(selections.as_slice())
+        };
+        self.emit_for_mark(index, params, selections_ref)
+            .map(|eq| eq.sql)
+            .map_err(|e| EngineError::EmitFailed { cause: e })
+    }
+
+    /// Update `selection_state[name]` for `contributor` without preparing
+    /// pre-aggregation serves or executing subscriber marks.
+    pub fn set_selection_state(
+        &mut self,
+        name: &str,
+        contributor: ComponentPath,
+        predicate: Predicate,
+    ) {
+        let entries = self.selection_state.entry(name.to_string()).or_default();
+        entries.retain(|(p, _)| p != &contributor);
+        entries.push((contributor, predicate));
+    }
+
+    /// Apply a selection update to `selection_state` and prepare pre-aggregation
+    /// serves scoped to `only_marks`, deferring query execution to the caller.
+    pub fn prepare_selection_for(
+        &mut self,
+        name: &str,
+        contributor: ComponentPath,
+        predicate: Predicate,
+        only_marks: &HashSet<usize>,
+    ) {
+        let contributor_key = contributor.clone();
+        self.set_selection_state(name, contributor, predicate);
+        self.preagg_prepare_for(name, &contributor_key, Some(only_marks));
+    }
+
+    /// Retract a contributor's predicate from `selection_state[name]` without
+    /// immediately executing subscriber marks.
+    pub fn clear_selection_state(&mut self, name: &str, contributor: ComponentPath) -> bool {
+        let Some(entries) = self.selection_state.get_mut(name) else {
+            return false;
+        };
+        if let Some(idx) = entries.iter().position(|(p, _)| p == &contributor) {
+            entries.remove(idx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Update `param_state[name]` without executing subscribers.
+    pub fn set_param_state(&mut self, name: &str, value: SpecValue) {
+        self.param_state.insert(name.to_string(), value);
+    }
+
+    /// Apply a settled navigation extent to `plot` and refresh its cube serves
+    /// when one of `plot`'s marks appears in `only_marks`.
+    pub fn prepare_navigation_for(
+        &mut self,
+        plot: &str,
+        extent: NavigationExtent,
+        only_marks: &HashSet<usize>,
+    ) {
+        self.set_navigation_extent(plot, extent);
+        let touches_active = (0..self.mark_index_map.len())
+            .any(|i| only_marks.contains(&i) && self.mark_plot_path(i).as_deref() == Some(plot));
+        if touches_active {
+            self.preagg_prepare_navigation(plot);
+        }
     }
 
     /// Execute a single mark's query by its depth-first index.
@@ -2430,6 +2578,74 @@ impl Session {
         Ok(read_nearest(&batches, probe))
     }
 
+    /// **The rows of `table` that matched no shape**: those whose `key` is
+    /// null, counted over the whole table, with up to five of the values of
+    /// `source_column`, the analyst's own column, that they hold. See
+    /// [`Unmatched`] for the order.
+    ///
+    /// No selection, filter or sample applies: this says how much of the
+    /// table its join covers, not what the page has picked
+    /// (`the_note_ignores_a_brush`). Read from DuckDB directly and uncached,
+    /// as [`Self::distinct_values`] is.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::UnmatchedFailed`] when DuckDB refuses the read, such as
+    /// for a table or column that is not there. The session stays usable.
+    pub fn unmatched(
+        &self,
+        table: &str,
+        key: &str,
+        source_column: &str,
+    ) -> Result<Unmatched, EngineError> {
+        use duckdb::arrow::array::{Array, Int64Array, StringArray};
+        use duckdb::arrow::compute::cast;
+        use duckdb::arrow::datatypes::DataType;
+        let fail = |reason: String| EngineError::UnmatchedFailed {
+            table: table.to_string(),
+            reason,
+        };
+        let col = format!("CAST(\"{}\" AS VARCHAR)", escape_ident(source_column));
+        let sql = format!(
+            "SELECT value, n, CAST(sum(n) OVER () AS BIGINT) AS total FROM ( \
+             SELECT CASE WHEN trim({col}) = '' THEN NULL ELSE {col} END AS value, \
+             count(*) AS n FROM \"{table}\" WHERE \"{key}\" IS NULL GROUP BY 1 \
+             ) ORDER BY n DESC, value NULLS LAST LIMIT {UNMATCHED_TOP}",
+            table = escape_ident(table),
+            key = escape_ident(key),
+        );
+        let batches = self
+            .query_arrow_raw(&sql)
+            .map_err(|e| fail(e.to_string()))?;
+        let mut out = Unmatched::default();
+        for batch in &batches {
+            let column = |i: usize, to: &DataType| {
+                cast(batch.column(i), to).map_err(|e| fail(e.to_string()))
+            };
+            let values = column(0, &DataType::Utf8)?;
+            let counts = column(1, &DataType::Int64)?;
+            let totals = column(2, &DataType::Int64)?;
+            let (Some(values), Some(counts), Some(totals)) = (
+                values.as_any().downcast_ref::<StringArray>(),
+                counts.as_any().downcast_ref::<Int64Array>(),
+                totals.as_any().downcast_ref::<Int64Array>(),
+            ) else {
+                return Err(fail("the counts did not read as numbers".to_string()));
+            };
+            for row in 0..batch.num_rows() {
+                let value = if values.is_null(row) {
+                    UNMATCHED_BLANK.to_string()
+                } else {
+                    values.value(row).to_string()
+                };
+                let n = u64::try_from(counts.value(row)).unwrap_or(0);
+                out.rows = u64::try_from(totals.value(row)).unwrap_or(0);
+                out.top.push((value, n));
+            }
+        }
+        Ok(out)
+    }
+
     /// Execute `sql` and return its Arrow batches **without touching either
     /// cache**, recording one DuckDB execute.
     ///
@@ -2483,6 +2699,28 @@ impl Session {
             self.sql_cache = SqlCache::default();
         }
         self.sample = rate;
+    }
+
+    /// Name the tables whose geometry comes from another table through a key,
+    /// as the Protocol's model records them, so a `geo` layer over one of them
+    /// that aggregates groups its rows by the key and then attaches each shape
+    /// ([`brightfield_sql::lower::LowerCtx::geometry_keys`]). Every mark this
+    /// session emits after the call reads them. Empty, the default, emits
+    /// every query as it was before keys could be named.
+    pub fn set_geometry_keys(&mut self, keys: indexmap::IndexMap<String, GeometryKey>) {
+        if self.geometry_keys != keys {
+            // As for a new sample rate: the cached SQL was emitted under the
+            // old keys.
+            self.cache.clear();
+            self.sql_cache = SqlCache::default();
+        }
+        self.geometry_keys = keys;
+    }
+
+    /// The tables [`Session::set_geometry_keys`] named.
+    #[must_use]
+    pub fn geometry_keys(&self) -> &indexmap::IndexMap<String, GeometryKey> {
+        &self.geometry_keys
     }
 
     /// The rate this session is sampling at, if any.
@@ -2641,11 +2879,12 @@ impl Session {
             .filter(|&i| self.mark_plot_path(i).as_deref() == Some(plot))
             .filter_map(|index| {
                 let pass = self.navigation_pass(index)?;
-                let plan = brightfield_sql::emit::plan_for_mark(
+                let plan = brightfield_sql::emit::plan_for_mark_keyed(
                     &self.spec,
                     index,
                     selections_ref,
                     self.sample,
+                    &self.geometry_keys,
                 )
                 .ok()?;
                 let axes = pass.declined(&plan);
@@ -2671,7 +2910,15 @@ impl Session {
         selections: Option<&[SelectionPredicate]>,
     ) -> Result<EmittedQuery, brightfield_sql::error::EmitError> {
         let passes = self.navigation_passes(index);
-        emit_query_sampled(&self.spec, index, params, selections, &passes, self.sample)
+        emit_query_keyed(
+            &self.spec,
+            index,
+            params,
+            selections,
+            &passes,
+            self.sample,
+            &self.geometry_keys,
+        )
     }
 
     /// What a sampled mark's plot needs to stay honest: the row count the
@@ -2740,11 +2987,18 @@ impl Session {
         // navigated plot whose extent appeared on only one side would answer it
         // by accident.
         let nav = self.navigation_passes(index);
-        let unsampled =
-            match emit_query_sampled(&self.spec, index, params, selections_ref, &nav, None) {
-                Ok(eq) => eq,
-                Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
-            };
+        let unsampled = match emit_query_keyed(
+            &self.spec,
+            index,
+            params,
+            selections_ref,
+            &nav,
+            None,
+            &self.geometry_keys,
+        ) {
+            Ok(eq) => eq,
+            Err(e) => return Some(Err(EngineError::EmitFailed { cause: e })),
+        };
         // Did the rate reach this mark at all? Same emitter, same passes, one
         // with the rate and one without.
         match self.emit_for_mark(index, params, selections_ref) {
@@ -2928,8 +3182,16 @@ impl Session {
             // answer it by accident.
             let nav = self.navigation_passes(index);
             let emit = |rate| {
-                emit_query_sampled(&self.spec, index, params, selections_ref, &nav, rate)
-                    .map_err(|cause| EngineError::EmitFailed { cause })
+                emit_query_keyed(
+                    &self.spec,
+                    index,
+                    params,
+                    selections_ref,
+                    &nav,
+                    rate,
+                    &self.geometry_keys,
+                )
+                .map_err(|cause| EngineError::EmitFailed { cause })
             };
             // A mark this emitter cannot emit at all draws nothing, so it adds
             // nothing to the count — it will fail again at execution, where it
@@ -4170,25 +4432,61 @@ impl<'a> Profiler<'a> {
         columns: &[(String, String)],
         extra: &[String],
     ) -> Result<(ProfileOutcome, Vec<Option<String>>), String> {
-        let (mut outcome, extras) = self.aggregate_source(name, columns, extra)?;
+        // Bound per-statement column count so very wide tables avoid recursive
+        // SQL parser/binder stack pressure in DuckDB while small tables still
+        // execute as one aggregate pass and one distribution pass.
+        const PROFILE_CHUNK_COLUMNS: usize = 64;
+        let (mut outcome, extras) = if columns.len() <= PROFILE_CHUNK_COLUMNS {
+            self.aggregate_source(name, columns, extra)?
+        } else {
+            let mut combined = Vec::with_capacity(columns.len());
+            let mut row_count = 0;
+            let mut extras_out = Vec::new();
+            for (chunk_idx, chunk) in columns.chunks(PROFILE_CHUNK_COLUMNS).enumerate() {
+                let chunk_extra = if chunk_idx == 0 { extra } else { &[] };
+                let (chunk_outcome, chunk_extras) =
+                    self.aggregate_source(name, chunk, chunk_extra)?;
+                match chunk_outcome {
+                    ProfileOutcome::Profiled {
+                        row_count: rc,
+                        columns: cols,
+                    } => {
+                        if chunk_idx == 0 {
+                            row_count = rc;
+                            extras_out = chunk_extras;
+                        }
+                        combined.extend(cols);
+                    }
+                    other => return Ok((other, chunk_extras)),
+                }
+            }
+            (
+                ProfileOutcome::Profiled {
+                    row_count,
+                    columns: combined,
+                },
+                extras_out,
+            )
+        };
         // The second pass, and the reason it is a second one: which shape a
         // column's distribution takes is decided by the EXACT distinct count,
-        // which the aggregate above is what produces. ONE `GROUP BY` for every
-        // numeric column at once, at the resolution both the bar chart and the
-        // rug are folded out of — a statement per column read the table once
-        // per column, and a table has as many numeric columns as it likes.
+        // which the aggregate above is what produces.
         if let ProfileOutcome::Profiled { columns, .. } = &mut outcome {
             let asks = distribution_asks(columns);
-            if let Some(sql) = Session::distributions_sql(name, &asks) {
-                match self.query(&sql) {
-                    Ok(batches) => {
-                        for (ask, counted) in asks.iter().zip(read_distributions(&batches, &asks)) {
-                            if let Some(moments) = columns[ask.at].moments.as_mut() {
-                                moments.distribution = counted;
+            for chunk in asks.chunks(PROFILE_CHUNK_COLUMNS) {
+                if let Some(sql) = Session::distributions_sql(name, chunk) {
+                    match self.query(&sql) {
+                        Ok(batches) => {
+                            for (ask, counted) in
+                                chunk.iter().zip(read_distributions(&batches, chunk))
+                            {
+                                if let Some(moments) = columns[ask.at].moments.as_mut() {
+                                    moments.distribution = counted;
+                                }
                             }
                         }
+                        Err(e) => return Err(e.to_string()),
                     }
-                    Err(e) => return Err(e.to_string()),
                 }
             }
         }
@@ -4239,8 +4537,12 @@ impl<'a> Profiler<'a> {
         // source asked for. Both drive the read back below, which walks the
         // one result row by position.
         let mut gated: Vec<bool> = Vec::with_capacity(columns.len());
-        // Per column: whether it contributed the seven moment cells below.
+        // Per column: whether it contributed the moment cells below.
         let mut momented: Vec<bool> = Vec::with_capacity(columns.len());
+        // Per column: whether it contributed the temporal quantile cell, and
+        // whether it contributed the most-frequent-value cell.
+        let mut dated: Vec<bool> = Vec::with_capacity(columns.len());
+        let mut topped: Vec<bool> = Vec::with_capacity(columns.len());
         // `Ok(())` — this column contributed a typing cell to the SELECT.
         // `Err(reason)` — the type source declined it, or there is none.
         let mut typed: Vec<Result<(), SemanticType>> = Vec::with_capacity(columns.len());
@@ -4255,21 +4557,50 @@ impl<'a> Profiler<'a> {
             }
             gated.push(g);
             // The moments ride the same pass for the reason the semantic term
-            // does: seven more accumulators over rows already being scanned. The
-            // exact `count(DISTINCT ...)` is deliberately a second count beside
-            // the estimate above — the tile choice reads the estimate, and the
-            // band draws a number a reader can check against the file.
+            // does: a handful more accumulators over rows already being
+            // scanned. The five quantiles are one term, so the column's values
+            // are buffered once for all of them, and arrive as one text cell
+            // joined by `|`. The exact `count(DISTINCT ...)` is deliberately a
+            // second count beside the estimate above — the tile choice reads
+            // the estimate, and the band draws a number a reader can check
+            // against the file. Skewness is only asked of the values it can
+            // take: DuckDB raises an error, failing the whole profile, for a
+            // NaN, an infinity, or a magnitude past about 1e102.
             let m = profile::is_moment_type(ty);
             if m {
                 selects.push(format!("CAST(avg(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(median(\"{q}\") AS DOUBLE)"));
-                selects.push(format!("CAST(quantile_cont(\"{q}\", 0.75) AS DOUBLE)"));
+                selects.push(format!(
+                    "array_to_string(CAST(quantile_cont(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS DOUBLE[]), '|')"
+                ));
                 selects.push(format!("CAST(stddev_samp(\"{q}\") AS DOUBLE)"));
                 selects.push(format!("CAST(count(DISTINCT \"{q}\") AS BIGINT)"));
                 selects.push(format!("CAST(min(\"{q}\") AS DOUBLE)"));
                 selects.push(format!("CAST(max(\"{q}\") AS DOUBLE)"));
+                selects.push(format!(
+                    "CAST(skewness(CAST(\"{q}\" AS DOUBLE)) FILTER (WHERE isfinite(CAST(\"{q}\" AS DOUBLE)) AND abs(CAST(\"{q}\" AS DOUBLE)) < 1e100) AS DOUBLE)"
+                ));
             }
             momented.push(m);
+            // A date has bounds but no mean, so its receipt is the values the
+            // quantiles land on, one VARCHAR cell holding all five, joined by `|`.
+            let d = g && !m;
+            if d {
+                selects.push(format!(
+                    "array_to_string(CAST(quantile_disc(\"{q}\", [0.05, 0.25, 0.5, 0.75, 0.95]) AS VARCHAR[]), '|')"
+                ));
+            }
+            dated.push(d);
+            // The most frequent value, by `approx_top_k` rather than `mode` or a
+            // count per value: both of those hold the column's distinct values
+            // in memory, and this holds a bounded few. Asking for ten and
+            // keeping the first makes DuckDB track thirty candidates, so a
+            // value over about a thirtieth of the rows is kept; asking for one
+            // tracks three, which only holds a value over a third of them.
+            let t = profile::is_top_type(ty);
+            if t {
+                selects.push(format!("CAST(approx_top_k(\"{q}\", 10)[1] AS VARCHAR)"));
+            }
+            topped.push(t);
             // The semantic pass rides HERE, in the aggregate that is already
             // being issued, rather than in a second scan beside it: FineType's
             // `ft_profile` is a true DuckDB aggregate, so one extra term per
@@ -4312,10 +4643,12 @@ impl<'a> Profiler<'a> {
         let row_count = profile::read_count(&batch, 0);
         let mut out = Vec::with_capacity(columns.len());
         let mut idx = 1usize;
-        for ((((col, ty), &g), &m), asked) in columns
+        for ((((((col, ty), &g), &m), &d), &t), asked) in columns
             .iter()
             .zip(gated.iter())
             .zip(momented.iter())
+            .zip(dated.iter())
+            .zip(topped.iter())
             .zip(typed)
         {
             let non_null = profile::read_count(&batch, idx);
@@ -4333,12 +4666,19 @@ impl<'a> Profiler<'a> {
             };
             let moments = if m {
                 let mean = profile::read_double(&batch, idx);
-                let median = profile::read_double(&batch, idx + 1);
-                let upper_quartile = profile::read_double(&batch, idx + 2);
-                let sd = profile::read_double(&batch, idx + 3);
-                let distinct = profile::read_count(&batch, idx + 4);
-                let lo = profile::read_double(&batch, idx + 5);
-                let hi = profile::read_double(&batch, idx + 6);
+                let quantiles: Vec<Option<f64>> = profile::read_text(&batch, idx + 1)
+                    .map(|cell| cell.split('|').map(|v| v.parse::<f64>().ok()).collect())
+                    .unwrap_or_default();
+                let at = |i: usize| quantiles.get(i).copied().flatten();
+                let (p5, lower_quartile, median, upper_quartile, p95) =
+                    (at(0), at(1), at(2), at(3), at(4));
+                let sd = profile::read_double(&batch, idx + 2);
+                let distinct = profile::read_count(&batch, idx + 3);
+                let lo = profile::read_double(&batch, idx + 4);
+                let hi = profile::read_double(&batch, idx + 5);
+                // Skewness over only the finite values, and never a
+                // non-finite answer a band would have to print.
+                let skew = profile::read_double(&batch, idx + 6).filter(|v| v.is_finite());
                 idx += 7;
                 // An all-null column answers NULL to every one of them, and a
                 // band that printed `mean 0` over it would be inventing a
@@ -4348,6 +4688,10 @@ impl<'a> Profiler<'a> {
                         mean,
                         median,
                         upper_quartile,
+                        p5,
+                        lower_quartile,
+                        p95,
+                        skew,
                         sd,
                         distinct,
                         min,
@@ -4359,6 +4703,30 @@ impl<'a> Profiler<'a> {
                     }),
                     _ => None,
                 }
+            } else {
+                None
+            };
+            let temporal = if d {
+                let cell = profile::read_text(&batch, idx);
+                idx += 1;
+                let parts: Vec<&str> = cell.as_deref().unwrap_or("").split('|').collect();
+                match parts[..] {
+                    [p5, p25, median, p75, p95] => Some(profile::TemporalQuantiles {
+                        p5: p5.to_string(),
+                        p25: p25.to_string(),
+                        median: median.to_string(),
+                        p75: p75.to_string(),
+                        p95: p95.to_string(),
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let top = if t {
+                let cell = profile::read_text(&batch, idx);
+                idx += 1;
+                cell
             } else {
                 None
             };
@@ -4381,6 +4749,8 @@ impl<'a> Profiler<'a> {
                 max,
                 semantic,
                 moments,
+                temporal,
+                top,
             });
         }
         let extras = (idx..idx + extra.len())
@@ -5879,6 +6249,155 @@ plot:
             .expect("a numeric column has moments");
         assert_eq!(m.upper_quartile, Some(75.25));
         assert!((m.median - 50.5).abs() < 1e-12, "median of 1 to 100");
+    }
+
+    /// The tails and the lower quartile ride the aggregate pass and interpolate as the median does, and a symmetric column has no skew.
+    #[test]
+    fn the_profile_carries_p5_p25_p95_and_skew() {
+        let yaml = r#"
+data:
+  t: "SELECT range + 1 AS v FROM range(100)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        let m = cols[0]
+            .moments
+            .as_ref()
+            .expect("a numeric column has moments");
+        assert_eq!(m.p5, Some(5.95));
+        assert_eq!(m.lower_quartile, Some(25.75));
+        assert_eq!(m.p95, Some(95.05));
+        assert!(m.skew.expect("skew is defined").abs() < 1e-9);
+    }
+
+    /// A long right tail reads as positive skew.
+    #[test]
+    fn a_skewed_column_reports_positive_skew() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES (1), (1), (1), (1), (100)) AS x(v)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        let m = cols[0]
+            .moments
+            .as_ref()
+            .expect("a numeric column has moments");
+        assert!(m.skew.expect("skew is defined") > 1.0);
+    }
+
+    /// A date column has no moments, but its quartiles are dates DuckDB renders, picked from the values themselves.
+    #[test]
+    fn a_date_column_carries_its_quartiles_as_dates() {
+        let yaml = r#"
+data:
+  t: "SELECT DATE '2024-01-01' + CAST(range AS INTEGER) AS v FROM range(366)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert!(cols[0].moments.is_none());
+        let t = cols[0]
+            .temporal
+            .as_ref()
+            .expect("a date column has quartiles");
+        assert_eq!(t.median, "2024-07-01");
+        assert_eq!(t.p5, "2024-01-19");
+        assert_eq!(t.p25, "2024-04-01");
+        assert_eq!(t.p75, "2024-10-01");
+        assert_eq!(t.p95, "2024-12-13");
+        assert!(cols[0].top.is_none());
+    }
+
+    /// A text column states its most frequent value, whole when it contains a
+    /// colon, and an all-null one states none.
+    #[test]
+    fn a_text_column_carries_its_most_frequent_value() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES ('a', 'x:y', NULL::VARCHAR), ('b', 'x:y', NULL), ('b', 'z', NULL)) AS x(v, w, n)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols[0].top, Some("b".to_string()));
+        assert_eq!(cols[1].top, Some("x:y".to_string()));
+        assert_eq!(cols[2].top, None);
+        assert!(cols[0].temporal.is_none());
+    }
+
+    /// Skewness is undefined for a NaN, an infinity or a magnitude past what
+    /// DuckDB's accumulator holds, and asking it of one raises an error that
+    /// would fail the whole source. The profile survives them, the ordinary
+    /// column beside them keeps its moments, and a constant column has no skew.
+    #[test]
+    fn a_non_finite_column_does_not_fail_the_profile() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES (1.0, 'NaN'::DOUBLE, 'inf'::DOUBLE, 1e120, 7.0), (2.0, 1.0, 1.0, 1.0, 7.0), (3.0, 2.0, 2.0, 2.0, 7.0), (9.0, 3.0, 4.0, 5.0, 7.0)) AS x(v, nan, inf, big, flat)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: v
+    y: v
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols.len(), 5);
+        let v = cols[0].moments.as_ref().expect("v has moments");
+        assert!((v.mean - 3.75).abs() < 1e-12);
+        assert!((v.median - 2.5).abs() < 1e-12);
+        assert!(v.skew.expect("v has skew") > 0.0);
+        let flat = cols[4].moments.as_ref().expect("flat has moments");
+        assert_eq!(flat.skew, None);
+        for c in &cols[1..4] {
+            if let Some(m) = &c.moments {
+                assert!(m.skew.is_none_or(f64::is_finite), "{}", c.name);
+            }
+        }
     }
 
     /// Mixed types, nulls, gating, __bf_ filter: a source with an
@@ -9850,9 +10369,16 @@ plot:
             Some(selections.as_slice())
         };
         let nav = session.navigation_passes(0);
-        emit_query_sampled(&session.spec, 0, None, selections_ref, &nav, None)
-            .expect("the fixture emits")
-            .sql
+        brightfield_sql::emit::emit_query_sampled(
+            &session.spec,
+            0,
+            None,
+            selections_ref,
+            &nav,
+            None,
+        )
+        .expect("the fixture emits")
+        .sql
     }
 
     /// **The cached answer is the measured answer, bit for bit.**
@@ -10083,5 +10609,20 @@ plot:
             "the second call re-ran statements: {:#?}",
             session.executed_sql()
         );
+    }
+
+    #[test]
+    fn open_in_memory_with_user_agent_sets_duckdb_custom_user_agent() {
+        let conn = open_in_memory_with_user_agent(
+            duckdb::Config::default(),
+            Some("brightfield/0.1.9 (macos-aarch64)"),
+        )
+        .expect("open duckdb with custom_user_agent");
+        let got: String = conn
+            .query_row("SELECT current_setting('custom_user_agent')", [], |row| {
+                row.get(0)
+            })
+            .expect("query custom_user_agent");
+        assert_eq!(got, "brightfield/0.1.9 (macos-aarch64)");
     }
 }

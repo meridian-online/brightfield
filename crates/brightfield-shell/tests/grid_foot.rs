@@ -883,7 +883,7 @@ fn a_field_not_drawn_last_frame_holds_no_keys() {
     assert!(win.doc().grid_foot().holds_keys());
 
     win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Columns);
+        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     win.settle();
     assert!(
         win.doc().foot_drawn().is_none(),
@@ -911,7 +911,7 @@ fn w_and_o_ask_nothing_in_the_columns_layout() {
     let mut win = Window::housing();
     win.press_cell(2, HOUSE_AGE);
     win.app
-        .set_grid_layout(brightfield_shell::app::GridLayout::Columns);
+        .set_grid_layout(brightfield_shell::app::GridLayout::Charts);
     win.settle();
     let collapsed = win.app.rail_is_collapsed(INSPECTOR_RAIL);
     let pane = win.app.inspector_sections().to_vec();
@@ -1036,4 +1036,98 @@ fn esc_with_the_foot_field_open_keeps_the_selection() {
         !win.doc().selection_active(),
         "Esc with no field open kept the selection"
     );
+}
+
+/// **Cmd+Enter in a field of the foot row keeps its text, as Enter does**,
+/// and is not left for the window to read as Run.
+#[test]
+fn cmd_enter_in_the_where_field_keeps_the_condition() {
+    let mut win = Window::housing();
+    win.press_cell(2, HOUSE_AGE);
+    win.key(egui::Key::W);
+    assert!(win.doc().grid_foot().holds_keys(), "`w` opened the field");
+    let (_, condition) = win.asking().expect("the field is asking");
+
+    let command = egui::Modifiers::COMMAND;
+    let raw = egui::RawInput {
+        screen_rect: Some(win.screen),
+        modifiers: command,
+        events: vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: command,
+        }],
+        ..Default::default()
+    };
+    let _ = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+    win.settle();
+
+    assert_eq!(win.asking(), None, "Cmd+Enter left the field asking");
+    assert_eq!(
+        win.doc().grid_view().condition.as_deref(),
+        Some(condition.as_str())
+    );
+    assert!(win.app.carries_unsaved_mark());
+    assert!(win.doc().foot_drawn().unwrap().where_dot);
+}
+
+/// **A press on the `order by` field opens it for typing**, as a press on
+/// `where` opens that one, with no key on the grid's cursor first.
+#[test]
+fn a_press_on_the_order_by_field_opens_it() {
+    let mut win = Window::housing();
+    let band = win.doc().foot_drawn().expect("the band drew").rect;
+    let mut texts = Vec::new();
+    for shape in &win.shapes {
+        collect_text(shape, &mut texts);
+    }
+    let word = texts
+        .into_iter()
+        .find(|(pos, text)| text == "order by" && band.contains(*pos + egui::vec2(1.0, 1.0)))
+        .map(|(pos, _)| pos)
+        .expect("the band drew the field's word");
+    // Past the word, inside the field after it.
+    let at = egui::pos2(word.x + 110.0, band.center().y);
+    win.run(vec![egui::Event::PointerMoved(at)]);
+    win.run(vec![button(at, true), button(at, false)]);
+    win.settle();
+
+    assert_eq!(win.asking(), Some((FootField::OrderBy, String::new())));
+    win.type_text("house_age desc");
+    win.key(egui::Key::Enter);
+    assert_eq!(win.asking(), None);
+    assert_eq!(
+        win.doc().grid_view().order.as_deref(),
+        Some("house_age desc")
+    );
+    assert!(win.doc().foot_drawn().unwrap().order_dot);
+}
+
+/// **A press on the field beside the one being edited opens that one**, and
+/// the first goes back as Esc puts it.
+#[test]
+fn a_press_on_order_by_while_where_is_edited_moves_to_it() {
+    let mut win = Window::housing();
+    win.press_cell(2, HOUSE_AGE);
+    win.key(egui::Key::W);
+    assert!(matches!(win.asking(), Some((FootField::Where, _))));
+    let band = win.doc().foot_drawn().expect("the band drew").rect;
+    let mut texts = Vec::new();
+    for shape in &win.shapes {
+        collect_text(shape, &mut texts);
+    }
+    let word = texts
+        .into_iter()
+        .find(|(pos, text)| text == "order by" && band.contains(*pos + egui::vec2(1.0, 1.0)))
+        .map(|(pos, _)| pos)
+        .expect("the band drew the field's word");
+    let at = egui::pos2(word.x + 110.0, band.center().y);
+    win.run(vec![egui::Event::PointerMoved(at)]);
+    win.run(vec![button(at, true), button(at, false)]);
+    win.settle();
+
+    assert_eq!(win.asking(), Some((FootField::OrderBy, String::new())));
+    assert_eq!(win.doc().grid_view().condition, None);
 }

@@ -72,10 +72,12 @@
 //! consumes. The `./` prefix is what makes the entry path-like, and the SQL
 //! spells the file the same way so both resolve to one node.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use brightfield_engine::ColumnProfile;
+use brightfield_engine::semantic::TypeSourceSpec;
+use brightfield_engine::{ColumnProfile, LoadOptions};
 use brightfield_protocol::graph::AssetId;
 
 use crate::dashboard::{ChosenBy, Dashboard};
@@ -137,7 +139,7 @@ pub struct ColumnFacts {
     ///
     /// Independent of [`Self::paired`], which narrows to the map's own entry:
     /// this stays `true` on the pair's own histogram entries too, so
-    /// [`crate::column_header::glyph_for`] can draw the degree glyph on a
+    /// [`crate::column_header::glyph_for`] can draw the coordinate glyph on a
     /// coordinate column's own row without depending on where the joint tile
     /// falls in [`crate::dashboard::Dashboard::tiles`] — a position this
     /// module's own per-column lookup used to search by, and searching is what
@@ -227,6 +229,18 @@ pub struct OneStepProtocol {
     /// pane: a table's or a join's. Each keeps its chart apart from the Protocol's own panel
     /// ([`Self::chart_file`]). `None` for a file opened as itself.
     pub model_grid: Option<ModelGrid>,
+    /// Whether the file is the copy of a table the last run made in a Protocol Brightfield did
+    /// not make, opened from that Protocol's graph. The folder's manifest is its author's: it is
+    /// read through arc ([`crate::protocol::load_protocol_through_arc`]), Save leaves it as it
+    /// stands ([`Self::save_to`]), and a step is added to it by arc's recording
+    /// (`a_trusted_hand_written_protocol_takes_a_new_step_through_arc` in
+    /// `tests/open_hand_written.rs`).
+    pub through_arc: bool,
+    /// Where FineType's semantic answers came from when the opening file was profiled. Carried into
+    /// ran step table sessions so opened step tables preserve the same FineType labels.
+    pub type_source: Option<TypeSourceSpec>,
+    /// DuckDB extension directory passed alongside [`Self::type_source`].
+    pub extension_directory: Option<PathBuf>,
 }
 
 /// Which of a model's rows a grid opened from the model pane copies.
@@ -239,12 +253,29 @@ pub enum ModelGrid {
 }
 
 impl OneStepProtocol {
-    /// **The chart file a Save of this Protocol's chart writes**, and an open
-    /// reads back: the panel file for its name, or, for rows opened from the
-    /// model, the table's own file under `panels/tables/` or the join's under
-    /// `panels/joins/`.
+    /// **The file a Save of this Protocol's chart writes**, and an open reads
+    /// back first: the dashboard for its name under `dashboards/`, or, for rows
+    /// opened from the model, the table's own file under `dashboards/tables/` or
+    /// the join's under `dashboards/joins/`. For the table the file opened as,
+    /// that is the very file the folder reader passes over, so it is never read
+    /// as a second node.
     #[must_use]
     pub fn chart_file(&self) -> PathBuf {
+        use brightfield_model::panel_capture::{
+            dashboard_file, join_dashboard_file, table_dashboard_file,
+        };
+        match self.model_grid {
+            Some(ModelGrid::Join) => join_dashboard_file(&self.dir, &self.name),
+            Some(ModelGrid::Table) => table_dashboard_file(&self.dir, &self.name),
+            None => dashboard_file(&self.dir, &self.name),
+        }
+    }
+
+    /// **Where a Protocol saved before `dashboards/` kept the same chart**:
+    /// under `panels/`, by the same match [`Self::chart_file`] makes. An open
+    /// reads it when [`Self::chart_file`] is not there; a Save never writes it.
+    #[must_use]
+    pub fn older_chart_file(&self) -> PathBuf {
         use brightfield_model::panel_capture::{join_panel_file, panel_file, table_panel_file};
         match self.model_grid {
             Some(ModelGrid::Join) => join_panel_file(&self.dir, &self.name),
@@ -285,6 +316,9 @@ impl OneStepProtocol {
             dir,
             spelled,
             model_grid: None,
+            through_arc: false,
+            type_source: LoadOptions::packaged().type_source,
+            extension_directory: None,
         }
     }
 
@@ -370,11 +404,12 @@ impl OneStepProtocol {
         &self,
         typed: &[crate::typed_sql::TypedStep],
     ) -> Result<ProtocolInputs, String> {
-        let mut inputs = self.folder_inputs(typed)?;
+        let (mut inputs, disk_sql) = self.folder_inputs_with_sql(typed)?;
         // By the name the folder's manifest declares, which a run records: this file's own name,
         // unless it is the grid copy in an own-files Protocol named otherwise.
         let protocol = inputs.protocol.clone();
         inputs.adopt_newest_run(&self.dir, &protocol);
+        inputs.mark_stale_edits(&disk_sql);
         Ok(inputs)
     }
 
@@ -389,12 +424,19 @@ impl OneStepProtocol {
     /// this file opens as its one step. A manifest of this file whose
     /// generated steps will not read opens as the one step too, with
     /// [`ProtocolInputs::folder_refused`] saying which step and why.
-    fn folder_inputs(
+    fn folder_inputs_with_sql(
         &self,
         typed: &[crate::typed_sql::TypedStep],
-    ) -> Result<ProtocolInputs, String> {
+    ) -> Result<(ProtocolInputs, BTreeMap<String, String>), String> {
         use crate::generated::{GeneratedProtocol, StepEffect};
+        if self.through_arc {
+            return self.inputs_through_arc(typed);
+        }
         let (mut manifest, mut sources, mut generated, folder_refused) = self.declared()?;
+        let disk_sql: BTreeMap<String, String> = sources
+            .iter()
+            .filter_map(|(name, res)| res.as_ref().ok().map(|sql| (name.clone(), sql.clone())))
+            .collect();
         // A SQL step arc recorded stands on what it reads, as a typed one's
         // does below, whatever DuckDB syntax its statement is in: the graph is
         // handed its lineage model rather than the model on disk. So does a
@@ -427,13 +469,63 @@ impl OneStepProtocol {
         // Spelled against the manifest's name, as the graph spells the table: this file's own
         // name, unless it is the grid copy in an own-files Protocol named otherwise.
         inputs.hold_table(format!("asset.{}.{}", manifest.name, self.name));
+        inputs.add_chart_files(&crate::chart_files::chart_files_in(
+            &self.dir,
+            Some(&self.name),
+        ));
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());
         inputs.generated = generated;
         inputs.folder_refused = folder_refused;
         inputs.typed = typed.iter().map(|t| (t.name.clone(), t.rows)).collect();
-        Ok(inputs)
+        Ok((inputs, disk_sql))
+    }
+
+    /// [`Self::folder_inputs_with_sql`] for the copy of a table in a Protocol Brightfield did not
+    /// make ([`Self::through_arc`]): the folder's manifest as arc reads it, with `typed` after
+    /// its steps, holding this file's table, columns and source.
+    ///
+    /// The steps arc recorded from this table's grid are its generated steps
+    /// ([`crate::generated::generated_protocol_of_hand_written_table`]), so each is previewed
+    /// and read back as in a Protocol Brightfield made. Every other step is its author's, and
+    /// is drawn from arc's reading alone.
+    ///
+    /// # Errors
+    ///
+    /// arc's words when it refuses the folder's manifest.
+    fn inputs_through_arc(
+        &self,
+        typed: &[crate::typed_sql::TypedStep],
+    ) -> Result<(ProtocolInputs, BTreeMap<String, String>), String> {
+        use crate::generated::GeneratedProtocol;
+        let mut inputs = crate::protocol::load_protocol_through_arc_with_typed(
+            &self.dir,
+            crate::run::reading_duckdb().as_deref(),
+            typed,
+        )?;
+        let manifest = arc::spec::Manifest::load(&self.dir).map_err(|e| e.to_string())?;
+        let mut generated =
+            crate::generated::generated_protocol_of_hand_written_table(&manifest, &self.dir, self);
+        if !typed.is_empty() {
+            let steps = &mut generated
+                .get_or_insert_with(|| GeneratedProtocol {
+                    data: self.data.clone(),
+                    dir: self.dir.clone(),
+                    root_table: self.name.clone(),
+                    steps: Vec::new(),
+                })
+                .steps;
+            steps.extend(typed.iter().map(crate::typed_sql::TypedStep::as_generated));
+        }
+        inputs.hold_table(format!("asset.{}.{}", manifest.name, self.name));
+        inputs.columns.clone_from(&self.columns);
+        inputs.tiles.clone_from(&self.tiles);
+        inputs.source = Some(self.clone());
+        inputs.generated = generated;
+        // No model's text is compared with the run's: this route marks no step edited, with a
+        // table held or without one.
+        Ok((inputs, BTreeMap::new()))
     }
 
     /// The manifest the folder declares for this file, its models' text by
@@ -539,6 +631,10 @@ impl OneStepProtocol {
     /// refused here rather than written. Either refusal leaves the directory
     /// untouched.
     ///
+    /// **The copy of a table in a Protocol Brightfield did not make is left to arc**
+    /// ([`Self::through_arc`]): its manifest is answered as it stands, and a Save records the
+    /// pending work into it through arc.
+    ///
     /// **The two files are written only while they are this module's**: when
     /// the folder has no manifest, or its manifest still holds one step. A
     /// manifest of more steps whose load is this file's own and whose later
@@ -558,6 +654,11 @@ impl OneStepProtocol {
     /// is another Protocol's, or if the directory or either file cannot be
     /// written. Each carries the reason.
     pub fn save_to(&self, dir: &Path) -> Result<PathBuf, String> {
+        // A table of a Protocol Brightfield did not make: the manifest is its author's, and a
+        // step is added to it by arc's recording alone.
+        if self.through_arc {
+            return Ok(Self::manifest_path_in(dir));
+        }
         brightfield_protocol::parse_manifest_str(&self.manifest)
             .map_err(|e| format!("the spec brightfield wrote will not load: {e}"))?;
         let degrades = self.inputs()?.degrade_report();
@@ -611,7 +712,7 @@ type Declared = (
 /// model is at `models/typed/<name>.sql`, a path no file is written at, since
 /// the graph is handed the model's text. Built through YAML because arc's
 /// `Step` has no other way to be made with its other fields at their defaults.
-fn typed_manifest_step(name: &str) -> Result<brightfield_protocol::Step, String> {
+pub(crate) fn typed_manifest_step(name: &str) -> Result<brightfield_protocol::Step, String> {
     let mut step = serde_yaml::Mapping::new();
     step.insert("name".into(), name.into());
     step.insert("sql".into(), format!("models/typed/{name}.sql").into());
@@ -902,7 +1003,7 @@ fn yaml_quoted(value: &str) -> String {
 /// and no pairing, not the map's — which is a different question, about the
 /// *tile*, not the *column*, and [`tiles_in_plot_order`] answers it directly
 /// through [`build_facts`] rather than through [`facts_for`].
-fn facts(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
+pub(crate) fn facts(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
     columns.iter().map(|p| facts_for(p, dashboard)).collect()
 }
 
@@ -955,6 +1056,15 @@ fn is_coordinate(profile: &ColumnProfile, dashboard: &Dashboard) -> bool {
     })
 }
 
+fn usable_label(profile: &ColumnProfile) -> Option<String> {
+    profile
+        .semantic
+        .is_usable()
+        .then(|| profile.semantic.label())
+        .flatten()
+        .map(str::to_string)
+}
+
 /// The label, the reason and the pairing `tile` gives `profile` — the match
 /// [`facts_for`] used to run inline, now shared with `tiles_in_plot_order`,
 /// which already holds the exact tile a plot-order entry is of and has no
@@ -987,14 +1097,10 @@ fn label_because_paired(
             // The label is this column's own, not the pair's: a pair found by
             // its labels has `geography.coordinate.longitude` on one side and
             // `…latitude` on the other, and the rail draws each row its own.
-            (
-                profile.semantic.label().map(str::to_string),
-                because,
-                Some(other),
-            )
+            (usable_label(profile), because, Some(other))
         }
         None => (
-            profile.semantic.label().map(str::to_string),
+            usable_label(profile),
             dashboard
                 .omitted()
                 .iter()
@@ -1045,7 +1151,7 @@ fn build_facts(
 /// so, and it is shown as an unlabelled column is.
 #[must_use]
 pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
-    let label = profile.semantic.label().map(str::to_string);
+    let label = usable_label(profile);
     let leaf = label.as_deref().map_or_else(
         || profile.type_name.clone(),
         |l| l.rsplit('.').next().unwrap_or(l).to_string(),
@@ -1108,7 +1214,10 @@ pub fn header_name(name: &str, unit: Option<&str>) -> String {
 /// reads the kind back;
 /// `a_coordinate_columns_own_histogram_reports_its_own_reason_and_no_pair`
 /// below reads `because` and `paired`.
-fn tiles_in_plot_order(columns: &[ColumnProfile], dashboard: &Dashboard) -> Vec<ColumnFacts> {
+pub(crate) fn tiles_in_plot_order(
+    columns: &[ColumnProfile],
+    dashboard: &Dashboard,
+) -> Vec<ColumnFacts> {
     dashboard
         .plot_order()
         .into_iter()
@@ -1249,6 +1358,8 @@ mod tests {
             min: None,
             max: None,
             semantic: brightfield_engine::SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         }
     }
@@ -1349,10 +1460,40 @@ mod tests {
                 .expect("latitude keeps its own histogram beside the map");
             assert_eq!(
                 crate::column_header::glyph_for(latitude_row),
-                "\u{b0}",
-                "latitude's own row drew glyph {:?} instead of the degree sign",
+                crate::type_glyph::Glyph::Icon(meridian_egui::icons::CURRENT_LOCATION),
+                "latitude's own row drew glyph {:?} instead of the coordinate glyph",
                 crate::column_header::glyph_for(latitude_row)
             );
         }
+    }
+
+    #[test]
+    fn unusable_semantic_label_stays_off_facts_and_falls_back_to_storage() {
+        let profile = ColumnProfile {
+            name: "bad_date".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 9,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::Unusable {
+                label: "datetime.date.iso".to_owned(),
+                confidence: 0.95,
+                checked: 10,
+                failed: 8,
+                first_failure: Some("not a date".to_owned()),
+            },
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        let facts = facts_of_column(&profile);
+        assert_eq!(facts.label, None);
+        assert_eq!(facts.leaf, "VARCHAR");
+        assert_eq!(
+            crate::column_header::glyph_for(&facts),
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
+        );
     }
 }

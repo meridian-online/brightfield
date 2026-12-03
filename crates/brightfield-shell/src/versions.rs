@@ -577,6 +577,8 @@ pub struct Row {
     /// Whether this machine's store holds the version's text, so it can be
     /// drawn and stepped back to.
     pub on_this_machine: bool,
+    /// The chart file the store recorded the version under: the source's file, or its older one.
+    pub file: PathBuf,
 }
 
 /// Where the versions are read from: the store, and the chart file whose
@@ -587,6 +589,9 @@ pub struct Source {
     pub store: HistoryStore,
     /// The chart file, as the store keys its versions.
     pub file: PathBuf,
+    /// The older `panels/` chart file of a Protocol an earlier build saved, whose versions are
+    /// listed with the chart file's. `None` when there is no such file.
+    pub older: Option<PathBuf>,
     /// The Protocol's folder, which the head line names the file relative to.
     pub dir: PathBuf,
 }
@@ -770,9 +775,14 @@ impl Versions {
         // The chart's own text: the steps a close without saving carried after it are the
         // version's to list, not the chart's, and a step back that kept them would write them
         // into the chart file on the next Save.
+        let recorded_under = match &self.listing {
+            Listing::Listed { rows, .. } => rows.iter().find(|row| row.id == id).map(|r| &r.file),
+            _ => None,
+        }
+        .unwrap_or(&source.file);
         source
             .store
-            .read_version(&source.file, id)
+            .read_version(recorded_under, id)
             .map(|text| brightfield_protocol::without_pending_steps(&text))
             .map_err(|e| e.reason().to_string())
     }
@@ -884,8 +894,21 @@ impl Versions {
         let Some(source) = &self.source else {
             return Listing::NoSource;
         };
-        let list = match source.store.versions(&source.file) {
-            Ok(list) => list,
+        // The versions recorded under the chart file and, when an earlier build saved the chart
+        // under `panels/`, under that file too: one history for one chart.
+        let older = source
+            .older
+            .as_ref()
+            .and_then(|file| Some((file, source.store.versions(file).ok()?)));
+        let (mut kept_versions, bound, folder) = match source.store.versions(&source.file) {
+            Ok(list) => (
+                list.versions
+                    .into_iter()
+                    .map(|v| (source.file.clone(), v))
+                    .collect::<Vec<_>>(),
+                list.bound,
+                list.folder,
+            ),
             Err(e) => {
                 // The chart file's folder is made by its first Save, or by a
                 // close without saving, so before either the store cannot read
@@ -895,19 +918,26 @@ impl Versions {
                     .file
                     .parent()
                     .is_some_and(|folder| !folder.as_os_str().is_empty() && !folder.exists());
-                if unmade && source.store.open().is_ok() {
-                    return Listing::Empty;
+                if !(unmade && source.store.open().is_ok()) {
+                    return Listing::Failed(e.reason().to_string());
                 }
-                return Listing::Failed(e.reason().to_string());
+                match &older {
+                    Some((_, list)) => (Vec::new(), list.bound, list.folder.clone()),
+                    None => return Listing::Empty,
+                }
             }
         };
-        if list.versions.is_empty() {
+        if let Some((file, list)) = older {
+            kept_versions.extend(list.versions.into_iter().map(|v| (file.clone(), v)));
+        }
+        if kept_versions.is_empty() {
             return Listing::Empty;
         }
-        let rows = list
-            .versions
+        // Newest first, across both files; the sort is stable, so versions of one time keep their order.
+        kept_versions.sort_by_key(|(_, v)| std::cmp::Reverse(v.at));
+        let rows = kept_versions
             .iter()
-            .map(|v| Row {
+            .map(|(file, v)| Row {
                 id: v.id.clone(),
                 at: v.at,
                 recorded: v.kind,
@@ -920,6 +950,7 @@ impl Versions {
                     NOT_ON_THIS_MACHINE.to_string()
                 },
                 on_this_machine: v.on_this_machine,
+                file: file.clone(),
             })
             .collect();
         let file = source
@@ -927,12 +958,12 @@ impl Versions {
             .strip_prefix(&source.dir)
             .unwrap_or(&source.file)
             .display();
-        let kept = list.kept();
+        let kept = kept_versions.len();
         let head = format!(
             "{file} \u{b7} {kept} {} kept of {} \u{b7} the oldest is dropped first \u{b7} kept in {}, outside the data folder",
             if kept == 1 { "version" } else { "versions" },
-            list.bound,
-            tilde(&list.folder, self.home.as_deref()),
+            bound,
+            tilde(&folder, self.home.as_deref()),
         );
         Listing::Listed { head, rows }
     }

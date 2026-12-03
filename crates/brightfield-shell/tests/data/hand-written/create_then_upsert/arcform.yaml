@@ -1,0 +1,10 @@
+name: create-then-upsert
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: create_orders
+    sql: models/create_orders.sql
+    description: Create the orders table with a primary key
+  - name: upsert_orders
+    sql: models/upsert_orders.sql
+    description: Upsert rows from the orders CSV into the orders table

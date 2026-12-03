@@ -462,7 +462,7 @@ fn model(folder: &Path, name: &str) -> String {
 
 /// The chart the Save wrote reads the load's table, and no generated step.
 fn saved_chart_reads_the_load(folder: &Path) {
-    let chart = std::fs::read_to_string(folder.join("panels").join(format!("{ROOT}.yaml")))
+    let chart = std::fs::read_to_string(folder.join("dashboards").join(format!("{ROOT}.yaml")))
         .expect("the chart file was written");
     assert!(chart.contains(ROOT), "{chart}");
     assert!(
@@ -507,7 +507,7 @@ fn filter_from_the_cursor_end_to_end() {
         .expect("arc's filter-rows takes `where`");
     let drawn = win.until_rail_draws(&where_.description);
     for expected in [
-        "filter-rows",
+        "Filter rows",
         ROOT,
         "house_age",
         "where",
@@ -663,7 +663,7 @@ fn order_from_the_cursor_end_to_end() {
         .expect("arc's sort-rows takes `order_by`");
     let drawn = win.until_rail_draws(&order_by.description);
     for expected in [
-        "sort-rows",
+        "Sort rows",
         ROOT,
         "median_income",
         "order_by",

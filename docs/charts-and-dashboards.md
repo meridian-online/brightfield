@@ -1,0 +1,111 @@
+# Charts, dashboards and the suggestion four-square
+
+A chart is a node of the Protocol graph with a file of its own, and a dashboard is a node that arranges charts by name. This doc covers where those files live, what Chart does over a table or view, and how a new chart starts from the suggestion four-square and becomes a file. Read it before changing chart or dashboard nodes, the `charts/` or `dashboards/` folders, the Chart activity or the Which chart sheet, New chart, drafts, Save of a chart, Rename chart, or the preview run that gives a node its rows.
+
+## What a chart and a dashboard are
+
+- **A chart** is a Mosaic spec holding one plot, saved as `charts/<name>.yaml` in the Protocol's folder. Its node id is `chart.<protocol>.<slug>`. It is a spine row under each table or view its `data:` block reads. The graph has one edge from each such table, since a plot's marks may each read a different table.
+- **A dashboard** arranges charts by name, and may also hold plots written into its own file. It is saved as `dashboards/<name>.yaml`, with node id `dashboard.<protocol>.<slug>`. Its edges run from each chart it names, and from each table that one of its own plots reads.
+- **Why chart and dashboard nodes.** Hugh's reason, when he approved the design: "Yes, that matches how I see analysts working". A chart is something an explorer makes about one result. A dashboard is where several such charts are put together.
+- **The folders.** Hugh's view of the split: "Yes, that split makes sense". `panels/` is kept free for the Panel, which is a dashboard that ends in an action.
+- **Reading back.** When a Protocol opens, Brightfield reads `charts/` and `dashboards/` itself and adds a node for each file, without waiting on arc.
+- **Older Protocols.** A Protocol whose `panels/` holds an agent's files still opens in the panel-tile window, and Brightfield never moves those files. A `panels/<name>.yaml` that Brightfield saved before this change is still read as that Protocol's dashboard, so it does not open in tile mode.
+- **Tables by name.** A saved chart reads the Protocol's tables by name, as agent panels read the run's tables, never by an absolute path to a copy. That keeps the file portable and lets it survive a rerun, and it is something arc can check. When Save writes a chart, it strips the rows entry the window added to draw it. Tables read only inside a SQL `data:` entry count as read too (`protocol_panels::query_tables`). The scan skips string literals, comments, a `FROM` inside a function call such as `EXTRACT(year FROM d)`, and names the query defines with `WITH`. Every consumer also ignores any name that is not a table or view the Protocol holds.
+- **The generated dashboard.** It exists only for the table the file opened as, and a data file still opens on it. Saving it writes `dashboards/<table>.yaml`, whose id is the same as the generated one, so it comes back as the same node on reopen. Its tables and joins copies go to `dashboards/tables/` and `dashboards/joins/`. Moving to another node adds no generated dashboard there.
+- **What the generated dashboard leaves out.** Each column gets one tile or one reason for having none, and the reasons are written into the spec as comments. A column with no values, one value, an identifying label, or text too wide to rank has no tile. Nor does an integer column that numbers the rows: whole numbers in an unbroken run, one to a row, as a row id is. Its histogram is a flat block, and as the file's first column it would take the largest pane. The test reads the column's profile: an integer type, a run from minimum to maximum exactly as long as the rows that hold a value, and a distinct count within a tenth of that (the profile's distinct count is approximate). An id with gaps is not caught, because a profile cannot tell it from a measure that never repeats.
+- **A true/false column** is ranked like any other category. Its two values are a band on a positional axis, so a bar over a `BOOLEAN` column draws, in a generated dashboard and in a written spec alike.
+
+## How a dashboard names a chart
+
+Mosaic has no include, so Brightfield's composer does the work.
+
+- A layout entry `chart: <name>` may stand anywhere a component may, including inside `hconcat:` or `vconcat:`.
+- Before parsing, `dashboard_file::resolve` replaces each such entry with the named chart's root component, and merges the chart's `data:` and `params:` into the dashboard's. On a clash, the dashboard's own entries win.
+- A missing chart draws as a one-mark text plot that reads *No chart named <name> in charts/.*
+- Plots that come from named charts draw and cross-filter, but take no shelf edits. The shelf reads an inline plot only.
+- What resolve drops: a named chart's `config` and `plotDefaults`. A relative `file:` in a named chart is resolved against the dashboard's folder.
+
+## Chart over any table or view
+
+The Chart activity works over any table or view node:
+
+| What reads the node | What Chart does |
+|---|---|
+| Nothing | Opens a new draft on the suggestion four-square. |
+| One chart or dashboard | Opens it, as before. |
+| Several | Raises the Which chart sheet, listing each reader by name and kind. The generated dashboard's row reads `<table> · dashboard`, and *New chart* is always the last row. |
+
+- `ProtocolModel::charts_reading` lists both chart and dashboard nodes, whether they read the table directly or through a chart. Its order is the graph's edge order.
+- Opening a saved chart or dashboard reads it through `dashboard_file::DrawnOver`. That resolves its `chart:` entries, points the held table's name at the held rows, and reads any other table from the last run. The same binding serves the file watcher's re-read after an outside edit and the Versions panel's view of an older version, so the three cannot drift apart. The re-read happens only while the chart holds no unsaved work.
+- An opened saved chart draws beside its rows in the split, and its edits save into its own file.
+- Chart and New chart are greyed with a sentence when they can do nothing. That happens over the model pane, over panel tiles, and over another node of a Protocol that has no folder yet: *Save the Protocol to chart this node.*
+- **New chart** (`new-chart`, ⌥⌘N, global) opens the editor and the suggestion four-square over the table or view in focus, whether or not anything reads it. Its scores are 3/4/3 for frequency, mnemonic and convention. ⌥⌘N needs a check on a real keyboard, since a dead-key layout could take the chord first.
+
+## The window moves to the node in focus
+
+The window holds one table and one chart document at a time.
+
+- When Chart or Grid is used over a node the window does not hold, that node becomes the held one. Its rows come from the Protocol's last run, and going back reloads the earlier node from its file. Hugh chose this over holding several nodes live: it is the smallest change to a window built around one table and one chart, and the other approach can be built on top of it later.
+- Every route goes through one door: the canvas latch at the grid branch starts `move_to_node`. Places, ⌘P, spine rows, the graph chip and the activity keys all pass through it. So does the leave question below.
+
+## The preview run and the sample
+
+When no run has reached the node, Brightfield runs the Protocol on its own as a preview run (`run::mark_preview`). It runs the whole Protocol, because `arc run` takes no target. While it runs, the pane reads *Running the Protocol to show <label>…*.
+
+Hugh asked for one exception, for a step that would fetch from the network: "fetch 1,000 rows instead of showing nothing? That's what we'd do with a grid view". A preview never fetches a whole source unasked.
+
+- **A needed fetch.** When a step the node needs would fetch from the network and its output is not on disk, Brightfield works on a scratch copy of the Protocol. There it writes the first 1,000 rows of that source, read through DuckDB with `LIMIT 1000` and chosen by extension (CSV, Parquet or JSON). It drops the fetch steps, runs arc in the copy, and reads the node's rows from it. The pane says the rows are a sample, and its *Run in full* control starts the explorer's own whole run.
+- **A source that cannot be sampled.** A source in another format, a zip for example, is offered *Run in full*, with the sentence *<source> is not rows Brightfield can sample; a full run fetches it.*
+- **Other fetches.** When the Protocol has network steps the node does not need, the preview runs in a scratch copy with those steps removed, so they are not fetched either. A Protocol that fetches nothing is previewed in place.
+- **Writes stay in the scratch copy.** A sample whose `db:` or `out:` points outside the folder is refused. The copy leaves out `.git`, databases and fetched files, and does not follow symlinks.
+
+## The suggestion four-square
+
+A new chart opens the chart editor with a live shelf above, and the four-square in the empty chart area below. Hugh's direction was that "the starter dashboard is useful but it does assume a lot". The four-square shows "any time someone wants to create a new chart - regardless of if one already exists".
+
+- **The cells.** Cells 1 to 3 are the first three chart kinds from `chart_kinds::registry()` that apply to the node's columns, in the registry's order of preference. Each is bound as the first-look chooser would bind it. Cell 4 is the dashboard generated for the node, drawn small.
+- **How the cells draw.** Each cell draws live on the canvas through `present_keyed`. It is composed at the cell's size, composed again once that size settles, and cached by node and size.
+- **A cell with no kind.** When fewer than three kinds apply, an unfilled cell takes the next kind in order that does not apply, and reads *<description>: <bind error>*. A cell is never blank.
+- **Binding.** Each cell's spec is bound to the node's table by name (`chart_kinds::rebind_source`). A derived suggestion's SQL entry is named `<table>_derived` and reads `FROM "<table>"`, so no suggestion reads the opened file's name.
+- **The shelf works from the start.** It is usable before any cell is picked, so an explorer can build from columns without picking. No suggestion needs typing before it shows.
+
+## Drafts
+
+- **Making a draft.** Picking a chart cell makes a draft chart: its plot goes on the shelf and the four-square gives way. The dashboard cell makes a draft dashboard. A draft is a place, with the tab `<draft name> · Chart` and the dirty dot once something is picked.
+- **The draft's name.** It is `<node label>_<kind id>`, or `<node label>_dashboard`, slugged. `_2`, `_3` and so on are added until no file in the folder has the name and, for a dashboard, no table or view label matches it, ignoring case. One helper works out the file a draft's Save would write. The leave question names that file, and a draft kept as a version is filed under it.
+- **When a draft is unsaved.** A draft with no cell picked and no column put is not unsaved work, and leaves without asking. Once a cell is picked or a column lands, the pane reads Edited until Cmd+S.
+- **Saving.** Cmd+S writes `charts/<name>.yaml` or `dashboards/<name>.yaml` in the Protocol's folder, saving the Protocol first when it has no folder. It then adds the node to the graph and the spine, and the node holds the canvas. Save never writes to `panels/`. In the App Store edition with no Protocols folder granted, a draft's Save waits on that folder's panel.
+- **Leaving asks first.** Leaving includes moving to another node, opening another chart, closing the draft's place and closing the window. Each goes through the close question whenever the window holds any unsaved work: draft edits, edits to the held dashboard, typed statements, an unrecorded grid view or removed steps. Keep editing puts back what the canvas held. A draft whose node disappears on a relayout is kept as a version, and a toast says so.
+
+## Rename chart
+
+Rename chart (`rename-chart`, ⇧F2, File menu) renames a draft, or a saved chart or dashboard file other than the opened table's own. It needs `Condition::ChartToRename`: *Rename chart needs a new or saved chart on the canvas.*
+
+The plain Protocol rename path renames only the Protocol's folder, which is why this verb exists. A rename does three things:
+
+- It moves the file.
+- It rewrites each `chart: <old>` entry in `dashboards/`, including one with a trailing comment.
+- It updates the held node.
+
+A dashboard it cannot rewrite is named in a warning, and the window still follows the moved file. That covers a flow entry like `{chart: a}`, an unreadable file and a failed write. A rename that changes only letter case goes ahead on a case-insensitive disk, but never overwrites a separate file that differs only in case.
+
+egui's key match would let a Shift through, so F2's handler refuses a shifted press, which leaves ⇧F2 to Rename chart. Check this on a real keyboard as well.
+
+## Standalone chart files (no Protocol behind them)
+
+A bare Mosaic `.yaml` spec opened directly (such as `examples/scatter.yaml` or `examples/dashboard.yaml` via the command line or `open_protocol_path`) holds no Protocol, no spine rows, and no table node (`CanvasHolds::Chart`). Hugh ruled on 2026-12-01 that live standalone charts still get their rows on the canvas on demand through Split (`⌘\`) because peeking at the data behind a chart is a much better first-hour experience than refusing it, and because `LiveDashboard` already holds the spec's tables live in DuckDB without synthesising a Protocol on open.
+
+- **On open:** A standalone chart opens as one chart pane (`split_open = false`, `canvas_panes().panes` empty), keeping authored specs and baselines unchanged. Protocol windows (including multi-step Protocols that open on the graph) still start with `split_open = true`.
+- **On Split (`⌘\`, menus, command palette, or the grid pane's toggle):** When the standalone chart holds a live query session (`charts.doc.is_live()`), Split opens two panes with the same draggable divider (`canvas_pane_rects` / `drag_canvas_split`): the chart pane unchanged on the left (`draw_canvas_chart_pane`, preserving multi-plot specs with no shelf band), and the live `Data` grid on the right (`draw_canvas_standalone_split` at compact density, with brush cross-filtering, column resize, off-screen column readout, and the `where` / `order by` foot row).
+- **Closing the split:** Pressing Split again from either pane closes the grid back to the chart alone, moves `Workspace` focus off `DATA` back to `CHART`, and cancels any open foot-row prompt, since a standalone chart has no table node or Chart switcher to return from a lone grid.
+- **Boundaries kept:** Non-live (one-shot / still) standalone charts continue to refuse Split with `SPLIT_NEEDS`. No Protocol or spine nodes are synthesised on open, multi-table specs tabulate `LiveDashboard::rows_mark`, and Protocol-only commands (`Grid` `⌘⌥G`, `Save`, `Run`, `arc` operations) stay unavailable.
+
+## Not done here
+
+- Adding a saved chart to a dashboard is its own command.
+- Holding several nodes live at once.
+- arc's side of the folders.
+- Moving an existing `panels/` folder.
+- A layer from another table on one chart.
+- The Panel.
+- A click on a saved chart's spine row or place does not open it yet. Chart, the Which chart sheet and New chart do.

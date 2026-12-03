@@ -97,7 +97,7 @@ struct Window {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder, where Save writes `arcform.yaml` and `panels/`.
+    /// The data file's folder, where Save writes `arcform.yaml` and `dashboards/`.
     folder: PathBuf,
     /// The text the frame before drew.
     texts: Vec<text_ink::DrawnText>,
@@ -496,10 +496,10 @@ impl Window {
         self.settle();
     }
 
-    /// The chart file Save wrote under `panels/`, as text.
+    /// The chart file Save wrote under `dashboards/`, as text.
     fn chart_text(&self) -> String {
-        let chart = std::fs::read_dir(self.folder.join("panels"))
-            .expect("Save wrote a panels folder")
+        let chart = std::fs::read_dir(self.folder.join("dashboards"))
+            .expect("Save wrote a dashboards folder")
             .filter_map(Result::ok)
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|e| e == "yaml"))
@@ -1508,7 +1508,7 @@ fn saved_and_opened_again_the_scale_domain_and_legend_hold() {
                     .expect("the reopened chart is live")
                     .pins()
                     .get(&hero.path)
-                    .and_then(|p| p.colour)
+                    .and_then(|p| p.colour.clone())
                     .expect("reopening captured the colour pin");
                 assert_eq!((pin.lo, pin.hi), (lo, hi), "the pin holds the drawn ends");
             }
@@ -1747,8 +1747,8 @@ fn cell_hero(data: &str) -> String {
 fn reverse_is_muted_on_a_hero_that_draws_no_dot() {
     let mut w = Window::housing("cells");
     w.save();
-    let chart = std::fs::read_dir(w.folder.join("panels"))
-        .expect("Save wrote a panels folder")
+    let chart = std::fs::read_dir(w.folder.join("dashboards"))
+        .expect("Save wrote a dashboards folder")
         .filter_map(Result::ok)
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "yaml"))
@@ -1786,8 +1786,8 @@ fn diverging_over_own_colours(name: &str) -> Window {
     win.type_letter(egui::Key::L, "l");
     assert_eq!(win.row(SCALE_ROW).value, "diverging");
     win.save();
-    let chart = std::fs::read_dir(win.folder.join("panels"))
-        .expect("Save wrote a panels folder")
+    let chart = std::fs::read_dir(win.folder.join("dashboards"))
+        .expect("Save wrote a dashboards folder")
         .filter_map(Result::ok)
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "yaml"))

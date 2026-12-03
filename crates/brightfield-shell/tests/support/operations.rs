@@ -49,7 +49,7 @@ pub fn arc_stores() -> &'static Path {
 }
 
 /// Copy the folder `from` into `to`, its subfolders with it.
-fn copy_tree(from: &Path, to: &Path) {
+pub fn copy_tree(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).expect("the folder reads") {
         let entry = entry.expect("an entry reads");
         let target = to.join(entry.file_name());
@@ -99,6 +99,7 @@ pub struct OpWindow {
     pub answered: Vec<&'static str>,
     fixture: String,
     time: f64,
+    screen_height: f32,
     tmp: std::rc::Rc<TempDir>,
 }
 
@@ -158,6 +159,7 @@ impl OpWindow {
             answered: Vec::new(),
             fixture: fixture.to_string(),
             time: 0.0,
+            screen_height: 900.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -201,6 +203,7 @@ impl OpWindow {
             answered: Vec::new(),
             fixture: fixture.to_string(),
             time: 0.0,
+            screen_height: 900.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
@@ -244,15 +247,90 @@ impl OpWindow {
             answered: Vec::new(),
             fixture: "arcform.yaml".to_string(),
             time: 0.0,
+            screen_height: 900.0,
             tmp: std::rc::Rc::new(tmp),
         };
         win.settle();
         win
     }
 
+    /// A window over a copy of the manifest-only Protocol folder
+    /// `tests/data/<folder>`, loaded offline without mutating the process
+    /// environment, with `prepare` run on the copied folder before opening.
+    pub fn on_offline_protocol_folder_prepared(folder: &str, prepare: impl FnOnce(&Path)) -> Self {
+        use_own_preview_gate_on_this_thread();
+        let tmp = tempfile::Builder::new()
+            .prefix("bf-operation-")
+            .tempdir()
+            .expect("a temp folder for the Protocol");
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(folder);
+        copy_tree(&from, tmp.path());
+        prepare(tmp.path());
+        let manifest = tmp.path().join("arcform.yaml");
+        let inputs =
+            brightfield_shell::protocol::load_protocol_offline(&manifest.to_string_lossy())
+                .expect("the offline Protocol loads");
+        let boot = Boot::protocol(inputs, brightfield_protocol::layout::Flow::Vertical, None);
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                .running_with(Some(runner())),
+            ctx: egui::Context::default(),
+            texts: Vec::new(),
+            text_rects: Vec::new(),
+            answered: Vec::new(),
+            fixture: "arcform.yaml".to_string(),
+            time: 0.0,
+            screen_height: 900.0,
+            tmp: std::rc::Rc::new(tmp),
+        };
+        win.settle();
+        win
+    }
+
+    /// [`Self::on_offline_protocol_folder_prepared`] with no edits before opening.
+    pub fn on_offline_protocol_folder(folder: &str) -> Self {
+        Self::on_offline_protocol_folder_prepared(folder, |_| {})
+    }
+
     /// A second window on the same folder, as reopening the file gives.
     pub fn reopen(&self) -> Self {
         Self::open_in(self.tmp.clone(), &self.fixture)
+    }
+
+    /// A second window on the Protocol Brightfield made for this one's data
+    /// file, opened from its folder as the front door's row opens it.
+    pub fn reopen_own_protocol(&self) -> Self {
+        use_own_preview_gate_on_this_thread();
+        let dir = self
+            .app
+            .own_protocol()
+            .map(|protocol| protocol.dir.clone())
+            .expect("a Protocol of Brightfield's own");
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(Boot::empty(), default_layout(), Mode::Light)
+                .running_with(Some(runner())),
+            ctx: egui::Context::default(),
+            texts: Vec::new(),
+            text_rects: Vec::new(),
+            answered: Vec::new(),
+            fixture: self.fixture.clone(),
+            time: 0.0,
+            screen_height: 900.0,
+            tmp: self.tmp.clone(),
+        };
+        win.settle();
+        win.app
+            .open_queue()
+            .push(brightfield_shell::open_queue::OpenRequest::Path(dir));
+        win.settle();
+        assert!(
+            win.app.own_protocol().is_some(),
+            "the folder did not open as a Protocol of Brightfield's own: {}",
+            win.banners()
+        );
+        win
     }
 
     fn open_in(tmp: std::rc::Rc<TempDir>, fixture: &str) -> Self {
@@ -268,6 +346,7 @@ impl OpWindow {
             answered: Vec::new(),
             fixture: fixture.to_string(),
             time: 0.0,
+            screen_height: 900.0,
             tmp,
         };
         win.settle();
@@ -288,6 +367,15 @@ impl OpWindow {
             .expect("a data file's Protocol has a source")
     }
 
+    /// Draw subsequent frames at a custom viewport height (default 900 pt),
+    /// useful when inspecting a tall scrollable rail without culling off-screen
+    /// labels.
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.screen_height = height;
+        self.settle();
+        self
+    }
+
     pub fn run(&mut self, events: Vec<egui::Event>) {
         self.time += 1.0;
         let modifiers = events
@@ -300,7 +388,7 @@ impl OpWindow {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, 900.0),
+                egui::vec2(1440.0, self.screen_height),
             )),
             time: Some(self.time),
             modifiers,

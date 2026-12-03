@@ -704,6 +704,10 @@ pub struct OpenOptions {
     /// (see `docs/column-formats.md`); an already-cast file's casts nothing, so a
     /// rate is not divided by 100 twice.
     pub already_cast: bool,
+    /// A Parquet copy of the countries table of the Protocol the file belongs to, when that
+    /// Protocol holds one ([`crate::boundaries::backdrop_copy`]): the dashboard's point map draws
+    /// the countries in it behind its points. `None` draws the map without countries.
+    pub countries: Option<PathBuf>,
 }
 
 impl Default for OpenOptions {
@@ -716,6 +720,7 @@ impl Default for OpenOptions {
             extension_directory: None,
             given_labels: BTreeMap::new(),
             already_cast: false,
+            countries: None,
         }
     }
 }
@@ -815,9 +820,12 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
             ms,
             written: _,
         } = done;
-        let dashboard = dashboard_for(&path, &columns)?
-            .with_casts(stood)
-            .with_records(fields, options.already_cast);
+        let dashboard = with_countries(
+            dashboard_for(&path, &columns)?
+                .with_casts(stood)
+                .with_records(fields, options.already_cast),
+            options,
+        );
         let spec = dashboard.to_spec();
         live.reload_str(&spec)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -838,7 +846,10 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         cast = tally;
         (live, columns, dashboard, spec)
     } else {
-        let dashboard = dashboard_for(&path, &columns)?.with_records(fields, options.already_cast);
+        let dashboard = with_countries(
+            dashboard_for(&path, &columns)?.with_records(fields, options.already_cast),
+            options,
+        );
         let spec = dashboard.to_spec();
         let mut live =
             LiveDashboard::load_str(&spec, None).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -880,6 +891,13 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         (live, columns, dashboard, spec)
     };
 
+    if let Some(placements) = crate::pipeline::wide_hero_placements(
+        dashboard.tiles().len(),
+        dashboard.hero_index().is_some(),
+    ) {
+        let _ = live.set_plot_placements(Some(placements));
+    }
+
     let at = std::time::Instant::now();
     let (composed, composition) = if options.count_scans {
         live.present_counting_scans()
@@ -893,6 +911,10 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
     // from, so the columns the rails list and the columns the tiles draw are
     // one walk over one table rather than two that could disagree.
     let mut protocol = crate::one_step::OneStepProtocol::of(&path, &columns, &dashboard);
+    protocol.type_source.clone_from(&options.type_source);
+    protocol
+        .extension_directory
+        .clone_from(&options.extension_directory);
     // The bundle the types were answered from is also where their display
     // titles are read, so a band names a type only for a session that had one.
     if let Some(TypeSourceSpec::Bundle(dir)) = &options.type_source {
@@ -921,9 +943,18 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
     ))
 }
 
+/// `dashboard` with the countries [`OpenOptions::countries`] names drawn behind its point map, or
+/// as it is without them.
+fn with_countries(dashboard: Dashboard, options: &OpenOptions) -> Dashboard {
+    match &options.countries {
+        Some(file) => dashboard.with_countries(file.clone()),
+        None => dashboard,
+    }
+}
+
 /// The dashboard [`Dashboard::of`] chooses for `columns`, or, when it has no tile, the sentence
 /// that names each column it left out and why.
-fn dashboard_for(path: &Path, columns: &[ColumnProfile]) -> Result<Dashboard, String> {
+pub(crate) fn dashboard_for(path: &Path, columns: &[ColumnProfile]) -> Result<Dashboard, String> {
     let dashboard = Dashboard::of(path, columns);
     if dashboard.tiles().is_empty() {
         let left: Vec<String> = dashboard
@@ -1034,7 +1065,7 @@ fn write_spec_file(data: &Path, spec: &str) -> Option<PathBuf> {
 /// The engine's own words, prefixed with the path — this is where a file that
 /// is not really a Parquet, or a CSV whose rows do not line up, is caught, and
 /// DuckDB's message is the whole of what the reader needs.
-fn columns_of(path: &Path, options: &OpenOptions) -> Result<Vec<ColumnProfile>, String> {
+pub(crate) fn columns_of(path: &Path, options: &OpenOptions) -> Result<Vec<ColumnProfile>, String> {
     let spec = source_spec(path);
     let parsed = parse_spec(&spec, Format::Yaml)
         .map_err(|e| format!("{}: parse error: {e}", path.display()))?;
@@ -1049,9 +1080,19 @@ fn columns_of(path: &Path, options: &OpenOptions) -> Result<Vec<ColumnProfile>, 
         given_labels: options.given_labels.clone(),
         ..LoadOptions::default()
     };
-    let load = Engine::new()
+    let mut load = Engine::new()
         .load_spec_with(parsed.spec, analysis, None, &load_options)
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    // The profile is one aggregate over the source and then a check of each column a type was
+    // answered for, and over a view each of those statements reads the file again, so a small
+    // file is read once into this session first, as `open_traced` reads it before composing. A
+    // copy DuckDB refuses leaves the view, and the profile reads the file as it did.
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+    if bytes <= options.materialise_under_bytes {
+        let _ = load
+            .session
+            .materialise_source(SOURCE, options.materialise_budget_bytes);
+    }
     let profile = load
         .session
         .profile_sources()
@@ -1310,6 +1351,11 @@ fn open_all_with(
             crate::discovery::write_model_file(&protocol.dir, &brightfield_ossie::write(&model))?;
         }
         own::write_silver(&protocol, &model)?;
+        // A single table with a coordinate pair opens on a map, and the map draws the countries
+        // from this Protocol's own copy of them.
+        if one_part.is_some() {
+            own::add_countries_for_a_map(&protocol, runner);
+        }
         own::run_loads(&protocol, runner)?;
         one_part
             .as_ref()
@@ -1373,7 +1419,11 @@ pub fn open_one_table(protocol: &crate::own_files::OwnProtocol) -> Result<Opened
         ));
     };
     let rows = crate::own_files::grid_copy(protocol, &table.name)?;
-    let (mut opened, _) = open_traced(&rows.to_string_lossy(), &OpenOptions::default())?;
+    let options = OpenOptions {
+        countries: crate::boundaries::backdrop_copy(&protocol.dir),
+        ..OpenOptions::default()
+    };
+    let (mut opened, _) = open_traced(&rows.to_string_lossy(), &options)?;
     opened.protocol.dir.clone_from(&protocol.dir);
     Ok(opened)
 }
@@ -1473,7 +1523,7 @@ pub fn pick(
             OPENABLE_EXTENSIONS,
             move |paths| {
                 if let Some(request) = make(paths) {
-                    queue.push(request);
+                    queue.push_with_how(request, crate::telemetry::events::OpenHow::Picker);
                 }
             },
         );
@@ -1492,7 +1542,7 @@ pub fn pick(
             None => None,
         };
         if let Some(request) = make(chosen.unwrap_or_default()) {
-            queue.push(request);
+            queue.push_with_how(request, crate::telemetry::events::OpenHow::Picker);
         }
     }
 }
@@ -1717,6 +1767,15 @@ mod tests {
             let marks = brightfield_sql::collect_marks(&parsed.spec);
             assert!(!marks.is_empty(), "{}: declares no mark", kind.id);
             for mark in marks {
+                // The world's countries a map draws behind its own marks are
+                // the one other table a kind reads.
+                if matches!(
+                    &mark.data,
+                    Some(brightfield_spec::ast::MarkData::From { source, .. })
+                        if source == crate::boundaries::COUNTRIES
+                ) {
+                    continue;
+                }
                 let from = format!("{:?}", mark.data);
                 assert!(
                     from.contains(SOURCE),

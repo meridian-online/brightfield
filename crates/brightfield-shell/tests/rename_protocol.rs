@@ -589,6 +589,41 @@ fn repair_rewrites_paths_that_the_move_broke_and_nothing_else() {
 }
 
 #[test]
+fn rename_repairs_file_paths_in_charts_and_dashboards() {
+    let root = scratch().join("repair_dashboards");
+    let _ = std::fs::remove_dir_all(&root);
+    let was = root.join("old").join("p");
+    let now = root.join("new").join("p");
+    let grid = was.join(".grid/sales.parquet");
+    let chart = |file: &Path| format!("data:\n  opened:\n    file: '{}'\n", file.display());
+    let files = [
+        "charts/c.yaml",
+        "dashboards/d.yaml",
+        "dashboards/tables/sales.yaml",
+        "dashboards/joins/j.yaml",
+    ];
+    for file in files {
+        let path = now.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("the folder");
+        std::fs::write(&path, chart(&grid)).expect("a chart");
+    }
+
+    let count = rename::repair(&now, &was).expect("the repair runs");
+
+    assert_eq!(count, 4, "one path in each file");
+    for file in files {
+        let text = std::fs::read_to_string(now.join(file)).unwrap();
+        assert!(
+            text.contains(&format!(
+                "file: '{}'",
+                now.join(".grid/sales.parquet").display()
+            )),
+            "{file}: {text}"
+        );
+    }
+}
+
+#[test]
 fn rename_is_kept_at_once() {
     let mut win = Window::opened("kept_at_once");
     assert!(!win.app.title().contains(UNSAVED_MARK));
@@ -929,8 +964,8 @@ fn a_name_holding_a_quote_keeps_its_saved_charts_reading() {
     assert_eq!(win.dir(), Some(new.clone()), "{}", win.said());
     assert_eq!(manifest_name(&new), "hugh's sales");
     let canonical = new.canonicalize().expect("the folder");
-    for entry in std::fs::read_dir(new.join("panels"))
-        .expect("the panels")
+    for entry in std::fs::read_dir(new.join("dashboards"))
+        .expect("the dashboards")
         .flatten()
     {
         let path = entry.path();
@@ -1213,7 +1248,8 @@ fn a_door_row_of_a_protocol_the_window_would_not_rename_offers_no_rename() {
         "agent_written",
         brightfield_workbench::RunState::NeverRun,
         brightfield_workbench::GridLayout::Rows,
-        brightfield_workbench::GridSpot::Canvas,
+        Default::default(),
+        Default::default(),
         1_000,
     );
     scratch();

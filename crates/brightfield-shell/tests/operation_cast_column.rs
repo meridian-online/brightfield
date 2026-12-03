@@ -155,7 +155,8 @@ fn cast_column_starts_from_a_cell_and_the_menu_with_the_same_defaults() {
 
     let mut win = house_age_as_decimal();
     win.cursor_on("house_age");
-    until_making(&mut win, |win| win.header_menu("house_age", "Change type"));
+    let cast_title = brightfield_shell::operation_ui::title("cast-column");
+    until_making(&mut win, |win| win.header_menu("house_age", &cast_title));
     assert_eq!(win.making(), Some(from_key));
     assert_eq!(win.field_text().as_deref(), Some("DOUBLE"));
 }

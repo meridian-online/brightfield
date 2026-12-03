@@ -32,6 +32,11 @@ use brightfield_shell::window::{Boot, MeridianApp};
 /// The window the shell's contracts are measured in.
 const SCREEN: (f32, f32) = (1440.0, 900.0);
 
+/// A small laptop window, where the panes beside the chart are narrow and their
+/// headers and feet have the least room: the width a dropped file's grid pane
+/// drew its foot's `order by` into its row count at.
+const NARROW: (f32, f32) = (760.0, 640.0);
+
 fn fixture(name: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data")
@@ -62,11 +67,16 @@ struct Survey {
 
 impl Live {
     fn open(name: &str) -> Self {
+        Self::open_at(name, SCREEN)
+    }
+
+    /// [`Self::open`] in a window of `size`.
+    fn open_at(name: &str, size: (f32, f32)) -> Self {
         let path = fixture(name);
         let chosen = path.to_str().expect("utf-8 fixture path");
         let boot =
             Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-        Self::boot(boot)
+        Self::boot_at(boot, size)
     }
 
     /// A window over `boot`, settled.
@@ -76,10 +86,15 @@ impl Live {
     /// front door, a Protocol read off a manifest or a contract — were outside
     /// this check until they were named in [`states`].
     fn boot(boot: Boot) -> Self {
+        Self::boot_at(boot, SCREEN)
+    }
+
+    /// [`Self::boot`] in a window of `size`.
+    fn boot_at(boot: Boot, size: (f32, f32)) -> Self {
         let mut live = Self {
             app: MeridianApp::headless(boot, Mode::Light),
             ctx: egui::Context::default(),
-            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SCREEN.0, SCREEN.1)),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1)),
         };
         live.run(vec![Vec::new(), Vec::new(), Vec::new()]);
         live
@@ -188,6 +203,9 @@ fn states() -> Vec<State> {
             let mut live = Live::open("california_housing_sample.csv");
             live.click_row("grid");
             live
+        }),
+        ("the housing table, as opened in a narrow window", || {
+            Live::open_at("california_housing_sample.csv", NARROW)
         }),
         ("the site readings, as opened", || {
             Live::open("site_readings_sample.csv")

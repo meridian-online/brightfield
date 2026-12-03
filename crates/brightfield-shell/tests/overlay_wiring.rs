@@ -567,6 +567,53 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "clear-selection did not clear the held selection"
                 );
             }
+            "keep-selection-as-filter" => {
+                let mut win = Window::live_chart("crossfilter.yaml");
+                assert!(
+                    win.app
+                        .chart_doc_mut()
+                        .apply_interaction(Interaction::Select {
+                            name: "brush".to_string(),
+                            contributor: ComponentPath("root/hconcat[0]".to_string()),
+                            predicate: SqlPredicate::Expr("temp > 5".to_string()),
+                        }),
+                    "the fixture accepted a selection"
+                );
+                assert!(win.app.chart_doc().selection_active());
+                confirm_chart_verb(&mut win, longname);
+                assert!(
+                    !win.app.chart_doc().selection_active(),
+                    "keep-selection-as-filter did not retire the gesture selection"
+                );
+                assert_eq!(
+                    win.app.chart_doc().grid_view().condition.as_deref(),
+                    Some("temp > 5"),
+                    "keep-selection-as-filter did not move the brushed SQL into the grid's where"
+                );
+            }
+            "split-canvas" => {
+                let mut win = Window::live_chart("scatter.yaml");
+                assert!(
+                    win.app.canvas_panes().panes.is_empty(),
+                    "standalone chart opens as one pane before split-canvas"
+                );
+                confirm_chart_verb(&mut win, longname);
+                assert_eq!(
+                    win.app
+                        .canvas_panes()
+                        .panes
+                        .iter()
+                        .map(|p| p.name)
+                        .collect::<Vec<_>>(),
+                    vec!["map", "grid"],
+                    "split-canvas from the chart palette did not open the rows grid"
+                );
+                confirm_chart_verb(&mut win, longname);
+                assert!(
+                    win.app.canvas_panes().panes.is_empty(),
+                    "a second split-canvas from the chart palette did not close the split"
+                );
+            }
             "pan-left" | "pan-right" | "pan-up" | "pan-down" => {
                 let mut win = Window::live_chart("scatter.yaml");
                 assert!(
@@ -631,16 +678,6 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert!(
                     !win.app.chart_doc().navigated(),
                     "reset-extent did not clear the navigated frame"
-                );
-            }
-            "move-grid" => {
-                let mut win = Window::live_chart("scatter.yaml");
-                let before = win.app.grid_spot();
-                confirm_chart_verb(&mut win, longname);
-                assert_eq!(
-                    win.app.grid_spot(),
-                    before.other(),
-                    "move-grid did not move the grid"
                 );
             }
             "open-home" => {
@@ -756,6 +793,98 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 assert!(picture.width() > 0 && picture.height() > 0);
                 let _ = std::fs::remove_dir_all(&dir);
             }
+            "save-rows-csv" | "save-rows-excel" => {
+                // Run a fixture Protocol so the node has rows in the last run's
+                // database, then confirm the save verb from the palette and
+                // check that the file is written (or, when DuckDB's excel
+                // extension cannot load offline, that the verb reached
+                // export_table and raised its toast).
+                let dir = save_fixture_dir();
+                let exports = dir.join("out");
+                let csv = dir.join("harbour.csv");
+                std::fs::write(
+                    &csv,
+                    "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
+                )
+                .expect("the fixture writes");
+                let boot = Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens");
+                let mut win = Window {
+                    app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                        .running_with(Some(brightfield_shell::run::Runner::at(env!(
+                            "CARGO_BIN_EXE_brightfield-shell"
+                        ))))
+                        .exporting_files_to(exports.clone()),
+                    ..Window::open(Boot::empty())
+                };
+                win.settle();
+                confirm_chart_verb(&mut win, "run-protocol");
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+                while win.app.run_in_progress() {
+                    assert!(std::time::Instant::now() < deadline, "the run hung");
+                    win.settle();
+                }
+                win.settle();
+                confirm_chart_verb(&mut win, longname);
+                let ext = if longname == "save-rows-excel" {
+                    "xlsx"
+                } else {
+                    "csv"
+                };
+                let written = exports.join(format!("harbour.{ext}"));
+                if longname == "save-rows-csv" {
+                    let text = std::fs::read_to_string(&written).unwrap_or_else(|e| {
+                        panic!("save-rows-csv wrote no {}: {e}", written.display())
+                    });
+                    assert_eq!(text.lines().count(), 5, "header + 4 rows: {text}");
+                } else if written.is_file() {
+                    assert!(
+                        std::fs::metadata(&written).expect("xlsx metadata").len() > 0,
+                        "save-rows-excel wrote an empty file"
+                    );
+                } else {
+                    // When the excel extension is neither bundled nor cached,
+                    // the verb still dispatched and toasted the error rather
+                    // than silently doing nothing.
+                    let conn = duckdb::Connection::open_in_memory().expect("DuckDB");
+                    let sql = if brightfield_engine::Extensions::linked().installs() {
+                        "INSTALL excel; LOAD excel;"
+                    } else {
+                        "LOAD excel;"
+                    };
+                    assert!(
+                        conn.execute_batch(sql).is_err(),
+                        "excel extension is available but save-rows-excel wrote no {}",
+                        written.display()
+                    );
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            "share-protocol" => {
+                // Save a copy to share opens its dialog over a Protocol folder
+                // with a manifest on disk. Confirming it from the palette swaps
+                // the palette for the Share dialog.
+                let dir = save_fixture_dir();
+                let csv = dir.join("harbour.csv");
+                std::fs::write(&csv, "station,reading\nnorth,12\nsouth,31\n")
+                    .expect("the fixture writes");
+                let mut win = Window::open(
+                    Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
+                );
+                win.settle();
+                confirm_chart_verb(&mut win, "save-spec");
+                win.key(egui::Key::Space);
+                assert_eq!(win.app.open_overlay(), Some("palette"));
+                win.settle();
+                win.type_text(longname);
+                win.key(egui::Key::Enter);
+                win.settle();
+                assert_eq!(
+                    win.app.open_overlay(),
+                    Some("share-protocol"),
+                    "share-protocol opened no Share dialog"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             // read-file's verb is the sources browser's, over a Protocol
             // Brightfield made of a data file: what is read back is the browser
             // over the window, which a verb that reached no handler does not open.
@@ -851,6 +980,60 @@ fn every_chart_palette_candidate_actually_dispatches() {
                     "{verb} started no operation and said nothing"
                 );
                 let _ = std::fs::remove_dir_all(&dir);
+            }
+            verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
+                let want =
+                    brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");
+                let dir = save_fixture_dir();
+                let csv = dir.join("harbour.csv");
+                std::fs::write(
+                    &csv,
+                    "station,reading\nnorth,12\nsouth,31\neast,7\nwest,52\n",
+                )
+                .expect("the fixture writes");
+                let mut win = Window::open(
+                    Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens"),
+                );
+                win.settle();
+                win.commands.clear();
+                confirm_chart_verb(&mut win, verb);
+                let opened: Vec<_> = win
+                    .commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        egui::OutputCommand::OpenUrl(open) => Some(open.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    opened,
+                    vec![egui::OpenUrl::new_tab(
+                        brightfield_shell::share_door::door_url(want)
+                    )],
+                    "{verb} did not open its door URL"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            "share" => {
+                // Share opens its menu below the title band's Share button:
+                // confirming it from the palette swaps the palette for the
+                // menu, which draws its rows.
+                let mut win = Window::live_chart("scatter.yaml");
+                win.key(egui::Key::Space);
+                assert_eq!(win.app.open_overlay(), Some("palette"));
+                win.settle();
+                win.type_text(longname);
+                win.key(egui::Key::Enter);
+                win.settle();
+                assert_eq!(
+                    win.app.open_overlay(),
+                    Some("share-menu"),
+                    "share opened no Share menu"
+                );
+                assert!(
+                    !win.app.share_menu_rows().is_empty(),
+                    "the Share menu drew no rows"
+                );
             }
             verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {
                 let dir = save_fixture_dir();

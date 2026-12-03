@@ -90,13 +90,15 @@ use crate::app::{chart_registry, ChartDoc, ChartFault, CHART, CONTROLS};
 use crate::canvas::EguiCanvasHost;
 use crate::chart_item::PREDICATE_READOUT;
 use crate::column_header::GridDensity;
-use crate::column_profiles::{ColumnProfiles, ProfileRead};
-use crate::data_grid::{DATA, ROWS};
+use crate::column_profiles::{
+    ColumnProfiles, PreviewProfilesRead, PreviewTableProfile, ProfileKey, ProfileRead,
+};
+use crate::data_grid::DATA;
 use crate::design::Mode;
 use crate::editor::EDITOR;
 use crate::inspector::{
-    CommandsHandle, InspectedHandle, InspectedTable, InspectorPane, SectionHandle, Selection,
-    TableHandle,
+    CommandsHandle, InspectedHandle, InspectedTable, InspectorPane, RetypeHandle, SectionHandle,
+    Selection, TableHandle,
 };
 use crate::overlays::{
     close_question_body, close_question_keys, CloseAnswer, CloseQuestion, CommandPalette,
@@ -105,8 +107,8 @@ use crate::overlays::{
 use crate::panel_tiles::{PanelTiles, TilesAction};
 use crate::pipeline::Composed;
 use crate::protocol::{
-    hint_ui, load_protocol_offline, mono_font, protocol_registry, ui_font, NodeView, ProtocolDoc,
-    ProtocolInputs, ProtocolModel, SpineRole, SpineRow, CANVAS as PROTOCOL_CANVAS,
+    graph_grammar_line, load_protocol_offline, mono_font, protocol_registry, ui_font, NodeView,
+    ProtocolDoc, ProtocolInputs, ProtocolModel, SpineRole, SpineRow, CANVAS as PROTOCOL_CANVAS,
     INSPECTOR as PROTOCOL_INSPECTOR, LOG, OUTLINE, QUALITY, STEPS,
 };
 use crate::protocol_panels::{OpenProblem, ProtocolPanels};
@@ -518,24 +520,47 @@ struct PendingRun {
     /// The streams in the runs folder before the run began, so the stream found is this run's
     /// and not an earlier one's.
     earlier: BTreeSet<PathBuf>,
+    /// Steps from [`Self::stream`] already turned into console lines.
+    reported: BTreeSet<String>,
+    /// Each step's console line, in the order the steps finished on the stream.
+    step_lines: Vec<String>,
 }
 
-/// Read what `arc` has added to `pending`'s live stream since the last frame: find the stream
-/// once it is there, then read only what was appended. A stream that will not read is reported
-/// and read again next frame, since the run's record is what lands it either way.
-fn follow_stream(pending: &mut PendingRun) {
+/// Read what `arc` has added to `pending`'s live stream since the last frame:
+/// find the stream once it is there, read only what was appended, and turn any
+/// step that reached a terminal state since the last poll into a console line.
+/// Returns `true` when at least one new step line was recorded.
+fn follow_stream(pending: &mut PendingRun) -> bool {
     if pending.stream.is_none() {
         pending.stream = crate::run::live_stream(pending.run.dir(), &pending.earlier)
             .map(brightfield_protocol::stream::StreamReader::open);
     }
-    if let Some(stream) = pending.stream.as_mut() {
-        if let Err(e) = stream.poll() {
-            eprintln!(
-                "could not read the run's stream {}: {e}",
-                stream.path().display()
-            );
+    let Some(stream) = pending.stream.as_mut() else {
+        return false;
+    };
+    if let Err(e) = stream.poll() {
+        eprintln!(
+            "could not read the run's stream {}: {e}",
+            stream.path().display()
+        );
+        return false;
+    }
+    let state = stream.state();
+    let mut added = false;
+    for step in &state.finished {
+        if pending.reported.contains(step) {
+            continue;
+        }
+        let Some(entry) = state.steps.get(step) else {
+            continue;
+        };
+        if let Some(line) = crate::protocol::format_step_line(step, entry) {
+            pending.reported.insert(step.clone());
+            pending.step_lines.push(line);
+            added = true;
         }
     }
+    added
 }
 
 /// A shipped Protocol start whose run is under way, to open on its first
@@ -551,6 +576,26 @@ struct PendingLanding {
     id: &'static str,
     /// The Protocol folder the run is of.
     dir: PathBuf,
+}
+
+/// Last observed stat of the open Protocol's `arcform.yaml`, used to notice
+/// external edits on disk and bump `step_values_revision`.
+#[derive(PartialEq, Eq)]
+struct ManifestMark {
+    path: PathBuf,
+    stat: Option<(Option<std::time::SystemTime>, u64)>,
+}
+
+impl ManifestMark {
+    fn of(path: &std::path::Path) -> Self {
+        let stat = std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        Self {
+            path: path.to_path_buf(),
+            stat,
+        }
+    }
 }
 
 /// The words on the title band's Run control.
@@ -648,8 +693,20 @@ pub const RENAME_PROTOCOL: &str = "rename-protocol";
 pub const UNTRUST_PROTOCOL: &str = "untrust-protocol";
 /// The verb that reads the open Protocol's data file again.
 pub const RELOAD_DATA: &str = "reload-data";
+
+/// What retype says when it is chosen over rows the model pane opened with no
+/// column selected.
+pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype it";
+
+/// What the inspector's retype row says over a join's rows in the grid, which
+/// are no one table of the model's.
+pub const RETYPE_NEEDS_A_TABLE: &str =
+    "Retype needs one table's rows in the grid: these are a join's. Open a table from the model";
 /// The verb that lets go of the chart's selection.
 pub const CLEAR_SELECTION: &str = "clear-selection";
+/// The verb that promotes a brushed/selected chart condition into the grid's
+/// footer `where` filter so Save records it as a `filter-rows` step.
+pub const KEEP_SELECTION_AS_FILTER: &str = "keep-selection-as-filter";
 
 /// The `copy-chart-picture` verb's longname — the registry's, spelled once here
 /// for the window's dispatch, its key and the palette.
@@ -659,12 +716,105 @@ pub const COPY_CHART_PICTURE: &str = "copy-chart-picture";
 /// [`COPY_CHART_PICTURE`] is.
 pub const EXPORT_CHART_PICTURE: &str = "export-chart-picture";
 
+/// The `save-rows-excel` verb's longname, spelled once for the window's
+/// dispatch and the palette.
+pub const SAVE_ROWS_EXCEL: &str = "save-rows-excel";
+
+/// The `save-rows-csv` verb's longname, spelled once as [`SAVE_ROWS_EXCEL`] is.
+pub const SAVE_ROWS_CSV: &str = "save-rows-csv";
+
+/// The `share-protocol` verb's longname, spelled once for the window's
+/// dispatch and the palette.
+pub const SHARE_PROTOCOL: &str = "share-protocol";
+
+/// A Protocol archive the Share dialog asked to save, held for the save dialog
+/// that runs after the frame: the Protocol folder, the default `exports/`
+/// folder the dialog opens in, and the `<name>.zip` file name it offers.
+struct ArchiveToSave {
+    dir: PathBuf,
+    exports_dir: PathBuf,
+    file_name: String,
+}
+
+/// The default archive file name offered when sharing a Protocol named `name`:
+/// `<name>.zip`, with any path separator replaced so the name stays inside the
+/// chosen folder.
+fn archive_file_name(name: &str) -> String {
+    let cleaned = name.trim().replace(['/', '\\'], "-");
+    let stem = cleaned.trim_start_matches('.');
+    let stem = if stem.is_empty() { "protocol" } else { stem };
+    format!("{stem}.zip")
+}
+
+/// The Protocol folder's run state on disk, checking the manifest hash
+/// (via [`crate::door_tree::run_state`]) and each SQL step's file on disk
+/// against the newest finished whole run's recorded `sql_text`.
+fn protocol_run_state_on_disk(dir: &Path) -> RunState {
+    let state = crate::door_tree::run_state(dir);
+    if !state.is_current() {
+        return state;
+    }
+    let Ok(manifest) = arc::spec::Manifest::load(dir) else {
+        return RunState::NeverRun;
+    };
+    let Some(view) = crate::run::whole_run_paths_newest_first(dir)
+        .into_iter()
+        .find_map(|path| {
+            let bytes = std::fs::read(&path).ok()?;
+            let view = brightfield_protocol::view_from_contract_bytes(&bytes).ok()?;
+            (view.run.protocol == manifest.name && view.run.complete).then_some(view)
+        })
+    else {
+        return RunState::NeverRun;
+    };
+    for step in &manifest.steps {
+        let Some(sql_path) = step.sql.as_deref() else {
+            continue;
+        };
+        let Ok(disk_text) = std::fs::read_to_string(dir.join(sql_path)) else {
+            return RunState::StaleOwnEdit;
+        };
+        let Some(ran_step) = view.steps.get(&step.name) else {
+            return RunState::StaleOwnEdit;
+        };
+        if let Some(ran_text) = ran_step.sql_text.as_deref() {
+            let disk_norm = disk_text.replace("\r\n", "\n");
+            let ran_norm = ran_text.replace("\r\n", "\n");
+            if disk_norm.trim_end() != ran_norm.trim_end() {
+                return RunState::StaleOwnEdit;
+            }
+        }
+    }
+    RunState::Fresh
+}
+
 /// A picture the export verb drew, held for the save dialog that runs after
 /// the frame: the pixels, the folder the dialog opens in and the name it offers.
 struct PictureToSave {
     image: image::RgbaImage,
     dir: Option<PathBuf>,
     stem: String,
+}
+
+/// A table's rows a save verb asked for, held for the save dialog that runs
+/// after the frame: the last run's database, the table name, the format, the
+/// folder the dialog opens in and the file name it offers.
+struct RowsToSave {
+    db: PathBuf,
+    table: String,
+    format: crate::export::DataFormat,
+    dir: Option<PathBuf>,
+    file_name: String,
+}
+
+/// The default file name offered when saving `table`'s rows in `format`: the
+/// node's table name with the format's extension, with any path separator
+/// replaced so the name stays inside the chosen folder.
+fn rows_file_name(table: &str, format: crate::export::DataFormat) -> String {
+    let cleaned = table.trim().replace(['/', '\\'], "-");
+    let stem = cleaned.trim_start_matches('.');
+    let stem = if stem.is_empty() { "table" } else { stem };
+    format!("{stem}.{}", format.extension())
 }
 
 /// One gallery card's outer width.
@@ -809,26 +959,21 @@ fn window_around(composed: &Composed, page_h: f32) -> (f32, f32) {
 /// real frame out at this size and reads the box the canvas pane was handed.
 ///
 /// `surface` is which occupant the window is being sized for, and it decides
-/// two terms rather than one. Both are properties of the occupant rather than
-/// of the arrangement, which is why they are the caller's to state:
-///
-/// - the **key-hint band**, which the graph draws because it has a bare-key
-///   grammar and the chart projections do not;
-/// - the **canvas head band**, at [`chrome::rail_selector_height`] because that
-///   is the split the graph canvas is drawn with — one measure, read from the
-///   function that performs the split rather than restated as a second number.
-///   The chart canvas is drawn with no split and carries no such term: each
-///   pane of its group has its own header band, which names its node.
+/// the **canvas head band**, at [`chrome::rail_selector_height`], because that
+/// is the split the graph canvas is drawn with — one measure, read from the
+/// function that performs the split rather than restated as a second number.
+/// The chart canvas is drawn with no split and carries no such term: each pane
+/// of its group has its own header band, which names its node.
 fn chrome_budget(surface: Surface) -> (f32, f32) {
     let plan = arrangement::default_arrangement();
     let across = rail_default(plan.expect_region(arrangement::NAVIGATOR_RAIL))
         + rail_default(plan.expect_region(arrangement::INSPECTOR_RAIL));
     let mut down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
+        + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_default(plan.expect_region(arrangement::LEDGER_RAIL));
     if surface == Surface::Graph {
-        down += band_extent(plan.expect_region(arrangement::HINT_BAND))
-            + chrome::rail_selector_height();
+        down += chrome::rail_selector_height();
     }
     (across, down)
 }
@@ -847,6 +992,7 @@ fn boot_tile_body(count: usize) -> egui::Vec2 {
         + rail_collapsed(plan.expect_region(arrangement::INSPECTOR_RAIL));
     let down = band_extent(plan.expect_region(arrangement::TITLE_BAND))
         + band_extent(plan.expect_region(arrangement::RIBBON_BAND))
+        + band_extent(plan.expect_region(arrangement::STATUS_BAND))
         + rail_collapsed(plan.expect_region(arrangement::LEDGER_RAIL));
     crate::panel_tiles::body_for_canvas(egui::vec2(w - across, h - down), count)
 }
@@ -861,21 +1007,17 @@ fn fetch_urls_in(dir: &std::path::Path) -> Vec<String> {
 }
 
 /// The Protocol in `dir` as its rails read it: its steps and the tables they
-/// make, from the manifest and its models, through the graph the manifest
-/// route draws ([`load_protocol_offline`]) since arc exports no graph of its
-/// own and an agent's Protocol declares no `assets:`; with its newest run
-/// record adopted, as a saved Protocol's are, so its steps read as run.
+/// make, read through arc ([`crate::protocol::load_protocol_through_arc`]),
+/// with its newest run record adopted so its steps read as run.
 fn agent_protocol_inputs(dir: &std::path::Path) -> ProtocolInputs {
-    let spec = dir.join(arc::spec::MANIFEST_FILENAME);
-    let spec = spec.to_string_lossy();
-    let mut inputs = load_protocol_offline(&spec).unwrap_or_else(|e| {
-        eprintln!("{spec}: the Protocol's steps could not be laid out: {e}");
+    let duckdb = crate::run::reading_duckdb();
+    crate::protocol::load_protocol_through_arc(dir, duckdb.as_deref()).unwrap_or_else(|e| {
+        eprintln!(
+            "{}: the Protocol's steps could not be laid out: {e}",
+            dir.join(arc::spec::MANIFEST_FILENAME).display()
+        );
         ProtocolInputs::empty()
-    });
-    if let Ok(manifest) = arc::spec::Manifest::load(dir) {
-        inputs.adopt_newest_run(dir, &manifest.name);
-    }
-    inputs
+    })
 }
 
 /// The window's hold on the panels a boot opened, when it opened any.
@@ -897,10 +1039,9 @@ fn panel_tiles_of(
 /// reader.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
-    /// The canvas holds the chart: no key-hint band, and no head band of its
-    /// own above the panes.
+    /// The canvas holds the chart: no head band of its own above the panes.
     Chart,
-    /// The canvas holds the asset graph: both.
+    /// The canvas holds the asset graph: a head band above the graph.
     Graph,
 }
 
@@ -932,11 +1073,11 @@ pub fn chart_toolbar_band(composed: &Composed) -> f32 {
 /// outwards from the DAG exactly as [`chart_window_size`] is read outwards from
 /// the dashboard.
 ///
-/// Two differences from the chart's, and both are properties of this surface
-/// rather than adjustments: the graph has a bare-key grammar and the chart
-/// projections do not, so this window gives up the hint band as well; and the
-/// graph canvas draws a head band naming what is on it, which the chart canvas
-/// does not. Together they are the `Surface` term `chrome_budget` takes.
+/// One difference from the chart's, and it is a property of this surface
+/// rather than an adjustment: the graph canvas draws a head band naming what is
+/// on it, which the chart canvas does not. That is the `Surface` term
+/// `chrome_budget` takes; the status band (which now carries the graph's key
+/// line) is shared by both surfaces.
 ///
 /// Every other term is shared, because both windows are laid out by the same
 /// arrangement: the bands and rails come out of the axes first and the canvas
@@ -1214,6 +1355,16 @@ pub enum CanvasHolds {
         /// The table it reads.
         table: AssetId,
     },
+    /// **A draft chart over a table or view**: a chart no file holds yet,
+    /// which the chart document draws, and the node whose table it reads.
+    ///
+    /// A variant of its own because a draft is no node of the graph a spine
+    /// row could name: until it is saved it is the chart document's alone,
+    /// held as [`crate::draft::ChartDraft`] beside it.
+    Draft {
+        /// The node whose table the draft reads.
+        table: AssetId,
+    },
     /// One view of one node: the node's dotted asset id and which view.
     View {
         /// The node the view belongs to.
@@ -1264,7 +1415,8 @@ impl CanvasHolds {
             Self::Dashboard { node, .. } => {
                 row.role == SpineRole::Asset && row.id.as_ref() == Some(node)
             }
-            Self::Graph | Self::Chart => false,
+            // A draft is no node of the graph, so no row of the spine is its.
+            Self::Draft { .. } | Self::Graph | Self::Chart => false,
         }
     }
 
@@ -1273,12 +1425,12 @@ impl CanvasHolds {
     pub const fn view(&self) -> Option<NodeView> {
         match self {
             Self::View { view, .. } => Some(*view),
-            Self::Dashboard { .. } | Self::Graph | Self::Chart => None,
+            Self::Dashboard { .. } | Self::Draft { .. } | Self::Graph | Self::Chart => None,
         }
     }
 
     /// The tabular node whose rows the canvas draws, when one is on it: the
-    /// node a view is of, or the table a dashboard reads.
+    /// node a view is of, or the table a dashboard or a draft reads.
     ///
     /// The fallback subject for a verb that needs one and finds no explicit
     /// selection — `y` is the first: a fresh data-file open selects no asset
@@ -1297,7 +1449,9 @@ impl CanvasHolds {
     /// reader has a use for — the dashboard's is an id nothing can query.
     pub const fn node(&self) -> Option<&AssetId> {
         match self {
-            Self::View { node, .. } | Self::Dashboard { table: node, .. } => Some(node),
+            Self::View { node, .. }
+            | Self::Dashboard { table: node, .. }
+            | Self::Draft { table: node } => Some(node),
             Self::Graph | Self::Chart => None,
         }
     }
@@ -1755,8 +1909,8 @@ impl Boot {
         Self::with_saved_chart(crate::data_file::open(chosen)?)
     }
 
-    /// `opened`, with the chart Save wrote under its Protocol's `panels/` drawn in place of the
-    /// generated dashboard when that file is there.
+    /// `opened`, with the chart Save wrote under its Protocol's `dashboards/` (or, saved before
+    /// that, `panels/`) drawn in place of the generated dashboard when that file is there.
     ///
     /// # Errors
     ///
@@ -1766,21 +1920,40 @@ impl Boot {
         Ok(Self::of_opened_file(opened))
     }
 
-    /// Put the chart Save wrote under `opened`'s Protocol's `panels/` in place of its generated
-    /// dashboard, when that file is there. `opened` is left as it was when the file is not there,
+    /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
+    /// `panels/`) in place of its generated dashboard, when that file is there. `opened` is left as it was when the file is not there,
     /// and when it will not parse or load.
     ///
     /// # Errors
     ///
     /// A chart file that will not parse or load.
     fn read_saved_chart(opened: &mut crate::data_file::OpenedFile) -> Result<(), String> {
-        let chart = opened.protocol.chart_file();
-        if chart.is_file() {
+        Self::read_saved_chart_tried(opened).map_err(|(_, refusal)| refusal)
+    }
+
+    /// [`Self::read_saved_chart`], an error carrying the path of the file that was tried, which
+    /// is the older `panels/` file when no `dashboards/` file is there.
+    fn read_saved_chart_tried(
+        opened: &mut crate::data_file::OpenedFile,
+    ) -> Result<(), (std::path::PathBuf, String)> {
+        // Where Save writes, then where a Protocol saved before it did kept the chart.
+        let chart = [
+            opened.protocol.chart_file(),
+            opened.protocol.older_chart_file(),
+        ]
+        .into_iter()
+        .find(|path| path.is_file());
+        if let Some(chart) = chart {
             // Absolute, as Save names the file it wrote: the chart document's
             // spec path then equals what a later Save compares it to, and the
             // watch stays on the file rather than being re-pointed at it.
             let chart = std::path::absolute(&chart).unwrap_or(chart);
-            let (live, composed) = load_saved_chart(&chart, &opened.protocol.data)?;
+            let charts = opened
+                .protocol
+                .dir
+                .join(brightfield_model::panel_capture::CHARTS_DIR);
+            let (live, composed) = load_saved_chart(&chart, &opened.protocol.data, &charts)
+                .map_err(|refusal| (chart.clone(), refusal))?;
             opened.live = live;
             opened.composed = composed;
             opened.spec_file = Some(chart);
@@ -1862,25 +2035,25 @@ impl Boot {
     ///
     /// Four outcomes, in the order they are decided, after an own-files
     /// Protocol, which opens into the model pane on the window's first frame.
-    /// A **data file** goes first, as a folder or by extension alone — see
-    /// [`names_a_data_file`] — because the other three are classified by
+    /// A **data file** goes first, as a folder or by extension alone - see
+    /// [`names_a_data_file`] - because the other three are classified by
     /// reading the file as text and a Parquet is not text. A single flat file
     /// opens here; a folder, workbook or database file opens on the window's
     /// first frame, as the door's Open… opens it. Then a **one-step
-    /// Protocol**, which is a manifest whose single step is a local read of a
-    /// data file this build opens: it resolves to that file and takes the
-    /// data-file route, so the declaration is read to find the file and then discarded rather than rendered (see
-    /// [`crate::one_step::data_file_named_by`], and
-    /// [`crate::protocol::run_less_manifest_refusal`] for why that is not a
-    /// hole in the gate below). Then any other **Protocol manifest**, behind
-    /// that gate. Then a **chart spec**.
+    /// Protocol** or a **generated-steps Protocol**, which resolves to its
+    /// local data file and takes the data-file route (see
+    /// [`crate::one_step::data_file_named_by`] and
+    /// [`crate::generated::generated_protocol_in`]). Then any other **Protocol
+    /// manifest** named `arcform.yaml`, read through arc's own reading
+    /// ([`crate::protocol::load_protocol_through_arc`]), or through
+    /// [`load_protocol_offline`] when [`crate::protocol::OFFLINE_VAR`] is set
+    /// for screenshot tools. Then a **chart spec**.
     ///
     /// # Errors
-    /// A message if the file cannot be read; if it is a run-less protocol
-    /// manifest of some other shape and this process has not opted in — see
-    /// [`crate::protocol::run_less_manifest_refusal`], which states that rule
-    /// once for both callers; or if the pipeline rejects it. A data file, and a
-    /// one-step Protocol resolved to one, refuse through [`Boot::data_file`].
+    /// A message if the file cannot be read; if a hand-written Protocol
+    /// manifest is not named `arcform.yaml` (without [`crate::protocol::OFFLINE_VAR`])
+    /// or arc refuses it; or if the pipeline rejects a chart spec. A data file,
+    /// and a one-step Protocol resolved to one, refuse through [`Boot::data_file`].
     pub fn open(spec: &str, flow: Flow, focus: Option<String>) -> Result<Self, String> {
         Self::open_sampled(spec, flow, focus, None)
     }
@@ -2052,10 +2225,20 @@ impl Boot {
             });
         }
         if brightfield_protocol::is_protocol_manifest(&text) {
-            if !crate::protocol::offline_optin() {
-                return Err(crate::protocol::run_less_manifest_refusal(spec));
-            }
-            let inputs = load_protocol_offline(spec)?;
+            let is_standard_manifest = std::path::Path::new(spec)
+                .file_name()
+                .is_some_and(|name| name == arc::spec::MANIFEST_FILENAME);
+            let inputs = if crate::protocol::offline_optin() {
+                load_protocol_offline(spec)?
+            } else if is_standard_manifest {
+                let duckdb = crate::run::reading_duckdb();
+                crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())?
+            } else {
+                return Err(format!(
+                    "{spec}: a Protocol manifest must be named {} to open through arc",
+                    arc::spec::MANIFEST_FILENAME
+                ));
+            };
             // The protocol half of the chart path's diagnostics loop below, and
             // it is here for the same reason: a headless capture draws no
             // banner, so a run with nobody watching has nothing but this. It
@@ -2267,6 +2450,10 @@ struct TopBar {
     run_rect: Option<egui::Rect>,
     /// Whether Run was taken.
     run: bool,
+    /// The Share button's rect, on a frame that drew it.
+    share_rect: Option<egui::Rect>,
+    /// Whether the Share button was taken.
+    share: bool,
     /// The activity area's rect, on a frame that drew it.
     activity_rect: Option<egui::Rect>,
     /// Whether the activity area was clicked.
@@ -2276,6 +2463,8 @@ struct TopBar {
     activity_said: Option<(TitleActivity, f32)>,
     /// The ribbon tab clicked this frame.
     tab_clicked: Option<crate::ribbon::RibbonPick>,
+    /// The ribbon tab double-clicked this frame.
+    tab_double_clicked: bool,
     /// Where the ribbon's tabs were drawn, on a frame that drew them.
     tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
     /// What the tabs said and how wide they drew, on a frame that drew them.
@@ -2342,6 +2531,11 @@ enum Overlay {
     /// The question opening a data file asks when known Protocols already read it and none of
     /// them is plainly the one: which to open, or a new Protocol.
     WhichProtocol(WhichProtocolSheet),
+    /// The question Chart asks over a table several charts read: which to
+    /// open, or a new chart.
+    WhichChart(chart_choice::WhichChartSheet),
+    /// The name field Rename chart opens over the chart on the canvas.
+    RenameChart(chart_rename_sheet::RenameChartSheet),
     /// The sources browser, adding files, folders and databases to the open Protocol.
     SourcesBrowser(Box<BrowserOverlay>),
     /// The organise sheet over the Protocol's joins, opened by `o`: tick the ones to keep,
@@ -2350,6 +2544,15 @@ enum Overlay {
     /// The question the first launch from the app asks once: make Brightfield the default app
     /// for CSV, Parquet and DuckDB files, or not now ([`crate::default_app`]).
     DefaultApp,
+    /// Save a copy to share: lists what travels in the Protocol archive, offers
+    /// bringing small outside files in, refuses blockers, and gates Save on a
+    /// current run ([`crate::share_dialog`]).
+    ShareProtocol(Box<crate::share_dialog::ShareDialogState>),
+    /// The Share menu, anchored below the title band's Share button: the
+    /// selected node's section and the Protocol's ([`crate::share_menu`]).
+    /// A menu rather than a modal, so it draws no scrim, but it holds the
+    /// modal slot so no bare key reaches the grammar under it.
+    ShareMenu(crate::share_menu::ShareMenu),
 }
 
 /// Where the first launch's default-app question stands in this launch.
@@ -2419,6 +2622,8 @@ struct WhichProtocolSheet {
     selected: usize,
     /// Where each row was drawn on the last frame.
     rows: Vec<egui::Rect>,
+    /// Arrival method of the open request that raised this sheet.
+    how: crate::telemetry::events::OpenHow,
 }
 
 /// The Which Protocol sheet's last row, which makes a new Protocol of the file as an open with no
@@ -2608,6 +2813,26 @@ pub enum Leaving {
     /// Reading the open Protocol's data again from its file, which opens it afresh and so
     /// replaces the chart, the grid view and the statements the window holds.
     Reload,
+    /// Moving the window to another node of the Protocol's graph, which
+    /// replaces the chart document with that node's, and showing it in
+    /// `then`: see [`MeridianApp::move_to_node`]. Over work no file holds the
+    /// close question asks first, and Keep editing puts the canvas back.
+    Focus {
+        /// The node moved to.
+        node: AssetId,
+        /// The activity it is shown in.
+        then: crate::node_activity::NodeActivity,
+    },
+    /// Opening another chart of the Protocol's graph over `table`, which
+    /// replaces the chart document, a draft's included.
+    OpenChart {
+        /// The chart opened.
+        chart: AssetId,
+        /// The table it is opened over.
+        table: AssetId,
+    },
+    /// Closing the place of a draft that holds edits, which drops the draft.
+    CloseDraft,
 }
 
 /// Whether a reading of the open Protocol's refusals may ask for the refused folders: an open
@@ -2647,12 +2872,15 @@ enum ProtocolsFolderThen {
     NewProtocol,
     /// An open of data that makes a Protocol of it in the Protocols folder, opened again once the
     /// folder is granted ([`MeridianApp::open_paths_knowing`]).
-    Paths(Vec<PathBuf>),
+    Paths(Vec<PathBuf>, crate::telemetry::events::OpenHow),
     /// The same, held before the window leaves what it shows, so the close question over a draft
     /// is asked only once the open will go ahead
     /// (`a_draft_is_not_asked_about_for_an_open_the_folder_ask_drops`): once the folder is
     /// granted it leaves as the open would have ([`MeridianApp::leave`]).
-    Open(crate::open_queue::OpenRequest),
+    Open(
+        crate::open_queue::OpenRequest,
+        crate::telemetry::events::OpenHow,
+    ),
     /// A Protocol archive chosen on this Mac, unpacked into the Protocols folder once it is
     /// granted, with the count of the files handed over beside it ([`MeridianApp::begin_archive`]).
     Archive(PathBuf, usize),
@@ -2667,12 +2895,21 @@ impl ProtocolsFolderThen {
     fn opening(&self) -> Option<String> {
         match self {
             Self::Door | Self::NewProtocol => None,
-            Self::Paths(paths) => paths.first().map(|p| display_name(p)),
-            Self::Open(request) => request_paths(request).first().map(|p| display_name(p)),
+            Self::Paths(paths, _) => paths.first().map(|p| display_name(p)),
+            Self::Open(request, _) => request_paths(request).first().map(|p| display_name(p)),
             Self::Archive(archive, _) => Some(display_name(archive)),
             Self::Link(_) => Some("The link".to_string()),
         }
     }
+}
+
+/// **The panel up for the Protocols-folder ask**, whose answer arrives on a later frame.
+#[derive(Debug)]
+enum ProtocolsPanel {
+    /// The grant panel asking again for the Protocols folder chosen before, out of reach.
+    Again(PathBuf, crate::ask_grant::PanelAnswer),
+    /// The first launch's panel, which proposes a name.
+    First(crate::ask_grant::PanelAnswer),
 }
 
 /// The banner saying a move or the sources browser's grant waited on another grant ask and was not
@@ -2688,16 +2925,71 @@ struct GrantAsk {
     why: fn(&std::path::Path) -> String,
     /// What goes ahead once every folder is granted.
     then: GrantThen,
+    /// The folders granted so far, one for each of `folders` in turn.
+    granted: Vec<PathBuf>,
+    /// The panel up for the next folder, while it is: its answer arrives on a later frame.
+    waiting: Option<crate::ask_grant::PanelAnswer>,
+}
+
+/// Why [`MeridianApp::adopt_one_source`] is loading a single-table own-files Protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OneSourceOpenKind {
+    /// First-time open of a data file: records both `file_opened` and `chart_made`.
+    New,
+    /// Reopening an existing own-files Protocol or updating sources: records `file_opened` without `chart_made`.
+    Reopen,
+    /// Reloading the already-open file in place: records neither `file_opened` nor `chart_made`.
+    Reload,
+}
+
+/// Whether an open of a saved Protocol was asked for by the explorer (and how)
+/// or triggered internally (launch restore, rename/relocate, move-all, refusal grant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProtocolOpenTelemetry {
+    User(crate::telemetry::events::OpenHow),
+    Internal,
+}
+
+/// What the caller of a saved Protocol's open does once the open has finished, carried with an
+/// open that runs on a worker so it is done when the open lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterOpen {
+    /// Nothing more.
+    Nothing,
+    /// Say which files handed over with the Protocol were not opened
+    /// ([`MeridianApp::say_rest_of_open`]).
+    SayRest,
+    /// The launch's restore: an open that leaves the window on the door is forgotten, so the
+    /// next launch does not try it again.
+    Launch,
+}
+
+/// The banner that says a saved Protocol is opening, and, with the same id, that it could not be
+/// opened.
+const OPEN_PROTOCOL_BANNER: &str = "open-protocol";
+
+/// A saved Protocol's open under way on a worker: reading its data file, typing its columns and
+/// running its chart's marks, none of which the window waits for.
+struct OpeningProtocol {
+    /// The path the open was asked for.
+    path: String,
+    telemetry: ProtocolOpenTelemetry,
+    then: AfterOpen,
+    /// Where the opened document, or the reason there is none, arrives.
+    answer: std::sync::mpsc::Receiver<Result<Boot, String>>,
 }
 
 /// What a [`GrantAsk`] carries out once its folders are granted.
 enum GrantThen {
     /// A request off the open queue, taken again as it was first taken.
-    Request(crate::open_queue::OpenRequest),
+    Request(
+        crate::open_queue::OpenRequest,
+        crate::telemetry::events::OpenHow,
+    ),
     /// What one gesture handed over, opened again ([`MeridianApp::open_path`]).
-    Paths(Vec<PathBuf>),
+    Paths(Vec<PathBuf>, crate::telemetry::events::OpenHow),
     /// A saved Protocol, opened again ([`MeridianApp::open_protocol_path`]).
-    Protocol(String),
+    Protocol(String, ProtocolOpenTelemetry),
     /// A move of the open Protocol's folder, made again.
     Move(Move),
     /// The sources browser's "Grant a folder…": the folder chosen joins its places.
@@ -3020,6 +3312,9 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "cmd-alt-m" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::M))
         }
+        "cmd-alt-n" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::N))
+        }
         // C with the command key held arrives as `Event::Copy`, as for
         // cmd-shift-c below, here with ⌥ held and Shift not.
         "cmd-alt-c" => ctx.input_mut(|i| {
@@ -3056,10 +3351,27 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         }),
         "cmd-n" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)),
         "cmd-," => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)),
-        "cmd-s" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)),
+        // egui's key match lets an ⌥ the pattern leaves out through, and ⌘⌥S is Share's.
+        "cmd-s" => ctx.input_mut(|i| !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::S)),
+        "cmd-alt-s" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::S))
+        }
         "cmd-q" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)),
-        "f2" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2)),
+        // egui's key match lets a Shift the pattern leaves out through, and
+        // ⇧F2 is Rename chart's.
+        "f2" => ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::F2)),
+        "shift-f2" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)),
         "cmd-j" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)),
+        // The console's tabs.
+        "cmd-shift-l" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
+        }
+        "cmd-shift-m" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M))
+        }
+        "cmd-shift-y" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y))
+        }
         "cmd-enter" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)),
         // egui-winit 0.35 turns a press of C with the command key held, Shift
         // or not, into `Event::Copy` and drops the key event, so the chord
@@ -3083,8 +3395,11 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "j" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::J)),
         "k" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::K)),
         "l" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L)),
-        // The grid's two keys that open a field of the row at its foot.
-        "w" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::W)),
+        // The grid's two keys that open a field of the row at its foot, plus
+        // Shift+W to keep a brushed condition as `where`. Bare `w` refuses a
+        // held Shift so Shift+W never opens the cursor cell's filter instead.
+        "w" => ctx.input_mut(|i| consume_unshifted(i, Key::W)),
+        "shift-w" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::W)),
         "o" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::O)),
         "left" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)),
         "right" => ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)),
@@ -3234,19 +3549,18 @@ fn is_bare_tab(event: &egui::Event) -> bool {
 }
 
 /// Whether the shelf takes `event` out of the frame's input when it holds the
-/// keys: a bare key press, and the text a keystroke makes. With the query
-/// typing, a shifted key is text too, so a `?` typed in it is not a help sheet.
-/// A key with the command, control or alt held is the window's and is left.
-fn shelf_owns(event: &egui::Event, querying: bool) -> bool {
+/// keys: a bare key press, and the text a keystroke makes. With the query or a
+/// typed row's field typing, a shifted key is text too, so a `?` typed in it is
+/// not a help sheet, and so is a key held with ⌥, which types characters on
+/// macOS: ⌥C typed there opens no ribbon tab. A key with the command or control
+/// held is the window's and is left.
+fn shelf_owns(event: &egui::Event, typing: bool) -> bool {
     match event {
         egui::Event::Key {
             pressed: true,
             modifiers,
             ..
-        } => {
-            modifiers.is_none()
-                || (querying && !modifiers.command && !modifiers.ctrl && !modifiers.alt)
-        }
+        } => modifiers.is_none() || (typing && !modifiers.command && !modifiers.ctrl),
         egui::Event::Text(_) => true,
         _ => false,
     }
@@ -3356,6 +3670,10 @@ struct ChartView {
     /// window holds said of each: written by [`MeridianApp::draw`] beside
     /// [`Self::inspector_selection`] while a column is selected.
     inspector_commands: CommandsHandle,
+    /// The retype picker the inspector's Column section draws, opened on the
+    /// selected column of the model's table in the grid
+    /// ([`MeridianApp::retype_selected_column`]).
+    inspector_retype: RetypeHandle,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,
@@ -3365,6 +3683,18 @@ struct ChartView {
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].
     shelf: ShelfHold,
+    /// The draft chart the document holds, when it holds one: a chart no
+    /// file holds yet, over the table [`crate::draft::ChartDraft::table`].
+    draft: Option<crate::draft::ChartDraft>,
+    /// The suggestion four-square the chart pane draws over a draft nothing
+    /// was picked or put on yet.
+    four_square: Option<crate::four_square::FourSquare>,
+    /// The chart the document held before the draft took its place, put back
+    /// when an untouched draft is left.
+    draft_stash: Option<crate::app::ChartStash>,
+    /// The four-square's cell the last frame's click or Enter picked, picked
+    /// at the head of the next.
+    cell_picked: Option<usize>,
 }
 
 /// **The hero pane's shelf, as the window holds it.**
@@ -3522,6 +3852,13 @@ struct ModelDoc {
     /// pane is on the canvas, and for a join's rows. Held beside [`Self::in_grid`], whose words
     /// are for the header, so the table's name is not read back out of them.
     grid_table: Option<String>,
+    /// The join whose joined rows the grid holds while the pane waits behind it: `None` while the
+    /// pane is on the canvas, and for a table's rows.
+    grid_join: Option<String>,
+    /// The places the reader has been while the window holds the model, listed above its spine:
+    /// the pane, and each table's or join's rows it opened in the grid. Kept with the pane, so
+    /// they go when it does.
+    places: crate::spine::OpenPlaces<crate::spine::ModelPlace>,
     /// The Protocol's spine as the pane's model makes it, built on a frame and kept until the
     /// model, the run or the manifest's modification time moves on.
     spine: Option<ModelSpine>,
@@ -3590,6 +3927,28 @@ impl ModelDoc {
     /// Whether the pane is on the canvas, rather than waiting behind the grid.
     fn shown(&self) -> bool {
         self.in_grid.is_none()
+    }
+
+    /// The place the canvas shows: the pane, or the rows it opened in the grid.
+    fn place_shown(&self) -> crate::spine::ModelPlace {
+        use crate::spine::ModelPlace;
+        match (&self.in_grid, &self.grid_table, &self.grid_join) {
+            (None, _, _) => ModelPlace::Model,
+            (Some(_), Some(table), _) => ModelPlace::Table(table.clone()),
+            (Some(_), None, Some(join)) => ModelPlace::Join(join.clone()),
+            (Some(_), None, None) => ModelPlace::Model,
+        }
+    }
+
+    /// Whether the model still has what `place` shows: its table, or its join.
+    fn has_place(&self, place: &crate::spine::ModelPlace) -> bool {
+        use crate::spine::ModelPlace;
+        let model = &self.doc.model;
+        match place {
+            ModelPlace::Model => true,
+            ModelPlace::Table(name) => model.datasets.iter().any(|d| d.name == *name),
+            ModelPlace::Join(name) => model.relationships.iter().any(|r| r.name == *name),
+        }
     }
 }
 
@@ -3708,6 +4067,9 @@ pub struct MeridianApp {
     /// [`crate::dashboard::row_stack_extent`]. Untransposed there is nothing
     /// to scroll: the page is the hero and the hero is bounded to its pane.
     canvas_scroll: f32,
+    /// Vertical scroll offset (in logical points) of the side column list drawn
+    /// beside a wide `Rows` grid pane.
+    side_list_scroll: f32,
     /// **Where the edge between the hero pane and the grid pane stands**, as
     /// the hero's share of the room the pane gap leaves.
     ///
@@ -3732,21 +4094,30 @@ pub struct MeridianApp {
     /// pane moves it, and a frame on the chart's page that draws no split, or
     /// any frame off that page, puts it back on the chart.
     split_focus: crate::node_activity::NodeActivity,
-    /// **Which way the grid pane draws the file** — its rows, or its columns
-    /// as rows. See [`crate::app::GridLayout`].
+    /// **Which way the grid pane draws the file** — its rows, its column
+    /// list, or its columns as chart rows. See [`crate::app::GridLayout`].
     ///
     /// Latched here rather than on the document for the reason
     /// [`Self::canvas_holds`] is: it is a reader's choice, thrown by a control
     /// on the pane's own header band, and no document records it. A file opens
     /// on its rows.
     grid_layout: crate::app::GridLayout,
-    /// **Where the table's one grid draws** — beside the hero on the canvas,
-    /// or in the ledger rail's Rows spot. See [`crate::app::GridSpot`].
-    ///
-    /// Latched here beside [`Self::grid_layout`], and remembered per document
-    /// beside it: the layout is which way the grid reads the table and this is
-    /// where it sits. A file opens with the grid on the canvas.
-    grid_spot: crate::app::GridSpot,
+    /// **How the columns view orders its columns**, shared across the list,
+    /// the chart rows, and the side list, and remembered per document.
+    grid_sort: crate::app::GridSort,
+    /// **Which x scale the columns view applies**, shared across the columns
+    /// view and the side list, and remembered per document.
+    grid_scale: crate::app::GridScale,
+    /// The remembered-layout id of the currently open document, when the
+    /// route that opened or saved it has one, so view changes update its
+    /// [`Recent`] entry as well.
+    open_doc_id: Option<String>,
+    /// Columns expanded into full chart rows in the dashboard's list pane
+    /// (ephemeral per-pane session state, never saved to the layout file).
+    dashboard_open_columns: BTreeSet<String>,
+    /// Columns expanded into full chart rows in each spine node's grid pane
+    /// (ephemeral per-pane session state, never saved to the layout file).
+    node_grid_open_columns: std::collections::BTreeMap<String, BTreeSet<String>>,
     /// **What the canvas holds** — the graph, one view of one node, or a chart
     /// that is nobody's view.
     ///
@@ -3771,6 +4142,27 @@ pub struct MeridianApp {
     /// `opening_a_second_file_over_the_graph_comes_back_to_the_new_tables_dashboard`
     /// is what holds the clearing.
     graph_reached_from: Option<CanvasHolds>,
+    /// The node the window moved to, while it holds one other than the table
+    /// the file opened as: see [`MeridianApp::move_to_node`]. `None` while it
+    /// holds that table, and whenever a document arrives.
+    moved: Option<node_move::Moved>,
+    /// What the canvas held on the last frame it held a node the window has:
+    /// where a refused move puts the canvas back.
+    settled_canvas: CanvasHolds,
+    /// The node a move found no run had reached, so the window does not try
+    /// it again on every frame the canvas stays on it.
+    unreached: Option<AssetId>,
+    /// The node whose rows the last move could not read, with why: what its
+    /// pane says while the canvas stays on it.
+    rows_unread: Option<(AssetId, String)>,
+    /// The node a move to was refused, so the window does not ask for it again
+    /// on every frame until the canvas leaves it.
+    move_refused: Option<AssetId>,
+    /// The preview run of a node no run reached, and what its pane says: see
+    /// [`MeridianApp::preview_unreached`].
+    node_preview: preview_run::NodePreview,
+    /// Cached per-table sessions for ran step tables and their temp snapshots.
+    table_sessions: crate::table_session::TableSessions,
     /// Where focus was before the navigator rail's toggle took it, so pressing
     /// that toggle again puts it back. `None` when the rail does not hold
     /// focus — see [`MeridianApp::toggle_navigator_focus`].
@@ -3850,6 +4242,13 @@ pub struct MeridianApp {
     /// once a frame — see [`MeridianApp::open_start`] for why the fetch is not
     /// simply done inside the click.
     fetching: Option<PendingStart>,
+    /// The saved Protocol opening on a worker, when one is: see [`OpeningProtocol`] and
+    /// [`MeridianApp::poll_opening`]. Cleared when another document arrives first
+    /// ([`Self::documents_changed`]), so an open the analyst moved on from does not land.
+    opening: Option<OpeningProtocol>,
+    /// Whether a saved Protocol's open, asked for in a frame, runs on a worker
+    /// ([`Self::opening_protocols_on_a_worker`]).
+    opens_on_a_worker: bool,
     /// The runs this window started and has not landed, at most one per
     /// Protocol folder — see [`PendingRun`] and [`MeridianApp::run_protocol`].
     running: Vec<PendingRun>,
@@ -3876,6 +4275,22 @@ pub struct MeridianApp {
     /// frame that needs one, since its wake asks the frame's context to draw
     /// again when an answer lands.
     descriptions: Option<crate::operation::Descriptions>,
+    /// arc's descriptions of operator steps' values, asked through
+    /// [`Self::runner`] when the Step section shows a node an operator step
+    /// made. Keyed by `(dir, step)` and invalidated whenever
+    /// [`Self::step_values_revision`] bumps.
+    step_descriptions: Option<crate::operation::StepDescriptions>,
+    /// Revision passed to [`Self::step_descriptions`]; bumped when the open
+    /// document changes, the manifest is re-read or edited on disk, or a run
+    /// finishes.
+    step_values_revision: u64,
+    /// Last seen stat of the open Protocol's `arcform.yaml`, so external edits
+    /// bump [`Self::step_values_revision`].
+    step_values_manifest_mark: Option<ManifestMark>,
+    /// `(dir, step, revision)` already mirrored into
+    /// `self.protocol.doc.step_values` in a settled state, avoiding per-frame
+    /// clones once an answer has landed.
+    step_values_mirrored: Option<(PathBuf, String, u64)>,
     /// How the Inspector rail stood before the key that asked the field at the
     /// grid's foot moved it to the operation panel, so Esc from the field puts
     /// it back. `None` when no key moved it, or the asking it moved the rail
@@ -3912,7 +4327,7 @@ pub struct MeridianApp {
     /// What was chosen to open and waits one frame, so a notice that a DuckDB extension is being
     /// fetched is drawn before the open blocks the thread: one path, or the several one gesture
     /// handed over.
-    pending_open: Option<Vec<std::path::PathBuf>>,
+    pending_open: Option<(Vec<std::path::PathBuf>, crate::telemetry::events::OpenHow)>,
     /// The Protocol folder the last launch ended on, held aside until the app has finished
     /// launching ([`Self::restoring_at_launch`]), and `None` once a frame has decided on it.
     restore: Option<std::path::PathBuf>,
@@ -3920,10 +4335,17 @@ pub struct MeridianApp {
     /// that asked it, or the latest close, Home or quit asked since, which takes its place. An
     /// open asked for meanwhile is held behind it instead (`held_for_question`).
     leaving: Option<Leaving>,
+    /// Arrival method carried alongside `leaving` when `leaving` is `Leaving::Open`.
+    leaving_open_how: Option<crate::telemetry::events::OpenHow>,
     /// The opens asked for while the close question was up, oldest first: held until the
     /// question is answered, so the way out it was asked for (a quit, a move, a rename, a new
     /// Protocol, Home) stands, and then taken one at a time, a Which Protocol sheet at a time.
-    held_for_question: Vec<crate::open_queue::OpenRequest>,
+    /// `None` marks an internal reopen (launch restore, move, rename, refusal grant) so it stays
+    /// internal when replayed.
+    held_for_question: Vec<(
+        crate::open_queue::OpenRequest,
+        Option<crate::telemetry::events::OpenHow>,
+    )>,
     /// Whether a close or quit already answered waits for the runs this window started, so no
     /// run's record is lost with the process. Unsaved work the window holds when it closes,
     /// once the runs land or at a second close or quit, is kept as a version first
@@ -3976,6 +4398,12 @@ pub struct MeridianApp {
     browser_binding: Option<&'static str>,
     /// What the empty canvas said on the last frame, when it was drawn.
     empty_canvas_said: Option<String>,
+    /// What the grid of a node the window does not hold said on the last
+    /// frame, when it was drawn.
+    unheld_grid_said: Option<String>,
+    /// The copy of the held table's rows, while the window holds a table of a
+    /// Protocol Brightfield did not make (`MeridianApp::take_run_table`).
+    run_table_copy: Option<node_move::RunTableCopy>,
     /// Where the front door drew New Protocol on the last frame.
     door_new_protocol: Option<egui::Rect>,
     /// The New Protocol sheet's Other… was chosen: the folder picker is raised after the frame,
@@ -3998,7 +4426,7 @@ pub struct MeridianApp {
     /// frame. Latched rather than acted on for the reason `pick_requested` is:
     /// the `Ui` borrow the door drew through is still live at the click, and
     /// reopening replaces both documents.
-    door_open_protocol: Option<String>,
+    door_open_protocol: Option<(String, crate::telemetry::events::OpenHow)>,
     /// The front-door row the pointer was over on the last frame, by its id and whether it is a
     /// row of the tree: what F2 renames while the door shows.
     door_hovered: Option<(String, bool)>,
@@ -4013,6 +4441,15 @@ pub struct MeridianApp {
     /// Whether the last frame drew the door, so the first frame that draws it again rereads what
     /// it lists.
     door_was_live: bool,
+    /// Opt-in PostHog usage telemetry controller; inactive in harnesses unless attached via
+    /// [`Self::with_telemetry`].
+    telemetry: crate::telemetry::Telemetry,
+    /// True once the first window frame has drawn and [`crate::telemetry::Telemetry::start_after_first_frame`] ran.
+    telemetry_first_frame_done: bool,
+    /// Button rectangles `(Send usage, Don't send)` of the front-door telemetry card when shown.
+    door_telemetry_rects: Option<(egui::Rect, egui::Rect)>,
+    /// How the next opened file arrived (picker, drop, finder, recent, cli).
+    telemetry_open_how: crate::telemetry::events::OpenHow,
     /// A front-door row whose name is open for typing, by its id, with what the field holds.
     door_rename: Option<PlaceEdit>,
     /// The id of the front-door row whose rename field was opened for, kept beside it.
@@ -4035,6 +4472,9 @@ pub struct MeridianApp {
     /// What answers a grant ask in place of the panel: a test's stand-in. Without one the panel is
     /// raised, where dialogs are allowed.
     grant_asker: Option<Box<crate::ask_grant::Asker>>,
+    /// What raises a grant ask's panel in place of the Mac's, whose answer arrives on a later
+    /// frame: a test's stand-in.
+    grant_panel: Option<Box<crate::ask_grant::PanelAsker>>,
     /// What answers the panel that asks where the Protocols folder is, in place of the panel: a
     /// test's stand-in. Without one the panel is raised, where dialogs are allowed.
     protocols_asker: Option<Box<crate::ask_grant::ProtocolsAsker>>,
@@ -4043,6 +4483,9 @@ pub struct MeridianApp {
     protocols_folder_asked: bool,
     /// The Protocols folder to ask for after the frame, and what waits on it.
     protocols_folder_ask: Option<ProtocolsFolderThen>,
+    /// The panel up for the Protocols-folder ask, while it is: its answer arrives on a later
+    /// frame.
+    protocols_panel: Option<ProtocolsPanel>,
     /// Whether the open under way is a launch's restore: a grant it needs is reported in the
     /// banner, not asked for.
     grant_report_only: bool,
@@ -4062,6 +4505,11 @@ pub struct MeridianApp {
     choose_rect: Option<egui::Rect>,
     /// Where the title band drew Run on the last frame.
     run_rect: Option<egui::Rect>,
+    /// Where the title band drew the Share button on the last frame.
+    share_rect: Option<egui::Rect>,
+    /// The Share menu's rows as it drew them on the last frame it was open,
+    /// each verb with its rect: a test hook, cleared when the menu closes.
+    share_menu_drawn: Vec<(&'static str, egui::Rect)>,
     /// Where the title band drew the activity area on the last frame.
     activity_rect: Option<egui::Rect>,
     /// What the activity area said the last time it was drawn, and how wide that drew. The band
@@ -4150,12 +4598,23 @@ pub struct MeridianApp {
     /// The `split-canvas` keystroke token, read off the registry at boot as
     /// the navigator's is.
     split_binding: Option<&'static str>,
-    /// The `move-grid` keystroke token, read off the registry at boot — same
-    /// rule as [`Self::home_binding`].
-    grid_binding: Option<&'static str>,
+    /// The `toggle-console` keystroke token, read off the registry at boot as
+    /// the navigator's is.
+    console_binding: Option<&'static str>,
+    /// The console's tabs' keystroke tokens with their verbs, read off the
+    /// registry at boot as the navigator's is.
+    console_tab_bindings: Vec<(&'static str, &'static str)>,
+    /// The `new-chart` keystroke token, read off the registry at boot as the
+    /// navigator's is.
+    new_chart_binding: Option<&'static str>,
+    /// The registry's `rename-chart` keystroke, read once.
+    rename_chart_binding: Option<&'static str>,
     /// The `run-protocol` keystroke token, read off the registry at boot — same
     /// rule as [`Self::home_binding`].
     run_binding: Option<&'static str>,
+    /// The `share` keystroke token, read off the registry at boot — same rule
+    /// as [`Self::home_binding`].
+    share_binding: Option<&'static str>,
     /// The `copy-chart-picture` and `export-chart-picture` keystroke tokens,
     /// read off the registry at boot — same rule as [`Self::home_binding`].
     picture_bindings: [(Option<&'static str>, &'static str); 2],
@@ -4164,15 +4623,26 @@ pub struct MeridianApp {
     /// A greyed command's sentence, up because its key was refused
     /// ([`Self::refuse_key`]), until its time runs out.
     ribbon_reason: Option<crate::ribbon::ReasonShown>,
+    /// A command's label and keystroke shown in the status band's centre after
+    /// a pointer use, until [`TEACH_FOR`] elapses.
+    teaching: Option<TeachingShown>,
+    /// Monotonic clock seam for tests; `None` reads [`std::time::Instant::now`].
+    clock: Option<std::time::Instant>,
     /// Where the last frame drew each ribbon tab, in the title band.
     ribbon_tab_rects: Vec<(crate::ribbon::RibbonPick, egui::Rect)>,
     /// Where the last frame drew each command of the ribbon's row.
     ribbon_command_rects: Vec<(&'static str, egui::Rect)>,
+    /// Where the last frame drew a row dropped from a collapsed ribbon, over
+    /// the top of the canvas.
+    ribbon_dropdown_rect: Option<egui::Rect>,
     /// What the tabs said and how wide they drew, on the frame that last drew them: the
     /// title band lays out the rest of its controls against that width.
     ribbon_tabs_width: Option<(String, f32)>,
     /// Where the last frame drew a greyed command's sentence, when it drew one.
     ribbon_reason_rect: Option<egui::Rect>,
+    /// Whether this frame's ribbon shows each tab's and command's key as a key tip: while ⌥
+    /// alone is held and nothing that takes typing has the keys.
+    key_tips: bool,
     /// The ribbon verbs' keystroke tokens, read off the registry at boot, each
     /// with its verb.
     ribbon_bindings: [(Option<&'static str>, &'static str); 6],
@@ -4188,17 +4658,30 @@ pub struct MeridianApp {
     /// frame: the dialog blocks, so it may not run inside the layout pass. Raised
     /// where [`Self::dialogs_allowed`] says a person is there to answer it.
     picture_to_save: Option<PictureToSave>,
+    /// A table's rows a save verb asked for, waiting for the save dialog after
+    /// the frame on the same terms as [`Self::picture_to_save`].
+    rows_to_save: Option<RowsToSave>,
+    /// A Protocol archive the Share dialog asked to save, waiting for the save
+    /// dialog after the frame on the same terms as [`Self::picture_to_save`].
+    archive_to_save: Option<ArchiveToSave>,
+    /// Where the Share dialog's controls landed on the last frame it was open:
+    /// a test hook, cleared when the dialog closes.
+    share_dialog_drawn: Option<crate::share_dialog::ShareDialogDrawn>,
     /// The plot the pointer was on the last frame no overlay was open: what a
     /// picture verb is about, so one confirmed in the palette is about the plot
     /// the pointer was on before the palette opened over it.
     hovered_plot: Option<usize>,
-    /// Where the export verb saves without asking, when a suite set it with
-    /// [`Self::exporting_pictures_to`]: a folder no dialog is raised over.
-    pictures_dir: Option<PathBuf>,
+    /// Where export verbs save without asking, when a suite set it with
+    /// [`Self::exporting_files_to`]: one folder for pictures, rows and archives,
+    /// with no dialog raised over it.
+    exports_dir: Option<PathBuf>,
     /// The `undo` keystroke token, read off the registry at boot — same rule as
     /// [`Self::home_binding`]. The Workspace's: the shelf's own `u` and `⌘Z`
     /// are resolved by [`crate::shelf::undoes`] and the list.
     undo_binding: Option<&'static str>,
+    /// The `keep-selection-as-filter` keystroke token, read off the registry at
+    /// boot — same rule as [`Self::undo_binding`].
+    keep_brush_binding: Option<&'static str>,
     /// The navigation family's keystroke tokens paired with their verb
     /// longnames, read off the registry at boot — same rule as
     /// [`Self::home_binding`]: the shell wires the binding the registry
@@ -4250,6 +4733,10 @@ pub struct MeridianApp {
     /// copy of the composing logic. Empty on a frame the rail drew nothing,
     /// which is most frames — the rail is quiet when there is nothing to say.
     rail: chrome::StatusDrawn,
+    /// The graph address last yanked while the graph stays on the canvas;
+    /// cleared when leaving the graph or moving selection so returning later
+    /// does not replay an expired transient notice.
+    graph_yank: Option<String>,
     /// **An arc Protocol's own panels, as tiles**, when the window opened one
     /// — see [`Boot::agent_protocol`]. While no tile is open the canvas draws
     /// these and both documents stay empty; a tile opened is the chart
@@ -4479,6 +4966,8 @@ impl MeridianApp {
         // rather than defaulted: this is the edge the reader last dragged, and
         // a launch that opened at the even split would be the drag forgotten.
         let canvas_split = layout.live().canvas_split;
+        // The ribbon comes back collapsed when the analyst left it so.
+        let ribbon_collapsed = layout.live().ribbon_collapsed;
         // Which way the grid pane opens for this document — the same lookup
         // `open_protocol_path` makes after `adopt_boot`, moved here so a
         // launch that boots straight onto a document (the args route, or a
@@ -4487,15 +4976,9 @@ impl MeridianApp {
         // front door itself, a shipped fixture, a headless capture — opens on
         // the default; a document this file has no row for does the same,
         // because `grid_layout_of` answers `None` for one.
-        let grid_layout = opened_id
+        let (grid_layout, grid_sort, grid_scale) = opened_id
             .as_deref()
-            .and_then(|id| layout.live().grid_layout_of(id))
-            .unwrap_or_default();
-        // …and where the grid sits, off the same row for the same reason.
-        let grid_spot = opened_id
-            .as_deref()
-            .and_then(|id| layout.live().grid_spot_of(id))
-            .unwrap_or_default();
+            .map_or_else(Default::default, |id| read_grid_view(layout.live(), id));
 
         // The restored tab strip is the authority over the model's default,
         // not the other way round. `ProtocolModel` boots with its sheet shut,
@@ -4521,6 +5004,7 @@ impl MeridianApp {
         let inspector_table = TableHandle::default();
         let inspector_inspected = InspectedHandle::default();
         let inspector_commands = CommandsHandle::default();
+        let inspector_retype = RetypeHandle::default();
         let inspector_sections = SectionHandle::default();
         let mut chart_items = charts.instantiate();
         chart_items.insert(
@@ -4529,6 +5013,7 @@ impl MeridianApp {
                 InspectorPane::new(inspector_selection.clone(), inspector_table.clone())
                     .with_inspected(inspector_inspected.clone())
                     .with_commands(inspector_commands.clone())
+                    .with_retype(inspector_retype.clone())
                     .with_sections(inspector_sections.clone()),
             ),
         );
@@ -4548,9 +5033,14 @@ impl MeridianApp {
                 inspector_table,
                 inspector_inspected,
                 inspector_commands,
+                inspector_retype,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
                 shelf: ShelfHold::new(),
+                draft: None,
+                four_square: None,
+                draft_stash: None,
+                cell_picked: None,
             },
             protocol: ProtocolView {
                 doc: protocol_doc,
@@ -4575,14 +5065,26 @@ impl MeridianApp {
             split_open: true,
             split_focus: crate::node_activity::NodeActivity::Chart,
             canvas_scroll: 0.0,
+            side_list_scroll: 0.0,
             canvas_split,
             grid_layout,
-            grid_spot,
+            grid_sort,
+            grid_scale,
+            open_doc_id: opened_id,
+            dashboard_open_columns: BTreeSet::new(),
+            node_grid_open_columns: std::collections::BTreeMap::new(),
             // Reconciled from the documents on the next line, so the latch is
             // right before the first frame — a test that asks what a fresh
             // window holds should not have to draw one first.
             canvas_holds: CanvasHolds::Graph,
             graph_reached_from: None,
+            moved: None,
+            settled_canvas: CanvasHolds::Graph,
+            unreached: None,
+            rows_unread: None,
+            move_refused: None,
+            node_preview: preview_run::NodePreview::default(),
+            table_sessions: crate::table_session::TableSessions::new(),
             focus_return: None,
             home_button: None,
             controls: Vec::new(),
@@ -4595,12 +5097,18 @@ impl MeridianApp {
             door_rows: Vec::new(),
             door_help: None,
             fetching: None,
+            opening: None,
+            opens_on_a_worker: false,
             running: Vec::new(),
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
             landing: None,
             runner: None,
             descriptions: None,
+            step_descriptions: None,
+            step_values_revision: 0,
+            step_values_manifest_mark: None,
+            step_values_mirrored: None,
             rail_before_ask: None,
             history: None,
             remote_files: None,
@@ -4611,6 +5119,7 @@ impl MeridianApp {
             pending_open: None,
             restore: None,
             leaving: None,
+            leaving_open_how: None,
             held_for_question: Vec::new(),
             close_after_runs: false,
             unkept_accepted: false,
@@ -4631,6 +5140,8 @@ impl MeridianApp {
                 .find(|v| v.longname == crate::protocol::OPEN_SOURCES_BROWSER)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             empty_canvas_said: None,
+            unheld_grid_said: None,
+            run_table_copy: None,
             door_new_protocol: None,
             new_protocol_pick_requested: false,
             preferences_pick_requested: false,
@@ -4644,6 +5155,10 @@ impl MeridianApp {
             door_tree: None,
             door_runs: std::collections::HashMap::new(),
             door_was_live: false,
+            telemetry: crate::telemetry::Telemetry::inactive(),
+            telemetry_first_frame_done: false,
+            door_telemetry_rects: None,
+            telemetry_open_how: crate::telemetry::events::OpenHow::Finder,
             door_rename: None,
             door_rename_id: None,
             door_rename_in_tree: false,
@@ -4653,15 +5168,19 @@ impl MeridianApp {
             place_move: None,
             grant_ask: None,
             grant_asker: None,
+            grant_panel: None,
             protocols_asker: None,
             protocols_folder_asked: false,
             protocols_folder_ask: None,
+            protocols_panel: None,
             grant_report_only: false,
             grant_round: None,
             refused: Vec::new(),
             refusal_asked: Vec::new(),
             choose_rect: None,
             run_rect: None,
+            share_rect: None,
+            share_menu_drawn: Vec::new(),
             activity_rect: None,
             activity_measured: None,
             location_pick_requested: false,
@@ -4715,17 +5234,38 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == SPLIT_CANVAS)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
-            grid_binding: brightfield_keys::registry()
+            console_binding: brightfield_keys::registry()
                 .iter()
-                .find(|v| v.longname == crate::data_grid::MOVE_GRID)
+                .find(|v| v.longname == TOGGLE_CONSOLE)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            console_tab_bindings: brightfield_keys::registry()
+                .iter()
+                .filter(|v| console_tab_of(v.longname).is_some())
+                .filter_map(|v| v.primary_key().map(|key| (key, v.longname)))
+                .collect(),
+            new_chart_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == brightfield_keys::activity::NEW_CHART)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            rename_chart_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == chart_rename_sheet::RENAME_CHART)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             run_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == RUN_PROTOCOL)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            share_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == crate::share_menu::SHARE)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
             undo_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == crate::shelf::UNDO)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            keep_brush_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == KEEP_SELECTION_AS_FILTER)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             picture_bindings: [COPY_CHART_PICTURE, EXPORT_CHART_PICTURE].map(|longname| {
                 let key = brightfield_keys::registry()
@@ -4734,11 +5274,18 @@ impl MeridianApp {
                     .and_then(brightfield_keys::VerbEntry::primary_key);
                 (key, longname)
             }),
-            ribbon: crate::ribbon::RibbonState::default(),
+            ribbon: crate::ribbon::RibbonState {
+                collapsed: ribbon_collapsed,
+                ..crate::ribbon::RibbonState::default()
+            },
             ribbon_reason: None,
+            teaching: None,
+            clock: None,
             ribbon_tab_rects: Vec::new(),
             ribbon_command_rects: Vec::new(),
+            ribbon_dropdown_rect: None,
             ribbon_tabs_width: None,
+            key_tips: false,
             ribbon_reason_rect: None,
             ribbon_bindings: brightfield_keys::ribbon::RIBBON_VERBS.map(|longname| {
                 let key = brightfield_keys::registry()
@@ -4763,8 +5310,11 @@ impl MeridianApp {
             }),
             places: crate::spine::OpenPlaces::default(),
             picture_to_save: None,
+            rows_to_save: None,
+            archive_to_save: None,
+            share_dialog_drawn: None,
             hovered_plot: None,
-            pictures_dir: None,
+            exports_dir: None,
             nav_bindings: navigation_bindings(),
             grid_bindings: grid_bindings(),
             versions_hold: false,
@@ -4775,9 +5325,9 @@ impl MeridianApp {
             toasts: ToastLayer::new(),
             refusal_title: None,
             rail: chrome::StatusDrawn::default(),
+            graph_yank: None,
             // In place before the reconcile and the rail defaults below, so
-            // the one pass of each sees them and the grid's spot, put through
-            // its move after the defaults, has the last word on the ledger.
+            // the one pass of each sees them.
             tiles,
             rails_shut_for_tiles: false,
             crumb_link_rect: None,
@@ -4802,20 +5352,18 @@ impl MeridianApp {
                 .find(|v| v.longname == RELOAD_DATA)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
         };
+        app.sync_table_sessions_type_source();
         // What the canvas holds, before the first frame and from the same two
         // documents the arrangement above was derived from.
         app.reconcile_canvas_holds();
+        // A standalone chart opens as one pane; a Protocol opens split.
+        app.split_open = !app.is_standalone_chart();
         // The two rails' state before the first frame, from the document this
         // window was built over — the same derivation `documents_changed`
         // runs on a later document swap.
         app.apply_rail_defaults();
         app.say_folder_refused();
         app.say_refused(Ask::Now);
-        // The restored spot is put through the move rather than left as the
-        // field the struct literal wrote: the rail defaults above close the
-        // ledger for a one-step Protocol, and a grid whose spot is the ledger
-        // behind a closed ledger is drawn nowhere.
-        app.set_grid_spot(app.grid_spot);
         // Say what this document's load found, before its first frame. A
         // diagnostic that waits for the user to go looking is a diagnostic
         // that does not exist.
@@ -4970,6 +5518,14 @@ impl MeridianApp {
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
         self.charts.doc.open(composed);
+        self.charts
+            .doc
+            .set_catalogue(self.table_sessions.catalogue_arc());
+        // A draft is the document's, and goes with the document it replaced.
+        self.charts.draft = None;
+        self.charts.four_square = None;
+        self.charts.draft_stash = None;
+        self.charts.cell_picked = None;
         self.say_load_diagnostics();
     }
 
@@ -4998,7 +5554,7 @@ impl MeridianApp {
     /// clicks the chip and holds the pair apart.
     ///
     /// Everything that follows the graph reads this and therefore follows the
-    /// chip: the bare-key grammar feed, the key-hint band, the status rail's
+    /// chip: the bare-key grammar feed, the status band's centre key line and
     /// choice of which document's panes to report, the canvas head's counts,
     /// the window title and the title band's flow toggle. That is the point —
     /// the graph on the canvas is the graph on the canvas however it got there,
@@ -5045,6 +5601,15 @@ impl MeridianApp {
             self.canvas_holds = CanvasHolds::Chart;
             return;
         }
+        // The grid of a table of a Protocol that holds none yet stays where a
+        // click put it: its pane says why it lists no rows, and the graph
+        // chip is the way back.
+        if let CanvasHolds::View { node, .. } = &self.canvas_holds {
+            let model = &self.protocol.doc.model;
+            if model.table().is_none() && model.is_viewable(node) {
+                return;
+            }
+        }
         if graph_takes_the_canvas(
             self.protocol.doc.model.has_assets(),
             !self.charts.doc.is_empty(),
@@ -5058,9 +5623,21 @@ impl MeridianApp {
             return;
         };
         let model = &self.protocol.doc.model;
+        let previewing = &self.node_preview;
+        let draft = self.charts.draft.as_ref();
         let still_there = |holds: &CanvasHolds| match holds {
             CanvasHolds::View { node, .. } => model.is_viewable(node),
-            CanvasHolds::Dashboard { node, .. } => model.dashboard() == Some(node),
+            // A draft stays while the chart document holds it, over the table
+            // the window holds.
+            CanvasHolds::Draft { table } => {
+                model.table() == Some(table) && draft.is_some_and(|d| &d.table == table)
+            }
+            // A chart over a table the window is previewing stays on the
+            // canvas, its pane saying so, until the move completes.
+            CanvasHolds::Dashboard { node, table } => {
+                model.held_chart() == Some(node)
+                    || (model.is_chart_node(node) && previewing.pane_of(table).is_some())
+            }
             CanvasHolds::Graph | CanvasHolds::Chart => false,
         };
         let held = match &self.canvas_holds {
@@ -5069,7 +5646,7 @@ impl MeridianApp {
         };
         if !held {
             self.graph_reached_from = None;
-            self.canvas_holds = opening_canvas(model.dashboard().cloned(), table);
+            self.canvas_holds = opening_canvas(model.held_chart().cloned(), table);
         }
     }
 
@@ -5094,6 +5671,18 @@ impl MeridianApp {
     /// `graph_on_canvas` being a latch rests on it: **the latch is reconciled
     /// where the documents change**, and the head of a frame is one such moment
     /// rather than the whole set of them.
+    fn sync_table_sessions_type_source(&mut self) {
+        if let Some(source) = self.protocol.doc.model.source() {
+            self.table_sessions.set_type_source(
+                source.type_source.clone(),
+                source.extension_directory.clone(),
+            );
+        }
+        let catalogue = self.table_sessions.catalogue_arc();
+        self.charts.doc.set_catalogue(catalogue.clone());
+        self.charts.column_profiles.set_catalogue(catalogue);
+    }
+
     fn documents_changed(&mut self) {
         // **An outstanding fetch belongs to the document that was on its way
         // in, and this is the moment a different one arrived.** Cleared here
@@ -5117,6 +5706,13 @@ impl MeridianApp {
         // assigns it immediately before this call, and the engine is reading
         // those files for the life of the document that just arrived.
         self.fetching = None;
+        // A Protocol opening on a worker is dropped the same way: its channel goes with it, and
+        // the document the worker builds is dropped on that thread.
+        if let Some(dropped) = self.opening.take() {
+            self.notifications
+                .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+            self.forget_rest_of_open(&dropped.path);
+        }
         // The statement form has no scrim, so an opener can be clicked while
         // it stands, and what was typed was read against the old file. The
         // form closes and its reads and counts go with it
@@ -5133,10 +5729,20 @@ impl MeridianApp {
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).
         self.places.clear();
+        self.teaching = None;
+        // A document arriving holds the table it opened as. A preview under
+        // way runs on, and lands on nothing.
+        self.moved = None;
+        self.unreached = None;
+        self.move_refused = None;
+        self.node_preview.document_changed();
+        self.bump_step_values_revision();
+        self.table_sessions.drop_all();
+        self.sync_table_sessions_type_source();
         self.reconcile_canvas_holds();
-        // Each document opens on its own page, which a data file's is the
-        // split, whatever the last one was left as.
-        self.split_open = true;
+        // Each document opens on its own page: a Protocol starts split, and a
+        // standalone chart starts as one pane until Split is asked for.
+        self.split_open = !self.is_standalone_chart();
         self.split_focus = crate::node_activity::NodeActivity::Chart;
         // The ledger and inspector rails' collapsed default, and which
         // inspector pane the caret opens on — re-derived here so a document
@@ -5236,7 +5842,12 @@ impl MeridianApp {
         self.grant_ask = Some(GrantAsk {
             folders,
             why: crate::refusal::why_refused,
-            then: GrantThen::Protocol(manifest.to_string_lossy().into_owned()),
+            then: GrantThen::Protocol(
+                manifest.to_string_lossy().into_owned(),
+                ProtocolOpenTelemetry::Internal,
+            ),
+            granted: Vec::new(),
+            waiting: None,
         });
     }
 
@@ -5595,11 +6206,7 @@ impl MeridianApp {
     /// unless a profile is kept for it or a read of it is under way. See [`Self::column_facts_for`].
     fn column_profile_for(&mut self, table: &str, ask: ProfileAsk) -> ProfileRead {
         let Some(source) = self.typed_source(None) else {
-            return ProfileRead::Failed(
-                "Brightfield reads the columns of a step's table in a Protocol made from a \
-                 data file."
-                    .to_string(),
-            );
+            return ProfileRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string());
         };
         let model = &self.protocol.doc.model;
         let hash = model
@@ -5776,38 +6383,19 @@ impl MeridianApp {
         items.iter().map(|item| self.pane_title_of(*item)).collect()
     }
 
-    /// **What the ledger rail's strip says at its trailing end**: *last run*,
-    /// or *last preview* for a run Brightfield started itself to preview the
-    /// sources, and the state of the run this Protocol came off.
+    /// **The console's latest entry**: the one line its strip carries at its
+    /// trailing end, open or collapsed, read through
+    /// [`crate::protocol::ProtocolModel::latest_log_entry`].
     ///
-    /// **The run's state, not a step's**, and the two are different facts on
-    /// one screen. The rail is the run record — Log, Quality, Rows — so its
-    /// strip reports what a reader would open the rail to read, whatever the
-    /// step count; the navigator spine's step row carries the step's own
-    /// status beside it, from the per-step status map that model carries. One
-    /// typed source under each, so a run and its steps cannot contradict each
-    /// other here.
-    ///
-    /// The word comes from [`crate::protocol::ProtocolModel::last_run_word`],
-    /// which reads the run record and reports [`crate::protocol::NOT_RUN`] for
-    /// a document that has no run — so the line is derived on a fresh file
-    /// rather than written as a literal here.
-    ///
-    /// `None` for a Protocol with **no steps**, which is what a composed
-    /// dashboard's window holds: a run of no steps has no state worth a line,
-    /// and the strip draws its names alone. It is drawn in both the collapsed
-    /// and the open rail, as the two call sites already ask for it: the run's
-    /// state is as true with the rail open as with it shut, and a summary that
-    /// came and went with the caret would read as a property of the caret.
-    fn ledger_summary(&self) -> Option<String> {
-        if self.protocol.doc.model.sheet().is_empty() {
-            return None;
-        }
-        Some(format!(
-            "{} \u{b7} {}",
-            self.protocol.doc.model.last_run_label(),
-            self.protocol.doc.model.last_run_word()
-        ))
+    /// While a run is streaming step completions, this is the newest finished
+    /// step's line. Once the run lands, it returns to the run's state (or, for
+    /// a run that wrote no record, the log's last line). It is drawn in both
+    /// the collapsed and the open console: the entry is as true with the
+    /// console open as with it shut, and a line that came and went with the
+    /// caret would read as a property of the caret.
+    #[must_use]
+    pub fn latest_log_entry(&self) -> Option<String> {
+        self.protocol.doc.model.latest_log_entry()
     }
 
     /// Whether this window's ledger rail **opens closed to its strip**.
@@ -5816,7 +6404,7 @@ impl MeridianApp {
     /// declared 180 points would hold a list of one row, so the rail reads as
     /// ceremony under the data rather than as the spine. Collapsed, it is its
     /// strip — the step named at that strip's trailing end by
-    /// [`Self::ledger_summary`], and the way back in one click.
+    /// [`Self::latest_log_entry`], and the way back in one click.
     ///
     /// A property of the document, so it is re-derived when a document is
     /// adopted rather than decided once at construction: opening a Protocol of
@@ -5835,16 +6423,6 @@ impl MeridianApp {
     /// of one step, and a caller that kept the sections the reader set would
     /// carry them over to a document they were not set on. The inspector rail's own default is the ledger's,
     /// copied rather than re-derived from a rule of its own.
-    ///
-    /// These are defaults, and a saved layout's grid spot comes after them:
-    /// [`Self::assemble`] applies them and then puts the restored grid spot
-    /// through [`Self::set_grid_spot`], which opens the ledger when the spot
-    /// is the ledger. So a saved layout that puts the grid in the ledger opens
-    /// the ledger at boot even beside a Protocol's panel tiles, which would
-    /// otherwise keep it shut: where the reader put the grid is the reader's
-    /// own choice, and it wins over the tiles' default. A later call, on a
-    /// document swap or on the way back from an open tile, applies the
-    /// defaults alone.
     fn apply_rail_defaults(&mut self) {
         if self.ledger_opens_collapsed() {
             self.collapsed.insert(arrangement::LEDGER_RAIL);
@@ -5922,6 +6500,8 @@ impl MeridianApp {
                 .model
                 .dashboard_crumbs(node)
                 .unwrap_or_else(|| vec![self.subject_title()]),
+            // A draft names the table it reads, then itself.
+            CanvasHolds::Draft { table } => self.draft_crumbs(table),
             CanvasHolds::Chart => vec![self.subject_title()],
         }
     }
@@ -5966,6 +6546,7 @@ impl MeridianApp {
             CanvasHolds::View { node, .. } | CanvasHolds::Dashboard { node, .. } => model
                 .header_crumbs(node)
                 .unwrap_or_else(|| vec![self.subject_title()]),
+            CanvasHolds::Draft { table } => self.draft_crumbs(table),
             CanvasHolds::Chart => vec![self.subject_title()],
         };
         labels.into_iter().map(Crumb::new).collect()
@@ -6012,7 +6593,9 @@ impl MeridianApp {
                     view: NodeView::Grid,
                     ..
                 } => Some(crate::node_activity::NodeActivity::Grid),
-                CanvasHolds::Dashboard { .. } => Some(crate::node_activity::NodeActivity::Chart),
+                CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => {
+                    Some(crate::node_activity::NodeActivity::Chart)
+                }
                 CanvasHolds::Graph | CanvasHolds::Chart => None,
             }
         };
@@ -6041,10 +6624,23 @@ impl MeridianApp {
             }
             _ => None,
         };
+        let state_note = match holds {
+            CanvasHolds::View { node, .. }
+            | CanvasHolds::Dashboard { table: node, .. }
+            | CanvasHolds::Draft { table: node }
+                if self.tiles.is_none() && !self.model_behind_grid() =>
+            {
+                model
+                    .node_stale_state(node)
+                    .map(|state| (state.label().to_string(), state.tone()))
+            }
+            _ => None,
+        };
         NodeHeader {
             breadcrumb,
             activities,
             size_note,
+            state_note,
             titled: matches!(holds, CanvasHolds::Dashboard { .. }),
         }
     }
@@ -6133,6 +6729,17 @@ impl MeridianApp {
             .iter()
             .find(|(r, _)| *r == id)
             .and_then(|(_, strip)| strip.summary)
+    }
+
+    /// Where the keycap of rail `id`'s strip drew in the last frame this
+    /// window drew, or `None` on a frame that strip was given no keycap: the
+    /// console's key, drawn where its command is available.
+    #[must_use]
+    pub fn rail_keycap_rect(&self, id: RegionId) -> Option<egui::Rect> {
+        self.strips
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, strip)| strip.keycap)
     }
 
     /// Where the trailing action of rail `id`'s strip drew in the last frame
@@ -6239,13 +6846,13 @@ impl MeridianApp {
         let Some(page) = self.charts.doc.raster_rect else {
             return Vec::new();
         };
-        let view = self.charts.doc.pane_views;
         self.charts
             .doc
             .composed
             .plots
             .iter()
-            .map(|plot| crate::app::plot_window_rect(page, view, plot))
+            .enumerate()
+            .map(|(i, plot)| self.charts.doc.plot_window_rect_at(page, i, plot))
             .collect()
     }
 
@@ -6298,7 +6905,72 @@ impl MeridianApp {
             }
             self.restore_rail_after_ask();
         }
+        if self.grid_layout != layout {
+            self.grid_layout = layout;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    /// How the columns view orders its columns for the open document.
+    #[must_use]
+    pub const fn grid_sort(&self) -> crate::app::GridSort {
+        self.grid_sort
+    }
+
+    /// Set the columns view sort for the open document and record it on its
+    /// remembered entry when one exists.
+    pub fn set_grid_sort(&mut self, sort: crate::app::GridSort) {
+        if self.grid_sort != sort {
+            self.grid_sort = sort;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    /// Which x scale the columns view applies for the open document.
+    #[must_use]
+    pub const fn grid_scale(&self) -> crate::app::GridScale {
+        self.grid_scale
+    }
+
+    /// Set the columns view x scale for the open document and record it on its
+    /// remembered entry when one exists.
+    pub fn set_grid_scale(&mut self, scale: crate::app::GridScale) {
+        if self.grid_scale != scale {
+            self.grid_scale = scale;
+            self.sync_open_doc_grid_view();
+        }
+    }
+
+    fn sync_open_doc_grid_view(&mut self) {
+        if let Some(id) = self.open_doc_id.as_deref() {
+            self.layout.live_mut().record_grid_view(
+                id,
+                self.grid_layout,
+                self.grid_sort,
+                self.grid_scale,
+            );
+        }
+    }
+
+    fn restore_grid_view(&mut self, id: &str) {
+        let (layout, sort, scale) = read_grid_view(self.layout.live(), id);
         self.grid_layout = layout;
+        self.grid_sort = sort;
+        self.grid_scale = scale;
+        self.open_doc_id = Some(id.to_string());
+        self.dashboard_open_columns.clear();
+        self.node_grid_open_columns.clear();
+        self.side_list_scroll = 0.0;
+    }
+
+    fn reset_grid_view(&mut self) {
+        self.grid_layout = Default::default();
+        self.grid_sort = Default::default();
+        self.grid_scale = Default::default();
+        self.open_doc_id = None;
+        self.dashboard_open_columns.clear();
+        self.node_grid_open_columns.clear();
+        self.side_list_scroll = 0.0;
     }
 
     /// **The layout the grid is drawn in**, which can differ from the one
@@ -6312,32 +6984,36 @@ impl MeridianApp {
         self.drawn_as(self.grid_layout)
     }
 
+    /// Whether the grid is currently showing rows for a draft operation or a
+    /// live SQL statement rather than the held table or an unrun step preview.
+    fn has_typed_grid_rows(&self) -> bool {
+        self.making_grid_step().is_some()
+            || self
+                .charts
+                .doc
+                .grid_preview()
+                .is_some_and(crate::data_grid::GridPreview::is_typed)
+            || (matches!(self.overlay, Some(Overlay::Statement(_)))
+                && self
+                    .typed
+                    .as_ref()
+                    .and_then(|typed| typed.shown())
+                    .is_some_and(|answer| self.typed_where(answer).is_none()))
+    }
+
     /// The layout the grid would be drawn in were `layout` chosen.
     fn drawn_as(&self, layout: crate::app::GridLayout) -> crate::app::GridLayout {
+        if self.has_typed_grid_rows() {
+            return crate::app::GridLayout::Rows;
+        }
+        if self.preview_request().is_some() {
+            return layout;
+        }
         if self.charts.doc.tile_columns().is_empty() {
             crate::app::GridLayout::Rows
         } else {
             layout
         }
-    }
-
-    /// **Where the table's one grid sits** — the canvas or the ledger. The
-    /// state the grid's spot switch is in, and what [`Self::move_grid`] flips.
-    #[must_use]
-    pub const fn grid_spot(&self) -> crate::app::GridSpot {
-        self.grid_spot
-    }
-
-    /// **Move the grid to its other spot** — the `move-grid` verb.
-    ///
-    /// Into the ledger, the rail opens on its Rows name, so the grid lands
-    /// somewhere a reader can see it rather than behind a collapsed strip; and
-    /// a canvas holding the node's grid view goes back to the node's
-    /// dashboard, because a grid in the ledger and a grid as the canvas would
-    /// be the same table drawn twice. Onto the canvas, the ledger is left
-    /// where it is: its Rows spot says where the grid went.
-    pub fn move_grid(&mut self) {
-        self.set_grid_spot(self.grid_spot.other());
     }
 
     /// Open the ledger rail on `pane`, one of the panes the arrangement declares in it.
@@ -6349,34 +7025,6 @@ impl MeridianApp {
         {
             self.ledger_panel = index;
             self.collapsed.remove(&arrangement::LEDGER_RAIL);
-        }
-    }
-
-    /// Put the grid in `spot` — see [`Self::move_grid`].
-    fn set_grid_spot(&mut self, spot: crate::app::GridSpot) {
-        self.grid_spot = spot;
-        // The grid brought back to the canvas is drawn there: beside the
-        // chart, as a split, even when the split was closed, since a closed
-        // split leaves the grid nowhere else on the canvas.
-        if spot == crate::app::GridSpot::Canvas {
-            self.split_open = true;
-        }
-        if spot == crate::app::GridSpot::Ledger {
-            if let Some(rows) = region_panes(
-                arrangement::default_arrangement().expect_region(arrangement::LEDGER_RAIL),
-            )
-            .iter()
-            .position(|item| *item == ROWS)
-            {
-                self.ledger_panel = rows;
-            }
-            self.collapsed.remove(&arrangement::LEDGER_RAIL);
-            if let (CanvasHolds::View { .. }, Some(table)) =
-                (&self.canvas_holds, self.protocol.doc.model.table().cloned())
-            {
-                self.canvas_holds =
-                    opening_canvas(self.protocol.doc.model.dashboard().cloned(), table);
-            }
         }
     }
 
@@ -6608,13 +7256,56 @@ impl MeridianApp {
         self
     }
 
+    /// [`Self::documents_changed`] for a change that is not a newer document: a panel opened from
+    /// its Protocol's tiles, the way back to them, or a start whose run failed leaving for the
+    /// door. A Protocol opening on a worker was asked for after the document these belong to, so
+    /// it is kept and lands over them, as it would have had it opened in the frame that asked.
+    fn documents_changed_within(&mut self) {
+        let opening = self.opening.take();
+        self.documents_changed();
+        self.opening = opening;
+    }
+
+    /// Run a saved Protocol's open on a worker when a frame asks for it: from the door, the open
+    /// queue or the launch's restore. The window goes on drawing what it held under a banner that
+    /// names the Protocol, and takes the document on the frame after it lands
+    /// (`poll_opening`). [`Self::open_protocol_path`] still opens before it returns.
+    ///
+    /// `main` turns it on. It is off by default so a suite that asks for an open in one frame
+    /// reads the document in the next without waiting on a thread.
+    #[must_use]
+    pub fn opening_protocols_on_a_worker(mut self) -> Self {
+        self.opens_on_a_worker = true;
+        self
+    }
+
+    /// [`Self::opening_protocols_on_a_worker`] for a window already built, or `false` to open on
+    /// the window's thread again.
+    pub fn set_opening_protocols_on_a_worker(&mut self, on: bool) {
+        self.opens_on_a_worker = on;
+    }
+
+    /// The path of the saved Protocol opening on a worker, while one is.
+    #[must_use]
+    pub fn opening_protocol(&self) -> Option<&str> {
+        self.opening.as_ref().map(|opening| opening.path.as_str())
+    }
+
+    /// Save each exported file — picture, table rows or Protocol archive — into
+    /// `dir` under the name the save dialog would offer, without raising the
+    /// dialog: a suite's way to read back what an export verb wrote.
+    #[must_use]
+    pub fn exporting_files_to(mut self, dir: PathBuf) -> Self {
+        self.exports_dir = Some(dir);
+        self
+    }
+
     /// Save each exported picture into `dir` under the name the dialog would
     /// offer, without raising the dialog: a suite's way to read back what the
     /// export verb wrote.
     #[must_use]
-    pub fn exporting_pictures_to(mut self, dir: PathBuf) -> Self {
-        self.pictures_dir = Some(dir);
-        self
+    pub fn exporting_pictures_to(self, dir: PathBuf) -> Self {
+        self.exporting_files_to(dir)
     }
 
     /// Give this window the program its Run control hands a run to.
@@ -6629,6 +7320,12 @@ impl MeridianApp {
         self
     }
 
+    /// [`Self::running_with`] on a window already built, for a capture, which
+    /// builds its own window and hands it to its caller by reference.
+    pub fn set_runner(&mut self, runner: Option<crate::run::Runner>) {
+        self.runner = runner;
+    }
+
     /// **Answer this window's grant asks with `asker` in place of the panel**: a test's stand-in,
     /// which is told the folder the panel would open on and the sentence it would show, and
     /// answers the folder chosen or `None` for a cancel. What it answers is granted as a panel's
@@ -6636,6 +7333,16 @@ impl MeridianApp {
     #[must_use]
     pub fn asking_grants_with(mut self, asker: Box<crate::ask_grant::Asker>) -> Self {
         self.grant_asker = Some(asker);
+        self
+    }
+
+    /// **Raise this window's grant asks with `raise` in place of the Mac's panel**: a test's
+    /// stand-in, told the folder the panel would open on and the sentence it would show, which
+    /// answers where the panel's answer will land. The window reads that answer on a later frame,
+    /// as it reads the Mac's panel's, and grants what it holds.
+    #[must_use]
+    pub fn asking_grants_by_panel_with(mut self, raise: Box<crate::ask_grant::PanelAsker>) -> Self {
+        self.grant_panel = Some(raise);
         self
     }
 
@@ -6658,7 +7365,7 @@ impl MeridianApp {
     /// launch's with the panel that proposes a name.
     fn can_ask_protocols_folder(&self) -> bool {
         let stand_in = if crate::protocols_dir::out_of_reach().is_some() {
-            self.grant_asker.is_some()
+            self.grant_asker.is_some() || self.grant_panel.is_some()
         } else {
             self.protocols_asker.is_some()
         };
@@ -6670,27 +7377,78 @@ impl MeridianApp {
     /// keep the folder named as the Protocols folder. A cancel leaves the door as it is, with a
     /// banner saying New Protocol asks again; a folder that cannot be made or granted is said in
     /// the Preferences banner, as Choose… says one.
+    ///
+    /// On the Mac the panel returns at once and its answer is read on a later frame, so the ask
+    /// stands, holding the opens behind it, until the panel is answered.
     fn answer_protocols_folder_ask(&mut self, ctx: &egui::Context) {
         let Some(then) = self.protocols_folder_ask.take() else {
             return;
         };
-        if let Some(dir) = crate::protocols_dir::out_of_reach() {
-            self.ask_protocols_folder_again(ctx, &dir, then);
-            return;
+        match self.protocols_panel.take() {
+            Some(ProtocolsPanel::Again(dir, panel)) => {
+                self.ask_protocols_folder_again(ctx, &dir, then, Some(panel));
+            }
+            Some(ProtocolsPanel::First(panel)) => {
+                self.first_protocols_folder(ctx, then, Some(panel));
+            }
+            None => {
+                if let Some(dir) = crate::protocols_dir::out_of_reach() {
+                    self.ask_protocols_folder_again(ctx, &dir, then, None);
+                } else if crate::protocols_dir::granted_root().is_some() {
+                    // The folder may have come within reach since the ask was queued, a drive
+                    // plugged back in.
+                    self.go_ahead_with_protocols_folder(ctx, then);
+                } else {
+                    self.first_protocols_folder(ctx, then, None);
+                }
+            }
         }
-        // The folder may have come within reach since the ask was queued, a drive plugged back in.
-        if crate::protocols_dir::granted_root().is_some() {
-            self.go_ahead_with_protocols_folder(ctx, then);
-            return;
+        // Answered: what was said to wait on it may be tried again now.
+        if self.protocols_folder_ask.is_none() && self.grant_ask.is_none() {
+            self.notifications
+                .dismiss(NotificationId::new(GRANT_WAITING_BANNER));
         }
+    }
+
+    /// The first launch's Protocols-folder ask: the panel that proposes a name, or the answer to
+    /// the one `waiting` names, and the folder named kept as the Protocols folder.
+    fn first_protocols_folder(
+        &mut self,
+        ctx: &egui::Context,
+        then: ProtocolsFolderThen,
+        waiting: Option<crate::ask_grant::PanelAnswer>,
+    ) {
+        use crate::ask_grant::Asked;
         let on = crate::protocols_dir::documents();
         let proposed = crate::protocols_dir::PROPOSED_NAME;
-        let named = match self.protocols_asker.as_mut() {
-            Some(asker) => asker(&on, proposed),
-            None if self.dialogs_allowed => {
-                crate::ask_grant::ask_for_protocols_folder(&on, proposed)
+        let asked = match waiting {
+            Some(panel) => Asked::Later(panel),
+            None => match self.protocols_asker.as_mut() {
+                Some(asker) => Asked::Now(asker(&on, proposed)),
+                None if self.dialogs_allowed => {
+                    let wake = ctx.clone();
+                    crate::ask_grant::begin_ask_for_protocols_folder(&on, proposed, move || {
+                        wake.request_repaint();
+                    })
+                }
+                None => Asked::Now(None),
+            },
+        };
+        let named = match asked {
+            Asked::Now(named) => named,
+            Asked::Later(panel) => match panel.take() {
+                Some(named) => named,
+                None => {
+                    self.protocols_panel = Some(ProtocolsPanel::First(panel));
+                    self.protocols_folder_ask = Some(then);
+                    return;
+                }
+            },
+            Asked::Busy => {
+                self.protocols_folder_ask = Some(then);
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                return;
             }
-            None => None,
         };
         let Some(dir) = named else {
             let body = match then.opening() {
@@ -6753,8 +7511,18 @@ impl MeridianApp {
         ctx: &egui::Context,
         dir: &std::path::Path,
         then: ProtocolsFolderThen,
+        waiting: Option<crate::ask_grant::PanelAnswer>,
     ) {
-        let granted = self.ask_one_grant(dir, &crate::ask_grant::why_protocols_again(dir));
+        let mut waiting = waiting;
+        let why = crate::ask_grant::why_protocols_again(dir);
+        let Some(granted) = self.grant_answer(ctx, &mut waiting, dir, &why) else {
+            // The panel is still up, or another is.
+            if let Some(panel) = waiting {
+                self.protocols_panel = Some(ProtocolsPanel::Again(dir.to_path_buf(), panel));
+            }
+            self.protocols_folder_ask = Some(then);
+            return;
+        };
         let Some(granted) = granted else {
             self.raise_protocols_out_of_reach(dir, then.opening().as_deref());
             ctx.request_repaint();
@@ -6786,14 +7554,14 @@ impl MeridianApp {
         match then {
             ProtocolsFolderThen::Door => {}
             ProtocolsFolderThen::NewProtocol => self.ask_new_protocol(),
-            ProtocolsFolderThen::Paths(paths) => {
+            ProtocolsFolderThen::Paths(paths, how) => {
                 let installed = self
                     .installed_extensions
                     .clone()
                     .unwrap_or_else(crate::data_file::installed_extensions);
-                self.open_paths_knowing(ctx, paths, &installed);
+                self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
-            ProtocolsFolderThen::Open(request) => self.leave(ctx, Leaving::Open(request)),
+            ProtocolsFolderThen::Open(request, how) => self.leave_open(ctx, request, how),
             ProtocolsFolderThen::Archive(archive, others) => {
                 self.begin_archive(ctx, &archive, others);
             }
@@ -6814,9 +7582,45 @@ impl MeridianApp {
         if crate::protocols_dir::granted_root().is_some() || !self.can_ask_protocols_folder() {
             return false;
         }
+        // One ask at a time: an open made while the panel is up waits behind it, with the opens
+        // held for the close question, and is taken again once it is answered. What cannot be
+        // held as it was asked for is said not done, as a move waiting on a grant ask is.
+        if self.protocols_folder_ask.is_some() {
+            let request = match then {
+                ProtocolsFolderThen::Paths(paths, how) => {
+                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, Some(how)))
+                }
+                ProtocolsFolderThen::Open(request, how) => Some((request, Some(how))),
+                ProtocolsFolderThen::Link(link) => Some((
+                    crate::open_queue::OpenRequest::Link(link),
+                    Some(crate::telemetry::events::OpenHow::Finder),
+                )),
+                ProtocolsFolderThen::Door
+                | ProtocolsFolderThen::NewProtocol
+                | ProtocolsFolderThen::Archive(..) => None,
+            };
+            match request {
+                Some(entry) => self.held_for_question.push(entry),
+                None => self.raise_protocols_folder_waiting(),
+            }
+            return true;
+        }
         self.protocols_folder_ask = Some(then);
         ctx.request_repaint();
         true
+    }
+
+    /// Say that what was just asked for waits on the Protocols-folder panel that is up, and was
+    /// not done.
+    fn raise_protocols_folder_waiting(&mut self) {
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(GRANT_WAITING_BANNER),
+                Severity::Warning,
+                "Not done yet",
+            )
+            .body("Brightfield is asking for the Protocols folder first. Try again once it is answered."),
+        );
     }
 
     /// Say that the Protocols folder chosen before, `dir`, is out of reach, and why, naming the
@@ -6865,15 +7669,21 @@ impl MeridianApp {
         // is checked again once the ask is answered.
         if self.grant_ask.is_some() && !self.grant_report_only {
             let request = match then {
-                GrantThen::Request(request) => Some(request),
-                GrantThen::Paths(paths) => crate::open_queue::OpenRequest::of_paths(paths),
-                GrantThen::Protocol(path) => {
-                    Some(crate::open_queue::OpenRequest::Path(PathBuf::from(path)))
+                GrantThen::Request(request, how) => Some((request, Some(how))),
+                GrantThen::Paths(paths, how) => {
+                    crate::open_queue::OpenRequest::of_paths(paths).map(|req| (req, Some(how)))
                 }
+                GrantThen::Protocol(path, telemetry) => Some((
+                    crate::open_queue::OpenRequest::Path(PathBuf::from(path)),
+                    match telemetry {
+                        ProtocolOpenTelemetry::User(how) => Some(how),
+                        ProtocolOpenTelemetry::Internal => None,
+                    },
+                )),
                 GrantThen::Move(_) | GrantThen::Browse => None,
             };
             match request {
-                Some(request) => self.held_for_question.push(request),
+                Some(entry) => self.held_for_question.push(entry),
                 None => self.notifications.raise(
                     Notification::new(
                         NotificationId::new(GRANT_WAITING_BANNER),
@@ -6906,6 +7716,8 @@ impl MeridianApp {
                 folders: to_ask,
                 why,
                 then,
+                granted: Vec::new(),
+                waiting: None,
             });
         }
         ctx.request_repaint();
@@ -6929,52 +7741,112 @@ impl MeridianApp {
         }
     }
 
-    /// Ask for one folder: the stand-in's answer granted, else the panel's where dialogs are
-    /// allowed, else nothing.
-    fn ask_one_grant(&mut self, folder: &std::path::Path, why: &str) -> Option<PathBuf> {
+    /// Ask for one folder: the stand-in's answer, else the panel's where dialogs are allowed,
+    /// else a cancel. What is chosen is not yet granted.
+    fn ask_one_grant(
+        &mut self,
+        ctx: &egui::Context,
+        folder: &std::path::Path,
+        why: &str,
+    ) -> crate::ask_grant::Asked {
+        use crate::ask_grant::Asked;
         if let Some(asker) = self.grant_asker.as_mut() {
-            let chosen = asker(folder, why)?;
-            return crate::ask_grant::grant_chosen(&chosen);
+            return Asked::Now(asker(folder, why));
+        }
+        if let Some(raise) = self.grant_panel.as_mut() {
+            return Asked::Later(raise(folder, why));
         }
         if !self.dialogs_allowed {
-            return None;
+            return Asked::Now(None);
         }
-        crate::ask_grant::ask_for(folder, why)
+        let wake = ctx.clone();
+        crate::ask_grant::begin_ask_for(folder, why, move || wake.request_repaint())
+    }
+
+    /// **The answer to the grant ask for `folder`**: to the panel `waiting` names when one is up,
+    /// else to a new ask. `Some` once it is answered, holding the folder granted or `None` for a
+    /// cancel or a grant that could not be made. `None` while a panel is up, with `waiting` set
+    /// to it, and while another panel is, to ask again on a later frame.
+    fn grant_answer(
+        &mut self,
+        ctx: &egui::Context,
+        waiting: &mut Option<crate::ask_grant::PanelAnswer>,
+        folder: &std::path::Path,
+        why: &str,
+    ) -> Option<Option<PathBuf>> {
+        use crate::ask_grant::Asked;
+        let asked = match waiting.take() {
+            Some(panel) => Asked::Later(panel),
+            None => self.ask_one_grant(ctx, folder, why),
+        };
+        let chosen = match asked {
+            Asked::Now(chosen) => chosen,
+            Asked::Later(panel) => match panel.take() {
+                Some(chosen) => chosen,
+                None => {
+                    *waiting = Some(panel);
+                    return None;
+                }
+            },
+            Asked::Busy => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                return None;
+            }
+        };
+        Some(chosen.and_then(|c| crate::ask_grant::grant_chosen(&c)))
     }
 
     /// **Take the grant ask this frame left**: ask for each folder in turn and, once every one is
     /// granted, carry out what waited on them. A folder cancelled leaves the banner standing and
     /// opens nothing. What goes ahead is checked again, and a folder it still needs (the analyst
     /// chose another) is reported rather than asked for again.
+    ///
+    /// On the Mac the panel returns at once and its answer is read on a later frame, so the ask
+    /// stands, holding the opens behind it, until the panel is answered. No modal loop runs
+    /// inside the frame: one run while a drop's drag is still tracked aborts the app.
     fn answer_grant_ask(&mut self, ctx: &egui::Context) {
-        let Some(ask) = self.grant_ask.take() else {
+        let Some(mut ask) = self.grant_ask.take() else {
             return;
         };
-        // What waited on this ask may be tried again now, whatever its answer.
-        self.notifications
-            .dismiss(NotificationId::new(GRANT_WAITING_BANNER));
-        let mut granted: Vec<PathBuf> = Vec::new();
-        for folder in &ask.folders {
-            match self.ask_one_grant(folder, &(ask.why)(folder)) {
-                Some(chosen) => granted.push(chosen),
-                None => return,
+        while ask.granted.len() < ask.folders.len() {
+            let folder = ask.folders[ask.granted.len()].clone();
+            let why = (ask.why)(&folder);
+            match self.grant_answer(ctx, &mut ask.waiting, &folder, &why) {
+                // The panel is still up.
+                None => {
+                    self.grant_ask = Some(ask);
+                    return;
+                }
+                Some(Some(chosen)) => ask.granted.push(chosen),
+                Some(None) => {
+                    // What waited on this ask may be tried again now.
+                    self.notifications
+                        .dismiss(NotificationId::new(GRANT_WAITING_BANNER));
+                    return;
+                }
             }
         }
+        // What waited on this ask may be tried again now.
+        self.notifications
+            .dismiss(NotificationId::new(GRANT_WAITING_BANNER));
+        let granted = std::mem::take(&mut ask.granted);
         self.notifications
             .dismiss(NotificationId::new(NEEDS_GRANT_BANNER));
         let mut round = ask.folders.clone();
         round.extend(granted.iter().cloned());
         self.grant_round = Some(round);
         match ask.then {
-            GrantThen::Request(request) => self.take_or_ask(ctx, request),
-            GrantThen::Paths(paths) => {
+            GrantThen::Request(request, how) => self.take_or_ask_how(ctx, request, how),
+            GrantThen::Paths(paths, how) => {
                 let installed = self
                     .installed_extensions
                     .clone()
                     .unwrap_or_else(crate::data_file::installed_extensions);
-                self.open_paths_knowing(ctx, paths, &installed);
+                self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
-            GrantThen::Protocol(path) => self.open_protocol_path(ctx, &path),
+            GrantThen::Protocol(path, telemetry) => {
+                self.open_protocol_path_then(ctx, &path, telemetry, Some(AfterOpen::Nothing));
+            }
             GrantThen::Move(to) => self.move_when_granted(ctx, to),
             GrantThen::Browse => {
                 if let (Some(Overlay::SourcesBrowser(open)), Some(folder)) =
@@ -7025,6 +7897,57 @@ impl MeridianApp {
     /// the picture's own start took is, reads as having finished at `now`.
     pub fn set_run_clock(&mut self, now: chrono::DateTime<chrono::FixedOffset>) {
         self.run_clock = Some(now);
+    }
+
+    /// Pin the window's monotonic clock for tests (such as the status band's
+    /// teaching-message expiry).
+    pub fn set_clock(&mut self, now: std::time::Instant) {
+        self.clock = Some(now);
+    }
+
+    /// The current monotonic instant: the test clock when pinned, else
+    /// [`std::time::Instant::now`].
+    fn now(&self) -> std::time::Instant {
+        self.clock.unwrap_or_else(std::time::Instant::now)
+    }
+
+    /// The command label and keystroke currently taught in the status band,
+    /// when a pointer use set one and [`TEACH_FOR`] has not yet elapsed.
+    #[must_use]
+    pub fn teaching(&self) -> Option<(String, String)> {
+        let shown = self.teaching.as_ref()?;
+        (self.now() < shown.until).then(|| (shown.command.clone(), shown.keystroke.clone()))
+    }
+
+    /// Record a teaching message for `longname` when it has a registry binding
+    /// that fires in `dispatch`, replacing any earlier message and holding it
+    /// for [`TEACH_FOR`]. No-op on the front door, where no status band draws.
+    pub(super) fn teach_for_verb(
+        &mut self,
+        ctx: &egui::Context,
+        longname: &str,
+        dispatch: brightfield_keys::DispatchContext,
+    ) {
+        if self.front_door_is_live() {
+            return;
+        }
+        let reg = brightfield_keys::registry();
+        let Some(verb) = reg.iter().find(|v| v.longname == longname) else {
+            return;
+        };
+        let Some(keystroke) =
+            crate::ribbon::keycap_of(longname, dispatch, brightfield_keys::KeyPlatform::host())
+        else {
+            return;
+        };
+        let now = self.now();
+        self.teaching = Some(TeachingShown {
+            command: crate::operation_ui::verb_label(verb),
+            keystroke,
+            until: now + TEACH_FOR,
+        });
+        ctx.request_repaint();
+        ctx.request_repaint_after(TEACH_FOR);
     }
 
     /// **Open the Inspector rail on its Operation section**, remembering how
@@ -7079,6 +8002,13 @@ impl MeridianApp {
     /// its header does, against the sections the last frame drew.
     pub fn toggle_inspector_section(&mut self, section: crate::inspector::Section) {
         crate::inspector::toggle_section(section, &self.inspector_drawn, &mut self.inspector_open);
+    }
+
+    /// What the Step section holds of arc's answer for the inspected operator
+    /// step's values: `None` when the section shows no operator step.
+    #[must_use]
+    pub fn step_values_view(&self) -> Option<&crate::protocol::StepValuesView> {
+        self.protocol.doc.step_values.as_ref()
     }
 
     /// The inspector's sections as the last frame drew them, top to bottom,
@@ -7158,6 +8088,96 @@ impl MeridianApp {
         self.charts.doc.set_described(described);
     }
 
+    /// Invalidate cached and in-flight operator step values after a document
+    /// switch, manifest reload, or finished run.
+    pub(super) fn bump_step_values_revision(&mut self) {
+        self.step_values_revision = self.step_values_revision.wrapping_add(1);
+        self.step_values_manifest_mark = None;
+        self.step_values_mirrored = None;
+    }
+
+    /// Folder holding the open Protocol's `arcform.yaml`, including manifests
+    /// opened directly offline without panels or a data-file source.
+    fn step_values_dir(&self) -> Option<PathBuf> {
+        self.held_protocol_dir().or_else(|| {
+            self.protocol
+                .doc
+                .model
+                .manifest_dir()
+                .map(std::path::Path::to_path_buf)
+        })
+    }
+
+    /// Hand the Step section arc's answer for the selected operator step's
+    /// values, asking on a worker when the Step section is open over a node
+    /// produced by an operator step.
+    fn sync_step_values(&mut self, ctx: &egui::Context, visible: bool) {
+        use crate::operation::{DescriptionState, StepDescriptions};
+        use crate::protocol::StepValuesView;
+
+        if !visible {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        }
+        let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
+        let Some(step) = self
+            .protocol
+            .doc
+            .model
+            .inspected_operator_step(canvas_node.as_ref())
+            .map(str::to_owned)
+        else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+        let Some(dir) = self.step_values_dir() else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+        let Some(runner) = self.runner.as_ref() else {
+            self.protocol.doc.step_values = None;
+            self.step_values_mirrored = None;
+            return;
+        };
+
+        // Notice external edits to `arcform.yaml` on disk so a new ask runs.
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
+        let mark = ManifestMark::of(&manifest);
+        if let Some(prev) = &self.step_values_manifest_mark {
+            if prev.path == mark.path && prev.stat != mark.stat {
+                self.step_values_revision = self.step_values_revision.wrapping_add(1);
+                self.step_values_mirrored = None;
+            }
+        }
+        self.step_values_manifest_mark = Some(mark);
+        ctx.request_repaint_after(crate::watch::WATCH_POLL);
+
+        let key = (dir.clone(), step.clone(), self.step_values_revision);
+        if self.step_values_mirrored.as_ref() == Some(&key)
+            && !matches!(
+                self.protocol.doc.step_values,
+                None | Some(StepValuesView::Pending)
+            )
+        {
+            return;
+        }
+
+        let cache = self.step_descriptions.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            StepDescriptions::with_wake(move || ctx.request_repaint())
+        });
+        let view = match cache.get(runner, &dir, &step, self.step_values_revision) {
+            DescriptionState::Pending => StepValuesView::Pending,
+            DescriptionState::Ready(values) => StepValuesView::Ready(values.clone()),
+            DescriptionState::Failed(sentence) => StepValuesView::Failed(sentence.to_owned()),
+        };
+        self.step_values_mirrored = (!matches!(view, StepValuesView::Pending)).then_some(key);
+        self.protocol.doc.step_values = Some(view);
+    }
+
     /// Bring the Versions panel's listing up to date for a frame in which it is,
     /// or is not, the panel the ledger rail shows.
     ///
@@ -7176,6 +8196,7 @@ impl MeridianApp {
                 return Some(crate::versions::Source {
                     store: store.clone(),
                     file,
+                    older: None,
                     dir,
                 });
             }
@@ -7183,6 +8204,7 @@ impl MeridianApp {
             Some(crate::versions::Source {
                 store: store.clone(),
                 file: protocol.chart_file(),
+                older: Some(protocol.older_chart_file()).filter(|file| file.is_file()),
                 dir: protocol.dir.clone(),
             })
         });
@@ -7333,14 +8355,20 @@ impl MeridianApp {
         crate::ask_grant::keep(&dropped);
         if self.front_door_is_live() {
             if let Some(request) = crate::open_queue::OpenRequest::of_paths(dropped) {
-                self.open_queue.push(request);
+                self.open_queue
+                    .push_with_how(request, crate::telemetry::events::OpenHow::Drop);
             }
         } else if !dropped.is_empty() {
             self.take_drop_on_protocol(&ctx, dropped);
         }
+        // A saved Protocol a worker finished opening since the last frame, before anything is laid
+        // out, so the frame draws the document and not one more frame of what it replaces; and
+        // before the queue is taken, so what was asked for behind it opens over it.
+        self.poll_opening(&ctx);
         // An open that waited for the frame before this one to draw what it is fetching: that
         // frame has been presented, so the open runs now.
-        if let Some(paths) = self.pending_open.take() {
+        if let Some((paths, how)) = self.pending_open.take() {
+            self.telemetry_open_how = how;
             self.open_paths_now(&ctx, &paths);
         }
         // The Protocol the last launch ended on, held aside until the app has finished launching,
@@ -7366,7 +8394,7 @@ impl MeridianApp {
         if self.closing || self.close_after_runs {
             let held: Vec<PathBuf> = std::mem::take(&mut self.held_for_question)
                 .into_iter()
-                .flat_map(|request| request_paths(&request))
+                .flat_map(|(request, _)| request_paths(&request))
                 .collect();
             if !held.is_empty() {
                 let why = if self.closing {
@@ -7381,25 +8409,42 @@ impl MeridianApp {
             Some(Overlay::CloseQuestion(_) | Overlay::WhichProtocol(_))
         ) && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
+            && self.opening.is_none()
             && !self.held_for_question.is_empty()
         {
-            let request = self.held_for_question.remove(0);
-            self.take_or_ask(&ctx, request);
+            let (request, how) = self.held_for_question.remove(0);
+            match (request, how) {
+                (request, Some(how)) => self.take_or_ask_how(&ctx, request, how),
+                (crate::open_queue::OpenRequest::Path(path), None) => {
+                    self.open_protocol_path_then(
+                        &ctx,
+                        &path.to_string_lossy(),
+                        ProtocolOpenTelemetry::Internal,
+                        Some(AfterOpen::Nothing),
+                    );
+                }
+                (request, None) => {
+                    self.take_or_ask_how(&ctx, request, crate::telemetry::events::OpenHow::Finder);
+                }
+            }
         }
         // The Which Protocol sheet holds the queue as a pending open does: a request pushed
         // while it is up waits for its answer, rather than opening under it. So does an open
         // waiting on a grant ask or on the Protocols-folder ask, so the requests behind it are
         // taken in order once it is answered
         // (`two_opens_waiting_on_grants_are_asked_for_and_opened_in_order`).
+        // A Protocol opening on a worker holds the queue too, so what is asked for behind it opens
+        // over the document it brings and not under it.
         while self.pending_open.is_none()
+            && self.opening.is_none()
             && self.grant_ask.is_none()
             && self.protocols_folder_ask.is_none()
             && !matches!(self.overlay, Some(Overlay::WhichProtocol(_)))
         {
-            let Some(request) = self.open_queue.pop() else {
+            let Some((request, how)) = self.open_queue.pop_with_how() else {
                 break;
             };
-            self.take_or_ask(&ctx, request);
+            self.take_or_ask_how(&ctx, request, how);
         }
         self.poll_download(&ctx);
         // The Mac's quit, from the app menu or the Dock, which reaches the window on the same
@@ -7436,6 +8481,8 @@ impl MeridianApp {
         // reloads the Protocol document, and a frame should draw the state the
         // run left rather than one frame of the state before it.
         self.poll_run(&ctx);
+        // A preview of a node no run reached, for the same reason.
+        self.poll_node_preview(&ctx);
         // A close that waited for those runs, now they have landed.
         self.close_when_runs_land(&ctx);
         // A Protocol's panel tiles, when its newest run is not the one they
@@ -7501,6 +8548,7 @@ impl MeridianApp {
                 ctx.request_repaint();
             }
             ctx.request_repaint_after(crate::watch::WATCH_POLL);
+            self.reread_the_saved_chart(&ctx);
         }
 
         // Which document the canvas draws — content decides it, and content
@@ -7534,9 +8582,18 @@ impl MeridianApp {
         // documents — see `MeridianApp::graph_on_canvas` — so reading it first
         // would answer for the frame before this one, and on the frame a click
         // on the graph chip lands that is the frame that drew the other thing.
+        // A node the canvas was put on that the window does not hold moves the
+        // window to it, before the latch is reconciled against the documents.
+        // A draft is left, or kept, before the canvas moves anywhere.
+        self.follow_the_draft(&ctx);
+        self.follow_the_canvas(&ctx);
         self.reconcile_canvas_holds();
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
+        // The Outline lists the columns of a step's preview while the grid
+        // shows one over a table the window does not hold.
+        let previewed = self.previewed_step_columns();
+        self.protocol.doc.model.set_previewed_columns(previewed);
         // …and the open places, from the latch just reconciled: the place the
         // canvas shows is added once and made current.
         self.sync_places();
@@ -7576,7 +8633,12 @@ impl MeridianApp {
         // back from the window's handlers until the title band draws them.
         let menus_open = !self.mark_menu_drawn.is_empty();
         if self.overlay.is_none() && !menus_open {
-            self.hovered_plot = ctx.pointer_hover_pos().and_then(|at| self.plot_under(at));
+            // A pointer on a row dropped from a collapsed ribbon is on the row, not on a plot
+            // under it, so a picture command chosen there addresses the plot the open row would.
+            self.hovered_plot = ctx
+                .pointer_hover_pos()
+                .filter(|at| !self.ribbon_dropdown_rect.is_some_and(|r| r.contains(*at)))
+                .and_then(|at| self.plot_under(at));
         }
         let mut menu_keys = Vec::new();
         if menus_open {
@@ -7587,6 +8649,17 @@ impl MeridianApp {
                 menu_keys = keys;
                 i.events = rest;
             });
+        }
+        // A row dropped from a collapsed ribbon stands over the window as a menu does, so Esc
+        // is its way out before it is any handler's beneath it: going back from a panel,
+        // dropping an operation or letting go of a selection.
+        if self.ribbon.dropdown
+            && self.overlay.is_none()
+            && !menus_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.ribbon.close_dropdown();
+            ctx.request_repaint();
         }
         // The spine's pick, ahead of every other handler: while the spine picks a table for
         // an operation, its five keys are the pick's.
@@ -7601,6 +8674,9 @@ impl MeridianApp {
         // opener's.
         self.shelf_keys(&ctx, graph_on_canvas);
         self.take_pane_keys_answered();
+        // The four-square's arrows and Enter, after the shelf's: while the band
+        // holds the keys they are its own.
+        self.four_square_keys(&ctx);
         // The Outline's `z` and a channel, on the shelf's side of every other
         // bare key: `x` and `c` after a `z` are the chord's, not the axis
         // lock's or the colour scheme's.
@@ -7620,22 +8696,36 @@ impl MeridianApp {
         // without it, so the spine's ⌘B read first would take ⌘⌥B.
         self.inspector_key(&ctx);
         self.navigator_key(&ctx);
-        // The grid's move, on the same gate: a window verb, wherever focus is.
-        self.grid_key(&ctx);
-        // The run, on the same gate and for the same reason.
+        // The run, on the same gate: a window verb, wherever focus is.
         self.run_key(&ctx);
+        self.share_key(&ctx);
         // The ribbon's tabs and collapse, on the same gate.
         self.ribbon_keys(&ctx);
+        // Their key tips, while ⌥ alone is held, on the same gate and off while an operation's
+        // field in place or the shelf's column list takes the typing, or the mark's menus hold
+        // the keys.
+        self.key_tips = self.overlay.is_none()
+            && !menus_open
+            && !self.field_in_place_takes_typing()
+            && !self.shelf_takes_typing()
+            && crate::ribbon::key_tips_shown(&ctx);
         // The node's activities, on the same gate.
         self.activity_keys(&ctx);
+        self.new_chart_key(&ctx);
+        self.rename_chart_key(&ctx);
         // The canvas's split, on the same gate.
         self.split_key(&ctx);
+        // The console, on the same gate.
+        self.console_key(&ctx);
         // The open places' keys, on the same gate.
         self.place_keys(&ctx);
         // The picture verbs, on the same gate, where a chart holds the canvas.
         self.picture_keys(&ctx, graph_on_canvas);
         // The model pane's view keys, on the same gate, while it is open.
         self.model_keys(&ctx);
+        // Keep a brushed selection as the grid's `where` filter, ahead of the
+        // grid's cursor keys so Shift+W never falls through to bare `w`.
+        self.keep_selection_as_filter_key(&ctx, graph_on_canvas);
         // The grid's cursor keys, ahead of the frame verbs: with the grid
         // focused its keys are the cursor's, and the frame verbs stand down.
         self.grid_cursor_keys(&ctx, graph_on_canvas);
@@ -7670,6 +8760,7 @@ impl MeridianApp {
         // what was arranged in the Finder and what ran meanwhile is what the door draws.
         if door && !self.door_was_live {
             self.forget_door_listing();
+            self.telemetry.refresh_cache();
         }
         self.door_was_live = door;
         // A Protocol open while its folder is deleted or moved in the Finder says so.
@@ -7710,10 +8801,13 @@ impl MeridianApp {
                     .feed_events(&events, canvas_node.as_ref());
                 self.take_pane_keys_answered();
             }
-            if let Some(addr) = self.protocol.doc.model.take_yank_request() {
-                ctx.copy_text(addr);
+            self.take_graph_yank(&ctx, true);
+            if self.protocol.doc.model.yank_flash().is_none() {
+                self.graph_yank = None;
             }
             self.set_active_tab();
+        } else {
+            self.graph_yank = None;
         }
 
         // Only the document on the canvas rasters. The other one's texture is
@@ -7767,7 +8861,8 @@ impl MeridianApp {
                 i.events.retain(|e| !is_keyboard_event(e));
             });
         }
-        self.regions.push((title.id, drawn.response.rect));
+        let title_rect = drawn.response.rect;
+        self.regions.push((title.id, title_rect));
         self.home_button = bar.home_rect;
         self.mark_rect = bar.mark_rect;
         self.mark_menu_drawn = std::mem::take(&mut bar.menu_drawn);
@@ -7777,6 +8872,7 @@ impl MeridianApp {
             self.open_queue.ask_verb(choice);
         }
         self.run_rect = bar.run_rect;
+        self.share_rect = bar.share_rect;
         if let Some((said, width)) = bar.activity_said.take() {
             if bar.activity_rect.is_none() {
                 // Measured unseen: run the pass again with the width known, so the frame shown
@@ -7803,17 +8899,33 @@ impl MeridianApp {
                 crate::ribbon::RibbonPick::Stage(stage) => stage.tab_verb(),
                 crate::ribbon::RibbonPick::Context => brightfield_keys::ribbon::SHOW_CONTEXT_TAB,
             };
-            // A tab clicked while the ribbon is put away opens it on that tab, so the tabs are
-            // the way the band comes back.
-            if self.perform_ribbon_verb(&ctx, verb) && self.ribbon.collapsed {
-                self.perform_ribbon_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON);
+            // A tab clicked while the ribbon is collapsed drops its commands under the tabs.
+            let dispatch = self.dispatch_context();
+            if self.perform_ribbon_verb(&ctx, verb) {
+                self.teach_for_verb(&ctx, verb, dispatch);
+            }
+        }
+        // A double click on a tab collapses the ribbon, or opens it again. Its first click has
+        // already selected the tab.
+        if std::mem::take(&mut bar.tab_double_clicked) {
+            let dispatch = self.dispatch_context();
+            if self.perform_ribbon_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON) {
+                self.teach_for_verb(&ctx, brightfield_keys::ribbon::TOGGLE_RIBBON, dispatch);
             }
         }
         // The selected tab's commands, in a band of their own under the title band, on every
         // Protocol whose ribbon is not collapsed.
         self.ribbon_command_rects.clear();
         let mut ribbon_clicked: Option<&'static str> = None;
+        // Where a row dropped from a collapsed ribbon lies over the canvas this frame: a press
+        // there is the row's, and gives no canvas pane focus.
+        let mut dropped_row: Option<egui::Rect> = None;
         let mut pointed_reason: Option<(egui::Rect, String, Option<String>)> = None;
+        if door {
+            // The front door draws no ribbon, so a row dropped before the window came here does
+            // not wait to fall over the next Protocol.
+            self.ribbon.close_dropdown();
+        }
         if !door && !self.ribbon.collapsed {
             let ribbon_band = plan.expect_region(arrangement::RIBBON_BAND);
             let views = crate::ribbon::ribbon_views(
@@ -7827,20 +8939,26 @@ impl MeridianApp {
                 .resizable(false)
                 .exact_size(band_extent(ribbon_band))
                 .frame(chrome::region_frame(ribbon_band.frame, ui, mode))
-                .show(ui, |ui| row = ribbon_row_ui(ui, &views));
+                .show(ui, |ui| row = ribbon_row_ui(ui, &views, self.key_tips));
             self.regions.push((ribbon_band.id, drawn.response.rect));
             for (longname, label, rect, live) in &row.commands {
                 // A greyed command takes no click, so it is no control a click can name; it
                 // says its sentence when the pointer is over it.
                 if *live {
                     bar.controls
-                        .push(chrome::NamedControl::labelled(*rect, *label));
+                        .push(chrome::NamedControl::labelled(*rect, label.clone()));
                 }
                 self.ribbon_command_rects.push((longname, *rect));
             }
             ribbon_clicked = row.clicked;
             pointed_reason = row.pointed;
+        } else if !door && self.ribbon.dropdown {
+            let row = self.ribbon_dropdown(&ctx, title_rect, &mut bar.controls);
+            ribbon_clicked = row.clicked;
+            pointed_reason = row.pointed;
+            dropped_row = Some(row.band);
         }
+        self.ribbon_dropdown_rect = dropped_row;
         self.show_ribbon_reason(&ctx, pointed_reason);
         let placed = bar.placed.take();
         self.place_rects = placed.as_ref().map(|p| p.rects);
@@ -7860,11 +8978,15 @@ impl MeridianApp {
         let canvas = plan.expect_region(arrangement::CANVAS);
 
         let mut requests: Vec<Request> = Vec::new();
+        // *Run in full*, taken over a sampled node or one a sample could not
+        // show: the window's own run of the folder as it stands.
+        let mut run_in_full = false;
         // What the model inspector's buttons chose, dispatched once the canvas has drawn.
         let mut model_actions = Vec::new();
         // The table whose row on the navigator rail was clicked beside the model pane.
         let mut model_table_clicked: Option<String> = None;
         self.empty_canvas_said = None;
+        self.unheld_grid_said = None;
         // While a table's rows are in the grid with the model waiting behind, the navigator rail
         // still lists the Protocol's spine, held by the model pane, with that table's row marked.
         self.protocol.doc.spine_override = if self.model_behind_grid() {
@@ -7881,6 +9003,25 @@ impl MeridianApp {
         } else {
             None
         };
+        // The status band is a fixed bottom band, added before the ledger rail
+        // so it spans full width along the window's foot on every workspace
+        // frame. Its panel reserves the band and paints `band_frame`; its text
+        // is drawn into `status_inner` after the panes finish so same-frame
+        // updates (grid cursor, shelf edits, brush selection) appear without a
+        // one-frame lag.
+        let status_slot = if !door {
+            let status = plan.expect_region(arrangement::STATUS_BAND);
+            let drawn = Panel::bottom(panel_id(status, false))
+                .resizable(false)
+                .exact_size(band_extent(status))
+                .frame(chrome::region_frame(status.frame, ui, mode))
+                .show(ui, |ui| ui.max_rect());
+            self.regions.push((status.id, drawn.response.rect));
+            Some((drawn.response.rect, drawn.inner))
+        } else {
+            None
+        };
+
         if door {
             // ---- the navigator rail, on the door.
             //
@@ -8048,7 +9189,20 @@ impl MeridianApp {
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );
                     child.shrink_clip_rect(body);
-                    protocol_doc.spine_body = Some(body);
+                    // The model's open places stand above its spine, as a
+                    // Protocol's stand above its own.
+                    if protocol_doc.places.is_empty() {
+                        protocol_doc.spine_body = Some(body);
+                        protocol_doc.places_drawn.clear();
+                    } else {
+                        let (drawn, ask) =
+                            crate::protocol::places_ui(&mut child, &protocol_doc.places);
+                        protocol_doc.spine_body = Some(child.available_rect_before_wrap());
+                        protocol_doc.places_drawn = drawn;
+                        if let Some(ask) = ask {
+                            protocol_doc.ask_place(ask);
+                        }
+                    }
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(&mut child, |ui| {
@@ -8153,26 +9307,11 @@ impl MeridianApp {
             self.charts.inspector_inspected.set(inspected);
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
+            self.close_stale_retype();
             let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
             let graph_counts = self.header_counts();
-
-            // The key-hint band belongs to a key grammar, so it is drawn where
-            // there is one. The chart projections have no bare-key grammar, and
-            // `chart_window_size` has no term for this band —
-            // `the_window_it_asks_for_fits_the_raster_it_presents` is the
-            // assertion that keeps it honest about that.
-            if graph_on_canvas {
-                let hint = plan.expect_region(arrangement::HINT_BAND);
-                let model = &self.protocol.doc.model;
-                let drawn = Panel::bottom(panel_id(hint, false))
-                    .resizable(false)
-                    .exact_size(band_extent(hint))
-                    .frame(chrome::region_frame(hint.frame, ui, mode))
-                    .show(ui, |ui| hint_ui(ui, model, mode));
-                self.regions.push((hint.id, drawn.response.rect));
-            }
 
             let ledger = plan.expect_region(arrangement::LEDGER_RAIL);
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
@@ -8202,10 +9341,19 @@ impl MeridianApp {
 
             // Each strip's words are the panes' own `Subject` titles, read
             // before the closures below take their borrows of the documents.
-            let ledger_summary = self.ledger_summary();
-            // Run is the title band's, so the strip carries the summary alone.
+            let ledger_summary = self.latest_log_entry();
+            // The console's key, beside the control it stands for, where the
+            // key acts now. Run is the title band's, so the strip carries no
+            // action.
+            let console_keycap = matches!(
+                self.availability_of(TOGGLE_CONSOLE),
+                Some(brightfield_keys::Availability::Available)
+            )
+            .then(|| self.keycap_of(TOGGLE_CONSOLE))
+            .flatten();
             let ledger_trailing = chrome::Trailing {
                 summary: ledger_summary.as_deref(),
+                keycap: console_keycap.as_deref(),
                 action: None,
             };
             let ledger_labels = self.pane_titles(ledger_panes);
@@ -8227,6 +9375,11 @@ impl MeridianApp {
                     &self.inspector_open,
                 )
             };
+            let step_section_open = !inspector_collapsed
+                && inspector_sections
+                    .iter()
+                    .any(|(section, open)| *section == crate::inspector::Section::Step && *open);
+            self.sync_step_values(ui.ctx(), step_section_open);
             let mut inspector_toggled = None;
             // What the inspector's own collapsed stub names itself with, read
             // here for the reason `grid_title` below is: before the borrows
@@ -8273,6 +9426,15 @@ impl MeridianApp {
             } else {
                 self.preview_request()
             };
+            let has_preview = preview.is_some();
+            let preview_source = preview.as_ref().and_then(|req| {
+                let source = self.typed_source(None)?;
+                let model = &self.protocol.doc.model;
+                let node = model.node_of_step_table(&req.step);
+                let table_name = node.and_then(|n| model.label_of(n)).unwrap_or(&req.step);
+                let hash = node.and_then(|n| model.content_hash_of(n));
+                Some((ColumnProfiles::key(table_name, hash, &source), source))
+            });
             let grid_title = match (&typed, &preview) {
                 (Some(step), _) => format!("Grid \u{b7} {step}"),
                 (None, Some(request)) => format!("Grid \u{b7} {}", request.step),
@@ -8310,9 +9472,87 @@ impl MeridianApp {
                 ),
                 _ => None,
             };
+            // **A node the window is previewing**, whichever activity the
+            // canvas shows it in: its grid, or a chart over it the window
+            // keeps on the canvas while the preview runs. Its pane says what
+            // the preview is doing, in place of rows or a picture of another
+            // table's.
+            let model = &self.protocol.doc.model;
+            let unheld: Option<(String, crate::node_activity::NodeActivity, UnheldGrid)> =
+                match self.canvas_holds() {
+                    CanvasHolds::View {
+                        node,
+                        view: NodeView::Grid,
+                    } if grid_unheld.is_some() => {
+                        Some((node.clone(), crate::node_activity::NodeActivity::Grid))
+                    }
+                    CanvasHolds::Dashboard { table, .. }
+                        if model.table() != Some(table)
+                            && self.node_preview.pane_of(table).is_some() =>
+                    {
+                        Some((table.clone(), crate::node_activity::NodeActivity::Chart))
+                    }
+                    _ => None,
+                }
+                .map(|(node, activity)| {
+                    let says = match self.node_preview.pane_of(&node) {
+                        Some(preview_run::PreviewPane::Running) => UnheldGrid::Running,
+                        Some(preview_run::PreviewPane::Failed(reason)) => {
+                            UnheldGrid::Failed(reason.clone())
+                        }
+                        Some(preview_run::PreviewPane::CannotSample(source)) => {
+                            UnheldGrid::Failed(crate::node_preview::not_sampleable(source))
+                        }
+                        // A Protocol Brightfield did not make holds a table
+                        // only from a run of it, and only once trusted.
+                        None if self.restricted.as_ref().is_some_and(|r| r.beyond.is_some()) => {
+                            UnheldGrid::BeyondEdition
+                        }
+                        None if self.restricted.is_some() => UnheldGrid::Untrusted,
+                        // A table whose rows the move could not read says
+                        // why, where it would say no run had made it.
+                        None if self.unreached.as_ref() == Some(&node)
+                            && self.rows_unread.as_ref().is_some_and(|(n, _)| n == &node) =>
+                        {
+                            UnheldGrid::Unread(
+                                self.rows_unread
+                                    .as_ref()
+                                    .map(|(_, why)| why.clone())
+                                    .unwrap_or_default(),
+                            )
+                        }
+                        None if model.source().is_none() && model.reading().is_some() => {
+                            UnheldGrid::NotRun
+                        }
+                        None => UnheldGrid::NoRows,
+                    };
+                    let label = model.label_of(&node).unwrap_or(&node).to_string();
+                    (label, activity, says)
+                });
+            self.unheld_grid_said = unheld.as_ref().map(|(_, _, says)| says.body().to_string());
+            // The held node's column profiles, which the shelf's settings read.
+            let held_table: Vec<brightfield_engine::ColumnProfile> =
+                node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model).to_vec();
+            // The band over the grid or chart of a node whose rows are a
+            // sample.
+            let sample_note = match &canvas_holds {
+                CanvasHolds::View {
+                    node,
+                    view: NodeView::Grid,
+                }
+                | CanvasHolds::Dashboard { table: node, .. }
+                | CanvasHolds::Draft { table: node }
+                    if model.table() == Some(node) =>
+                {
+                    self.sample_note()
+                }
+                _ => None,
+            };
 
             let mut regions = std::mem::take(&mut self.regions);
             let mut strips = std::mem::take(&mut self.strips);
+            let mut dashboard_open_columns = std::mem::take(&mut self.dashboard_open_columns);
+            let mut node_grid_open_columns = std::mem::take(&mut self.node_grid_open_columns);
             let mut canvas_panes = CanvasPanes::default();
             let mut head = CanvasHeader {
                 header: &node_header,
@@ -8339,26 +9579,26 @@ impl MeridianApp {
             let grid_focused = self.split_focus == crate::node_activity::NodeActivity::Grid;
             let mut pane_pressed: Option<crate::node_activity::NodeActivity> = None;
             let mut canvas_scroll = self.canvas_scroll;
+            let mut side_list_scroll = self.side_list_scroll;
+            let mut side_list_drawn = false;
             let mut grid_layout = self.grid_layout;
+            let mut grid_sort = self.grid_sort;
+            let mut grid_scale = self.grid_scale;
             // Any document with no tile column draws its grid as a table
             // whichever layout is chosen (see `drawn_grid_layout`).
             let drawn_layout = self.drawn_grid_layout();
             let mut canvas_split = self.canvas_split;
             let mut picks = RegionPicks::default();
-            // **Where the one grid draws this frame**, decided before either of
-            // its spots draws, because the ledger draws before the canvas and
-            // has to know whether the canvas is about to draw the grid. The
-            // canvas draws it as the node's grid view, or beside the hero when
-            // the grid's spot is the canvas and the canvas holds the pane
-            // group; every other frame the ledger's Rows spot is where it
-            // draws. One answer read by both spots is what keeps it to one
-            // grid per frame.
+            // **Whether the canvas draws the grid this frame**: as the node's
+            // grid view, beside the hero while a Protocol chart or panel is
+            // split, or beside a live standalone chart once Split is opened.
+            let standalone_split = self.standalone_split_open();
             let canvas_draws_grid = !graph_on_canvas
+                && unheld.is_none()
                 && ((canvas_holds.view() == Some(NodeView::Grid) && grid_unheld.is_none())
                     || (self.split_open
-                        && self.grid_spot == crate::app::GridSpot::Canvas
                         && projections[projection].item == CHART
-                        && self.charts.doc.stacked_tiles().is_some()));
+                        && (self.charts.doc.stacked_tiles().is_some() || standalone_split)));
             self.charts.doc.begin_grid_frame();
             // The panel file of the tile open as the chart document, when one
             // is: the canvas draws the way back to every tile above it.
@@ -8399,7 +9639,6 @@ impl MeridianApp {
                 EDITOR,
                 CHART,
                 DATA,
-                ROWS,
             ] {
                 if let Some(tile) = ws.tile_of(PaneKey::new(item)) {
                     headed.insert(tile);
@@ -8419,45 +9658,25 @@ impl MeridianApp {
             // `a_rail_reopens_at_the_extent_it_was_dragged_to` measures.
             // egui's own `Panel::show_switched` carries the same rule as a
             // `debug_assert`.
-            //
-            // Open, it is one of two ids again, for the same reason: **the rail
-            // opens at the height of what it holds.** Holding the grid, it
-            // opens tall enough for `LEDGER_GRID_ROWS` of its rows; holding
-            // the run record, at the declared default. Each id keeps its own
-            // dragged height, so a rail dragged over the grid does not carry
-            // that height to the Log, nor the Log's back to the grid.
-            let ledger_holds = if ledger_panes[ledger_panel] == ROWS && !canvas_draws_grid {
-                LedgerHolds::Grid
-            } else {
-                LedgerHolds::Record
-            };
             let ledger_panel_widget = if ledger_collapsed {
                 Panel::bottom(panel_id(ledger, true))
                     .resizable(false)
                     .exact_size(rail_collapsed(ledger))
             } else {
-                Panel::bottom(panel_id(ledger, false).with(ledger_holds))
-                    .default_size(ledger_open_extent(ledger, ledger_holds, drawn_layout, mode))
+                Panel::bottom(panel_id(ledger, false))
+                    .default_size(rail_default(ledger))
                     .min_size(rail_min(ledger))
                     .resizable(true)
             };
             let mut ledger_strip = None;
-            let mut ledger_grid_body: Option<egui::Rect> = None;
             let drawn = ledger_panel_widget
                 .frame(chrome::region_frame(ledger.frame, ui, mode))
                 .show(ui, |ui| {
                     let collapse = rail_collapse(ledger, ledger_collapsed);
                     if ledger_collapsed {
-                        // Collapsed, this rail is its own strip — names live,
-                        // and no body under it to put a pane in. Handed the
-                        // whole rect rather than the head of it: what the
-                        // arrangement declares this rail collapses to is the
-                        // strip *plus* clearance for the status rail's floating
-                        // band, and `collapsed_rail` is what draws both as one
-                        // object. Handing it the split head instead left the
-                        // clearance in the region frame's panel fill, which is
-                        // a second fill under the strip on every frame the
-                        // status rail has nothing to say.
+                        // Collapsed, this rail is its own selector strip —
+                        // names live, and no body under it to put a pane in —
+                        // sitting above the fixed bottom status band.
                         ledger_strip = Some(chrome::collapsed_rail(
                             ui,
                             ui.max_rect(),
@@ -8490,28 +9709,14 @@ impl MeridianApp {
                     // **Which document owns this pane**, asked of the registries
                     // rather than of a list of ids written here. The rail draws
                     // panes of both documents — Log and Quality are the
-                    // protocol's, Rows and the Editor the chart's — and a
+                    // protocol's, the Editor and Versions the chart's — and a
                     // literal `item == …` here is a second declaration of which
-                    // is which, one a fifth pane joins the arrangement without.
+                    // is which, one a new pane joins the arrangement without.
                     // `clicking_log_on_the_strip_opens_the_rail_on_the_not_run_empty_state`
                     // reddens when a pane reaches the wrong arm: the item is
                     // not in that document's map, so nothing draws and the
                     // empty state it reads is not there.
-                    if ledger_holds == LedgerHolds::Grid {
-                        // **The grid itself, in the Rows spot** — not a second
-                        // grid, but the one the canvas is not drawing.
-                        ledger_grid_body = Some(draw_ledger_grid_pane(
-                            ui,
-                            body,
-                            charts,
-                            ws,
-                            mode,
-                            focused,
-                            &mut requests,
-                            affordances,
-                            drawn_layout,
-                        ));
-                    } else if protocol.items.contains_key(&PaneKey::new(item)) {
+                    if protocol.items.contains_key(&PaneKey::new(item)) {
                         draw_protocol_pane(
                             ui,
                             body,
@@ -8705,6 +9910,7 @@ impl MeridianApp {
                         // the whole canvas. Both documents are empty, so no
                         // grid and no page stands here.
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         canvas_scroll = 0.0;
                         let area = ui.max_rect();
                         tile_action = tiles.ui(
@@ -8719,6 +9925,7 @@ impl MeridianApp {
                         // standing from a previous frame is what a stale one
                         // looks like.
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         let (head, body) = chrome::rail_split(ui.max_rect());
                         canvas_head(ui, head, &canvas_name, graph_counts.as_deref(), mode);
                         draw_protocol_pane(
@@ -8733,49 +9940,355 @@ impl MeridianApp {
                             &mut requests,
                             affordances,
                         );
-                    } else if let Some(label) = &grid_unheld {
+                    } else if let Some((label, activity, says)) = &unheld {
                         charts.doc.grid_density = None;
+                        charts.doc.set_column_tile_height(None);
                         canvas_scroll = 0.0;
-                        canvas_panes = draw_unheld_grid_pane(
+                        let (panes, asked) = draw_unheld_pane(
                             ui,
                             ui.max_rect(),
                             label,
+                            *activity,
+                            says,
                             &mut head,
                             &mut requests,
                             mode,
                         );
+                        canvas_panes = panes;
+                        run_in_full |= asked;
                     } else if canvas_holds.view() == Some(NodeView::Grid) {
-                        // **The table's grid, as the canvas.** One pane filling
-                        // the canvas body, drawn through the same `pane_frame`
-                        // the group's two panes are drawn through — so this
-                        // is the same object the grid pane is, given the whole
-                        // room instead of half of it.
-                        //
-                        // Everything the pane group sets up for a composed page
-                        // is unset here, because there is no page: no views to
-                        // clip it across, no height floor to grow it to, and no
-                        // wheel of the column's to take.
-                        let body = ui.max_rect();
-                        charts.doc.set_min_page_height(0.0);
-                        charts.doc.pane_views = None;
-                        charts.doc.wheel_taken = false;
-                        // The grid has the whole canvas here, so the band has
-                        // room for everything the contract gives it.
-                        charts.doc.grid_density = Some(GridDensity::Full);
-                        canvas_scroll = 0.0;
-                        canvas_panes = draw_canvas_grid_pane(
-                            ui,
-                            body,
-                            charts,
-                            ws,
-                            mode,
-                            focused,
-                            &grid_title,
-                            (!grid_typed).then_some(&mut head),
-                            &mut requests,
-                            affordances,
-                        );
+                        // **The table's grid, as the canvas.** Either its rows
+                        // or, when toggled to Columns over a table with tiles,
+                        // the stacked column tiles and row summaries filling the
+                        // grid pane cleanly without writing anything into the
+                        // Protocol folder.
+                        let mut body = ui.max_rect();
+                        // Rows of a sampled run say so over the grid, with
+                        // the run that reads the whole of them.
+                        if let Some(note) = &sample_note {
+                            let band = egui::Rect::from_min_size(
+                                body.min,
+                                egui::vec2(body.width(), crate::panel_tiles::back_band_height()),
+                            );
+                            run_in_full |= draw_sample_band(ui, band, note, mode);
+                            body.min.y = band.max.y;
+                        }
+                        if !previewed
+                            && drawn_layout.is_columns()
+                            && !charts.doc.tile_columns().is_empty()
+                        {
+                            let has_map_hero = charts
+                                .doc
+                                .tile_columns()
+                                .first()
+                                .is_some_and(|c| c.paired.is_some());
+                            let skip = usize::from(has_map_hero);
+                            let mut grid_head = (!grid_typed).then_some(&mut head);
+                            let reserve_pts = grid_trailing_reserve(ui, grid_head.as_deref(), true);
+                            let grid_subject = Subject::new(
+                                grid_title.clone(),
+                                brightfield_workbench::subject::Icon("table"),
+                                brightfield_keys::BindingContext::Workspace,
+                            )
+                            .with_trailing_reserve(reserve_pts);
+                            let (grid_body, grid_right, grid_size_note) = grid_pane_body(
+                                ui,
+                                body,
+                                grid_subject,
+                                grid_head.take(),
+                                &mut requests,
+                                mode,
+                            );
+                            let hero_w = f32::from(
+                                u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX),
+                            );
+                            let gutter = f32::from(
+                                u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX),
+                            );
+                            let tile_width =
+                                crate::column_rows::tile_width_for_width(grid_body.width());
+                            let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
+                            let laid_width = from_x + tile_width;
+                            let toolbar_h = crate::chart_item::ChartItem::header_height(
+                                &charts.doc,
+                                ui,
+                                laid_width,
+                                mode,
+                            );
+                            let rows_body = egui::Rect::from_min_max(
+                                egui::pos2(
+                                    grid_body.left(),
+                                    (grid_body.top() + toolbar_h).min(grid_body.bottom()),
+                                ),
+                                grid_body.max,
+                            );
+                            charts.doc.grid_density = None;
+
+                            let picked_sort = if drawn_layout == crate::app::GridLayout::List {
+                                charts.doc.set_min_page_height(0.0);
+                                charts.doc.set_column_tile_height(None);
+                                let node_key = match &canvas_holds {
+                                    CanvasHolds::View { node, .. } => node.clone(),
+                                    _ => String::new(),
+                                };
+                                let open_columns =
+                                    node_grid_open_columns.entry(node_key).or_default();
+                                let columns = columns_pane_profiles(&charts.doc, skip, &held_table);
+                                let order =
+                                    crate::column_order::ordered(&columns.profiles, grid_sort);
+                                let reach = crate::column_list::list_scroll_reach(
+                                    rows_body.size(),
+                                    &columns.profiles,
+                                    &order,
+                                    open_columns,
+                                );
+                                advance_pane_scroll(
+                                    ui,
+                                    rows_body,
+                                    reach,
+                                    &mut charts.doc,
+                                    &mut canvas_scroll,
+                                );
+                                let plan = crate::column_list::plan_list_layout(
+                                    rows_body,
+                                    &columns.profiles,
+                                    &order,
+                                    open_columns,
+                                    canvas_scroll,
+                                );
+                                let (rehomed, placements) = list_rehomed_and_placements(
+                                    &charts.doc,
+                                    false,
+                                    &columns.tile_indices,
+                                    &plan,
+                                );
+                                charts.doc.set_plot_placements(placements);
+                                if charts.doc.set_column_stack(!has_map_hero) {
+                                    ui.ctx().request_repaint();
+                                }
+                                if charts.doc.sync_grid_scales(Some((
+                                    grid_scale,
+                                    skip,
+                                    &held_table,
+                                ))) {
+                                    ui.ctx().request_repaint();
+                                }
+                                draw_list_columns_pane(
+                                    ui,
+                                    egui::Rect::NOTHING,
+                                    grid_body.min,
+                                    grid_body,
+                                    rows_body,
+                                    from_x,
+                                    hero_w,
+                                    charts,
+                                    ws,
+                                    CHART,
+                                    mode,
+                                    focused,
+                                    canvas_scroll,
+                                    grid_scale,
+                                    grid_sort,
+                                    PreparedList {
+                                        columns: &columns,
+                                        plan: &plan,
+                                        rehomed,
+                                    },
+                                    open_columns,
+                                    true,
+                                    &mut requests,
+                                    affordances,
+                                )
+                            } else {
+                                let tiled_count =
+                                    charts.doc.tile_columns().len().saturating_sub(skip);
+                                let row_count = transposed_row_count(
+                                    charts.doc.tile_columns(),
+                                    &held_table,
+                                    skip,
+                                );
+                                let tile_h =
+                                    crate::column_rows::tile_height_for_width(rows_body.width());
+                                #[allow(clippy::cast_precision_loss)]
+                                let min_page = (tiled_count as f32 * tile_h).ceil();
+                                charts.doc.set_min_page_height(min_page);
+                                charts.doc.set_column_tile_height(Some(tile_h));
+                                let reach = crate::column_rows::scroll_reach(
+                                    rows_body.width(),
+                                    rows_body.height(),
+                                    row_count,
+                                );
+                                advance_pane_scroll(
+                                    ui,
+                                    rows_body,
+                                    reach,
+                                    &mut charts.doc,
+                                    &mut canvas_scroll,
+                                );
+                                let columns = columns_pane_profiles(&charts.doc, skip, &held_table);
+                                let order =
+                                    crate::column_order::ordered(&columns.profiles, grid_sort);
+                                let charts_placements = build_charts_placements(
+                                    &charts.doc,
+                                    false,
+                                    &columns.tile_indices,
+                                    &order,
+                                    rows_body,
+                                    canvas_scroll,
+                                );
+                                charts.doc.set_plot_placements(charts_placements);
+                                if charts.doc.set_column_stack(!has_map_hero) {
+                                    ui.ctx().request_repaint();
+                                }
+                                if charts.doc.sync_grid_scales(Some((
+                                    grid_scale,
+                                    skip,
+                                    &held_table,
+                                ))) {
+                                    ui.ctx().request_repaint();
+                                }
+                                draw_charts_columns_pane(
+                                    ui,
+                                    egui::Rect::NOTHING,
+                                    grid_body.min,
+                                    grid_body,
+                                    rows_body,
+                                    from_x,
+                                    hero_w,
+                                    charts,
+                                    ws,
+                                    CHART,
+                                    mode,
+                                    focused,
+                                    canvas_scroll,
+                                    grid_scale,
+                                    grid_sort,
+                                    &columns,
+                                    &mut requests,
+                                    affordances,
+                                )
+                            };
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
+                            let header = pane_header_of(body, grid_body);
+                            let room = grid_trailing_room(header, grid_right, grid_size_note);
+                            let (picked, picked_scale) = draw_grid_header_switches(
+                                ui,
+                                charts,
+                                room,
+                                drawn_layout,
+                                Some(grid_scale),
+                                mode,
+                            );
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
+                            canvas_panes = CanvasPanes {
+                                panes: vec![CanvasPane {
+                                    name: "grid",
+                                    activity: crate::node_activity::NodeActivity::Grid,
+                                    rect: body,
+                                    header,
+                                    body: grid_body,
+                                }],
+                                page: charts.doc.raster_rect,
+                                ..CanvasPanes::default()
+                            };
+                        } else if has_preview && drawn_layout.is_columns() {
+                            let node_key = match &canvas_holds {
+                                CanvasHolds::View { node, .. } => node.clone(),
+                                _ => String::new(),
+                            };
+                            let open_columns = node_grid_open_columns.entry(node_key).or_default();
+                            let (panes, picked, picked_scale, picked_sort) =
+                                draw_preview_columns_pane(
+                                    ui,
+                                    body,
+                                    charts,
+                                    mode,
+                                    &grid_title,
+                                    drawn_layout,
+                                    grid_scale,
+                                    grid_sort,
+                                    &mut canvas_scroll,
+                                    open_columns,
+                                    preview_source.as_ref(),
+                                    (!grid_typed).then_some(&mut head),
+                                    &mut requests,
+                                );
+                            canvas_panes = panes;
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
+                        } else {
+                            charts.doc.set_column_tile_height(None);
+                            charts.doc.set_min_page_height(0.0);
+                            // The grid has the whole canvas here, so the band has
+                            // room for everything the contract gives it.
+                            charts.doc.grid_density = Some(GridDensity::Full);
+                            canvas_scroll = 0.0;
+                            let offer_switches = has_preview
+                                || (!previewed && !charts.doc.tile_columns().is_empty());
+                            let node_key = match &canvas_holds {
+                                CanvasHolds::View { node, .. } => node.clone(),
+                                _ => String::new(),
+                            };
+                            let open_columns = node_grid_open_columns.entry(node_key).or_default();
+                            let (panes, picked, picked_sort) = draw_canvas_grid_pane(
+                                ui,
+                                body,
+                                charts,
+                                &held_table,
+                                has_preview,
+                                preview_source.as_ref(),
+                                ws,
+                                mode,
+                                focused,
+                                &grid_title,
+                                drawn_layout,
+                                grid_scale,
+                                grid_sort,
+                                &mut side_list_scroll,
+                                &mut side_list_drawn,
+                                open_columns,
+                                offer_switches,
+                                (!grid_typed).then_some(&mut head),
+                                &mut requests,
+                                affordances,
+                            );
+                            canvas_panes = panes;
+                            if let Some(next) = picked.filter(|next| *next != grid_layout) {
+                                grid_layout = next;
+                                canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
+                        }
                     } else {
+                        if charts.doc.set_column_stack(false) {
+                            ui.ctx().request_repaint();
+                        }
                         let mut body = ui.max_rect();
                         // A tile open as the chart: the way back to every tile,
                         // in a band above it, and the chart in what is left.
@@ -8793,6 +10306,13 @@ impl MeridianApp {
                                 Some(&crate::panel_tiles::panel_about(file)),
                                 mode,
                             );
+                            body.min.y = band.max.y;
+                        } else if let Some(note) = &sample_note {
+                            let band = egui::Rect::from_min_size(
+                                body.min,
+                                egui::vec2(body.width(), crate::panel_tiles::back_band_height()),
+                            );
+                            run_in_full |= draw_sample_band(ui, band, note, mode);
                             body.min.y = band.max.y;
                         } else if let Some(showing) = &model_in_grid {
                             let band = egui::Rect::from_min_size(
@@ -8831,62 +10351,64 @@ impl MeridianApp {
                         // left standing would have the grid item paint a band
                         // over them on the next frame it is asked for one.
                         //
-                        // And with the grid in the ledger, the hero has the
-                        // canvas to itself, whichever way the grid reads.
+                        // And with the split closed, the hero has the canvas
+                        // to itself, whichever way the grid reads.
                         let grid_here = canvas_draws_grid;
-                        let transposed =
-                            grid_here && drawn_layout == crate::app::GridLayout::Columns;
-                        // With the grid in the ledger and its saved layout
-                        // columns, `draw_ledger_grid_pane` has already drawn
-                        // the transposed rows into `ledger_grid_body`, and the
-                        // page below is composed with that rect as its second
-                        // view.
-                        let ledger_transposed = !grid_here
-                            && drawn_layout == crate::app::GridLayout::Columns
-                            && ledger_grid_body.is_some();
+                        let transposed = grid_here && drawn_layout.is_columns();
                         if grid_here {
                             charts.doc.grid_density =
                                 (stacked.is_some() && !transposed).then_some(GridDensity::Compact);
                         }
-                        if !((transposed || ledger_transposed) && stacked.is_some()) {
+                        if !(transposed && stacked.is_some()) {
                             // …and the rows the transposed layout drew are a
                             // record of a pane this frame is not drawing. Left
                             // standing they would report a layout the reader
                             // has already switched away from.
                             charts.doc.transposed_rows.clear();
+                            charts.doc.set_column_tile_height(None);
                         }
                         if let Some(tiles) = stacked {
                             let split = canvas_split;
                             let rects = canvas_pane_rects(body, split);
-                            // **The page's height floor, and the scroll that
-                            // buys it, which the transposed layout has and
-                            // the other does not.** The rows do not
-                            // compress past `MIN_ROW_HEIGHT`, so a grid pane
-                            // too short for them composes a taller page and
-                            // moves it; the page is the taller of that stack
-                            // and the room the hero is composed in, which are
-                            // the two terms `reflow_to` takes a maximum of,
-                            // and the pane that scrolls it is the grid.
-                            //
-                            // Untransposed there is nothing to scroll: the
-                            // page is the hero and the hero is bounded to the
-                            // pane it is drawn in, so the floor is zero, the
-                            // reach is zero and the wheel stays the chart's.
                             let inset =
                                 chrome::header_band_height() + 2.0 * chrome::pane_content_inset();
-                            let toolbar = chart_toolbar_band(&charts.doc.composed);
-                            let (floor, content_h) = if transposed {
-                                let rows_room = rects.grid.height() - inset;
-                                (
-                                    crate::dashboard::row_stack_extent(rows_room, tiles)
-                                        .max(rects.hero.height() - inset - toolbar),
-                                    rows_room,
-                                )
+                            let ((floor, reach), prepared_list) = if transposed {
+                                let pane_w = (rects.grid.width()
+                                    - 2.0 * chrome::pane_content_inset())
+                                .max(1.0);
+                                let rows_room = (rects.grid.height() - inset).max(0.0);
+                                if drawn_layout == crate::app::GridLayout::List {
+                                    charts.doc.set_column_tile_height(None);
+                                    let columns =
+                                        columns_pane_profiles(&charts.doc, 1, &held_table);
+                                    let order =
+                                        crate::column_order::ordered(&columns.profiles, grid_sort);
+                                    let reach = crate::column_list::list_scroll_reach(
+                                        egui::vec2(pane_w, rows_room),
+                                        &columns.profiles,
+                                        &order,
+                                        &dashboard_open_columns,
+                                    );
+                                    ((0.0, reach), Some((columns, order)))
+                                } else {
+                                    let row_count = transposed_row_count(
+                                        charts.doc.tile_columns(),
+                                        &held_table,
+                                        1,
+                                    );
+                                    let tile_h = crate::column_rows::tile_height_for_width(pane_w);
+                                    charts.doc.set_column_tile_height(Some(tile_h));
+                                    #[allow(clippy::cast_precision_loss)]
+                                    let min_page = (tiles as f32 * tile_h).ceil();
+                                    let reach = crate::column_rows::scroll_reach(
+                                        pane_w, rows_room, row_count,
+                                    );
+                                    ((min_page, reach), None)
+                                }
                             } else {
-                                (0.0, 0.0)
+                                ((0.0, 0.0), None)
                             };
                             charts.doc.set_min_page_height(floor);
-                            let reach = (floor - content_h).max(0.0);
                             // **The wheel belongs to the pane under the
                             // pointer, and to one of them.** Over the rows it
                             // scrolls them, and the chart's own wheel zoom
@@ -8914,11 +10436,7 @@ impl MeridianApp {
                             if !latched {
                                 canvas_scroll = (canvas_scroll - wheel).clamp(0.0, reach);
                             }
-                            let table: &[brightfield_engine::ColumnProfile] = protocol
-                                .doc
-                                .model
-                                .source()
-                                .map_or(&[], |s| s.profiles.as_slice());
+                            let table: &[brightfield_engine::ColumnProfile] = held_table.as_slice();
                             charts.shelf.list_channel =
                                 protocol.doc.model.column_list().map(|l| l.channel());
                             // A statement's rows on the statement form are of no
@@ -8943,7 +10461,7 @@ impl MeridianApp {
                                 Some((chart, grid)) => (chart, Some(grid)),
                                 None => (&mut head, None),
                             };
-                            let (mut drawn, picked) = if transposed {
+                            let (mut drawn, picked, picked_scale, picked_sort) = if transposed {
                                 draw_transposed_pane_group(
                                     ui,
                                     body,
@@ -8955,13 +10473,18 @@ impl MeridianApp {
                                     focused,
                                     canvas_scroll,
                                     split,
+                                    drawn_layout,
+                                    grid_scale,
+                                    grid_sort,
+                                    prepared_list,
+                                    &mut dashboard_open_columns,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
                                     affordances,
                                 )
                             } else {
-                                draw_canvas_pane_group(
+                                let (panes, picked, picked_sort) = draw_canvas_pane_group(
                                     ui,
                                     body,
                                     charts,
@@ -8972,13 +10495,18 @@ impl MeridianApp {
                                     focused,
                                     split,
                                     drawn_layout,
+                                    grid_scale,
+                                    grid_sort,
+                                    &mut side_list_scroll,
+                                    &mut side_list_drawn,
+                                    &mut dashboard_open_columns,
                                     grid_here,
-                                    ledger_grid_body,
                                     hero_head,
                                     grid_head,
                                     &mut requests,
                                     affordances,
-                                )
+                                );
+                                (panes, picked, None, picked_sort)
                             };
                             if let Some((chart, grid)) = split_heads {
                                 drawn.headers = [chart.drawn.clone(), grid.drawn.clone()]
@@ -8997,7 +10525,10 @@ impl MeridianApp {
                                     let at = i
                                         .pointer
                                         .press_origin()
-                                        .filter(|_| i.pointer.primary_pressed())?;
+                                        .filter(|_| i.pointer.primary_pressed())
+                                        .filter(|at| {
+                                            !dropped_row.is_some_and(|r| r.contains(*at))
+                                        })?;
                                     if rects.hero.contains(at) {
                                         Some(NodeActivity::Chart)
                                     } else if rects.grid.contains(at) {
@@ -9014,8 +10545,8 @@ impl MeridianApp {
                             // a frame nobody dragged hands back the number it
                             // was given.
                             //
-                            // With the grid in the ledger there is no edge to
-                            // drag, and the split keeps its value for the
+                            // With the grid off the canvas there is no edge
+                            // to drag, and the split keeps its value for the
                             // grid's return.
                             if grid_here {
                                 canvas_split = drag_canvas_split(ui, body, split);
@@ -9028,8 +10559,46 @@ impl MeridianApp {
                             if let Some(next) = picked.filter(|next| *next != grid_layout) {
                                 grid_layout = next;
                                 canvas_scroll = 0.0;
+                                ui.ctx().request_repaint();
                             }
+                            if let Some(next) = picked_scale.filter(|next| *next != grid_scale) {
+                                grid_scale = next;
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(next) = picked_sort.filter(|next| *next != grid_sort) {
+                                grid_sort = next;
+                                ui.ctx().request_repaint();
+                            }
+                        } else if standalone_split && item == CHART {
+                            charts.doc.set_min_page_height(0.0);
+                            charts.doc.pane_views = None;
+                            charts.doc.wheel_taken = false;
+                            charts.doc.grid_density = Some(GridDensity::Compact);
+                            canvas_scroll = 0.0;
+                            let split = canvas_split;
+                            canvas_panes = draw_canvas_standalone_split(
+                                ui,
+                                body,
+                                charts,
+                                ws,
+                                item,
+                                mode,
+                                focused,
+                                &headed,
+                                split,
+                                &mut head,
+                                &mut requests,
+                                affordances,
+                            );
+                            canvas_split = drag_canvas_split(ui, body, split);
                         } else {
+                            charts
+                                .doc
+                                .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
+                            if charts.doc.sync_grid_scales(None) {
+                                ui.ctx().request_repaint();
+                            }
+                            charts.doc.set_column_tile_height(None);
                             charts.doc.set_min_page_height(0.0);
                             charts.doc.pane_views = None;
                             charts.doc.wheel_taken = false;
@@ -9070,7 +10639,7 @@ impl MeridianApp {
             // grid.
             //
             // A frame that began on the chart's page and drew no split (the
-            // grid in the ledger, the model, a statement's preview) puts focus
+            // split closed, the model, a statement's preview) puts focus
             // back too. Read off the frame's own start rather than the latch
             // now, because a `split-canvas` from the grid moves the latch to
             // the chart's page before its first split frame is drawn.
@@ -9078,18 +10647,33 @@ impl MeridianApp {
                 if let Some(pressed) = pane_pressed {
                     self.split_focus = pressed;
                 }
-            } else if matches!(canvas_holds, CanvasHolds::Dashboard { .. }) {
+            } else if matches!(
+                canvas_holds,
+                CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+            ) {
                 self.split_focus = crate::node_activity::NodeActivity::Chart;
             }
-            if !matches!(self.canvas_holds, CanvasHolds::Dashboard { .. }) {
+            if !matches!(
+                self.canvas_holds,
+                CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+            ) {
                 self.split_focus = crate::node_activity::NodeActivity::Chart;
             }
 
             self.regions = regions;
             self.strips = strips;
+            self.dashboard_open_columns = dashboard_open_columns;
+            self.node_grid_open_columns = node_grid_open_columns;
             self.canvas_panes = canvas_panes;
             self.canvas_scroll = canvas_scroll;
+            self.side_list_scroll = if side_list_drawn {
+                side_list_scroll
+            } else {
+                0.0
+            };
             self.take_grid_layout(grid_layout, Some(ui.ctx()));
+            self.set_grid_sort(grid_sort);
+            self.set_grid_scale(grid_scale);
             self.canvas_split = canvas_split;
             // …and into the arrangement the shell saves, in the same
             // sentence. A drag that moved the edge and stopped there would be
@@ -9102,16 +10686,6 @@ impl MeridianApp {
             if let Some(next) = picks.projection {
                 self.projection = next;
             }
-            // The grid's spot switch, in whichever spot drew it.
-            if let Some(spot) = self
-                .charts
-                .doc
-                .grid_spot_switch
-                .as_ref()
-                .and_then(|drawn| drawn.picked)
-            {
-                self.set_grid_spot(spot);
-            }
             // A name picked in a collapsed rail's strip reopens it. Picking a
             // pane you cannot see is a gesture with no result, and the strip
             // stays live while the rail is down precisely so it is a way back
@@ -9119,11 +10693,6 @@ impl MeridianApp {
             if let Some(next) = picks.ledger {
                 self.ledger_panel = next;
                 self.collapsed.remove(&arrangement::LEDGER_RAIL);
-                // The Rows name is the ledger's handle on the grid: picking it
-                // brings the grid here, rather than opening a second one.
-                if ledger_panes.get(next) == Some(&ROWS) {
-                    self.set_grid_spot(crate::app::GridSpot::Ledger);
-                }
             }
             if picks.inspector.is_some() {
                 self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
@@ -9178,7 +10747,7 @@ impl MeridianApp {
             Some(crate::protocol::SpineAsk::Table(_)) => {}
             None => {}
         }
-        self.status_rail_ui(&ctx, graph_on_canvas, &mut requests);
+        self.status_rail_ui(ui, status_slot, graph_on_canvas, &mut requests);
         self.controls = self.name_controls(std::mem::take(&mut bar.controls));
 
         // The commands chosen from a menu since the last frame, applied with
@@ -9187,9 +10756,12 @@ impl MeridianApp {
         // A command clicked on the ribbon's row goes the way one chosen from a menu goes.
         // The row draws an unavailable command greyed and takes no click on it.
         if let Some(longname) = ribbon_clicked {
-            requests.push(Request::Verb(Verb::new(longname)));
+            requests.push(Request::VerbByPointer(Verb::new(longname)));
         }
         self.apply(&ctx, graph_on_canvas, requests);
+        if run_in_full {
+            self.run_as_it_stands(&ctx);
+        }
         // An Encoding row clicked: the shelf's cell for its channel opens, as
         // the cell's own key opens it. After the frame's requests, because the
         // click also asked to focus the inspector, and the cell needs the
@@ -9197,6 +10769,9 @@ impl MeridianApp {
         if let Some(channel) = self.charts.inspector_sections.take_go_to() {
             self.shelf_go_to(channel);
         }
+        // A type chosen in the Column section's retype picker: the model behind the grid
+        // takes it, after the panes have drawn, as the pane's own picker's choice is taken.
+        self.take_inspector_retype(&ctx);
         // Cmd+S, after the panes have drawn: the YAML editor takes the chord while its text holds
         // the keyboard, saves its buffer and raises the window's Save, applied just above, so
         // what reaches here is a press from anywhere else.
@@ -9283,6 +10858,45 @@ impl MeridianApp {
                 }
             }
         }
+        if let Some(rows) = self.rows_to_save.take() {
+            if self.dialogs_allowed {
+                let (title, filter, ext) = match rows.format {
+                    crate::export::DataFormat::Xlsx => {
+                        ("Save table as Excel", "Excel workbook", ["xlsx"].as_slice())
+                    }
+                    crate::export::DataFormat::Csv => {
+                        ("Save table as CSV", "CSV file", ["csv"].as_slice())
+                    }
+                    crate::export::DataFormat::Parquet => (
+                        "Save table as Parquet",
+                        "Parquet file",
+                        ["parquet"].as_slice(),
+                    ),
+                };
+                if let Some(path) = crate::chart_picture::ask_save_file(
+                    rows.dir.as_deref(),
+                    &rows.file_name,
+                    title,
+                    filter,
+                    ext,
+                ) {
+                    self.save_rows(&ctx, &rows.db, &rows.table, rows.format, &path);
+                }
+            }
+        }
+        if let Some(archive) = self.archive_to_save.take() {
+            if self.dialogs_allowed {
+                if let Some(path) = crate::chart_picture::ask_save_file(
+                    Some(archive.exports_dir.as_path()),
+                    &archive.file_name,
+                    "Save a copy to share",
+                    "Protocol archive",
+                    &["zip"],
+                ) {
+                    self.save_protocol_archive(&ctx, &archive.dir, &path);
+                }
+            }
+        }
         // Taken whether or not a dialog may be raised, so an ask a headless window cannot answer
         // does not carry over to the next frame. The frame's requests are applied above this, but
         // a palette choice is applied later, in `overlay_ui` below, so an ask chosen from the
@@ -9320,8 +10934,16 @@ impl MeridianApp {
         // A saved Protocol picked off the door. No dialog and no gate: the path
         // came off a row this build already decided it can reopen, so unlike
         // the picker above this runs on every tier.
-        if let Some(path) = self.door_open_protocol.take() {
-            self.open_protocol_path(&ctx, &path);
+        if let Some((path, how)) = self.door_open_protocol.take() {
+            // A second click on the row of a Protocol already opening is the same click.
+            if self.opening_protocol() != Some(path.as_str()) {
+                self.open_protocol_path_then(
+                    &ctx,
+                    &path,
+                    ProtocolOpenTelemetry::User(how),
+                    Some(AfterOpen::Nothing),
+                );
+            }
         }
         if graph_on_canvas {
             if !door {
@@ -9335,10 +10957,28 @@ impl MeridianApp {
         // Run and the activity area are answered here, after the regions have drawn, for the
         // reason the band returns what was asked of it rather than doing it.
         if bar.run {
-            self.run_protocol(&ctx);
+            let dispatch = self.dispatch_context();
+            if self.run_protocol(&ctx) {
+                self.teach_for_verb(&ctx, RUN_PROTOCOL, dispatch);
+            }
+        }
+        // The Share button opens the menu, and closes it when it is open: a press on the anchor
+        // is the button's to answer, not the menu's to dismiss.
+        if bar.share {
+            if matches!(self.overlay, Some(Overlay::ShareMenu(_))) {
+                self.overlay = None;
+                self.share_menu_drawn.clear();
+                ctx.request_repaint();
+            } else {
+                let dispatch = self.dispatch_context();
+                self.open_share_menu(&ctx);
+                self.teach_for_verb(&ctx, crate::share_menu::SHARE, dispatch);
+            }
         }
         if bar.activity {
+            let dispatch = self.dispatch_context();
             self.open_ledger_on(LOG);
+            self.teach_for_verb(&ctx, "open-run-log", dispatch);
         }
         if bar.home {
             self.leave(&ctx, Leaving::Home);
@@ -9359,6 +10999,10 @@ impl MeridianApp {
 
         self.keyboard_held = ctx.memory(|m| m.focused().is_some());
         self.sweep();
+        if !self.telemetry_first_frame_done {
+            self.telemetry_first_frame_done = true;
+            self.telemetry.start_after_first_frame();
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -9549,9 +11193,10 @@ impl MeridianApp {
             }
             match self.availability_of(longname) {
                 Some(brightfield_keys::Availability::Available) => {
-                    requests.push(Request::Verb(Verb::new(longname)));
+                    requests.push(Request::VerbByPointer(Verb::new(longname)));
                 }
                 Some(brightfield_keys::Availability::Missing(sentence)) => {
+                    self.record_telemetry_command_refused(longname);
                     self.toasts
                         .push(Toast::new(Severity::Info, sentence.clone()));
                     self.menu_said = Some(sentence);
@@ -9712,6 +11357,60 @@ impl MeridianApp {
         }
     }
 
+    /// Open the console, or put it away to its one line, if the registry's
+    /// `toggle-console` keystroke is down this frame, and open it on a tab if
+    /// that tab's keystroke is. Gated exactly as [`Self::home_key`] is.
+    fn console_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.console_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, TOGGLE_CONSOLE)
+        {
+            self.answered(TOGGLE_CONSOLE);
+            self.toggle_console(ctx);
+        }
+        for (token, verb) in self.console_tab_bindings.clone() {
+            if consume_token(ctx, token) && !self.refuse_key(ctx, verb) {
+                self.answered(verb);
+                self.open_console_tab(ctx, verb);
+            }
+        }
+    }
+
+    /// Open the console, or collapse it to its one line, where its verb is
+    /// available, over an open Protocol. Answers whether the console moved.
+    fn toggle_console(&mut self, ctx: &egui::Context) -> bool {
+        if !matches!(
+            self.availability_of(TOGGLE_CONSOLE),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        if !self.collapsed.remove(&arrangement::LEDGER_RAIL) {
+            self.collapsed.insert(arrangement::LEDGER_RAIL);
+        }
+        ctx.request_repaint();
+        true
+    }
+
+    /// Open the console on the pane `verb` names, one of its tabs' verbs,
+    /// where the verb is available. Answers whether it was opened.
+    fn open_console_tab(&mut self, ctx: &egui::Context, verb: &str) -> bool {
+        let Some(pane) = console_tab_of(verb) else {
+            return false;
+        };
+        if !matches!(
+            self.availability_of(verb),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        self.open_ledger_on(pane);
+        ctx.request_repaint();
+        true
+    }
+
     /// Collapse the inspector rail, or open it, where its verb is available,
     /// over an open Protocol. Answers whether the rail moved.
     fn toggle_inspector_rail(&mut self, ctx: &egui::Context) -> bool {
@@ -9742,6 +11441,20 @@ impl MeridianApp {
         }
     }
 
+    /// Open the Share menu if the registry's `share` keystroke is down this
+    /// frame. Gated exactly as [`Self::home_key`] is.
+    fn share_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.share_binding.is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, crate::share_menu::SHARE)
+        {
+            self.answered(crate::share_menu::SHARE);
+            self.open_share_menu(ctx);
+        }
+    }
+
     /// Select a ribbon tab, or collapse or open the ribbon, if one of the
     /// ribbon verbs' keystrokes is down this frame. Gated exactly as
     /// [`Self::home_key`] is, so ⌥ typed into a text field stays the field's.
@@ -9768,11 +11481,29 @@ impl MeridianApp {
         ) {
             return false;
         }
+        let prev_selected = self.ribbon.selected;
         let moved = self.ribbon.perform(verb);
         if moved {
+            if let crate::ribbon::RibbonPick::Stage(stage) = self.ribbon.selected {
+                if self.ribbon.selected != prev_selected {
+                    self.telemetry
+                        .record(crate::telemetry::events::UsageEvent::StageOpened {
+                            stage: crate::telemetry::events::StageName::from_ribbon_stage(stage),
+                        });
+                }
+            }
+            // The collapse is the window's, so the layout file keeps it; an unchanged value
+            // leaves the tracker clean.
+            self.layout.live_mut().ribbon_collapsed = self.ribbon.collapsed;
             ctx.request_repaint();
         }
         moved
+    }
+
+    /// Whether the ribbon shows its key tips this frame.
+    #[must_use]
+    pub fn key_tips(&self) -> bool {
+        self.key_tips
     }
 
     /// The ribbon's selected tab and collapse.
@@ -9818,7 +11549,10 @@ impl MeridianApp {
                 return Some((Context::Graph, node));
             }
             CanvasHolds::View { .. } => Context::Grid,
-            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => Context::Chart,
+            // A draft is a chart, named by the draft's own name.
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } | CanvasHolds::Chart => {
+                Context::Chart
+            }
         };
         let node = self
             .header_crumb_line()
@@ -9882,6 +11616,7 @@ impl MeridianApp {
         else {
             return false;
         };
+        self.record_telemetry_command_refused(longname);
         self.menu_said = Some(sentence.clone());
         if self.reason_anchor(longname).is_some() {
             self.ribbon_reason = Some(crate::ribbon::ReasonShown {
@@ -9905,6 +11640,11 @@ impl MeridianApp {
                 return Some(run);
             }
         }
+        if longname == crate::share_menu::SHARE {
+            if let Some(share) = self.share_rect {
+                return Some(share);
+            }
+        }
         if let Some((_, rect)) = self
             .ribbon_command_rects
             .iter()
@@ -9917,6 +11657,60 @@ impl MeridianApp {
             .iter()
             .find(|(pick, _)| *pick == crate::ribbon::RibbonPick::Stage(stage))
             .map(|(_, rect)| *rect)
+    }
+
+    /// Draw a collapsed ribbon's selected tab's commands as a row dropped
+    /// under the title band, the window's width, in the design system's
+    /// popover. Escape or a press outside it puts it away, and so does choosing
+    /// a command, which is performed as one chosen from the open row is.
+    /// Answers what the row drew: the command chosen, the greyed command
+    /// under the pointer, and where the row lies over the window.
+    fn ribbon_dropdown(
+        &mut self,
+        ctx: &egui::Context,
+        title: egui::Rect,
+        controls: &mut Vec<chrome::NamedControl>,
+    ) -> RibbonRowDrawn {
+        let views = crate::ribbon::ribbon_views(
+            &self.ribbon_groups(),
+            &self.situation(),
+            self.dispatch_context(),
+            brightfield_keys::KeyPlatform::host(),
+        );
+        // Anchored to the whole strip of tabs, so a press on another tab moves the row to its
+        // commands rather than putting it away; the card is the window's width, so it is
+        // clamped to the window's left edge whatever the anchor's. Its body is that less the
+        // card's 1-point rule on either side.
+        let strip = self
+            .ribbon_tab_rects
+            .iter()
+            .map(|(_, rect)| *rect)
+            .reduce(|a, b| a.union(b))
+            .unwrap_or(title);
+        let width = ctx.content_rect().width() - 2.0;
+        let key_tips = self.key_tips;
+        let shown = meridian_egui::Popover::show(
+            ctx,
+            "ribbon-dropdown",
+            strip,
+            meridian_egui::Anchor::Below,
+            |ui| {
+                ui.set_width(width);
+                ribbon_row_ui(ui, &views, key_tips)
+            },
+        );
+        let row = shown.inner;
+        for (longname, label, rect, live) in &row.commands {
+            if *live {
+                controls.push(chrome::NamedControl::labelled(*rect, label.clone()));
+            }
+            self.ribbon_command_rects.push((longname, *rect));
+        }
+        if shown.dismissed || row.clicked.is_some() {
+            self.ribbon.close_dropdown();
+            ctx.request_repaint();
+        }
+        row
     }
 
     /// Show a greyed command's sentence: the one the pointer is over on the
@@ -9961,16 +11755,11 @@ impl MeridianApp {
     /// The key that performs `longname` where the keys are now, as its keycap
     /// reads.
     fn keycap_of(&self, longname: &str) -> Option<String> {
-        let dispatch = self.dispatch_context();
-        brightfield_keys::registry()
-            .iter()
-            .find(|v| v.longname == longname)?
-            .binding_specs
-            .iter()
-            .find(|b| brightfield_keys::fires(b.context, dispatch))
-            .map(|b| {
-                brightfield_keys::keys_label(b.keystrokes, brightfield_keys::KeyPlatform::host())
-            })
+        crate::ribbon::keycap_of(
+            longname,
+            self.dispatch_context(),
+            brightfield_keys::KeyPlatform::host(),
+        )
     }
 
     /// The greyed command's sentence a refused key put up, while it is up.
@@ -10039,6 +11828,30 @@ impl MeridianApp {
         ) {
             return false;
         }
+        if let Some(model) = self.model.as_ref() {
+            let mut places = model.places.clone();
+            match verb {
+                NEXT_PLACE => {
+                    places.go_next();
+                }
+                PREV_PLACE => {
+                    places.go_prev();
+                }
+                CLOSE_PLACE => {
+                    if let Some(current) = places.current() {
+                        self.close_model_place(ctx, current);
+                    }
+                    ctx.request_repaint();
+                    return true;
+                }
+                _ => return false,
+            }
+            if let Some(index) = places.current() {
+                self.go_to_model_place(ctx, index);
+            }
+            ctx.request_repaint();
+            return true;
+        }
         match verb {
             NEXT_PLACE => {
                 self.places.go_next();
@@ -10050,7 +11863,7 @@ impl MeridianApp {
             }
             CLOSE_PLACE => {
                 if let Some(current) = self.places.current() {
-                    self.close_place(current);
+                    self.close_place(ctx, current);
                 }
             }
             _ => return false,
@@ -10062,18 +11875,148 @@ impl MeridianApp {
     }
 
     /// **Bring the open place at `index` back**: its node, in its activity.
-    fn go_to_place(&mut self, index: usize) {
-        if self.places.go(index).is_some() {
+    fn go_to_place(&mut self, ctx: &egui::Context, index: usize) {
+        if self.model.is_some() {
+            self.go_to_model_place(ctx, index);
+        } else if self.places.go(index).is_some() {
             self.show_current_place();
         }
     }
 
     /// Close the open place at `index`; the canvas shows the place that is
     /// current after it. The last place is kept.
-    fn close_place(&mut self, index: usize) {
+    fn close_place(&mut self, ctx: &egui::Context, index: usize) {
+        if self.model.is_some() {
+            self.close_model_place(ctx, index);
+            return;
+        }
+        // A draft's place closes with the draft. A draft that holds work no
+        // file does asks first, as any way out of it does.
+        let draft = matches!(
+            self.places.places().get(index),
+            Some(crate::spine::Place::Draft { .. })
+        );
+        if draft && self.places.places().len() > 1 {
+            if self.draft_holds_work() {
+                self.leave(ctx, Leaving::CloseDraft);
+                return;
+            }
+            self.drop_the_draft();
+        }
         if self.places.close(index).is_some() {
             self.show_current_place();
         }
+    }
+
+    /// Close the place of the draft the close question was asked for, once
+    /// the draft is saved or dropped. The place current after it is shown,
+    /// its chart opened when the chart document holds another, as after a
+    /// Save that made the draft a saved chart of its own.
+    fn close_the_draft_place(&mut self, ctx: &egui::Context) {
+        if self.places.places().len() < 2 {
+            return;
+        }
+        let at = self
+            .places
+            .places()
+            .iter()
+            .position(|p| matches!(p, crate::spine::Place::Draft { .. }));
+        let Some(at) = at else {
+            return;
+        };
+        if self.places.close(at).is_none() {
+            return;
+        }
+        if let Some(CanvasHolds::Dashboard { node, table }) =
+            self.places.current_place().map(crate::spine::Place::holds)
+        {
+            // A chart that will not open says why, and the place is shown
+            // as the latch can hold it rather than left on the gone draft.
+            if self.protocol.doc.model.held_chart() != Some(&node)
+                && self.open_chart_now(ctx, &node, &table)
+            {
+                return;
+            }
+        }
+        self.show_current_place();
+    }
+
+    /// **Bring the model's open place at `index` back**: the pane, or the
+    /// rows it names in the grid. It goes the model's own ways, back to the
+    /// pane and on to the rows, so unsaved edits in the grid hold it as they
+    /// hold a click on the spine, and then the list stays as it was.
+    fn go_to_model_place(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(place) = self
+            .model
+            .as_ref()
+            .and_then(|m| m.places.places().get(index).cloned())
+        else {
+            return;
+        };
+        self.show_model_place(ctx, &place);
+    }
+
+    /// Close the model's open place at `index`. Closing the current place
+    /// shows the one that is current after it first, and closes it only once
+    /// the canvas has left it: a grid with unsaved edits keeps both, and rows
+    /// that fail to open after the way back leave the pane on the canvas and
+    /// the place closed.
+    fn close_model_place(&mut self, ctx: &egui::Context, index: usize) {
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let shown = model.places.current();
+        let mut after = model.places.clone();
+        let Some(closed) = after.close(index) else {
+            return;
+        };
+        if shown == Some(index) {
+            let Some(next) = after.current_place().cloned() else {
+                return;
+            };
+            let moved = self.show_model_place(ctx, &next);
+            let still = self
+                .model
+                .as_ref()
+                .is_some_and(|m| m.place_shown() == closed);
+            if !moved && still {
+                return;
+            }
+        }
+        if let Some(model) = self.model.as_mut() {
+            let current = model.place_shown();
+            model.places = after;
+            model.places.open(current);
+        }
+    }
+
+    /// **Put `place` on the canvas over the model**, answering whether it is
+    /// shown: back to the pane for the model, and on to the rows for a table
+    /// or a join, from the pane. Unsaved edits in the grid hold the way back,
+    /// as they hold a click on the spine.
+    fn show_model_place(&mut self, ctx: &egui::Context, place: &crate::spine::ModelPlace) -> bool {
+        use crate::spine::ModelPlace;
+        use brightfield_render::model_scene::Selection;
+        let Some(model) = self.model.as_ref() else {
+            return false;
+        };
+        if model.place_shown() == *place {
+            return true;
+        }
+        if self.model_behind_grid() && !self.back_to_model() {
+            return false;
+        }
+        let shown = match place {
+            ModelPlace::Model => true,
+            ModelPlace::Table(name) => {
+                self.open_model_in_grid(ctx, &Selection::Dataset(name.clone()))
+            }
+            ModelPlace::Join(name) => {
+                self.open_model_in_grid(ctx, &Selection::Relationship(name.clone()))
+            }
+        };
+        self.sync_places();
+        shown
     }
 
     /// Put the current place on the canvas, as a click on its spine row
@@ -10091,18 +12034,17 @@ impl MeridianApp {
             CanvasHolds::Graph => {
                 if matches!(
                     self.canvas_holds,
-                    CanvasHolds::View { .. } | CanvasHolds::Dashboard { .. }
+                    CanvasHolds::View { .. }
+                        | CanvasHolds::Dashboard { .. }
+                        | CanvasHolds::Draft { .. }
                 ) {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                 }
             }
-            CanvasHolds::View { node, .. } => {
-                if self.protocol.doc.model.table() == Some(node) {
-                    self.grid_spot = crate::app::GridSpot::Canvas;
-                }
+            CanvasHolds::View { .. } => {
                 self.graph_reached_from = None;
             }
-            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => {
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } | CanvasHolds::Chart => {
                 self.graph_reached_from = None;
             }
         }
@@ -10119,13 +12061,27 @@ impl MeridianApp {
     fn sync_places(&mut self) {
         if self.front_door_is_live() {
             self.places.clear();
+            self.teaching = None;
+            return;
+        }
+        // The model's places are its own, and stand while the model does.
+        if let Some(model) = self.model.as_mut() {
+            let mut kept = std::mem::take(&mut model.places);
+            kept.retain(|place| model.has_place(place));
+            kept.open(model.place_shown());
+            model.places = kept;
             return;
         }
         let model = &self.protocol.doc.model;
+        let draft = self.charts.draft.as_ref();
         self.places.retain(|place| match place {
             crate::spine::Place::Graph => model.has_assets(),
             crate::spine::Place::Grid(node) => model.is_viewable(node),
-            crate::spine::Place::Chart { node, .. } => model.dashboard() == Some(node),
+            // A chart's place stays while its node is a chart of the graph, held
+            // or not: a click on it moves the window back to it.
+            crate::spine::Place::Chart { node, .. } => model.is_chart_node(node),
+            // A draft's stays while the document holds it.
+            crate::spine::Place::Draft { table } => draft.is_some_and(|d| &d.table == table),
         });
         if !self.places_shown() {
             return;
@@ -10136,13 +12092,19 @@ impl MeridianApp {
     }
 
     /// **Whether the open places are drawn above the spine**, and so whether
-    /// their keys are offered. Not on the front door, and not while the
-    /// window holds the model, whether its pane is on the canvas or waits
-    /// behind a grid it opened: that grid is another document's, and the
-    /// rail lists the model's spine in the places' room. Not while the panel
-    /// tiles hold the canvas either, since a tile is no place.
+    /// their keys are offered. Not on the front door, and not while the panel
+    /// tiles hold the canvas, since a tile is no place. While the window holds
+    /// the model the list drawn is the model's own (`ModelDoc::places`).
     fn places_shown(&self) -> bool {
-        !self.front_door_is_live() && self.model.is_none() && self.tiles.is_none()
+        !self.front_door_is_live() && self.tiles.is_none()
+    }
+
+    /// **Whether the window holds a table of the Protocol's own**: the places
+    /// are shown and the model does not hold the window. The model's places
+    /// are drawn too, but its grid holds another document's rows, which open
+    /// and start no chart of the Protocol's graph.
+    pub(super) fn holds_protocol_tables(&self) -> bool {
+        self.places_shown() && self.model.is_none()
     }
 
     /// The open places as their tabs name them, top to bottom: the node's
@@ -10153,21 +12115,52 @@ impl MeridianApp {
         if !self.places_shown() {
             return Vec::new();
         }
+        let unsaved = self.charts.doc.has_unsaved_work();
+        if let Some(held) = self.model.as_ref() {
+            // The model's tab carries the dot while the pane holds a draft, and
+            // the rows' tab while the grid's dashboard holds unsaved edits.
+            let draft = self.model_draft_unsaved();
+            let current = held.places.current();
+            return held
+                .places
+                .places()
+                .iter()
+                .enumerate()
+                .map(|(i, place)| crate::protocol::PlaceTab {
+                    node: place.node().to_owned(),
+                    activity: place.activity(),
+                    current: current == Some(i),
+                    dirty: match place {
+                        crate::spine::ModelPlace::Model => draft,
+                        _ => unsaved && current == Some(i),
+                    },
+                })
+                .collect();
+        }
         let model = &self.protocol.doc.model;
         let current = self.places.current();
-        let unsaved = self.charts.doc.has_unsaved_work();
+        let draft = self.charts.draft.as_ref();
         self.places
             .places()
             .iter()
             .enumerate()
             .map(|(i, place)| crate::protocol::PlaceTab {
-                node: match place.node() {
-                    Some(node) => model.label_of(node).unwrap_or(node.as_str()).to_owned(),
-                    None => "Protocol".to_owned(),
+                node: match (place, place.node()) {
+                    // A draft's tab names the draft, not the table it reads.
+                    (crate::spine::Place::Draft { .. }, _) => {
+                        draft.map_or_else(String::new, |d| d.name.clone())
+                    }
+                    (_, Some(node)) => model.label_of(node).unwrap_or(node.as_str()).to_owned(),
+                    (_, None) => "Protocol".to_owned(),
                 },
                 activity: place.activity(),
                 current: current == Some(i),
-                dirty: unsaved && matches!(place, crate::spine::Place::Chart { .. }),
+                // The edits are the draft's while the document holds one.
+                dirty: match place {
+                    crate::spine::Place::Chart { .. } => unsaved && draft.is_none(),
+                    crate::spine::Place::Draft { .. } => draft.is_some_and(|d| d.picked),
+                    _ => false,
+                },
             })
             .collect()
     }
@@ -10183,6 +12176,13 @@ impl MeridianApp {
     #[must_use]
     pub const fn open_places(&self) -> &crate::spine::OpenPlaces {
         &self.places
+    }
+
+    /// The model's open places, while the window holds the model — a test
+    /// hook.
+    #[must_use]
+    pub fn open_model_places(&self) -> Option<&crate::spine::OpenPlaces<crate::spine::ModelPlace>> {
+        self.model.as_ref().map(|m| &m.places)
     }
 
     /// **The node whose activities the window offers**: the model step while
@@ -10201,7 +12201,10 @@ impl MeridianApp {
         }
         let model = &self.protocol.doc.model;
         match &self.canvas_holds {
-            CanvasHolds::View { node, .. } => Some(FocusedNode::Table(node.clone())),
+            // Over a draft, Grid, Chart and New chart act on the table it reads.
+            CanvasHolds::View { node, .. } | CanvasHolds::Draft { table: node } => {
+                Some(FocusedNode::Table(node.clone()))
+            }
             CanvasHolds::Dashboard { node, table } => Some(FocusedNode::Chart {
                 node: node.clone(),
                 table: table.clone(),
@@ -10211,9 +12214,9 @@ impl MeridianApp {
                 if model.is_viewable(node) {
                     return Some(FocusedNode::Table(node.clone()));
                 }
-                // The held dashboard reads the held table, whichever of its
+                // The held chart reads the held table, whichever of its
                 // tables the graph lists first.
-                let table = if model.dashboard() == Some(node) {
+                let table = if model.held_chart() == Some(node) {
                     model.table()?
                 } else {
                     model.table_read_by(node)?
@@ -10234,15 +12237,17 @@ impl MeridianApp {
     #[must_use]
     pub fn chart_reading(&self, table: &AssetId) -> Option<AssetId> {
         let model = &self.protocol.doc.model;
-        let held = model.dashboard()?;
+        let held = model.held_chart()?;
         (model.table() == Some(table) && model.charts_reading(table).contains(held))
             .then(|| held.clone())
     }
 
     /// **The chart Chart puts on the canvas for `node`**, with the table it
-    /// reads: for a table or view, the chart that reads it
-    /// ([`Self::chart_reading`]); for a chart, itself, when it is the one the
-    /// window holds. `None` when the window has no such chart to show.
+    /// reads, when there is one answer: for a table or view, the one chart
+    /// that reads it ([`ProtocolModel::charts_reading`]); for a chart or
+    /// dashboard of the graph, itself, which opens from its file when the
+    /// window does not hold it. `None` for a table no chart reads, where Chart
+    /// opens a draft, and one several read, where it asks which.
     #[must_use]
     pub fn chart_for(
         &self,
@@ -10251,12 +12256,13 @@ impl MeridianApp {
         use crate::node_activity::FocusedNode;
         let model = &self.protocol.doc.model;
         match node {
-            FocusedNode::Table(table) => self
-                .chart_reading(table)
-                .map(|chart| (chart, table.clone())),
-            FocusedNode::Chart { node, table } => (model.dashboard() == Some(node)
-                && model.table() == Some(table))
-            .then(|| (node.clone(), table.clone())),
+            FocusedNode::Table(table) => match model.charts_reading(table).as_slice() {
+                [chart] => Some((chart.clone(), table.clone())),
+                _ => None,
+            },
+            FocusedNode::Chart { node, table } => model
+                .is_chart_node(node)
+                .then(|| (node.clone(), table.clone())),
             FocusedNode::Model => None,
         }
     }
@@ -10265,7 +12271,9 @@ impl MeridianApp {
     /// window can. Answers whether the canvas now shows it.
     ///
     /// Grid puts the node's rows on the canvas, or the rows a chart reads.
-    /// Chart puts on the chart that reads the node, or the chart in focus.
+    /// Chart puts on the chart in focus, or the one chart that reads the node;
+    /// over a node no chart reads it opens a draft, and over one several read
+    /// it asks which ([`Self::show_chart_over`]).
     /// Relate brings the model pane back from behind a table's grid,
     /// and is already taken while the pane holds the canvas. The node, the
     /// selected column and the grid's cursor are left as they were, so a trip
@@ -10282,14 +12290,20 @@ impl MeridianApp {
         let table = focus.as_ref().and_then(|f| f.table()).cloned();
         // **In a split, the activity keys act on the pane with focus.** Grid
         // on the grid's pane and Chart on the chart's are already taken;
-        // Chart on the grid's pane moves focus to the chart beside it, since
-        // the window draws one chart. Grid on the chart's pane is the table's
-        // grid, alone, as it is from a chart that is not split.
+        // Chart on the grid's pane moves focus to the chart beside it while
+        // that chart is the one chart that reads the table, since the window
+        // draws one chart. With none or several, it opens the draft or asks
+        // which, as it does outside a split. Grid on the chart's pane is the
+        // table's grid, alone, as it is from a chart that is not split.
         if self.split_partner().is_some() {
             use crate::node_activity::NodeActivity;
             match (verb, self.split_focus) {
                 (SHOW_GRID, NodeActivity::Grid) | (SHOW_CHART, NodeActivity::Chart) => return true,
-                (SHOW_CHART, NodeActivity::Grid) => {
+                (SHOW_CHART, NodeActivity::Grid)
+                    if table
+                        .as_ref()
+                        .is_some_and(|t| self.only_the_held_chart_reads(t)) =>
+                {
                     self.split_focus = NodeActivity::Chart;
                     ctx.request_repaint();
                     return true;
@@ -10300,11 +12314,6 @@ impl MeridianApp {
         let taken = match verb {
             SHOW_GRID => match table {
                 Some(node) => {
-                    // The held table's grid is the one grid, so it leaves the
-                    // ledger, as a click on its `grid` row does.
-                    if self.protocol.doc.model.table() == Some(&node) {
-                        self.grid_spot = crate::app::GridSpot::Canvas;
-                    }
                     self.graph_reached_from = None;
                     self.canvas_holds = CanvasHolds::View {
                         node,
@@ -10314,12 +12323,8 @@ impl MeridianApp {
                 }
                 None => false,
             },
-            SHOW_CHART => match focus.as_ref().and_then(|f| self.chart_for(f)) {
-                Some((node, table)) => {
-                    self.graph_reached_from = None;
-                    self.canvas_holds = CanvasHolds::Dashboard { node, table };
-                    true
-                }
+            SHOW_CHART => match focus {
+                Some(focus) => self.show_chart_over(ctx, &focus),
                 None => false,
             },
             RELATE => self.model.as_ref().is_some_and(ModelDoc::shown) || self.back_to_model(),
@@ -10338,13 +12343,11 @@ impl MeridianApp {
     ///
     /// A split pairs the chart a generated dashboard draws with the rows of
     /// the table it reads, so there is one for the held dashboard and nothing
-    /// else on the canvas. `None` while the split is closed, the grid is in
-    /// the ledger, the model or a panel holds the canvas, or the chart has no
-    /// tiles to draw as the pair.
+    /// else on the canvas. `None` while the split is closed, the model or a
+    /// panel holds the canvas, or the chart has no tiles to draw as the pair.
     #[must_use]
     pub fn split_partner(&self) -> Option<CanvasHolds> {
         if !self.split_open
-            || self.grid_spot != crate::app::GridSpot::Canvas
             || self.tiles.is_some()
             || self.model.as_ref().is_some_and(ModelDoc::shown)
             || self.model_behind_grid()
@@ -10353,9 +12356,24 @@ impl MeridianApp {
             return None;
         }
         let model = &self.protocol.doc.model;
+        // The chart the document holds: the held chart, or a draft, over the
+        // held table.
         match &self.canvas_holds {
             CanvasHolds::Dashboard { node, table }
-                if model.dashboard() == Some(node) && model.table() == Some(table) =>
+                if model.held_chart() == Some(node) && model.table() == Some(table) =>
+            {
+                Some(CanvasHolds::View {
+                    node: table.clone(),
+                    view: NodeView::Grid,
+                })
+            }
+            CanvasHolds::Draft { table }
+                if model.table() == Some(table)
+                    && self
+                        .charts
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| &d.table == table) =>
             {
                 Some(CanvasHolds::View {
                     node: table.clone(),
@@ -10364,6 +12382,27 @@ impl MeridianApp {
             }
             _ => None,
         }
+    }
+
+    /// Whether the canvas holds a standalone chart opened with no Protocol
+    /// behind it (not a Protocol's panel tile).
+    fn is_standalone_chart(&self) -> bool {
+        matches!(self.canvas_holds, CanvasHolds::Chart) && self.tiles.is_none()
+    }
+
+    /// Whether the canvas holds a live standalone chart whose rows Split can
+    /// show beside it.
+    fn standalone_chart_can_split(&self) -> bool {
+        self.is_standalone_chart()
+            && self.charts.doc.is_live()
+            && !self.model.as_ref().is_some_and(ModelDoc::shown)
+            && !self.model_behind_grid()
+    }
+
+    /// Whether a live standalone chart is currently split with its rows on the
+    /// canvas.
+    fn standalone_split_open(&self) -> bool {
+        self.split_open && self.standalone_chart_can_split()
     }
 
     /// The activity the canvas's pane with focus shows: in a split, the pane
@@ -10380,10 +12419,12 @@ impl MeridianApp {
                 view: NodeView::Grid,
                 ..
             } => Some(NodeActivity::Grid),
-            CanvasHolds::Dashboard { .. } if self.split_partner().is_some() => {
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. }
+                if self.split_partner().is_some() =>
+            {
                 Some(self.split_focus)
             }
-            CanvasHolds::Dashboard { .. } => Some(NodeActivity::Chart),
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => Some(NodeActivity::Chart),
             _ => None,
         }
     }
@@ -10393,8 +12434,7 @@ impl MeridianApp {
     ///
     /// Split, the node in focus keeps its pane and its other activity opens
     /// beside it: the chart beside a table's grid, the rows beside a chart.
-    /// The grid comes onto the canvas for it, as Grid brings it. Where the
-    /// node has no other activity the window can draw, nothing changes.
+    /// Where the node has no other activity the window can draw, nothing changes.
     fn split_canvas(&mut self, ctx: &egui::Context) -> bool {
         if !matches!(
             self.availability_of(SPLIT_CANVAS),
@@ -10403,6 +12443,24 @@ impl MeridianApp {
             return false;
         }
         use crate::node_activity::NodeActivity;
+        // A live standalone chart has no Protocol table node for a lone grid,
+        // so Split toggles its live rows beside the chart and back to one pane.
+        if self.standalone_split_open() {
+            self.split_open = false;
+            self.split_focus = NodeActivity::Chart;
+            let _ = self.charts.doc.foot_cancel();
+            if self.ws().focus() == Some(PaneKey::new(DATA)) {
+                self.ws_mut().set_focus(PaneKey::new(CHART));
+            }
+            ctx.request_repaint();
+            return true;
+        }
+        if self.standalone_chart_can_split() {
+            self.split_open = true;
+            self.split_focus = NodeActivity::Chart;
+            ctx.request_repaint();
+            return true;
+        }
         if let Some(grid) = self.split_partner() {
             // The chart's pane has focus: the rows beside it close, and the
             // chart's page stays alone until it is split again. The grid's has
@@ -10414,12 +12472,7 @@ impl MeridianApp {
             ctx.request_repaint();
             return true;
         }
-        let before = (
-            self.split_open,
-            self.grid_spot,
-            self.canvas_holds.clone(),
-            self.split_focus,
-        );
+        let before = (self.split_open, self.canvas_holds.clone(), self.split_focus);
         // From a table's grid, its chart opens beside it and the grid keeps
         // focus; from a chart, its rows open beside it.
         if let CanvasHolds::View {
@@ -10438,14 +12491,8 @@ impl MeridianApp {
             self.split_focus = NodeActivity::Chart;
         }
         self.split_open = true;
-        self.grid_spot = crate::app::GridSpot::Canvas;
         if self.split_partner().is_none() {
-            (
-                self.split_open,
-                self.grid_spot,
-                self.canvas_holds,
-                self.split_focus,
-            ) = before;
+            (self.split_open, self.canvas_holds, self.split_focus) = before;
             return false;
         }
         ctx.request_repaint();
@@ -10486,21 +12533,6 @@ impl MeridianApp {
                 self.answered(longname);
                 self.chart_picture(ctx, longname);
             }
-        }
-    }
-
-    /// Move the grid to its other spot if the registry's `move-grid` keystroke
-    /// is down this frame. Gated exactly as [`Self::home_key`] is.
-    fn grid_key(&mut self, ctx: &egui::Context) {
-        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
-            return;
-        }
-        if self.grid_binding.is_some_and(|t| consume_token(ctx, t))
-            && !self.refuse_key(ctx, crate::data_grid::MOVE_GRID)
-        {
-            self.answered(crate::data_grid::MOVE_GRID);
-            self.move_grid();
-            ctx.request_repaint();
         }
     }
 
@@ -10553,6 +12585,16 @@ impl MeridianApp {
             return;
         }
         if self.undo_binding.is_some_and(|t| consume_token(ctx, t)) {
+            // On a chart with nothing to take back `u` says why. This handler
+            // also sees `u` on the model pane and a table's view, which are not
+            // its own, so the refusal waits for a chart on the canvas.
+            let on_chart = self
+                .situation()
+                .selected
+                .contains(&brightfield_keys::Selected::Chart);
+            if on_chart && self.refuse_key(ctx, crate::shelf::UNDO) {
+                return;
+            }
             self.answered(crate::shelf::UNDO);
             if self.shelf_undo() {
                 ctx.request_repaint();
@@ -10585,12 +12627,7 @@ impl MeridianApp {
             if let Some(band) = self.charts.shelf.band.as_mut() {
                 band.set_channels(channels.clone());
             }
-            let table = self
-                .protocol
-                .doc
-                .model
-                .source()
-                .map_or(&[][..], |s| s.profiles.as_slice());
+            let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
             if let Some(settings) = hero_axis_settings(&self.charts.doc, &channels, table) {
                 self.protocol.doc.model.set_column_list_settings(settings);
             }
@@ -10682,6 +12719,22 @@ impl MeridianApp {
         }
         if graph_on_canvas || last.is_none() || !self.hero_has_focus() {
             self.shelf_release();
+            // A chart that draws no band, such as one with no live spec behind
+            // it, has no shelf for `e` to open, and `e` says so.
+            let on_chart = self
+                .situation()
+                .selected
+                .contains(&brightfield_keys::Selected::Chart);
+            if on_chart
+                && last.is_none()
+                && self.hero_has_focus()
+                && self.overlay.is_none()
+                && !ctx.egui_wants_keyboard_input()
+                && shelf_entry_key()
+                    .is_some_and(|key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)))
+            {
+                self.refuse_key(ctx, "set-channel");
+            }
             return;
         }
         if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
@@ -10739,7 +12792,7 @@ impl MeridianApp {
             }
         }
         if owned {
-            let querying = self
+            let typing = self
                 .protocol
                 .doc
                 .model
@@ -10754,7 +12807,7 @@ impl MeridianApp {
             if events.iter().any(is_bare_tab) {
                 ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
-            ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, querying)));
+            ctx.input_mut(|i| i.events.retain(|e| !shelf_owns(e, typing)));
         }
     }
 
@@ -10833,12 +12886,8 @@ impl MeridianApp {
                         channel,
                         band.channels().clone(),
                     );
-                    let table = self
-                        .protocol
-                        .doc
-                        .model
-                        .source()
-                        .map_or(&[][..], |s| s.profiles.as_slice());
+                    let table =
+                        node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
                     if let Some(settings) =
                         hero_axis_settings(&self.charts.doc, band.channels(), table)
                     {
@@ -10880,12 +12929,8 @@ impl MeridianApp {
         let Some(band) = self.charts.shelf.band.as_mut() else {
             return;
         };
-        let table: &[brightfield_engine::ColumnProfile] = self
-            .protocol
-            .doc
-            .model
-            .source()
-            .map_or(&[], |s| s.profiles.as_slice());
+        let table: &[brightfield_engine::ColumnProfile] =
+            node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
         let mut moved: Option<(ShelfChannel, String)> = None;
         // Whether the batch leaves the list closed — the last report that
         // decides it wins. Closed once the batch is read, because the profile
@@ -11127,12 +13172,8 @@ impl MeridianApp {
         if graph_on_canvas || self.charts.shelf.drawn.is_none() {
             return;
         }
-        let table: &[brightfield_engine::ColumnProfile] = self
-            .protocol
-            .doc
-            .model
-            .source()
-            .map_or(&[], |s| s.profiles.as_slice());
+        let table: &[brightfield_engine::ColumnProfile] =
+            node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
         self.charts.shelf.chip_preview = None;
         self.charts
             .doc
@@ -11159,12 +13200,8 @@ impl MeridianApp {
                 if self.charts.shelf.chip_preview.as_ref() == Some(&(channel, column.clone())) {
                     return;
                 }
-                let table: &[brightfield_engine::ColumnProfile] = self
-                    .protocol
-                    .doc
-                    .model
-                    .source()
-                    .map_or(&[], |s| s.profiles.as_slice());
+                let table: &[brightfield_engine::ColumnProfile] =
+                    node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
                 self.charts
                     .doc
                     .preview_shelf_column(HERO_PLOT, channel, &column, table);
@@ -11205,6 +13242,19 @@ impl MeridianApp {
     #[must_use]
     pub fn shelf_holds_keys(&self) -> bool {
         self.charts.shelf.holds
+    }
+
+    /// Whether the shelf's column list takes the typing: its query, or a typed
+    /// row's field, while the shelf holds the keys. Neither is an egui text
+    /// field.
+    fn shelf_takes_typing(&self) -> bool {
+        self.charts.shelf.holds
+            && self
+                .protocol
+                .doc
+                .model
+                .column_list()
+                .is_some_and(crate::shelf::ColumnList::typing)
     }
 
     /// Draw the shelf band under the hero's header, or draw none.
@@ -11281,6 +13331,8 @@ impl MeridianApp {
     /// **Enter and Esc for the field of the grid's foot row being edited**,
     /// ahead of every other handler of either key: Enter asks the band to
     /// apply the field's text as the grid's view and Esc puts the field back.
+    /// Cmd+Enter keeps the text as Enter does, as it keeps a statement on the
+    /// statement form, so the chord is the field's here and runs nothing.
     /// Both take the keyboard from the field. Esc has already taken it by the time this runs
     /// (egui lets go of the focused widget on Esc as the frame begins), which
     /// is why the keys are read here rather than in the field's own draw: a
@@ -11301,8 +13353,10 @@ impl MeridianApp {
             // key opened it, and on the pane it was on.
             self.restore_rail_after_ask();
             ctx.request_repaint();
-        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
-            && self.charts.doc.foot_press_enter()
+        } else if ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Enter)
+                || i.consume_key(Modifiers::COMMAND, Key::Enter)
+        }) && self.charts.doc.foot_press_enter()
         {
             // Applied by the band's draw, after the field has taken the
             // frame's own typing — see `ChartDoc::foot_press_enter`.
@@ -11437,6 +13491,12 @@ impl MeridianApp {
             }
         }
         for longname in pressed {
+            // A key whose pick is missing says so as a Global key does, and
+            // performs nothing; a refusal that is not a missing need is the
+            // reshape's own, said in its toast.
+            if self.refuse_key(ctx, longname) {
+                continue;
+            }
             self.answered(longname);
             self.perform_model_verb(ctx, longname);
         }
@@ -11578,6 +13638,27 @@ impl MeridianApp {
     pub(crate) fn operation_situation(&self, column: Option<&str>) -> brightfield_keys::Situation {
         let mut situation = self.window_situation();
         crate::operation_ui::open::hold(&mut situation, &self.operation_context(), column);
+        // A restricted Protocol holds no table to make a step from. What an
+        // operation lacks there is trust, or, for a Protocol holding a step
+        // this edition cannot run, the full edition: each need a held table
+        // would meet says so, in the words Run says it in.
+        if let Some(restricted) = &self.restricted {
+            use brightfield_keys::{Condition, Grant, Need, Selected};
+            let trust = if restricted.beyond.is_some() {
+                Need::Grant(Grant::FullEdition).default_sentence()
+            } else {
+                Need::Condition(Condition::Trusted).default_sentence()
+            };
+            for need in [
+                Need::Condition(Condition::ProtocolSource),
+                Need::Condition(Condition::LoadedTable),
+                Need::Selected(Selected::GridCell),
+                Need::Selected(Selected::GridRows),
+                Need::Selected(Selected::GridColumn),
+            ] {
+                situation.instead.push((need, trust.to_string()));
+            }
+        }
         situation
     }
 
@@ -11599,14 +13680,15 @@ impl MeridianApp {
         };
         hold(!door, Selected::Protocol);
         hold(!door && self.graph_on_canvas(), Selected::Graph);
+        // A draft is a chart once a cell is picked or a column put on it; the
+        // four-square is no picture to copy or export.
+        let a_chart = match &self.canvas_holds {
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Chart => true,
+            CanvasHolds::Draft { .. } => self.charts.draft.as_ref().is_some_and(|d| d.picked),
+            CanvasHolds::Graph | CanvasHolds::View { .. } => false,
+        };
         hold(
-            !door
-                && matches!(
-                    self.canvas_holds,
-                    CanvasHolds::Dashboard { .. } | CanvasHolds::Chart
-                )
-                && model_pane.is_none()
-                && !self.charts.doc.is_empty(),
+            !door && a_chart && model_pane.is_none() && !self.charts.doc.is_empty(),
             Selected::Chart,
         );
         // The grid draws a Protocol's table, and a live chart's rows where no
@@ -11676,18 +13758,69 @@ impl MeridianApp {
             self.fetching.is_none() && self.data_file_to_reload().is_some(),
             Condition::FileToReload,
         );
-        when(self.charts.shelf.band.is_some(), Condition::ShelfDrawn);
+        // The band is drawn where `carve_shelf_band` draws it: in the hero's
+        // pane group, with the shelf on and the hero's channels to read. A
+        // chart drawn as one picture in one pane draws none, and the band
+        // itself outlives a chart that draws none, so it is not asked.
+        when(
+            self.charts.shelf.enabled
+                && self.charts.doc.stacked_tiles().is_some()
+                && hero_shelf_channels(&self.charts.doc).is_some(),
+            Condition::ShelfDrawn,
+        );
         // A run of the document open now, which Run would start a second of.
         when(!self.run_in_progress(), Condition::NotRunning);
         when(
-            focus.as_ref().and_then(|f| self.chart_for(f)).is_some(),
-            Condition::ChartReadsFocus,
+            self.rows_reachable(focus.as_ref()),
+            Condition::RowsReachable,
         );
         when(
             self.held_protocol_dir().is_some(),
             Condition::ProtocolFolder,
         );
         when(self.places_shown(), Condition::PlacesShown);
+        let own_table = self.holds_protocol_tables();
+        when(own_table, Condition::DraftOpens);
+        when(
+            own_table
+                || focus
+                    .as_ref()
+                    .is_some_and(|f| self.chart_held_over(f).is_some()),
+            Condition::ChartOpens,
+        );
+        when(self.has_chart_to_rename(), Condition::ChartToRename);
+        let focused_table = focus.as_ref().and_then(|f| f.table());
+        let node_run = focused_table
+            .is_some_and(|node| self.held_protocol_dir().is_some() && protocol.node_has_run(node));
+        let table_rows = focused_table.and_then(|node| protocol.node_row_count(node));
+        let fits_sheet = table_rows.is_none_or(crate::export::fits_a_sheet);
+        when(node_run, Condition::NodeRun);
+        when(fits_sheet, Condition::RowsFitASheet);
+        let mut instead = Vec::new();
+        if let (Some(node), Some(rows)) = (
+            focused_table,
+            table_rows.filter(|&rows| !crate::export::fits_a_sheet(rows)),
+        ) {
+            let table = protocol.node_label(node);
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::RowsFitASheet),
+                format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+            ));
+        }
+
+        // A field of the grid's foot row being edited narrows or sorts the
+        // rows as a preview, which is not a change: with nothing else to
+        // save, Save says so and how the preview is kept.
+        if let Some((field, _)) = self.charts.doc.foot_asking() {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::UnsavedWork),
+                format!(
+                    "Nothing to save: the {} in the grid's foot row is a preview. Enter keeps \
+                     it, and Save then records it as a step.",
+                    field.word()
+                ),
+            ));
+        }
 
         // Counted from the model the window holds, on the canvas or waiting
         // behind a table's grid, as `open_organise_joins` reads it.
@@ -11707,7 +13840,8 @@ impl MeridianApp {
                 Vec::new()
             },
             conditions,
-            instead: Vec::new(),
+            instead,
+            cursor_column: None,
         }
     }
 
@@ -11720,12 +13854,175 @@ impl MeridianApp {
         }
         let situation = self.situation();
         let registry = brightfield_keys::registry();
-        crate::inspector::verb_commands(|longname| {
+        let mut rows = crate::inspector::verb_commands(|longname| {
             registry
                 .iter()
                 .find(|v| v.longname == longname)
                 .map(|verb| brightfield_keys::availability(verb, &situation))
+        });
+        rows.extend(self.retype_command());
+        rows
+    }
+
+    /// The Column section's retype row, while the grid shows rows the model
+    /// pane opened: greyed with what it needs when they are a join's, or the
+    /// selected column is not one the model types. `None` with no model behind
+    /// the grid, where there is no model to retype the column in.
+    ///
+    /// It shows no key: `⇧T` is the model pane's, and acts on the table the
+    /// pane has selected.
+    fn retype_command(&self) -> Option<crate::inspector::ColumnCommand> {
+        let model = self.model.as_ref().filter(|m| m.in_grid.is_some())?;
+        let column = self.charts.doc.selected_column()?.column.clone();
+        let label = brightfield_keys::registry()
+            .iter()
+            .find(|v| v.longname == crate::inspector::RETYPE_COLUMN)?
+            .label
+            .to_string();
+        let unavailable = match &model.grid_table {
+            None => Some(RETYPE_NEEDS_A_TABLE.to_string()),
+            Some(dataset)
+                if !crate::model_inspector::is_field(&model.doc.model, dataset, &column) =>
+            {
+                Some(crate::model_inspector::not_a_field(dataset, &column))
+            }
+            Some(_) => None,
+        };
+        Some(crate::inspector::ColumnCommand {
+            verb: crate::inspector::RETYPE_COLUMN,
+            label,
+            key: None,
+            unavailable,
+            operation: false,
         })
+    }
+
+    /// **Open the inspector's retype picker on the selected column** of the
+    /// model's table in the grid, on the type the model gives it. Answers
+    /// whether it opened; when it cannot, a toast says why, in the sentence
+    /// its row is greyed with.
+    pub fn retype_selected_column(&mut self, ctx: &egui::Context) -> bool {
+        ctx.request_repaint();
+        let Some(row) = self.retype_command() else {
+            // Chosen from the menu or the palette with no column selected.
+            self.toasts
+                .push(Toast::new(Severity::Error, RETYPE_NEEDS_A_COLUMN));
+            return false;
+        };
+        if let Some(why) = row.unavailable {
+            self.toasts.push(Toast::new(Severity::Error, why));
+            return false;
+        }
+        let (Some(model), Some(column)) = (self.model.as_ref(), self.charts.doc.selected_column())
+        else {
+            return false;
+        };
+        let Some(dataset) = model.grid_table.as_deref() else {
+            return false;
+        };
+        match crate::model_inspector::retype_picker_on(&model.doc.model, dataset, &column.column) {
+            Ok(picker) => {
+                let column = column.column.clone();
+                self.charts.inspector_retype.open(picker, &column);
+                // Chosen from the menu or the palette with the rail shut, or
+                // its Column section closed, the picker would open where
+                // nothing draws it.
+                self.collapsed.remove(&arrangement::INSPECTOR_RAIL);
+                self.inspector_open
+                    .insert(crate::inspector::Section::Column, true);
+                true
+            }
+            Err(why) => {
+                self.toasts.push(Toast::new(Severity::Error, why));
+                false
+            }
+        }
+    }
+
+    /// The inspector's retype picker, while it is open. A test hook.
+    #[must_use]
+    pub fn inspector_retype(&self) -> &RetypeHandle {
+        &self.charts.inspector_retype
+    }
+
+    /// Close the inspector's retype picker once what it was opened on has
+    /// gone: the model from behind the grid, the table from the grid, or the
+    /// column from the selection, as when another column is selected.
+    fn close_stale_retype(&self) {
+        let Some(crate::model_inspector::ModelPicker::Retype { dataset, .. }) =
+            self.charts.inspector_retype.picker()
+        else {
+            return;
+        };
+        let holds = self
+            .model
+            .as_ref()
+            .filter(|m| m.in_grid.is_some())
+            .and_then(|m| m.grid_table.as_deref())
+            == Some(dataset.as_str())
+            && self.charts.doc.selected_column().map(|c| c.column.clone())
+                == self.charts.inspector_retype.opened_on();
+        if !holds {
+            self.charts.inspector_retype.close();
+        }
+    }
+
+    /// **Make the edits the inspector's retype picker chose**, through the
+    /// model pane behind the grid, as the pane's own picker makes them: the
+    /// model is written and its silver steps run again. The grid then opens
+    /// the table's rows again, cast to the new type, with the column still
+    /// selected; while the dashboard holds edits no file holds, the grid
+    /// stays as it is and a banner says how to see the new values.
+    fn take_inspector_retype(&mut self, ctx: &egui::Context) {
+        for action in self.charts.inspector_retype.take_chosen() {
+            let crate::model_inspector::ModelAction::Edit(brightfield_ossie::Edit::Retype {
+                dataset,
+                field,
+                ..
+            }) = &action
+            else {
+                continue;
+            };
+            let (dataset, field) = (dataset.clone(), field.clone());
+            if self.refuse_if_the_folder_is_gone(ctx) {
+                return;
+            }
+            let Some(model) = self.model.as_mut() else {
+                return;
+            };
+            match model.doc.dispatch(action) {
+                crate::model_pane::Dispatched::Done(said) => {
+                    self.toasts.push(Toast::new(Severity::Success, said));
+                    self.show_retyped(ctx, &dataset, &field);
+                }
+                other => self.report_model_dispatch(ctx, other),
+            }
+        }
+    }
+
+    /// Open `dataset`'s rows in the grid again after `field` was retyped, and
+    /// select `field` there, unless the dashboard holds unsaved edits.
+    fn show_retyped(&mut self, ctx: &egui::Context, dataset: &str, field: &str) {
+        let banner = NotificationId::new("model-grid-retyped-unsaved");
+        if self.charts.doc.has_unsaved_work() {
+            self.notifications.raise(
+                Notification::new(
+                    banner,
+                    Severity::Warning,
+                    "The grid shows the values from before the retype",
+                )
+                .body(format!(
+                    "{dataset}.{field} is retyped in the model. Save the dashboard, or undo its \
+                     edits, then open {dataset} in the grid again to see its new values."
+                )),
+            );
+            return;
+        }
+        self.notifications.dismiss(banner);
+        let target = brightfield_render::model_scene::Selection::Dataset(dataset.to_string());
+        if self.open_model_in_grid(ctx, &target) {
+            self.charts.doc.select_column(field);
+        }
     }
 
     /// What the inspector's Column section lists for the selected column: the
@@ -11752,7 +14049,7 @@ impl MeridianApp {
         brightfield_keys::registry()
             .iter()
             .find(|v| v.longname == longname)
-            .map(|verb| brightfield_keys::availability(verb, &situation))
+            .map(|verb| crate::operation_ui::verb_availability(verb, &situation))
     }
 
     /// Open the node jump over the outline — the graph in view, in its
@@ -11809,27 +14106,24 @@ impl MeridianApp {
                 node: node.clone(),
                 view: *view,
             }),
-            CanvasHolds::Dashboard { .. } => match self.chart_reading(&node) {
-                Some(chart) => Some(CanvasHolds::Dashboard {
-                    node: chart,
-                    table: node.clone(),
-                }),
-                None if viewable => Some(CanvasHolds::View {
-                    node: node.clone(),
-                    view: NodeView::Grid,
-                }),
-                None => None,
-            },
+            // Over a draft as over a chart: the chart that reads the node, or
+            // its grid, which leave the draft as any other chart does.
+            CanvasHolds::Dashboard { .. } | CanvasHolds::Draft { .. } => {
+                match self.chart_reading(&node) {
+                    Some(chart) => Some(CanvasHolds::Dashboard {
+                        node: chart,
+                        table: node.clone(),
+                    }),
+                    None if viewable => Some(CanvasHolds::View {
+                        node: node.clone(),
+                        view: NodeView::Grid,
+                    }),
+                    None => None,
+                }
+            }
             _ => None,
         };
         if let Some(holds) = holds {
-            // The held table's grid is the one grid, so it leaves the ledger,
-            // as Grid does.
-            if matches!(holds, CanvasHolds::View { .. })
-                && self.protocol.doc.model.table() == Some(&node)
-            {
-                self.grid_spot = crate::app::GridSpot::Canvas;
-            }
             self.graph_reached_from = None;
             self.canvas_holds = holds;
         }
@@ -11854,6 +14148,8 @@ impl MeridianApp {
     /// layer's `dismissed` flag.
     fn overlay_ui(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         let Some(mut overlay) = self.overlay.take() else {
+            self.share_dialog_drawn = None;
+            self.share_menu_drawn.clear();
             return;
         };
         let mut close;
@@ -11862,7 +14158,8 @@ impl MeridianApp {
         let mut kept: Option<(TypedAnswer, Option<String>)> = None;
         let mut where_kept: Option<String> = None;
         let mut make_in: Option<NewProtocolPlace> = None;
-        let mut which_open: Option<PathBuf> = None;
+        let mut which_open: Option<(PathBuf, crate::telemetry::events::OpenHow)> = None;
+        let mut which_chart = None;
         let mut preferences_action = None;
         // The folders the Preferences sheet listed as trusted this frame, which its Remove names
         // by place in the list.
@@ -11871,6 +14168,15 @@ impl MeridianApp {
         let mut browser_effect = None;
         let mut organise_apply = None;
         let mut default_app_answer = None;
+        let mut share_save: Option<(PathBuf, String)> = None;
+        let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
+        let mut share_managed_datasets = false;
+        if !matches!(overlay, Overlay::ShareProtocol(_)) {
+            self.share_dialog_drawn = None;
+        }
+        if !matches!(overlay, Overlay::ShareMenu(_)) {
+            self.share_menu_drawn.clear();
+        }
         match &mut overlay {
             Overlay::Palette(picker) => {
                 let chrome = ModalChrome::new().title("Commands").enter_hint("run");
@@ -12086,14 +14392,23 @@ impl MeridianApp {
                     which_protocol_body(ui, sheet)
                 });
                 if enter || shown.inner {
-                    which_open = Some(match sheet.choices.get(sheet.selected) {
+                    let target = match sheet.choices.get(sheet.selected) {
                         Some(choice) => choice.dir.clone(),
                         None => sheet.file.clone(),
-                    });
+                    };
+                    which_open = Some((target, sheet.how));
                     close = true;
                 } else {
                     close = shown.dismissed;
                 }
+            }
+            Overlay::WhichChart(sheet) => {
+                let (closes, answer) = self.which_chart_ui(ctx, sheet);
+                close = closes;
+                which_chart = answer;
+            }
+            Overlay::RenameChart(sheet) => {
+                close = self.rename_chart_ui(ctx, sheet);
             }
             Overlay::SourcesBrowser(open) => {
                 // A sheet wider than the modal rungs, for its three columns, on the same scrim
@@ -12147,6 +14462,12 @@ impl MeridianApp {
                 // The default-app button is the Mac's, and says why where this launch cannot
                 // press it.
                 let default_app = cfg!(target_os = "macos").then(crate::default_app::available);
+                let telemetry_pref = self.telemetry.is_configured().then(|| {
+                    crate::preferences::TelemetryPreference {
+                        consent: self.telemetry.cached_consent_state(),
+                        has_log: self.telemetry.cached_has_log(),
+                    }
+                });
                 let chrome = ModalChrome::new().title("Preferences").esc_hint("close");
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
                     crate::preferences::body(
@@ -12156,6 +14477,7 @@ impl MeridianApp {
                         overridden,
                         default_app.as_ref(),
                         &trusted_folders,
+                        telemetry_pref,
                     )
                 });
                 preferences_action = shown.inner;
@@ -12183,6 +14505,64 @@ impl MeridianApp {
                     None
                 };
                 close = default_app_answer.is_some();
+            }
+            Overlay::ShareMenu(menu) => {
+                let picked = self.share_menu_ui(ctx, menu);
+                close = picked.dismissed;
+                if let Some(longname) = picked.inner {
+                    close = true;
+                    self.share_menu_drawn.clear();
+                    let dispatch = self.dispatch_context();
+                    self.apply(
+                        ctx,
+                        graph_on_canvas,
+                        vec![Request::Verb(Verb::new(longname))],
+                    );
+                    self.teach_for_verb(ctx, longname, dispatch);
+                }
+                if close {
+                    self.share_menu_drawn.clear();
+                }
+            }
+            Overlay::ShareProtocol(state) => {
+                let title = format!("Share {}", state.plan.name);
+                let running = self.run_in_progress()
+                    || self.runs_folder(&state.dir)
+                    || self.node_preview.runs_in(&state.dir);
+                let chrome = ModalChrome::new().title(&title).esc_hint("close");
+                let shown = ModalLayer::show(ctx, "bf-overlay-share-protocol", &chrome, |ui| {
+                    crate::share_dialog::show(ui, state, running)
+                });
+                self.share_dialog_drawn = Some(shown.inner.drawn);
+                match shown.inner.action {
+                    crate::share_dialog::ShareDialogAction::Save => {
+                        share_save = Some((state.dir.clone(), state.plan.name.clone()));
+                        close = true;
+                    }
+                    crate::share_dialog::ShareDialogAction::BringIn => {
+                        let files: Vec<PathBuf> = state
+                            .plan
+                            .to_bring_in()
+                            .into_iter()
+                            .filter_map(|entry| entry.path.clone())
+                            .collect();
+                        share_bring_in = Some((state.dir.clone(), files));
+                        close = false;
+                    }
+                    crate::share_dialog::ShareDialogAction::ManagedDatasets => {
+                        share_managed_datasets = true;
+                        close = false;
+                    }
+                    crate::share_dialog::ShareDialogAction::Cancel => {
+                        close = true;
+                    }
+                    crate::share_dialog::ShareDialogAction::None => {
+                        close = shown.dismissed;
+                    }
+                }
+                if close {
+                    self.share_dialog_drawn = None;
+                }
             }
         }
         if let Some(next) = becomes {
@@ -12224,6 +14604,8 @@ impl MeridianApp {
                         folders: vec![home],
                         why,
                         then: GrantThen::Browse,
+                        granted: Vec::new(),
+                        waiting: None,
                     });
                     ctx.request_repaint();
                 }
@@ -12239,11 +14621,14 @@ impl MeridianApp {
         // A Protocol chosen opens as any open does, asking first over a draft; New Protocol opens
         // the file itself, which makes a Protocol of it, since only a request taken off the queue
         // looks for the Protocols a file already has.
-        if let Some(path) = which_open {
+        if let Some(answer) = which_chart {
+            self.answer_which_chart(ctx, answer);
+        }
+        if let Some((path, how)) = which_open {
             if path.is_dir() {
-                self.open_known(ctx, path);
+                self.open_known(ctx, path, how);
             } else {
-                self.leave_to_make_a_protocol(ctx, crate::open_queue::OpenRequest::Path(path));
+                self.leave_to_make_a_protocol(ctx, crate::open_queue::OpenRequest::Path(path), how);
             }
         }
         match make_in {
@@ -12265,10 +14650,66 @@ impl MeridianApp {
                 }
             }
             Some(crate::preferences::PreferencesAction::MakeDefault) => self.make_default_app(ctx),
+            Some(crate::preferences::PreferencesAction::EnableTelemetry) => {
+                if let Err(why) = self.telemetry.opt_in() {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
+                }
+                ctx.request_repaint();
+            }
+            Some(crate::preferences::PreferencesAction::DisableTelemetry) => {
+                let res = if self.telemetry.cached_consent_state()
+                    == crate::telemetry::ConsentState::Undecided
+                {
+                    self.telemetry.decline()
+                } else {
+                    self.telemetry.opt_out()
+                };
+                if let Err(why) = res {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
+                }
+                ctx.request_repaint();
+            }
+            Some(crate::preferences::PreferencesAction::OpenTelemetryDocs) => {
+                ctx.open_url(egui::OpenUrl::new_tab(crate::telemetry::TELEMETRY_DOCS_URL));
+            }
+            Some(crate::preferences::PreferencesAction::OpenTelemetryLog) => {
+                self.open_telemetry_log();
+            }
             None => {}
         }
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
+        }
+        if share_managed_datasets {
+            self.apply(
+                ctx,
+                graph_on_canvas,
+                vec![Request::Verb(Verb::new(
+                    crate::share_door::Want::Dataset.verb(),
+                ))],
+            );
+        }
+        if let Some((dir, files)) = share_bring_in {
+            self.bring_in_for_share(ctx, &dir, &files);
+        }
+        if let Some((dir, name)) = share_save {
+            let file_name = archive_file_name(&name);
+            if let Some(into) = self.exports_dir.clone() {
+                self.save_protocol_archive(ctx, &dir, &into.join(&file_name));
+            } else {
+                self.archive_to_save = Some(ArchiveToSave {
+                    exports_dir: crate::chart_picture::exports_dir(&dir),
+                    dir,
+                    file_name,
+                });
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -12725,16 +15166,14 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
+                self.bump_step_values_revision();
+                self.hold_moved_node(false);
                 if was_one_step && !self.ledger_opens_collapsed() {
                     self.apply_rail_defaults();
                 }
                 self.say_folder_refused();
                 self.say_refused(Ask::Not);
-                wire_columns(
-                    &mut self.charts.doc,
-                    &self.protocol.doc.model,
-                    &self.charts.inspector_table,
-                );
+                self.wire_chart_columns();
             }
             Err(e) => eprintln!("the Protocol could not be laid out with its typed steps: {e}"),
         }
@@ -12937,6 +15376,15 @@ impl MeridianApp {
                 | Leaving::Reload => {
                     self.say_waiting_for_runs(ctx);
                 }
+                // The canvas goes back to what the window holds, so the move is
+                // not asked for again on every frame while the window waits.
+                Leaving::Focus { node, .. } => {
+                    self.put_the_canvas_back(&node);
+                    self.say_waiting_for_runs(ctx);
+                }
+                Leaving::OpenChart { .. } | Leaving::CloseDraft => {
+                    self.say_waiting_for_runs(ctx);
+                }
                 Leaving::Open(request) => {
                     self.say_not_opened(
                         &request,
@@ -12981,10 +15429,28 @@ impl MeridianApp {
                 Leaving::Make(_) => crate::overlays::AskedBefore::Making,
                 Leaving::MoveAll { .. } => crate::overlays::AskedBefore::MovingToNewFolder,
                 Leaving::Reload => crate::overlays::AskedBefore::Reloading,
+                Leaving::Focus { .. } | Leaving::OpenChart { .. } | Leaving::CloseDraft => {
+                    crate::overlays::AskedBefore::MovingNode
+                }
                 _ => crate::overlays::AskedBefore::Leaving,
             };
         }
+        if !matches!(to, Leaving::Open(_)) {
+            self.leaving_open_how = None;
+        }
         self.leaving = Some(to);
+    }
+
+    /// Leave for an open request carrying its telemetry arrival method so the tag
+    /// survives a close-question pause without colliding with sibling opens.
+    fn leave_open(
+        &mut self,
+        ctx: &egui::Context,
+        request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
+    ) {
+        self.leaving_open_how = Some(how);
+        self.leave(ctx, Leaving::Open(request));
     }
 
     /// Drop what an archive's open would say of the files handed over with it, when the way out
@@ -13015,11 +15481,31 @@ impl MeridianApp {
             // started goes on and lands as it does after Home.
             Leaving::Close | Leaving::Home => self.open_home(ctx),
             Leaving::Quit => self.close_once_runs_land(ctx),
-            Leaving::Open(request) => self.take_open_request(ctx, request),
+            Leaving::Open(request) => {
+                let how = self
+                    .leaving_open_how
+                    .take()
+                    .unwrap_or(crate::telemetry::events::OpenHow::Finder);
+                self.take_open_request_how(ctx, request, how);
+            }
             Leaving::Move(to) => self.move_open_protocol(ctx, &to),
             Leaving::Make(parent) => self.make_new_protocol_in(ctx, &parent),
             Leaving::MoveAll { from, to } => self.move_all_protocols(ctx, &from, &to, false),
             Leaving::Reload => self.reload_now(ctx),
+            // A draft not saved is dropped as the window leaves it; the close
+            // question kept it as a version first.
+            Leaving::Focus { node, then } => {
+                self.drop_the_draft();
+                self.focus_now(ctx, &node, then);
+            }
+            Leaving::OpenChart { chart, table } => {
+                self.drop_the_draft();
+                self.open_chart_now(ctx, &chart, &table);
+            }
+            Leaving::CloseDraft => {
+                self.drop_the_draft();
+                self.close_the_draft_place(ctx);
+            }
         }
     }
 
@@ -13173,8 +15659,15 @@ impl MeridianApp {
     /// file its chart was read from.
     fn close_question_for_now(&self) -> CloseQuestion {
         let protocol = self.protocol.doc.model.source();
+        // A picked draft's edits are about the file its Save would write, and a
+        // saved chart's about its own file.
+        let picked = self.charts.draft.as_ref().filter(|d| d.picked);
         let target = match protocol {
-            Some(p) => Some(p.chart_file()),
+            Some(p) => Some(
+                self.draft_target()
+                    .or_else(|| self.saved_chart_file())
+                    .unwrap_or_else(|| p.chart_file()),
+            ),
             None => self.charts.doc.spec_path.clone(),
         };
         let file = match (&target, protocol) {
@@ -13201,7 +15694,12 @@ impl MeridianApp {
             .map_or_else(Vec::new, |file| self.charts.doc.unsaved_changes(file));
         // The chart's edits first, the shelf's and the YAML editor's on the chart's spec, then
         // the Protocol's, so the question can count each kind and call each by its name.
-        let mut edits = crate::versions::change_lines(&changes, &tile_of);
+        // A new chart is one edit, whatever was put on it: no file holds any
+        // of it.
+        let mut edits = match picked {
+            Some(draft) => vec![format!("{} \u{b7} new, not saved yet", draft.name)],
+            None => crate::versions::change_lines(&changes, &tile_of),
+        };
         edits.extend(
             self.editor_unsaved_name()
                 .map(|name| format!("YAML editor \u{b7} {name} edited")),
@@ -13299,9 +15797,15 @@ impl MeridianApp {
                 self.forget_rest_not_opened_for_leaving();
                 self.put_the_question_down();
                 // Keeping editing before the move into a new Protocols folder leaves the open
-                // Protocol where it is, and the rest still move.
-                if let Some(Leaving::MoveAll { from, to }) = self.leaving.take() {
-                    self.move_all_protocols(ctx, &from, &to, true);
+                // Protocol where it is, and the rest still move. Before a move to another node or
+                // another chart, the canvas goes back to what the window holds.
+                match self.leaving.take() {
+                    Some(Leaving::MoveAll { from, to }) => {
+                        self.move_all_protocols(ctx, &from, &to, true);
+                    }
+                    Some(Leaving::Focus { node, .. }) => self.put_the_canvas_back(&node),
+                    Some(Leaving::OpenChart { chart, .. }) => self.put_the_canvas_back(&chart),
+                    _ => {}
                 }
             }
             CloseAnswer::CloseWithoutSaving => {
@@ -13414,13 +15918,25 @@ impl MeridianApp {
             self.charts.doc.versions_mut().invalidate();
             return kept;
         }
+        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
+        if !own_file_alone {
+            if let Some(why) = self.moved_save_refusal() {
+                return Err(why);
+            }
+        }
         let Some(source) = self.protocol.doc.model.source() else {
             return Err(NO_PROTOCOL_TO_KEEP_BESIDE.to_string());
         };
+        // A draft is kept as a version of the file its Save would write, and a
+        // saved chart as one of its own file.
+        let file = self
+            .draft_target()
+            .or_else(|| self.saved_chart_file())
+            .unwrap_or_else(|| source.chart_file());
         let kept = self
             .charts
             .doc
-            .keep_unsaved_at(&source.chart_file(), self.history.as_ref());
+            .keep_unsaved_at(&file, self.history.as_ref());
         // A version may have been recorded; the panel reads the store again.
         self.charts.doc.versions_mut().invalidate();
         kept
@@ -13583,10 +16099,22 @@ impl MeridianApp {
             Overlay::NewProtocol(_) => "new-protocol",
             Overlay::Preferences(_) => "preferences",
             Overlay::WhichProtocol(_) => "which-protocol",
+            Overlay::WhichChart(_) => "which-chart",
+            Overlay::RenameChart(_) => "rename-chart",
             Overlay::SourcesBrowser(_) => "sources-browser",
             Overlay::OrganiseJoins(_) => "organise-joins",
             Overlay::DefaultApp => "default-app",
+            Overlay::ShareProtocol(_) => "share-protocol",
+            Overlay::ShareMenu(_) => "share-menu",
         })
+    }
+
+    /// Where the Save a copy to share dialog drew its controls on the last
+    /// frame it was open, or `None` when closed — a test hook, like
+    /// [`Self::open_overlay`].
+    #[must_use]
+    pub fn share_dialog_drawn(&self) -> Option<&crate::share_dialog::ShareDialogDrawn> {
+        self.share_dialog_drawn.as_ref()
     }
 
     /// The longnames the **open palette** is listing, in the order it lists
@@ -13608,6 +16136,23 @@ impl MeridianApp {
         (0..delegate.match_count())
             .filter_map(|i| delegate.candidate(i))
             .map(|c| c.longname.to_string())
+            .collect()
+    }
+
+    /// The **open palette's rendered rows**: each row's leading label and its
+    /// muted detail, in display order, or empty when no palette is open.
+    #[must_use]
+    pub fn open_palette_display(&self) -> Vec<(String, Option<String>)> {
+        let Some(Overlay::Palette(picker)) = self.overlay.as_ref() else {
+            return Vec::new();
+        };
+        use meridian_egui::PickerDelegate as _;
+        let delegate = &picker.delegate;
+        (0..delegate.match_count())
+            .map(|i| {
+                let row = delegate.row(i);
+                (row.label, row.detail)
+            })
             .collect()
     }
 
@@ -13757,6 +16302,14 @@ impl MeridianApp {
                 _ => None,
             },
         });
+        // Share, beside Run on every Protocol, opening the Share menu below it.
+        let share = (!door).then(|| TitleRun {
+            key: self.keycap_of(crate::share_menu::SHARE),
+            reason: match self.availability_of(crate::share_menu::SHARE) {
+                Some(brightfield_keys::Availability::Missing(reason)) => Some(reason),
+                _ => None,
+            },
+        });
         let activity = if door { None } else { self.activity() };
         // The width the area drew at while it said what it says now; nothing for words it has
         // not drawn, which are drawn to be measured.
@@ -13772,6 +16325,15 @@ impl MeridianApp {
             contextual: self
                 .ribbon_context()
                 .map(|(context, node)| contextual_label(context, &node)),
+            keys: [
+                brightfield_keys::ribbon::SHOW_CONNECT_TAB,
+                brightfield_keys::ribbon::SHOW_SHAPE_TAB,
+                brightfield_keys::ribbon::SHOW_MODEL_TAB,
+                brightfield_keys::ribbon::SHOW_PUBLISH_TAB,
+                brightfield_keys::ribbon::SHOW_CONTEXT_TAB,
+            ]
+            .map(|verb| self.keycap_of(verb)),
+            key_tips: self.key_tips,
         });
         // The width the tabs drew at while they said what they say now; for tabs not yet
         // drawn, the room the band has, so they are measured.
@@ -13888,17 +16450,36 @@ impl MeridianApp {
                     .push(chrome::NamedControl::labelled(drawn.rect, RUN_LABEL));
                 right = drawn.rect.left() - spacing::SPACE_4;
             }
+            // Share stands just left of Run, laid out against Run's left edge as Run is against
+            // the band's right end.
+            if let Some(share) = &share {
+                let at = egui::Rect::from_min_max(band.min, egui::pos2(right, band.bottom()));
+                let drawn = title_share_ui(ui, at, share);
+                bar.share_rect = Some(drawn.rect);
+                bar.share = drawn.clicked;
+                bar.controls.push(chrome::NamedControl::labelled(
+                    drawn.rect,
+                    crate::share_menu::SHARE_LABEL,
+                ));
+                right = drawn.rect.left() - spacing::SPACE_4;
+            }
+            // The Protocol's name field keeps its room: on a narrow window the right-hand group
+            // gives way before it and the tabs are cut before it goes. The Location field and
+            // the activity area give way first.
+            let name_width = place.as_deref().map_or(0.0, |dir| {
+                let editing = edit.as_ref().is_some_and(|e| e.field == PlaceField::Name);
+                name_field_width(ui, dir, editing)
+            });
+            let keep = if place.is_some() {
+                name_width + spacing::SPACE_6
+            } else {
+                0.0
+            };
             // The tabs follow the name, short of Run: a tab cut at Run's edge takes no pointer.
             // Everything else the band draws is laid out from their right end.
             let mut lead_end = name.right();
             if let Some(tabs) = &tabs {
                 let left = name.right() + spacing::SPACE_6;
-                // The Protocol's name field keeps its room: on a narrow window the tabs are cut
-                // before it goes. The Location field and the activity area give way first.
-                let keep = place.as_deref().map_or(0.0, |dir| {
-                    let editing = edit.as_ref().is_some_and(|e| e.field == PlaceField::Name);
-                    name_field_width(ui, dir, editing) + spacing::SPACE_6
-                });
                 let room = (right - left - keep).max(0.0);
                 let width = tabs_width.map_or(room, |w| w.min(room));
                 let drawn = title_tabs_ui(ui, band, left, width, tabs);
@@ -13912,6 +16493,7 @@ impl MeridianApp {
                     .map(|(pick, _, rect)| (*pick, *rect))
                     .collect();
                 bar.tab_clicked = drawn.clicked;
+                bar.tab_double_clicked = drawn.double_clicked;
                 bar.tabs_measured = Some((tabs.said(), drawn.width));
                 lead_end = left + drawn.width.min(room);
             }
@@ -13920,13 +16502,18 @@ impl MeridianApp {
                 renderer.as_deref(),
                 toggle.as_ref().map(|(t, _)| t.as_str()),
             );
-            let group = (renderer.is_some() || toggle.is_some()) && right - lead_end >= wanted;
+            // The right-hand group draws only when what stands after the tabs still leaves the
+            // Protocol's name field its kept width and the gap on either side.
+            let end_with_group = right - (wanted + spacing::SPACE_6);
+            let group = (renderer.is_some() || toggle.is_some())
+                && if place.is_some() {
+                    end_with_group - (lead_end + spacing::SPACE_6) >= name_width
+                } else {
+                    right - lead_end >= wanted
+                };
             // The Protocol's place stands left of Run, and of the right-hand group when that is
             // drawn.
-            let mut end = right;
-            if group {
-                end -= wanted + spacing::SPACE_6;
-            }
+            let end = if group { end_with_group } else { right };
             let mut stretch_end = end;
             if let Some(dir) = place.as_deref() {
                 let area = egui::Rect::from_min_max(
@@ -14036,52 +16623,190 @@ impl MeridianApp {
         bar
     }
 
-    /// The status rail: the workbench widget, drawn at last — the contract
-    /// tests spent several releases noting it was "drawn by nothing", and
-    /// this is the something.
+    /// The leading summary the status band always opens with:
+    /// `"{node} · {activity} · {selection}"` (omitting the selection clause
+    /// when nothing is selected), for example `"ranking · Grid · column installs_30d"`.
+    /// Empty on the front door.
+    #[must_use]
+    pub fn status_lead(&self) -> String {
+        if self.front_door_is_live() {
+            return String::new();
+        }
+        let graph_on_canvas = self.graph_on_canvas();
+        let (node, activity): (String, &'static str) =
+            if self.model.as_ref().is_some_and(ModelDoc::shown) {
+                (self.subject_title(), "Model")
+            } else if let Some(showing) = self.model.as_ref().and_then(|m| m.in_grid.as_deref()) {
+                (showing.to_string(), "Grid")
+            } else if let Some(tiles) = &self.tiles {
+                let open = tiles.panels().and_then(|panels| {
+                    let tile = panels.tiles.get(tiles.selected()?)?;
+                    Some(crate::panel_tiles::panel_name(&tile.file))
+                });
+                match open {
+                    Some(panel) => (panel, "Chart"),
+                    None => (tiles.name().to_string(), "Panels"),
+                }
+            } else if let Some(empty) = &self.empty_protocol {
+                (display_name(&empty.dir), "Protocol")
+            } else {
+                let model = &self.protocol.doc.model;
+                match &self.canvas_holds {
+                    CanvasHolds::View { node, view } => {
+                        let act = match view {
+                            NodeView::Grid => "Grid",
+                        };
+                        (model.node_label(node).to_string(), act)
+                    }
+                    CanvasHolds::Dashboard { node, .. } => {
+                        (model.node_label(node).to_string(), "Chart")
+                    }
+                    CanvasHolds::Draft { table } => (model.node_label(table).to_string(), "Chart"),
+                    CanvasHolds::Graph => {
+                        let node = model
+                            .selected()
+                            .map(|id| model.node_label(id).to_string())
+                            .unwrap_or_else(|| self.subject_title());
+                        let act = if model.show_sheet() { "Steps" } else { "Graph" };
+                        (node, act)
+                    }
+                    CanvasHolds::Chart => (self.subject_title(), "Chart"),
+                }
+            };
+
+        let selection = if graph_on_canvas {
+            let model = &self.protocol.doc.model;
+            (model.selected() == model.table())
+                .then(|| model.selected_column())
+                .flatten()
+                .map(|col| format!("column {col}"))
+                .or_else(|| {
+                    model
+                        .is_drilled()
+                        .then(|| "focused - Esc to widen".to_string())
+                })
+        } else if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            None
+        } else if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
+            self.charts
+                .doc
+                .grid_drawn()
+                .and_then(|t| t.cursor.as_ref())
+                .and_then(|c| c.column.as_deref())
+                .map(|col| format!("column {col}"))
+        } else {
+            match &self.canvas_holds {
+                CanvasHolds::View { node, .. } => self
+                    .charts
+                    .doc
+                    .grid_drawn()
+                    .and_then(|t| t.cursor.as_ref())
+                    .and_then(|c| c.column.as_deref())
+                    .or_else(|| {
+                        (self.protocol.doc.model.table() == Some(node))
+                            .then(|| {
+                                self.charts
+                                    .doc
+                                    .selected_column_name()
+                                    .or_else(|| self.protocol.doc.model.selected_column())
+                            })
+                            .flatten()
+                    })
+                    .map(|col| format!("column {col}")),
+                _ => self
+                    .charts
+                    .doc
+                    .grid_drawn()
+                    .and_then(|t| t.cursor.as_ref())
+                    .and_then(|c| c.column.as_deref())
+                    .or_else(|| self.charts.doc.selected_column_name())
+                    .or_else(|| self.protocol.doc.model.selected_column())
+                    .map(|col| format!("column {col}")),
+            }
+        };
+
+        match selection {
+            Some(sel) => format!("{node} \u{b7} {activity} \u{b7} {sel}"),
+            None => format!("{node} \u{b7} {activity}"),
+        }
+    }
+
+    /// The count clause the status band's right end carries beside `idle` or
+    /// `working`, such as `"19,028 rows"` or `"5 nodes · 3 steps"`.
     ///
-    /// The float itself is [`chrome::status_rail_overlay`]'s — the bottom
-    /// edge, a foreground layer, nothing when there is nothing to say (and
-    /// the note there on why floating rather than a bottom panel). What this
-    /// method owns is the *content*:
+    /// Chosen from what the canvas holds so a grid view of one table does not
+    /// inherit a stale row count from a chart composed over another table.
+    fn status_count(&self, graph_on_canvas: bool) -> Option<String> {
+        if graph_on_canvas {
+            return Some(self.protocol.doc.model.graph_counts());
+        }
+        if self.model.as_ref().is_some_and(ModelDoc::shown) {
+            return None;
+        }
+        if self.model.as_ref().is_some_and(|m| m.in_grid.is_some()) {
+            return self
+                .charts
+                .doc
+                .grid_drawn()
+                .map(|table| rows_count_words(table.rows));
+        }
+        match &self.canvas_holds {
+            CanvasHolds::View { node, .. } => self
+                .charts
+                .doc
+                .grid_drawn()
+                .map(|table| rows_count_words(table.rows))
+                .or_else(|| {
+                    self.protocol
+                        .doc
+                        .model
+                        .node_row_count(node)
+                        .map(rows_count_words)
+                }),
+            CanvasHolds::Dashboard { node, .. } | CanvasHolds::Draft { table: node } => {
+                composed_count_words(&self.charts.doc.composed)
+                    .or_else(|| {
+                        self.charts
+                            .doc
+                            .grid_drawn()
+                            .map(|table| rows_count_words(table.rows))
+                    })
+                    .or_else(|| {
+                        self.protocol
+                            .doc
+                            .model
+                            .node_row_count(node)
+                            .map(rows_count_words)
+                    })
+            }
+            CanvasHolds::Chart => composed_count_words(&self.charts.doc.composed).or_else(|| {
+                self.charts
+                    .doc
+                    .grid_drawn()
+                    .map(|table| rows_count_words(table.rows))
+            }),
+            CanvasHolds::Graph => Some(self.protocol.doc.model.graph_counts()),
+        }
+    }
+
+    /// The status band: a fixed bottom band naming where the window is at the
+    /// left, optional key grammar or teaching message in the centre, and
+    /// counts plus whether the engine is idle or working at the right.
     ///
-    /// - the status lines of **every pane reading the document the canvas
-    ///   holds**, as declared on its own [`Subject`] — minus its activity
-    ///   reports. Not only the focused pane's: a window nobody has clicked in
-    ///   still has to say what its panes declare, or every honesty affordance
-    ///   living on the rail (a navigation refusal, an unrescoped-mark notice)
-    ///   is declared and never seen until the user happens to click inside the
-    ///   pane that raised it — the test
-    ///   `a_panes_notice_reaches_the_rail_before_anything_is_focused` holds
-    ///   this;
-    /// - **one** activity indicator, composed from *every* pane's subject
-    ///   across *both* documents — in-flight work anywhere in the window is
-    ///   the window's to report, and two panes querying at once say
-    ///   "querying…" once;
-    /// - when neither of those has anything to say and a chart is open, the
-    ///   idle line [`idle_status_entry`] composes from the loaded dashboard —
-    ///   so an idle window with a chart open is never a silent rail. Live
-    ///   activity always wins the slot: the branch below only runs when the
-    ///   indicator composed to `None` — the test
-    ///   `an_idle_chart_window_names_what_it_loaded` holds the idle line,
-    ///   and `activity_reaches_the_rail_as_the_one_indicator` holds
-    ///   precedence;
-    /// - while a selection is held and no activity is in flight, the selected count
-    ///   [`selected_rows_status_entry`] composes, right after the predicate
-    ///   readout — the readout keeps the idle line off the band, and the
-    ///   count is the first thing an analyst checks after a brush. The test
-    ///   `a_held_selection_keeps_the_selected_count_beside_the_readout` holds
-    ///   it.
-    ///
-    /// Dismissal verbs the rail's entries declare are routed into the same
-    /// request queue as pane requests — the rail can offer nothing a pane
-    /// could not.
+    /// Drawn into the bottom `Panel` reserved ahead of `LEDGER_RAIL` via
+    /// [`chrome::status_band`]. Dismissal verbs the band's entries declare are
+    /// routed into the same request queue as pane requests.
     fn status_rail_ui(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        slot: Option<(egui::Rect, egui::Rect)>,
         graph_on_canvas: bool,
         requests: &mut Vec<Request>,
     ) {
+        let Some((outer_rect, inner_rect)) = slot else {
+            self.rail = chrome::StatusDrawn::default();
+            return;
+        };
         let mode = self.mode;
         let chart_subjects: Vec<Subject> = self
             .charts
@@ -14122,31 +16847,56 @@ impl MeridianApp {
                 );
             }
         }
-        if let Some(indicator) =
+        let count = self.status_count(graph_on_canvas);
+        if let Some(mut indicator) =
             ActivityIndicator::compose(chart_subjects.iter().chain(protocol_subjects.iter()))
         {
+            indicator.text = match count {
+                Some(c) => format!("{c} \u{b7} working"),
+                None => "working".to_string(),
+            };
             entries.push(indicator);
-        } else if entries.is_empty() && !graph_on_canvas {
-            if let Some(idle) = idle_status_entry(&self.charts.doc.composed) {
-                entries.push(idle);
-            }
-        } else if !graph_on_canvas {
-            // A held selection puts its predicate on the band, which keeps the
-            // idle line off it — and the idle line was the only place the
-            // selected count was said, so it vanished exactly when it stopped
-            // equalling the total. The count goes back on beside the predicate
-            // instead, read off the same composition. Only with no activity
-            // running, as the idle line: while a query is in flight the count
-            // belongs to the picture before it.
-            if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
-                if let Some(count) = selected_rows_status_entry(&self.charts.doc.composed) {
-                    entries.insert(at + 1, count);
+        } else {
+            if !graph_on_canvas {
+                // While a selection is held and no activity is in flight, keep
+                // the selected count right beside the predicate readout, then
+                // offer the action that promotes an active brush into `where`.
+                if let Some(at) = entries.iter().position(|e| e.id == PREDICATE_READOUT) {
+                    let mut insert_at = at + 1;
+                    if let Some(selected) = selected_rows_status_entry(&self.charts.doc.composed) {
+                        entries.insert(insert_at, selected);
+                        insert_at += 1;
+                    }
+                    if let Some(keep) = keep_brush_status_entry(&self.charts.doc) {
+                        entries.insert(insert_at, keep);
+                    }
                 }
             }
+            let text = match count {
+                Some(c) => format!("{c} \u{b7} idle"),
+                None => "idle".to_string(),
+            };
+            entries.push(StatusEntry {
+                id: IDLE_STATUS_ID,
+                side: StatusSide::Trailing,
+                text,
+                tone: Tone::Neutral,
+                hide: HideAffordance::WithRail,
+            });
         }
-        // The last kept column is named after the idle line, which keeps the
-        // row count at the head of what the band says, and a click on it takes
-        // the column back.
+        if graph_on_canvas {
+            if let Some(addr) = &self.graph_yank {
+                entries.push(StatusEntry {
+                    id: GRAPH_YANK_STATUS_ID,
+                    side: StatusSide::Leading,
+                    text: format!("yanked {addr}"),
+                    tone: Tone::Accent,
+                    hide: HideAffordance::Transient { ms: 2000 },
+                });
+            }
+        }
+        // The last kept column is named after the pane entries, and a click on
+        // it takes the column back.
         if !graph_on_canvas {
             if let Some(edit) = last_shelf_edit_status_entry(&self.charts.doc) {
                 entries.push(edit);
@@ -14161,46 +16911,83 @@ impl MeridianApp {
                 });
             }
         }
-        // The cursor's address leads the band, after the idle line is decided
-        // so that line still stands beside it: where the reader is in the
-        // table is not news the idle line gives way to.
+        // Existing leading entries follow `status_lead`: insert them in order
+        // ahead of pane entries, then put `status_lead` at index 0.
         if !graph_on_canvas {
             if let Some(address) = grid_cursor_status_entry(&self.charts.doc) {
                 entries.insert(0, address);
             }
         }
-        // The field of the grid's foot row being edited leads it: what the
-        // comparison is, or why DuckDB refused the text.
         if !graph_on_canvas {
             if let Some(foot) = grid_foot_status_entry(&self.charts.doc) {
                 entries.insert(0, foot);
             }
         }
-        // An operation leads it: what it needs to start, why its draft is refused, or what it
-        // reads and makes.
         if let Some(operation) = self.operation_status_entry() {
             entries.insert(0, operation);
         }
-        // A saved version drawn in place of the chart leads it: the picture is
-        // not the chart's own, and the band says so and names the two keys.
         if !graph_on_canvas {
             if let Some(shown) = version_shown_status_entry(&self.charts.doc) {
                 entries.insert(0, shown);
             }
         }
-
-        // The band's height comes off the region, like every other region's
-        // extent in this draw path. `overlay_extent` panics on a region that
-        // is not declared as one, so a status band respelled as a fixed band
-        // stops the window rather than quietly drawing at a measure the
-        // arrangement no longer names.
-        let status = arrangement::default_arrangement().expect_region(arrangement::STATUS_BAND);
-        self.rail = chrome::status_rail_overlay(ctx, &entries, overlay_extent(status), mode);
-        if let Some(rect) = self.rail.rect {
-            self.regions.push((status.id, rect));
+        let lead = self.status_lead();
+        if !lead.is_empty() {
+            entries.insert(
+                0,
+                StatusEntry {
+                    id: STATUS_LEAD_ID,
+                    side: StatusSide::Leading,
+                    text: lead,
+                    tone: Tone::Neutral,
+                    hide: HideAffordance::WithRail,
+                },
+            );
         }
+
+        let now = self.now();
+        if self.teaching.as_ref().is_some_and(|t| now >= t.until) {
+            self.teaching = None;
+        }
+        let teaching = self.teaching.as_ref().map(|t| {
+            ui.ctx()
+                .request_repaint_after(t.until.saturating_duration_since(now));
+            (t.command.as_str(), t.keystroke.as_str())
+        });
+        let centre = if let Some((command, keystroke)) = teaching {
+            chrome::StatusCentre::Teaching { command, keystroke }
+        } else if graph_on_canvas {
+            chrome::StatusCentre::Grammar(graph_grammar_line(&self.protocol.doc.model))
+        } else {
+            chrome::StatusCentre::None
+        };
+
+        if self.charts.doc.take_editor_saved() {
+            chrome::reset_status_transient(ui.ctx(), "editor-saved");
+        }
+
+        let mut band_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        band_ui.shrink_clip_rect(inner_rect);
+        self.rail = chrome::status_band(&mut band_ui, &entries, centre, mode);
+        self.rail.rect = Some(outer_rect);
         for verb in self.rail.dismissed.clone() {
-            requests.push(Request::Verb(verb));
+            requests.push(Request::VerbByPointer(verb));
+        }
+    }
+
+    /// Copy any pending graph yank request to the clipboard and, when the graph
+    /// holds the canvas, show it as a fresh transient notice in the status band.
+    fn take_graph_yank(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if let Some(addr) = self.protocol.doc.model.take_yank_request() {
+            ctx.copy_text(addr.clone());
+            if graph_on_canvas {
+                self.graph_yank = Some(addr);
+                chrome::reset_status_transient(ctx, GRAPH_YANK_STATUS_ID);
+            }
         }
     }
 
@@ -14273,13 +17060,18 @@ impl MeridianApp {
                     .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
             );
         }
-        if let Some(switch) = &doc.grid_spot_switch {
+        if let Some(switch) = &doc.grid_scale_switch {
             controls.extend(
                 switch
                     .states
                     .iter()
                     .map(|(state, rect)| chrome::NamedControl::labelled(*rect, state.word())),
             );
+        }
+        if let Some(strip) = &doc.column_heading_strip {
+            controls.extend(strip.headings.iter().map(|(field, rect)| {
+                chrome::NamedControl::labelled(*rect, crate::column_rows::heading_label(*field))
+            }));
         }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
@@ -14316,6 +17108,11 @@ impl MeridianApp {
     /// intercepted above the branch — see the comments on each.
     fn apply(&mut self, ctx: &egui::Context, graph_on_canvas: bool, requests: Vec<Request>) {
         for request in requests {
+            let (request, by_pointer) = match request {
+                Request::VerbByPointer(verb) => (Request::Verb(verb), true),
+                other => (other, false),
+            };
+            let dispatch = by_pointer.then(|| self.dispatch_context());
             // The verb's registered name, noted as applied once an arm below
             // has taken it. An arm that finds the verb is not one it performs
             // says so.
@@ -14351,7 +17148,14 @@ impl MeridianApp {
                 // set-channel hands the hero pane's keys to the shelf band, as
                 // `e` does with the pane focused.
                 Request::Verb(verb) if verb.as_str() == "set-channel" => {
-                    taken = !graph_on_canvas && self.charts.shelf.band.is_some();
+                    // Read as `ShelfDrawn` is, not off the band, which stays
+                    // made after the shelf is switched off
+                    // (`e_on_a_chart_that_draws_no_shelf_says_its_sentence`).
+                    taken = !graph_on_canvas
+                        && matches!(
+                            self.availability_of("set-channel"),
+                            Some(brightfield_keys::Availability::Available)
+                        );
                     if taken {
                         self.ws_mut().set_focus(PaneKey::new(CHART));
                         self.charts.shelf.holds = true;
@@ -14370,9 +17174,7 @@ impl MeridianApp {
                         .doc
                         .model
                         .dispatch(verb.as_str(), canvas_node.as_ref());
-                    if let Some(addr) = self.protocol.doc.model.take_yank_request() {
-                        ctx.copy_text(addr);
-                    }
+                    self.take_graph_yank(ctx, graph_on_canvas);
                 }
                 // open-home is the window's verb, not either document's, so
                 // it is handled before the branch rather than inside it. The
@@ -14400,6 +17202,14 @@ impl MeridianApp {
                 Request::Verb(verb) if crate::operation_ui::by_verb(verb.as_str()).is_some() => {
                     taken = self.start_operation_verb(ctx, verb.as_str());
                 }
+                // Retype, from the inspector's Column section over the rows the model pane
+                // opened: the pane is behind the grid, so the inspector asks for the type.
+                Request::Verb(verb)
+                    if verb.as_str() == crate::inspector::RETYPE_COLUMN
+                        && self.model_behind_grid() =>
+                {
+                    taken = self.retype_selected_column(ctx);
+                }
                 // The model pane's verbs are its own, chosen from the palette it opens.
                 Request::Verb(verb) if crate::model_pane::is_model_verb(verb.as_str()) => {
                     self.perform_model_verb(ctx, verb.as_str());
@@ -14415,6 +17225,14 @@ impl MeridianApp {
                 // The inspector rail is the window's, as the navigator's is.
                 Request::Verb(verb) if verb.as_str() == INSPECTOR_TOGGLE => {
                     taken = self.toggle_inspector_rail(ctx);
+                }
+                // The console is the window's too, and so is each of its tabs:
+                // the panes are both documents', and the rail is the window's.
+                Request::Verb(verb) if verb.as_str() == TOGGLE_CONSOLE => {
+                    taken = self.toggle_console(ctx);
+                }
+                Request::Verb(verb) if console_tab_of(verb.as_str()).is_some() => {
+                    taken = self.open_console_tab(ctx, verb.as_str());
                 }
                 Request::Verb(verb) if verb.as_str() == SPLIT_CANVAS => {
                     taken = self.split_canvas(ctx);
@@ -14438,20 +17256,11 @@ impl MeridianApp {
                 Request::Verb(verb) if verb.as_str() == RELOAD_DATA => {
                     self.reload_data_file(ctx);
                 }
-                // move-grid is the window's too: the grid's two spots are a
-                // chart pane and a rail, and neither document's model owns
-                // where the rail's panes are. Intercepted above the branch so
-                // it moves the grid whether the canvas holds a chart or the
-                // graph.
-                Request::Verb(verb) if verb.as_str() == crate::data_grid::MOVE_GRID => {
-                    self.move_grid();
-                    ctx.request_repaint();
-                }
                 // run-protocol is the window's: it writes the spec, starts a
                 // worker and later replaces the Protocol document, none of
                 // which either document's model can do to itself.
                 Request::Verb(verb) if verb.as_str() == RUN_PROTOCOL => {
-                    self.run_protocol(ctx);
+                    taken = self.run_protocol(ctx);
                 }
                 // The ribbon's verbs are the window's: the ribbon is chrome, which
                 // neither document's model draws.
@@ -14466,6 +17275,20 @@ impl MeridianApp {
                     if brightfield_keys::activity::ACTIVITY_VERBS.contains(&verb.as_str()) =>
                 {
                     taken = self.perform_activity(ctx, verb.as_str());
+                }
+                // New chart is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == brightfield_keys::activity::NEW_CHART => {
+                    taken = self.new_chart(ctx);
+                }
+                // Rename chart is the window's for the same reason.
+                Request::Verb(verb) if verb.as_str() == chart_rename_sheet::RENAME_CHART => {
+                    taken = matches!(
+                        self.availability_of(chart_rename_sheet::RENAME_CHART),
+                        Some(brightfield_keys::Availability::Available)
+                    );
+                    if taken {
+                        self.open_rename_chart();
+                    }
                 }
                 // The open places are the window's for the same reason.
                 Request::Verb(verb)
@@ -14520,6 +17343,46 @@ impl MeridianApp {
                         self.chart_picture(ctx, verb.as_str());
                     }
                 }
+                // The row-save verbs are the window's: they copy the focused
+                // table's whole output out of the last run's database as Excel
+                // or CSV, and where the file goes is the window's to say.
+                Request::Verb(verb) if matches!(verb.as_str(), SAVE_ROWS_EXCEL | SAVE_ROWS_CSV) => {
+                    let format = if verb.as_str() == SAVE_ROWS_EXCEL {
+                        crate::export::DataFormat::Xlsx
+                    } else {
+                        crate::export::DataFormat::Csv
+                    };
+                    self.save_node_rows(ctx, verb.as_str(), format);
+                }
+                // Save a copy to share: opens the dialog listing what travels in
+                // the Protocol archive and gating Save on a fresh run.
+                Request::Verb(verb) if verb.as_str() == SHARE_PROTOCOL => {
+                    self.open_share_dialog(ctx);
+                }
+                // The Share menu is the window's: it lists what the selected node
+                // and the Protocol hand over, anchored below the title band's
+                // Share button.
+                Request::Verb(verb) if verb.as_str() == crate::share_menu::SHARE => {
+                    taken = self.open_share_menu(ctx);
+                }
+                // Early-access door commands open meridian.online's early-access
+                // page in the default browser tagged with what the analyst asked
+                // for. Brightfield sends nothing itself.
+                Request::Verb(verb)
+                    if crate::share_door::Want::from_verb(verb.as_str()).is_some() =>
+                {
+                    let want =
+                        crate::share_door::Want::from_verb(verb.as_str()).expect("matched above");
+                    match self.availability_of(verb.as_str()) {
+                        Some(brightfield_keys::Availability::Missing(sentence)) => {
+                            self.toasts.push(Toast::new(Severity::Info, sentence));
+                            taken = false;
+                        }
+                        _ => {
+                            ctx.open_url(egui::OpenUrl::new_tab(crate::share_door::door_url(want)));
+                        }
+                    }
+                }
                 // undo is the window's: the kept columns it takes back are the
                 // chart document's, and the band and an open list that follow
                 // the page are the window's. The graph has none, so there the
@@ -14537,6 +17400,12 @@ impl MeridianApp {
                     if crate::protocol::put_column_channel(verb.as_str()).is_some() =>
                 {
                     self.protocol.doc.model.dispatch(verb.as_str(), None);
+                }
+                // Keep as filter acts on the held table's chart selection even
+                // when chosen from the Edit menu while the graph is on the
+                // canvas, so an enabled menu item still acts.
+                Request::Verb(verb) if verb.as_str() == KEEP_SELECTION_AS_FILTER => {
+                    self.keep_selection_as_filter(ctx);
                 }
                 Request::Verb(verb) if graph_on_canvas => {
                     let canvas_node = self.protocol.doc.canvas_holds.node().cloned();
@@ -14568,6 +17437,7 @@ impl MeridianApp {
                         ctx.request_repaint();
                     }
                 }
+                Request::VerbByPointer(_) => unreachable!("unwrapped above"),
                 Request::Open(id) => self.open_start(ctx, id),
                 Request::Focus(key) => {
                     self.ws_mut().set_focus(key);
@@ -14576,6 +17446,9 @@ impl MeridianApp {
             }
             if let (true, Some(verb)) = (taken, asked) {
                 self.verbs_applied.push(verb);
+                if let Some(dispatch) = dispatch {
+                    self.teach_for_verb(ctx, verb, dispatch);
+                }
             }
         }
         // The one place the two documents' idea of "which column" is
@@ -14599,28 +17472,30 @@ impl MeridianApp {
         // `reconcile_canvas_holds` is what refuses a view of a node the
         // documents no longer have — one rule for that, not two.
         if let Some(pick) = self.protocol.doc.take_canvas_pick() {
-            // The table's `grid` row is a way back for the grid as well as a
-            // view of the node: the grid it puts on the canvas is the one grid,
-            // so it is no longer in the ledger. Another node's grid is not that
-            // grid — the engine holds one table — and leaves it where it is.
-            if let CanvasHolds::View {
-                node,
-                view: NodeView::Grid,
-            } = &pick
-            {
-                if self.protocol.doc.model.table() == Some(node) {
-                    self.grid_spot = crate::app::GridSpot::Canvas;
-                }
-            }
             self.canvas_holds = pick;
             ctx.request_repaint();
         }
         // …and a click on an open place, or on its close control: the rail
         // reports which, and the window moves the canvas.
         if let Some(ask) = self.protocol.doc.take_place_ask() {
+            let dispatch = self.dispatch_context();
+            let (current, len) = match self.model.as_ref() {
+                Some(model) => (model.places.current(), model.places.places().len()),
+                None => (self.places.current(), self.places.places().len()),
+            };
             match ask {
-                crate::protocol::PlaceAsk::Go(index) => self.go_to_place(index),
-                crate::protocol::PlaceAsk::Close(index) => self.close_place(index),
+                crate::protocol::PlaceAsk::Go(index) => {
+                    self.go_to_place(ctx, index);
+                    if let Some(verb) = place_move_verb(current, index, len) {
+                        self.teach_for_verb(ctx, verb, dispatch);
+                    }
+                }
+                crate::protocol::PlaceAsk::Close(index) => {
+                    self.close_place(ctx, index);
+                    if len > 1 && self.leaving.is_none() {
+                        self.teach_for_verb(ctx, brightfield_keys::places::CLOSE_PLACE, dispatch);
+                    }
+                }
             }
             ctx.request_repaint();
         }
@@ -14638,7 +17513,9 @@ impl MeridianApp {
         // swept into a catch-all.
         if self.protocol.doc.take_graph_pick() {
             match &self.canvas_holds {
-                CanvasHolds::View { .. } | CanvasHolds::Dashboard { .. } => {
+                CanvasHolds::View { .. }
+                | CanvasHolds::Dashboard { .. }
+                | CanvasHolds::Draft { .. } => {
                     self.graph_reached_from = Some(self.canvas_holds.clone());
                     self.canvas_holds = CanvasHolds::Graph;
                 }
@@ -14858,6 +17735,7 @@ impl MeridianApp {
         // folder's Protocols does not open the last one again from the door.
         self.own_protocol = None;
         self.browser_requested = false;
+        self.reset_grid_view();
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
         // Going Home is a document swap, so the fetched files go with the
@@ -14947,6 +17825,9 @@ impl MeridianApp {
     /// `what_open_start_records_is_what_the_opened_document_says` reads both
     /// back against the opened document itself.
     fn open_start(&mut self, ctx: &egui::Context, id: &'static str) {
+        self.telemetry
+            .record(crate::telemetry::events::UsageEvent::StartTaken { start_id: id });
+        self.record_telemetry_lake_for_start(id);
         // **The sources this start reads over the network go first, and they
         // go off the frame.** DuckDB binds a view over an `https://` Parquet
         // eagerly, so the composition below used to carry the whole download
@@ -15235,6 +18116,7 @@ impl MeridianApp {
                 flow,
                 ..Boot::empty()
             });
+            self.restore_grid_view(id);
             self.landing = Some(PendingLanding {
                 id,
                 dir: dir.to_path_buf(),
@@ -15255,6 +18137,7 @@ impl MeridianApp {
             }
         };
         self.adopt_boot(boot);
+        self.restore_grid_view(id);
         let Some(tiles) = self.tiles.as_ref() else {
             self.back_to_the_door();
             self.refuse_start(
@@ -15304,10 +18187,11 @@ impl MeridianApp {
         self.tiles = None;
         self.model = None;
         self.landing = None;
+        self.reset_grid_view();
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
         self.remote_files = None;
-        self.documents_changed();
+        self.documents_changed_within();
     }
 
     /// Take down the banner an earlier failed attempt at the start `id`
@@ -15334,12 +18218,14 @@ impl MeridianApp {
         // row for the Protocol the window is.
         let name = self.subject_name();
         let run = self.recorded_run_state();
+        self.restore_grid_view(id);
         self.layout.live_mut().remember(
             id,
             &name,
             run,
             self.grid_layout,
-            self.grid_spot,
+            self.grid_sort,
+            self.grid_scale,
             now_secs(),
         );
         self.toasts.push(Toast::new(
@@ -15442,11 +18328,18 @@ impl MeridianApp {
         self.landing = None;
         // What arrives is not the restricted Protocol; `open_restricted` marks it again after.
         self.restricted = None;
+        if let Some(id) = boot.opened_id.clone() {
+            self.restore_grid_view(&id);
+        } else {
+            self.reset_grid_view();
+        }
         let open_panel = boot.open_panel;
         self.queue_open_later(boot.open_later.take());
         self.own_protocol = None;
         self.empty_protocol = None;
         self.browser_requested = false;
+        // The rows copied for a table of the document that is going.
+        self.run_table_copy = None;
         // The sources browser adds to the Protocol it was opened over, which is going: an add
         // that gave an empty Protocol its first source, or an open of another, closes it.
         if matches!(
@@ -15488,11 +18381,7 @@ impl MeridianApp {
         // later default that read a wired column would want the order
         // reversed, and that is the cost if this placement turns out wrong.
         self.documents_changed();
-        wire_columns(
-            &mut self.charts.doc,
-            &self.protocol.doc.model,
-            &self.charts.inspector_table,
-        );
+        self.wire_chart_columns();
         if let Some(index) = open_panel {
             self.open_panel_with_grid(index);
         }
@@ -15545,6 +18434,12 @@ impl MeridianApp {
         let address = match crate::protocol_archive::check_link_with(link, self.archive_hosts) {
             Ok(address) => address,
             Err(why) => {
+                self.telemetry
+                    .record(crate::telemetry::events::UsageEvent::FileOpenFailed {
+                        format: crate::telemetry::events::FileFormat::Zip,
+                        failure_kind:
+                            crate::telemetry::events::FileOpenFailureKind::classify_message(&why),
+                    });
                 eprintln!("could not open {link}: {why}");
                 self.notifications
                     .raise(Notification::new(banner, Severity::Error, LINK_NOTICE_TITLE).body(why));
@@ -15796,6 +18691,16 @@ impl MeridianApp {
 
     /// Raise the one banner a failed open leaves.
     fn say_open_failed(&mut self, ctx: &egui::Context, chosen: &str, reason: String) {
+        self.telemetry_open_how = crate::telemetry::events::OpenHow::Finder;
+        self.telemetry
+            .record(crate::telemetry::events::UsageEvent::FileOpenFailed {
+                format: crate::telemetry::events::FileFormat::from_path(std::path::Path::new(
+                    chosen,
+                )),
+                failure_kind: crate::telemetry::events::FileOpenFailureKind::classify_message(
+                    &reason,
+                ),
+            });
         eprintln!("could not open {chosen}: {reason}");
         self.notifications.raise(
             Notification::new(
@@ -15821,15 +18726,97 @@ impl MeridianApp {
         ctx: &egui::Context,
         opened: crate::data_file::OpenedFile,
         protocol: crate::own_files::OwnProtocol,
+        kind: OneSourceOpenKind,
     ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
+        // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
+        let source_path = protocol
+            .sources
+            .tables
+            .first()
+            .map(|t| t.file.clone())
+            .unwrap_or_else(|| opened.protocol.data.clone());
         match Boot::with_saved_chart(opened) {
             Ok(boot) => {
                 self.adopt_opened_boot(ctx, boot);
                 self.remember_own_protocol(&protocol.dir, true);
                 self.own_protocol = Some(protocol);
+                match kind {
+                    OneSourceOpenKind::New => {
+                        self.record_telemetry_file_opened(&source_path);
+                        self.record_telemetry_chart_made_current();
+                    }
+                    OneSourceOpenKind::Reopen => {
+                        self.record_telemetry_file_opened(&source_path);
+                        self.front_the_last_recorded_step();
+                    }
+                    OneSourceOpenKind::Reload => {}
+                }
             }
             Err(e) => self.say_open_failed(ctx, &dir, e),
+        }
+    }
+
+    /// The columns of the step's preview the grid shows, while the canvas is on the grid of a
+    /// node other than the held table and the preview has been read, with that node: a kept or
+    /// recorded step that no run has made. `None` otherwise, a statement being typed included, whose rows
+    /// are not a node's.
+    fn previewed_step_columns(&self) -> Option<(AssetId, Vec<String>)> {
+        let CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } = &self.canvas_holds
+        else {
+            return None;
+        };
+        if self.protocol.doc.model.table() == Some(node) {
+            return None;
+        }
+        let preview = self.charts.doc.grid_preview().filter(|p| !p.is_typed())?;
+        let columns = preview
+            .page()?
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect();
+        Some((node.clone(), columns))
+    }
+
+    /// **Put the table of the last step recorded over the Protocol's table in the grid**,
+    /// selected on the spine. A Protocol opened again shows the dashboard over its loaded table
+    /// otherwise, which reads none of the steps recorded since, so a column renamed or a row
+    /// filtered in the last session looks lost. With no such step the canvas stays as the open
+    /// left it.
+    ///
+    /// A step counts when it reads the loaded table or a step that counts. One that reads no
+    /// table of the Protocol's, as the step that brings the bundled countries for a map does
+    /// not, is not work on the table and is not put in front.
+    fn front_the_last_recorded_step(&mut self) {
+        let model = &mut self.protocol.doc.model;
+        let Some(generated) = model.generated() else {
+            return;
+        };
+        let mut from_the_table = vec![generated.root_table.to_lowercase()];
+        let mut last = None;
+        for step in &generated.steps {
+            if step
+                .reads
+                .iter()
+                .any(|read| from_the_table.contains(&read.to_lowercase()))
+            {
+                from_the_table.push(step.name.to_lowercase());
+                last = Some(step.name.clone());
+            }
+        }
+        let Some(last) = last else {
+            return;
+        };
+        model.select_step_table(&last);
+        if let Some(node) = model.node_of_step_table(&last).cloned() {
+            self.canvas_holds = CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            };
         }
     }
 
@@ -15841,12 +18828,22 @@ impl MeridianApp {
         ctx: &egui::Context,
         dir: &std::path::Path,
         runner: &crate::run::Runner,
+        telemetry: ProtocolOpenTelemetry,
     ) {
         let opened = crate::own_files::reopen_one_source(dir, runner).and_then(|protocol| {
             crate::data_file::open_one_table(&protocol).map(|opened| (opened, protocol))
         });
         match opened {
-            Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol),
+            Ok((opened, protocol)) => {
+                let kind = match telemetry {
+                    ProtocolOpenTelemetry::User(how) => {
+                        self.telemetry_open_how = how;
+                        OneSourceOpenKind::Reopen
+                    }
+                    ProtocolOpenTelemetry::Internal => OneSourceOpenKind::Reload,
+                };
+                self.adopt_one_source(ctx, opened, protocol, kind);
+            }
             Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
         }
     }
@@ -15889,11 +18886,26 @@ impl MeridianApp {
         paths: Vec<std::path::PathBuf>,
         installed: &[String],
     ) {
+        self.open_paths_knowing_how(
+            ctx,
+            paths,
+            installed,
+            crate::telemetry::events::OpenHow::Finder,
+        );
+    }
+
+    fn open_paths_knowing_how(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<std::path::PathBuf>,
+        installed: &[String],
+        how: crate::telemetry::events::OpenHow,
+    ) {
         if self.hold_open_for_grants(
             ctx,
             &paths,
             crate::ask_grant::why_open,
-            GrantThen::Paths(paths.clone()),
+            GrantThen::Paths(paths.clone(), how),
         ) {
             return;
         }
@@ -15904,7 +18916,7 @@ impl MeridianApp {
                 crate::open_queue::route(p),
                 crate::open_queue::Route::New(_)
             )
-        }) && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone()))
+        }) && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Paths(paths.clone(), how))
         {
             return;
         }
@@ -15925,10 +18937,11 @@ impl MeridianApp {
                 )
                 .body(message),
             );
-            self.pending_open = Some(paths);
+            self.pending_open = Some((paths, how));
             ctx.request_repaint();
             return;
         }
+        self.telemetry_open_how = how;
         self.open_paths_now(ctx, &paths);
     }
 
@@ -15962,25 +18975,33 @@ impl MeridianApp {
                 self.begin_archive(ctx, handed, others);
                 return;
             }
-            self.open_path_now(ctx, &handed.to_string_lossy());
-            // What opened, named as the route found it: a file inside a Protocol is that
+            // What opens, named as the route found it: a file inside a Protocol is that
             // Protocol's, not a Protocol itself.
-            let what = match &route {
-                Route::Existing(dir) if dir == handed => {
+            let (dir, what) = match &route {
+                Route::Existing(dir) if dir == handed => (
+                    dir,
                     format!(
                         "{} is a Protocol, so it opened on its own",
                         display_name(dir)
-                    )
-                }
-                Route::Existing(dir) => format!(
-                    "{} belongs to the Protocol {}, which opened on its own",
-                    display_name(handed),
-                    display_name(dir)
+                    ),
+                ),
+                Route::Existing(dir) => (
+                    dir,
+                    format!(
+                        "{} belongs to the Protocol {}, which opened on its own",
+                        display_name(handed),
+                        display_name(dir)
+                    ),
                 ),
                 // Taken above, and not found by the search.
                 Route::Archive(_) | Route::New(_) => return,
             };
-            self.say_rest_not_opened(&what, others);
+            // Said by the open once it has finished, which on a worker is a later frame
+            // ([`Self::say_rest_of_open`]), so the banner does not say a Protocol opened while
+            // it is still opening, or after the open was dropped for another document.
+            self.rest_not_opened.retain(|(d, ..)| d != dir);
+            self.rest_not_opened.push((dir.clone(), what, others));
+            self.open_path_now(ctx, &handed.to_string_lossy());
             return;
         }
         self.notifications
@@ -15998,7 +19019,7 @@ impl MeridianApp {
                 // The model pane names what an open passed over; one table has no pane, so a
                 // banner says it instead, or a file handed over with the table would go unmentioned.
                 let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                self.adopt_one_source(ctx, opened, protocol);
+                self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::New);
                 if let Some(line) = skipped {
                     self.notifications.raise(
                         Notification::new(
@@ -16020,7 +19041,12 @@ impl MeridianApp {
     /// Open the known Protocol in `dir`, asking first over a draft as any open does, unless it is
     /// the Protocol this window holds: that one is already in front, and reopening it would ask
     /// about its own draft for nothing.
-    fn open_known(&mut self, ctx: &egui::Context, dir: PathBuf) {
+    fn open_known(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PathBuf,
+        how: crate::telemetry::events::OpenHow,
+    ) {
         let same = |a: &std::path::Path, b: &std::path::Path| match (
             std::fs::canonicalize(a),
             std::fs::canonicalize(b),
@@ -16035,10 +19061,7 @@ impl MeridianApp {
             ctx.request_repaint();
             return;
         }
-        self.leave(
-            ctx,
-            Leaving::Open(crate::open_queue::OpenRequest::Path(dir)),
-        );
+        self.leave_open(ctx, crate::open_queue::OpenRequest::Path(dir), how);
     }
 
     /// Whether `path` is a lone data file a new Protocol would be made of: a file, not a folder,
@@ -16083,6 +19106,15 @@ impl MeridianApp {
     /// window shows over a draft ([`Self::leave`]): another Protocol, or the canvas a source is
     /// added under. A link is carried out at once.
     fn take_or_ask(&mut self, ctx: &egui::Context, request: crate::open_queue::OpenRequest) {
+        self.take_or_ask_how(ctx, request, crate::telemetry::events::OpenHow::Finder);
+    }
+
+    fn take_or_ask_how(
+        &mut self,
+        ctx: &egui::Context,
+        request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
+    ) {
         use crate::open_queue::OpenRequest;
         // A close question that is up is not replaced: the way out it was asked for stands, and
         // the open is held and taken once the question is answered
@@ -16091,7 +19123,7 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::CloseQuestion(_)))
             && !matches!(request, OpenRequest::Link(_))
         {
-            self.held_for_question.push(request);
+            self.held_for_question.push((request, Some(how)));
             return;
         }
         // In the managed edition, an open whose folders are not all granted asks for them before
@@ -16107,14 +19139,14 @@ impl MeridianApp {
                     ctx,
                     needed,
                     crate::ask_grant::why_source,
-                    GrantThen::Request(request.clone()),
+                    GrantThen::Request(request.clone(), how),
                 )
             }
             _ => self.hold_open_for_grants(
                 ctx,
                 &paths,
                 crate::ask_grant::why_open,
-                GrantThen::Request(request.clone()),
+                GrantThen::Request(request.clone(), how),
             ),
         };
         if held {
@@ -16139,21 +19171,22 @@ impl MeridianApp {
                 // While a quit waits for runs, an open is refused as `leave` refuses it, sheet or
                 // no sheet.
                 if self.close_after_runs {
-                    self.leave(ctx, Leaving::Open(OpenRequest::Path(path)));
+                    self.leave_open(ctx, OpenRequest::Path(path), how);
                     return;
                 }
                 let recents = self.recent_protocol_dirs();
                 match crate::file_protocols::decide(&path, &recents) {
                     crate::file_protocols::FileOpen::New => {
-                        self.leave_to_make_a_protocol(ctx, OpenRequest::Path(path));
+                        self.leave_to_make_a_protocol(ctx, OpenRequest::Path(path), how);
                     }
-                    crate::file_protocols::FileOpen::Reopen(dir) => self.open_known(ctx, dir),
+                    crate::file_protocols::FileOpen::Reopen(dir) => self.open_known(ctx, dir, how),
                     crate::file_protocols::FileOpen::Ask(choices) => {
                         self.overlay = Some(Overlay::WhichProtocol(WhichProtocolSheet {
                             file: path,
                             choices,
                             selected: 0,
                             rows: Vec::new(),
+                            how,
                         }));
                         ctx.request_repaint();
                     }
@@ -16170,17 +19203,17 @@ impl MeridianApp {
                     )
                 }) =>
             {
-                self.leave_to_make_a_protocol(ctx, request);
+                self.leave_to_make_a_protocol(ctx, request, how);
             }
             OpenRequest::Path(_)
             | OpenRequest::Paths(_)
             | OpenRequest::AddSource(_)
             | OpenRequest::AddSources(_)
             | OpenRequest::AddJoined(..) => {
-                self.leave(ctx, Leaving::Open(request));
+                self.leave_open(ctx, request, how);
             }
             OpenRequest::Link(_) => {
-                self.take_open_request(ctx, request);
+                self.take_open_request_how(ctx, request, how);
             }
         }
     }
@@ -16192,13 +19225,14 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
     ) {
         if !self.close_after_runs
-            && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Open(request.clone()))
+            && self.hold_for_protocols_folder(ctx, ProtocolsFolderThen::Open(request.clone(), how))
         {
             return;
         }
-        self.leave(ctx, Leaving::Open(request));
+        self.leave_open(ctx, request, how);
     }
 
     /// [`Self::open_path`] without the wait for a frame. Like a flat file's open it runs on the
@@ -16217,12 +19251,18 @@ impl MeridianApp {
         match crate::open_queue::route(std::path::Path::new(chosen)) {
             Route::Existing(dir) => {
                 let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
-                self.open_protocol_path(ctx, &manifest.to_string_lossy());
-                // An archive's Protocol, handed over with other files, says they were not opened
-                // now that it has.
-                if let Some(at) = self.rest_not_opened.iter().position(|(d, ..)| *d == dir) {
-                    let (_, what, others) = self.rest_not_opened.remove(at);
-                    self.say_rest_not_opened(&what, others);
+                let how = std::mem::replace(
+                    &mut self.telemetry_open_how,
+                    crate::telemetry::events::OpenHow::Finder,
+                );
+                let under_way = self.open_protocol_path_then(
+                    ctx,
+                    &manifest.to_string_lossy(),
+                    ProtocolOpenTelemetry::User(how),
+                    Some(AfterOpen::SayRest),
+                );
+                if !under_way {
+                    self.say_rest_of_open(&dir);
                 }
             }
             Route::Archive(archive) => {
@@ -16242,7 +19282,7 @@ impl MeridianApp {
                 };
                 match crate::data_file::open_any(&path, &runner) {
                     Ok(crate::data_file::Opened::OneTable(opened, protocol)) => {
-                        self.adopt_one_source(ctx, opened, protocol);
+                        self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::New);
                     }
                     Ok(crate::data_file::Opened::Model(protocol)) => {
                         self.open_model_pane(ctx, protocol, runner, true);
@@ -16257,11 +19297,12 @@ impl MeridianApp {
                     // for its folder in the managed edition, and opens once that is granted.
                     Err(e) => match crate::ask_grant::database_needs_folder(&path, &e) {
                         Some(folder) => {
+                            let how = self.telemetry_open_how;
                             self.hold_for_grants(
                                 ctx,
                                 vec![folder],
                                 crate::ask_grant::why_open,
-                                GrantThen::Paths(vec![path.clone()]),
+                                GrantThen::Paths(vec![path.clone()], how),
                             );
                         }
                         None => self.say_open_failed(ctx, chosen, e),
@@ -16271,30 +19312,45 @@ impl MeridianApp {
         }
     }
 
-    /// Carry out one request taken off the open queue.
-    fn take_open_request(&mut self, ctx: &egui::Context, request: crate::open_queue::OpenRequest) {
+    /// Carry out one request taken off the open queue, carrying its arrival method.
+    fn take_open_request_how(
+        &mut self,
+        ctx: &egui::Context,
+        request: crate::open_queue::OpenRequest,
+        how: crate::telemetry::events::OpenHow,
+    ) {
         use crate::open_queue::OpenRequest;
         match request {
-            OpenRequest::Path(path) => self.open_path(ctx, &path.to_string_lossy()),
+            OpenRequest::Path(path) => {
+                let installed = self
+                    .installed_extensions
+                    .clone()
+                    .unwrap_or_else(crate::data_file::installed_extensions);
+                self.open_paths_knowing_how(ctx, vec![path], &installed, how);
+            }
             OpenRequest::Paths(paths) => {
                 let installed = self
                     .installed_extensions
                     .clone()
                     .unwrap_or_else(crate::data_file::installed_extensions);
-                self.open_paths_knowing(ctx, paths, &installed);
+                self.open_paths_knowing_how(ctx, paths, &installed, how);
             }
             OpenRequest::Link(link) => self.begin_link(ctx, &link),
-            OpenRequest::AddSource(path) => self.add_sources(ctx, &[path], None),
-            OpenRequest::AddSources(paths) => self.add_sources(ctx, &paths, None),
-            OpenRequest::AddJoined(paths, joins) => self.add_sources(ctx, &paths, Some(&joins)),
+            OpenRequest::AddSource(path) => self.add_sources(ctx, &[path], None, how),
+            OpenRequest::AddSources(paths) => self.add_sources(ctx, &paths, None, how),
+            OpenRequest::AddJoined(paths, joins) => {
+                self.add_sources(ctx, &paths, Some(&joins), how)
+            }
         }
     }
 
     /// Queue the path a boot asked to open once the window exists, when it asked.
     fn queue_open_later(&mut self, path: Option<String>) {
         if let Some(path) = path {
-            self.open_queue
-                .push(crate::open_queue::OpenRequest::Path(path.into()));
+            self.open_queue.push_with_how(
+                crate::open_queue::OpenRequest::Path(path.into()),
+                crate::telemetry::events::OpenHow::Cli,
+            );
         }
     }
 
@@ -16338,7 +19394,7 @@ impl MeridianApp {
     /// A folder that is gone or no longer holds its manifest opens nothing and raises nothing, and
     /// is forgotten in the layout this window writes back, so the next launch does not look for it
     /// again; nothing is made in its place. An open that fails raises its banner this once and is
-    /// forgotten the same way. The open runs on this thread, as an open from the door does.
+    /// forgotten the same way. The open runs where an open from the door does.
     fn reopen_at_launch(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
         if !self.open_queue.is_empty() {
             return;
@@ -16353,11 +19409,19 @@ impl MeridianApp {
         }
         // A folder the grants no longer reach is reported rather than asked for: a panel at
         // launch, before the analyst has asked for anything, is not what they came for.
+        // Pass the manifest path (as `open_path_now` -> `Route::Existing` did) so both own-files
+        // Protocols and hand-authored arc Protocols open once without emitting `file_opened`.
+        let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
         self.grant_report_only = true;
-        self.open_path_now(ctx, &dir.to_string_lossy());
+        let under_way = self.open_protocol_path_then(
+            ctx,
+            &manifest.to_string_lossy(),
+            ProtocolOpenTelemetry::Internal,
+            Some(AfterOpen::Launch),
+        );
         self.grant_report_only = false;
-        if self.front_door_is_live() {
-            self.layout.live_mut().reopen_nothing();
+        if !under_way {
+            self.after_open(ctx, &manifest.to_string_lossy(), AfterOpen::Launch);
         }
     }
 
@@ -16653,6 +19717,13 @@ impl MeridianApp {
         self.empty_canvas_said.as_deref()
     }
 
+    /// What the grid of a node the window does not hold said under its headline on the last
+    /// frame, when the canvas drew one.
+    #[must_use]
+    pub fn unheld_grid_said(&self) -> Option<&str> {
+        self.unheld_grid_said.as_deref()
+    }
+
     /// Where the front door drew New Protocol on the last frame, when it drew the door.
     #[must_use]
     pub fn front_door_new_protocol_rect(&self) -> Option<egui::Rect> {
@@ -16696,7 +19767,13 @@ impl MeridianApp {
     pub fn ask_new_protocol(&mut self) {
         let Some(root) = crate::protocols_dir::granted_root() else {
             if self.can_ask_protocols_folder() {
-                self.protocols_folder_ask = Some(ProtocolsFolderThen::NewProtocol);
+                // An ask that stands already asks for the folder, and New Protocol is tried again
+                // once it is answered.
+                if self.protocols_folder_ask.is_some() {
+                    self.raise_protocols_folder_waiting();
+                } else {
+                    self.protocols_folder_ask = Some(ProtocolsFolderThen::NewProtocol);
+                }
             }
             return;
         };
@@ -16807,7 +19884,8 @@ impl MeridianApp {
             if self.protocol_taking_sources().is_none() {
                 self.say_sources_refused(ctx);
             } else if let Some(request) = OpenRequest::of_sources(dropped) {
-                self.open_queue.push(request);
+                self.open_queue
+                    .push_with_how(request, crate::telemetry::events::OpenHow::Drop);
             }
             return;
         };
@@ -16831,7 +19909,10 @@ impl MeridianApp {
                 ),
             );
         }
-        self.open_queue.push(OpenRequest::Path(protocol));
+        self.open_queue.push_with_how(
+            OpenRequest::Path(protocol),
+            crate::telemetry::events::OpenHow::Drop,
+        );
     }
 
     /// **Add what `paths` hold to the open Protocol as sources**, together, kept at once. Asked
@@ -16854,6 +19935,7 @@ impl MeridianApp {
         ctx: &egui::Context,
         paths: &[PathBuf],
         joins: Option<&[crate::own_files::AcceptedJoin]>,
+        how: crate::telemetry::events::OpenHow,
     ) {
         let Some(first) = paths.first() else {
             return;
@@ -16864,7 +19946,7 @@ impl MeridianApp {
                 .installed_extensions
                 .clone()
                 .unwrap_or_else(crate::data_file::installed_extensions);
-            self.open_paths_knowing(ctx, paths.to_vec(), &installed);
+            self.open_paths_knowing_how(ctx, paths.to_vec(), &installed, how);
             return;
         }
         let held = self
@@ -16950,15 +20032,21 @@ impl MeridianApp {
             );
         }
         if protocol.sources.tables.len() > 1 {
-            self.open_model_pane(ctx, protocol, runner, true);
+            self.open_model_pane_with(ctx, protocol, runner, true, false);
         } else {
             match crate::data_file::open_one_table(&protocol) {
-                Ok(opened) => self.adopt_one_source(ctx, opened, protocol),
+                Ok(opened) => {
+                    self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
+                }
                 Err(e) => {
                     self.say_open_failed(ctx, &chosen, e);
                     return;
                 }
             }
+        }
+        for path in paths {
+            self.telemetry_open_how = how;
+            self.record_telemetry_file_opened(path);
         }
         let what = if paths.len() > 1 {
             format!("{} and {} more", display_name(first), paths.len() - 1)
@@ -17035,6 +20123,20 @@ impl MeridianApp {
     #[must_use]
     pub fn run_control_rect(&self) -> Option<egui::Rect> {
         self.run_rect
+    }
+
+    /// Where the title band drew the Share button on the last frame: `None` on the front door,
+    /// which has no Protocol to share.
+    #[must_use]
+    pub fn share_control_rect(&self) -> Option<egui::Rect> {
+        self.share_rect
+    }
+
+    /// The Share menu's rows as it drew them on the last frame, each verb with its rect; empty
+    /// while it is closed. A test hook, like [`Self::open_overlay`].
+    #[must_use]
+    pub fn share_menu_rows(&self) -> &[(&'static str, egui::Rect)] {
+        &self.share_menu_drawn
     }
 
     /// Where the title band drew the activity area on the last frame: `None` on the front door,
@@ -17167,13 +20269,233 @@ impl MeridianApp {
         }
     }
 
+    /// **Promote a brushed/selected condition into the grid's `where` filter**,
+    /// from any trigger (status line click, toolbar button, palette, menu, or
+    /// `Shift+W`). On refusal, leaves the brush intact and surfaces the reason
+    /// in a toast.
+    fn keep_selection_as_filter(&mut self, ctx: &egui::Context) {
+        match self.charts.doc.keep_selection_as_filter() {
+            Ok(true) => ctx.request_repaint(),
+            Ok(false) => {}
+            Err(reason) => {
+                self.toasts.push(Toast::new(Severity::Info, reason));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// **`Shift+W` keeps a brushed selection as the grid's `where` filter**,
+    /// firing from either the chart/column view or the rows grid while no
+    /// overlay, shelf, text field, front door, or model pane holds the keys.
+    fn keep_selection_as_filter_key(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
+        if graph_on_canvas
+            || self.front_door_is_live()
+            || self.model.as_ref().is_some_and(ModelDoc::shown)
+            || self.keyboard_held
+            || self.overlay.is_some()
+            || ctx.egui_wants_keyboard_input()
+            || self.shelf_holds_keys()
+        {
+            return;
+        }
+        if self
+            .keep_brush_binding
+            .is_some_and(|t| consume_token(ctx, t))
+        {
+            ctx.input_mut(|i| {
+                i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+            });
+            if self.refuse_key(ctx, KEEP_SELECTION_AS_FILTER) {
+                return;
+            }
+            self.answered(KEEP_SELECTION_AS_FILTER);
+            self.keep_selection_as_filter(ctx);
+        }
+    }
+
     /// **Preferences**: open the sheet that shows the Protocols folder and chooses another.
     pub fn open_preferences(&mut self) {
+        self.telemetry.refresh_cache();
         if !matches!(self.overlay, Some(Overlay::Preferences(_))) {
             self.overlay = Some(Overlay::Preferences(
                 crate::preferences::PreferencesSheet::default(),
             ));
         }
+    }
+
+    /// Attach an opt-in usage telemetry controller to this window.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: crate::telemetry::Telemetry) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    /// Borrow this window's usage telemetry controller.
+    pub fn telemetry(&self) -> &crate::telemetry::Telemetry {
+        &self.telemetry
+    }
+
+    /// Cleanly stop the telemetry worker and remove this session's crash sentinel.
+    pub fn shutdown_telemetry(&mut self) {
+        self.telemetry.shutdown();
+    }
+
+    /// Button rectangles `(Send usage, Don't send)` of the front-door telemetry
+    /// card on the most recent frame, or `None` when the card was not drawn.
+    pub fn door_telemetry_rects(&self) -> Option<(egui::Rect, egui::Rect)> {
+        self.door_telemetry_rects
+    }
+
+    fn open_telemetry_log(&self) {
+        if !self.dialogs_allowed {
+            return;
+        }
+        let Some(path) = self.telemetry.log_path() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(path).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+
+    fn record_telemetry_command_refused(&self, longname: &'static str) {
+        let stage = crate::ribbon::stage_listing(longname)
+            .map(crate::telemetry::events::StageName::from_ribbon_stage);
+        let context = if self.front_door_is_live() {
+            "front-door"
+        } else {
+            match self.dispatch_context() {
+                brightfield_keys::DispatchContext::OverlayOpen => "overlay",
+                brightfield_keys::DispatchContext::SpinePickFocused => "spine-pick",
+                brightfield_keys::DispatchContext::BrowserFocused => "sources-browser",
+                brightfield_keys::DispatchContext::ShelfFocused => "shelf",
+                brightfield_keys::DispatchContext::EditorFocused => "editor",
+                brightfield_keys::DispatchContext::GridFocused => "grid",
+                brightfield_keys::DispatchContext::VersionsFocused => "versions",
+                brightfield_keys::DispatchContext::ProtocolFocused => "protocol",
+                brightfield_keys::DispatchContext::CanvasFocused => "canvas",
+            }
+        };
+        self.telemetry
+            .record_command_refused(longname, stage, context);
+    }
+
+    pub(super) fn record_telemetry_chart_made_current(&self) {
+        if !self.telemetry.is_recording() {
+            return;
+        }
+        if let Some(mark_type) = self
+            .charts
+            .doc
+            .composed
+            .plots
+            .iter()
+            .flat_map(|p| p.marks.iter())
+            .next()
+            .map(|m| m.wire_name())
+        {
+            self.telemetry
+                .record(crate::telemetry::events::UsageEvent::ChartMade { mark_type });
+        }
+    }
+
+    fn record_telemetry_file_opened(&mut self, path: &std::path::Path) {
+        let how = std::mem::replace(
+            &mut self.telemetry_open_how,
+            crate::telemetry::events::OpenHow::Finder,
+        );
+        if !self.telemetry.is_recording() {
+            return;
+        }
+        self.telemetry
+            .record(crate::telemetry::events::UsageEvent::FileOpened {
+                format: crate::telemetry::events::FileFormat::from_path(path),
+                how,
+                size_band: crate::telemetry::events::SizeBand::from_path(path),
+            });
+    }
+
+    fn record_telemetry_lake_urls(&self, urls: &[String]) {
+        if !self.telemetry.is_recording() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for url in urls {
+            if let Some(slug) = crate::telemetry::events::open_lake_dataset_slug(url) {
+                if seen.insert(slug.clone()) {
+                    self.telemetry.record(
+                        crate::telemetry::events::UsageEvent::LakeDatasetOpened { dataset: slug },
+                    );
+                }
+            }
+        }
+    }
+
+    fn record_telemetry_lake_for_start(&self, id: &'static str) {
+        if !self.telemetry.is_recording() {
+            return;
+        }
+        let Some(start) = crate::starts::find(id) else {
+            return;
+        };
+        let mut urls = Vec::new();
+        if let Some(spec) = start.spec {
+            urls.extend(crate::starts::fetch_urls(spec));
+        }
+        self.record_telemetry_lake_urls(&urls);
+    }
+
+    fn record_telemetry_protocol_run(
+        &self,
+        dir: &std::path::Path,
+        finished: &crate::run::Finished,
+    ) {
+        if !self.telemetry.is_recording() {
+            return;
+        }
+        use crate::telemetry::events::{open_lake_dataset_slug, UsageEvent};
+        use brightfield_protocol::contract::ContractAssetKind;
+
+        let contract = finished
+            .record
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| serde_json::from_str::<brightfield_protocol::Contract>(&text).ok());
+
+        let (outcome, failing_operator, failure_kind) =
+            classify_protocol_run_outcome(dir, finished, contract.as_ref());
+
+        let mut urls = Vec::new();
+        if let Some(c) = &contract {
+            for asset in &c.assets {
+                if asset.kind == ContractAssetKind::Source {
+                    urls.push(asset.name.clone());
+                }
+            }
+        }
+        if let Ok(manifest_text) = std::fs::read_to_string(dir.join("arcform.yaml")) {
+            urls.extend(crate::starts::fetch_urls(&manifest_text));
+        }
+        let reads_remote = urls.iter().any(|u| {
+            u.starts_with("http://") || u.starts_with("https://") || u.starts_with("ducklake:")
+        });
+        let reads_open_lake = urls
+            .iter()
+            .any(|u| open_lake_dataset_slug(u).is_some() || u.contains("openlake.meridian.online"));
+        let rerun = crate::run::has_run_on_earlier_day(dir, finished.record.as_deref());
+
+        self.telemetry.record(UsageEvent::ProtocolRun {
+            outcome,
+            failing_operator,
+            failure_kind,
+            reads_remote,
+            reads_open_lake,
+            rerun,
+        });
     }
 
     /// **Ask once whether to make Brightfield the default app**, at this window's first free
@@ -17482,7 +20804,11 @@ impl MeridianApp {
                 .find(|(was, _)| was == open || open.canonicalize().ok().as_ref() == Some(was))
                 .map(|(_, now)| now.clone());
             if let Some(now) = moved_to {
-                self.open_protocol_path(ctx, &now.to_string_lossy());
+                self.open_protocol_path_with(
+                    ctx,
+                    &now.to_string_lossy(),
+                    ProtocolOpenTelemetry::Internal,
+                );
             }
         }
         self.forget_door_listing();
@@ -17673,15 +20999,19 @@ impl MeridianApp {
     ///
     /// Its entry keeps the way its grid was reading and where it sat, which the window that held
     /// another document before this one has no say in. With `restore`, for a Protocol that opens
-    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does; the
-    /// model pane, which shows no grid, leaves the window's own alone.
+    /// on its grid, the window takes those settings on as [`Self::open_protocol_path`] does;
+    /// without `restore` (for an empty Protocol or the model pane, which shows no grid),
+    /// [`Self::adopt_boot`] has already reset the window's grid view state to defaults when
+    /// `opened_id` is `None`, leaving the defaults in place.
     fn remember_own_protocol(&mut self, dir: &std::path::Path, restore: bool) {
         let id = remembered_id(&dir.join(arc::spec::MANIFEST_FILENAME).to_string_lossy());
-        let grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
-        let grid_spot = self.layout.live().grid_spot_of(&id).unwrap_or_default();
+        let (grid_layout, grid_sort, grid_scale) = read_grid_view(self.layout.live(), &id);
         if restore {
             self.grid_layout = grid_layout;
-            self.set_grid_spot(grid_spot);
+            self.grid_sort = grid_sort;
+            self.grid_scale = grid_scale;
+            self.open_doc_id = Some(id.clone());
+            self.split_open = true;
         }
         let run = crate::door_tree::run_state(dir);
         // And what the next launch reopens, as it was last saved.
@@ -17691,7 +21021,8 @@ impl MeridianApp {
             &display_name(dir),
             run,
             grid_layout,
-            grid_spot,
+            grid_sort,
+            grid_scale,
             now_secs(),
         );
     }
@@ -17784,7 +21115,11 @@ impl MeridianApp {
                 if let Some(canonical) = canonical.filter(|c| *c != dir) {
                     layout.repoint(&canonical, &new);
                 }
-                self.open_protocol_path(ctx, &new.to_string_lossy());
+                self.open_protocol_path_with(
+                    ctx,
+                    &new.to_string_lossy(),
+                    ProtocolOpenTelemetry::Internal,
+                );
                 let said = match to {
                     Move::Rename(_) => format!("Renamed to {}", display_name(&new)),
                     Move::Relocate(_) => format!("Moved to {}", new.display()),
@@ -17804,9 +21139,19 @@ impl MeridianApp {
         ctx: &egui::Context,
         dir: &std::path::Path,
         runner: crate::run::Runner,
+        telemetry: ProtocolOpenTelemetry,
     ) {
         match crate::own_files::reopen(dir, &runner) {
-            Ok(protocol) => self.open_model_pane(ctx, protocol, runner, false),
+            Ok(protocol) => {
+                let record_open = match telemetry {
+                    ProtocolOpenTelemetry::User(how) => {
+                        self.telemetry_open_how = how;
+                        true
+                    }
+                    ProtocolOpenTelemetry::Internal => false,
+                };
+                self.open_model_pane_with(ctx, protocol, runner, false, record_open);
+            }
             Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
         }
     }
@@ -17816,7 +21161,7 @@ impl MeridianApp {
     pub fn pending_open(&self) -> Option<&str> {
         self.pending_open
             .as_ref()
-            .and_then(|paths| paths.first())
+            .and_then(|(paths, _)| paths.first())
             .and_then(|path| path.to_str())
     }
 
@@ -17838,6 +21183,17 @@ impl MeridianApp {
         runner: crate::run::Runner,
         full_pass: bool,
     ) {
+        self.open_model_pane_with(ctx, protocol, runner, full_pass, true);
+    }
+
+    fn open_model_pane_with(
+        &mut self,
+        ctx: &egui::Context,
+        protocol: crate::own_files::OwnProtocol,
+        runner: crate::run::Runner,
+        full_pass: bool,
+        record_open: bool,
+    ) {
         self.restricted = None;
         let dir = protocol.dir.clone();
         let discoverer = crate::discovery::Dovetail::new(&runner);
@@ -17857,6 +21213,7 @@ impl MeridianApp {
         self.notifications
             .dismiss(NotificationId::new("open-data-file"));
         self.adopt_boot(Boot::empty());
+        let first_source = doc.protocol.sources.tables.first().map(|t| t.file.clone());
         let tables = doc.protocol.sources.tables.len();
         self.model = Some(ModelDoc {
             doc,
@@ -17865,9 +21222,16 @@ impl MeridianApp {
             last_run: None,
             last_run_said: None,
             grid_table: None,
+            grid_join: None,
+            places: crate::spine::OpenPlaces::default(),
             spine: None,
         });
         self.remember_own_protocol(&dir, false);
+        if record_open {
+            if let Some(src) = first_source {
+                self.record_telemetry_file_opened(&src);
+            }
+        }
         self.toasts.push(Toast::new(
             Severity::Success,
             format!(
@@ -17999,11 +21363,22 @@ impl MeridianApp {
                 // not adopted, so a Save replaces it with what is shown, keeping its text as a
                 // version, and nothing is placed into it.
                 let chart = opened.protocol.chart_file();
-                let unread = Boot::read_saved_chart(&mut opened).err();
+                let unread = Boot::read_saved_chart_tried(&mut opened).err();
                 self.adopt_boot(Boot::of_opened_file(opened));
+                let id = remembered_id(
+                    &model
+                        .doc
+                        .protocol
+                        .dir
+                        .join(arc::spec::MANIFEST_FILENAME)
+                        .to_string_lossy(),
+                );
+                self.restore_grid_view(&id);
                 let unread_banner = NotificationId::new("model-grid-chart-unread");
                 match unread {
-                    Some(e) => {
+                    Some((tried, e)) => {
+                        // A Save writes `chart`; the file that would not read may be the older
+                        // `panels/` one, and the banner names that.
                         self.charts.doc.set_unread_chart(chart.clone());
                         self.notifications.raise(
                             Notification::new(
@@ -18015,7 +21390,7 @@ impl MeridianApp {
                                 "{} could not be read, so these rows show their generated \
                                  dashboard. Saving replaces it; the old chart is kept in \
                                  Versions. {e}",
-                                chart.display()
+                                tried.display()
                             )),
                         );
                     }
@@ -18035,6 +21410,12 @@ impl MeridianApp {
                 model.grid_table = match target {
                     brightfield_render::model_scene::Selection::Dataset(name) => Some(name.clone()),
                     brightfield_render::model_scene::Selection::Relationship(_) => None,
+                };
+                model.grid_join = match target {
+                    brightfield_render::model_scene::Selection::Dataset(_) => None,
+                    brightfield_render::model_scene::Selection::Relationship(name) => {
+                        Some(name.clone())
+                    }
                 };
                 model.in_grid = Some(showing);
                 self.model = Some(model);
@@ -18081,6 +21462,7 @@ impl MeridianApp {
         self.adopt_boot(Boot::empty());
         model.in_grid = None;
         model.grid_table = None;
+        model.grid_join = None;
         model.doc.forget_raster();
         self.model = Some(model);
         true
@@ -18163,7 +21545,9 @@ impl MeridianApp {
         if let Some(dir) = self.own_protocol.as_ref().map(|p| p.dir.clone()) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
                 Some(runner) => match crate::data_file::reload_one_table(&dir, &runner) {
-                    Ok((opened, protocol)) => self.adopt_one_source(ctx, opened, protocol),
+                    Ok((opened, protocol)) => {
+                        self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
+                    }
                     Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
                 },
                 None => self.say_open_failed(
@@ -18174,7 +21558,17 @@ impl MeridianApp {
             }
             return;
         }
+        let preserved = (
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            self.open_doc_id.clone(),
+        );
         self.open_data_file(ctx, &path.to_string_lossy());
+        self.grid_layout = preserved.0;
+        self.grid_sort = preserved.1;
+        self.grid_scale = preserved.2;
+        self.open_doc_id = preserved.3;
     }
 
     /// Write `source`'s declaration where Save and Run write it, and answer its manifest's path.
@@ -18247,6 +21641,21 @@ impl MeridianApp {
             return Some(saved);
         }
         let banner = NotificationId::new("save-protocol");
+        // Edits over a node the window moved to would be written as the chart
+        // and steps of the table the Protocol opened as, so they are not
+        // saved. A draft's or a saved chart's edits go into a file of its own,
+        // so they are saved over a moved node too, while nothing else is held.
+        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
+        if self.charts.doc.has_unsaved_work() && !own_file_alone {
+            if let Some(why) = self.moved_save_refusal() {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Warning, "These edits were not saved")
+                        .body(why.clone()),
+                );
+                ctx.request_repaint();
+                return Some(Err(why));
+            }
+        }
         let source = self.protocol.doc.model.source()?.clone();
         let written = self
             .write_source(&source)
@@ -18260,12 +21669,15 @@ impl MeridianApp {
                 // `path` is spelled against this process's working
                 // directory — relative when the data file was opened by a
                 // relative path — and the next launch starts in another.
+                let id = remembered_id(&path.to_string_lossy());
+                self.open_doc_id = Some(id.clone());
                 self.layout.live_mut().remember(
-                    &remembered_id(&path.to_string_lossy()),
+                    &id,
                     &name,
                     run,
                     self.grid_layout,
-                    self.grid_spot,
+                    self.grid_sort,
+                    self.grid_scale,
                     now_secs(),
                 );
                 self.save_chart_beside_protocol(&source);
@@ -18290,7 +21702,12 @@ impl MeridianApp {
                 let name = self.protocol.doc.model.protocol.clone();
                 self.toasts
                     .push(Toast::new(Severity::Success, format!("Saved {name}")));
-                Ok(path)
+                // A picked draft goes to its own file once the Protocol it is a
+                // chart of is on disk.
+                match self.save_draft(ctx) {
+                    Some(Err(why)) => Err(why),
+                    _ => Ok(path),
+                }
             }
             Err(refused) => {
                 let (title, why) = match refused {
@@ -18595,6 +22012,21 @@ impl MeridianApp {
             .steps
             .iter()
             .find(|s| s.name.to_lowercase() == label)?;
+        if !model.is_typed(&step.name) {
+            if let Some(source) = model.source() {
+                let confined = self.restricted.is_some() || self.held_untrusted().is_some();
+                let keep = self.moved_rows().map(|(path, _)| path);
+                if self.table_sessions.has_run_table(
+                    &source.dir,
+                    &step.name,
+                    confined,
+                    self.run_in_progress(),
+                    keep,
+                ) {
+                    return None;
+                }
+            }
+        }
         // The steps the step reads, and theirs, back to the load, in the
         // order the manifest makes them.
         let chain = self.chain_over_model_tables(
@@ -18660,17 +22092,15 @@ impl MeridianApp {
                     })
                     .map(|step| step.name.clone());
                 self.protocol.doc.open(inputs);
+                self.bump_step_values_revision();
+                self.hold_moved_node(false);
                 if let Some(newest) = newest {
                     self.protocol.doc.model.select_step_table(&newest);
                 }
                 self.apply_rail_defaults();
                 self.say_folder_refused();
                 self.say_refused(Ask::Not);
-                wire_columns(
-                    &mut self.charts.doc,
-                    &self.protocol.doc.model,
-                    &self.charts.inspector_table,
-                );
+                self.wire_chart_columns();
             }
             Err(e) => eprintln!("the saved Protocol could not be taken on: {e}"),
         }
@@ -18684,6 +22114,16 @@ impl MeridianApp {
     /// failure's words rather than stacking beside them, and a Save that
     /// writes the chart takes it down.
     fn save_chart_beside_protocol(&mut self, source: &crate::one_step::OneStepProtocol) {
+        // A saved chart read from its own file is saved into that file.
+        if self.save_the_saved_chart().is_some() {
+            return;
+        }
+        // The chart document holds a node the window moved to or a draft,
+        // whose chart would be written as the chart of the table the Protocol
+        // opened as: a draft is written to its own file after the Protocol.
+        if self.holds_a_moved_node() || self.charts.draft.is_some() {
+            return;
+        }
         let saved = self
             .charts
             .doc
@@ -18771,9 +22211,9 @@ impl MeridianApp {
     fn plot_under(&self, at: egui::Pos2) -> Option<usize> {
         let doc = &self.charts.doc;
         let page = doc.raster_rect?;
-        let by = crate::app::page_offset(doc.pane_views, page, None, Some(at))?;
+        let by = doc.page_offset_at(page, None, Some(at))?;
         let moved = page.translate(by);
-        if !moved.contains(at) {
+        if !moved.expand(0.5).contains(at) {
             return None;
         }
         let local = at - moved.min;
@@ -18851,13 +22291,437 @@ impl MeridianApp {
             ));
         } else {
             let (dir, stem) = self.picture_destination(plot);
-            if let Some(into) = self.pictures_dir.clone() {
+            if let Some(into) = self.exports_dir.clone() {
                 self.save_picture(ctx, &image, &into.join(format!("{stem}.png")));
             } else {
                 self.picture_to_save = Some(PictureToSave { image, dir, stem });
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Save the focused table's whole output from the last run's database as
+    /// Excel or CSV, raising the save panel in the Protocol's `exports/`
+    /// folder (or writing straight into [`Self::exports_dir`] in headless
+    /// tests). Refuses with the verb's declared sentence when no table is in
+    /// focus, the node has not run, or an Excel export exceeds the sheet limit.
+    fn save_node_rows(
+        &mut self,
+        ctx: &egui::Context,
+        longname: &str,
+        format: crate::export::DataFormat,
+    ) {
+        let focus = self.node_in_focus();
+        let Some(table_node) = focus.as_ref().and_then(|f| f.table()).cloned() else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Selected(brightfield_keys::Selected::NodeRows),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        // Exporting runs `COPY (SELECT * FROM <table>)` in DuckDB (and may
+        // load the `excel` extension), so an untrusted or restricted Protocol
+        // is refused before touching its database.
+        if self.restricted.is_some() || self.held_untrusted().is_some() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        }
+        let target = self
+            .held_protocol_dir()
+            .filter(|_| self.protocol.doc.model.node_has_run(&table_node))
+            .and_then(|dir| {
+                let manifest = arc::spec::Manifest::load(&dir).ok()?;
+                let db = crate::node_rows::run_database(&dir, &manifest)?;
+                Some((dir, db))
+            });
+        let Some((dir, db)) = target else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    longname,
+                    brightfield_keys::Need::Condition(brightfield_keys::Condition::NodeRun),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        let table = self.protocol.doc.model.node_label(&table_node).to_string();
+        if format == crate::export::DataFormat::Xlsx {
+            if let Some(rows) = self
+                .protocol
+                .doc
+                .model
+                .node_row_count(&table_node)
+                .filter(|&rows| !crate::export::fits_a_sheet(rows))
+            {
+                self.toasts.push(Toast::new(
+                    Severity::Info,
+                    format!(
+                        "{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."
+                    ),
+                ));
+                ctx.request_repaint();
+                return;
+            }
+        }
+        let file_name = rows_file_name(&table, format);
+        if let Some(into) = self.exports_dir.clone() {
+            self.save_rows(ctx, &db, &table, format, &into.join(&file_name));
+        } else {
+            self.rows_to_save = Some(RowsToSave {
+                db,
+                table,
+                format,
+                dir: Some(crate::chart_picture::exports_dir(&dir)),
+                file_name,
+            });
+        }
+        ctx.request_repaint();
+    }
+
+    /// Write `table` from `db` to `path` in `format` and say where it went, or
+    /// why not.
+    fn save_rows(
+        &mut self,
+        ctx: &egui::Context,
+        db: &Path,
+        table: &str,
+        format: crate::export::DataFormat,
+        path: &Path,
+    ) {
+        if self
+            .gone_protocol_dir()
+            .is_some_and(|gone| path.starts_with(&gone))
+        {
+            self.say_if_the_folder_is_gone(ctx);
+            return;
+        }
+        let written = crate::export::export_table(db, table, format, path);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.toasts.push(match written {
+            Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
+            Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
+        });
+        ctx.request_repaint();
+    }
+
+    /// Open the Share menu below the title band's Share button. On the front
+    /// door there is no Protocol to share, and it says so. Another overlay up
+    /// keeps the modal slot; the menu opens once it is gone. Answers whether
+    /// the menu is open.
+    fn open_share_menu(&mut self, ctx: &egui::Context) -> bool {
+        if self.front_door_is_live() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    crate::share_menu::SHARE,
+                    brightfield_keys::Need::Selected(brightfield_keys::Selected::Protocol),
+                ),
+            ));
+            ctx.request_repaint();
+            return false;
+        }
+        if self.overlay.is_none() {
+            self.overlay = Some(Overlay::ShareMenu(crate::share_menu::ShareMenu::default()));
+        }
+        ctx.request_repaint();
+        matches!(self.overlay, Some(Overlay::ShareMenu(_)))
+    }
+
+    /// Draw the open Share menu below the Share button and read its keys: the
+    /// arrows walk its rows, Enter takes the row under the cursor, and Escape
+    /// or a press outside it closes it. Each row is read through
+    /// [`crate::ribbon::ribbon_views`], as the ribbon reads its commands, so a
+    /// row that cannot act is greyed with its sentence. Answers the verb taken.
+    fn share_menu_ui(
+        &mut self,
+        ctx: &egui::Context,
+        menu: &mut crate::share_menu::ShareMenu,
+    ) -> meridian_egui::PopoverResponse<Option<&'static str>> {
+        use crate::share_menu::{groups, menu_label, sections, ShareSection};
+        let mut situation = self.situation();
+        // On the panel grid no tile is open and there is no chart to draw, but
+        // the picture is what the grid is there to hand over: its rows stay,
+        // greyed with the sentence that says how to reach one.
+        if self.tiles.as_ref().is_some_and(|t| t.selected().is_none()) {
+            situation.instead.push((
+                brightfield_keys::Need::Selected(brightfield_keys::Selected::Chart),
+                crate::share_menu::OPEN_A_TILE.to_owned(),
+            ));
+        }
+        let shown_sections = sections(&situation);
+        let views = crate::ribbon::ribbon_views(
+            &groups(&shown_sections),
+            &situation,
+            self.dispatch_context(),
+            brightfield_keys::KeyPlatform::host(),
+        );
+        // Each section's quiet heading names what it shares.
+        let headings: Vec<String> = shown_sections
+            .iter()
+            .map(|section| match section {
+                ShareSection::Picture => self
+                    .charts
+                    .doc
+                    .composed
+                    .title
+                    .clone()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "Chart".to_owned()),
+                ShareSection::Rows => self
+                    .node_in_focus()
+                    .and_then(|focus| {
+                        focus
+                            .table()
+                            .map(|node| self.protocol.doc.model.node_label(node).to_owned())
+                    })
+                    .unwrap_or_else(|| "Table".to_owned()),
+                ShareSection::Protocol => self
+                    .held_protocol_dir()
+                    .map_or_else(|| self.title(), |dir| display_name(&dir)),
+            })
+            .collect();
+        let count: usize = views.iter().map(Vec::len).sum();
+        let (down, up, enter) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+        if down {
+            menu.step(false, count);
+        }
+        if up {
+            menu.step(true, count);
+        }
+        let cursor = menu.cursor;
+        // The cursor row's sentence shows once the keys have walked to it, so
+        // a menu that opens on a greyed row is not covered by its reason.
+        let walked = menu.walked;
+        let anchor = self.share_rect.or(self.run_rect).unwrap_or_else(|| {
+            let screen = ctx.content_rect();
+            egui::Rect::from_min_size(
+                egui::pos2(screen.right() - 1.0, screen.top()),
+                egui::vec2(1.0, 1.0),
+            )
+        });
+        let sem = semantic(self.mode.is_dark());
+        let mut drawn = Vec::with_capacity(count);
+        let mut reason: Option<(egui::Rect, String, Option<String>)> = None;
+        let shown = meridian_egui::Popover::show_menu(
+            ctx,
+            "bf-share-menu",
+            anchor,
+            meridian_egui::Anchor::Below,
+            |ui| {
+                let mut picked = None;
+                let mut at = 0;
+                for (index, (heading, rows)) in headings.iter().zip(&views).enumerate() {
+                    if index > 0 {
+                        meridian_egui::menu_separator(ui);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(spacing::SPACE_4);
+                        ui.label(
+                            egui::RichText::new(heading)
+                                .font(crate::protocol::caption_font())
+                                .color(chrome::colour(sem.text.muted)),
+                        );
+                    });
+                    for view in rows {
+                        let label = menu_label(view.longname, &view.label);
+                        let mut item = meridian_egui::MenuItem::new(&label).cursor(cursor == at);
+                        if let Some(key) = view.keycap.as_deref() {
+                            item = item.keystroke(key);
+                        }
+                        if let Some(sentence) = view.unavailable.as_deref() {
+                            item = item.unavailable(sentence);
+                        }
+                        let response = meridian_egui::menu_item(ui, item);
+                        drawn.push((view.longname, response.response.rect));
+                        let available = view.unavailable.is_none();
+                        if response.clicked || (enter && cursor == at && available) {
+                            picked = Some(view.longname);
+                        }
+                        if let Some(sentence) = view.unavailable.as_ref() {
+                            let pointed = response.pointed_unavailable;
+                            if pointed.is_some() || (walked && cursor == at && reason.is_none()) {
+                                reason = Some((
+                                    pointed.unwrap_or(response.response.rect),
+                                    sentence.clone(),
+                                    view.keycap.clone(),
+                                ));
+                            }
+                        }
+                        at += 1;
+                    }
+                }
+                picked
+            },
+        );
+        if let Some((anchor, sentence, key)) = reason {
+            let _ = meridian_egui::Popover::show_reason(
+                ctx,
+                "bf-share-menu-reason",
+                anchor,
+                &sentence,
+                key.as_deref(),
+            );
+        }
+        self.share_menu_drawn = drawn;
+        shown
+    }
+
+    /// Open the Save a copy to share dialog over the open Protocol folder.
+    fn open_share_dialog(&mut self, ctx: &egui::Context) {
+        if self.front_door_is_live() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                declared_sentence(
+                    SHARE_PROTOCOL,
+                    brightfield_keys::Need::Selected(brightfield_keys::Selected::Protocol),
+                ),
+            ));
+            ctx.request_repaint();
+            return;
+        }
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return;
+        }
+        let Some(dir) = self.held_protocol_dir() else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "Open a Protocol folder to share it.",
+            ));
+            ctx.request_repaint();
+            return;
+        };
+        let plan = match crate::share_protocol::plan(&dir) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.toasts.push(Toast::new(
+                    Severity::Warning,
+                    format!("Could not prepare Protocol to share: {err}"),
+                ));
+                ctx.request_repaint();
+                return;
+            }
+        };
+        let run_state = self.share_run_state(&dir);
+        self.overlay = Some(Overlay::ShareProtocol(Box::new(
+            crate::share_dialog::ShareDialogState {
+                dir,
+                plan,
+                run_state,
+                bring_in_error: None,
+            },
+        )));
+        ctx.request_repaint();
+    }
+
+    /// Re-read the open Share dialog's plan and run state after `bring_in` or
+    /// after a Protocol run lands in `dir`.
+    fn refresh_share_dialog(&mut self, dir: &Path) {
+        let same_dir = matches!(
+            self.overlay.as_ref(),
+            Some(Overlay::ShareProtocol(state)) if state.dir == dir
+        );
+        if !same_dir {
+            return;
+        }
+        let run_state = self.share_run_state(dir);
+        let refreshed_plan = crate::share_protocol::plan(dir);
+        if let Some(Overlay::ShareProtocol(state)) = self.overlay.as_mut() {
+            state.run_state = run_state;
+            match refreshed_plan {
+                Ok(plan) => state.plan = plan,
+                Err(err) => state.bring_in_error = Some(err),
+            }
+        }
+    }
+
+    /// Bring small outside files into the Protocol folder and start a fresh run
+    /// so the Protocol and its archive read the same relative sources.
+    fn bring_in_for_share(&mut self, ctx: &egui::Context, dir: &Path, files: &[PathBuf]) {
+        if self.run_is_refused(ctx) {
+            return;
+        }
+        match crate::share_protocol::bring_in(dir, files) {
+            Ok(_) => {
+                if let Ok(sources) = crate::own_files::read_sources(dir) {
+                    if let Some(own) = self.own_protocol.as_mut().filter(|o| o.dir == dir) {
+                        own.sources = sources.clone();
+                    }
+                    if let Some(model) = self.model.as_mut().filter(|m| m.doc.protocol.dir == dir) {
+                        model.doc.protocol.sources = sources;
+                    }
+                }
+                if let Some(Overlay::ShareProtocol(state)) = self.overlay.as_mut() {
+                    state.bring_in_error = None;
+                }
+                let _ = self.run_protocol(ctx);
+                self.refresh_share_dialog(dir);
+            }
+            Err(err) => {
+                if let Some(Overlay::ShareProtocol(state)) = self.overlay.as_mut() {
+                    state.bring_in_error = Some(err);
+                }
+                self.refresh_share_dialog(dir);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Write the Protocol archive for `dir` to `path` and toast the outcome.
+    fn save_protocol_archive(&mut self, ctx: &egui::Context, dir: &Path, path: &Path) {
+        if self
+            .gone_protocol_dir()
+            .is_some_and(|gone| path.starts_with(&gone))
+        {
+            self.say_if_the_folder_is_gone(ctx);
+            return;
+        }
+        let written = crate::share_protocol::write_archive(dir, path);
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.toasts.push(match written {
+            Ok(_) => Toast::new(Severity::Success, format!("Saved {name}")),
+            Err(e) => Toast::new(Severity::Error, format!("Could not save {name}: {e}")),
+        });
+        ctx.request_repaint();
+    }
+
+    /// Current run freshness of `dir` for the Share dialog: non-current if any
+    /// unsaved work or refusal stands in the window, or if the newest finished
+    /// whole run on disk no longer matches the manifest or any SQL step file.
+    fn share_run_state(&self, dir: &Path) -> RunState {
+        if !self.refused.is_empty() {
+            return RunState::Failed;
+        }
+        if !self.charts.doc.pending_in_order().is_empty()
+            || !self.charts.doc.typed_steps().is_empty()
+            || self.protocol.doc.model.has_stale_edits()
+        {
+            return RunState::StaleOwnEdit;
+        }
+        protocol_run_state_on_disk(dir)
     }
 
     /// Write an exported picture to `path` and say where it went, or why not.
@@ -18882,6 +22746,10 @@ impl MeridianApp {
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
+        if written.is_ok() {
+            self.telemetry
+                .record(crate::telemetry::events::UsageEvent::ChartExported);
+        }
         self.toasts.push(match written {
             Ok(()) => Toast::new(Severity::Success, format!("Exported {name}")),
             Err(e) => Toast::new(Severity::Error, format!("Could not export {name}: {e}")),
@@ -19017,7 +22885,7 @@ impl MeridianApp {
                 if let Some(tiles) = self.tiles.as_mut() {
                     tiles.select(Some(index));
                 }
-                self.documents_changed();
+                self.documents_changed_within();
                 true
             }
             Err(e) => {
@@ -19054,7 +22922,7 @@ impl MeridianApp {
         if moved {
             self.refresh_agent_protocol();
         }
-        self.documents_changed();
+        self.documents_changed_within();
         true
     }
 
@@ -19096,6 +22964,7 @@ impl MeridianApp {
             return;
         };
         self.protocol.doc.open(agent_protocol_inputs(&dir));
+        self.bump_step_values_revision();
     }
 
     /// [`Self::run_protocol`] over a Protocol whose panels the window holds
@@ -19130,6 +22999,7 @@ impl MeridianApp {
             return false;
         };
         self.notifications.dismiss(banner);
+        self.protocol.doc.model.begin_run_log();
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
@@ -19140,6 +23010,8 @@ impl MeridianApp {
             shipped: false,
             stream: None,
             earlier,
+            reported: BTreeSet::new(),
+            step_lines: Vec::new(),
         });
         ctx.request_repaint();
         true
@@ -19170,73 +23042,7 @@ impl MeridianApp {
     /// started one, and when one was already running for this document — a
     /// second press while it runs is the same press.
     pub fn run_protocol(&mut self, ctx: &egui::Context) -> bool {
-        if self.refuse_if_the_folder_is_gone(ctx) {
-            return false;
-        }
-        // A Protocol with a step this edition cannot run runs nothing in it, trusted or not: one
-        // held restricted for it, and one a Save just gave such a step.
-        let beyond = self
-            .held_protocol_dir()
-            .and_then(|dir| crate::beyond_edition::of_folder(&dir, crate::edition::current()));
-        if let Some(beyond) = beyond {
-            let body = format!(
-                "{} The full edition runs it: {}",
-                crate::beyond_edition::sentence(&beyond),
-                crate::edition::full_edition_url()
-            );
-            eprintln!("could not run the Protocol: {body}");
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(RESTRICTED_BANNER),
-                    Severity::Warning,
-                    BEYOND_EDITION_TITLE,
-                )
-                .body(body),
-            );
-            self.note_run_not_started();
-            ctx.request_repaint();
-            return false;
-        }
-        // A Protocol whose trust was taken away while it was open runs nothing either, though a
-        // draft kept it on the canvas rather than opening it again restricted.
-        if let Some(dir) = self.held_untrusted() {
-            let body = format!(
-                "You stopped trusting {}, and its steps run once it is trusted again. Open it \
-                 again and trust it from the band over its canvas.",
-                display_name(&dir)
-            );
-            eprintln!("could not run the Protocol: {body}");
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(RESTRICTED_BANNER),
-                    Severity::Warning,
-                    "This Protocol is not trusted, so it was not run",
-                )
-                .body(body),
-            );
-            self.note_run_not_started();
-            ctx.request_repaint();
-            return false;
-        }
-        // A restricted Protocol runs nothing until it is trusted.
-        if let Some(restricted) = &self.restricted {
-            let body = format!(
-                "{} came from {}, and its steps run once it is trusted. Trust it from the band \
-                 over its canvas.",
-                display_name(&restricted.dir),
-                restricted.origin
-            );
-            eprintln!("could not run the Protocol: {body}");
-            self.notifications.raise(
-                Notification::new(
-                    NotificationId::new(RESTRICTED_BANNER),
-                    Severity::Warning,
-                    "This Protocol is restricted, so it was not run",
-                )
-                .body(body),
-            );
-            self.note_run_not_started();
-            ctx.request_repaint();
+        if self.run_is_refused(ctx) {
             return false;
         }
         let Some(source) = self.protocol.doc.model.source().cloned() else {
@@ -19246,6 +23052,13 @@ impl MeridianApp {
             return self.run_panel_protocol(ctx);
         };
         if self.run_in_progress() || self.runs_folder(&source.dir) {
+            return true;
+        }
+        // A preview running in the folder writes the database this run would:
+        // the run starts when the preview lands.
+        if self.node_preview.runs_in(&source.dir) {
+            self.node_preview
+                .run_after_it(&source.dir, preview_run::DeferredRun::Run);
             return true;
         }
         let banner = NotificationId::new("run-protocol");
@@ -19272,13 +23085,138 @@ impl MeridianApp {
         if let Err(e) = recorded {
             return refused(self, e);
         }
-        let Some(runner) = self.runner.as_ref() else {
-            return refused(
-                self,
-                "this window was started without a runner to hand the run to".to_string(),
+        self.start_run(ctx, source)
+    }
+
+    /// **Run the Protocol as its folder holds it**: what *Run in full* takes
+    /// over a node whose rows are a sample, or that a sample could not show.
+    ///
+    /// [`Self::run_protocol`] writes the data file's declaration first, which a
+    /// hand-written manifest refuses, and a Protocol that fetches its sources
+    /// is one. This leaves the folder's files as they are: with no work
+    /// pending to record, its manifest is already what a run should run, so
+    /// the run starts on it as `run_protocol`'s does. Work no file holds yet would be left out
+    /// of that run, so it is refused, as a move is, until it is saved or
+    /// discarded. Answers whether a run of this document is under way.
+    pub fn run_as_it_stands(&mut self, ctx: &egui::Context) -> bool {
+        if self.run_is_refused(ctx) {
+            return false;
+        }
+        let Some(source) = self.protocol.doc.model.source().cloned() else {
+            return self.run_protocol(ctx);
+        };
+        if self.run_in_progress() || self.runs_folder(&source.dir) {
+            return true;
+        }
+        if self.node_preview.runs_in(&source.dir) {
+            self.node_preview
+                .run_after_it(&source.dir, preview_run::DeferredRun::AsItStands);
+            return true;
+        }
+        if !self.charts.doc.pending_in_order().is_empty() {
+            self.toasts
+                .push(Toast::new(Severity::Warning, RUN_IN_FULL_REFUSED));
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return false;
+        }
+        self.start_run(ctx, source)
+    }
+
+    /// Whether a run of the Protocol this window holds is refused before it
+    /// starts, whatever asked for it: its folder is gone, it has a step this
+    /// edition cannot run, or it is not trusted. Each says why in a banner.
+    fn run_is_refused(&mut self, ctx: &egui::Context) -> bool {
+        if self.refuse_if_the_folder_is_gone(ctx) {
+            return true;
+        }
+        // A Protocol with a step this edition cannot run runs nothing in it, trusted or not: one
+        // held restricted for it, and one a Save just gave such a step.
+        let beyond = self
+            .held_protocol_dir()
+            .and_then(|dir| crate::beyond_edition::of_folder(&dir, crate::edition::current()));
+        if let Some(beyond) = beyond {
+            let body = format!(
+                "{} The full edition runs it: {}",
+                crate::beyond_edition::sentence(&beyond),
+                crate::edition::full_edition_url()
             );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    BEYOND_EDITION_TITLE,
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        // A Protocol whose trust was taken away while it was open runs nothing either, though a
+        // draft kept it on the canvas rather than opening it again restricted.
+        if let Some(dir) = self.held_untrusted() {
+            let body = format!(
+                "You stopped trusting {}, and its steps run once it is trusted again. Open it \
+                 again and trust it from the band over its canvas.",
+                display_name(&dir)
+            );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    "This Protocol is not trusted, so it was not run",
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        // A restricted Protocol runs nothing until it is trusted.
+        if let Some(restricted) = &self.restricted {
+            let body = format!(
+                "{} came from {}, and its steps run once it is trusted. Trust it from the band \
+                 over its canvas.",
+                display_name(&restricted.dir),
+                restricted.origin
+            );
+            eprintln!("could not run the Protocol: {body}");
+            self.notifications.raise(
+                Notification::new(
+                    NotificationId::new(RESTRICTED_BANNER),
+                    Severity::Warning,
+                    "This Protocol is restricted, so it was not run",
+                )
+                .body(body),
+            );
+            self.note_run_not_started();
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
+
+    /// Start `runner` on `source`'s folder as it is on disk, on a worker the
+    /// private `poll_run` lands: the end of [`Self::run_protocol`] and of
+    /// [`Self::run_as_it_stands`]. Answers whether it started.
+    fn start_run(&mut self, ctx: &egui::Context, source: crate::one_step::OneStepProtocol) -> bool {
+        let banner = NotificationId::new("run-protocol");
+        let Some(runner) = self.runner.as_ref() else {
+            let body = "this window was started without a runner to hand the run to";
+            eprintln!("could not run the Protocol: {body}");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                    .body(body),
+            );
+            ctx.request_repaint();
+            return false;
         };
         self.notifications.dismiss(banner);
+        self.protocol.doc.model.begin_run_log();
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&source.dir);
         let earlier = crate::run::streams_in(&source.dir);
@@ -19289,6 +23227,8 @@ impl MeridianApp {
             shipped: false,
             stream: None,
             earlier,
+            reported: BTreeSet::new(),
+            step_lines: Vec::new(),
         });
         ctx.request_repaint();
         true
@@ -19355,7 +23295,9 @@ impl MeridianApp {
             );
         }
         self.note_run_refusal(&finished);
+        self.record_telemetry_protocol_run(&dir, &finished);
         self.toasts.push(Toast::new(severity, said));
+        self.refresh_share_dialog(&dir);
         ctx.request_repaint();
         landed
     }
@@ -19536,21 +23478,42 @@ impl MeridianApp {
     /// so the strip, the spine's step row and the Log and Quality panes read
     /// the record exactly as they will on the next launch. Only the protocol
     /// document is replaced — the chart half, the rails' collapsed state and
-    /// the grid's spot are the reader's and stay where they were — and the
+    /// whether the split is open are the reader's and stay where they were — and the
     /// run's log is kept on the new model for the session.
     fn poll_run(&mut self, ctx: &egui::Context) {
-        for pending in &mut self.running {
-            follow_stream(pending);
+        let mut stream_updated = false;
+        for idx in 0..self.running.len() {
+            if follow_stream(&mut self.running[idx]) {
+                stream_updated = true;
+            }
+            if self.holds_protocol(self.running[idx].run.dir(), &self.running[idx].protocol) {
+                let have = self.protocol.doc.model.step_lines().len();
+                let total = self.running[idx].step_lines.len();
+                if have < total {
+                    let fresh: Vec<String> = self.running[idx].step_lines[have..].to_vec();
+                    for line in fresh {
+                        self.protocol.doc.model.push_step_line(line);
+                    }
+                    stream_updated = true;
+                }
+            }
+        }
+        if stream_updated {
+            ctx.request_repaint();
         }
         let mut at = 0;
         while at < self.running.len() {
             match self.running[at].run.take() {
                 Some(finished) => {
-                    let pending = self.running.remove(at);
+                    let mut pending = self.running.remove(at);
+                    follow_stream(&mut pending);
                     self.land_run(ctx, pending, finished);
                 }
                 None => at += 1,
             }
+        }
+        if !self.running.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -19565,7 +23528,10 @@ impl MeridianApp {
     ) {
         // A run wrote a record, so the door reads its rows' run states again.
         self.door_runs.clear();
+        // A run may have written or updated inputs that operator bounds count.
+        self.bump_step_values_revision();
         let dir = pending.run.dir().to_path_buf();
+        self.record_telemetry_protocol_run(&dir, &finished);
         let protocol = pending.protocol;
         let shipped = pending.shipped;
         let landing = self.landing.take_if(|landing| landing.dir == dir);
@@ -19583,6 +23549,9 @@ impl MeridianApp {
         }
         if let Some(landing) = landing {
             self.land_shipped_run(ctx, landing, &finished);
+            if self.holds_protocol(&dir, &protocol) {
+                self.settle_console_log(pending.step_lines, &finished);
+            }
             // After the landing, which may have gone back to the door and so taken down the
             // banners of the document it left, or read the start's models again.
             self.say_refused(Ask::Now);
@@ -19598,6 +23567,7 @@ impl MeridianApp {
             }
             // A run landed, so the run records the rails read have moved.
             self.refresh_agent_protocol();
+            self.settle_console_log(pending.step_lines, &finished);
             // The refresh read the models again, so their refusals are read again too.
             self.say_refused(Ask::Now);
             self.note_run_refusal(&finished);
@@ -19613,6 +23583,7 @@ impl MeridianApp {
                         .body(finished.log.trim().to_string()),
                 );
             }
+            self.refresh_share_dialog(&dir);
             ctx.request_repaint();
             return;
         }
@@ -19623,13 +23594,17 @@ impl MeridianApp {
         match source.inputs_with_typed(self.charts.doc.typed_steps()) {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
+                // What the folder holds has changed, so a node whose preview
+                // failed or made no rows is asked for again.
+                self.node_preview.run_landed();
+                let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
+                self.table_sessions.drop_except(keep.as_deref());
+                self.sync_table_sessions_type_source();
+                self.hold_moved_node(true);
+                self.read_run_table_again();
                 self.say_folder_refused();
                 self.say_refused(Ask::Now);
-                wire_columns(
-                    &mut self.charts.doc,
-                    &self.protocol.doc.model,
-                    &self.charts.inspector_table,
-                );
+                self.wire_chart_columns();
             }
             Err(e) => eprintln!("the Protocol could not be rebuilt after its run: {e}"),
         }
@@ -19660,8 +23635,26 @@ impl MeridianApp {
         // The Protocol was laid out again above, which read its refused models afresh, so the
         // run's own refusal is noted again on top of them.
         self.note_run_refusal(&finished);
-        self.protocol.doc.model.set_run_log(finished.log);
+        self.settle_console_log(pending.step_lines, &finished);
+        self.refresh_share_dialog(&dir);
         ctx.request_repaint();
+    }
+
+    /// Put a finished run's live step lines ahead of its captured output on
+    /// the currently held Protocol model, ending the live streaming state.
+    fn settle_console_log(&mut self, step_lines: Vec<String>, finished: &crate::run::Finished) {
+        self.protocol.doc.model.clear_step_lines();
+        for line in step_lines {
+            self.protocol.doc.model.push_step_line(line);
+        }
+        if finished.record.is_none() {
+            self.protocol
+                .doc
+                .model
+                .set_unrecorded_run_log(finished.log.clone());
+        } else {
+            self.protocol.doc.model.set_run_log(finished.log.clone());
+        }
     }
 
     /// Land a shipped Protocol start whose run has finished: on a success, its
@@ -19747,7 +23740,8 @@ impl MeridianApp {
             .to_string_lossy()
             .into_owned();
         let banner = NotificationId::new("open-protocol");
-        let mut inputs = match load_protocol_offline(&spec) {
+        let duckdb = crate::run::reading_duckdb();
+        let inputs = match crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref()) {
             Ok(inputs) => inputs,
             Err(e) => {
                 eprintln!("could not open {spec}: {e}");
@@ -19759,9 +23753,6 @@ impl MeridianApp {
                 return;
             }
         };
-        if let Ok(manifest) = arc::spec::Manifest::load(&dir) {
-            inputs.adopt_newest_run(&dir, &manifest.name);
-        }
         let flow = self.protocol.doc.model.flow();
         let count = crate::protocol_panels::panel_count(&dir);
         let boot = if count > 0 {
@@ -19805,12 +23796,14 @@ impl MeridianApp {
         let name = self.protocol.doc.model.protocol.clone();
         let run = self.recorded_run_state();
         let id = remembered_id(&spec);
+        self.restore_grid_view(&id);
         self.layout.live_mut().remember(
             &id,
             &name,
             run,
             self.grid_layout,
-            self.grid_spot,
+            self.grid_sort,
+            self.grid_scale,
             now_secs(),
         );
         let opened = if beyond.is_some() {
@@ -20013,6 +24006,35 @@ impl MeridianApp {
     /// banner and changes nothing, exactly as a data file that will not read
     /// does.
     pub fn open_protocol_path(&mut self, ctx: &egui::Context, path: &str) {
+        let how = std::mem::replace(
+            &mut self.telemetry_open_how,
+            crate::telemetry::events::OpenHow::Finder,
+        );
+        self.open_protocol_path_with(ctx, path, ProtocolOpenTelemetry::User(how));
+    }
+
+    fn open_protocol_path_with(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        telemetry: ProtocolOpenTelemetry,
+    ) {
+        self.open_protocol_path_then(ctx, path, telemetry, None);
+    }
+
+    /// [`Self::open_protocol_path`], with the read of a Protocol's data file and chart on a
+    /// worker when `then` is given and [`Self::opening_protocols_on_a_worker`] is on. Answers
+    /// whether the open is under way there: the caller then leaves what it does after an open to
+    /// `then`, which [`Self::poll_opening`] carries out once the open lands. Everything decided
+    /// before that read is decided here, on the calling thread: grants, trust, a move in the
+    /// Finder, and a Protocol of the analyst's own files, which opens before this returns.
+    fn open_protocol_path_then(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        telemetry: ProtocolOpenTelemetry,
+        then: Option<AfterOpen>,
+    ) -> bool {
         let named = std::path::Path::new(path);
         // In the managed edition a Protocol whose folder, or a source folder it reads, is not
         // granted is asked for, from Recents or the door, and reported at a launch's restore: it
@@ -20021,9 +24043,9 @@ impl MeridianApp {
             ctx,
             &[named.to_path_buf()],
             crate::ask_grant::why_open,
-            GrantThen::Protocol(path.to_string()),
+            GrantThen::Protocol(path.to_string(), telemetry),
         ) {
-            return;
+            return false;
         }
         // A Protocol nobody trusted opens restricted, whatever shape it has and wherever it sits:
         // trust is a record in the store ([`crate::trust`]), not read from the folder
@@ -20035,7 +24057,7 @@ impl MeridianApp {
             let beyond = crate::beyond_edition::of_folder(&dir, crate::edition::current());
             if beyond.is_some() || !store.is_trusted(&dir) {
                 self.open_restricted(ctx, &dir, beyond);
-                return;
+                return false;
             }
             if let Err(e) = store.follow(&dir) {
                 eprintln!(
@@ -20076,36 +24098,240 @@ impl MeridianApp {
             };
             let said = format!("Opened {}", display_name(&protocol.dir));
             self.adopt_empty_protocol(ctx, protocol, said);
-            return;
+            return false;
         }
         // An own-files Protocol opens into the model pane over the model its folder holds.
         if let Some(dir) = crate::own_files::own_protocol_dir(std::path::Path::new(path)) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
-                Some(runner) => self.reopen_model_pane(ctx, &dir, runner),
+                Some(runner) => self.reopen_model_pane(ctx, &dir, runner, telemetry),
                 None => self.say_open_failed(
                     ctx,
                     path,
                     "no runner to run its Protocol with".to_string(),
                 ),
             }
-            return;
+            return false;
         }
         // An own-files Protocol of one source opens on its table's grid and dashboard.
         if let Some(dir) = crate::own_files::one_source_protocol_dir(std::path::Path::new(path)) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
-                Some(runner) => self.reopen_one_source(ctx, &dir, &runner),
+                Some(runner) => self.reopen_one_source(ctx, &dir, &runner, telemetry),
                 None => self.say_open_failed(
                     ctx,
                     path,
                     "no runner to run its Protocol with".to_string(),
                 ),
             }
+            return false;
+        }
+        let flow = self.protocol.doc.model.flow();
+        // An open over unsaved work is one the analyst has just agreed to, by the close question,
+        // and it replaces that work in this frame: on a worker, an edit made while it read would
+        // be replaced with it, unasked and unkept. So a worker's open begins over saved work, and
+        // unsaved work it lands over was made since ([`Self::poll_opening`]).
+        if let Some(then) = then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark())
+        {
+            self.begin_opening(ctx, path, flow, telemetry, then);
+            return true;
+        }
+        let opened = Boot::open(path, flow, None);
+        self.land_protocol_open(ctx, path, telemetry, opened);
+        false
+    }
+
+    /// Start `path`'s open on a worker and say so in a banner. An open already under way is
+    /// dropped for this one, the last asked for.
+    fn begin_opening(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        flow: Flow,
+        telemetry: ProtocolOpenTelemetry,
+        then: AfterOpen,
+    ) {
+        // An open this one replaces says nothing of the files handed over with it.
+        if let Some(replaced) = self.opening.take().filter(|o| o.path != path) {
+            self.forget_rest_of_open(&replaced.path);
+        }
+        let (send, answer) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
+        let asked = path.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("open-protocol".to_string())
+            .spawn(move || {
+                // The window is woken however the open ends, so a panic in it is reported on
+                // the next frame and does not leave the banner standing over a held queue.
+                struct Wake(egui::Context);
+                impl Drop for Wake {
+                    fn drop(&mut self) {
+                        self.0.request_repaint();
+                    }
+                }
+                let _wake = Wake(wake);
+                // A window that moved on has dropped the receiver, and the document with it.
+                let _ = send.send(Boot::open(&asked, flow, None));
+            });
+        if let Err(e) = spawned {
+            // No thread to open on: it opens here, as it did before there was one.
+            eprintln!("warning: {path}: opening on the window's thread: {e}");
+            let opened = Boot::open(path, flow, None);
+            self.land_opened(ctx, path, telemetry, opened, then);
             return;
         }
-        let banner = NotificationId::new("open-protocol");
-        let boot = match Boot::open(path, self.protocol.doc.model.flow(), None) {
+        let name = crate::open_queue::route(std::path::Path::new(path));
+        let name = match &name {
+            crate::open_queue::Route::Existing(dir) => display_name(dir),
+            _ => display_name(std::path::Path::new(path)),
+        };
+        self.notifications.raise(
+            Notification::new(
+                NotificationId::new(OPEN_PROTOCOL_BANNER),
+                Severity::Info,
+                format!("Opening {name}"),
+            )
+            .body(format!(
+                "{name} opens once its data is read and its charts are drawn."
+            )),
+        );
+        self.opening = Some(OpeningProtocol {
+            path: path.to_string(),
+            telemetry,
+            then,
+            answer,
+        });
+        ctx.request_repaint();
+    }
+
+    /// Take the Protocol a worker has finished opening, if it has: called at the head of
+    /// [`MeridianApp::draw`] on each frame.
+    ///
+    /// Work made in the window while the open ran is not replaced unasked: a worker's open begins
+    /// over no unsaved work, and one that lands over some is taken again as an open asked for
+    /// now would be, through the close question, and a window closing once its runs land
+    /// refuses it.
+    fn poll_opening(&mut self, ctx: &egui::Context) {
+        let Some(opening) = self.opening.as_ref() else {
+            return;
+        };
+        let opened = match opening.answer.try_recv() {
+            Ok(opened) => opened,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the open stopped before it finished".to_string())
+            }
+        };
+        let Some(OpeningProtocol {
+            path,
+            telemetry,
+            then,
+            ..
+        }) = self.opening.take()
+        else {
+            return;
+        };
+        if opened.is_ok() && (self.close_after_runs || self.carries_unsaved_mark()) {
+            self.notifications
+                .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+            let how = match telemetry {
+                ProtocolOpenTelemetry::User(how) => how,
+                ProtocolOpenTelemetry::Internal => crate::telemetry::events::OpenHow::Finder,
+            };
+            // Asked for by its folder, as what was handed over with it is kept
+            // ([`Self::rest_not_opened`]), so an open the analyst turns down forgets that too.
+            let asked = match crate::open_queue::route(std::path::Path::new(&path)) {
+                crate::open_queue::Route::Existing(dir) => dir,
+                _ => PathBuf::from(path),
+            };
+            // Taken as a request made now is: asked about over the unsaved work, held behind a
+            // close question that is already up, refused while the window waits to close.
+            self.take_or_ask_how(ctx, crate::open_queue::OpenRequest::Path(asked), how);
+            return;
+        }
+        self.land_opened(ctx, &path, telemetry, opened, then);
+    }
+
+    /// Land an open a worker was asked for, then do what its caller does after one.
+    ///
+    /// The launch's restore reports a folder the window may not read and does not ask for it
+    /// ([`Self::reopen_at_launch`]). The ask is decided as the document is adopted, which for a
+    /// worker's open is here and not inside the restore's call, so the restore's rule is put
+    /// back around the landing.
+    fn land_opened(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        telemetry: ProtocolOpenTelemetry,
+        opened: Result<Boot, String>,
+        then: AfterOpen,
+    ) {
+        let report_only = self.grant_report_only;
+        self.grant_report_only = report_only || then == AfterOpen::Launch;
+        self.land_protocol_open(ctx, path, telemetry, opened);
+        self.grant_report_only = report_only;
+        self.after_open(ctx, path, then);
+    }
+
+    /// What the caller of `path`'s open does once it has finished, opened or not.
+    fn after_open(&mut self, _ctx: &egui::Context, path: &str, then: AfterOpen) {
+        match then {
+            AfterOpen::Nothing => {}
+            AfterOpen::SayRest => {
+                if let crate::open_queue::Route::Existing(dir) =
+                    crate::open_queue::route(std::path::Path::new(path))
+                {
+                    self.say_rest_of_open(&dir);
+                }
+            }
+            AfterOpen::Launch => {
+                if self.front_door_is_live() {
+                    self.layout.live_mut().reopen_nothing();
+                }
+            }
+        }
+    }
+
+    /// Forget what the open of the Protocol at `path` would have said of files handed over with
+    /// it: the open was dropped, so they are not said unopened beside a later open of it.
+    fn forget_rest_of_open(&mut self, path: &str) {
+        if let crate::open_queue::Route::Existing(dir) =
+            crate::open_queue::route(std::path::Path::new(path))
+        {
+            self.rest_not_opened.retain(|(d, ..)| *d != dir);
+        }
+    }
+
+    /// An archive's Protocol, handed over with other files, says they were not opened now that
+    /// it has.
+    fn say_rest_of_open(&mut self, dir: &std::path::Path) {
+        if let Some(at) = self.rest_not_opened.iter().position(|(d, ..)| d == dir) {
+            let (_, what, others) = self.rest_not_opened.remove(at);
+            self.say_rest_not_opened(&what, others);
+        }
+    }
+
+    /// Take the document `path`'s open produced into the window and remember it, or raise the
+    /// banner that says why it failed: the half of [`Self::open_protocol_path`] after the
+    /// read, on the window's thread whichever thread read.
+    fn land_protocol_open(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        telemetry: ProtocolOpenTelemetry,
+        opened: Result<Boot, String>,
+    ) {
+        let banner = NotificationId::new(OPEN_PROTOCOL_BANNER);
+        let boot = match opened {
             Ok(boot) => boot,
             Err(e) => {
+                self.telemetry_open_how = crate::telemetry::events::OpenHow::Finder;
+                self.telemetry
+                    .record(crate::telemetry::events::UsageEvent::FileOpenFailed {
+                        format: crate::telemetry::events::FileFormat::from_path(
+                            std::path::Path::new(path),
+                        ),
+                        failure_kind:
+                            crate::telemetry::events::FileOpenFailureKind::classify_message(&e),
+                    });
                 eprintln!("could not open {path}: {e}");
                 self.notifications.raise(
                     Notification::new(banner, Severity::Error, "Could not open that Protocol")
@@ -20116,6 +24342,16 @@ impl MeridianApp {
             }
         };
         self.adopt_boot(boot);
+        if let ProtocolOpenTelemetry::User(how) = telemetry {
+            self.telemetry_open_how = how;
+            self.record_telemetry_file_opened(std::path::Path::new(path));
+            if self.telemetry.is_recording() {
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    let urls = crate::starts::fetch_urls(&text);
+                    self.record_telemetry_lake_urls(&urls);
+                }
+            }
+        }
         self.notifications.dismiss(banner);
         // A Protocol's folder is what the next launch reopens. A chart spec or data file opened
         // by this route has no folder to reopen, and what was open before it is not open now, so
@@ -20137,16 +24373,16 @@ impl MeridianApp {
         // it. A document this file has no row for opens on its rows, which is
         // what `GridLayout::default()` is.
         let id = remembered_id(path);
-        self.grid_layout = self.layout.live().grid_layout_of(&id).unwrap_or_default();
-        // Through the move, for the reason the constructor gives: `adopt_boot`
-        // has just re-applied the rail defaults, which close the ledger.
-        self.set_grid_spot(self.layout.live().grid_spot_of(&id).unwrap_or_default());
+        self.restore_grid_view(&id);
+        // A Protocol opens split; a standalone chart opens as one pane.
+        self.split_open = !self.is_standalone_chart();
         self.layout.live_mut().remember(
             &id,
             &name,
             run,
             self.grid_layout,
-            self.grid_spot,
+            self.grid_sort,
+            self.grid_scale,
             now_secs(),
         );
         self.toasts.push(Toast::new(
@@ -20392,6 +24628,39 @@ impl MeridianApp {
                             open_help = true;
                         }
 
+                        self.door_telemetry_rects = None;
+                        if self.telemetry.shows_front_door_card() {
+                            ui.add_space(spacing::SECTION_GAP);
+                            let card = crate::telemetry::ui::front_door_card(ui, width);
+                            self.door_telemetry_rects = Some((card.send_rect, card.dont_send_rect));
+                            match card.action {
+                                Some(crate::telemetry::ui::TelemetryCardAction::SendUsage) => {
+                                    if let Err(why) = self.telemetry.opt_in() {
+                                        self.toasts.push(Toast::new(
+                                            Severity::Warning,
+                                            format!("Could not save usage setting: {why}"),
+                                        ));
+                                    }
+                                    ui.ctx().request_repaint();
+                                }
+                                Some(crate::telemetry::ui::TelemetryCardAction::DontSend) => {
+                                    if let Err(why) = self.telemetry.decline() {
+                                        self.toasts.push(Toast::new(
+                                            Severity::Warning,
+                                            format!("Could not save usage setting: {why}"),
+                                        ));
+                                    }
+                                    ui.ctx().request_repaint();
+                                }
+                                Some(crate::telemetry::ui::TelemetryCardAction::SeeWhatsSent) => {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                        crate::telemetry::TELEMETRY_DOCS_URL,
+                                    ));
+                                }
+                                None => {}
+                            }
+                        }
+
                         // The morph, and the whole of it: which section leads.
                         // A returning analyst's own work is what they came
                         // for, so it goes above the catalogue; a first run has
@@ -20503,7 +24772,8 @@ impl MeridianApp {
                         name: display_name(dir),
                         run: *run,
                         grid_layout: Default::default(),
-                        grid_spot: Default::default(),
+                        grid_sort: Default::default(),
+                        grid_scale: Default::default(),
                         opened_at: 0,
                     };
                     self.door_row(ui, width, &recent, now, Some(*depth), sem, requests);
@@ -20720,7 +24990,8 @@ impl MeridianApp {
             if let Some(start) = crate::starts::find(&recent.id) {
                 requests.push(Request::Open(start.id));
             } else {
-                self.door_open_protocol = Some(recent.id.clone());
+                self.door_open_protocol =
+                    Some((recent.id.clone(), crate::telemetry::events::OpenHow::Recent));
             }
         }
     }
@@ -20971,9 +25242,13 @@ impl MeridianApp {
         if let Some(tiles) = &self.tiles {
             panes.extend(tiles.raster_keys());
         }
-        // …and so does the model pane's diagram.
+        // …and so does the model pane's diagram, and each of the four-square's
+        // cells.
         if let Some(model) = &self.model {
             panes.insert(model.doc.raster_key());
+        }
+        if let Some(square) = &self.charts.four_square {
+            panes.extend(square.raster_keys());
         }
         self.charts.doc.sweep(&panes);
         self.protocol.doc.sweep(&panes);
@@ -21144,22 +25419,93 @@ pub const VERSION_SHOWN_STATUS_ID: &str = "version-shown";
 /// the cursor's address by.
 pub const GRID_CURSOR_STATUS_ID: &str = "grid-cursor";
 
-/// The stable id [`idle_status_entry`] writes, and the one
-/// [`status_rail_ui`](MeridianApp::status_rail_ui) reads back for the test
-/// that pins it — distinct from the rail's other declared ids, so a rail
-/// carrying this entry is unambiguous about what it is.
+/// The stable id for the status band's leading node/activity/selection line.
+pub const STATUS_LEAD_ID: &str = "status-lead";
+
+/// How long a taught command's key stays in the status band after a pointer
+/// use: matches the design system's default toast lifetime
+/// (`meridian_egui::notify::DEFAULT_TOAST_SECONDS`).
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub const TEACH_FOR: std::time::Duration = std::time::Duration::from_millis(
+    (meridian_egui::notify::DEFAULT_TOAST_SECONDS * 1000.0) as u64,
+);
+
+/// A command's label and keystroke shown in the status band's centre after a
+/// pointer use, with the monotonic instant it expires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TeachingShown {
+    command: String,
+    keystroke: String,
+    until: std::time::Instant,
+}
+
+/// Which place-navigation verb a click on open place `target` corresponds to,
+/// when moving one step from `current` in a list of `len` places.
+fn place_move_verb(current: Option<usize>, target: usize, len: usize) -> Option<&'static str> {
+    let cur = current?;
+    if len <= 1 || cur == target {
+        return None;
+    }
+    if (cur + 1) % len == target {
+        Some(brightfield_keys::places::NEXT_PLACE)
+    } else if (cur + len - 1) % len == target {
+        Some(brightfield_keys::places::PREV_PLACE)
+    } else {
+        None
+    }
+}
+
+/// The stable id for a transient graph yank confirmation in the status band.
+const GRAPH_YANK_STATUS_ID: &str = "graph-yank";
+
+/// The stable id for the status band's trailing count and idle line.
 const IDLE_STATUS_ID: &str = "chart-idle";
+
+/// Format a row count with thousands grouping, singular for 1.
+fn rows_count_words(n: u64) -> String {
+    if n == 1 {
+        "1 row".to_string()
+    } else {
+        format!("{} rows", brightfield_model::profile_model::thousands(n))
+    }
+}
+
+/// The count clause read off a composed chart alone: its row count when the
+/// composition carries one, else its sample or mark count.
+fn composed_count_words(composed: &Composed) -> Option<String> {
+    if let Some(rows) = composed.rows {
+        return Some(if rows.selected == rows.total {
+            rows_count_words(rows.total)
+        } else {
+            format!(
+                "{} of {} rows",
+                brightfield_model::profile_model::thousands(rows.selected),
+                brightfield_model::profile_model::thousands(rows.total),
+            )
+        });
+    }
+    if composed.plots.is_empty() {
+        return None;
+    }
+    let marks: usize = composed.plots.iter().map(|plot| plot.marks.len()).sum();
+    Some(
+        match composed.plots.iter().find_map(|plot| plot.sample.as_ref()) {
+            Some(sample) if sample.of > sample.drawn => {
+                format!("{} of {} rows sampled", sample.drawn, sample.of)
+            }
+            _ => plural(marks, "mark", "marks"),
+        },
+    )
+}
 
 /// The stable id `selected_rows_status_entry` writes — the handle a test
 /// reads the selected count by while a selection is held.
 pub const SELECTED_ROWS_STATUS_ID: &str = "chart-selected-rows";
 
 /// How many rows a held selection admits, said beside the predicate readout:
-/// `1,204 of 16,640 rows selected`. The same two figures the idle line leads
-/// with, from the same [`crate::pipeline::Composed::rows`], so the band says
-/// the count whether or not a predicate has displaced the idle line. `None`
-/// when the composition carries no row count — a spec without the ghost/subset
-/// device has no count to report.
+/// `1,204 of 16,640 rows selected`. The same two figures from
+/// [`crate::pipeline::Composed::rows`], so the band says the count beside the
+/// predicate. `None` when the composition carries no row count.
 fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
     let rows = composed.rows?;
     Some(StatusEntry {
@@ -21175,56 +25521,22 @@ fn selected_rows_status_entry(composed: &Composed) -> Option<StatusEntry> {
     })
 }
 
-/// What a settled chart window says about itself when nothing is running and
-/// no pane has anything more specific to report — the answer to *"is the app
-/// finished thinking, and what did it load?"*, said once the rail would
-/// otherwise be silent.
-///
-/// Built from `Composed`, the data the window already holds from composing
-/// the spec — no live query of its own, no new vocabulary: the same
-/// [`StatusEntry`] carrier the rail's other declared lines use, the row count
-/// the compose call already read off the engine via `step_rows_count` when
-/// this composition was built ([`crate::pipeline::Composed::rows`]), and the
-/// same sample fact a sampled plot already carries in
-/// [`crate::pipeline::PlotHandle::sample`]. `None` for an empty document
-/// (`Composed::empty()`) — the front door's own empty state already says the
-/// document is empty, and a second empty-state line here would repeat it in
-/// fainter ink.
-///
-/// **The row count leads when there is one.** `composed.rows` is `Some` for
-/// a document whose marks contain the ghost/subset device — a histogram,
-/// point-map or scatter tile earns one, a dashboard built from just
-/// time-bars or ranked-bars tiles does not, and neither does a hand-authored
-/// single-layer plot — and it is what a sceptical analyst checks first after
-/// a brush, ahead of "loaded" and ahead of how many marks are on screen. The
-/// two selected/total figures came straight off DuckDB's own `count(*)`, not
-/// off a file's metadata, so `16,640 of 16,640 rows` names the table the
-/// engine just counted, not a Parquet row-group header repeated back.
-fn idle_status_entry(composed: &Composed) -> Option<StatusEntry> {
-    if composed.plots.is_empty() {
+/// The stable id `keep_brush_status_entry` writes — the handle a test reads
+/// the status-band action by while a brushed selection can be kept as `where`.
+pub const KEEP_BRUSH_STATUS_ID: &str = "grid-keep-brush";
+
+/// Actionable status-band entry shown right beside the brushed SQL and row
+/// count while a chart gesture can be promoted into the grid's footer `where`.
+fn keep_brush_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
+    if !doc.can_keep_selection_as_filter() {
         return None;
     }
-    let marks: usize = composed.plots.iter().map(|plot| plot.marks.len()).sum();
-    let loaded = match composed.plots.iter().find_map(|plot| plot.sample.as_ref()) {
-        Some(sample) if sample.of > sample.drawn => {
-            format!("loaded · {} of {} rows sampled", sample.drawn, sample.of)
-        }
-        _ => format!("loaded · {}", plural(marks, "mark", "marks")),
-    };
-    let text = match composed.rows {
-        Some(rows) => format!(
-            "{} of {} rows · {loaded}",
-            brightfield_model::profile_model::thousands(rows.selected),
-            brightfield_model::profile_model::thousands(rows.total),
-        ),
-        None => loaded,
-    };
     Some(StatusEntry {
-        id: IDLE_STATUS_ID,
-        side: StatusSide::Trailing,
-        text,
-        tone: Tone::Neutral,
-        hide: HideAffordance::WithRail,
+        id: KEEP_BRUSH_STATUS_ID,
+        side: StatusSide::Leading,
+        text: "Keep as filter".to_owned(),
+        tone: Tone::Accent,
+        hide: HideAffordance::Verb(Verb::new(KEEP_SELECTION_AS_FILTER)),
     })
 }
 
@@ -21395,6 +25707,21 @@ pub const NAVIGATOR_TOGGLE: &str = "toggle-outline-rail";
 /// The verb that hides the inspector rail and brings it back.
 pub const INSPECTOR_TOGGLE: &str = "toggle-inspector-rail";
 
+/// The console's verb: open it, or put it away to its one line.
+pub const TOGGLE_CONSOLE: &str = "toggle-console";
+
+/// The pane of the console a tab's verb opens it on, for each of the console's
+/// tabs that has a verb. The Editor has none: it is the chart's, opened where
+/// the chart is.
+fn console_tab_of(verb: &str) -> Option<ItemId> {
+    match verb {
+        "open-run-log" => Some(crate::protocol::LOG),
+        "open-run-quality" => Some(crate::protocol::QUALITY),
+        "open-chart-versions" => Some(crate::versions::VERSIONS),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Reading the arrangement
 // ---------------------------------------------------------------------------
@@ -21448,66 +25775,6 @@ fn rail_default(region: &Region) -> f32 {
     }
 }
 
-/// What the open ledger rail holds, as far as its height is concerned: the
-/// grid in its *Rows* spot, or one of the other panes. The key its open
-/// panel's id is derived with, so each keeps the height it was dragged to.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-enum LedgerHolds {
-    /// *Log*, *Quality*, the *Editor*, *Versions*, or the *Rows* spot saying
-    /// where the grid went — the panes that open at the rail's declared
-    /// default.
-    Record,
-    /// The grid, drawn in the *Rows* spot.
-    Grid,
-}
-
-/// What the open ledger rail opens at, holding `holds`.
-///
-/// Holding the grid: the chrome above the grid's first data row — the rail's
-/// tab strip, the pane's header band and inset, and the compact column band
-/// the grid draws in this spot — then
-/// [`arrangement::LEDGER_GRID_ROWS`] rows at [`crate::data_grid::row_height`],
-/// then, in the rows `layout`, the row at the grid's foot
-/// ([`crate::grid_foot::FOOT_BAND_HEIGHT`]), then the rail's foot. The foot is the band the status rail floats in or the
-/// pane's own inset, whichever is taller, and not the two summed: the floating
-/// band lies over the inset, so summing them leaves a slice of a sixth row
-/// showing above the band. Each term is the function that draws it, so a
-/// change to any of them moves the height with it and the count of rows
-/// holds. Held at or above the rail's declared default, so the grid's spot
-/// opens no shorter than the record panes —
-/// `no_ledger_pane_opens_shorter_than_it_did`.
-///
-/// # Panics
-///
-/// If the region is not a rail — as [`band_extent`].
-fn ledger_open_extent(
-    ledger: &Region,
-    holds: LedgerHolds,
-    layout: crate::app::GridLayout,
-    mode: Mode,
-) -> f32 {
-    let declared = rail_default(ledger);
-    if holds == LedgerHolds::Record {
-        return declared;
-    }
-    let above = chrome::rail_selector_height()
-        + chrome::header_band_height()
-        + chrome::pane_content_inset()
-        + crate::column_header::column_header_frame(GridDensity::Compact, mode).extent();
-    let rows = f32::from(arrangement::LEDGER_GRID_ROWS) * crate::data_grid::row_height();
-    let status =
-        overlay_extent(arrangement::default_arrangement().expect_region(arrangement::STATUS_BAND));
-    let foot = chrome::pane_content_inset().max(status);
-    // The row at the grid's foot is drawn under the rows layout's table only;
-    // the columns layout draws none.
-    let band = if layout == crate::app::GridLayout::Rows {
-        crate::grid_foot::FOOT_BAND_HEIGHT
-    } else {
-        0.0
-    };
-    (above + rows + band + foot).ceil().max(declared)
-}
-
 /// What a rail refuses to narrow past.
 ///
 /// # Panics
@@ -21517,24 +25784,6 @@ fn rail_min(region: &Region) -> f32 {
     match region.extent {
         arrangement::Extent::Rail { min, .. } => min,
         other => panic!("{} is drawn as a rail but declared {other:?}", region.id),
-    }
-}
-
-/// The extent a floating region was declared at.
-///
-/// # Panics
-///
-/// If the region is not an overlay — as [`band_extent`]. A region the draw
-/// path floats while the arrangement calls it something else is the same
-/// structural mistake, and honouring it silently is how the two answers drift
-/// apart.
-fn overlay_extent(region: &Region) -> f32 {
-    match region.extent {
-        arrangement::Extent::Overlay(size) => size,
-        other => panic!(
-            "{} is drawn as an overlay but declared {other:?}",
-            region.id
-        ),
     }
 }
 
@@ -21662,9 +25911,25 @@ fn own_protocol_recent(dir: &std::path::Path, id: String) -> Recent {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         run: RunState::NeverRun,
         grid_layout: Default::default(),
-        grid_spot: Default::default(),
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
         opened_at,
     }
+}
+
+fn read_grid_view(
+    layout: &brightfield_workbench::persist::SavedLayout,
+    id: &str,
+) -> (
+    crate::app::GridLayout,
+    crate::app::GridSort,
+    crate::app::GridScale,
+) {
+    (
+        layout.grid_layout_of(id).unwrap_or_default(),
+        layout.grid_sort_of(id).unwrap_or_default(),
+        layout.grid_scale_of(id).unwrap_or_default(),
+    )
 }
 
 /// The words over the door's Recents, drawn when the tree is drawn beneath them.
@@ -21842,7 +26107,7 @@ fn door_group_row(
 
 /// The line of a run's `log` that says what went wrong: the first that mentions an error, else
 /// the first with anything on it, else words saying the run printed nothing.
-fn first_error_line(log: &str) -> &str {
+pub(crate) fn first_error_line(log: &str) -> &str {
     let mut lines = log.lines().map(str::trim).filter(|l| !l.is_empty());
     log.lines()
         .map(str::trim)
@@ -21922,16 +26187,66 @@ fn remembered_id(path: &str) -> String {
 fn load_saved_chart(
     chart: &std::path::Path,
     data: &std::path::Path,
+    charts: &std::path::Path,
 ) -> Result<(crate::pipeline::LiveDashboard, Composed), String> {
-    let parsed =
-        brightfield_spec::parse_spec_path(chart).map_err(|e| format!("parse error: {e}"))?;
+    // The file is read as `parse_spec_path` reads it, but a layout entry that
+    // names a chart is replaced by that chart first, so the parser sees one
+    // dashboard. The file on disk is not touched.
+    let text = std::fs::read_to_string(chart).map_err(|e| format!("parse error: {e}"))?;
+    // A file that is not YAML is refused with the parser's own words, the same as when the chart
+    // is opened by name, so the refusal does not depend on which route reached it.
+    let resolved = match crate::dashboard_file::resolve(&text, charts) {
+        Ok(resolved) => resolved,
+        Err(refusal) => {
+            brightfield_spec::parse_spec(&text, brightfield_spec::Format::Yaml)
+                .map_err(|e| format!("parse error: {e}"))?;
+            return Err(format!("parse error: {refusal}"));
+        }
+    };
+    let mut parsed = brightfield_spec::parse_spec(&resolved.text, brightfield_spec::Format::Yaml)
+        .map_err(|e| format!("parse error: {e}"))?;
+    parsed.base_dir = chart.parent().map(std::path::Path::to_path_buf);
     let base = saved_chart_base(&parsed.spec, data);
     let name = chart.file_name().map_or_else(
         || chart.to_string_lossy().into_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
+    // Each small file the chart reads, by the name the chart gives it.
+    let small: Vec<String> = parsed
+        .spec
+        .data
+        .iter()
+        .filter_map(|(name, source)| match &source.kind {
+            brightfield_spec::ast::DataSourceKind::File(file) if !file.contains("://") => {
+                let file = std::path::Path::new(file);
+                let at = match &base {
+                    Some(base) if file.is_relative() => base.join(file),
+                    _ => file.to_path_buf(),
+                };
+                let bytes = std::fs::metadata(at).map_or(u64::MAX, |m| m.len());
+                (bytes <= crate::data_file::MATERIALISE_UNDER_BYTES).then(|| name.clone())
+            }
+            _ => None,
+        })
+        .collect();
     let mut live =
         crate::pipeline::LiveDashboard::load_parsed(parsed, Some(name), base.as_deref())?;
+    live.set_names_charts(resolved.names_charts);
+    // A chart's marks each query its sources, and so does each frame's row count once it is
+    // drawn. Over a view on the file each of those statements reads and parses the file
+    // again, so a small file is read once into the session before the first mark runs, as the
+    // generated dashboard's is (`crate::data_file`'s module header has the measurement). A copy
+    // DuckDB refuses leaves the view, and the chart draws off the file as it did.
+    for source in &small {
+        if let Err(e) = live.materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES)
+        {
+            eprintln!(
+                "warning: {}: drawing from the file directly, because {source} could not be \
+                 read into memory: {e}",
+                chart.display()
+            );
+        }
+    }
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.
@@ -22136,6 +26451,12 @@ fn draw_canvas_chart_pane(
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
 ) {
+    charts
+        .doc
+        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
+    if charts.doc.sync_grid_scales(None) {
+        ui.ctx().request_repaint();
+    }
     let mut key = PaneKey::new(item);
     let Some(tile) = ws.tile_of(key) else {
         return;
@@ -22318,7 +26639,7 @@ impl CanvasHeader<'_> {
     /// Keep what the header did, and queue an activity it was asked for.
     fn keep(&mut self, drawn: chrome::HeaderDrawn, requests: &mut Vec<Request>) {
         if let Some(verb) = drawn.activity {
-            requests.push(Request::Verb(verb));
+            requests.push(Request::VerbByPointer(verb));
         }
         self.drawn = Some(drawn);
     }
@@ -22410,6 +26731,14 @@ pub const EVEN_CANVAS_SPLIT: f32 = brightfield_workbench::persist::EVEN_CANVAS_S
 /// window's content, so the leading 60%, where a grid's first columns are,
 /// stays uncovered.
 pub const TYPED_CARD_SHARE: f32 = 0.4;
+
+/// **Minimum width of a grid pane in `Rows` layout (in logical points)** at
+/// which the column list sits along the pane's trailing edge beside the rows.
+pub const SIDE_LIST_FROM: f32 = 900.0;
+
+/// **Width (in logical points) of the side column list** drawn along the
+/// trailing edge of a wide `Rows` grid pane.
+pub const SIDE_LIST_WIDTH: f32 = 340.0;
 
 /// **The narrowest either canvas pane is dragged to**, in logical points.
 ///
@@ -22625,6 +26954,293 @@ fn off_the_pair<'a>(
     (!on_pair).then(|| (named(&mapping.y), named(&mapping.x)))
 }
 
+/// Draw the hero pane's chart or draft four-square inside `map_body`.
+#[allow(clippy::too_many_arguments)]
+fn draw_hero_pane_body(
+    ui: &mut egui::Ui,
+    map_body: egui::Rect,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) {
+    charts
+        .doc
+        .set_plot_placements(wide_hero_placements_for(&charts.doc, true));
+    if charts.doc.set_column_stack(false) {
+        ui.ctx().request_repaint();
+    }
+    if charts.doc.sync_grid_scales(None) {
+        ui.ctx().request_repaint();
+    }
+    let tile_width =
+        f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
+    let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+    charts.doc.set_page_widths(map_body.width(), tile_width);
+    charts.doc.pane_views = Some(crate::app::PaneViews::sole(map_body));
+    let laid = egui::Rect::from_min_size(
+        map_body.min,
+        egui::vec2(map_body.width() + gutter + tile_width, map_body.height()),
+    );
+    // **A draft nothing was picked or put on draws the four-square** under its
+    // shelf, in place of its empty plot. A column the shelf previews draws the
+    // chart instead, so the preview is seen.
+    let previewing = charts.doc.shelf_preview().is_some();
+    match charts.four_square.as_mut().filter(|_| !previewing) {
+        Some(square) => {
+            charts.cell_picked =
+                crate::four_square::draw(ui, map_body, square, charts.doc.canvas_host(), mode);
+        }
+        None => draw_chart_body(
+            ui,
+            laid,
+            map_body,
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            requests,
+            affordances,
+        ),
+    }
+}
+
+/// Notice shown over an unrun step's column list and chart rows explaining
+/// that column brushing waits until the step has run.
+const UNRUN_BRUSH_NOTICE: &str = "Run the step to brush its columns";
+
+/// Message shown when preview column profiling is requested outside a
+/// data-file Protocol.
+const PREVIEW_REQUIRES_DATA_FILE: &str =
+    "Brightfield reads the columns of a step's table in a Protocol made from a data file.";
+
+/// Reserve a one-band notice strip at the top of `rect` and hand back `(band, rest)`.
+fn split_unrun_notice_band(rect: egui::Rect) -> (egui::Rect, egui::Rect) {
+    let band_h = crate::panel_tiles::back_band_height().min(rect.height().max(0.0));
+    let band = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width().max(0.0), band_h));
+    let rest = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), band.bottom()),
+        egui::pos2(
+            rect.right().max(rect.left()),
+            rect.bottom().max(band.bottom()),
+        ),
+    );
+    (band, rest)
+}
+
+/// Paint [`UNRUN_BRUSH_NOTICE`] cleanly inside `band`, truncating rather than
+/// spilling past the pane edge.
+fn draw_unrun_brush_notice(ui: &egui::Ui, band: egui::Rect, mode: Mode) {
+    if band.width() <= 0.0 || band.height() <= 0.0 {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let painter = ui.painter().with_clip_rect(band);
+    painter.rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    painter.line_segment(
+        [band.left_bottom(), band.right_bottom()],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+    );
+    let inner = band.shrink2(egui::vec2(spacing::SPACE_4, 0.0));
+    if inner.width() <= 1.0 || inner.height() <= 1.0 {
+        return;
+    }
+    let ink = chrome::colour(sem.text.secondary);
+    let font = egui::FontId::proportional(meridian_design::typography::UI_SIZE - 1.0);
+    let galley = crate::text_ink::fit(&painter, UNRUN_BRUSH_NOTICE, font, inner.width(), ink);
+    let pos = egui::pos2(inner.left(), inner.center().y - galley.size().y * 0.5);
+    painter.galley(pos, galley, ink);
+}
+
+/// Draw a wrapped muted status message inside an empty preview columns area.
+fn draw_preview_pane_message(ui: &mut egui::Ui, area: egui::Rect, text: &str, mode: Mode) {
+    if area.width() <= spacing::SPACE_4 * 2.0 || area.height() <= spacing::SPACE_4 * 2.0 {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let inner = area.shrink(spacing::SPACE_4);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.shrink_clip_rect(inner);
+    child.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.muted)),
+        )
+        .wrap(),
+    );
+}
+
+/// Apply pointer-wheel scroll over `area` within `[0.0, reach]` and mark
+/// whether the scroll wheel belongs to the columns pane.
+fn advance_pane_scroll(
+    ui: &egui::Ui,
+    area: egui::Rect,
+    reach: f32,
+    doc: &mut ChartDoc,
+    scroll: &mut f32,
+) {
+    let over = ui.rect_contains_pointer(area);
+    doc.wheel_taken = over;
+    let latched = doc.gesture_latched;
+    let wheel = if reach > 0.0 && over && !latched {
+        ui.input(|i| i.smooth_scroll_delta.y)
+    } else {
+        0.0
+    };
+    if !latched {
+        *scroll = (*scroll - wheel).clamp(0.0, reach);
+    }
+}
+
+/// Clear transient chart-raster geometry on `doc` when drawing an unrun step's
+/// preview so nothing from any background opening dashboard leaks into hit tests
+/// or overlays.
+fn clear_live_chart_surface(doc: &mut ChartDoc) {
+    doc.raster_rect = None;
+    doc.gesture_ink = None;
+    doc.pane_views = None;
+    doc.transposed_rows.clear();
+    doc.rehomed_plots.clear();
+}
+
+/// Split a wide grid body into its leading rows rect, trailing side-list rect,
+/// and 1pt divider x-coordinate.
+fn split_rows_and_side_list(body: egui::Rect) -> (egui::Rect, egui::Rect, f32) {
+    let side_rect = egui::Rect::from_min_max(
+        egui::pos2(body.right() - SIDE_LIST_WIDTH, body.top()),
+        body.max,
+    );
+    let divider_x = side_rect.left() - 0.5;
+    let rows_rect = egui::Rect::from_min_max(
+        body.min,
+        egui::pos2((side_rect.left() - 1.0).max(body.left()), body.bottom()),
+    );
+    (rows_rect, side_rect, divider_x)
+}
+
+/// Paint the hairline separator between the rows table and the side column list.
+fn draw_side_list_divider(ui: &egui::Ui, body: egui::Rect, divider_x: f32, mode: Mode) {
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    ui.painter().line_segment(
+        [
+            egui::pos2(divider_x, body.top()),
+            egui::pos2(divider_x, body.bottom()),
+        ],
+        egui::Stroke::new(1.0, frame.rule),
+    );
+}
+
+/// Layout and pane inputs for [`draw_side_list_in_rows_pane`].
+struct SideListConfig<'a> {
+    first_body: egui::Rect,
+    laid_min: egui::Pos2,
+    laid_clip: egui::Rect,
+    side_rect: egui::Rect,
+    hero_w: f32,
+    from_x: f32,
+    has_hero: bool,
+    skip: usize,
+    stack_columns: bool,
+    carve_toolbar: bool,
+    table: &'a [brightfield_engine::ColumnProfile],
+}
+
+/// Draw the brushable column list along the trailing edge of a wide `Rows` grid pane.
+#[allow(clippy::too_many_arguments)]
+fn draw_side_list_in_rows_pane(
+    ui: &mut egui::Ui,
+    config: SideListConfig<'_>,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    side_scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::app::GridSort> {
+    let tile_w = crate::column_rows::tile_width_for_width(config.side_rect.width());
+    let toolbar_h = if config.carve_toolbar {
+        crate::chart_item::ChartItem::header_height(&charts.doc, ui, config.from_x + tile_w, mode)
+    } else {
+        0.0
+    };
+    let list_area = egui::Rect::from_min_max(
+        egui::pos2(
+            config.side_rect.left(),
+            (config.side_rect.top() + toolbar_h).min(config.side_rect.bottom()),
+        ),
+        config.side_rect.max,
+    );
+    let columns = columns_pane_profiles(&charts.doc, config.skip, config.table);
+    let order = crate::column_order::ordered(&columns.profiles, sort);
+    let reach = crate::column_list::list_scroll_reach(
+        list_area.size(),
+        &columns.profiles,
+        &order,
+        open_columns,
+    );
+    advance_pane_scroll(ui, config.side_rect, reach, &mut charts.doc, side_scroll);
+    let plan = crate::column_list::plan_list_layout(
+        list_area,
+        &columns.profiles,
+        &order,
+        open_columns,
+        *side_scroll,
+    );
+    let (rehomed, placements) =
+        list_rehomed_and_placements(&charts.doc, config.has_hero, &columns.tile_indices, &plan);
+    charts.doc.set_plot_placements(placements);
+    if charts.doc.set_column_stack(config.stack_columns) {
+        ui.ctx().request_repaint();
+    }
+    if charts
+        .doc
+        .sync_grid_scales(Some((scale, config.skip, config.table)))
+    {
+        ui.ctx().request_repaint();
+    }
+    draw_list_columns_pane(
+        ui,
+        config.first_body,
+        config.laid_min,
+        config.laid_clip,
+        list_area,
+        config.from_x,
+        config.hero_w,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        *side_scroll,
+        scale,
+        sort,
+        PreparedList {
+            columns: &columns,
+            plan: &plan,
+            rehomed,
+        },
+        open_columns,
+        true,
+        requests,
+        affordances,
+    )
+}
+
 /// Draw the canvas as a **pane group**: the hero pane, and the grid pane
 /// beside it drawing the table.
 ///
@@ -22683,15 +27299,23 @@ fn draw_canvas_pane_group(
     focused: Option<PaneKey>,
     split: f32,
     layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    side_scroll: &mut f32,
+    side_list_drawn: &mut bool,
+    open_columns: &mut std::collections::BTreeSet<String>,
     grid_here: bool,
-    ledger_rect: Option<egui::Rect>,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> (CanvasPanes, Option<crate::app::GridLayout>) {
-    // With the grid in the ledger the hero pane is the whole canvas — the
-    // grid view's one pane, in reverse.
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridSort>,
+) {
+    // With the split closed the hero pane is the whole canvas — the grid
+    // view's one pane, in reverse.
     let rects = if grid_here {
         canvas_pane_rects(body, split)
     } else {
@@ -22707,51 +27331,33 @@ fn draw_canvas_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
-    let grid_subject = Subject::new(
+    let mut grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
+    if grid_here && !charts.doc.tile_columns().is_empty() {
+        grid_subject = grid_subject.with_trailing_reserve(grid_trailing_reserve(
+            ui,
+            grid_head.as_deref(),
+            false,
+        ));
+    }
 
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     head.keep(hero_head, requests);
     let map_body = carve_shelf_band(ui, hero_body, charts, table, &map_subject.title, mode);
-    // The grid pane's frame comes after the page below, so its own fill and
-    // header band are not painted over by anything the composition overruns
-    // its clip with.
-
-    // **With the grid in the ledger and its saved layout columns**, the page
-    // is composed as `draw_transposed_pane_group` composes it, with the
-    // ledger's grid body as the second view: the tiles are laid out at a
-    // row's width and their rects rehomed into `ledger_rect`. The clip stays
-    // the hero's, so nothing of the page is painted outside the canvas from
-    // here. `draw_ledger_grid_pane` paints the rehomed picture and the numbers
-    // beside it, from the views this call writes.
-    let ledger_transposed = (!grid_here)
-        .then_some(())
-        .and(ledger_rect)
-        .filter(|_| layout == crate::app::GridLayout::Columns);
-    if let Some(second) = ledger_transposed {
-        let summaries = (second.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
-        let tile_width = (second.width() - summaries).max(1.0);
-        charts.doc.set_page_widths(map_body.width(), tile_width);
-        let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-        let from_x = map_body.width() + gutter;
-        charts.doc.pane_views = Some(crate::app::PaneViews {
-            first: map_body,
-            second,
-            by: 0.0,
-            from_x,
-            split: crate::app::PaneSplit::Rehomed { lead: summaries },
-        });
-        let laid = egui::Rect::from_min_size(
-            map_body.min,
-            egui::vec2(from_x + tile_width, map_body.height()),
-        );
-        draw_chart_body(
+    let map_pane = CanvasPane {
+        name: "map",
+        activity: crate::node_activity::NodeActivity::Chart,
+        rect: map_rect,
+        header: pane_header_of(map_rect, hero_body),
+        body: map_body,
+    };
+    if !grid_here {
+        draw_hero_pane_body(
             ui,
-            laid,
             map_body,
             charts,
             ws,
@@ -22762,116 +27368,119 @@ fn draw_canvas_pane_group(
             affordances,
         );
         let panes = CanvasPanes {
-            panes: vec![CanvasPane {
-                name: "map",
-                activity: crate::node_activity::NodeActivity::Chart,
-                rect: map_rect,
-                header: pane_header_of(map_rect, hero_body),
-                body: map_body,
-            }],
-            rows_note: None,
-            page: charts.doc.raster_rect,
-            headers: Vec::new(),
-        };
-        return (panes, None);
-    }
-
-    // The page: the hero at the pane's own content width, the spec's tile
-    // column past the gutter, and the clip at the hero pane so only the first
-    // of those reaches the screen.
-    let tile_width =
-        f32::from(u16::try_from(crate::dashboard::COLUMN_TILE_WIDTH).unwrap_or(u16::MAX));
-    let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
-    charts.doc.set_page_widths(map_body.width(), tile_width);
-    charts.doc.pane_views = Some(crate::app::PaneViews::sole(map_body));
-    let laid = egui::Rect::from_min_size(
-        map_body.min,
-        egui::vec2(map_body.width() + gutter + tile_width, map_body.height()),
-    );
-    draw_chart_body(
-        ui,
-        laid,
-        map_body,
-        charts,
-        ws,
-        item,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
-
-    let map_pane = CanvasPane {
-        name: "map",
-        activity: crate::node_activity::NodeActivity::Chart,
-        rect: map_rect,
-        header: pane_header_of(map_rect, hero_body),
-        body: map_body,
-    };
-    if !grid_here {
-        let panes = CanvasPanes {
             panes: vec![map_pane],
             rows_note: None,
             page: charts.doc.raster_rect,
             headers: Vec::new(),
         };
-        return (panes, None);
+        return (panes, None, None);
     }
 
     // The grid: the same session read as rows rather than as marks, in the
     // pane beside the hero, under its own node header when the canvas is
-    // split.
-    let (grid_body, grid_right) =
+    // split. Framed ahead of a wide side list so its background fill lands
+    // beneath any re-homed sparklines.
+    let (grid_body, grid_right, grid_size_note) =
         grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
-    draw_chart_body(
-        ui,
-        grid_body,
-        grid_body,
-        charts,
-        ws,
-        DATA,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
+    let previewing = charts.doc.shelf_preview().is_some();
+    let show_four_square = charts.four_square.is_some() && !previewing;
+    let show_side_list = !show_four_square
+        && !charts.doc.tile_columns().is_empty()
+        && grid_body.width() >= SIDE_LIST_FROM;
+
+    let picked_sort = if show_side_list {
+        *side_list_drawn = true;
+        let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(grid_body);
+        let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+        let picked_sort = draw_side_list_in_rows_pane(
+            ui,
+            SideListConfig {
+                first_body: map_body,
+                laid_min: map_body.min,
+                laid_clip: map_body.union(side_rect),
+                side_rect,
+                hero_w: map_body.width(),
+                from_x: map_body.width() + gutter,
+                has_hero: true,
+                skip: 1,
+                stack_columns: false,
+                carve_toolbar: false,
+                table,
+            },
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            side_scroll,
+            scale,
+            sort,
+            open_columns,
+            requests,
+            affordances,
+        );
+        draw_side_list_divider(ui, grid_body, divider_x, mode);
+        draw_chart_body(
+            ui,
+            rows_rect,
+            rows_rect,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        picked_sort
+    } else {
+        draw_hero_pane_body(
+            ui,
+            map_body,
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        draw_chart_body(
+            ui,
+            grid_body,
+            grid_body,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        None
+    };
+
     // The layout switch, at the trailing end of that pane's own band…
     let grid_header = pane_header_of(grid_rect, grid_body);
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
     // A document with no tile column has no other layout to switch to, so
     // the switch is not drawn (see `MeridianApp::drawn_grid_layout`).
     let picked = if charts.doc.tile_columns().is_empty() {
         None
     } else {
-        record_layout_switch(ui, charts, grid_header, layout, mode)
+        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
     };
-    // …the spot switch beside it, in what that control leaves of the band…
-    let spot_band = band_less_switch(
-        grid_header,
-        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-    );
-    record_spot_switch(ui, charts, spot_band, crate::app::GridSpot::Canvas, mode);
-    // …and what the grid could not fit, inside what the two controls leave of
+    // …and what the grid could not fit, inside what that control leaves of
     // the band. Read off the cells the table drew — this frame's — rather than
     // off the widths it was handed.
-    let rows_note = charts
-        .doc
-        .grid_drawn()
-        .filter(|drawn| drawn.some_column_is_off_screen())
-        .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
-        .map(|text| {
-            let mut band = band_less_switch(
-                spot_band,
-                charts.doc.grid_spot_switch.as_ref().map(|s| s.rect),
-            );
-            if let Some(right) = grid_right {
-                band.min.x = (right + spacing::SPACE_4).min(band.max.x);
-            }
-            (band, text)
-        })
-        // Left out, as the lone grid's is, rather than drawn over its own
-        // header's switcher or crumbs.
-        .filter(|(band, text)| grid_right.is_none() || band_note_fits(ui, *band, text))
-        .map(|(band, text)| (band_note(ui, band, &text, mode), text));
+    let rows_note = grid_rows_note(
+        ui,
+        charts,
+        room,
+        grid_right,
+        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
+        mode,
+    );
     let panes = CanvasPanes {
         panes: vec![
             map_pane,
@@ -22887,7 +27496,1127 @@ fn draw_canvas_pane_group(
         page: charts.doc.raster_rect,
         headers: Vec::new(),
     };
-    (panes, picked)
+    (panes, picked, picked_sort)
+}
+
+/// Paint the trailing off-screen column count in the grid pane's header band
+/// when some columns did not fit on screen.
+fn grid_rows_note(
+    ui: &egui::Ui,
+    charts: &ChartView,
+    room: egui::Rect,
+    grid_right: Option<f32>,
+    switch: Option<egui::Rect>,
+    mode: Mode,
+) -> Option<(egui::Rect, String)> {
+    let rows_band = band_less_switch(room, switch);
+    charts
+        .doc
+        .grid_drawn()
+        .filter(|drawn| drawn.some_column_is_off_screen())
+        .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
+        // Left out, as the lone grid's is, rather than drawn over its own
+        // header's title, crumbs or switcher.
+        .filter(|text| grid_right.is_none() || band_note_fits(ui, rows_band, text))
+        .map(|text| (band_note(ui, rows_band, &text, mode), text))
+}
+
+/// Draw a live standalone chart split beside its rows: the chart pane in the
+/// leading half through `draw_canvas_chart_pane`, and `DATA` in the trailing
+/// half through `grid_pane_body` and `draw_chart_body`.
+#[allow(clippy::too_many_arguments)]
+fn draw_canvas_standalone_split(
+    ui: &mut egui::Ui,
+    body: egui::Rect,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    headed: &std::collections::HashSet<egui_tiles::TileId>,
+    split: f32,
+    head: &mut CanvasHeader<'_>,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> CanvasPanes {
+    let rects = canvas_pane_rects(body, split);
+    draw_canvas_chart_pane(
+        ui,
+        rects.hero,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        headed,
+        head,
+        requests,
+        affordances,
+    );
+    let chart_header = egui::Rect::from_min_size(
+        rects.hero.min,
+        egui::vec2(rects.hero.width(), chrome::header_band_height()),
+    );
+    let chart_body = egui::Rect::from_min_max(
+        egui::pos2(rects.hero.left(), chart_header.bottom()),
+        rects.hero.max,
+    );
+
+    let grid_subject = Subject::new(
+        grid_pane_title(&charts.doc),
+        brightfield_workbench::subject::Icon("table"),
+        brightfield_keys::BindingContext::Workspace,
+    );
+    let (grid_body, grid_right, grid_size_note) =
+        grid_pane_body(ui, rects.grid, grid_subject, None, requests, mode);
+    draw_chart_body(
+        ui,
+        grid_body,
+        grid_body,
+        charts,
+        ws,
+        DATA,
+        mode,
+        focused,
+        requests,
+        affordances,
+    );
+    let grid_header = pane_header_of(rects.grid, grid_body);
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
+    let rows_note = grid_rows_note(ui, charts, room, grid_right, None, mode);
+    CanvasPanes {
+        panes: vec![
+            CanvasPane {
+                name: "map",
+                activity: crate::node_activity::NodeActivity::Chart,
+                rect: rects.hero,
+                header: chart_header,
+                body: chart_body,
+            },
+            CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect: rects.grid,
+                header: grid_header,
+                body: grid_body,
+            },
+        ],
+        rows_note,
+        page: charts.doc.raster_rect,
+        headers: Vec::new(),
+    }
+}
+
+/// Number of rows shown in the transposed grid for `table` (or `tile_columns`
+/// when unprofiled), excluding an unpaired hero column when `skip == 1`.
+fn transposed_row_count(
+    tile_columns: &[crate::one_step::ColumnFacts],
+    table: &[brightfield_engine::ColumnProfile],
+    skip: usize,
+) -> usize {
+    if table.is_empty() {
+        return tile_columns.len().saturating_sub(skip);
+    }
+    let hero_col = (skip == 1)
+        .then(|| {
+            tile_columns
+                .first()
+                .filter(|c| c.paired.is_none())
+                .map(|c| c.column.as_str())
+        })
+        .flatten();
+    match hero_col {
+        Some(hero) => table.iter().filter(|p| p.name != hero).count(),
+        None => table.len(),
+    }
+}
+
+struct PaneColumns {
+    profiles: Vec<brightfield_engine::ColumnProfile>,
+    tile_indices: Vec<Option<usize>>,
+    /// 1-based sequence index in the source table for each profile.
+    source_indices: Vec<usize>,
+}
+
+struct PreparedList<'a> {
+    columns: &'a PaneColumns,
+    plan: &'a crate::column_list::ListPlan,
+    rehomed: Vec<Option<egui::Rect>>,
+}
+
+fn wide_hero_placements_for(
+    doc: &ChartDoc,
+    has_hero: bool,
+) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+    if !doc.supports_plot_placements() {
+        return None;
+    }
+    crate::pipeline::wide_hero_placements(doc.tile_columns().len(), has_hero)
+}
+
+fn columns_pane_profiles(
+    doc: &ChartDoc,
+    skip: usize,
+    table: &[brightfield_engine::ColumnProfile],
+) -> PaneColumns {
+    let tiles = doc.tile_columns();
+    if table.is_empty() {
+        let paired_hero = tiles.first().is_some_and(|c| c.paired.is_some());
+        let cap = tiles.len().saturating_sub(skip);
+        let mut profiles = Vec::with_capacity(cap);
+        let mut tile_indices = Vec::with_capacity(cap);
+        let mut source_indices = Vec::with_capacity(cap);
+        for (i, col) in tiles.iter().enumerate().skip(skip) {
+            profiles.push(fallback_profile(col));
+            tile_indices.push(Some(i));
+            // A paired hero at plot 0 shares source columns with following tiles;
+            // an unpaired hero consumes its own source slot ahead of later tiles.
+            let seq = if skip == 1 && paired_hero { i } else { i + 1 };
+            source_indices.push(seq);
+        }
+        return PaneColumns {
+            profiles,
+            tile_indices,
+            source_indices,
+        };
+    }
+
+    let hero_col = (skip == 1)
+        .then(|| {
+            tiles
+                .first()
+                .filter(|c| c.paired.is_none())
+                .map(|c| c.column.as_str())
+        })
+        .flatten();
+    let mut tile_by_col: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(tiles.len().saturating_sub(skip));
+    for (i, c) in tiles.iter().enumerate().skip(skip) {
+        tile_by_col.entry(c.column.as_str()).or_insert(i);
+    }
+    let mut profiles = Vec::with_capacity(table.len());
+    let mut tile_indices = Vec::with_capacity(table.len());
+    let mut source_indices = Vec::with_capacity(table.len());
+    for (source_pos, profile) in table.iter().enumerate() {
+        if hero_col.is_some_and(|h| h == profile.name) {
+            continue;
+        }
+        profiles.push(profile.clone());
+        tile_indices.push(tile_by_col.get(profile.name.as_str()).copied());
+        source_indices.push(source_pos + 1);
+    }
+    PaneColumns {
+        profiles,
+        tile_indices,
+        source_indices,
+    }
+}
+
+struct PreparedColumnMeta<'a> {
+    heading: Option<String>,
+    glyph: crate::type_glyph::Glyph,
+    is_histogram: bool,
+    divisor: f64,
+    omission: Option<&'a str>,
+}
+
+fn histogram_x_scale(
+    plot: Option<&crate::pipeline::PlotHandle>,
+    is_histogram: bool,
+) -> Option<&brightfield_render::scale::Scale> {
+    is_histogram
+        .then(|| plot.and_then(|p| p.scales.get(brightfield_render::channel::Channel::X)))
+        .flatten()
+}
+
+fn column_meta_facts<'a>(
+    tile_idx: Option<usize>,
+    tile_columns: &'a [crate::one_step::ColumnFacts],
+    facts_map: &'a crate::column_header::ColumnBandFacts,
+    name: &str,
+) -> Option<&'a crate::one_step::ColumnFacts> {
+    tile_idx
+        .and_then(|idx| tile_columns.get(idx))
+        .or_else(|| facts_map.get(name))
+}
+
+fn prepare_column_meta<'a>(
+    profile: &brightfield_engine::ColumnProfile,
+    tile_idx: Option<usize>,
+    facts: Option<&'a crate::one_step::ColumnFacts>,
+    catalogue: Option<&brightfield_engine::semantic::SchemaCatalogue>,
+) -> PreparedColumnMeta<'a> {
+    let coordinate = facts.is_some_and(|f| f.coordinate);
+    let glyph = match catalogue {
+        Some(_) => crate::type_glyph::glyph_for(
+            &profile.semantic,
+            &profile.type_name,
+            catalogue,
+            coordinate,
+        ),
+        None => {
+            let label = match &profile.semantic {
+                brightfield_engine::SemanticType::Labelled { label, .. } => Some(label.as_str()),
+                _ => None,
+            };
+            crate::type_glyph::glyph_for_resolved(
+                label,
+                facts.and_then(|f| f.icon.as_deref()),
+                &profile.type_name,
+                coordinate,
+            )
+        }
+    };
+    PreparedColumnMeta {
+        heading: facts.map(crate::one_step::ColumnFacts::header_name),
+        glyph,
+        is_histogram: facts
+            .and_then(|f| f.tile.as_deref())
+            .is_some_and(|t| t == crate::chart_kinds::BINNED_HISTOGRAM.as_str()),
+        divisor: facts
+            .and_then(|f| f.representation.scale.as_ref())
+            .map_or(1.0, |s| s.divisor),
+        omission: if tile_idx.is_none() {
+            Some(facts.map_or("no tile", |f| f.because.as_str()))
+        } else {
+            None
+        },
+    }
+}
+
+fn build_list_placements(
+    plot_len: usize,
+    has_hero: bool,
+    tile_indices: &[Option<usize>],
+    plan: &crate::column_list::ListPlan,
+) -> (Vec<Option<egui::Rect>>, Vec<crate::pipeline::PlotPlacement>) {
+    let mut rehomed = vec![None; plot_len];
+    let mut placements = vec![crate::pipeline::PlotPlacement::Skip; plot_len];
+    if has_hero && plot_len > 0 {
+        placements[0] = crate::pipeline::PlotPlacement::Hero;
+    }
+    for item in &plan.items {
+        let Some(Some(plot_idx)) = tile_indices.get(item.column_index).copied() else {
+            continue;
+        };
+        if plot_idx >= plot_len {
+            continue;
+        }
+        let target = if item.open {
+            item.open_row_visible
+                .then_some(item.open_tile_rect)
+                .flatten()
+                .map(|r| (r, crate::pipeline::PlotAppearance::Full))
+        } else {
+            item.line_visible
+                .then_some((item.slots.spark, crate::pipeline::PlotAppearance::Sparkline))
+        };
+        if let Some((target_rect, appearance)) =
+            target.filter(|(r, _)| r.width() >= 1.0 && r.height() >= 1.0)
+        {
+            rehomed[plot_idx] = Some(target_rect);
+            placements[plot_idx] = crate::pipeline::PlotPlacement::Tile {
+                width: target_rect.width(),
+                height: target_rect.height(),
+                appearance,
+            };
+        }
+    }
+    (rehomed, placements)
+}
+
+fn list_rehomed_and_placements(
+    doc: &ChartDoc,
+    has_hero: bool,
+    tile_indices: &[Option<usize>],
+    plan: &crate::column_list::ListPlan,
+) -> (
+    Vec<Option<egui::Rect>>,
+    Option<Vec<crate::pipeline::PlotPlacement>>,
+) {
+    let plot_len = doc.composed.plots.len().max(doc.tile_columns().len());
+    let (rehomed, placements) = build_list_placements(plot_len, has_hero, tile_indices, plan);
+    (
+        rehomed,
+        doc.supports_plot_placements().then_some(placements),
+    )
+}
+
+fn build_charts_placements(
+    doc: &ChartDoc,
+    has_hero: bool,
+    tile_indices: &[Option<usize>],
+    order: &[usize],
+    rows_area: egui::Rect,
+    scroll: f32,
+) -> Option<Vec<crate::pipeline::PlotPlacement>> {
+    if !doc.supports_plot_placements() {
+        return None;
+    }
+    let plot_len = doc.tile_columns().len();
+    if plot_len <= crate::pipeline::WIDE_GRID_TILE_LIMIT {
+        return None;
+    }
+    let row_w = rows_area.width();
+    let row_h = crate::column_rows::row_height_for_width(row_w);
+    let mut placements = vec![crate::pipeline::PlotPlacement::Skip; plot_len];
+    if has_hero && plot_len > 0 {
+        placements[0] = crate::pipeline::PlotPlacement::Hero;
+    }
+    for (pos, &col_idx) in order.iter().enumerate() {
+        let Some(Some(plot_idx)) = tile_indices.get(col_idx).copied() else {
+            continue;
+        };
+        if plot_idx >= plot_len {
+            continue;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let row_top = rows_area.top() + pos as f32 * row_h - scroll;
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(rows_area.left(), row_top),
+            egui::vec2(row_w, row_h),
+        );
+        if row_rect.intersects(rows_area) {
+            let tile = crate::column_rows::row_slots(row_rect).tile;
+            if tile.width() >= 1.0 && tile.height() >= 1.0 {
+                placements[plot_idx] = crate::pipeline::PlotPlacement::Tile {
+                    width: tile.width(),
+                    height: tile.height(),
+                    appearance: crate::pipeline::PlotAppearance::Full,
+                };
+            }
+        }
+    }
+    Some(placements)
+}
+
+/// Shared columns-view list painter for both the split dashboard's grid pane and
+/// the navigator spine's grid view.
+#[allow(clippy::too_many_arguments)]
+fn draw_list_columns_pane(
+    ui: &mut egui::Ui,
+    first_body: egui::Rect,
+    laid_min: egui::Pos2,
+    laid_clip: egui::Rect,
+    pane_area: egui::Rect,
+    from_x: f32,
+    hero_w: f32,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    scroll: f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    prepared_list: PreparedList<'_>,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    brush_enabled: bool,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::app::GridSort> {
+    let PreparedList {
+        columns,
+        plan,
+        rehomed,
+    } = prepared_list;
+    let profiles = &columns.profiles;
+    let tile_indices = &columns.tile_indices;
+    let source_indices = &columns.source_indices;
+
+    let tile_w = crate::column_rows::tile_width_for_width(plan.list_area.width());
+    charts.doc.set_page_widths(hero_w, tile_w);
+    charts.doc.rehomed_plots = rehomed;
+    charts.doc.pane_views = Some(crate::app::PaneViews {
+        first: first_body,
+        second: plan.list_area,
+        by: scroll,
+        from_x,
+        split: crate::app::PaneSplit::Rehomed { lead: 0.0 },
+    });
+    let laid_h = if !first_body.is_positive() {
+        (pane_area.max.y - laid_min.y).max(1.0)
+    } else {
+        first_body.height()
+    };
+    let laid = egui::Rect::from_min_size(laid_min, egui::vec2(from_x + tile_w, laid_h));
+    draw_chart_body(
+        ui,
+        laid,
+        laid_clip,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        requests,
+        affordances,
+    );
+
+    let facts_map = charts.doc.column_facts();
+    let tile_columns = charts.doc.tile_columns();
+    let catalogue = charts.doc.catalogue();
+    let prepared: Vec<PreparedColumnMeta<'_>> = profiles
+        .iter()
+        .zip(tile_indices)
+        .map(|(profile, &tile_idx)| {
+            let facts = column_meta_facts(tile_idx, tile_columns, &facts_map, &profile.name);
+            prepare_column_meta(profile, tile_idx, facts, catalogue)
+        })
+        .collect();
+    let mut tile_index = crate::column_list::TileIndex::new();
+    for (((profile, &tile_idx), &source_idx), meta) in profiles
+        .iter()
+        .zip(tile_indices)
+        .zip(source_indices)
+        .zip(&prepared)
+    {
+        let plot = tile_idx.and_then(|idx| charts.doc.composed.plots.get(idx));
+        #[allow(clippy::cast_possible_truncation)]
+        let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
+        tile_index.insert(
+            profile.name.as_str(),
+            crate::column_list::TileEntry {
+                source_index: Some(source_idx),
+                plot_index: tile_idx,
+                heading: meta.heading.as_deref(),
+                glyph: Some(meta.glyph),
+                is_histogram: meta.is_histogram,
+                plot_x_scale: histogram_x_scale(plot, meta.is_histogram),
+                plot_x_start,
+                divisor: meta.divisor,
+                omission: meta.omission,
+                static_bars: false,
+            },
+        );
+    }
+
+    let open_before = open_columns.clone();
+    let list_draw = crate::column_list::draw_column_list_planned(
+        ui,
+        plan,
+        profiles,
+        &tile_index,
+        open_columns,
+        sort,
+        scale,
+        brush_enabled,
+        mode,
+    );
+    let glyphs: Vec<crate::type_glyph::Glyph> = prepared.iter().map(|m| m.glyph).collect();
+    record_column_list_draw(
+        ui,
+        &mut charts.doc,
+        profiles,
+        tile_indices,
+        &glyphs,
+        plan.list_area,
+        sort,
+        open_columns,
+        &open_before,
+        list_draw,
+        mode,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Record painted list geometry, heading strip, open rows, and bands on `doc`.
+fn record_column_list_draw(
+    ui: &egui::Ui,
+    doc: &mut ChartDoc,
+    profiles: &[brightfield_engine::ColumnProfile],
+    tile_indices: &[Option<usize>],
+    glyphs: &[crate::type_glyph::Glyph],
+    list_area: egui::Rect,
+    sort: crate::app::GridSort,
+    open_columns: &std::collections::BTreeSet<String>,
+    open_before: &std::collections::BTreeSet<String>,
+    list_draw: crate::column_list::ListDraw,
+    mode: Mode,
+) -> Option<crate::app::GridSort> {
+    if *open_columns != *open_before {
+        ui.ctx().request_repaint();
+    }
+    let profile_idx_by_name: std::collections::HashMap<&str, usize> = profiles
+        .iter()
+        .enumerate()
+        .map(|(idx, p)| (p.name.as_str(), idx))
+        .collect();
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    let mut drawn_bands = Vec::with_capacity(list_draw.drawn.lines.len());
+    for line in &list_draw.drawn.lines {
+        let Some(&idx) = profile_idx_by_name.get(line.column.as_str()) else {
+            continue;
+        };
+        let profile = &profiles[idx];
+        let tile_idx = tile_indices.get(idx).copied().flatten().unwrap_or(idx);
+        let glyph = glyphs.get(idx).copied().unwrap_or(line.glyph);
+        drawn_bands.push(band_drawn_of_list_line(
+            tile_idx, profile, glyph, list_area, &frame, line,
+        ));
+    }
+    doc.column_heading_strip = Some(list_draw.drawn.heading.clone());
+    doc.transposed_rows = drawn_bands;
+    doc.column_rows_drawn.clone_from(&list_draw.drawn.open_rows);
+    doc.column_list_drawn = Some(list_draw.drawn);
+    list_draw
+        .outcome
+        .clicked_sort
+        .map(|field| crate::column_order::clicked(sort, field))
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Paint a non-brushing column list backed by static preview bars from `table`.
+fn draw_preview_column_list(
+    ui: &mut egui::Ui,
+    scroll_hit_rect: egui::Rect,
+    list_rect: egui::Rect,
+    table: &PreviewTableProfile,
+    doc: &mut ChartDoc,
+    scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    mode: Mode,
+) -> Option<crate::app::GridSort> {
+    let profiles = &table.profiles;
+    let meta = &table.meta;
+    let order = crate::column_order::ordered(profiles, sort);
+    let reach =
+        crate::column_list::list_scroll_reach(list_rect.size(), profiles, &order, open_columns);
+    advance_pane_scroll(ui, scroll_hit_rect, reach, doc, scroll);
+    let plan =
+        crate::column_list::plan_list_layout(list_rect, profiles, &order, open_columns, *scroll);
+    let mut tile_index = crate::column_list::TileIndex::new();
+    let mut glyphs = Vec::with_capacity(profiles.len());
+    let mut tile_indices = Vec::with_capacity(profiles.len());
+    for (idx, (profile, col_meta)) in profiles.iter().zip(meta.iter()).enumerate() {
+        tile_indices.push(None);
+        glyphs.push(col_meta.glyph);
+        tile_index.insert(
+            profile.name.as_str(),
+            crate::column_list::TileEntry {
+                source_index: Some(idx + 1),
+                plot_index: None,
+                heading: None,
+                glyph: Some(col_meta.glyph),
+                is_histogram: col_meta.is_histogram,
+                plot_x_scale: None,
+                plot_x_start: Some(spacing::SPACE_2),
+                divisor: 1.0,
+                omission: col_meta.omission.as_deref(),
+                static_bars: true,
+            },
+        );
+    }
+    let open_before = open_columns.clone();
+    let list_draw = crate::column_list::draw_column_list_planned(
+        ui,
+        &plan,
+        profiles,
+        &tile_index,
+        open_columns,
+        sort,
+        scale,
+        false,
+        mode,
+    );
+    record_column_list_draw(
+        ui,
+        doc,
+        profiles,
+        &tile_indices,
+        &glyphs,
+        plan.list_area,
+        sort,
+        open_columns,
+        &open_before,
+        list_draw,
+        mode,
+    )
+}
+
+/// Carve and paint the chart rows' sortable heading strip, returning `(rows_area, picked_sort, effective_sort)`.
+fn prepare_chart_rows_heading(
+    ui: &mut egui::Ui,
+    pane_area: egui::Rect,
+    sort: crate::app::GridSort,
+    mode: Mode,
+    doc: &mut ChartDoc,
+) -> (
+    egui::Rect,
+    Option<crate::app::GridSort>,
+    crate::app::GridSort,
+) {
+    let heading_h = crate::column_rows::HEADING_HEIGHT.min(pane_area.height().max(0.0));
+    let heading_rect = egui::Rect::from_min_size(
+        pane_area.min,
+        egui::vec2(pane_area.width().max(0.0), heading_h),
+    );
+    let rows_area = egui::Rect::from_min_max(
+        egui::pos2(pane_area.left(), heading_rect.bottom()),
+        egui::pos2(
+            pane_area.right().max(pane_area.left()),
+            pane_area.bottom().max(heading_rect.bottom()),
+        ),
+    );
+    let (heading_drawn, clicked_field) = crate::column_rows::draw_heading_strip_recorded(
+        ui,
+        heading_rect,
+        &crate::column_rows::SORT_FIELDS,
+        sort,
+        mode,
+    );
+    doc.column_heading_strip = Some(heading_drawn);
+    let picked_sort = clicked_field.map(|field| crate::column_order::clicked(sort, field));
+    let effective_sort = picked_sort.unwrap_or(sort);
+    (rows_area, picked_sort, effective_sort)
+}
+
+/// Per-column inputs for painting a chart row in [`paint_chart_rows_list`].
+struct ChartRowSpec<'a> {
+    column_band_index: usize,
+    profile: &'a brightfield_engine::ColumnProfile,
+    heading: Option<String>,
+    glyph: crate::type_glyph::Glyph,
+    is_histogram: bool,
+    has_tile_or_bars: bool,
+    plot_x_scale: Option<&'a brightfield_render::scale::Scale>,
+    plot_x_start: Option<f32>,
+    divisor: f64,
+    omission: Option<&'a str>,
+    static_bars: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Paint visible chart rows in `order` and return `(transposed_rows, column_rows_drawn)`.
+fn paint_chart_rows_list<'a>(
+    ui: &mut egui::Ui,
+    rows_area: egui::Rect,
+    order: &[usize],
+    row_rects: &[egui::Rect],
+    cull_offscreen: bool,
+    scale: crate::app::GridScale,
+    mode: Mode,
+    spec_of: impl Fn(usize) -> ChartRowSpec<'a>,
+) -> (
+    Vec<crate::column_header::ColumnBandDrawn>,
+    Vec<crate::column_rows::ChartRowDrawn>,
+) {
+    let frame =
+        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
+    let mut drawn_bands = Vec::with_capacity(order.len());
+    let mut drawn_rows = Vec::with_capacity(order.len());
+    let mut rows_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rows_area)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    rows_ui.shrink_clip_rect(rows_area);
+    let row_clip = rows_ui.clip_rect();
+    for (&col_idx, &row_rect) in order.iter().zip(row_rects) {
+        if cull_offscreen && !row_rect.intersects(rows_area) {
+            continue;
+        }
+        let spec = spec_of(col_idx);
+        let resolved = if spec.has_tile_or_bars && spec.is_histogram {
+            crate::grid_scale::resolve(scale, spec.profile.moments.as_ref())
+        } else {
+            crate::grid_scale::Resolved {
+                scale: brightfield_spec::layout::ScaleType::Linear,
+                note: None,
+            }
+        };
+        let mut tile_rect_out = egui::Rect::NOTHING;
+        let row_ctx = crate::column_rows::ChartRowContext {
+            column: spec.profile,
+            heading: spec.heading.as_deref(),
+            glyph: spec.glyph,
+            resolved: &resolved,
+            plot_x_scale: spec.plot_x_scale,
+            plot_x_start: spec.plot_x_start,
+            divisor: spec.divisor,
+            omission: spec.omission,
+            static_bars: spec.static_bars,
+        };
+        let row_drawn = crate::column_rows::draw_chart_row_with(
+            &mut rows_ui,
+            row_rect,
+            &row_ctx,
+            &mut tile_rect_out,
+            mode,
+        );
+        drawn_bands.push(band_drawn_of_receipt(
+            spec.column_band_index,
+            &spec.profile.name,
+            spec.profile,
+            spec.glyph,
+            row_drawn.receipt_rect,
+            row_clip,
+            &frame,
+            &row_drawn.receipt,
+        ));
+        drawn_rows.push(row_drawn);
+    }
+    (drawn_bands, drawn_rows)
+}
+
+/// Shared columns-view chart-row painter for both the split dashboard's grid
+/// pane and the navigator spine's grid view.
+#[allow(clippy::too_many_arguments)]
+fn draw_charts_columns_pane(
+    ui: &mut egui::Ui,
+    first_body: egui::Rect,
+    laid_min: egui::Pos2,
+    laid_clip: egui::Rect,
+    pane_area: egui::Rect,
+    from_x: f32,
+    hero_w: f32,
+    charts: &mut ChartView,
+    ws: &Workspace,
+    item: ItemId,
+    mode: Mode,
+    focused: Option<PaneKey>,
+    scroll: f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    columns: &PaneColumns,
+    requests: &mut Vec<Request>,
+    affordances: &mut Vec<(PaneKey, egui::Rect)>,
+) -> Option<crate::app::GridSort> {
+    let (rows_area, picked_sort, effective_sort) =
+        prepare_chart_rows_heading(ui, pane_area, sort, mode, &mut charts.doc);
+
+    let profiles = &columns.profiles;
+    let tile_indices = &columns.tile_indices;
+    let order = crate::column_order::ordered(profiles, effective_sort);
+    let row_w = rows_area.width();
+    let row_h = crate::column_rows::row_height_for_width(row_w);
+    let tile_w = crate::column_rows::tile_width_for_width(row_w);
+    let lead_w = if row_w < crate::receipt::RECEIPT_WIDTH + crate::column_rows::MIN_TILE_WIDTH {
+        0.0
+    } else {
+        crate::receipt::RECEIPT_WIDTH
+    };
+
+    let plot_len = charts
+        .doc
+        .composed
+        .plots
+        .len()
+        .max(charts.doc.tile_columns().len());
+    let wide_table = charts.doc.supports_plot_placements()
+        && charts.doc.tile_columns().len() > crate::pipeline::WIDE_GRID_TILE_LIMIT;
+    let mut rehomed = vec![None; plot_len];
+    let mut row_rects = Vec::with_capacity(order.len());
+    for (pos, &col_idx) in order.iter().enumerate() {
+        #[allow(clippy::cast_precision_loss)]
+        let row_top = rows_area.top() + pos as f32 * row_h - scroll;
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(rows_area.left(), row_top),
+            egui::vec2(row_w, row_h),
+        );
+        if !wide_table || row_rect.intersects(rows_area) {
+            let slots = crate::column_rows::row_slots(row_rect);
+            if let Some(plot_idx) = tile_indices[col_idx] {
+                if plot_idx < rehomed.len() {
+                    rehomed[plot_idx] = Some(slots.tile);
+                }
+            }
+        }
+        row_rects.push(row_rect);
+    }
+
+    charts.doc.set_page_widths(hero_w, tile_w);
+    charts.doc.rehomed_plots = rehomed;
+    charts.doc.pane_views = Some(crate::app::PaneViews {
+        first: first_body,
+        second: rows_area,
+        by: scroll,
+        from_x,
+        split: crate::app::PaneSplit::Rehomed { lead: lead_w },
+    });
+    let laid_h = if !first_body.is_positive() {
+        (pane_area.max.y - laid_min.y).max(1.0)
+    } else {
+        first_body.height()
+    };
+    let laid = egui::Rect::from_min_size(laid_min, egui::vec2(from_x + tile_w, laid_h));
+    draw_chart_body(
+        ui,
+        laid,
+        laid_clip,
+        charts,
+        ws,
+        item,
+        mode,
+        focused,
+        requests,
+        affordances,
+    );
+
+    let (drawn_bands, drawn_rows) = {
+        let facts_map = charts.doc.column_facts();
+        let tile_columns = charts.doc.tile_columns();
+        let catalogue = charts.doc.catalogue();
+        let plots = &charts.doc.composed.plots;
+        paint_chart_rows_list(
+            ui,
+            rows_area,
+            &order,
+            &row_rects,
+            wide_table,
+            scale,
+            mode,
+            |col_idx| {
+                let profile = &profiles[col_idx];
+                let tile_idx = tile_indices[col_idx];
+                let facts = column_meta_facts(tile_idx, tile_columns, &facts_map, &profile.name);
+                let meta = prepare_column_meta(profile, tile_idx, facts, catalogue);
+                let plot = tile_idx.and_then(|idx| plots.get(idx));
+                let plot_x_scale = histogram_x_scale(plot, meta.is_histogram);
+                #[allow(clippy::cast_possible_truncation)]
+                let plot_x_start = plot.map(|p| p.layout.plot_x_start() as f32);
+                ChartRowSpec {
+                    column_band_index: tile_idx.unwrap_or(0),
+                    profile,
+                    heading: meta.heading,
+                    glyph: meta.glyph,
+                    is_histogram: meta.is_histogram,
+                    has_tile_or_bars: tile_idx.is_some(),
+                    plot_x_scale,
+                    plot_x_start,
+                    divisor: meta.divisor,
+                    omission: meta.omission,
+                    static_bars: false,
+                }
+            },
+        )
+    };
+    charts.doc.transposed_rows = drawn_bands;
+    charts.doc.column_rows_drawn = drawn_rows;
+    picked_sort
+}
+
+/// Draw an unrun step's column list or chart rows from its preview profile
+/// without crossfilter brushing, alongside [`UNRUN_BRUSH_NOTICE`].
+#[allow(clippy::too_many_arguments)]
+fn draw_preview_columns_pane(
+    ui: &mut egui::Ui,
+    body: egui::Rect,
+    charts: &mut ChartView,
+    mode: Mode,
+    title: &str,
+    layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    scroll: &mut f32,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
+    head: Option<&mut CanvasHeader<'_>>,
+    requests: &mut Vec<Request>,
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+    Option<crate::app::GridSort>,
+) {
+    let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), true);
+    let subject = Subject::new(
+        title.to_string(),
+        brightfield_workbench::subject::Icon("table"),
+        brightfield_keys::BindingContext::Workspace,
+    )
+    .with_trailing_reserve(reserve_pts);
+    let (grid_body, grid_right, grid_size_note) =
+        grid_pane_body(ui, body, subject, head, requests, mode);
+
+    charts.doc.grid_density = None;
+    charts.doc.set_min_page_height(0.0);
+    charts.doc.set_column_tile_height(None);
+    clear_live_chart_surface(&mut charts.doc);
+
+    let (notice_band, pane_area) = split_unrun_notice_band(grid_body);
+    draw_unrun_brush_notice(ui, notice_band, mode);
+
+    let read = match preview_source {
+        Some((key, source)) => charts.column_profiles.read_profiles(
+            key.clone(),
+            source,
+            &charts.doc.preview_hooks().beside_the_grid(),
+            true,
+            Some(ui.ctx().clone()),
+        ),
+        None => PreviewProfilesRead::Failed(PREVIEW_REQUIRES_DATA_FILE.to_string()),
+    };
+
+    let picked_sort = match read {
+        PreviewProfilesRead::Reading => {
+            draw_preview_pane_message(ui, pane_area, crate::data_grid::PREVIEW_READING, mode);
+            charts.doc.wheel_taken = false;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+            None
+        }
+        PreviewProfilesRead::Failed(why) => {
+            charts.doc.wheel_taken = false;
+            let mut inside = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(pane_area)
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            inside.shrink_clip_rect(pane_area);
+            let empty = brightfield_workbench::subject::EmptyState::new(
+                brightfield_workbench::subject::Icon("table"),
+                "Preview columns unavailable",
+                why,
+            );
+            chrome::empty_state(&mut inside, &empty, mode);
+            None
+        }
+        PreviewProfilesRead::Read(table) => {
+            if layout == crate::app::GridLayout::List {
+                draw_preview_column_list(
+                    ui,
+                    pane_area,
+                    pane_area,
+                    &table,
+                    &mut charts.doc,
+                    scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                    mode,
+                )
+            } else {
+                let reach = crate::column_rows::scroll_reach(
+                    pane_area.width(),
+                    pane_area.height(),
+                    table.profiles.len(),
+                );
+                advance_pane_scroll(ui, pane_area, reach, &mut charts.doc, scroll);
+                let (rows_area, picked_sort, effective_sort) =
+                    prepare_chart_rows_heading(ui, pane_area, sort, mode, &mut charts.doc);
+                let order = crate::column_order::ordered(&table.profiles, effective_sort);
+                let row_w = rows_area.width();
+                let row_h = crate::column_rows::row_height_for_width(row_w);
+                let row_rects: Vec<egui::Rect> = (0..order.len())
+                    .map(|pos| {
+                        #[allow(clippy::cast_precision_loss)]
+                        let row_top = rows_area.top() + pos as f32 * row_h - *scroll;
+                        egui::Rect::from_min_size(
+                            egui::pos2(rows_area.left(), row_top),
+                            egui::vec2(row_w, row_h),
+                        )
+                    })
+                    .collect();
+                let wide_table = table.profiles.len() > crate::pipeline::WIDE_GRID_TILE_LIMIT;
+                let (drawn_bands, drawn_rows) = paint_chart_rows_list(
+                    ui,
+                    rows_area,
+                    &order,
+                    &row_rects,
+                    wide_table,
+                    scale,
+                    mode,
+                    |col_idx| {
+                        let profile = &table.profiles[col_idx];
+                        let meta = &table.meta[col_idx];
+                        ChartRowSpec {
+                            column_band_index: col_idx,
+                            profile,
+                            heading: None,
+                            glyph: meta.glyph,
+                            is_histogram: meta.is_histogram,
+                            has_tile_or_bars: meta.omission.is_none(),
+                            plot_x_scale: None,
+                            plot_x_start: Some(spacing::SPACE_2),
+                            divisor: 1.0,
+                            omission: meta.omission.as_deref(),
+                            static_bars: meta.omission.is_none(),
+                        }
+                    },
+                );
+                charts.doc.transposed_rows = drawn_bands;
+                charts.doc.column_rows_drawn = drawn_rows;
+                picked_sort
+            }
+        }
+    };
+
+    let header = pane_header_of(body, grid_body);
+    let room = grid_trailing_room(header, grid_right, grid_size_note);
+    let (picked_layout, picked_scale) =
+        draw_grid_header_switches(ui, charts, room, layout, Some(scale), mode);
+    (
+        CanvasPanes {
+            panes: vec![CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect: body,
+                header,
+                body: grid_body,
+            }],
+            page: None,
+            ..CanvasPanes::default()
+        },
+        picked_layout,
+        picked_scale,
+        picked_sort,
+    )
+}
+
+/// Draw the non-brushing preview column list along the trailing edge of a wide
+/// unrun-step `Rows` grid pane.
+#[allow(clippy::too_many_arguments)]
+fn draw_preview_side_list_in_rows_pane(
+    ui: &mut egui::Ui,
+    side_rect: egui::Rect,
+    key: &ProfileKey,
+    source: &crate::typed_sql::TypedSource,
+    charts: &mut ChartView,
+    mode: Mode,
+    side_scroll: &mut f32,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    open_columns: &mut std::collections::BTreeSet<String>,
+) -> Option<crate::app::GridSort> {
+    let (notice_band, list_area) = split_unrun_notice_band(side_rect);
+    draw_unrun_brush_notice(ui, notice_band, mode);
+
+    match charts.column_profiles.read_profiles(
+        key.clone(),
+        source,
+        &charts.doc.preview_hooks().beside_the_grid(),
+        true,
+        Some(ui.ctx().clone()),
+    ) {
+        PreviewProfilesRead::Reading => {
+            draw_preview_pane_message(ui, list_area, crate::data_grid::PREVIEW_READING, mode);
+            charts.doc.wheel_taken = false;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(20));
+            None
+        }
+        PreviewProfilesRead::Failed(why) => {
+            draw_preview_pane_message(ui, list_area, &why, mode);
+            charts.doc.wheel_taken = false;
+            None
+        }
+        PreviewProfilesRead::Read(table) => draw_preview_column_list(
+            ui,
+            side_rect,
+            list_area,
+            &table,
+            &mut charts.doc,
+            side_scroll,
+            scale,
+            sort,
+            open_columns,
+            mode,
+        ),
+    }
 }
 
 /// **The canvas with the grid transposed**: the hero pane, and beside it one
@@ -22913,10 +28642,10 @@ fn draw_canvas_pane_group(
 ///
 /// Two numbers, both written before the body is drawn because
 /// [`crate::app::ChartDoc::reflow_to`] reads them on its way past. The hero is
-/// declared as wide as the hero pane; each tile is declared as wide as a row's
-/// summaries leave it ([`crate::dashboard::ROW_SUMMARY_SHARE`]). The box
-/// offered is the two and the gutter together, so the constrained `hconcat`
-/// shares its residual out at exactly that split.
+/// declared as wide as the hero pane; each tile is declared as wide as
+/// [`crate::column_rows::tile_width_for_width`] leaves beside
+/// [`crate::receipt::RECEIPT_WIDTH`] (or the full row width when narrow). The
+/// box offered is the hero, the gutter, and that tile width together.
 ///
 /// The box is **wider than the hero pane**, and the clip is not: the page
 /// reaches past the hero pane's right edge by a row's worth of histogram,
@@ -22934,11 +28663,21 @@ fn draw_transposed_pane_group(
     focused: Option<PaneKey>,
     scroll: f32,
     split: f32,
+    layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    prepared_list: Option<(PaneColumns, Vec<usize>)>,
+    open_columns: &mut std::collections::BTreeSet<String>,
     head: &mut CanvasHeader<'_>,
     grid_head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> (CanvasPanes, Option<crate::app::GridLayout>) {
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+    Option<crate::app::GridSort>,
+) {
     let rects = canvas_pane_rects(body, split);
     let (map_rect, grid_rect) = (rects.hero, rects.grid);
     let hero = charts.doc.tile_columns().first().cloned();
@@ -22947,11 +28686,13 @@ fn draw_transposed_pane_group(
         subject_icon(hero.as_ref()),
         brightfield_keys::BindingContext::Workspace,
     );
+    let reserve_pts = grid_trailing_reserve(ui, grid_head.as_deref(), true);
     let grid_subject = Subject::new(
         grid_pane_title(&charts.doc),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
-    );
+    )
+    .with_trailing_reserve(reserve_pts);
     let map_subject = head.apply(map_subject);
     let (hero_body, hero_head) = pane_body_drawn(ui, map_rect, &map_subject, mode);
     head.keep(hero_head, requests);
@@ -22960,51 +28701,102 @@ fn draw_transposed_pane_group(
     // the untransposed layout's order and for the same reason: this pane draws
     // part of the page, so its fill and its header band have to be down before
     // the texture lands on them.
-    let (grid_body, _) = grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
+    let (grid_body, grid_right, grid_size_note) =
+        grid_pane_body(ui, grid_rect, grid_subject, grid_head, requests, mode);
 
-    let summaries = (grid_body.width() * crate::dashboard::ROW_SUMMARY_SHARE).floor();
-    let tile_width = (grid_body.width() - summaries).max(1.0);
-    charts.doc.set_page_widths(map_body.width(), tile_width);
     let gutter = f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
     let from_x = map_body.width() + gutter;
-    charts.doc.pane_views = Some(crate::app::PaneViews {
-        first: map_body,
-        second: grid_body,
-        by: scroll,
-        from_x,
-        split: crate::app::PaneSplit::Rehomed { lead: summaries },
-    });
-    let laid = egui::Rect::from_min_size(
-        map_body.min,
-        egui::vec2(from_x + tile_width, map_body.height()),
-    );
-    draw_chart_body(
-        ui,
-        laid,
-        map_body.union(grid_body),
-        charts,
-        ws,
-        item,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
-    charts.doc.transposed_rows = draw_row_summaries(ui, charts, grid_body, mode);
+    let picked_sort = if layout == crate::app::GridLayout::List {
+        let (columns, order) = prepared_list.unwrap_or_else(|| {
+            let columns = columns_pane_profiles(&charts.doc, 1, table);
+            let order = crate::column_order::ordered(&columns.profiles, sort);
+            (columns, order)
+        });
+        let plan = crate::column_list::plan_list_layout(
+            grid_body,
+            &columns.profiles,
+            &order,
+            open_columns,
+            scroll,
+        );
+        let (rehomed, placements) =
+            list_rehomed_and_placements(&charts.doc, true, &columns.tile_indices, &plan);
+        charts.doc.set_plot_placements(placements);
+        if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
+            ui.ctx().request_repaint();
+        }
+        draw_list_columns_pane(
+            ui,
+            map_body,
+            map_body.min,
+            map_body.union(grid_body),
+            grid_body,
+            from_x,
+            map_body.width(),
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            scroll,
+            scale,
+            sort,
+            PreparedList {
+                columns: &columns,
+                plan: &plan,
+                rehomed,
+            },
+            open_columns,
+            true,
+            requests,
+            affordances,
+        )
+    } else {
+        let heading_h = crate::column_rows::HEADING_HEIGHT.min(grid_body.height());
+        let rows_area = egui::Rect::from_min_max(
+            egui::pos2(grid_body.left(), grid_body.top() + heading_h),
+            grid_body.max,
+        );
+        let columns = columns_pane_profiles(&charts.doc, 1, table);
+        let order = crate::column_order::ordered(&columns.profiles, sort);
+        let charts_placements = build_charts_placements(
+            &charts.doc,
+            true,
+            &columns.tile_indices,
+            &order,
+            rows_area,
+            scroll,
+        );
+        charts.doc.set_plot_placements(charts_placements);
+        if charts.doc.sync_grid_scales(Some((scale, 1, table))) {
+            ui.ctx().request_repaint();
+        }
+        draw_charts_columns_pane(
+            ui,
+            map_body,
+            map_body.min,
+            map_body.union(grid_body),
+            grid_body,
+            from_x,
+            map_body.width(),
+            charts,
+            ws,
+            item,
+            mode,
+            focused,
+            scroll,
+            scale,
+            sort,
+            &columns,
+            requests,
+            affordances,
+        )
+    };
 
     let grid_header = pane_header_of(grid_rect, grid_body);
-    let picked = record_layout_switch(
-        ui,
-        charts,
-        grid_header,
-        crate::app::GridLayout::Columns,
-        mode,
-    );
-    let spot_band = band_less_switch(
-        grid_header,
-        charts.doc.grid_layout_switch.as_ref().map(|s| s.rect),
-    );
-    record_spot_switch(ui, charts, spot_band, crate::app::GridSpot::Canvas, mode);
+    let room = grid_trailing_room(grid_header, grid_right, grid_size_note);
+    let (picked, picked_scale) =
+        draw_grid_header_switches(ui, charts, room, layout, Some(scale), mode);
     let panes = CanvasPanes {
         panes: vec![
             CanvasPane {
@@ -23029,77 +28821,179 @@ fn draw_transposed_pane_group(
         page: charts.doc.raster_rect,
         headers: Vec::new(),
     };
-    (panes, picked)
+    (panes, picked, picked_scale, picked_sort)
 }
 
-/// **The numbers beside each transposed row**, drawn and reported in tile
-/// order — one cell per tile column, the map's pair excluded as it is from the
-/// column beside the hero.
-///
-/// Each cell is the band's own painter at
-/// [`crate::column_header::GridDensity::Row`], so the leaf,
-/// the storage type, the validity counts, the range and the statistics are the
-/// ones the full band states and no second formatting of them exists. The box
-/// it paints into is derived from the tile's **drawn** rect — the pane's
-/// leading edge across to where the histogram starts, at the histogram's own
-/// top and bottom — so the numbers move with the picture under a scroll
-/// instead of being laid out twice.
-///
-/// One cell per tiled column, whether or not the scroll has carried it past
-/// the pane's foot: the painter is clipped to the pane, so a row below the
-/// fold paints outside no frame, and the record reads as *where each column
-/// is* with the clip [`crate::column_header::ColumnBandDrawn`] carries
-/// beside it saying how much of it reaches the reader — the standing the
-/// band's own cells are recorded on.
-fn draw_row_summaries(
-    ui: &egui::Ui,
-    charts: &ChartView,
-    rows_body: egui::Rect,
-    mode: Mode,
-) -> Vec<crate::column_header::ColumnBandDrawn> {
-    let Some(page) = charts.doc.raster_rect else {
-        return Vec::new();
-    };
-    let views = charts.doc.pane_views;
-    let frame =
-        crate::column_header::column_header_frame(crate::column_header::GridDensity::Row, mode);
-    let facts = charts.doc.column_facts();
-    let painter = ui.painter().with_clip_rect(rows_body);
-    let mut drawn = Vec::new();
-    for (i, column) in charts.doc.tile_columns().iter().enumerate().skip(1) {
-        let Some(plot) = charts.doc.composed.plots.get(i) else {
-            continue;
-        };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        let cell = egui::Rect::from_min_max(
-            egui::pos2(rows_body.left(), tile.top()),
-            egui::pos2(tile.left(), tile.bottom()),
-        );
-        if cell.width() <= 0.0 {
-            continue;
-        }
-        drawn.push(crate::column_header::draw_column_band(
-            &painter,
-            cell,
-            i,
-            column,
-            facts.tint_index(column),
-            &frame,
-        ));
+fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine::ColumnProfile {
+    brightfield_engine::ColumnProfile {
+        name: column.column.clone(),
+        type_name: column.storage.clone(),
+        non_null: column.rows.saturating_sub(column.nulls),
+        nulls: column.nulls,
+        distinct: column.moments.as_ref().map_or(0, |m| m.distinct),
+        min: column.min.clone(),
+        max: column.max.clone(),
+        semantic: match &column.label {
+            Some(label) => brightfield_engine::SemanticType::Labelled {
+                label: label.clone(),
+                confidence: 1.0,
+                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+            },
+            None => brightfield_engine::SemanticType::NotAsked,
+        },
+        moments: column.moments.clone(),
+        temporal: None,
+        top: None,
     }
-    drawn
 }
 
-/// **One pane's frame, and the content rect it leaves** — the pane group's two
-/// panes, in either arrangement, are drawn through this one call, so a pane
-/// cannot acquire a frame the others do not have.
-fn pane_body(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mode) -> egui::Rect {
-    pane_body_drawn(ui, rect, subject, mode).0
+type BandRangeAndStats = (
+    Option<(String, String)>,
+    Option<crate::column_header::BandStats>,
+    String,
+    bool,
+);
+
+fn band_stats_and_range(profile: &brightfield_engine::ColumnProfile) -> BandRangeAndStats {
+    let lines = crate::receipt::receipt_lines(profile);
+    let val = |label: &str| -> String {
+        lines
+            .iter()
+            .find(|(k, _)| *k == label)
+            .map_or_else(String::new, |(_, v)| v.clone())
+    };
+    let (lo, hi) = crate::receipt::range_text(profile);
+    let range = (!lo.is_empty() || !hi.is_empty()).then_some((lo, hi));
+    let stats = profile
+        .moments
+        .as_ref()
+        .map(|moments| crate::column_header::BandStats {
+            mean: moments.mean,
+            mean_text: format!("mean {}", val("mean")),
+            nulls: profile.nulls,
+            nulls_text: String::new(),
+            median: moments.median,
+            median_text: format!("median {}", val("median")),
+            sd: moments.sd,
+            sd_text: format!("sd {}", val("sd")),
+            distinct: moments.distinct,
+            distinct_text: format!("{} distinct", val("distinct")),
+        });
+    let type_text = crate::receipt::type_label(profile).to_owned();
+    let is_labelled = matches!(
+        profile.semantic,
+        brightfield_engine::SemanticType::Labelled { .. }
+    );
+    (range, stats, type_text, is_labelled)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn band_drawn_of_receipt(
+    column_index: usize,
+    name: &str,
+    profile: &brightfield_engine::ColumnProfile,
+    glyph: crate::type_glyph::Glyph,
+    cell: egui::Rect,
+    clip: egui::Rect,
+    frame: &crate::column_header::ColumnHeaderFrame,
+    drawn: &crate::receipt::ReceiptDrawn,
+) -> crate::column_header::ColumnBandDrawn {
+    let valid_rect = drawn
+        .entries
+        .iter()
+        .find(|(label, ..)| *label == "valid")
+        .map_or(egui::Rect::NOTHING, |(_, _, lrect, vrect)| {
+            lrect.union(*vrect)
+        });
+    let (range, stats, type_text, is_labelled) = band_stats_and_range(profile);
+    crate::column_header::ColumnBandDrawn {
+        column: column_index,
+        parts: crate::column_header::BandParts {
+            name: drawn.name_rect.unwrap_or(egui::Rect::NOTHING),
+            kind: drawn.type_rect,
+            missing: valid_rect,
+        },
+        name: name.to_owned(),
+        glyph: glyph.name().to_string(),
+        density: frame.density,
+        title: None,
+        title_rect: None,
+        icon: None,
+        cell,
+        clip,
+        extent: crate::receipt::receipt_extent(),
+        valid: profile.non_null,
+        invalid: 0,
+        missing: profile.nulls,
+        validity: valid_rect,
+        segments: [egui::Rect::NOTHING; 3],
+        count_text: format!("{} valid", crate::receipt::valid_share_text(profile)),
+        rug: None,
+        rug_alphas: Vec::new(),
+        range,
+        range_rects: drawn.range_rects,
+        leaf: Some(type_text.clone()),
+        storage: (!is_labelled).then_some(type_text),
+        type_rects: None,
+        bars: Vec::new(),
+        stats,
+        stacked: drawn.stacked,
+        distinct: None,
+        distinct_text: None,
+        distinct_rect: None,
+    }
+}
+
+fn band_drawn_of_list_line(
+    column_index: usize,
+    profile: &brightfield_engine::ColumnProfile,
+    glyph: crate::type_glyph::Glyph,
+    clip: egui::Rect,
+    frame: &crate::column_header::ColumnHeaderFrame,
+    line: &crate::column_list::ListLineDrawn,
+) -> crate::column_header::ColumnBandDrawn {
+    let (range, stats, type_text, is_labelled) = band_stats_and_range(profile);
+    crate::column_header::ColumnBandDrawn {
+        column: column_index,
+        parts: crate::column_header::BandParts {
+            name: line.name_rect,
+            kind: Some(line.glyph_rect),
+            missing: line.valid_rect,
+        },
+        name: profile.name.clone(),
+        glyph: glyph.name().to_string(),
+        density: frame.density,
+        title: None,
+        title_rect: None,
+        icon: None,
+        cell: line.line_rect,
+        clip,
+        extent: line.line_rect.height(),
+        valid: profile.non_null,
+        invalid: 0,
+        missing: profile.nulls,
+        validity: line.valid_rect,
+        segments: [egui::Rect::NOTHING; 3],
+        count_text: format!("{} valid", line.valid_text),
+        rug: None,
+        rug_alphas: Vec::new(),
+        range,
+        range_rects: None,
+        leaf: Some(type_text.clone()),
+        storage: (!is_labelled).then_some(type_text),
+        type_rects: None,
+        bars: Vec::new(),
+        stats,
+        stacked: line.line_rect.height(),
+        distinct: None,
+        distinct_text: None,
+        distinct_rect: None,
+    }
 }
 
 /// **The grid pane's frame beside the hero**, under `head` when the canvas is
 /// split, and its content rect, with the right end of what the header drew at
-/// its leading end (its crumbs and switcher) when it drew a node header.
+/// its leading end: its title or crumbs, and its switcher.
 fn grid_pane_body(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -23107,23 +29001,22 @@ fn grid_pane_body(
     head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     mode: Mode,
-) -> (egui::Rect, Option<f32>) {
+) -> (egui::Rect, Option<f32>, Option<egui::Rect>) {
     let Some(head) = head else {
-        return (pane_body(ui, rect, &subject, mode), None);
+        let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
+        return (body, drawn.leading_end(), drawn.size_note);
     };
     let subject = head.apply(subject);
     let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-    let right = drawn
-        .switcher
-        .into_iter()
-        .chain(drawn.crumbs.iter().map(|(_, rect)| *rect))
-        .map(|rect| rect.right())
-        .reduce(f32::max);
+    let right = drawn.leading_end();
+    let size_note = drawn.size_note;
     head.keep(drawn, requests);
-    (body, right)
+    (body, right, size_note)
 }
 
-/// [`pane_body`], and what the pane's header did.
+/// **One pane's frame, the content rect it leaves, and what its header did** —
+/// the pane group's two panes, in either arrangement, are drawn through this
+/// one call, so a pane cannot acquire a frame the others do not have.
 fn pane_body_drawn(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -23145,7 +29038,7 @@ fn pane_body_drawn(
 /// The band is [`BAND_HEIGHT`] high and the pane's width, directly under the
 /// pane's header, and the hero's plot gives up that height: the rect handed back
 /// is `body` with its top moved down by it, and the page is composed in that.
-/// The header is derived from the body `pane_body` returned, not from this one,
+/// The header is derived from the body `pane_body_drawn` returned, not from this one,
 /// so the band does not read as a taller header.
 ///
 /// **The channels come from the hero's own plot**, the first the composition
@@ -23206,7 +29099,12 @@ pub(crate) const HERO_PLOT: usize = 0;
 
 pub(crate) fn hero_shelf_channels(doc: &ChartDoc) -> Option<ShelfChannels> {
     let path = &doc.composed.plots.get(HERO_PLOT)?.path;
-    let spec = doc.live_dashboard()?.spec();
+    let live = doc.live_dashboard()?;
+    // A dashboard that names charts takes no edits, so it offers no shelf.
+    if live.names_charts() {
+        return None;
+    }
+    let spec = live.spec();
     let plot = brightfield_spec::edit::plot_at_path(spec, path)?;
     ShelfChannels::of_plot(plot)
 }
@@ -23275,6 +29173,98 @@ fn record_layout_switch(
     picked
 }
 
+/// Draw the grid pane's scale switch (`auto · linear · log · symlog`) on
+/// `band`, record it on the document, and return any choice clicked this frame.
+fn record_grid_scale_switch(
+    ui: &mut egui::Ui,
+    charts: &mut ChartView,
+    band: egui::Rect,
+    scale: crate::app::GridScale,
+    mode: Mode,
+) -> Option<crate::app::GridScale> {
+    let drawn = draw_grid_scale_switch(ui, band, scale, mode);
+    let picked = drawn.as_ref().and_then(|(_, picked)| *picked);
+    charts.doc.grid_scale_switch = drawn.map(|(record, _)| record);
+    picked
+}
+
+/// Trailing header width (in logical points) reserved for the grid pane's
+/// header switches and the node `size_note` when present, so breadcrumbs and
+/// state notes truncate before running into them.
+fn grid_trailing_reserve(
+    ui: &egui::Ui,
+    head: Option<&CanvasHeader<'_>>,
+    include_scale: bool,
+) -> u16 {
+    let layout_words: Vec<&str> = crate::app::GridLayout::ALL
+        .iter()
+        .map(|l| l.word())
+        .collect();
+    let mut reserve = word_switch_width(ui, &layout_words) + 2.0 * spacing::SPACE_4;
+    if include_scale {
+        let scale_words: Vec<&str> = crate::app::GridScale::ALL
+            .iter()
+            .map(|s| s.word())
+            .collect();
+        reserve += word_switch_width(ui, &scale_words) + spacing::SPACE_3 + spacing::SPACE_4;
+    }
+    if let Some(note) = head.and_then(|h| h.header.size_note.as_deref()) {
+        reserve += ui
+            .painter()
+            .layout_no_wrap(
+                note.to_owned(),
+                egui::FontId::monospace(meridian_design::typography::UI_SIZE - 1.0),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        reserve.clamp(0.0, f32::from(u16::MAX)).ceil() as u16
+    }
+}
+
+/// Span of `header` between the leading header content and the trailing
+/// `size_note` when drawn, clamped so `min.x <= max.x`.
+fn grid_trailing_room(
+    header: egui::Rect,
+    leading_end: Option<f32>,
+    size_note: Option<egui::Rect>,
+) -> egui::Rect {
+    let mut room = header;
+    if let Some(note) = size_note {
+        room.max.x = note.left().max(room.min.x);
+    }
+    if let Some(right) = leading_end {
+        room.min.x = (right + spacing::SPACE_4).min(room.max.x);
+    }
+    room
+}
+
+/// Draw the grid pane's layout switch (`rows · list · charts`) and, when
+/// `scale` is `Some`, its scale switch (`auto · linear · log · symlog`) at the
+/// trailing end of `room`, returning whichever choices a click picked.
+fn draw_grid_header_switches(
+    ui: &mut egui::Ui,
+    charts: &mut ChartView,
+    room: egui::Rect,
+    layout: crate::app::GridLayout,
+    scale: Option<crate::app::GridScale>,
+    mode: Mode,
+) -> (
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridScale>,
+) {
+    let picked_layout = record_layout_switch(ui, charts, room, layout, mode);
+    let picked_scale = scale.and_then(|active| {
+        let layout_rect = charts.doc.grid_layout_switch.as_ref()?.rect;
+        let scale_band = band_less_switch(room, Some(layout_rect));
+        record_grid_scale_switch(ui, charts, scale_band, active, mode)
+    });
+    (picked_layout, picked_scale)
+}
+
 /// What is left of a header band once the layout switch has taken its trailing
 /// end — the box [`band_note`] paints its readout into.
 ///
@@ -23330,99 +29320,234 @@ fn pane_header_of(rect: egui::Rect, body: egui::Rect) -> egui::Rect {
 /// window does not clear once the rails and the pane inset are taken out.
 /// Where the columns do fit, the note is not reached:
 /// `TableDrawn::some_column_is_off_screen` gates it.
+///
+/// **And the grid's header switches**: when the held table has tiled columns
+/// and is not a preview, [`draw_grid_header_switches`] draws the layout switch
+/// (`rows · list · charts`, via [`record_layout_switch`]) left of the
+/// header's `size_note` (`the_grid_view_header_offers_the_same_switches_as_the_dashboards_grid`).
+/// In `Rows`, column histograms are absent, so [`record_grid_scale_switch`] is
+/// omitted here and drawn beside [`record_layout_switch`] in the
+/// `List`/`Charts` branch of [`MeridianApp::draw`]. [`grid_trailing_reserve`]
+/// and [`grid_trailing_room`] keep the switches clear of breadcrumbs, state
+/// notes and `size_note`, while [`band_less_switch`] bounds `rows_note` to the
+/// space remaining left of the layout switch.
 #[allow(clippy::too_many_arguments)]
 fn draw_canvas_grid_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     charts: &mut ChartView,
+    table: &[brightfield_engine::ColumnProfile],
+    has_preview: bool,
+    preview_source: Option<&(ProfileKey, crate::typed_sql::TypedSource)>,
     ws: &Workspace,
     mode: Mode,
     focused: Option<PaneKey>,
     title: &str,
+    layout: crate::app::GridLayout,
+    scale: crate::app::GridScale,
+    sort: crate::app::GridSort,
+    side_scroll: &mut f32,
+    side_list_drawn: &mut bool,
+    open_columns: &mut std::collections::BTreeSet<String>,
+    offer_switches: bool,
     head: Option<&mut CanvasHeader<'_>>,
     requests: &mut Vec<Request>,
     affordances: &mut Vec<(PaneKey, egui::Rect)>,
-) -> CanvasPanes {
+) -> (
+    CanvasPanes,
+    Option<crate::app::GridLayout>,
+    Option<crate::app::GridSort>,
+) {
     let mut subject = Subject::new(
         title.to_string(),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     );
-    if let Some(head) = head.as_ref() {
-        subject = head.apply(subject);
+    if offer_switches {
+        let reserve_pts = grid_trailing_reserve(ui, head.as_deref(), false);
+        subject = subject.with_trailing_reserve(reserve_pts);
     }
-    let (body, drawn) = pane_body_drawn(ui, rect, &subject, mode);
-    let size_note = drawn.size_note;
-    let header_drawn_right = drawn
-        .switcher
-        .into_iter()
-        .chain(drawn.crumbs.iter().map(|(_, rect)| *rect))
-        .map(|rect| rect.right())
-        .reduce(f32::max);
-    if let Some(head) = head {
-        head.keep(drawn, requests);
-    }
-    draw_chart_body(
-        ui,
-        body,
-        body,
-        charts,
-        ws,
-        DATA,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
+    let (body, header_drawn_right, size_note) =
+        grid_pane_body(ui, rect, subject, head, requests, mode);
+    let preview_ready = charts
+        .doc
+        .grid_preview()
+        .is_some_and(|p| p.page().is_some());
+    let show_side_list = offer_switches
+        && body.width() >= SIDE_LIST_FROM
+        && (!has_preview || (preview_source.is_some() && preview_ready));
+    let picked_sort = if show_side_list {
+        *side_list_drawn = true;
+        let (rows_rect, side_rect, divider_x) = split_rows_and_side_list(body);
+        let picked_sort = match (has_preview, preview_source) {
+            (true, Some((key, source))) => {
+                clear_live_chart_surface(&mut charts.doc);
+                draw_preview_side_list_in_rows_pane(
+                    ui,
+                    side_rect,
+                    key,
+                    source,
+                    charts,
+                    mode,
+                    side_scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                )
+            }
+            // Preview grids without `preview_source` stay off the live side list (`preview_grid_pane_without_preview_source_does_not_draw_live_side_list`).
+            (true, None) => None,
+            (false, _) => {
+                let has_map_hero = charts
+                    .doc
+                    .tile_columns()
+                    .first()
+                    .is_some_and(|c| c.paired.is_some());
+                let skip = usize::from(has_map_hero);
+                let hero_w =
+                    f32::from(u16::try_from(crate::dashboard::HERO_WIDTH).unwrap_or(u16::MAX));
+                let gutter =
+                    f32::from(u16::try_from(crate::dashboard::HERO_GUTTER).unwrap_or(u16::MAX));
+                let from_x = if has_map_hero { hero_w + gutter } else { 0.0 };
+                draw_side_list_in_rows_pane(
+                    ui,
+                    SideListConfig {
+                        first_body: egui::Rect::NOTHING,
+                        laid_min: side_rect.min,
+                        laid_clip: side_rect,
+                        side_rect,
+                        hero_w,
+                        from_x,
+                        has_hero: false,
+                        skip,
+                        stack_columns: !has_map_hero,
+                        carve_toolbar: true,
+                        table,
+                    },
+                    charts,
+                    ws,
+                    CHART,
+                    mode,
+                    focused,
+                    side_scroll,
+                    scale,
+                    sort,
+                    open_columns,
+                    requests,
+                    affordances,
+                )
+            }
+        };
+        draw_side_list_divider(ui, body, divider_x, mode);
+        draw_chart_body(
+            ui,
+            rows_rect,
+            rows_rect,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        picked_sort
+    } else {
+        if !has_preview {
+            charts
+                .doc
+                .set_plot_placements(wide_hero_placements_for(&charts.doc, false));
+            if charts.doc.set_column_stack(false) {
+                ui.ctx().request_repaint();
+            }
+            if charts.doc.sync_grid_scales(None) {
+                ui.ctx().request_repaint();
+            }
+        }
+        clear_live_chart_surface(&mut charts.doc);
+        charts.doc.wheel_taken = false;
+        draw_chart_body(
+            ui,
+            body,
+            body,
+            charts,
+            ws,
+            DATA,
+            mode,
+            focused,
+            requests,
+            affordances,
+        );
+        None
+    };
     let header = pane_header_of(rect, body);
-    // …and what the grid could not fit, at the trailing end of its own band,
-    // left of the node's size when the header drew one. Read off the cells
-    // the table drew this frame, exactly as the group's grid pane reads it.
-    let mut room = header;
-    if let Some(note) = size_note {
-        room.max.x = note.left();
-    }
-    room.min.x = header_drawn_right.map_or(room.min.x, |right| right + spacing::SPACE_4);
+    let room = grid_trailing_room(header, header_drawn_right, size_note);
+    let picked = if offer_switches {
+        draw_grid_header_switches(ui, charts, room, layout, None, mode).0
+    } else {
+        None
+    };
+    // …and what the grid could not fit, inside what the layout switch and the
+    // node's size note leave of the band. Read off the cells the table drew
+    // this frame, matching the dashboard's grid pane.
+    let rows_band = band_less_switch(room, charts.doc.grid_layout_switch.as_ref().map(|s| s.rect));
     let rows_note = charts
         .doc
         .grid_drawn()
         .filter(|drawn| drawn.some_column_is_off_screen())
         .map(|drawn| format!("{} of {} columns", drawn.on_screen(), drawn.columns))
         // Left out, as the header leaves out its size note, rather than
-        // drawn over the switcher or the crumbs.
-        .filter(|text| band_note_fits(ui, room, text))
-        .map(|text| (band_note(ui, room, &text, mode), text));
-    CanvasPanes {
-        panes: vec![CanvasPane {
-            name: "grid",
-            activity: crate::node_activity::NodeActivity::Grid,
-            rect,
-            header,
-            body,
-        }],
-        rows_note,
-        ..CanvasPanes::default()
-    }
+        // drawn over the title, the crumbs, the switcher or the layout switch.
+        .filter(|text| band_note_fits(ui, rows_band, text))
+        .map(|text| (band_note(ui, rows_band, &text, mode), text));
+    (
+        CanvasPanes {
+            panes: vec![CanvasPane {
+                name: "grid",
+                activity: crate::node_activity::NodeActivity::Grid,
+                rect,
+                header,
+                body,
+            }],
+            rows_note,
+            page: (show_side_list && !has_preview)
+                .then_some(charts.doc.raster_rect)
+                .flatten(),
+            ..CanvasPanes::default()
+        },
+        picked,
+        picked_sort,
+    )
 }
 
-/// **The grid of a node the engine does not hold**, as the canvas: the grid
-/// pane's frame, titled for that node, around an empty state that names it.
+/// **The grid or chart of a node the engine does not hold**, as the canvas:
+/// the pane's frame, titled for that node and `activity`, around an empty
+/// state that says what `says` does: that no run has made the node, that a
+/// preview of it runs, or why a preview could not show it, with *Run in full*.
+/// Answers the panes drawn, and whether *Run in full* was taken.
 ///
 /// Drawn through the same `pane_frame` the one grid is, so what a reader lands
 /// on from the node's `grid` row is the grid pane — the node's — with no rows
 /// to list yet, rather than the session table's rows under another name. The
 /// session reads the one table the file opened as; materialising any other
 /// node is a run's, and this says so rather than doing it.
-fn draw_unheld_grid_pane(
+#[allow(clippy::too_many_arguments)]
+fn draw_unheld_pane(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     label: &str,
+    activity: crate::node_activity::NodeActivity,
+    says: &UnheldGrid,
     head: &mut CanvasHeader<'_>,
     requests: &mut Vec<Request>,
     mode: Mode,
-) -> CanvasPanes {
+) -> (CanvasPanes, bool) {
+    let (noun, name) = match activity {
+        crate::node_activity::NodeActivity::Chart => ("Chart", "chart"),
+        _ => ("Grid", "grid"),
+    };
     let subject = head.apply(Subject::new(
-        format!("Grid \u{b7} {label}"),
+        format!("{noun} \u{b7} {label}"),
         brightfield_workbench::subject::Icon("table"),
         brightfield_keys::BindingContext::Workspace,
     ));
@@ -23433,29 +29558,153 @@ fn draw_unheld_grid_pane(
             .max_rect(body)
             .layout(egui::Layout::top_down(egui::Align::Center)),
     );
-    chrome::empty_state(
-        &mut inside,
-        &brightfield_workbench::subject::EmptyState::new(
-            brightfield_workbench::subject::Icon("table"),
+    let icon = brightfield_workbench::subject::Icon("table");
+    let empty = match says {
+        UnheldGrid::NoRows
+        | UnheldGrid::NotRun
+        | UnheldGrid::Untrusted
+        | UnheldGrid::BeyondEdition
+        | UnheldGrid::Unread(_) => brightfield_workbench::subject::EmptyState::new(
+            icon,
             unheld_grid_headline(label),
-            "The grid lists the rows the engine holds, and it holds the table \
-             this file opened as. Nothing has materialised this node yet.",
+            says.body(),
         ),
-        mode,
+        UnheldGrid::Running => brightfield_workbench::subject::EmptyState::new(
+            icon,
+            crate::node_preview::running_preview(label),
+            says.body(),
+        ),
+        UnheldGrid::Failed(_) => brightfield_workbench::subject::EmptyState::new(
+            icon,
+            unheld_grid_headline(label),
+            says.body(),
+        )
+        // An `Open` action, which draws no keystroke beside its label: *Run in
+        // full* is the window's own run of the folder as it stands, which no
+        // key is bound to. It is answered here and never sent on.
+        .with_next(brightfield_workbench::subject::Affordance::open(
+            crate::node_preview::RUN_IN_FULL,
+            RUN_IN_FULL_ACTION,
+        )),
+    };
+    let drawn = chrome::empty_state(&mut inside, &empty, mode);
+    let asked = matches!(
+        drawn.activated,
+        Some(brightfield_workbench::subject::Action::Open(
+            RUN_IN_FULL_ACTION
+        ))
     );
-    CanvasPanes {
+    let panes = CanvasPanes {
         panes: vec![CanvasPane {
-            name: "grid",
-            activity: crate::node_activity::NodeActivity::Grid,
+            name,
+            activity,
             rect,
             header: pane_header_of(rect, body),
             body,
         }],
         ..CanvasPanes::default()
+    };
+    (panes, asked)
+}
+
+/// The action *Run in full* answers to in a pane's empty state.
+const RUN_IN_FULL_ACTION: &str = "run-in-full";
+
+/// What the grid of a node the engine does not hold says.
+enum UnheldGrid {
+    /// No run has made the node, and none is under way for it.
+    NoRows,
+    /// A preview of the node runs, or the move waits for a run.
+    Running,
+    /// A preview could not show the node, for this reason; a full run can.
+    Failed(String),
+    /// The node is a table of a Protocol Brightfield did not make, and no run
+    /// of that Protocol has made it.
+    NotRun,
+    /// The Protocol is restricted until it is trusted, so no table of it is
+    /// opened.
+    Untrusted,
+    /// The Protocol is restricted because it holds a step this edition cannot
+    /// run, which trust does not lift.
+    BeyondEdition,
+    /// The node's rows could not be read from the last run, for this reason.
+    Unread(String),
+}
+
+/// What the grid of a table says in a trusted Protocol Brightfield did not
+/// make, while no run of the Protocol has made the table.
+pub const UNHELD_NOT_RUN: &str = "No run of this Protocol has made this table yet. Once the \
+     Protocol has run, its rows are read here and a step can be added from this grid.";
+
+/// What the grid of a table says in a restricted Protocol.
+pub const UNHELD_UNTRUSTED: &str = "This Protocol is not trusted, so its tables are not opened. \
+     Trust it from the band over its canvas to read their rows and add steps to it.";
+
+/// What the grid of a table says in a Protocol restricted because this
+/// edition cannot run one of its steps.
+pub const UNHELD_BEYOND_EDITION: &str = "This edition of Brightfield cannot run this Protocol, so \
+     its tables are not opened. The full edition runs it.";
+
+impl UnheldGrid {
+    /// The sentence under the pane's headline.
+    fn body(&self) -> &str {
+        match self {
+            Self::NoRows => {
+                "The grid lists the rows the engine holds, and it holds the table \
+                 this file opened as. Nothing has materialised this node yet."
+            }
+            Self::Running => {
+                "No run has made this node yet, so Brightfield runs the Protocol as a \
+                 preview. Its rows show here when the run lands."
+            }
+            Self::Failed(why) => why,
+            Self::NotRun => UNHELD_NOT_RUN,
+            Self::Untrusted => UNHELD_UNTRUSTED,
+            Self::BeyondEdition => UNHELD_BEYOND_EDITION,
+            Self::Unread(why) => why,
+        }
     }
 }
 
-/// The headline `draw_unheld_grid_pane` draws for `label`'s grid — named
+/// **The band over the grid of a sampled node**: `note`, which says the rows
+/// are a sample, and the control that runs the whole Protocol. Answers whether
+/// that control was taken. Drawn as [`crate::panel_tiles::back_band`] is.
+fn draw_sample_band(ui: &mut egui::Ui, band: egui::Rect, note: &str, mode: Mode) -> bool {
+    let sem = semantic(mode.is_dark());
+    ui.painter()
+        .rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
+    ui.painter().line_segment(
+        [band.left_bottom(), band.right_bottom()],
+        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(band.shrink2(egui::vec2(spacing::SPACE_3, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.shrink_clip_rect(band);
+    child.label(
+        egui::RichText::new(note)
+            .font(ui_font())
+            .color(chrome::colour(sem.text.primary)),
+    );
+    child.add_space(spacing::SPACE_4);
+    child
+        .button(
+            egui::RichText::new(crate::node_preview::RUN_IN_FULL)
+                .font(ui_font())
+                .color(chrome::colour(sem.text.primary)),
+        )
+        .on_hover_text("Run the whole Protocol, fetching each source in full")
+        .clicked()
+}
+
+/// What *Run in full* says when work no file holds yet would be left out of
+/// the run.
+pub const RUN_IN_FULL_REFUSED: &str =
+    "Save or discard your changes before running the whole Protocol.";
+
+/// The headline `draw_unheld_pane` draws for `label`'s grid — named
 /// once, so a test reading the frame for it and the pane that draws it cannot
 /// spell it two ways.
 #[must_use]
@@ -23523,24 +29772,13 @@ fn band_note(ui: &egui::Ui, band: egui::Rect, text: &str, mode: Mode) -> egui::R
     egui::Rect::from_min_size(at, size)
 }
 
-/// The two states the grid pane's layout switch offers, in the order they are
-/// drawn — the one a file opens on first.
-const GRID_LAYOUTS: [crate::app::GridLayout; 2] = [
-    crate::app::GridLayout::Rows,
-    crate::app::GridLayout::Columns,
-];
-
-/// What stands between the two words. The scale switch's own separator, so two
+/// What stands between the words. The scale switch's own separator, so two
 /// controls a reader meets on one screen read as one kind of control.
 const LAYOUT_STATE_SEPARATOR: &str = "\u{b7}";
 
-/// The words the switch offers on hover: what the pane draws either way.
-///
-/// It says what the control does rather than what it is, because *rows* and
-/// *columns* are the words on the band and a tooltip repeating them tells a
-/// stranger nothing they can act on.
+/// The words the switch offers on hover: what the pane draws.
 fn layout_switch_hover() -> String {
-    "grid: the file's rows, or its columns as rows".to_string()
+    "grid: rows, the column list, or chart rows".to_string()
 }
 
 /// **Draw the grid pane's layout switch on its header band and return what it
@@ -23566,7 +29804,10 @@ fn draw_layout_switch(
     Option<crate::app::GridLayout>,
 )> {
     let hover = layout_switch_hover();
-    let states: Vec<_> = GRID_LAYOUTS.iter().map(|l| (*l, l.word())).collect();
+    let states: Vec<_> = crate::app::GridLayout::ALL
+        .iter()
+        .map(|l| (*l, l.word()))
+        .collect();
     let (rect, states, picked) = draw_word_switch(
         ui,
         band,
@@ -23591,11 +29832,62 @@ fn draw_layout_switch(
 /// by the scale switch's own dot, the active one in primary ink — returning the
 /// control's rect, each state's rect, and the state a click picked this frame.
 ///
-/// The grid's layout switch and its spot switch are both this control, so two
-/// switches a reader meets on one band read as one kind of control. `None`
-/// where the band is too short or too narrow to hold it.
+/// The grid's layout switch is this control. `None` where the band is too
+/// short or too narrow to hold it.
 /// What [`draw_word_switch`] drew: the control's rect, each state's rect, and
 /// the state a click picked this frame.
+fn grid_scale_switch_hover() -> String {
+    "x scale for columns: auto, linear, log, or symlog".to_string()
+}
+
+fn draw_grid_scale_switch(
+    ui: &mut egui::Ui,
+    band: egui::Rect,
+    active: crate::app::GridScale,
+    mode: Mode,
+) -> Option<(
+    crate::app::GridScaleSwitchDrawn,
+    Option<crate::app::GridScale>,
+)> {
+    let hover = grid_scale_switch_hover();
+    let states: Vec<_> = crate::app::GridScale::ALL
+        .iter()
+        .map(|s| (*s, s.word()))
+        .collect();
+    let (rect, states, picked) =
+        draw_word_switch(ui, band, &states, active, "grid-scale-switch", &hover, mode)?;
+    Some((
+        crate::app::GridScaleSwitchDrawn {
+            rect,
+            states,
+            active,
+            hover,
+        },
+        picked,
+    ))
+}
+
+fn word_switch_layout(painter: &egui::Painter, labels: &[&str]) -> (f32, Vec<f32>, f32) {
+    let font = ui_font();
+    let gap = spacing::SPACE_1;
+    let width_of = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let separator = width_of(LAYOUT_STATE_SEPARATOR);
+    let widths: Vec<f32> = labels.iter().map(|l| width_of(l)).collect();
+    #[allow(clippy::cast_precision_loss)]
+    let states_less_one = labels.len().saturating_sub(1) as f32;
+    let total = widths.iter().sum::<f32>() + (separator + gap * 2.0) * states_less_one;
+    (total, widths, separator)
+}
+
+fn word_switch_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    word_switch_layout(ui.painter(), labels).0
+}
+
 type WordSwitch<T> = (egui::Rect, Vec<(T, egui::Rect)>, Option<T>);
 
 #[allow(clippy::too_many_arguments)]
@@ -23614,18 +29906,8 @@ fn draw_word_switch<T: Copy + PartialEq>(
     let font = ui_font();
     let gap = spacing::SPACE_1;
     let painter = ui.painter().clone();
-    let width_of = |text: &str| {
-        painter
-            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-            .size()
-            .x
-    };
     let labels: Vec<&str> = offered.iter().map(|(_, word)| *word).collect();
-    let separator = width_of(LAYOUT_STATE_SEPARATOR);
-    let widths: Vec<f32> = labels.iter().map(|l| width_of(l)).collect();
-    #[allow(clippy::cast_precision_loss)]
-    let states_less_one = (labels.len() - 1) as f32;
-    let total = widths.iter().sum::<f32>() + (separator + gap * 2.0) * states_less_one;
+    let (total, widths, separator) = word_switch_layout(&painter, &labels);
     let height = control::HEIGHT_XS.min(band.height());
     if total + spacing::SPACE_4 > band.width() || band.height() <= 0.0 {
         return None;
@@ -23679,139 +29961,6 @@ fn draw_word_switch<T: Copy + PartialEq>(
         states.push((state, seg));
     }
     Some((outer, states, picked))
-}
-
-/// The two spots the grid's spot switch offers, in the order drawn — the one a
-/// file opens on first.
-const GRID_SPOTS: [crate::app::GridSpot; 2] =
-    [crate::app::GridSpot::Canvas, crate::app::GridSpot::Ledger];
-
-/// The words the spot switch offers on hover: what moving the grid does.
-fn spot_switch_hover() -> String {
-    "grid: beside the chart, or in the ledger".to_string()
-}
-
-/// Draw **the grid's spot switch** on `band`, and record it — with the spot a
-/// click picked — on the document, where the window reads the pick once the
-/// frame has drawn. `active` is the spot the grid beneath the band is in.
-///
-/// On the grid's own header band in both spots, so the move is reachable from
-/// whichever spot holds the grid: from the canvas it sends the grid to the
-/// ledger, and from the ledger it brings it back.
-fn record_spot_switch(
-    ui: &mut egui::Ui,
-    charts: &mut ChartView,
-    band: egui::Rect,
-    active: crate::app::GridSpot,
-    mode: Mode,
-) {
-    let hover = spot_switch_hover();
-    let states: Vec<_> = GRID_SPOTS.iter().map(|s| (*s, s.word())).collect();
-    charts.doc.grid_spot_switch =
-        draw_word_switch(ui, band, &states, active, "grid-spot-switch", &hover, mode).map(
-            |(rect, states, picked)| crate::app::SpotSwitchDrawn {
-                rect,
-                states,
-                active,
-                hover,
-                picked: picked.filter(|spot| *spot != active),
-            },
-        );
-}
-
-/// Draw **the grid in the ledger rail's Rows spot**: the pane the canvas draws
-/// beside the hero, under the same `pane_frame`, the same header band and the
-/// same [`DATA`] item — so it is that pane moved, not a second grid.
-///
-/// Its band carries the spot switch reading *ledger*, which is the way back to
-/// the canvas from here, and the `N of M columns` note in what that leaves.
-/// The column header band draws compact, as it does beneath the hero: the
-/// ledger is a short rail, and the density follows the place.
-///
-/// **Transposed, this draws no table**: one row per tiled column, its
-/// histogram and its numbers, as [`draw_transposed_pane_group`] draws them on
-/// the canvas. This function returns its own body rect, and
-/// `draw_canvas_pane_group` composes the page with that rect as the second of
-/// its [`crate::app::PaneViews`], so the tiles' rects are rehomed here.
-///
-/// **The picture is painted here, not by the chart item.** `chart_item`'s
-/// second paint of the page is clipped by the canvas `Ui`, and egui
-/// intersects a painter's clip with its `Ui`'s, so a second view standing
-/// outside the canvas gets an empty clip. This rail's `Ui` does own the rect,
-/// so it paints the same texture through the same translation.
-///
-/// It reads the views and the raster rect the canvas wrote in the frame
-/// before, because this rail draws before the canvas (see
-/// `canvas_draws_grid`'s note). The texture's contents are this frame's, since
-/// it is sampled when the frame renders. Until the canvas has composed into
-/// this body, `views.second` is some other box and nothing is painted.
-#[allow(clippy::too_many_arguments)]
-fn draw_ledger_grid_pane(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    charts: &mut ChartView,
-    ws: &Workspace,
-    mode: Mode,
-    focused: Option<PaneKey>,
-    requests: &mut Vec<Request>,
-    affordances: &mut Vec<(PaneKey, egui::Rect)>,
-    grid_layout: crate::app::GridLayout,
-) -> egui::Rect {
-    let subject = Subject::new(
-        grid_pane_title(&charts.doc),
-        brightfield_workbench::subject::Icon("table"),
-        brightfield_keys::BindingContext::Workspace,
-    );
-    let body = pane_body(ui, rect, &subject, mode);
-    let header = pane_header_of(rect, body);
-    record_spot_switch(ui, charts, header, crate::app::GridSpot::Ledger, mode);
-    if grid_layout == crate::app::GridLayout::Columns {
-        // The pictures first and the numbers over them, the canvas's order.
-        let rehomed = charts.doc.pane_views.filter(|views| views.second == body);
-        if let (Some(views), Some(page), Some(texture)) =
-            (rehomed, charts.doc.raster_rect, charts.doc.canvas_texture())
-        {
-            ui.painter().with_clip_rect(body).image(
-                texture,
-                page.translate(views.moved(page)),
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
-        charts.doc.transposed_rows = draw_row_summaries(ui, charts, body, mode);
-        return body;
-    }
-    charts.doc.transposed_rows.clear();
-    charts.doc.set_min_page_height(0.0);
-    charts.doc.grid_density = Some(GridDensity::Compact);
-    // The ledger reaches the window's foot, where the status band floats over
-    // it, so the grid is drawn above the band: the row at the grid's foot
-    // would otherwise sit under it.
-    let status =
-        overlay_extent(arrangement::default_arrangement().expect_region(arrangement::STATUS_BAND));
-    let body = body.with_max_y(body.bottom().min(rect.bottom() - status).max(body.top()));
-    draw_chart_body(
-        ui,
-        body,
-        body,
-        charts,
-        ws,
-        DATA,
-        mode,
-        focused,
-        requests,
-        affordances,
-    );
-    if let Some(drawn) = charts
-        .doc
-        .grid_drawn()
-        .filter(|drawn| drawn.some_column_is_off_screen())
-    {
-        let text = format!("{} of {} columns", drawn.on_screen(), drawn.columns);
-        let band = band_less_switch(header, charts.doc.grid_spot_switch.as_ref().map(|s| s.rect));
-        band_note(ui, band, &text, mode);
-    }
-    body
 }
 
 /// The icon the map pane's header carries: the point-map kind's own for a
@@ -23952,7 +30101,7 @@ fn draw_chart_body(
         }
         match drawn.activated {
             Some(brightfield_workbench::subject::Action::Verb(verb)) => {
-                requests.push(Request::Verb(verb));
+                requests.push(Request::VerbByPointer(verb));
             }
             Some(brightfield_workbench::subject::Action::Open(id)) => {
                 requests.push(Request::Open(id));
@@ -24475,6 +30624,39 @@ fn title_run_ui(ui: &mut egui::Ui, band: egui::Rect, run: &TitleRun) -> TitleRun
     }
 }
 
+/// Draw the Share button at the right end of `at`, greyed with its reason where it cannot act,
+/// as [`title_run_ui`] draws Run.
+fn title_share_ui(ui: &mut egui::Ui, at: egui::Rect, share: &TitleRun) -> TitleRunDrawn {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(at)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let mut button = meridian_egui::Button::new(crate::share_menu::SHARE_LABEL)
+        .icon(&meridian_egui::icons::UPLOAD)
+        .weight(meridian_egui::Weight::Quiet);
+    if let Some(key) = share.key.as_deref() {
+        button = button.keystroke(key);
+    }
+    if let Some(reason) = share.reason.as_deref() {
+        button = button.unavailable(reason);
+    }
+    let drawn = meridian_egui::button(&mut child, button);
+    if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, share.reason.as_deref()) {
+        let _ = meridian_egui::Popover::show_reason(
+            ui.ctx(),
+            "title-share-reason",
+            anchor,
+            reason,
+            share.key.as_deref(),
+        );
+    }
+    TitleRunDrawn {
+        rect: drawn.response.rect,
+        clicked: drawn.clicked,
+    }
+}
+
 /// What the title band's ribbon tabs say, read before the band draws.
 struct TitleTabs {
     /// The tab selected.
@@ -24483,6 +30665,11 @@ struct TitleTabs {
     collapsed: bool,
     /// The contextual tab's name, when the canvas holds something it is named for.
     contextual: Option<String>,
+    /// Each stage tab's key, in [`brightfield_keys::ribbon::Stage::ALL`]'s order, and then the
+    /// contextual tab's, where it fires.
+    keys: [Option<String>; 5],
+    /// Whether each tab's key is shown as a key tip on it.
+    key_tips: bool,
 }
 
 impl TitleTabs {
@@ -24501,6 +30688,8 @@ struct TitleTabsDrawn {
     tabs: Vec<(crate::ribbon::RibbonPick, String, egui::Rect)>,
     /// The tab clicked.
     clicked: Option<crate::ribbon::RibbonPick>,
+    /// Whether a tab was double-clicked.
+    double_clicked: bool,
     /// How wide the tabs drew, from the strip's left edge past the last tab.
     width: f32,
 }
@@ -24549,7 +30738,13 @@ fn title_tabs_ui(
     use brightfield_keys::ribbon::Stage;
     use meridian_egui::{RibbonTab, RibbonTabs, TabPick};
 
-    let stages = Stage::ALL.map(|stage| RibbonTab::new(stage.label()));
+    let stages: [RibbonTab<'_>; 4] = std::array::from_fn(|i| {
+        let tab = RibbonTab::new(Stage::ALL[i].label());
+        match &tabs.keys[i] {
+            Some(key) => tab.keystroke(key),
+            None => tab,
+        }
+    });
     let selected = match tabs.selected {
         RibbonPick::Stage(stage) => Stage::ALL
             .iter()
@@ -24568,9 +30763,15 @@ fn title_tabs_ui(
             .id_salt("ribbon-tabs")
             .layout(egui::Layout::left_to_right(egui::Align::Min)),
     );
-    let mut strip = RibbonTabs::new(&stages, selected).collapsed(tabs.collapsed);
+    let mut strip = RibbonTabs::new(&stages, selected)
+        .collapsed(tabs.collapsed)
+        .key_tips(tabs.key_tips);
     if let Some(label) = &tabs.contextual {
-        strip = strip.contextual(RibbonTab::new(label));
+        let tab = RibbonTab::new(label);
+        strip = strip.contextual(match &tabs.keys[4] {
+            Some(key) => tab.keystroke(key),
+            None => tab,
+        });
     }
     let response = meridian_egui::ribbon_tabs(&mut child, strip);
     let pick_of = |pick: TabPick| match pick {
@@ -24599,24 +30800,41 @@ fn title_tabs_ui(
             })
             .collect(),
         clicked: response.clicked.map(pick_of),
+        double_clicked: response.double_clicked.is_some(),
         width: end - left,
     }
 }
 
 /// What the ribbon's command row drew.
-#[derive(Default)]
 struct RibbonRowDrawn {
     /// Each command, with its name, where it was drawn, and whether it takes a click.
-    commands: Vec<(&'static str, &'static str, egui::Rect, bool)>,
+    commands: Vec<(&'static str, String, egui::Rect, bool)>,
     /// The command clicked; never a greyed one.
     clicked: Option<&'static str>,
     /// A greyed command under the pointer: where, its sentence and its key.
     pointed: Option<(egui::Rect, String, Option<String>)>,
+    /// The whole row's band.
+    band: egui::Rect,
+}
+
+impl Default for RibbonRowDrawn {
+    fn default() -> Self {
+        Self {
+            commands: Vec::new(),
+            clicked: None,
+            pointed: None,
+            band: egui::Rect::NOTHING,
+        }
+    }
 }
 
 /// Draw the ribbon's command row: `views`' groups of quiet buttons, a greyed one carrying its
 /// sentence.
-fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -> RibbonRowDrawn {
+fn ribbon_row_ui(
+    ui: &mut egui::Ui,
+    views: &[Vec<crate::ribbon::CommandView>],
+    key_tips: bool,
+) -> RibbonRowDrawn {
     let icons: Vec<Vec<Option<meridian_egui::Icon>>> = views
         .iter()
         .map(|group| {
@@ -24634,7 +30852,7 @@ fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -
                 .iter()
                 .zip(icons)
                 .map(|(view, icon)| {
-                    let mut button = meridian_egui::Button::new(view.label);
+                    let mut button = meridian_egui::Button::new(view.label.as_str());
                     if let Some(icon) = icon {
                         button = button.icon(icon);
                     }
@@ -24650,7 +30868,10 @@ fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -
         })
         .collect();
     let groups: Vec<&[meridian_egui::Button<'_>]> = buttons.iter().map(Vec::as_slice).collect();
-    let response = meridian_egui::ribbon_row(ui, meridian_egui::RibbonRow::new(&groups));
+    let response = meridian_egui::ribbon_row(
+        ui,
+        meridian_egui::RibbonRow::new(&groups).key_tips(key_tips),
+    );
     let view_at = |at: meridian_egui::CommandAt| &views[at.group][at.index];
     RibbonRowDrawn {
         // What the band shows of each command: one the row clips away at its edge is not
@@ -24661,9 +30882,14 @@ fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -
             .filter_map(|(at, rect)| {
                 let shown = rect.intersect(response.response.rect);
                 let view = view_at(*at);
-                shown
-                    .is_positive()
-                    .then(|| (view.longname, view.label, shown, view.unavailable.is_none()))
+                shown.is_positive().then(|| {
+                    (
+                        view.longname,
+                        view.label.clone(),
+                        shown,
+                        view.unavailable.is_none(),
+                    )
+                })
             })
             .collect(),
         clicked: response.clicked.map(|at| view_at(at).longname),
@@ -24671,6 +30897,7 @@ fn ribbon_row_ui(ui: &mut egui::Ui, views: &[Vec<crate::ribbon::CommandView>]) -
             let view = view_at(at);
             Some((rect, view.unavailable.clone()?, view.keycap.clone()))
         }),
+        band: response.response.rect,
     }
 }
 
@@ -24760,8 +30987,87 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 // through its private entry points.
 // ---------------------------------------------------------------------------
 
+mod chart_choice;
+mod chart_rename_sheet;
+mod draft_chart;
+mod draft_save;
+mod node_move;
 mod operation_host;
+mod preview_run;
+pub use chart_choice::WHICH_CHART_NEW;
 pub use operation_host::{NO_DUPLICATE_ROWS, OPERATION_STATUS_ID, PICK_AFTER_THE_RUN};
+
+/// Classify a finished Protocol Run into its telemetry outcome, optional
+/// allowlisted failing operator, and optional structured failure kind without
+/// scanning free-text logs (`protocol_run_classification_uses_structured_signals`).
+fn classify_protocol_run_outcome(
+    dir: &std::path::Path,
+    finished: &crate::run::Finished,
+    contract: Option<&brightfield_protocol::Contract>,
+) -> (
+    crate::telemetry::events::ProtocolRunOutcome,
+    Option<&'static str>,
+    Option<crate::telemetry::events::ProtocolRunFailureKind>,
+) {
+    use crate::telemetry::events::{
+        classify_operator_kind, ProtocolRunFailureKind, ProtocolRunOutcome,
+    };
+    use brightfield_protocol::contract::{StepKind, StepState};
+
+    if finished.succeeded && finished.record.is_some() {
+        return (ProtocolRunOutcome::Succeeded, None, None);
+    }
+
+    let failed_step =
+        contract.and_then(|c| c.steps.iter().find(|s| s.status.state == StepState::Failed));
+    let failing_operator = failed_step.map(|step| {
+        let raw = step.op_name().unwrap_or(match step.kind {
+            StepKind::Sql => "sql",
+            StepKind::Op => "other",
+            StepKind::Command => "command",
+            StepKind::Hook => "hook",
+            StepKind::Unknown => "other",
+        });
+        classify_operator_kind(raw)
+    });
+
+    let failure_kind = if crate::refusal::refusal_in_run(finished).is_some() {
+        ProtocolRunFailureKind::SandboxRefused
+    } else if failed_step.is_some() {
+        ProtocolRunFailureKind::StepFailed
+    } else if finished.record.is_none() {
+        if dir.join("arcform.yaml").is_file() {
+            match brightfield_protocol::Manifest::load(dir) {
+                Err(_) => ProtocolRunFailureKind::ManifestInvalid,
+                Ok(manifest) => {
+                    if crate::beyond_edition::beyond_edition(
+                        dir,
+                        &manifest,
+                        crate::edition::current(),
+                    )
+                    .is_some()
+                    {
+                        ProtocolRunFailureKind::EditionRefused
+                    } else if crate::trust::revoked_and_untrusted(dir) {
+                        ProtocolRunFailureKind::Untrusted
+                    } else {
+                        ProtocolRunFailureKind::RunnerError
+                    }
+                }
+            }
+        } else {
+            ProtocolRunFailureKind::RunnerError
+        }
+    } else {
+        ProtocolRunFailureKind::Other
+    };
+
+    (
+        ProtocolRunOutcome::Failed,
+        failing_operator,
+        Some(failure_kind),
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -24780,6 +31086,31 @@ mod tests {
             (crate::protocol::ORGANISE_JOINS, Need::Sources(2)),
             (COPY_CHART_PICTURE, Need::Selected(Selected::Chart)),
             (EXPORT_CHART_PICTURE, Need::Selected(Selected::Chart)),
+            (SAVE_ROWS_CSV, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_CSV, Need::Condition(Condition::Trusted)),
+            (SAVE_ROWS_CSV, Need::Condition(Condition::NodeRun)),
+            (SAVE_ROWS_EXCEL, Need::Selected(Selected::NodeRows)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::Trusted)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::NodeRun)),
+            (SAVE_ROWS_EXCEL, Need::Condition(Condition::RowsFitASheet)),
+            (
+                crate::share_door::Want::Publish.verb(),
+                Need::Selected(Selected::Chart),
+            ),
+            (
+                crate::share_door::Want::Schedule.verb(),
+                Need::Selected(Selected::NodeRows),
+            ),
+            (
+                crate::share_door::Want::Collaborate.verb(),
+                Need::Selected(Selected::Protocol),
+            ),
+            (
+                crate::share_door::Want::Dataset.verb(),
+                Need::Selected(Selected::Protocol),
+            ),
+            (SHARE_PROTOCOL, Need::Selected(Selected::Protocol)),
+            (crate::share_menu::SHARE, Need::Selected(Selected::Protocol)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::Trusted)),
             (UNTRUST_PROTOCOL, Need::Condition(Condition::ProtocolFolder)),
         ];
@@ -25048,18 +31379,16 @@ plot:
     y: { count: }
 "#;
         let composed = crate::pipeline::compose_spec_str(spec, None).expect("compose");
-        let entry = idle_status_entry(&composed).expect("a loaded chart always says something");
+        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
         assert_eq!(
-            entry.text, "1,234 of 1,234 rows · loaded · 2 marks",
-            "the row count leads, comma-grouped, ahead of what used to be \
-             the whole line"
+            text, "1,234 rows",
+            "the row count leads, comma-grouped, when the document carries one"
         );
     }
 
     /// The row count is absent, not zero and not guessed, for a document
-    /// whose marks carry no `filterBy:` at all — the idle line falls back to
-    /// exactly its pre-card wording, so a hand-authored single-layer plot is
-    /// unaffected by this seam.
+    /// whose marks carry no `filterBy:` at all — the count falls back to the
+    /// mark count, so a hand-authored single-layer plot still reports a figure.
     #[test]
     fn the_idle_line_keeps_its_old_wording_with_no_ghost_subset_device() {
         let spec = r#"
@@ -25078,8 +31407,81 @@ plot:
             composed.rows.is_none(),
             "no filterBy: mark anywhere in this spec"
         );
-        let entry = idle_status_entry(&composed).expect("a loaded chart always says something");
-        assert_eq!(entry.text, "loaded · 1 mark");
+        let text = composed_count_words(&composed).expect("a loaded chart always says a count");
+        assert_eq!(text, "1 mark");
+    }
+
+    #[test]
+    fn a_grid_view_of_another_table_does_not_repeat_a_charts_selected_column() {
+        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
+            .expect("load offline protocol");
+        let composed = crate::pipeline::compose_spec(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/dashboard.yaml")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("compose");
+        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
+        boot.composed = composed;
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        // Mirror a chart column selection into the protocol outline, then point
+        // the canvas at a Grid view of a different table node with no grid cursor.
+        app.charts.doc.select_column("x");
+        app.protocol.doc.model.set_selected_column(Some("x"));
+        let other = app
+            .protocol
+            .doc
+            .model
+            .selected()
+            .expect("protocol selects a node")
+            .clone();
+        assert_ne!(app.protocol.doc.model.table(), Some(&other));
+        app.canvas_holds = CanvasHolds::View {
+            node: other,
+            view: NodeView::Grid,
+        };
+
+        let lead = app.status_lead();
+        assert!(
+            !lead.contains("column x"),
+            "a Grid view of a table other than the chart's must not carry the chart's selected column; got {lead:?}"
+        );
+    }
+
+    #[test]
+    fn the_graph_lead_does_not_repeat_a_charts_selected_column_on_another_node() {
+        let spec = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/protocol/edgar_gleif/arcform.yaml");
+        let inputs = load_protocol_offline(spec.to_str().expect("utf-8 path"))
+            .expect("load offline protocol");
+        let composed = crate::pipeline::compose_spec(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/dashboard.yaml")
+                .to_str()
+                .expect("utf-8 path"),
+        )
+        .expect("compose");
+        let mut boot = Boot::protocol(inputs, Flow::Vertical, None);
+        boot.composed = composed;
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+
+        app.charts.doc.select_column("x");
+        app.protocol.doc.model.set_selected_column(Some("x"));
+        app.canvas_holds = CanvasHolds::Graph;
+        assert_ne!(
+            app.protocol.doc.model.selected(),
+            app.protocol.doc.model.table()
+        );
+
+        let lead = app.status_lead();
+        assert!(
+            !lead.contains("column x"),
+            "on the graph, a non-table node must not carry the chart's selected column; got {lead:?}"
+        );
     }
 
     /// **The id a document opened from a path is remembered under has no `.`
@@ -25181,6 +31583,333 @@ plot:
             remembered_id(&cut_through.to_string_lossy()),
             root.join("other").join("x.yaml").to_string_lossy(),
             "a `..` after a link is the parent of the link's target"
+        );
+    }
+
+    #[test]
+    fn receipt_fallback_and_drawn_record_reflect_what_was_painted() {
+        let col = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows: 50,
+            nulls: 5,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let fallback = fallback_profile(&col);
+        assert_eq!(
+            crate::receipt::receipt_lines(&fallback),
+            vec![
+                ("distinct", "\u{2014}".to_owned()),
+                ("top", "\u{2014}".to_owned()),
+                ("valid", "90%".to_owned()),
+            ]
+        );
+
+        let frame = crate::column_header::column_header_frame(
+            crate::column_header::GridDensity::Row,
+            Mode::Light,
+        );
+        let cell = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(
+                crate::receipt::RECEIPT_WIDTH,
+                crate::receipt::receipt_extent(),
+            ),
+        );
+        let type_rect = egui::Rect::from_min_size(egui::pos2(8.0, 20.0), egui::vec2(40.0, 12.0));
+        let drawn = crate::receipt::ReceiptDrawn {
+            glyph_rect: None,
+            name_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(8.0, 4.0),
+                egui::vec2(60.0, 14.0),
+            )),
+            type_rect: Some(type_rect),
+            range_rects: None,
+            entries: Vec::new(),
+            stacked: 75.0,
+        };
+
+        let glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::USER);
+        let labelled_band =
+            band_drawn_of_receipt(0, &col.column, &fallback, glyph, cell, cell, &frame, &drawn);
+        assert_eq!(labelled_band.leaf.as_deref(), Some("email"));
+        assert_eq!(labelled_band.storage, None);
+        assert_eq!(labelled_band.type_rects, None);
+        assert_eq!(labelled_band.parts.kind, Some(type_rect));
+        assert_eq!(labelled_band.extent, crate::receipt::receipt_extent());
+        assert_eq!(labelled_band.stacked, 75.0);
+
+        let mut unlabelled = fallback;
+        unlabelled.semantic = brightfield_engine::SemanticType::NotAsked;
+        let fallback_glyph = crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE);
+        let unlabelled_band = band_drawn_of_receipt(
+            0,
+            &col.column,
+            &unlabelled,
+            fallback_glyph,
+            cell,
+            cell,
+            &frame,
+            &drawn,
+        );
+        assert_eq!(unlabelled_band.leaf.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.storage.as_deref(), Some("VARCHAR"));
+        assert_eq!(unlabelled_band.type_rects, None);
+        assert_eq!(unlabelled_band.parts.kind, Some(type_rect));
+    }
+
+    #[test]
+    fn prepare_column_meta_uses_catalogue_coordinate_and_unusable_fallback() {
+        let catalogue = brightfield_engine::semantic::parse_schema_catalogue(
+            r#"[
+              {"x-finetype-label": "identity.person.email", "pattern": "^.+@.+$", "x-finetype-icon": "mail"}
+            ]"#,
+        )
+        .expect("catalogue parses");
+        let email_profile = brightfield_engine::ColumnProfile {
+            name: "email".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 10,
+            nulls: 0,
+            distinct: 10,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::Labelled {
+                label: "identity.person.email".to_owned(),
+                confidence: 0.99,
+                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+            },
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            normal.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::MAIL)
+        );
+
+        let coord_facts = crate::one_step::ColumnFacts {
+            column: "email".to_owned(),
+            label: Some("identity.person.email".to_owned()),
+            leaf: "email".to_owned(),
+            storage: "VARCHAR".to_owned(),
+            tile: None,
+            because: String::new(),
+            paired: Some("other".to_owned()),
+            coordinate: true,
+            rows: 10,
+            nulls: 0,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        };
+        let coord = prepare_column_meta(&email_profile, None, Some(&coord_facts), Some(&catalogue));
+        assert_eq!(
+            coord.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::CURRENT_LOCATION)
+        );
+
+        let mut unusable_profile = email_profile;
+        unusable_profile.semantic = brightfield_engine::SemanticType::Unusable {
+            label: "identity.person.email".to_owned(),
+            confidence: 0.99,
+            checked: 10,
+            failed: 8,
+            first_failure: None,
+        };
+        let fallback = prepare_column_meta(&unusable_profile, None, None, Some(&catalogue));
+        assert_eq!(
+            fallback.glyph,
+            crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
+        );
+    }
+
+    #[test]
+    fn preview_grid_pane_without_preview_source_does_not_draw_live_side_list() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+        assert!(
+            !app.charts.doc.tile_columns().is_empty(),
+            "opening fixture needs tile columns so live fallback would be visible"
+        );
+        app.charts
+            .doc
+            .show_typed_preview(crate::data_grid::GridPreview::of_typed(
+                "preview_step".to_owned(),
+                crate::data_grid::GridPage {
+                    window: 0..0,
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+            ));
+        let stale_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 60.0));
+        app.charts.doc.raster_rect = Some(stale_rect);
+        app.charts.doc.rehomed_plots = vec![Some(stale_rect)];
+
+        let table = node_move::held_profiles(app.moved.as_ref(), &app.protocol.doc.model).to_vec();
+        let ws = app.layout.live().workspace.clone();
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut side_scroll = 0.0;
+        let mut side_list_drawn = false;
+        let mut open_columns = BTreeSet::new();
+        let mut requests = Vec::new();
+        let mut affordances = Vec::new();
+        let mut panes_out = None;
+
+        let _ = ctx.run_ui(raw, |ui| {
+            let (panes, _, _) = draw_canvas_grid_pane(
+                ui,
+                ui.max_rect(),
+                &mut app.charts,
+                &table,
+                true,
+                None,
+                &ws,
+                Mode::Light,
+                None,
+                "Grid \u{b7} preview_step",
+                crate::app::GridLayout::Rows,
+                crate::app::GridScale::Auto,
+                crate::app::GridSort::default(),
+                &mut side_scroll,
+                &mut side_list_drawn,
+                &mut open_columns,
+                true,
+                None,
+                &mut requests,
+                &mut affordances,
+            );
+            panes_out = Some(panes);
+        });
+
+        let panes = panes_out.expect("pane drawn");
+        assert!(!side_list_drawn);
+        assert!(panes.page.is_none());
+        assert!(app.charts.doc.rehomed_plots.is_empty());
+        assert!(app.charts.doc.column_list_drawn.is_none());
+        assert!(app.charts.doc.raster_rect.is_none());
+    }
+
+    #[test]
+    fn drawn_as_keeps_columns_layout_when_statement_overlay_has_no_typed_rows() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let mut app = MeridianApp::headless(boot, Mode::Light);
+        app.set_grid_layout(crate::app::GridLayout::List);
+        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::List);
+
+        app.overlay = Some(Overlay::Statement(StatementCard::new(String::new(), None)));
+        assert_eq!(
+            app.drawn_grid_layout(),
+            crate::app::GridLayout::List,
+            "opening the statement overlay before typed rows land must preserve List"
+        );
+
+        app.charts
+            .doc
+            .show_typed_preview(crate::data_grid::GridPreview::of_typed(
+                "query_step".to_owned(),
+                crate::data_grid::GridPage {
+                    window: 0..0,
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+            ));
+        assert_eq!(app.drawn_grid_layout(), crate::app::GridLayout::Rows);
+    }
+
+    #[test]
+    fn histogram_x_scale_gates_on_histogram_and_prefers_tile_facts() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing_sample.csv");
+        let boot = Boot::data_file(&path.to_string_lossy()).expect("sample csv boots");
+        let app = MeridianApp::headless(boot, Mode::Light);
+
+        let facts_map = app.charts.doc.column_facts();
+        let tile_columns = app.charts.doc.tile_columns();
+        let catalogue = app.charts.doc.catalogue();
+        let lon_idx = tile_columns
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, f)| f.column == "longitude")
+            .map(|(i, _)| i)
+            .expect("longitude has a histogram tile past the hero");
+        let lon_profile = app
+            .protocol
+            .doc
+            .model
+            .source()
+            .expect("source")
+            .profiles
+            .iter()
+            .find(|p| p.name == "longitude")
+            .expect("longitude profile");
+        let lon_facts = column_meta_facts(Some(lon_idx), tile_columns, &facts_map, "longitude");
+        let lon_meta = prepare_column_meta(lon_profile, Some(lon_idx), lon_facts, catalogue);
+        assert!(
+            lon_meta.is_histogram,
+            "tile_columns must supply longitude's binned-histogram tile instead of point-map"
+        );
+        let lon_plot = app.charts.doc.composed.plots.get(lon_idx);
+        assert!(histogram_x_scale(lon_plot, lon_meta.is_histogram).is_some());
+        assert!(histogram_x_scale(lon_plot, false).is_none());
+    }
+
+    #[test]
+    fn protocol_run_classification_uses_structured_signals() {
+        use crate::telemetry::events::{ProtocolRunFailureKind, ProtocolRunOutcome};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let disconnected = crate::run::Finished {
+            record: None,
+            log: "the run of /x/trust-edition-yaml stopped without an answer".into(),
+            succeeded: false,
+        };
+        assert_eq!(
+            classify_protocol_run_outcome(tmp.path(), &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::RunnerError),
+            )
+        );
+
+        let broken_manifest_dir = tmp.path().join("broken");
+        std::fs::create_dir_all(&broken_manifest_dir).expect("mkdir");
+        std::fs::write(broken_manifest_dir.join("arcform.yaml"), ":\n  - [\n").expect("write");
+        assert_eq!(
+            classify_protocol_run_outcome(&broken_manifest_dir, &disconnected, None),
+            (
+                ProtocolRunOutcome::Failed,
+                None,
+                Some(ProtocolRunFailureKind::ManifestInvalid),
+            )
         );
     }
 }

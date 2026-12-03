@@ -65,6 +65,13 @@ fn format_cell(col: &dyn Array, row: usize) -> String {
             let arr = col.as_any().downcast_ref::<StringArray>().unwrap();
             arr.value(row).to_string()
         }
+        DataType::Boolean => {
+            let arr = col
+                .as_any()
+                .downcast_ref::<arrow::array::BooleanArray>()
+                .unwrap();
+            arr.value(row).to_string()
+        }
         DataType::Timestamp(TimeUnit::Microsecond, _) => {
             let arr = col
                 .as_any()

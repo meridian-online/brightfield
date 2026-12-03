@@ -1,0 +1,47 @@
+# Opening a saved Protocol
+
+What the window does between being asked for a saved Protocol and drawing it, which thread does each part, and why.
+
+## What an open reads
+
+A saved Protocol whose one step reads a local data file opens as that file. The open does three things in DuckDB, and together they are the wait:
+
+1. **Types the columns.** One aggregate over the file, then a check of each column a type was answered for.
+2. **Draws the generated dashboard**, which gives the window its rails, its Protocol source and each tile's facts.
+3. **Draws the saved chart** over it, when `dashboards/` (or the older `panels/`) holds one: every mark's query, run in turn.
+
+## A small file is read once per session
+
+A `file:` source is a DuckDB view over `read_csv` or `read_parquet`, and each statement over a view reads and parses the file again. For a CSV the read starts with DuckDB sniffing the file's dialect and types, so a statement that returns one row still costs a pass over the file.
+
+Each of the three steps above has a session of its own, and each copies a file of 64 MiB or less into a table before it issues anything else over it (`MATERIALISE_UNDER_BYTES` and `MATERIALISE_BUDGET_BYTES` in `crates/brightfield-shell/src/data_file.rs`, whose module header says how the two limits were chosen). A copy DuckDB refuses leaves the view in place, and the open goes on off the file, slower and correct.
+
+The saved chart's session and the typing session did not copy until this was measured. The saved chart is the one that mattered most: its marks are queried at open, and once it is on screen each frame's row count is too, so a chart over a view kept reading the file for as long as it was drawn.
+
+Measured on an Apple M5 Max, release build, on a 2,676,577-byte CSV of 14,132 rows and 22 columns whose saved chart has 33 marks: the open took between 3.3 and 6.1 seconds before and between 0.7 and 1.2 seconds after, over runs of each taken in turn with other builds running on the machine (load average 25). On the M1 Pro the wait was first seen on, samples of the window's thread showed it busy for about 30 seconds across two opens of that Protocol.
+
+One read is still made per row-level mark before the copy: the count that decides whether a chart is drawn from a sample runs while the session is loaded, ahead of the copy.
+
+## The read runs on a worker
+
+An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.
+
+What is decided before the read stays on the window's thread, because it raises panels and banners and changes the window: folder grants, trust, following a move made in the Finder. A Protocol of the analyst's own files (one made by opening data into the Protocols folder) still opens on the window's thread; it runs through arc and was not part of this change.
+
+While the worker reads:
+
+- **The window draws what it held**, under a banner titled `Opening <name>`. The banner shares its id with `Could not open that Protocol`, so a refusal replaces it and a success dismisses it.
+- **The open queue waits.** A request behind the open is taken on the frame the open lands, over the document it brought.
+- **Another document arriving first drops the open.** Any route that replaces the window's documents (`documents_changed`) drops the channel, and the worker's document is discarded when it finishes. A second click on the row that is opening is ignored, and a click on another row replaces the open: the last one asked for wins. A change inside the document the window already holds is not a newer document and keeps the open (`documents_changed_within`): a panel opened from the Protocol's tiles, the way back to them, and a start's run that lands or fails while the open runs. The open lands over it, as it would have had it opened in the frame that asked.
+- **Unsaved work made meanwhile is asked about.** A worker's open begins over no unsaved work: an open the analyst agreed to over a draft, by the close question, runs on the window's thread and replaces the draft in that frame, so no edit falls between the answer and the document. An open that lands over unsaved work made since is taken again as a request made at that moment is: asked about through the close question, or held behind one already up for something else. The document the worker read is dropped, so an open the analyst then agrees to reads the file a second time. That is accepted for a case this narrow, over carrying a read document through the question.
+
+`MeridianApp::poll_opening` takes the document at the head of the next frame, before the queue and before layout, and the rest of the open (adopting the document, remembering it in the layout, the `Opened` toast, telemetry) runs there on the window's thread.
+
+## Why tests open on the window's thread
+
+`MeridianApp::open_protocol_path` opens before it returns, and a window opens on a worker only when `opening_protocols_on_a_worker` is set, which `main` does. A suite that asks for an open in one frame then reads the document in the next without waiting on a thread. The tests of the worker path turn it on and draw frames until the open lands (`crates/brightfield-shell/tests/chart_save_reopens_chart.rs`).
+
+## Not covered
+
+- A rename or move reopens the Protocol on the window's thread, since what follows it reads the reopened document.
+- A Protocol of the analyst's own files, a folder, a workbook and a database open on the window's thread.

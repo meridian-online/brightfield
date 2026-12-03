@@ -13,8 +13,14 @@ hooks:
 steps:
   - name: raw_earthquakes
     sql: models/01_raw_earthquakes.sql
-    description: Load the USGS's 2025 earthquakes of magnitude 4.5 and up as they arrive
+    description: 'Load the USGS''s 2025 earthquakes of magnitude 4.5 and up exactly as they arrive, so each later step can be checked against the source'
   - name: earthquakes
     sql: models/02_earthquakes.sql
-    description: 'The earthquakes the dashboard reads: the week each struck, and the scale its magnitude was measured on'
+    description: 'Give each earthquake the week it struck, so the dashboard can count them week by week beside the map, and name the scale its magnitude was measured on, because magnitudes on different scales are not the same measure'
+  - name: countries
+    sql: models/03_countries.sql
+    description: "Natural Earth's 1:110m countries, one row per country with its outline as GeoJSON text, read from the copy bundled with Brightfield"
+  - name: country_names
+    sql: models/04_country_names.sql
+    description: The names and codes people write for each country, folded to lower case without accents, from the copy bundled with Brightfield
 assets: {}

@@ -71,13 +71,14 @@ use meridian_design::semantic::{semantic, Role};
 use meridian_design::{control, radius, spacing, typography, Elevation};
 
 use crate::app::{
-    ChartDoc, HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn, CHART,
+    ChartDoc, HoverReadout, NormaliseSwitchDrawn, RegionsSwitchDrawn, ScaleSwitchDrawn,
+    UnmatchedNoteDrawn, CHART,
 };
 use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
-use crate::pipeline::{GestureBinding, HoverLayer, PlotHandle};
+use crate::pipeline::{GestureBinding, HoverLayer, PlotHandle, ShapeLayer};
 use crate::starts;
 use crate::window::HERO_PLOT;
 
@@ -86,7 +87,7 @@ use crate::window::HERO_PLOT;
 /// when it draws the line.
 ///
 /// **Not a replacement key.** Nothing dedups status entries by id:
-/// [`chrome::status_rail`] draws every entry it is handed, in order. A redrawn
+/// [`chrome::status_band`] draws every entry it is handed, in order. A redrawn
 /// brush cannot stack a second readout beside the first because [`Subject`] is
 /// rebuilt from scratch each time [`Item::subject`] is called — it takes
 /// `&self` and `&ChartDoc`, starts from an empty [`Subject`], and adds this
@@ -207,7 +208,9 @@ pub fn gesture_for(kind: BrushKind) -> GestureClass {
         BrushKind::IntervalX | BrushKind::IntervalY | BrushKind::IntervalXY => {
             GestureClass::Interval
         }
-        BrushKind::Point | BrushKind::PointX | BrushKind::PointY => GestureClass::Point,
+        BrushKind::Point | BrushKind::PointX | BrushKind::PointY | BrushKind::Shape => {
+            GestureClass::Point
+        }
     }
 }
 
@@ -400,17 +403,20 @@ impl ChartItem {
     /// on the subject (the auditable declaration) and `ui` draws the same
     /// list through the chrome's collapsing `Toolbar`.
     ///
-    /// One control today: `clear-selection`. On a dashboard with no brushable
-    /// plot it is **`Hidden`** — still declared, so the vocabulary stays
-    /// greppable and the verb stays audited, while the row itself disappears.
-    /// That is the quiet-when-nothing-to-show mechanism, not a convention.
+    /// Three controls: `clear-selection`, `keep-selection-as-filter`, and
+    /// `reset-extent`. On a dashboard with no brushable plot, `clear-selection`
+    /// is **`Hidden`** — still declared, so the vocabulary stays greppable and
+    /// the verb stays audited, while the row itself disappears. That is the
+    /// quiet-when-nothing-to-show mechanism, not a convention.
     ///
-    /// Visibility is keyed on the *composition* (does any plot declare a
-    /// gesture?), not on liveness, so the pane's geometry is a pure function
-    /// of [`Composed`](crate::pipeline::Composed) — which is what lets
-    /// [`chart_window_size`](crate::window::chart_window_size) budget the row
-    /// before any frame exists. Whether the control can *act* right now is
-    /// `enabled`, which is where "can" belongs.
+    /// `clear-selection`'s visibility is keyed on the *composition* (does any
+    /// plot declare a gesture?), not on liveness, so the toolbar row's height
+    /// at rest stays a pure function of [`Composed`](crate::pipeline::Composed)
+    /// for [`chart_window_size`](crate::window::chart_window_size).
+    /// `keep-selection-as-filter` and `reset-extent` stay hidden at rest from
+    /// live state and appear beside `clear-selection` only while a brush or
+    /// navigation extent is held. Whether a visible control can *act* right
+    /// now is `enabled`, which is where "can" belongs.
     fn toolbar_entries(doc: &ChartDoc) -> Vec<ToolbarEntry> {
         let bindable = doc.composed.plots.iter().any(|p| p.gesture.is_some());
         let mut entry = ToolbarEntry::button(
@@ -422,6 +428,23 @@ impl ChartItem {
         entry.tooltip = Some("Retract every committed brush and re-query".to_string());
         if !bindable {
             entry = entry.at(ToolbarLocation::Hidden);
+        }
+
+        // Keep as filter: promotes an active brush/selection into the grid's
+        // footer `where` filter so Save records it as a filter-rows step.
+        // Hidden while nothing is brushed so the toolbar stays quiet at rest.
+        let can_keep = doc.can_keep_selection_as_filter();
+        let mut keep = ToolbarEntry::button(
+            "chart-keep-selection-as-filter",
+            "Keep as filter",
+            Verb::new(crate::window::KEEP_SELECTION_AS_FILTER),
+        )
+        .enabled(can_keep);
+        keep.tooltip = Some(
+            "Put the brushed condition into the grid's where filter so Save records it".to_string(),
+        );
+        if !can_keep {
+            keep = keep.at(ToolbarLocation::Hidden);
         }
 
         // The navigation reset. Declared beside the selection clear and kept
@@ -439,7 +462,30 @@ impl ChartItem {
             // on every chart is chrome that means nothing.
             reset = reset.at(ToolbarLocation::Hidden);
         }
-        vec![entry, reset]
+        vec![entry, keep, reset]
+    }
+
+    /// The vertical height consumed by the chart toolbar row and run-state pill
+    /// before [`ChartItem::ui`] lays out the dashboard raster beneath them.
+    pub(crate) fn header_height(doc: &ChartDoc, ui: &mut egui::Ui, width: f32, mode: Mode) -> f32 {
+        let entries = Self::toolbar_entries(doc);
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("chart-toolbar-sizing")
+                .max_rect(egui::Rect::from_min_size(
+                    ui.max_rect().min,
+                    egui::vec2(width.max(1.0), ui.max_rect().height().max(1.0)),
+                ))
+                .layout(egui::Layout::top_down(egui::Align::Min))
+                .sizing_pass()
+                .invisible(),
+        );
+        let start_y = probe.cursor().min.y;
+        let _ = chrome::Toolbar::new(&entries).show(&mut probe, mode);
+        if let Some(state) = doc.composed.run_state {
+            run_state_pill(&mut probe, state);
+        }
+        (probe.cursor().min.y - start_y).max(0.0)
     }
     /// The pointer gesture machine: the brush drag, the pan, the wheel zoom
     /// and the settled navigation's one re-query.
@@ -466,11 +512,11 @@ impl ChartItem {
         // the offset, and takes a gesture's latched origin when there is one —
         // read its docs for why a frame and a gesture answer differently.
         let at = ctx.input(|i| i.pointer.hover_pos());
-        let views = doc.pane_views;
         let page_of = |latched: Option<egui::Vec2>| {
-            crate::app::page_offset(views, raster, latched, at).map(|by| page_at(raster, by))
+            doc.page_offset_at(raster, latched, at)
+                .map(|by| page_at(raster, by))
         };
-        let frame_by = crate::app::page_offset(views, raster, None, at);
+        let frame_by = doc.page_offset_at(raster, None, at);
         let frame_page = page_of(None);
         let drag_page = page_of(self.drag.map(|d| d.by));
         let pan_page = page_of(self.pan.map(|p| p.by));
@@ -715,6 +761,14 @@ impl ChartItem {
 
         if released {
             if let Some(drag) = self.drag.take() {
+                // The rows of the shape under a click on a map, read before the
+                // plot is borrowed below, since the read queries the session.
+                let shape = doc.composed.plots[drag.plot]
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|g| g.kind == BrushKind::Shape)
+                    .then(|| doc.shape_clause_at(drag.plot, drag.current))
+                    .flatten();
                 let plot = &doc.composed.plots[drag.plot];
                 if let Some(binding) = plot.gesture.clone() {
                     // What this contributor is holding right now, read out of
@@ -728,7 +782,8 @@ impl ChartItem {
                     // and only a two-axis selection is listened for that way.
                     let region = (binding.kind == BrushKind::IntervalXY)
                         .then(|| doc.region_clause_at(drag.plot, drag.start))
-                        .flatten();
+                        .flatten()
+                        .or(shape);
                     if let Some(interaction) =
                         resolve_gesture(&binding, plot, drag, held.as_ref(), region)
                     {
@@ -827,8 +882,13 @@ fn axis_target_under(
 }
 
 /// Whether a mark of `plot` is under `p` (page-local logical pixels): the
-/// category slot a point click would select, or a row the hover reads within
-/// [`HOVER_RADIUS`] of it.
+/// category slot a point click would select, a shape that answers the press
+/// with a tip or a selection, or a row the hover reads within [`HOVER_RADIUS`]
+/// of it.
+///
+/// A shape that does neither, such as the countries drawn behind a map's
+/// points, is not a mark the press is for, so a press on land under an axis
+/// line is the axis's (`a_press_on_a_backdrop_country_under_the_axis_is_the_axis`).
 fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
     let handle = &doc.composed.plots[plot];
     if let Some(binding) = &handle.gesture {
@@ -837,6 +897,18 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
         {
             return true;
         }
+    }
+    let shapes_answer = handle
+        .gesture
+        .as_ref()
+        .is_some_and(|b| b.kind == BrushKind::Shape);
+    if handle
+        .shapes
+        .as_ref()
+        .filter(|s| s.tip || shapes_answer)
+        .is_some_and(|s| s.row_at(&handle.rect, p).is_some())
+    {
+        return true;
     }
     hover_read(doc, p, egui::Pos2::ZERO).is_some()
 }
@@ -863,6 +935,13 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
     // handful of column names and four floats.
     let (layer, probe) = {
         let plot = doc.composed.plots.get(plot_at(&doc.composed.plots, p)?)?;
+        if let Some(lines) = plot
+            .shapes
+            .as_ref()
+            .and_then(|s| shape_tip(s, &plot.rect, p))
+        {
+            return Some(HoverReadout { at, lines });
+        }
         let layer = plot.hover.clone()?;
         let probe = hover_probe(plot, &layer, p)?;
         (layer, probe)
@@ -880,6 +959,44 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             .map(|cell| hover_line(facts.shown(), &layer, &cell.column, &cell.value))
             .collect(),
     })
+}
+
+/// **What the tip of the shape under `p` says**: its name, and the value its
+/// fill was drawn from, as `count: 12`. `None` where no shape is drawn, on a layer that
+/// asks for no tip, and for a shape with neither a name nor a value to show.
+/// Read off the rows the layer drew, so it costs no query.
+fn shape_tip(
+    shapes: &ShapeLayer,
+    rect: &brightfield_spec::layout::Rect,
+    p: kurbo::Point,
+) -> Option<Vec<String>> {
+    if !shapes.tip {
+        return None;
+    }
+    let row = shapes.row_at(rect, p)?;
+    let mut lines = Vec::new();
+    if let Some(name) = shapes.names.get(row).cloned().flatten() {
+        lines.push(name);
+    }
+    if let Some(label) = &shapes.value_label {
+        let value = shapes
+            .values
+            .get(row)
+            .copied()
+            .flatten()
+            .map_or_else(|| "no rows".to_string(), tip_number);
+        lines.push(format!("{label}: {value}"));
+    }
+    (!lines.is_empty()).then_some(lines)
+}
+
+/// A tip's number: whole numbers without a fraction, others to two places.
+fn tip_number(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+    }
 }
 
 /// One readout line: the column a cell is of, and its value in that column's unit.
@@ -1167,7 +1284,7 @@ impl Item<ChartDoc> for ChartItem {
             //
             // It is this one because the chart is `Slot::Centre` with no
             // toggle verb, while the grid is a `Slot::CentreTab` the
-            // `move-grid` verb moves. `ItemRegistry::new` rejects a
+            // `split-canvas` verb shows and hides. `ItemRegistry::new` rejects a
             // view that does not have exactly one `Slot::Centre`, so the
             // centre pane is in the tree whatever else is; `ItemSpec::toggle`
             // records why that is the slot allowed to carry no verb. The test
@@ -1271,7 +1388,7 @@ impl Item<ChartDoc> for ChartItem {
         let entries = Self::toolbar_entries(doc);
         let drawn = chrome::Toolbar::new(&entries).show(ui, mode);
         for verb in drawn.activated {
-            cx.request(verb);
+            cx.request_by_pointer(verb);
         }
         doc.controls.extend(drawn.controls);
 
@@ -1364,12 +1481,37 @@ impl Item<ChartDoc> for ChartItem {
             // reach rather than a second copy of pixels already there.
             if let Some(view) = doc.pane_views {
                 if let Some(texture) = doc.canvas_texture() {
-                    ui.painter().with_clip_rect(view.second).image(
-                        texture,
-                        rect.translate(view.moved(rect)),
-                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
+                    let painter = ui.painter().with_clip_rect(view.second);
+                    if !doc.rehomed_plots.is_empty() {
+                        #[allow(clippy::cast_precision_loss)]
+                        let w = (doc.composed.width as f32).max(1.0);
+                        #[allow(clippy::cast_precision_loss)]
+                        let h = (doc.composed.height as f32).max(1.0);
+                        for (i, plot) in doc.composed.plots.iter().enumerate() {
+                            let Some(Some(target_rect)) = doc.rehomed_plots.get(i) else {
+                                continue;
+                            };
+                            if !target_rect.intersects(view.second) {
+                                continue;
+                            }
+                            #[allow(clippy::cast_possible_truncation)]
+                            let uv = egui::Rect::from_min_max(
+                                egui::pos2(plot.rect.x as f32 / w, plot.rect.y as f32 / h),
+                                egui::pos2(
+                                    (plot.rect.x + plot.rect.width) as f32 / w,
+                                    (plot.rect.y + plot.rect.height) as f32 / h,
+                                ),
+                            );
+                            painter.image(texture, *target_rect, uv, egui::Color32::WHITE);
+                        }
+                    } else {
+                        painter.image(
+                            texture,
+                            rect.translate(view.moved(rect)),
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    }
                 }
             }
             // **Each histogram tile's own scale switch**, drawn over the page
@@ -1411,6 +1553,9 @@ impl Item<ChartDoc> for ChartItem {
             doc.scale_switches = switches;
             doc.normalise_switches = normalise;
             doc.regions_switches = regions;
+            // The note under each keyed map, at the left of the row the
+            // regions switch takes the right of.
+            doc.unmatched_notes = draw_unmatched_notes(doc, ui, rect, mode);
 
             // Same gestures with a device and without one. The overlay is the
             // only thing a headless document loses: it has nowhere to paint.
@@ -1468,9 +1613,39 @@ impl Item<ChartDoc> for ChartItem {
             if textured {
                 if let Some((page, r)) = ink {
                     let tokens = overlay_tokens(mode);
-                    let mut painter = EguiOverlay::new(ui, page);
-                    painter.fill_rect(r, Color::from_token(tokens.brush_fill));
-                    painter.stroke_rect(r, Color::from_token(tokens.brush_border), 1.0);
+                    let overlay_clip = doc.pane_views.map(|views| {
+                        let drag_plot = self.drag.map(|d| d.plot);
+                        let is_second = drag_plot.is_some_and(|idx| {
+                            if !doc.rehomed_plots.is_empty() {
+                                doc.rehomed_plots.get(idx).and_then(|rect| *rect).is_some()
+                            } else {
+                                #[allow(clippy::cast_possible_truncation)]
+                                let cx = doc
+                                    .composed
+                                    .plots
+                                    .get(idx)
+                                    .map_or(0.0, |p| (p.rect.x + p.rect.width / 2.0) as f32);
+                                views.second_draws(cx)
+                            }
+                        });
+                        if is_second {
+                            views.second
+                        } else {
+                            views.first
+                        }
+                    });
+                    if let Some(clip) = overlay_clip {
+                        ui.scope(|ui| {
+                            ui.shrink_clip_rect(clip);
+                            let mut painter = EguiOverlay::new(ui, page);
+                            painter.fill_rect(r, Color::from_token(tokens.brush_fill));
+                            painter.stroke_rect(r, Color::from_token(tokens.brush_border), 1.0);
+                        });
+                    } else {
+                        let mut painter = EguiOverlay::new(ui, page);
+                        painter.fill_rect(r, Color::from_token(tokens.brush_fill));
+                        painter.stroke_rect(r, Color::from_token(tokens.brush_border), 1.0);
+                    }
                 } else if hovered {
                     // The hover crosshair — the chart's own ink layer, matched
                     // to the raster's palette rather than the chrome's, and
@@ -1489,11 +1664,37 @@ impl Item<ChartDoc> for ChartItem {
                                 Mode::Dark => INK_DARK.focus,
                             };
                             let stroke = Color::from_token_alpha(focus, 0.9);
-                            let mut painter = EguiOverlay::new(ui, page);
-                            for (a, b) in segments {
-                                painter.line(a, b, stroke, 1.0);
+                            let paint_crosshair = |ui: &mut egui::Ui| {
+                                let mut painter = EguiOverlay::new(ui, page);
+                                for (a, b) in segments {
+                                    painter.line(a, b, stroke, 1.0);
+                                }
+                                painter.fill_circle(p, 3.0, stroke);
+                            };
+                            let crosshair_clip = doc.pane_views.and_then(|views| {
+                                (!doc.rehomed_plots.is_empty()).then(|| {
+                                    let is_second =
+                                        plot_at(&doc.composed.plots, p).is_some_and(|idx| {
+                                            doc.rehomed_plots
+                                                .get(idx)
+                                                .and_then(|rect| *rect)
+                                                .is_some()
+                                        });
+                                    if is_second {
+                                        views.second
+                                    } else {
+                                        views.first
+                                    }
+                                })
+                            });
+                            if let Some(clip) = crosshair_clip {
+                                ui.scope(|ui| {
+                                    ui.shrink_clip_rect(clip);
+                                    paint_crosshair(ui);
+                                });
+                            } else {
+                                paint_crosshair(ui);
                             }
-                            painter.fill_circle(p, 3.0, stroke);
                         }
                     }
                     set_surface_cursor(ui.ctx(), SurfaceCursor::Grab);
@@ -1633,7 +1834,7 @@ fn composed_scale_type(plot: &PlotHandle, axis: PlotAxis) -> ScaleType {
 /// columns rather than from the tile's declared shape, so a generator that
 /// emitted the device transposed puts the switch on the transposed axis
 /// instead of writing `xScale` at a `y` axis's bins.
-fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
+pub(crate) fn binned_axis(plot: &PlotHandle, column: &str) -> Option<PlotAxis> {
     if plot.x_column.as_deref() == Some(column) {
         Some(PlotAxis::X)
     } else if plot.y_column.as_deref() == Some(column) {
@@ -1931,6 +2132,44 @@ fn draw_normalise_switch(
     ))
 }
 
+/// Resolve whether plot `i`'s overlay switch belongs in the second view (vs
+/// the first/unsplit view) and the pane clip rect it should paint into. Returns
+/// `None` when a re-homed plot is off-screen or its view pane is empty.
+fn plot_switch_clip(
+    doc: &ChartDoc,
+    i: usize,
+    plot: &PlotHandle,
+    laid: egui::Rect,
+) -> Option<(bool, egui::Rect)> {
+    let Some(views) = doc.pane_views else {
+        return Some((false, laid));
+    };
+    if !doc.rehomed_plots.is_empty() {
+        return match doc.rehomed_plots.get(i).and_then(|r| *r) {
+            Some(target) => target
+                .intersects(views.second)
+                .then_some((true, views.second)),
+            None => {
+                #[allow(clippy::cast_possible_truncation)]
+                let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+                (!views.second_draws(centre) && views.first.is_positive())
+                    .then_some((false, views.first))
+            }
+        };
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+    let is_second = views.second_draws(centre);
+    Some((
+        is_second,
+        if is_second { views.second } else { views.first },
+    ))
+}
+
+fn is_bare_sparkline(plot: &PlotHandle) -> bool {
+    plot.axes.x.is_none() && plot.rect.height <= f64::from(crate::column_list::LINE_HEIGHT)
+}
+
 /// **Every grouped histogram's normalise control on this page**, drawn and
 /// recorded, with the pick the pointer made on this frame.
 ///
@@ -1951,22 +2190,20 @@ fn draw_normalise_switches(
     mode: Mode,
     switches: &[ScaleSwitchDrawn],
 ) -> (Vec<NormaliseSwitchDrawn>, Option<(usize, StackOffset)>) {
-    let views = doc.pane_views;
     let laid = ui.clip_rect();
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
+        if is_bare_sparkline(plot) {
+            continue;
+        }
         let Some(group) = plot.group_column.as_deref() else {
             continue;
         };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
+        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
+            continue;
         };
+        let tile = doc.plot_window_rect_at(page, i, plot);
         let right = switches
             .iter()
             .find(|s| s.plot == i)
@@ -1990,12 +2227,16 @@ fn draw_normalise_switches(
 /// draws them.
 const REGIONS_STATES: [bool; 2] = [true, false];
 
-/// The word the regions switch puts on a state: the feature's own name for
-/// on, so the switch says what it is without a hover, and `off`, the word the
-/// spec carries, for off.
+/// The words the regions switch puts on a state: the feature's own name with
+/// `on` for on, so the switch says what it is without a hover, and `off`, the
+/// word the spec carries, for off.
+///
+/// On is `regions on` and not `regions` alone, because the pair then read as
+/// one phrase: a switch whose regions were on and drawn said `regions · off`,
+/// which a reader took for the state.
 fn regions_state_label(on: bool) -> &'static str {
     if on {
-        "regions"
+        "regions on"
     } else {
         "off"
     }
@@ -2148,22 +2389,20 @@ fn draw_regions_switches(
     let Some(live) = doc.live_dashboard() else {
         return (Vec::new(), None);
     };
-    let views = doc.pane_views;
     let laid = ui.clip_rect();
     let mut drawn = Vec::new();
     let mut pick = None;
     for (i, plot) in doc.composed.plots.iter().enumerate() {
+        if is_bare_sparkline(plot) {
+            continue;
+        }
         if !live.offers_regions_switch(plot) {
             continue;
         }
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
+        let Some((_, clip)) = plot_switch_clip(doc, i, plot, laid) else {
+            continue;
         };
+        let tile = doc.plot_window_rect_at(page, i, plot);
         // A count of rows past the end of x drawn at the right is written at
         // the right of this row, where the switch would sit; one at the left
         // leaves the corner free. The low end is at the right on an axis that
@@ -2214,6 +2453,63 @@ fn draw_regions_switches(
     (drawn, pick)
 }
 
+/// **The note under each keyed map on this page**, written and recorded: how
+/// many of its table's rows matched no shape, and the values they hold
+/// ([`crate::pipeline::ShapeLayer::unmatched_note`]). A map whose rows all
+/// matched has none.
+///
+/// Written in the tile's foot, below the map, in the chart's label type and
+/// the muted ink, at the left, where it never meets the regions switch at the
+/// right. Cut short with an ellipsis where the tile is narrower than the
+/// words.
+fn draw_unmatched_notes(
+    doc: &ChartDoc,
+    ui: &egui::Ui,
+    page: egui::Rect,
+    mode: Mode,
+) -> Vec<UnmatchedNoteDrawn> {
+    let sem = semantic(mode.is_dark());
+    let font = egui::FontId::proportional(typography::CHART_LABEL_SIZE);
+    let views = doc.pane_views;
+    let laid = ui.clip_rect();
+    let inset = spacing::SPACE_2;
+    let mut drawn = Vec::new();
+    for (i, plot) in doc.composed.plots.iter().enumerate() {
+        let Some(text) = plot.shapes.as_ref().and_then(|s| s.unmatched_note()) else {
+            continue;
+        };
+        let tile = crate::app::plot_window_rect(page, views, plot);
+        #[allow(clippy::cast_possible_truncation)]
+        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
+        let clip = match views {
+            Some(view) if view.second_draws(centre) => view.second,
+            Some(view) => view.first,
+            None => laid,
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.clone(),
+            font.clone(),
+            chrome::colour(sem.text.muted),
+        );
+        job.wrap =
+            egui::text::TextWrapping::truncate_at_width((tile.width() - inset * 2.0).max(0.0));
+        let painter = ui.painter().with_clip_rect(clip);
+        let galley = painter.layout_job(job);
+        let at = egui::pos2(
+            tile.left() + inset,
+            tile.bottom() - spacing::SPACE_1 - galley.size().y,
+        );
+        let rect = egui::Rect::from_min_size(at, galley.size());
+        painter.galley(at, galley, chrome::colour(sem.text.muted));
+        drawn.push(UnmatchedNoteDrawn {
+            plot: i,
+            rect,
+            text,
+        });
+    }
+    drawn
+}
+
 /// **Every histogram tile's switch on this page**, drawn and recorded, with
 /// the pick the pointer made on this frame.
 ///
@@ -2244,14 +2540,15 @@ fn draw_scale_switches(
         let Some(axis) = binned_axis(plot, &facts.column) else {
             continue;
         };
-        let tile = crate::app::plot_window_rect(page, views, plot);
-        #[allow(clippy::cast_possible_truncation)]
-        let centre = (plot.rect.x + plot.rect.width / 2.0) as f32;
-        let clip = match views {
-            Some(view) if view.second_draws(centre) => view.second,
-            Some(view) => view.first,
-            None => laid,
+        let Some((is_second, clip)) = plot_switch_clip(doc, i, plot, laid) else {
+            continue;
         };
+        if is_second
+            && views.is_some_and(|view| matches!(view.split, crate::app::PaneSplit::Rehomed { .. }))
+        {
+            continue;
+        }
+        let tile = doc.plot_window_rect_at(page, i, plot);
         let subject = SwitchSubject {
             plot: i,
             column: &facts.column,
@@ -2277,7 +2574,9 @@ fn draw_scale_switches(
 /// logical pixels), if any.
 pub(crate) fn plot_at(plots: &[PlotHandle], p: kurbo::Point) -> Option<usize> {
     plots.iter().position(|plot| {
-        p.x >= plot.rect.x
+        plot.rect.width > 0.0
+            && plot.rect.height > 0.0
+            && p.x >= plot.rect.x
             && p.x <= plot.rect.x + plot.rect.width
             && p.y >= plot.rect.y
             && p.y <= plot.rect.y + plot.rect.height
@@ -2403,6 +2702,12 @@ fn surface_rect_corners(r: brightfield_render::canvas_host::SurfaceRect) -> kurb
 ///   still leaves the rectangle alone.
 /// - A **point** click becomes [`SqlPredicate::Point`] over the category the
 ///   band scale places under the pointer.
+/// - A click on a **shape** becomes the clause the caller read for the shape
+///   under the pointer, offered as `region` on a plot whose binding is
+///   [`BrushKind::Shape`], and a click on the sea publishes nothing
+///   (`a_click_selects_every_spelling_of_the_country`). A
+///   click that would publish the clause already held clears it, as a point
+///   click does.
 fn resolve_gesture(
     binding: &GestureBinding,
     plot: &PlotHandle,
@@ -2444,7 +2749,11 @@ fn resolve_gesture(
             if swept {
                 return None;
             }
-            let predicate = point_predicate(binding, plot, drag.current)?;
+            let predicate = if binding.kind == BrushKind::Shape {
+                region?
+            } else {
+                point_predicate(binding, plot, drag.current)?
+            };
             // A click that would publish the clause this contributor is
             // already holding retracts it instead. That is Mosaic's toggle,
             // and it is what a reader who filtered by clicking reaches for
@@ -2702,6 +3011,7 @@ mod tests {
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
             }),
+            shapes: None,
             navigated_empty: false,
             committed_rect: None,
             legend_declared: false,
@@ -3377,7 +3687,7 @@ mod tests {
                         "{kind:?} follows the pointer down: {painted:?}"
                     );
                 }
-                BrushKind::IntervalXY | BrushKind::Point => {
+                BrushKind::IntervalXY | BrushKind::Point | BrushKind::Shape => {
                     assert!(!full_width && !full_height, "{kind:?}: {painted:?}");
                 }
             }
@@ -3420,10 +3730,10 @@ mod tests {
     fn the_clear_selection_control_is_hidden_exactly_when_it_cannot_act() {
         let doc = ChartDoc::empty();
         let entries = ChartItem::toolbar_entries(&doc);
-        // Both controls are declared — the vocabulary stays greppable — and
-        // both are hidden on a dashboard with nothing to brush and no plot to
-        // navigate.
-        assert_eq!(entries.len(), 2, "both controls stay declared");
+        // All three controls are declared — the vocabulary stays greppable —
+        // and all three are hidden on a dashboard with nothing to brush and no
+        // plot to navigate.
+        assert_eq!(entries.len(), 3, "all three controls stay declared");
         assert!(
             entries
                 .iter()

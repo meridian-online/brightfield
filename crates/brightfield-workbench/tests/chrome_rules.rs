@@ -490,22 +490,22 @@ fn the_status_rails_band_is_not_a_control_and_its_line_still_is() {
             ..Default::default()
         };
         let full = ctx.run_ui(input, |ui| {
-            out = chrome::status_rail_overlay(
-                ui.ctx(),
-                &entries,
-                chrome::status_rail_height(),
-                Mode::Light,
-            );
+            let drawn = egui::Panel::bottom("status-band")
+                .resizable(false)
+                .exact_size(chrome::status_rail_height())
+                .frame(chrome::band_frame(ui))
+                .show(ui, |ui| {
+                    chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light)
+                });
+            out = drawn.inner;
+            out.rect = Some(drawn.response.rect);
         });
         (out, full.shapes)
     };
 
-    // Three frames, because an anchored Area is placed by the size it had the
-    // frame before, and on its first frame it has none.
-    draw(Vec::new());
     draw(Vec::new());
     let (drawn, _) = draw(Vec::new());
-    let band = drawn.rect.expect("a rail with a line draws its band");
+    let band = drawn.rect.expect("a status band draws its band");
     let click_only: Vec<(egui::Id, egui::Rect)> = ctx.viewport(|vp| {
         vp.prev_pass
             .widgets
@@ -587,8 +587,21 @@ fn the_status_band_paints_the_frame_its_region_declares() {
         tone: Tone::Neutral,
         hide: HideAffordance::WithRail,
     }];
-    let (_, primitives) = frame_pixels(|ui| chrome::status_rail(ui, &entries, Mode::Light));
-    let declared = chrome::overlay_frame(Mode::Light).fill;
+    let status = brightfield_workbench::arrangement::default_arrangement()
+        .expect_region(brightfield_workbench::arrangement::STATUS_BAND);
+    assert_eq!(status.frame, RegionFrame::Band);
+    let (declared, primitives) = frame_pixels(|ui| {
+        let frame = chrome::region_frame(status.frame, ui, Mode::Light);
+        let fill = frame.fill;
+        let _ = egui::Panel::bottom("status-band")
+            .resizable(false)
+            .exact_size(chrome::status_rail_height())
+            .frame(frame)
+            .show(ui, |ui| {
+                chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light)
+            });
+        fill
+    });
     assert!(
         painted(&primitives, declared).is_some(),
         "nothing on the frame was painted in the fill the status region's own \
@@ -660,14 +673,15 @@ fn the_status_rail_draws_both_sides() {
             hide: HideAffordance::WithRail,
         },
     ];
-    let out = frame(|ui| chrome::status_rail(ui, &entries, Mode::Light));
+    let out =
+        frame(|ui| chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light));
     assert_eq!(out.drawn, vec!["message", "rows"]);
     assert!(out.dismissed.is_empty());
 }
 
 /// **An id is a name, not a slot.** Two entries sharing one id draw BOTH, in
 /// the order they were handed over. Nothing in this tree dedups status entries
-/// by id: `Subject::with_status` pushes onto a `Vec` and the rail iterates it.
+/// by id: `Subject::with_status` pushes onto a `Vec` and the band iterates it.
 ///
 /// This is asserted because three separate comments claimed the opposite — that
 /// an id "replaces an entry in place" — and one of them drew the consequence
@@ -687,11 +701,118 @@ fn two_entries_sharing_an_id_both_draw() {
         hide: HideAffordance::WithRail,
     };
     let entries = vec![line("first"), line("second")];
-    let out = frame(|ui| chrome::status_rail(ui, &entries, Mode::Light));
+    let out =
+        frame(|ui| chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light));
     assert_eq!(
         out.drawn,
         vec!["same", "same"],
         "the rail draws every entry it is handed; an id does not replace one"
+    );
+}
+
+#[test]
+fn a_transient_entry_goes_when_its_time_is_up() {
+    let entries = vec![StatusEntry {
+        id: "yanked",
+        side: StatusSide::Leading,
+        text: "Yanked".into(),
+        tone: Tone::Good,
+        hide: HideAffordance::Transient { ms: 1500 },
+    }];
+    let ctx = egui::Context::default();
+    let draw_at = |time: f64, list: &[StatusEntry]| {
+        let mut out = chrome::StatusDrawn::default();
+        let input = egui::RawInput {
+            screen_rect: Some(PANE),
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            out = chrome::status_band(ui, list, chrome::StatusCentre::None, Mode::Light);
+        });
+        out
+    };
+
+    assert_eq!(
+        draw_at(1.0, &entries).drawn,
+        vec!["yanked"],
+        "a transient entry draws when it first arrives"
+    );
+    assert_eq!(
+        draw_at(2.0, &entries).drawn,
+        vec!["yanked"],
+        "a transient entry stays while time remains"
+    );
+    assert!(
+        draw_at(2.6, &entries).drawn.is_empty(),
+        "a transient entry goes once its lifetime has elapsed"
+    );
+    // Once removed and shown again later, it gets a fresh lifetime.
+    assert!(draw_at(2.7, &[]).drawn.is_empty());
+    assert_eq!(
+        draw_at(3.0, &entries).drawn,
+        vec!["yanked"],
+        "a fresh appearance of the same transient entry draws again"
+    );
+    // Resetting the transient clock while the entry is still present restarts
+    // its lifetime without requiring an absent frame in between.
+    assert!(draw_at(4.6, &entries).drawn.is_empty());
+    chrome::reset_status_transient(&ctx, "yanked");
+    assert_eq!(
+        draw_at(4.7, &entries).drawn,
+        vec!["yanked"],
+        "reset_status_transient restarts the lifetime for a repeated event"
+    );
+}
+
+#[test]
+fn a_narrow_status_band_keeps_its_trailing_entry_visible() {
+    let entries = vec![
+        StatusEntry {
+            id: "lead",
+            side: StatusSide::Leading,
+            text: "a very long node name · Grid · column installs_30d_rolling_average".into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+        StatusEntry {
+            id: "state",
+            side: StatusSide::Trailing,
+            text: "240 rows · idle".into(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+    ];
+    let narrow = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(180.0, chrome::status_rail_height()),
+    );
+    let ctx = egui::Context::default();
+    let full = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(narrow),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = chrome::status_band(ui, &entries, chrome::StatusCentre::None, Mode::Light);
+        },
+    );
+    let trailing = full
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == "240 rows · idle" => Some((
+                text.galley.rect.translate(text.pos.to_vec2()),
+                clipped.clip_rect,
+            )),
+            _ => None,
+        })
+        .expect("the trailing entry drew");
+    assert!(
+        trailing.1.contains_rect(trailing.0.shrink(0.5)),
+        "the trailing entry {:?} was clipped by {:?} in a narrow band",
+        trailing.0,
+        trailing.1
     );
 }
 
@@ -836,6 +957,7 @@ fn strip_frame(
                 }),
                 chrome::Trailing {
                     summary: Some("not run"),
+                    keycap: None,
                     action: None,
                 },
                 Mode::Light,
@@ -1079,5 +1201,145 @@ fn a_name_that_would_reach_under_the_control_is_dropped() {
     assert!(
         ink_of(&shapes, RAIL_NAMES[2]).is_none(),
         "the dropped name was drawn anyway"
+    );
+}
+
+/// **A strip's keycap sits between its summary and the collapse control it
+/// stands for**, with every name left of all three: the key reads as the
+/// control's, and the summary stays the line's own words.
+///
+/// Watched failing: drawing the keycap before the summary puts it left of the
+/// summary, and drawing it without taking its room leaves the summary over it.
+#[test]
+fn a_strips_keycap_sits_between_its_summary_and_its_control() {
+    let ctx = egui::Context::default();
+    meridian_egui::theme::apply(&ctx, Mode::Light);
+    let mut drawn = None;
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(PANE),
+            ..Default::default()
+        },
+        |ui| {
+            drawn = Some(chrome::rail_selector(
+                ui,
+                strip_rect(),
+                &RAIL_NAMES,
+                0,
+                Some(chrome::Collapse {
+                    caret: chrome::Caret::Down,
+                    hint: "Hide the console",
+                }),
+                chrome::Trailing {
+                    summary: Some("last run \u{b7} success"),
+                    keycap: Some("\u{2318}J"),
+                    action: None,
+                },
+                Mode::Light,
+            ));
+        },
+    );
+    let drawn = drawn.expect("the frame body always runs");
+    let summary = drawn.summary.expect("the strip drew its summary");
+    let keycap = drawn.keycap.expect("the strip drew its keycap");
+    let control = drawn.control.expect("the strip drew its control");
+    assert!(
+        summary.right() <= keycap.left() && keycap.right() <= control.left(),
+        "summary {summary:?}, keycap {keycap:?} and control {control:?} are not in that order"
+    );
+    assert_eq!(drawn.names.len(), RAIL_NAMES.len());
+    assert!(drawn.names.iter().all(|n| n.right() <= summary.left()));
+}
+
+/// **The status band's Teaching centre draws the design system's teaching
+/// message centred between the leading and trailing entries**: command name,
+/// `" · next time, press"`, and keycap on one row.
+#[test]
+fn the_status_bands_teaching_centre_draws_the_teaching_message_centred() {
+    let ctx = egui::Context::default();
+    meridian_egui::theme::apply(&ctx, Mode::Light);
+    let band_screen = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(720.0, chrome::status_rail_height()),
+    );
+    let entries = [
+        StatusEntry {
+            id: "lead",
+            side: StatusSide::Leading,
+            text: "table \u{b7} Grid".to_string(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+        StatusEntry {
+            id: "trail",
+            side: StatusSide::Trailing,
+            text: "240 rows \u{b7} idle".to_string(),
+            tone: Tone::Neutral,
+            hide: HideAffordance::WithRail,
+        },
+    ];
+    let mut shapes = Vec::new();
+    for _ in 0..2 {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(band_screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = chrome::status_band(
+                    ui,
+                    &entries,
+                    chrome::StatusCentre::Teaching {
+                        command: "Filter rows",
+                        keystroke: "W",
+                    },
+                    Mode::Light,
+                );
+            },
+        );
+        shapes = out.shapes;
+    }
+
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                out.push((text.visual_bounding_rect(), text.galley.text().to_string()));
+            }
+            egui::Shape::Vec(children) => {
+                for child in children {
+                    collect_texts(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut texts = Vec::new();
+    for clipped in &shapes {
+        collect_texts(&clipped.shape, &mut texts);
+    }
+    let command = texts
+        .iter()
+        .find(|(_, t)| t == "Filter rows")
+        .expect("the teaching command drew");
+    let copy = texts
+        .iter()
+        .find(|(_, t)| t == " \u{b7} next time, press")
+        .expect("the teaching copy drew");
+    let key = texts
+        .iter()
+        .find(|(_, t)| t == "W")
+        .expect("the teaching keycap drew");
+    assert!(
+        command.0.right() <= copy.0.left() + 1.0 && copy.0.right() <= key.0.left() + 1.0,
+        "command {:?}, copy {:?}, and key {:?} are not left-to-right",
+        command.0,
+        copy.0,
+        key.0
+    );
+    let span = command.0.union(copy.0).union(key.0);
+    assert!(
+        (span.center().x - band_screen.center().x).abs() < 4.0,
+        "teaching span {span:?} is not centred on band {band_screen:?}"
     );
 }

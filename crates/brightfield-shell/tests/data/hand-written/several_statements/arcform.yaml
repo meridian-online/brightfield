@@ -1,0 +1,10 @@
+name: several-statements
+engine: duckdb
+engine_version: '>=1.0'
+steps:
+  - name: load_customers
+    sql: models/load_customers.sql
+    description: Load the customer reference table
+  - name: build_orders
+    sql: models/build_orders.sql
+    description: Load orders and join them with customers in one step

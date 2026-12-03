@@ -33,15 +33,17 @@ pub mod scope;
 
 pub use altitude::Altitude;
 pub use availability::{
-    availability, sentence, Availability, ColumnKind, Condition, Grant, Need, Requirement,
-    Selected, Situation,
+    availability, availability_named, sentence, sentence_named, Availability, ColumnKind,
+    Condition, CursorColumn, Grant, Need, Requirement, Selected, Situation,
 };
 pub use dispatch::{fires, resolution_table, DispatchContext, ResolutionTable};
 pub use esc::{esc_action, EscAction, EscState};
 pub use focus::{focus_jump_candidates, FocusNode, FocusState, FocusTree, JumpCandidate, NodeKind};
 pub use keystroke::{keys_label, parse_keystrokes, KeyPlatform, Keystroke, KEY_NAMES};
 pub use menus::{item_title, items_without_native, menu_bar, Menu, MenuItem, NativeItem};
-pub use palette::{palette_filter, unix_now_secs, Frecency, PaletteCandidate};
+pub use palette::{
+    palette_filter, rank_verb, sort_ranked, unix_now_secs, Frecency, PaletteCandidate,
+};
 pub use registry::{
     help_sheet, keymap_bindings, palette_corpus, registry, BindingContext, BindingSpec, BoundKey,
     CommandTier, Drives, HelpRow, PaletteEntry, ReservedReason, Scores, VerbEntry, VerbStatus,

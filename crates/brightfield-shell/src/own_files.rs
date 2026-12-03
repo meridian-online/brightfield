@@ -241,24 +241,10 @@ pub fn still_untitled(dir: &Path) -> bool {
 }
 
 /// The empty Protocol `path` names, when it names one: the folder itself or its `arcform.yaml`,
-/// holding a record of its sources that names none, and no model file.
+/// holding a record of its sources that names no table ([`own_kind`]).
 #[must_use]
 pub fn empty_protocol_dir(path: &Path) -> Option<PathBuf> {
-    let dir = if path.is_dir() {
-        path
-    } else if path.file_name().is_some_and(|n| n == "arcform.yaml") {
-        path.parent()?
-    } else {
-        return None;
-    };
-    if !dir.join("arcform.yaml").is_file() || dir.join(MODEL_FILE).exists() {
-        return None;
-    }
-    let sources = read_sources(dir).ok()?;
-    sources
-        .tables
-        .is_empty()
-        .then(|| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+    own_kind(path).and_then(|(dir, kind)| (kind == OwnKind::Empty).then_some(dir))
 }
 
 /// Add what `path` holds (a data file, a folder, a workbook or a database) to the Protocol `p` as
@@ -302,9 +288,11 @@ pub fn add_source_with(
 /// `p`'s sources are read again from its folder first, so a `p` held since an earlier add is not
 /// added to as it was. The tables `paths` hold are appended to its tables with a load step each,
 /// after its other loads, and the record of its sources is written again. A table whose name one
-/// of `p`'s already has, or would make, takes `_2` and so on. The Protocol is run with `runner` to
-/// load and profile them, and the run is marked a preview, so the door does not say the Protocol
-/// has been run. With two tables or more, `discovery` finds the model again over all of them,
+/// of `p`'s already has, or would make, or that names a step already in its manifest, such as the
+/// bundled `countries` a map added, takes `_2` and so on, so no table has two steps making it
+/// (`a_source_named_like_the_bundled_countries_takes_another_name`). The Protocol is run with
+/// `runner` to load and profile them, and the run is marked a preview, so the door does not say
+/// the Protocol has been run. With two tables or more, `discovery` finds the model again over all of them,
 /// keeping what the analyst decided in the model on disk, `joins` are written into it as the
 /// analyst's, and it is written; one table has nothing to relate and has no model. The silver
 /// steps are written for the model and the Protocol run again.
@@ -360,6 +348,7 @@ pub fn add_sources_with(
         .tables
         .iter()
         .flat_map(|t| derived_names(&t.name))
+        .chain(step_names(&p.dir))
         .collect();
     // The joins name `paths`' tables as they were found, before a clash renamed them, as the
     // sources browser's canvas proposed them: each such name is read as the table the add makes.
@@ -683,6 +672,24 @@ pub(crate) fn is_failed_rows(step: &str, table: &str) -> bool {
     }
 }
 
+/// The name of every step in the manifest of the Protocol in `dir`, each the table it makes. A
+/// manifest that does not read names none here; the add that asks says why when it writes it.
+fn step_names(dir: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(dir.join("arcform.yaml")) else {
+        return Vec::new();
+    };
+    let Ok(manifest) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return Vec::new();
+    };
+    manifest
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("name")?.as_str().map(str::to_string))
+        .collect()
+}
+
 /// The names a source table called `name` gives to what is made of it: the table, its raw and
 /// failed-value tables, and its load, silver and failed steps. Two tables clash when any of these
 /// are shared.
@@ -787,11 +794,21 @@ fn lock_key(path: &Path) -> PathBuf {
 ///
 /// What `arc` printed, when the run did not succeed.
 pub fn run_loads(p: &OwnProtocol, runner: &Runner) -> Result<(), String> {
-    let _writing = protocol_database_lock(&p.dir);
-    let finished: Finished = Run::begin(runner, &p.dir, || {}).wait();
+    run_preview(&p.dir, runner)
+}
+
+/// Run the Protocol in `dir` with `runner` and wait for it, as [`run_loads`] does: a preview, and
+/// marked as one.
+///
+/// # Errors
+///
+/// What `arc` printed, when the run did not succeed.
+pub fn run_preview(dir: &Path, runner: &Runner) -> Result<(), String> {
+    let _writing = protocol_database_lock(dir);
+    let finished: Finished = Run::begin(runner, dir, || {}).wait();
     // Brightfield ran it to make the tables it previews, so it is marked as a preview: the door
     // says the Protocol has not been run until the analyst runs it.
-    crate::run::mark_preview(&p.dir, &finished);
+    crate::run::mark_preview(dir, &finished);
     if finished.succeeded {
         Ok(())
     } else {
@@ -1257,6 +1274,44 @@ fn text_columns(p: &OwnProtocol, table: &str) -> HashSet<String> {
         .collect()
 }
 
+/// Add the bundled countries to `p` when its one table has a coordinate pair, so the map its
+/// dashboard opens on has them to draw behind its points ([`crate::boundaries::add_countries`]).
+/// Run the Protocol afterwards to make the table.
+///
+/// The open goes on whatever happens here: a refusal, such as a step of the analyst's own already
+/// named `countries`, is said on stderr, and the map then draws with nothing behind it. A table of
+/// the analyst's own named as one of the countries tables is left alone, since the countries step
+/// would replace it.
+pub fn add_countries_for_a_map(p: &OwnProtocol, runner: &Runner) {
+    let [table] = p.sources.tables.as_slice() else {
+        return;
+    };
+    let taken = [
+        crate::boundaries::COUNTRIES,
+        crate::boundaries::COUNTRY_NAMES,
+    ];
+    if taken.iter().any(|t| t.eq_ignore_ascii_case(&table.name)) {
+        return;
+    }
+    let Some(ProfileOutcome::Profiled { columns, .. }) = p
+        .profiles
+        .iter()
+        .find(|s| s.name == table.name)
+        .map(|s| &s.outcome)
+    else {
+        return;
+    };
+    if crate::dashboard::coordinate_pair(columns).is_none() {
+        return;
+    }
+    if let Err(e) = crate::boundaries::add_countries(runner, &p.dir) {
+        eprintln!(
+            "warning: {}: the map draws no countries behind its points: {e}",
+            p.dir.display()
+        );
+    }
+}
+
 /// One Frictionless resource for `table`, its fields typed from the profile.
 fn resource(p: &OwnProtocol, table: &SourceTable, package_dir: &Path) -> Result<Value, String> {
     let profile = p
@@ -1374,10 +1429,29 @@ pub(crate) fn relative_to(target_path: &Path, base: &Path) -> Result<String, Str
     Ok(out.to_string_lossy().replace('\\', "/"))
 }
 
-/// The own-files Protocol folder `path` names, when it names one: the folder itself or its
-/// `arcform.yaml`, with a model file beside the manifest.
+/// What shape of own-files Protocol a folder is, by the tables its record of sources names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnKind {
+    /// New Protocol's, with no source yet.
+    Empty,
+    /// Made from one table.
+    OneSource,
+    /// Made from several tables, related in its model.
+    Folder,
+}
+
+/// The own-files Protocol `path` names, the folder itself or its `arcform.yaml`, with its shape:
+/// `None` unless the folder holds a manifest and the record of the sources an open found
+/// (`SOURCES_FILE`), which [`create_empty`] and an open of files write and an agent's Protocol
+/// or a shipped start does not
+/// (`a_model_file_without_a_record_of_sources_is_not_listed`).
+///
+/// The record decides, never the model file: a join to the bundled countries gives a Protocol a
+/// model file, and an agent's Protocol or a shipped start that has one still opens on its panels,
+/// as a one-source Protocol that has one still opens on its grid
+/// (`a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape`).
 #[must_use]
-pub fn own_protocol_dir(path: &Path) -> Option<PathBuf> {
+pub fn own_kind(path: &Path) -> Option<(PathBuf, OwnKind)> {
     let dir = if path.is_dir() {
         path
     } else if path.file_name().is_some_and(|n| n == "arcform.yaml") {
@@ -1385,28 +1459,32 @@ pub fn own_protocol_dir(path: &Path) -> Option<PathBuf> {
     } else {
         return None;
     };
-    (dir.join("arcform.yaml").is_file() && dir.join(MODEL_FILE).is_file())
-        .then(|| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+    if !dir.join("arcform.yaml").is_file() {
+        return None;
+    }
+    let kind = match read_sources(dir).ok()?.tables.len() {
+        0 => OwnKind::Empty,
+        1 => OwnKind::OneSource,
+        _ => OwnKind::Folder,
+    };
+    Some((
+        std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
+        kind,
+    ))
+}
+
+/// The own-files Protocol of several tables `path` names, when it names one: the folder itself or
+/// its `arcform.yaml` ([`own_kind`]).
+#[must_use]
+pub fn own_protocol_dir(path: &Path) -> Option<PathBuf> {
+    own_kind(path).and_then(|(dir, kind)| (kind == OwnKind::Folder).then_some(dir))
 }
 
 /// The own-files Protocol of one source `path` names, when it names one: the folder itself or its
-/// `arcform.yaml`, holding the record of the tables its open found, that record naming one table,
-/// and no model file, since one table has nothing to relate.
+/// `arcform.yaml` ([`own_kind`]).
 #[must_use]
 pub fn one_source_protocol_dir(path: &Path) -> Option<PathBuf> {
-    let dir = if path.is_dir() {
-        path
-    } else if path.file_name().is_some_and(|n| n == "arcform.yaml") {
-        path.parent()?
-    } else {
-        return None;
-    };
-    if !dir.join("arcform.yaml").is_file() || dir.join(MODEL_FILE).exists() {
-        return None;
-    }
-    let sources = read_sources(dir).ok()?;
-    (sources.tables.len() == 1)
-        .then(|| std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()))
+    own_kind(path).and_then(|(dir, kind)| (kind == OwnKind::OneSource).then_some(dir))
 }
 
 /// The names of the steps the own-files Protocol of one source in `dir` was made with, its load
@@ -1481,14 +1559,15 @@ pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
 ///
 /// # Errors
 ///
-/// The reason when the folder holds no record of its tables, the run fails, or the raw table
-/// cannot be profiled.
+/// The reason when the folder holds no record of its tables, its source file is missing, the run
+/// fails, or the raw table cannot be profiled.
 pub fn reopen_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
         sources: read_sources(dir)?,
         profiles: Vec::new(),
     };
+    sources_present(&p.dir, &p.sources)?;
     run_loads(&p, runner)?;
     profile(&mut p)?;
     Ok(p)
@@ -1506,14 +1585,15 @@ pub fn reopen_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, Str
 ///
 /// # Errors
 ///
-/// The reason when the folder holds no record of its tables, its manifest cannot be read, the
-/// temporary manifest cannot be written, the load fails, or the raw table cannot be profiled.
+/// The reason when the folder holds no record of its tables, a source file it names is missing,
+/// its manifest cannot be read, the temporary manifest cannot be written, the load fails, or the raw table cannot be profiled.
 pub fn reload_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
         sources: read_sources(dir)?,
         profiles: Vec::new(),
     };
+    sources_present(&p.dir, &p.sources)?;
     let manifest_path = dir.join("arcform.yaml");
     let text = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
@@ -1630,9 +1710,10 @@ pub fn listed() -> Vec<PathBuf> {
 /// # Errors
 ///
 /// The reason when the folder holds no record of its tables or no model Brightfield reads, a
-/// step cannot be written, the run fails, or the raw tables cannot be profiled.
+/// source file it names is missing, a step cannot be written, the run fails, or the raw tables cannot be profiled.
 pub fn reopen(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     let sources = read_sources(dir)?;
+    sources_present(dir, &sources)?;
     let model_path = dir.join(MODEL_FILE);
     let text = std::fs::read_to_string(&model_path)
         .map_err(|e| format!("{}: {e}", model_path.display()))?;
@@ -1762,8 +1843,44 @@ pub fn source_files(dir: &Path) -> Option<Vec<PathBuf>> {
     Some(files)
 }
 
+/// Whether `path` is known not to be there, itself or a folder above it. A path whose lookup fails
+/// for another reason is not known to be missing. Under App Sandbox a lookup is allowed where a
+/// read is not, so a path no grant covers still answers whether it exists.
+#[must_use]
+pub fn is_missing(path: &Path) -> bool {
+    matches!(path.try_exists(), Ok(false))
+}
+
+/// **Every source file the record of `dir` names is still there**, a relative one read from `dir`,
+/// or the reason naming those that are not. Checked before a reopen runs anything, so the analyst
+/// reads which file is gone rather than what DuckDB says when the load finds nothing at its path.
+fn sources_present(dir: &Path, set: &SourceSet) -> Result<(), String> {
+    let mut gone: Vec<String> = Vec::new();
+    for table in &set.tables {
+        let file = dir.join(&table.file);
+        let named = file.display().to_string();
+        if is_missing(&file) && !gone.contains(&named) {
+            gone.push(named);
+        }
+    }
+    match gone.as_slice() {
+        [] => Ok(()),
+        [one] => Err(format!(
+            "The source file {one} is missing: it was moved or deleted since the Protocol was \
+             made, or the drive it is on is not connected. Put it back there, then open the \
+             Protocol again."
+        )),
+        _ => Err(format!(
+            "The source files {} are missing: they were moved or deleted since the Protocol was \
+             made, or the drive they are on is not connected. Put them back there, then open the \
+             Protocol again.",
+            gone.join(" and ")
+        )),
+    }
+}
+
 /// The tables and skipped files [`write_sources`] recorded in `dir`.
-fn read_sources(dir: &Path) -> Result<SourceSet, String> {
+pub(crate) fn read_sources(dir: &Path) -> Result<SourceSet, String> {
     let path = dir.join(SOURCES_FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         format!(
@@ -2059,6 +2176,8 @@ mod tests {
                 failed: 9,
                 first_failure: None,
             },
+            temporal: None,
+            top: None,
             moments: None,
         };
         let f = field(&column);

@@ -520,7 +520,7 @@ fn every_declared_toolbar_verb_either_dispatches_or_is_filtered_out() {
     for verb in &verbs {
         let dispatches = CHART_PALETTE_VERBS.contains(verb);
         match *verb {
-            "clear-selection" | "reset-extent" => assert!(
+            "clear-selection" | "keep-selection-as-filter" | "reset-extent" => assert!(
                 dispatches,
                 "{verb} is expected to dispatch at the chart altitude — \
                  CHART_PALETTE_VERBS moved and \

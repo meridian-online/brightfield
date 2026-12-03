@@ -1099,6 +1099,7 @@ fn a_brightfield_made_protocol_in_recents_from_before_trust_opens_trusted() {
             Default::default(),
             Default::default(),
             Default::default(),
+            Default::default(),
             1,
         );
     }
@@ -1147,6 +1148,7 @@ fn a_brightfield_made_protocol_in_recents_from_before_trust_opens_trusted() {
     layout.remember(
         &id,
         "later",
+        Default::default(),
         Default::default(),
         Default::default(),
         Default::default(),

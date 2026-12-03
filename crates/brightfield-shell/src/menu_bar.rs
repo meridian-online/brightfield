@@ -11,9 +11,11 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use brightfield_keys::{
-    availability, item_title, items_without_native, keys_label, menu_bar, registry, Availability,
-    BindingContext, KeyPlatform, Menu, MenuItem, Situation, VerbEntry,
+    item_title, items_without_native, keys_label, menu_bar, registry, Availability, BindingContext,
+    KeyPlatform, Menu, MenuItem, Situation, VerbEntry,
 };
+
+use crate::operation_ui;
 
 /// What a row a sheet stops says while the sheet waits on an answer
 /// ([`Sheet::stops`]).
@@ -85,11 +87,16 @@ fn fixed_rows() -> &'static [(MenuRow, Option<VerbEntry>)] {
                     continue;
                 };
                 let verb = reg.iter().find(|v| v.longname == longname).cloned();
+                let title = match operation_ui::verb_title(longname) {
+                    Some(title) if asks => format!("{title}…"),
+                    Some(title) => title,
+                    None => item_title(longname, asks),
+                };
                 rows.push((
                     MenuRow {
                         menu: menu.title,
                         longname,
-                        title: item_title(longname, asks),
+                        title,
                         keys: verb.as_ref().and_then(menu_key),
                         missing: None,
                     },
@@ -115,7 +122,7 @@ pub fn menu_rows(situation: &Situation, sheet: Sheet) -> Vec<MenuRow> {
                 Some(SHEET_UP.to_owned())
             } else {
                 verb.as_ref()
-                    .and_then(|v| match availability(v, situation) {
+                    .and_then(|v| match operation_ui::verb_availability(v, situation) {
                         Availability::Available => None,
                         Availability::Missing(sentence) => Some(sentence),
                     })

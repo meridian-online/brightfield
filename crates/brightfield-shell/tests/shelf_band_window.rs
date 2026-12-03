@@ -74,8 +74,8 @@ impl Window {
     }
 
     /// A window opened the way a relaunch opens over a document last left with
-    /// its grid in the ledger rail and transposed, `height` points high.
-    fn open_ledger_columns(band: bool, height: f32) -> Self {
+    /// its grid transposed, `height` points high.
+    fn open_columns(band: bool, height: f32) -> Self {
         let path = housing();
         let chosen = path.to_str().expect("utf-8 path");
         let mut layout = default_layout();
@@ -83,8 +83,9 @@ impl Window {
             chosen,
             "Housing",
             RunState::NeverRun,
-            brightfield_workbench::GridLayout::Columns,
-            brightfield_workbench::GridSpot::Ledger,
+            brightfield_workbench::GridLayout::Charts,
+            Default::default(),
+            Default::default(),
             1_000,
         );
         let boot =
@@ -155,7 +156,7 @@ impl Window {
             .expect("the grid pane drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == brightfield_workbench::GridLayout::Columns)
+            .find(|(state, _)| *state == brightfield_workbench::GridLayout::Charts)
             .expect("the switch offers a columns state")
             .1
             .center();
@@ -165,7 +166,7 @@ impl Window {
         self.settle();
         assert_eq!(
             self.app.grid_layout(),
-            brightfield_workbench::GridLayout::Columns,
+            brightfield_workbench::GridLayout::Charts,
             "the click did not throw the switch"
         );
     }
@@ -613,48 +614,10 @@ fn with_the_grid_transposed_the_rows_pane_and_the_page_are_as_before() {
     }
 }
 
-/// **AC3, with the grid in the ledger and transposed.** The hero pane is the
-/// whole canvas and the rows are drawn in the ledger rail, the second view of
-/// the same group; the hero's plot gives up the band's height once there too.
-#[test]
-fn with_the_grid_in_the_ledger_transposed_the_hero_gives_up_the_band_once() {
-    for height in [900.0, 1500.0, 2200.0] {
-        let with = Window::open_ledger_columns(true, height);
-        let without = Window::open_ledger_columns(false, height);
-        for win in [&with, &without] {
-            assert_eq!(
-                win.app.grid_spot(),
-                brightfield_workbench::GridSpot::Ledger,
-                "{height}: the window opened with its grid in the ledger"
-            );
-            assert_eq!(
-                win.app.grid_layout(),
-                brightfield_workbench::GridLayout::Columns,
-                "{height}: and transposed"
-            );
-        }
-        assert!(
-            with.app.shelf_drawn().is_some(),
-            "{height}: the hero pane drew its band"
-        );
-        assert_eq!(
-            with.app.canvas_panes().pane("grid"),
-            None,
-            "{height}: the canvas drew no grid pane, so the rows are the ledger's"
-        );
-        assert_the_hero_gives_up_the_band_once(
-            &format!("{height}, in the ledger"),
-            &with,
-            &without,
-        );
-    }
-}
-
 /// **The class, at the seam**: the hero is composed at the room it is offered
 /// whatever height the second view stands at. A sibling pane taller than the
 /// hero's, as the transposed layout's rows are beside a hero with a band above
-/// it and as a ledger grown past the canvas would be, does not shorten the
-/// hero.
+/// it, does not shorten the hero.
 ///
 /// The same room is offered twice, once with the second view the first's own
 /// height and once with it 300 taller; the hero's composed plot is the same
@@ -663,7 +626,7 @@ fn with_the_grid_in_the_ledger_transposed_the_hero_gives_up_the_band_once() {
 /// view at a height the layout would not give it.
 #[test]
 fn a_second_view_taller_than_the_first_does_not_shorten_the_hero() {
-    let mut win = Window::open_ledger_columns(true, 900.0);
+    let mut win = Window::open_columns(true, 900.0);
     let views = win
         .app
         .chart_doc()
@@ -689,5 +652,45 @@ fn a_second_view_taller_than_the_first_does_not_shorten_the_hero() {
         "the hero's plot is {} high with a second view 300 taller and {level} with one level \
          with it: the sibling's height took room off the hero",
         doc.composed.plots[0].rect.height
+    );
+}
+
+#[test]
+fn option_typed_into_the_shelf_query_shows_no_key_tips_and_opens_no_tab() {
+    let mut win = Window::housing();
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::X, "x");
+    win.type_letter(egui::Key::Slash, "/");
+    let before = win.app.ribbon();
+    // ⌥C on macOS types ç.
+    let raw = egui::RawInput {
+        screen_rect: Some(win.screen),
+        modifiers: egui::Modifiers::ALT,
+        events: vec![
+            egui::Event::Key {
+                key: egui::Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            },
+            egui::Event::Text("ç".to_owned()),
+        ],
+        ..Default::default()
+    };
+    let _ = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+    assert!(
+        !win.app.key_tips(),
+        "a key tip showed over the shelf's query"
+    );
+    win.settle();
+    assert_eq!(win.app.ribbon(), before, "⌥C moved the ribbon");
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .column_list()
+            .expect("the list is open")
+            .query(),
+        "ç"
     );
 }

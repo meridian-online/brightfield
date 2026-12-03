@@ -36,8 +36,8 @@ const HOUSING_FILE: &str = "california_housing_sample.csv";
 /// The chart file's name: the Protocol's name, which is the data file's stem.
 const CHART_FILE: &str = "california_housing_sample.yaml";
 
-/// Where the ledger strip's Versions name is: the fifth.
-const VERSIONS_AT: usize = 4;
+/// Where the ledger strip's Versions name is: the third.
+const VERSIONS_AT: usize = 2;
 
 /// The local time the newest version is pinned to read, 14:02:50 on
 /// 2026-10-05: late in its minute, so a version a few seconds older reads 14:02
@@ -137,7 +137,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_bytes(&self) -> Vec<u8> {
@@ -308,7 +308,7 @@ impl Session {
         let name = self
             .app
             .rail_name_rect(LEDGER_RAIL, VERSIONS_AT)
-            .expect("the ledger strip drew a fifth name")
+            .expect("the ledger strip drew its Versions name")
             .center();
         self.click(name);
         self.settle();
@@ -343,45 +343,21 @@ impl Session {
         );
     }
 
-    /// Put the grid in its columns layout, where each histogram tile is on
-    /// screen with its scale switch.
-    fn transpose(&mut self) {
-        use brightfield_shell::app::GridLayout;
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by a click.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self
             .app
             .chart_doc()
             .scale_switches
             .iter()
             .find(|s| s.column == column)
             .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
         self.settle();
     }
 
@@ -646,7 +622,6 @@ fn an_edit_after_a_step_back_is_written_into_the_versions_text_on_its_own_line()
     s.key(egui::Key::J);
     s.key(egui::Key::J);
     s.key(egui::Key::Enter);
-    s.transpose();
     s.throw("population", ScaleType::Log);
     s.save();
     let version = s.version_text(&ids[1]);

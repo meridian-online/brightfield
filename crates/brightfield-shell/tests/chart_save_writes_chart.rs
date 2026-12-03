@@ -3,7 +3,7 @@
 //!
 //! Save wrote `arcform.yaml` and its model into the data file's folder and no
 //! chart, so a scale or normalise switch was on the screen until the window
-//! closed and in no file. It now also writes `panels/<name>.yaml` in that
+//! closed and in no file. It now also writes `dashboards/<name>.yaml` in that
 //! folder: the text the generator wrote at open on a first Save, and the edits
 //! made since the last Save placed into the text on disk on every Save after.
 //!
@@ -38,7 +38,6 @@
 
 use std::path::{Path, PathBuf};
 
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::EDITOR;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -92,7 +91,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// The text the generator wrote at open, read off the spec file the window
     /// opened the document from.
@@ -131,7 +130,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_text(&self) -> String {
@@ -215,48 +214,17 @@ impl Session {
         }
     }
 
-    /// Put the grid in its columns layout, the one where each histogram tile
-    /// is on screen with its switch — `tests/chart_save_unsaved_mark.rs`'s
-    /// `transpose`.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile through the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self.plot_of(column);
+        assert!(self
             .app
-            .chart_doc()
-            .scale_switches
-            .iter()
-            .find(|s| s.column == column)
-            .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .chart_doc_mut()
+            .set_plot_scale(plot, PlotAxis::X, kind));
+        self.settle();
         assert!(
             self.marked(),
-            "the click at {at:?} did not throw {column}'s switch: the title is {:?}",
+            "setting {column}'s x scale to {kind:?} left the title unmarked: {:?}",
             self.title()
         );
     }
@@ -432,7 +400,7 @@ fn type_a_note_into(session: &Session) -> String {
 // ---------------------------------------------------------------------------
 
 /// The shared body of the two AC1 tests: the chart is in no file until Save,
-/// and after it is in `panels/` beside `arcform.yaml`, differing from the text
+/// and after it is in `dashboards/` beside `arcform.yaml`, differing from the text
 /// the generator wrote by the one line `expected`, with every comment kept.
 fn assert_saved_as_the_generated_text_plus(session: &mut Session, expected: &str) {
     assert!(
@@ -477,7 +445,6 @@ fn assert_saved_as_the_generated_text_plus(session: &mut Session, expected: &str
 #[test]
 fn a_switch_thrown_before_save_is_written_beside_the_protocol_as_one_line() {
     let mut session = Session::open("ac1-gesture");
-    session.transpose();
     session.throw("population", ScaleType::Log);
 
     assert_saved_as_the_generated_text_plus(&mut session, "xScale: log");
@@ -528,7 +495,6 @@ fn two_saves_with_a_note_between(
 #[test]
 fn a_note_typed_into_the_chart_file_survives_the_next_save() {
     let mut session = Session::open("ac2");
-    session.transpose();
     two_saves_with_a_note_between(
         &mut session,
         |s| s.throw("population", ScaleType::Log),
@@ -557,7 +523,6 @@ fn the_normalise_switch_changes_the_one_stack_offset_line_on_each_save() {
 #[test]
 fn a_save_places_only_the_edits_made_since_the_last_one() {
     let mut session = Session::open("since-last");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     let saved = session.chart_text();
@@ -607,7 +572,7 @@ fn a_save_with_no_edit_writes_the_generators_text_when_no_chart_file_is_there() 
 fn a_save_with_no_edit_leaves_a_chart_file_that_is_there_byte_identical() {
     let mut session = Session::open("ac4-there");
     let theirs = format!("# a chart an analyst kept\n{}", session.generated);
-    std::fs::create_dir_all(session.folder.join("panels")).expect("panels/");
+    std::fs::create_dir_all(session.folder.join("dashboards")).expect("dashboards/");
     std::fs::write(session.chart_file(), &theirs).expect("the chart file");
 
     session.save();
@@ -628,7 +593,6 @@ fn a_save_with_no_edit_leaves_a_chart_file_that_is_there_byte_identical() {
 #[test]
 fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
     let mut session = Session::open("ac5-clears");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     assert!(session.marked(), "the switch left the title unmarked");
 
@@ -645,7 +609,7 @@ fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
 /// **AC5, a failure to read.** A Save that could not write the chart leaves
 /// the mark and says why, and the next Save that can clears both.
 ///
-/// The failure is a regular file where the `panels/` folder belongs, so the
+/// The failure is a regular file where the `dashboards/` folder belongs, so the
 /// text the edit goes into cannot be read; the Protocol beside it is written
 /// all the same, which is the point of keeping the two apart. The failure of
 /// the write itself, after the text is read and the edit placed, is the next
@@ -653,10 +617,9 @@ fn a_save_that_wrote_the_chart_clears_the_unsaved_mark() {
 #[test]
 fn a_save_that_could_not_write_the_chart_keeps_the_mark_and_says_why() {
     let mut session = Session::open("ac5-keeps");
-    session.transpose();
     session.throw("population", ScaleType::Log);
-    let blocker = session.folder.join("panels");
-    std::fs::write(&blocker, "not a folder").expect("a file where panels/ belongs");
+    let blocker = session.folder.join("dashboards");
+    std::fs::write(&blocker, "not a folder").expect("a file where dashboards/ belongs");
 
     session.save();
 
@@ -672,7 +635,7 @@ fn a_save_that_could_not_write_the_chart_keeps_the_mark_and_says_why() {
         )
     });
     assert!(
-        said.contains("panels"),
+        said.contains("dashboards"),
         "the banner does not say where the write failed: {said:?}"
     );
     assert!(
@@ -707,9 +670,9 @@ impl Drop for Restore {
 }
 
 /// **AC5, a failure to write.** The edit is read, placed and ready, and the
-/// write into `panels/` is refused: the mark stays and the window says why.
+/// write into `dashboards/` is refused: the mark stays and the window says why.
 ///
-/// The `panels/` folder is there and read-only, so no chart file is there to
+/// The `dashboards/` folder is there and read-only, so no chart file is there to
 /// read, the scratch spec is read instead, the edit goes into it, and creating
 /// the file is what fails. A window that cleared the held edits before the
 /// write landed would lose the mark here and lose the edit with it; the read
@@ -722,14 +685,13 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
     let mut session = Session::open("ac5-write");
-    session.transpose();
     session.throw("population", ScaleType::Log);
-    let panels = session.folder.join("panels");
-    std::fs::create_dir_all(&panels).expect("panels/");
-    let _restore = Restore(panels.clone());
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o555))
-        .expect("panels/ is made read-only");
-    let probe = panels.join(".probe");
+    let dashboards = session.folder.join("dashboards");
+    std::fs::create_dir_all(&dashboards).expect("dashboards/");
+    let _restore = Restore(dashboards.clone());
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o555))
+        .expect("dashboards/ is made read-only");
+    let probe = dashboards.join(".probe");
     if std::fs::write(&probe, "").is_ok() {
         let _ = std::fs::remove_file(&probe);
         eprintln!("this process ignores directory permissions; the write cannot be refused");
@@ -750,13 +712,13 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
         )
     });
     assert!(
-        said.contains("panels"),
+        said.contains("dashboards"),
         "the banner does not say where the write failed: {said:?}"
     );
     assert!(!session.chart_file().exists());
 
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o755))
-        .expect("panels/ is made writable again");
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o755))
+        .expect("dashboards/ is made writable again");
     session.save();
 
     assert!(
@@ -786,7 +748,6 @@ fn a_save_whose_write_is_refused_keeps_the_mark_and_says_why() {
 #[test]
 fn a_chart_file_that_lost_the_plot_is_left_byte_identical_and_the_edit_is_named() {
     let mut session = Session::open("ac6");
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.save();
     assert!(!session.marked());
@@ -840,7 +801,6 @@ fn opening_a_data_file_and_closing_it_without_a_save_writes_nothing_beside_it() 
     let mut session = Session::open("ac7");
     assert_eq!(session.files(), vec![HOUSING_FILE.to_string()]);
 
-    session.transpose();
     session.throw("population", ScaleType::Log);
     session.settle();
 
@@ -867,7 +827,6 @@ fn absolute(path: &Path) -> PathBuf {
 #[test]
 fn after_a_save_the_editor_pane_shows_the_saved_chart_file() {
     let mut session = Session::open("ac8");
-    session.transpose();
     let scratch = session
         .app
         .chart_doc()

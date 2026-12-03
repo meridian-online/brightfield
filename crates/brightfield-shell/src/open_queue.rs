@@ -88,7 +88,10 @@ pub enum OpenOutcome {
 /// - a Protocol, by its folder, its `arcform.yaml` or a file in it, needs its folder, and then
 ///   the folders of the sources its record of sources names outside it
 ///   (`a_protocol_with_an_ungranted_source_folder_asks_for_it`). A lone `arcform.yaml` granted on
-///   its own is not enough: its folder is asked for (`a_lone_manifest_asks_for_its_folder`);
+///   its own is not enough: its folder is asked for (`a_lone_manifest_asks_for_its_folder`). A
+///   source that is not there is not asked for, since a grant cannot bring it back: the open goes
+///   ahead and says the file is missing
+///   (`a_source_whose_folder_is_gone_is_reported_missing_not_asked_for`);
 /// - an archive needs the archive file, which a grant on that file alone covers;
 /// - data needs itself: a data file the system granted on its own opens with that grant
 ///   (`a_lone_data_file_opens_with_its_own_grant`), and a folder needs a grant on it.
@@ -113,11 +116,16 @@ pub fn admit(paths: &[PathBuf], grants: &crate::grants::Grants) -> OpenOutcome {
                     continue;
                 }
                 for file in crate::own_files::source_files(&dir).unwrap_or_default() {
-                    wanted.push(if file.is_absolute() {
+                    let file = if file.is_absolute() {
                         file
                     } else {
                         dir.join(file)
-                    });
+                    };
+                    // A source that is gone is not asked for, since no grant brings it back: the
+                    // open goes ahead and names the missing file.
+                    if !crate::own_files::is_missing(&file) {
+                        wanted.push(file);
+                    }
                 }
                 wanted.push(dir);
             }
@@ -214,7 +222,7 @@ impl OpenRequest {
 /// quit with the close question when a draft is pending.
 #[derive(Clone)]
 pub struct OpenQueue {
-    requests: Arc<Mutex<VecDeque<OpenRequest>>>,
+    requests: Arc<Mutex<VecDeque<(OpenRequest, crate::telemetry::events::OpenHow)>>>,
     /// Whether quitting was asked for since the window last looked.
     quit: Arc<AtomicBool>,
     /// Whether Preferences was asked for from the app menu since the window last looked.
@@ -271,10 +279,16 @@ impl OpenQueue {
 
     /// Ask for `request` to open on the window's next frame, after anything asked before it.
     pub fn push(&self, request: OpenRequest) {
+        self.push_with_how(request, crate::telemetry::events::OpenHow::Finder);
+    }
+
+    /// Ask for `request` to open on the window's next frame, tagging how it arrived
+    /// (picker, drop, CLI, or Finder) so the tag travels with the request.
+    pub fn push_with_how(&self, request: OpenRequest, how: crate::telemetry::events::OpenHow) {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push_back(request);
+            .push_back((request, how));
         if let Some(ctx) = self.wake.get() {
             ctx.request_repaint();
         }
@@ -283,6 +297,12 @@ impl OpenQueue {
     /// Take the oldest request waiting, if there is one.
     #[must_use]
     pub fn pop(&self) -> Option<OpenRequest> {
+        self.pop_with_how().map(|(request, _)| request)
+    }
+
+    /// Take the oldest request waiting together with how it arrived.
+    #[must_use]
+    pub fn pop_with_how(&self) -> Option<(OpenRequest, crate::telemetry::events::OpenHow)> {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -305,6 +325,7 @@ impl OpenQueue {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .drain(..)
+            .map(|(request, _)| request)
             .collect()
     }
 

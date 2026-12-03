@@ -139,7 +139,6 @@ static UI: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "copy-off",
     starts: &[Start::Cell, Start::Header(HeaderPart::Menu)],
-    menu_words: "Remove duplicate rows",
     begin,
     keeps: Keeps::AtOnce,
     field: None,
@@ -209,6 +208,9 @@ mod tests {
         let columns = columns(&["city", "house_age"]);
         let description = crate::operation::OperationDescription {
             long_name: "dedupe-rows".to_string(),
+            title: String::new(),
+            sentence: String::new(),
+            aliases: Vec::new(),
             summary: String::new(),
             reads: Vec::new(),
             parameters: Vec::new(),

@@ -332,7 +332,7 @@ fn the_panel_lists_table_column_and_where_with_arcs_sentences() {
 
     let drawn = win.until_rail_draws(&where_.description);
     for expected in [
-        "filter-rows",
+        "Filter rows",
         arc.summary.as_str(),
         TABLE,
         "the node in view",
@@ -384,7 +384,7 @@ fn with_no_runner_the_row_still_asks_and_the_panel_says_why() {
     assert!(win.showing_operation_pane());
     win.settle();
     let drawn = win.rail_text();
-    assert!(has(&drawn, "filter-rows"), "{drawn:?}");
+    assert!(has(&drawn, "Filter rows"), "{drawn:?}");
     assert!(
         drawn
             .iter()
@@ -414,7 +414,7 @@ fn the_panel_shows_sort_rows_for_order_by() {
 
     let drawn = win.until_rail_draws(&order_by.description);
     for expected in [
-        "sort-rows",
+        "Sort rows",
         TABLE,
         "house_age",
         "the cursor",

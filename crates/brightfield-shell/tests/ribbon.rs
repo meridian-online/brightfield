@@ -13,7 +13,7 @@ use brightfield_keys::ribbon::{context_groups, stage_groups, Context, Stage};
 use brightfield_keys::{registry, Availability, BindingContext, VerbStatus};
 use brightfield_shell::ribbon::RibbonPick;
 use brightfield_shell::window::RUN_PROTOCOL;
-use brightfield_workbench::arrangement::{RIBBON_BAND, RIBBON_BAND_HEIGHT, TITLE_BAND};
+use brightfield_workbench::arrangement::{CANVAS, RIBBON_BAND, RIBBON_BAND_HEIGHT, TITLE_BAND};
 use meridian_egui::Icon;
 use scenes::Window;
 
@@ -124,8 +124,48 @@ fn clicking_a_stage_tab_shows_its_commands() {
     );
 }
 
+/// Half a second with no input, so the next click is not read as the second of a double click.
+fn pause(win: &mut Window) {
+    win.run(vec![Vec::new(); 30]);
+}
+
+/// Two clicks on `at`, near enough together to be a double click.
+fn double_click(win: &mut Window, at: egui::Pos2) {
+    win.click(at);
+    win.click(at);
+}
+
 #[test]
-fn clicking_a_tab_while_the_ribbon_is_put_away_brings_it_back() {
+fn double_clicking_the_selected_tab_puts_the_command_row_away() {
+    let mut win = scenes::data_file();
+    let canvas = win.app.region_rect(CANVAS).expect("the canvas");
+    let shape = tab(&win, RibbonPick::Stage(Stage::Shape)).center();
+    double_click(&mut win, shape);
+    assert!(
+        win.app.ribbon().collapsed,
+        "the double click left the ribbon open"
+    );
+    assert!(!win.app.ribbon().dropdown, "the double click dropped a row");
+    assert_eq!(win.app.region_rect(RIBBON_BAND), None);
+    let grown = win.app.region_rect(CANVAS).expect("the canvas");
+    assert!(
+        (grown.height() - canvas.height() - RIBBON_BAND_HEIGHT).abs() < 1e-3,
+        "the canvas went from {} to {} tall, not by the band's {RIBBON_BAND_HEIGHT}",
+        canvas.height(),
+        grown.height()
+    );
+    pause(&mut win);
+    let shape = tab(&win, RibbonPick::Stage(Stage::Shape)).center();
+    double_click(&mut win, shape);
+    assert!(
+        !win.app.ribbon().collapsed,
+        "a second double click left it away"
+    );
+    assert!(win.app.region_rect(RIBBON_BAND).is_some());
+}
+
+#[test]
+fn toggle_ribbon_puts_it_away_and_brings_it_back() {
     let mut win = scenes::data_file();
     win.press("alt-r");
     assert!(win.app.ribbon().collapsed);
@@ -134,14 +174,160 @@ fn clicking_a_tab_while_the_ribbon_is_put_away_brings_it_back() {
         None,
         "the band is put away"
     );
-    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
     assert!(
-        !win.app.ribbon().collapsed,
-        "the click left the ribbon away"
+        win.app.layout().ribbon_collapsed,
+        "the layout file was not told"
     );
-    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Publish));
+    win.press("alt-r");
+    assert!(!win.app.ribbon().collapsed);
     assert!(win.app.region_rect(RIBBON_BAND).is_some());
-    assert!(command(&win, "copy-chart-picture").is_some());
+    assert!(!win.app.layout().ribbon_collapsed);
+}
+
+#[test]
+fn a_window_whose_layout_kept_the_ribbon_collapsed_opens_it_collapsed() {
+    let mut layout = brightfield_shell::startup::default_layout();
+    layout.ribbon_collapsed = true;
+    let app = brightfield_shell::window::MeridianApp::headless_with_layout(
+        brightfield_shell::window::Boot::empty(),
+        layout,
+        brightfield_shell::design::Mode::Light,
+    );
+    assert!(app.ribbon().collapsed);
+    assert!(!app.ribbon().dropdown);
+}
+
+#[test]
+fn a_tab_of_a_collapsed_ribbon_opens_its_commands_as_a_dropdown_row() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    assert_eq!(command(&win, "copy-chart-picture"), None);
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().collapsed, "the click opened the ribbon");
+    assert!(win.app.ribbon().dropdown, "the click dropped no row");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Publish));
+    assert_eq!(
+        win.app.region_rect(RIBBON_BAND),
+        None,
+        "the dropped row is no band"
+    );
+    let title = win.app.region_rect(TITLE_BAND).expect("the title band");
+    let copy = command(&win, "copy-chart-picture").expect("the row lists Publish's commands");
+    assert!(
+        copy.top() >= title.bottom(),
+        "Copy picture at {copy:?} is not under the title band {title:?}"
+    );
+    assert!(
+        on_screen(&win, "Copy chart as picture"),
+        "the row drew no label"
+    );
+    // The same tab again puts it away, as a menu title does.
+    pause(&mut win);
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(!win.app.ribbon().dropdown);
+    assert_eq!(command(&win, "copy-chart-picture"), None);
+}
+
+#[test]
+fn escape_and_a_click_outside_close_the_dropdown() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().dropdown);
+    win.key(egui::Key::Escape);
+    win.settle();
+    assert!(!win.app.ribbon().dropdown, "Escape left the row down");
+    assert!(win.app.ribbon().collapsed);
+
+    pause(&mut win);
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().dropdown);
+    pause(&mut win);
+    let canvas = win.app.region_rect(CANVAS).expect("the canvas");
+    win.click(canvas.center_bottom() - egui::vec2(0.0, 40.0));
+    assert!(
+        !win.app.ribbon().dropdown,
+        "a click on the canvas left the row down"
+    );
+    assert!(win.app.ribbon().collapsed);
+}
+
+#[test]
+fn going_home_puts_a_dropped_row_away() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    assert!(win.app.ribbon().dropdown);
+    win.choose("open-home");
+    assert!(win.app.front_door_is_live(), "Home left the Protocol open");
+    assert!(
+        !win.app.ribbon().dropdown,
+        "the row stays down, to fall over the next Protocol opened"
+    );
+    assert!(win.app.ribbon().collapsed, "Home opened the ribbon");
+}
+
+#[test]
+fn a_press_on_the_dropped_row_gives_the_pane_under_it_no_focus() {
+    use brightfield_shell::node_activity::NodeActivity;
+    let mut win = scenes::data_file();
+    assert_eq!(win.app.focused_canvas_pane(), Some(NodeActivity::Chart));
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Context).center());
+    assert!(
+        win.app.ribbon().dropdown,
+        "the contextual tab dropped no row"
+    );
+    let grid = win
+        .app
+        .canvas_panes()
+        .pane_showing(NodeActivity::Grid)
+        .expect("the data file opens split, its grid beside its chart")
+        .rect;
+    let (longname, over_grid) = win
+        .app
+        .ribbon_command_rects()
+        .iter()
+        .find(|(_, rect)| grid.contains(rect.center()))
+        .copied()
+        .unwrap_or_else(|| {
+            panic!(
+                "no command of the dropped row lies over the grid pane {grid:?}: {:?}",
+                win.app.ribbon_command_rects()
+            )
+        });
+    pause(&mut win);
+    win.click(over_grid.center());
+    assert_eq!(
+        win.app.focused_canvas_pane(),
+        Some(NodeActivity::Chart),
+        "the press on {longname} in the row moved focus to the grid under it"
+    );
+}
+
+#[test]
+fn choosing_a_command_from_the_dropdown_closes_it_and_runs_the_command() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    win.click(tab(&win, RibbonPick::Stage(Stage::Publish)).center());
+    let copy = command(&win, "copy-chart-picture").expect("the row lists Copy picture");
+    pause(&mut win);
+    win.applied.clear();
+    win.click(copy.center());
+    assert!(
+        win.applied.contains(&"copy-chart-picture"),
+        "the click applied {:?}",
+        win.applied
+    );
+    assert!(!win.app.ribbon().dropdown, "the row stayed down");
+    assert!(win.app.ribbon().collapsed);
+    assert!(
+        win.commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyImage(_))),
+        "the chart's picture did not reach the clipboard: {}",
+        win.said()
+    );
 }
 
 #[test]
@@ -346,4 +532,278 @@ fn at_the_narrow_window_the_title_band_keeps_run_and_every_tab_whole() {
             );
         }
     }
+}
+
+/// The sentence `longname` would say here, whether or not the window can act on it.
+fn would_say(win: &Window, longname: &str) -> Option<String> {
+    match win.app.availability_of(longname) {
+        Some(Availability::Missing(sentence)) => Some(sentence),
+        _ => None,
+    }
+}
+
+#[test]
+fn every_model_key_with_nothing_picked_says_its_sentence() {
+    let mut swept = 0;
+    for verb in registry()
+        .iter()
+        .filter(|v| brightfield_shell::model_pane::RESHAPE_VERBS.contains(&v.longname))
+    {
+        for binding in verb
+            .binding_specs
+            .iter()
+            .filter(|b| b.context == BindingContext::Workspace)
+        {
+            let mut win = scenes::scene_for(verb.longname, BindingContext::Workspace);
+            win.app
+                .model_pane_mut()
+                .expect("the model pane is open")
+                .focus
+                .selected = None;
+            win.settle();
+            let sentence = missing(&win, verb.longname);
+            scenes::hold_keys(&mut win, BindingContext::Workspace, verb.longname);
+            win.press(binding.keystrokes);
+            swept += 1;
+            assert!(
+                !win.answered.contains(&verb.longname),
+                "{} performed {} with nothing picked",
+                binding.keystrokes,
+                verb.longname
+            );
+            assert!(
+                on_screen(&win, &sentence),
+                "{} for {} left {sentence:?} off the screen: {}",
+                binding.keystrokes,
+                verb.longname,
+                win.said()
+            );
+        }
+    }
+    assert!(swept > 0, "no model key was pressed");
+}
+
+#[test]
+fn undo_with_nothing_to_take_back_says_its_sentence() {
+    let mut win = scenes::live_chart("crossfilter.yaml");
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "undo");
+    let sentence = missing(&win, "undo");
+    win.press("u");
+    assert!(!win.answered.contains(&"undo"), "u took nothing back");
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}
+
+#[test]
+fn a_canvas_key_over_another_view_says_nothing() {
+    let mut win = scenes::data_file();
+    assert!(win.graph_to_canvas(), "the graph took the canvas");
+    for (key, longname) in [("u", "undo"), ("y", "keep-join")] {
+        let sentence = would_say(&win, longname);
+        win.press(key);
+        assert_eq!(
+            win.app.ribbon_reason().map(|r| r.longname),
+            None,
+            "{key} over the graph opened a reason"
+        );
+        if let Some(sentence) = sentence {
+            assert!(
+                !on_screen(&win, &sentence),
+                "{key} over the graph said {sentence:?}"
+            );
+        }
+    }
+    // `u` is a chart's key: on the model pane it says nothing, though there it
+    // would say Undo needs a chart.
+    let mut win = scenes::scene_for("keep-join", BindingContext::Workspace);
+    let sentence = missing(&win, "undo");
+    win.press("u");
+    assert_eq!(
+        win.app.ribbon_reason().map(|r| r.longname),
+        None,
+        "u on the model pane opened a reason"
+    );
+    assert!(
+        !on_screen(&win, &sentence),
+        "u on the model pane said {sentence:?}"
+    );
+}
+
+#[test]
+fn e_on_a_chart_that_draws_no_shelf_says_its_sentence() {
+    let mut win = scenes::data_file();
+    win.app.set_shelf_band_drawn(true);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    assert!(
+        win.app.shelf_band().is_some(),
+        "the live chart drew its band first"
+    );
+    win.app.set_shelf_band_drawn(false);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    let sentence = missing(&win, "set-channel");
+    win.press("e");
+    assert!(
+        !win.answered.contains(&"set-channel"),
+        "e opened a shelf the chart does not draw"
+    );
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}
+
+#[test]
+fn e_on_a_single_pane_chart_says_its_sentence() {
+    // A live chart drawn as one picture in one pane draws no band, with the
+    // shelf on and the hero's spec to read.
+    let mut win = scenes::live_chart("crossfilter.yaml");
+    win.app.set_shelf_band_drawn(true);
+    win.settle();
+    scenes::hold_keys(&mut win, BindingContext::Workspace, "set-channel");
+    assert!(win.app.shelf_band().is_none(), "the chart drew a band");
+    let sentence = missing(&win, "set-channel");
+    win.press("e");
+    assert!(!win.answered.contains(&"set-channel"));
+    assert!(
+        on_screen(&win, &sentence),
+        "{sentence:?} is not on screen: {}",
+        win.said()
+    );
+}
+
+/// One frame with ⌥ alone held and nothing pressed.
+fn hold_option(win: &mut Window) {
+    win.frame(egui::Modifiers::ALT, Vec::new());
+}
+
+/// Each tab's key, as its key tip reads.
+fn tab_keys() -> Vec<String> {
+    let reg = registry();
+    brightfield_keys::ribbon::RIBBON_VERBS
+        .into_iter()
+        .filter(|verb| *verb != brightfield_keys::ribbon::TOGGLE_RIBBON)
+        .map(|verb| {
+            let binding = reg
+                .iter()
+                .find(|v| v.longname == verb)
+                .and_then(|v| v.binding_specs.first())
+                .unwrap_or_else(|| panic!("{verb} has a binding"));
+            brightfield_keys::keys_label(binding.keystrokes, brightfield_keys::KeyPlatform::host())
+        })
+        .collect()
+}
+
+#[test]
+fn holding_option_puts_a_key_tip_on_every_tab_and_command() {
+    let mut win = scenes::data_file();
+    // Connect lists Open, whose ⌘O fires over the canvas.
+    win.press("alt-c");
+    let keys = tab_keys();
+    assert_eq!(keys.len(), 5, "four stages and the contextual tab");
+    for key in &keys {
+        assert!(!on_screen(&win, key), "{key} is drawn before ⌥ is held");
+    }
+    hold_option(&mut win);
+    assert!(win.app.key_tips());
+    for key in &keys {
+        assert!(on_screen(&win, key), "no key tip reads {key}");
+    }
+    // Each command the row drew with a key carries it as its tip, outside its own slot.
+    let views = brightfield_shell::ribbon::ribbon_views(
+        &brightfield_shell::ribbon::stage_commands(Stage::Connect),
+        &brightfield_keys::Situation::default(),
+        win.app.dispatch_context(),
+        brightfield_keys::KeyPlatform::host(),
+    );
+    let keyed: Vec<_> = views
+        .iter()
+        .flatten()
+        .filter_map(|view| Some((view.longname, view.keycap.clone()?)))
+        .filter(|(longname, _)| command(&win, longname).is_some())
+        .collect();
+    assert!(
+        !keyed.is_empty(),
+        "the Connect tab drew no command with a key"
+    );
+    for (longname, key) in keyed {
+        let at = command(&win, longname).expect("drawn");
+        assert!(
+            win.drawn
+                .iter()
+                .any(|(rect, text)| *text == key && !at.contains_rect(*rect)),
+            "{longname}'s key {key} is not drawn as a tip on it"
+        );
+    }
+    // Let go, and the tips are gone.
+    win.settle();
+    assert!(!win.app.key_tips());
+    for key in &keys {
+        assert!(!on_screen(&win, key), "{key} stays after ⌥ is let go");
+    }
+}
+
+#[test]
+fn option_held_with_another_modifier_shows_no_key_tips() {
+    let mut win = scenes::data_file();
+    win.frame(egui::Modifiers::ALT | egui::Modifiers::SHIFT, Vec::new());
+    assert!(!win.app.key_tips());
+    win.frame(egui::Modifiers::ALT | egui::Modifiers::COMMAND, Vec::new());
+    assert!(!win.app.key_tips());
+}
+
+#[test]
+fn option_typed_into_a_text_field_shows_no_key_tips_and_opens_no_tab() {
+    let mut win = scenes::data_file();
+    win.key(egui::Key::F2);
+    assert!(
+        win.app.title_place_rects().and_then(|p| p.name).is_some(),
+        "F2 opens the title band's Name field"
+    );
+    let before = win.app.ribbon().selected;
+    // ⌥C on macOS types ç.
+    win.frame(
+        egui::Modifiers::ALT,
+        vec![
+            scenes::chord(egui::Modifiers::ALT, egui::Key::C),
+            egui::Event::Text("ç".to_owned()),
+        ],
+    );
+    assert!(!win.app.key_tips(), "a key tip showed over the Name field");
+    for key in tab_keys() {
+        assert!(!on_screen(&win, &key), "{key} is drawn over the Name field");
+    }
+    win.settle();
+    assert_eq!(win.app.ribbon().selected, before, "⌥C opened a tab");
+    assert!(on_screen(&win, "ç"), "the Name field took no ç");
+}
+
+#[test]
+fn key_tips_still_show_on_a_collapsed_ribbon() {
+    let mut win = scenes::data_file();
+    win.press("alt-r");
+    assert!(win.app.ribbon().collapsed);
+    hold_option(&mut win);
+    assert!(win.app.key_tips());
+    for key in tab_keys() {
+        assert!(on_screen(&win, &key), "no key tip reads {key}");
+    }
+}
+
+#[test]
+fn option_and_a_tabs_letter_opens_that_tab() {
+    let mut win = scenes::data_file();
+    win.press("alt-c");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Connect));
+    win.press("alt-p");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Publish));
+    win.press("alt-x");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Context);
+    win.press("alt-s");
+    assert_eq!(win.app.ribbon().selected, RibbonPick::Stage(Stage::Shape));
 }

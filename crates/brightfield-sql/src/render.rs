@@ -3,6 +3,7 @@
 use crate::binding::Binding;
 use crate::emit::SourceDdl;
 use crate::ir::{Predicate, QueryPlan, SortDir};
+use crate::lower::quoted_name;
 
 /// Produce a canonical string form of a set of DDL statements.
 ///
@@ -172,7 +173,7 @@ fn split_args(s: &str) -> Vec<String> {
 pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
     match plan {
         QueryPlan::Source { table } => {
-            format!("SELECT * FROM \"{table}\"")
+            format!("SELECT * FROM {}", quoted_name(table))
         }
         QueryPlan::Singleton { columns } => {
             format!("SELECT {}", columns.join(", "))
@@ -260,6 +261,34 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         QueryPlan::Sample { input, modulus } => {
             let inner = render_query(input, bindings);
             format!("SELECT * FROM ({inner}) AS _s WHERE hash(_s) % {modulus} = 0")
+        }
+        QueryPlan::AttachShapes {
+            input,
+            shapes,
+            shapes_key,
+            key,
+            shape_columns,
+            shapes_filter,
+            values,
+        } => {
+            let inner = render_query(input, bindings);
+            let select = shape_columns
+                .iter()
+                .map(|c| format!("s.{}", quoted_name(c)))
+                .chain(values.iter().map(|v| format!("a.{v}")))
+                .collect::<Vec<String>>()
+                .join(", ");
+            // The shapes are narrowed before the join, where their columns
+            // are the only ones in scope.
+            let from = match shapes_filter {
+                Some(f) => format!("(SELECT * FROM {} WHERE {f})", quoted_name(shapes)),
+                None => quoted_name(shapes),
+            };
+            format!(
+                "SELECT {select} FROM {from} AS s LEFT JOIN ({inner}) AS a ON s.{} = a.{}",
+                quoted_name(shapes_key),
+                quoted_name(key)
+            )
         }
     }
 }

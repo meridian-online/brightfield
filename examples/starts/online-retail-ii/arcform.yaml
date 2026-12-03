@@ -16,7 +16,7 @@ steps:
     with:
       out: data/online_retail_ii.zip
       url: https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip
-    description: Fetch Online Retail II from the UCI Machine Learning Repository
+    description: 'Fetch Online Retail II from the UCI Machine Learning Repository, which publishes it, so the analysis starts from the published record'
   - name: extract_workbook
     op: archive_extract
     with:
@@ -24,11 +24,20 @@ steps:
       dest: data
       members:
       - online_retail_II.xlsx
-    description: Extract the workbook from UCI's archive
+    description: 'Take the workbook out of UCI''s zip archive, because the next step reads the workbook and not the archive'
   - name: retail_lines
     sql: models/01_retail_lines.sql
-    description: Read both of UCI's sheets, taking each line once where the first sheet repeats the second's opening days, and replace the Customer ID with the customer's first month and the number of each of their orders, so no table holds the ID
+    description: 'Read both of UCI''s sheets into one table of order lines, taking once each line both sheets hold, so no order is counted twice; and replace the Customer ID with each customer''s first month and order numbers, which is all the dashboard needs to tell new customers from returning ones, so no table holds the ID'
   - name: retail_orders
     sql: models/02_retail_orders.sql
-    description: 'The purchases the dashboard reads, one row per invoice that is not a cancellation and has a positive value: its month, country and value, whether its customer was new that month or returning, and how much history that label rests on'
+    description: 'Make one row per purchase, leaving out cancellations and orders of no positive value, because the question is who comes back to buy; label each purchase''s customer new that month or returning, and say how much history that label rests on, since in the data''s first year a returning customer may not yet look like one'
+  - name: countries
+    sql: models/03_countries.sql
+    description: "Natural Earth's 1:110m countries, one row per country with its outline as GeoJSON text, read from the copy bundled with Brightfield"
+  - name: country_names
+    sql: models/04_country_names.sql
+    description: The names and codes people write for each country, folded to lower case without accents, from the copy bundled with Brightfield
+  - name: retail_orders_countries
+    sql: models/05_retail_orders_countries.sql
+    description: "Every order, with the three-letter code of the country its country names, through the names and aliases of country_names, by which the map takes each outline from countries; an order whose country matches none keeps its row, with no code"
 assets: {}

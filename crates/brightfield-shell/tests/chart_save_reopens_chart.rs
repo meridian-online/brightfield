@@ -1,7 +1,7 @@
 //! **Reopening a saved Protocol draws the chart file Save wrote beside it.**
 //!
 //! Opening a saved Protocol read the manifest to find the data file, threw it
-//! away and generated the dashboard again, so the chart in `panels/` was on
+//! away and generated the dashboard again, so the chart in `dashboards/` was on
 //! disk and unread: a scale switch saved yesterday was linear again today. The
 //! Protocol still opens as its data file — that is what gives the window its
 //! rails and the Protocol Save writes again — and the chart file, when it is
@@ -21,7 +21,6 @@
 use std::path::{Path, PathBuf};
 
 use brightfield_protocol::layout::Flow;
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::EDITOR;
 use brightfield_shell::watch::WatchRole;
@@ -80,7 +79,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     /// Held last so the folder outlives the window.
     _root: TempDir,
@@ -133,7 +132,7 @@ impl Session {
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn chart_text(&self) -> String {
@@ -213,26 +212,6 @@ impl Session {
         }
     }
 
-    /// Put the grid in its columns layout, where each histogram tile is on
-    /// screen with its switch.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
     /// The state `column`'s tile is drawn on, read off the composed plot.
     fn active(&self, column: &str) -> ScaleType {
         self.app
@@ -244,27 +223,25 @@ impl Session {
             .active
     }
 
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let switch = self
+        let plot = self
             .app
             .chart_doc()
             .scale_switches
             .iter()
             .find(|s| s.column == column)
             .unwrap_or_else(|| panic!("no scale switch for {column:?}"))
-            .clone();
-        let at = switch
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+            .plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
+        self.settle();
         assert!(
             self.marked(),
-            "the click at {at:?} did not throw {column}'s switch: the title is {:?}",
+            "setting {column}'s x scale to {kind:?} left the title unmarked: {:?}",
             self.app.title()
         );
     }
@@ -329,7 +306,6 @@ fn absolute(path: &Path) -> PathBuf {
 /// closed.
 fn saved_with_log(name: &str, columns: &[&str]) -> Session {
     let mut session = Session::open(name);
-    session.transpose();
     for column in columns {
         session.throw(column, ScaleType::Log);
     }
@@ -399,8 +375,7 @@ fn a_reopened_protocol_draws_the_tile_on_the_scale_its_save_wrote() {
         "Save did not write the scale the test then looks for"
     );
 
-    let mut reopened = saved.reopen();
-    reopened.transpose();
+    let reopened = saved.reopen();
 
     assert_eq!(
         reopened.active("population"),
@@ -433,7 +408,6 @@ fn a_front_door_row_for_a_saved_protocol_draws_the_saved_chart() {
     let ctx = window.ctx.clone();
     window.app.open_protocol_path(&ctx, &manifest);
     window.settle();
-    window.transpose();
 
     assert_eq!(
         window.active("population"),
@@ -467,7 +441,6 @@ fn the_reopened_document_names_the_chart_file_and_the_editor_shows_its_text() {
     assert!(typed.contains(NOTE));
 
     let mut reopened = saved.reopen();
-    reopened.transpose();
 
     let named = reopened
         .app
@@ -521,7 +494,6 @@ fn a_switch_thrown_after_the_reopen_changes_one_line_of_the_same_file() {
     type_a_note_into(&saved);
 
     let mut reopened = saved.reopen();
-    reopened.transpose();
     assert_eq!(
         reopened.active("population"),
         ScaleType::Log,
@@ -592,12 +564,11 @@ fn an_edit_made_to_the_reopened_chart_file_from_outside_is_noticed() {
 #[test]
 fn a_saved_protocol_with_no_chart_file_opens_with_a_generated_dashboard() {
     let saved = saved_with_log("ac4", &["population"]);
-    std::fs::remove_dir_all(saved.folder.join("panels")).expect("remove the chart");
+    std::fs::remove_dir_all(saved.folder.join("dashboards")).expect("remove the chart");
     let files = saved.files();
-    assert!(!files.iter().any(|f| f.starts_with("panels")));
+    assert!(!files.iter().any(|f| f.starts_with("dashboards")));
 
-    let mut reopened = saved.reopen();
-    reopened.transpose();
+    let reopened = saved.reopen();
 
     assert_eq!(reopened.active("population"), ScaleType::Linear);
     assert_eq!(reopened.active("house_age"), ScaleType::Linear);
@@ -660,4 +631,209 @@ fn a_chart_file_that_does_not_parse_is_reported_and_left_as_it_is() {
         "opening changed the chart file's bytes"
     );
     assert_eq!(saved.files(), files, "opening wrote into the folder");
+}
+
+// ---------------------------------------------------------------------------
+// The open off the window's thread
+// ---------------------------------------------------------------------------
+
+/// The banners the window is showing, by title.
+fn banner_titles(app: &MeridianApp) -> Vec<String> {
+    app.notifications()
+        .iter()
+        .map(|n| n.title.clone())
+        .collect()
+}
+
+impl Session {
+    /// Draw frames until no Protocol is opening on a worker, sleeping between them as a window
+    /// with nothing to draw does.
+    fn until_opened(&mut self) {
+        let began = std::time::Instant::now();
+        while self.app.opening_protocol().is_some() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(120),
+                "the open on a worker did not land in two minutes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.run(Vec::new());
+        }
+        self.settle();
+    }
+}
+
+/// A saved Protocol asked for in a frame, with the window opening on a worker, is not opened in
+/// that frame: the window goes on drawing what it held under a banner that names the Protocol,
+/// and holds the saved chart once the worker has landed.
+#[test]
+fn a_saved_protocol_asked_for_in_a_frame_opens_on_a_worker_while_the_window_draws() {
+    let saved = saved_with_log("worker-open", &["population"]);
+    let manifest = saved.manifest();
+    let Session {
+        folder,
+        _root: root,
+        ..
+    } = saved;
+    let mut window = Session::around(Boot::empty(), folder.clone(), root);
+    window.app.set_opening_protocols_on_a_worker(true);
+    assert!(window.app.front_door_is_live());
+
+    window
+        .app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(folder));
+    window.run(Vec::new());
+
+    assert_eq!(
+        window.app.opening_protocol(),
+        Some(manifest.as_str()),
+        "the frame that took the request did not start its open on a worker: {:?}",
+        banner_titles(&window.app)
+    );
+    assert!(
+        window.app.front_door_is_live(),
+        "the frame that took the request opened the Protocol itself"
+    );
+    assert!(
+        banner_titles(&window.app)
+            .iter()
+            .any(|title| title == "Opening data"),
+        "no banner names the Protocol that is opening: {:?}",
+        banner_titles(&window.app)
+    );
+
+    window.until_opened();
+
+    assert!(!window.app.front_door_is_live(), "nothing was opened");
+    assert_eq!(
+        window.active("population"),
+        ScaleType::Log,
+        "the worker's open drew the generated dashboard over the saved chart"
+    );
+    assert!(
+        !banner_titles(&window.app)
+            .iter()
+            .any(|title| title.starts_with("Opening")),
+        "the opening banner outlived the open: {:?}",
+        banner_titles(&window.app)
+    );
+}
+
+/// An open under way on a worker is dropped when another document arrives first: the window
+/// keeps the document the analyst moved on to, and the banner goes.
+#[test]
+fn an_open_on_a_worker_does_not_land_over_a_document_opened_after_it_began() {
+    let saved = saved_with_log("worker-dropped", &["population"]);
+    let Session {
+        folder,
+        _root: root,
+        ..
+    } = saved;
+    let mut window = Session::around(Boot::empty(), folder.clone(), root);
+    window.app.set_opening_protocols_on_a_worker(true);
+    window
+        .app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(folder));
+    window.run(Vec::new());
+    assert!(window.app.opening_protocol().is_some());
+
+    // Another document, opened on the window's thread while the worker reads.
+    let ctx = window.ctx.clone();
+    let other = TempDir::new("worker-dropped-other");
+    let data = other.0.join(HOUSING_FILE);
+    std::fs::copy(housing(), &data).expect("the housing fixture copies");
+    window
+        .app
+        .open_protocol_path(&ctx, data.to_str().expect("utf-8 path"));
+
+    assert_eq!(
+        window.app.opening_protocol(),
+        None,
+        "the open under way outlived the document that arrived"
+    );
+    // Long enough for the worker to finish, had its document still been wanted.
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.run(Vec::new());
+    }
+    assert_eq!(
+        window.active("population"),
+        ScaleType::Linear,
+        "the dropped open landed over the document opened after it"
+    );
+    assert!(
+        !banner_titles(&window.app)
+            .iter()
+            .any(|title| title.starts_with("Opening")),
+        "the opening banner outlived the dropped open: {:?}",
+        banner_titles(&window.app)
+    );
+}
+
+/// A saved chart's marks are run over a copy of its data file read once into the session, so
+/// drawing it reads the file no times, as drawing the generated dashboard does.
+#[test]
+fn a_reopened_chart_is_drawn_without_reading_its_data_file_again() {
+    let saved = saved_with_log("no-file-reads", &["population"]);
+    let mut boot = Boot::open(&saved.manifest(), Flow::Vertical, None).expect("the Protocol opens");
+    let live = boot.live.as_mut().expect("a saved Protocol opens live");
+    let (_, tally) = live
+        .present_counting_scans()
+        .expect("the saved chart composes");
+    assert_eq!(
+        tally.file_reads(),
+        Some(brightfield_shell::pipeline::COMPOSITION_FILE_READS),
+        "drawing the saved chart read its data file: {:?}",
+        tally.unexplained()
+    );
+}
+
+/// A Protocol handed over with another file opens alone, and the banner that says so waits for
+/// the worker's open to land: while the Protocol is still opening nothing says it has opened.
+#[test]
+fn files_handed_over_with_a_protocol_are_said_unopened_once_its_open_lands() {
+    const ONLY: &str = "Only the Protocol was opened";
+    let saved = saved_with_log("worker-rest", &["population"]);
+    let Session {
+        folder,
+        _root: root,
+        ..
+    } = saved;
+    let beside = folder.with_file_name("beside.csv");
+    std::fs::write(&beside, "a,b\n1,2\n").expect("the file beside the Protocol is written");
+    let mut window = Session::around(Boot::empty(), folder.clone(), root);
+    window.app.set_opening_protocols_on_a_worker(true);
+
+    window
+        .app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Paths(vec![
+            folder, beside,
+        ]));
+    window.run(Vec::new());
+    // The request may wait a frame for the window to draw before it is taken.
+    if window.app.opening_protocol().is_none() {
+        window.run(Vec::new());
+    }
+
+    assert!(
+        window.app.opening_protocol().is_some(),
+        "the Protocol's open did not start on a worker: {:?}",
+        banner_titles(&window.app)
+    );
+    assert!(
+        !banner_titles(&window.app).iter().any(|title| title == ONLY),
+        "a banner says the Protocol opened while it is still opening: {:?}",
+        banner_titles(&window.app)
+    );
+
+    window.until_opened();
+
+    assert!(!window.app.front_door_is_live(), "nothing was opened");
+    assert!(
+        banner_titles(&window.app).iter().any(|title| title == ONLY),
+        "no banner says the file beside the Protocol was not opened: {:?}",
+        banner_titles(&window.app)
+    );
 }

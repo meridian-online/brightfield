@@ -1390,10 +1390,12 @@ pub fn read_colour_scheme(value: &SpecValue) -> ColourSchemeReading {
 }
 
 /// The names a plot's `colorScale` can give and be drawn in: the straight ramp,
-/// the one that diverges about a pivot, and the one that steps in a count
-/// (`quantize`, with `colorN`). Any other Mosaic scale type (`quantile`,
-/// `symlog`, `diverging-log`) is drawn as `linear`, and the parser names it.
-pub const DRAWN_COLOUR_SCALES: [&str; 3] = ["linear", "diverging", "quantize"];
+/// the one that diverges about a pivot, the one that steps in equal widths
+/// (`quantize`, with `colorN`), the one that runs along the logarithm (`log`),
+/// and the one that steps at the data's own quantiles (`quantile`, with
+/// `colorN`). Any other Mosaic scale type (`symlog`, `diverging-log`) is drawn
+/// as `linear`, and the parser names it.
+pub const DRAWN_COLOUR_SCALES: [&str; 5] = ["linear", "diverging", "quantize", "log", "quantile"];
 
 /// What a plot's `colorScale` value is, to the parser that warns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1462,9 +1464,30 @@ pub fn resolve_colour_scale_quantize(
     resolve_colour_scale_name(plot, params) == Some("quantize")
 }
 
+/// Whether a plot's `colorScale` runs along the logarithm: the literal `log`, or
+/// a `$param` that holds it *now*.
+#[must_use]
+pub fn resolve_colour_scale_log(plot: &PlotNode, params: &IndexMap<String, ParamNode>) -> bool {
+    resolve_colour_scale_name(plot, params) == Some("log")
+}
+
+/// Whether a plot's `colorScale` steps at the data's quantiles: the literal
+/// `quantile`, or a `$param` that holds it *now*.
+#[must_use]
+pub fn resolve_colour_scale_quantile(
+    plot: &PlotNode,
+    params: &IndexMap<String, ParamNode>,
+) -> bool {
+    resolve_colour_scale_name(plot, params) == Some("quantile")
+}
+
 /// How many steps a `quantize` scale draws when the plot gives no count, which is
 /// the count Mosaic's renderer draws when `colorN` is absent.
 pub const DEFAULT_COLOUR_STEPS: usize = 5;
+
+/// How many steps a `quantile` scale draws when the plot gives no count: the
+/// nine of Mosaic's own unemployment map.
+pub const DEFAULT_QUANTILE_STEPS: usize = 9;
 
 /// The most steps a plot's `colorN` can ask for. A count past it is no count the
 /// legend could draw a block for in the room a number legend has, and a file

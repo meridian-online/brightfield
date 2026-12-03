@@ -27,7 +27,9 @@ fn start_dir() -> PathBuf {
 
 /// The start's panel, unchanged, over its table: the start's own model step
 /// (`models/02_earthquakes.sql`) as a `query:` source reading the start's
-/// Parquet, which is the table the panel reads once the start has run.
+/// Parquet, which is the table the panel reads once the start has run, and its
+/// countries step (`models/03_countries.sql`) as the source of the countries
+/// the map draws behind its points.
 fn earthquake_spec() -> String {
     let dir = start_dir();
     let panel = std::fs::read_to_string(dir.join("panels/dashboard.yaml")).expect("panel");
@@ -45,7 +47,16 @@ fn earthquake_spec() -> String {
         .lines()
         .map(|line| format!("      {line}\n"))
         .collect();
-    format!("data:\n  earthquakes:\n    query: |\n{select}{panel}")
+    let countries = std::fs::read_to_string(dir.join("models/03_countries.sql"))
+        .expect("the countries step")
+        .trim()
+        .trim_start_matches("CREATE OR REPLACE TABLE \"countries\" AS")
+        .trim()
+        .replace(
+            "'data/boundaries/",
+            &format!("'{}/data/boundaries/", dir.display()),
+        );
+    format!("data:\n  earthquakes:\n    query: |\n{select}  countries:\n    query: {countries:?}\n{panel}")
 }
 
 /// The panel's map alone, its grey dot layer over the start's Parquet: a plot
@@ -108,9 +119,9 @@ fn the_earthquake_panel_qualifies_on_its_dot_layer() {
     let map = &doc.composed.plots[0].path;
     assert_eq!(
         qualifying_layer(&spec, map),
-        Some((0, "longitude".to_string(), "latitude".to_string())),
+        Some((1, "longitude".to_string(), "latitude".to_string())),
         "the grey dot layer over the whole table is the one regions describe, \
-         not the brushed hexbin above it"
+         not the countries below it or the brushed hexbin above it"
     );
 }
 
@@ -399,6 +410,8 @@ fn text_profile(name: &str) -> ColumnProfile {
         min: None,
         max: None,
         semantic: SemanticType::NotAsked,
+        temporal: None,
+        top: None,
         moments: None,
     }
 }

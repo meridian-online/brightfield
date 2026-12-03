@@ -65,7 +65,6 @@ mod gpu_jitter;
 
 use std::path::PathBuf;
 
-use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
 use brightfield_shell::capture::{capture_png, capture_vello_only};
 use brightfield_shell::dashboard::{self, ChosenBy, Dashboard, Omission};
@@ -73,7 +72,6 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_shell::{chart_kinds, data_file, ranked_bars};
 use brightfield_workbench::registry::ChartKindId;
-use brightfield_workbench::{GridLayout, GridSpot, RunState};
 
 /// Device pixels per logical point for this baseline.
 ///
@@ -804,7 +802,7 @@ fn pane_rects(
     }
     assert_eq!(
         app.grid_layout(),
-        brightfield_shell::app::GridLayout::Columns,
+        brightfield_shell::app::GridLayout::Charts,
         "the click at {at:?} did not throw the layout switch, so the page \
          below is the one that fits its pane and the scroll claims would pass \
          for want of a page"
@@ -824,7 +822,7 @@ fn transposed_state_rect(app: &brightfield_shell::window::MeridianApp) -> egui::
         .expect("the grid pane's header band drew a layout switch")
         .states
         .iter()
-        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Columns)
+        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
         .expect("the switch offers a transposed state")
         .1
 }
@@ -1949,7 +1947,7 @@ fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
         .expect("the grid pane's header band drew a layout switch")
         .states
         .iter()
-        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Columns)
+        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
         .expect("the switch offers a columns state")
         .1
         .center();
@@ -1972,7 +1970,7 @@ fn transposed_script(mode: Mode) -> Vec<Vec<egui::Event>> {
 
     assert_eq!(
         app.grid_layout(),
-        brightfield_shell::app::GridLayout::Columns,
+        brightfield_shell::app::GridLayout::Charts,
         "the scripted click at {at:?} did not throw the layout switch, so the \
          capture below is a photograph of the untransposed grid"
     );
@@ -2075,24 +2073,227 @@ fn the_transposed_dashboard_dark_baseline() {
 }
 
 // ---------------------------------------------------------------------------
-// One grid, in either of its spots
+// The grid in list mode, and the side list beside wide rows
 // ---------------------------------------------------------------------------
 
-/// **One table filed per frame, across both of the grid's spots** — the guard
-/// the dashboard, grid-view and ledger baselines run ahead of their
-/// photographs.
+/// The script that switches the grid pane to [`GridLayout::List`] at
+/// [`SHORT_WINDOW`] and verifies that the nine lines of [`housing`] are drawn
+/// before any snapshot is taken.
+fn list_script(mode: Mode) -> Vec<Vec<egui::Event>> {
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut app = MeridianApp::headless(boot, mode);
+    let ctx = egui::Context::default();
+    let screen =
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SHORT_WINDOW.0, SHORT_WINDOW.1));
+    let frame = |app: &mut MeridianApp, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    };
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    let at = app
+        .chart_doc()
+        .grid_layout_switch
+        .as_ref()
+        .expect("the grid pane's header band drew a layout switch")
+        .states
+        .iter()
+        .find(|(state, _)| *state == brightfield_shell::app::GridLayout::List)
+        .expect("the switch offers a list state")
+        .1
+        .center();
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    let script = vec![
+        vec![egui::Event::PointerMoved(at), press(true)],
+        vec![press(false)],
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ];
+    for events in script.clone() {
+        frame(&mut app, events);
+    }
+
+    assert_eq!(
+        app.grid_layout(),
+        brightfield_shell::app::GridLayout::List,
+        "the scripted click at {at:?} did not throw the layout switch to list"
+    );
+    let list = app
+        .chart_doc()
+        .column_list_drawn
+        .as_ref()
+        .expect("list mode drew its column list");
+    assert_eq!(
+        list.lines.len(),
+        HOUSING_COLUMN_COUNT,
+        "list mode drew {} lines where {} has {HOUSING_COLUMN_COUNT} columns",
+        list.lines.len(),
+        path.display()
+    );
+    script
+}
+
+/// [`housing`] with the grid in list mode, captured at [`SHORT_WINDOW`].
+fn capture_column_list(mode: Mode, name: &str) -> image::RgbaImage {
+    let script = list_script(mode);
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let out = scratch(name);
+    let (w, h) =
+        brightfield_shell::capture::capture_png_at(boot, mode, SCALE, SHORT_WINDOW, &out, script)
+            .unwrap_or_else(|e| panic!("capture {name}: {e}"));
+    assert!(w > 0 && h > 0, "{name}: empty capture");
+    image::open(&out)
+        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
+        .to_rgba8()
+}
+
+/// **The grid in its one-line list layout, as pixels** — the hero map beside
+/// one 30-point line per column carrying its index, FineType glyph, name,
+/// sparkline, valid share, median and range.
+#[test]
+fn the_column_list_dashboard_light_baseline() {
+    let image = capture_column_list(Mode::Light, "dashboard_column_list_light");
+    egui_kittest::image_snapshot(&image, "dashboard_column_list_light");
+}
+
+/// **The dark twin of [`the_column_list_dashboard_light_baseline`].**
+#[test]
+fn the_column_list_dashboard_dark_baseline() {
+    let image = capture_column_list(Mode::Dark, "dashboard_column_list_dark");
+
+    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
+    assert_eq!(
+        light, 0,
+        "{light} pixels of this dark column list are the LIGHT chart surface (#fcfcfb)"
+    );
+    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
+    assert!(
+        dark > 0,
+        "no pixel of this dark column list is the dark chart surface (#161413)"
+    );
+
+    egui_kittest::image_snapshot(&image, "dashboard_column_list_dark");
+}
+
+/// Wide split-dashboard window where the trailing grid pane clears
+/// `SIDE_LIST_FROM` (900 pt), so rows and the 340-point side list appear side
+/// by side beside the hero map.
+const WIDE_SPLIT_WINDOW: (f32, f32) = (2400.0, 900.0);
+
+/// Assert that [`housing`] at [`WIDE_SPLIT_WINDOW`] draws both the rows table
+/// and the trailing column list before photographing the pair.
+fn assert_side_list_is_what_is_being_photographed(mode: Mode) {
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut app = MeridianApp::headless(boot, mode);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(WIDE_SPLIT_WINDOW.0, WIDE_SPLIT_WINDOW.1),
+    );
+    for _ in 0..4 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
+    }
+    assert_eq!(app.grid_layout(), brightfield_shell::app::GridLayout::Rows);
+    assert!(
+        app.chart_doc().grid_drawn().is_some(),
+        "the wide rows pane did not lay out its rows table"
+    );
+    let list = app
+        .chart_doc()
+        .column_list_drawn
+        .as_ref()
+        .expect("the wide rows pane did not draw its trailing side list");
+    assert_eq!(
+        list.lines.len(),
+        HOUSING_COLUMN_COUNT,
+        "the side list drew {} lines where {} has {HOUSING_COLUMN_COUNT} columns",
+        list.lines.len(),
+        path.display()
+    );
+}
+
+/// [`housing`] in rows mode at [`WIDE_SPLIT_WINDOW`], read back as pixels.
+fn capture_side_list(mode: Mode, name: &str) -> image::RgbaImage {
+    assert_side_list_is_what_is_being_photographed(mode);
+    let path = housing();
+    let chosen = path.to_str().expect("utf-8 fixture path");
+    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
+    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let out = scratch(name);
+    let (w, h) = brightfield_shell::capture::capture_png_at(
+        boot,
+        mode,
+        SCALE,
+        WIDE_SPLIT_WINDOW,
+        &out,
+        vec![Vec::new(); 4],
+    )
+    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
+    assert!(w > 0 && h > 0, "{name}: empty capture");
+    image::open(&out)
+        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
+        .to_rgba8()
+}
+
+/// **A wide rows pane with the column list beside the rows, as pixels.**
+#[test]
+fn the_side_list_dashboard_light_baseline() {
+    let image = capture_side_list(Mode::Light, "dashboard_side_list_light");
+    egui_kittest::image_snapshot(&image, "dashboard_side_list_light");
+}
+
+/// **The dark twin of [`the_side_list_dashboard_light_baseline`].**
+#[test]
+fn the_side_list_dashboard_dark_baseline() {
+    let image = capture_side_list(Mode::Dark, "dashboard_side_list_dark");
+
+    let light = pixels_of(&image, meridian_design::chrome::INK_LIGHT.surface);
+    assert_eq!(
+        light, 0,
+        "{light} pixels of this dark wide rows pane are the LIGHT chart surface (#fcfcfb)"
+    );
+    let dark = pixels_of(&image, meridian_design::chrome::INK_DARK.surface);
+    assert!(
+        dark > 0,
+        "no pixel of this dark wide rows pane is the dark chart surface (#161413)"
+    );
+
+    egui_kittest::image_snapshot(&image, "dashboard_side_list_dark");
+}
+
+// ---------------------------------------------------------------------------
+// One grid per frame
+// ---------------------------------------------------------------------------
+
+/// **One table filed per frame** — the guard the dashboard and grid-view
+/// baselines run ahead of their photographs.
 ///
-/// A photograph cannot see a second grid in a rail it shows collapsed, and the
-/// dashboard and grid-view frames show the ledger collapsed. So the guard
-/// settles [`housing`] under the photograph's own `script`, counts the tables
-/// that frame filed, then moves the grid between the canvas and the ledger and
-/// back — from whichever spot the script left it in, so the ledger pair's
-/// first move takes the grid out rather than in — and replays the script,
-/// counting at each stop. A frame that draws the grid in both spots files two
-/// tables and fails here, before any picture is taken.
-///
-/// Watched redden, two mutations: the ledger drawing the grid whatever the
-/// canvas draws, and the canvas drawing it whatever the grid's spot says.
+/// A photograph cannot see a second grid drawn under the first. So the guard
+/// settles [`housing`] under the photograph's own `script` and counts the
+/// tables that frame filed: a frame that draws the grid twice files two and
+/// fails here, before any picture is taken.
 fn assert_one_grid_per_frame(script: &[Vec<egui::Event>]) {
     let path = housing();
     let chosen = path.to_str().expect("utf-8 fixture path");
@@ -2122,291 +2323,9 @@ fn assert_one_grid_per_frame(script: &[Vec<egui::Event>]) {
         let n = app.chart_doc().tables_filed();
         assert_eq!(
             n, 1,
-            "{when}, the frame filed {n} tables — the grid drew in more than one spot"
+            "{when}, the frame filed {n} tables — the grid drew more than once"
         );
     };
     settle(&mut app, script);
     filed(&app, "at the photographed state");
-    app.move_grid();
-    settle(&mut app, &[]);
-    filed(
-        &app,
-        "with the grid moved between the canvas and the ledger, from whichever \
-         spot the script left it in",
-    );
-    app.move_grid();
-    settle(&mut app, script);
-    filed(
-        &app,
-        "with the grid moved back to the spot the script left it in",
-    );
-}
-
-/// Where the ledger strip draws its Rows name in [`housing`] at
-/// [`SHORT_WINDOW`] — the name a reader clicks to send the grid there.
-fn rows_name_centre() -> egui::Pos2 {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = MeridianApp::headless(boot, Mode::Light);
-    let ctx = egui::Context::default();
-    let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(SHORT_WINDOW.0, SHORT_WINDOW.1),
-        )),
-        ..Default::default()
-    };
-    for _ in 0..3 {
-        let _ = ctx.run_ui(raw.clone(), |ui| app.draw(ui));
-    }
-    // Log, Quality, Rows, Editor, Versions.
-    app.rail_name_rect(brightfield_workbench::arrangement::LEDGER_RAIL, 2)
-        .expect("the ledger strip drew its Rows name")
-        .center()
-}
-
-/// The frames that send the grid to the ledger: a click on the Rows name, then
-/// three to settle — the same click [`open_the_grid_view`] makes, aimed at the
-/// strip.
-fn send_the_grid_to_the_ledger(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
-    open_the_grid_view(at)
-}
-
-/// The structural guard the ledger pair runs first: the frame being
-/// photographed holds the grid in the ledger — its table's header inside the
-/// rail — and the hero alone on the canvas.
-fn assert_grid_in_ledger_is_what_is_being_photographed(at: egui::Pos2) {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let mut app = MeridianApp::headless(boot, Mode::Light);
-    let ctx = egui::Context::default();
-    let screen =
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SHORT_WINDOW.0, SHORT_WINDOW.1));
-    for events in std::iter::repeat_n(Vec::new(), 3).chain(send_the_grid_to_the_ledger(at)) {
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            events,
-            ..Default::default()
-        };
-        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-    }
-    let panes: Vec<&str> = app.canvas_panes().panes.iter().map(|p| p.name).collect();
-    assert_eq!(
-        panes,
-        vec!["map"],
-        "the click at {at:?} did not leave the hero alone on the canvas"
-    );
-    let ledger = app
-        .region_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
-        .expect("the ledger drew");
-    let head = app
-        .chart_doc()
-        .grid_drawn()
-        .and_then(|drawn| drawn.header_cells.first().map(|cell| cell.1))
-        .expect("the grid laid a table out");
-    assert!(
-        ledger.contains_rect(head.shrink(1.0)),
-        "the grid's header drew at {head:?}, outside the ledger {ledger:?}"
-    );
-}
-
-/// [`housing`] at [`SHORT_WINDOW`] with the grid sent to the ledger, read back
-/// as pixels.
-fn capture_grid_in_ledger(mode: Mode, at: egui::Pos2, name: &str) -> image::RgbaImage {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path");
-    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let boot = Boot::data_file(chosen).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    let out = scratch(name);
-    let (w, h) = brightfield_shell::capture::capture_png_at(
-        boot,
-        mode,
-        SCALE,
-        SHORT_WINDOW,
-        &out,
-        send_the_grid_to_the_ledger(at),
-    )
-    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
-    assert!(w > 0 && h > 0, "{name}: empty capture");
-    image::open(&out)
-        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
-        .to_rgba8()
-}
-
-/// **The grid in the ledger, as pixels** — the hero alone on the canvas, and
-/// the table under the ledger strip's Rows name with its own header band and
-/// the spot switch reading *ledger*.
-///
-/// The companion to [`the_generated_dashboard_light_baseline`], which
-/// photographs the same file with the grid beside the hero: between them the
-/// pair pins both of the grid's spots.
-#[test]
-fn the_grid_in_ledger_light_baseline() {
-    let at = rows_name_centre();
-    assert_grid_in_ledger_is_what_is_being_photographed(at);
-    assert_one_grid_per_frame(&send_the_grid_to_the_ledger(at));
-    let image = capture_grid_in_ledger(Mode::Light, at, "grid_in_ledger_light");
-    egui_kittest::image_snapshot(&image, "grid_in_ledger_light");
-}
-
-/// **The dark twin of [`the_grid_in_ledger_light_baseline`]** — the same frame,
-/// the same script, the ink moved.
-#[test]
-fn the_grid_in_ledger_dark_baseline() {
-    let at = rows_name_centre();
-    assert_grid_in_ledger_is_what_is_being_photographed(at);
-    assert_one_grid_per_frame(&send_the_grid_to_the_ledger(at));
-    let image = capture_grid_in_ledger(Mode::Dark, at, "grid_in_ledger_dark");
-    egui_kittest::image_snapshot(&image, "grid_in_ledger_dark");
-}
-
-// ---------------------------------------------------------------------------
-// The grid in the ledger, transposed
-// ---------------------------------------------------------------------------
-
-/// [`housing`] opened by the args route with `grid_layout` and `grid_spot`
-/// already saved for it, the way a relaunch over a document last left in the
-/// ledger transposed opens — no click script needed, unlike
-/// [`send_the_grid_to_the_ledger`], because the boot itself carries the state.
-fn boot_over_saved_layout(
-    grid_layout: GridLayout,
-    grid_spot: GridSpot,
-) -> (Boot, brightfield_workbench::SavedLayout) {
-    let path = housing();
-    let chosen = path.to_str().expect("utf-8 fixture path").to_string();
-    let mut layout = brightfield_shell::startup::default_layout();
-    layout.remember(
-        &chosen,
-        "Housing",
-        RunState::NeverRun,
-        grid_layout,
-        grid_spot,
-        1_000,
-    );
-    let boot = Boot::open_sampled(&chosen, Flow::Vertical, None, None)
-        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
-    (boot, layout)
-}
-
-/// The structural guard the columns-in-ledger pair runs first: the frame
-/// being photographed holds the hero alone on the canvas and, in the ledger,
-/// one row per tiled column rather than the table [`assert_grid_in_ledger_is_what_is_being_photographed`]
-/// pins for a document saved on its rows.
-fn assert_grid_in_ledger_columns_is_what_is_being_photographed() {
-    let (boot, layout) = boot_over_saved_layout(GridLayout::Columns, GridSpot::Ledger);
-    let mut app = MeridianApp::headless_with_layout(boot, layout, Mode::Light);
-    let ctx = egui::Context::default();
-    let screen =
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SHORT_WINDOW.0, SHORT_WINDOW.1));
-    // More than the three frames a click settles over: the ledger draws
-    // before the canvas each frame and reads the canvas's own `pane_views`
-    // from the frame before, so the first frame this boot's saved state is
-    // live the numbers still lag the picture by one settle.
-    for _ in 0..6 {
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let _ = ctx.run_ui(raw, |ui| app.draw(ui));
-    }
-    let panes: Vec<&str> = app.canvas_panes().panes.iter().map(|p| p.name).collect();
-    assert_eq!(
-        panes,
-        vec!["map"],
-        "a document saved with the grid in the ledger did not leave the hero \
-         alone on the canvas"
-    );
-    let rows = &app.chart_doc().transposed_rows;
-    assert_eq!(
-        rows.len(),
-        TRANSPOSED_ROWS,
-        "the ledger's grid pane drew {} rows where {TRANSPOSED_ROWS} of \
-         housing's tiles stand past the hero — a document saved with its \
-         layout columns left the untransposed table drawn in the ledger \
-         instead, or drew nothing",
-        rows.len()
-    );
-    assert_eq!(
-        app.chart_doc().tables_filed(),
-        0,
-        "the frame filed a table — the ledger drew the rows of a document saved \
-         with its layout columns"
-    );
-    let ledger = app
-        .region_rect(brightfield_workbench::arrangement::LEDGER_RAIL)
-        .expect("the ledger drew");
-    // Every row is painted under the ledger's own clip, and the first stands
-    // inside it. The rest are not asserted to fit: the page is composed at
-    // the hero's height, so the tiles share that height rather than standing
-    // at the canvas layout's `MIN_ROW_HEIGHT` floor, the ledger opens at its
-    // default height, and no scroll reaches the rows below its foot. The
-    // picture below is of the rows that height holds.
-    for row in rows {
-        assert!(
-            ledger.contains_rect(row.clip),
-            "the row for {} drew under a clip of {:?}, outside the ledger {ledger:?}",
-            row.name,
-            row.clip
-        );
-    }
-    let first = rows.first().expect("a row");
-    assert!(
-        ledger.contains_rect(first.cell),
-        "the first row, for {}, drew at {:?}, outside the ledger {ledger:?}",
-        first.name,
-        first.cell
-    );
-}
-
-/// [`housing`] with the grid in the ledger and its saved layout columns, read
-/// back as pixels.
-fn capture_grid_in_ledger_columns(mode: Mode, name: &str) -> image::RgbaImage {
-    let (boot, layout) = boot_over_saved_layout(GridLayout::Columns, GridSpot::Ledger);
-    std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
-    let out = scratch(name);
-    let (w, h) = brightfield_shell::capture::capture_png_at_with_layout(
-        boot,
-        layout,
-        mode,
-        SCALE,
-        SHORT_WINDOW,
-        &out,
-        Vec::new(),
-    )
-    .unwrap_or_else(|e| panic!("capture {name}: {e}"));
-    assert!(w > 0 && h > 0, "{name}: empty capture");
-    image::open(&out)
-        .unwrap_or_else(|e| panic!("read capture {}: {e}", out.display()))
-        .to_rgba8()
-}
-
-/// **The grid in the ledger, transposed, as pixels** — the hero alone on the
-/// canvas, and beside it in the ledger one row per tiled column carrying its
-/// histogram and its summaries: [`the_grid_in_ledger_light_baseline`]'s
-/// columns twin.
-///
-/// The companion to [`the_transposed_dashboard_light_baseline`], which
-/// photographs the same saved layout on the canvas: between them the pair
-/// pins the columns layout in both of the grid's spots, the way
-/// [`the_grid_in_ledger_light_baseline`] and
-/// [`the_generated_dashboard_light_baseline`] pin the rows layout in both.
-#[test]
-fn the_grid_in_ledger_columns_light_baseline() {
-    assert_grid_in_ledger_columns_is_what_is_being_photographed();
-    let image = capture_grid_in_ledger_columns(Mode::Light, "grid_in_ledger_columns_light");
-    egui_kittest::image_snapshot(&image, "grid_in_ledger_columns_light");
-}
-
-/// **The dark twin of [`the_grid_in_ledger_columns_light_baseline`]** — the
-/// same frame, the same saved layout, the ink moved.
-#[test]
-fn the_grid_in_ledger_columns_dark_baseline() {
-    assert_grid_in_ledger_columns_is_what_is_being_photographed();
-    let image = capture_grid_in_ledger_columns(Mode::Dark, "grid_in_ledger_columns_dark");
-    // The hosted macOS runner's paravirtual GPU rounds 1 pixel of this frame
-    // differently from the reference Mac (hosted run 43995385670).
-    let options = gpu_jitter::options(egui_kittest::SnapshotOptions::default(), 1);
-    egui_kittest::image_snapshot_options(&image, "grid_in_ledger_columns_dark", &options);
 }

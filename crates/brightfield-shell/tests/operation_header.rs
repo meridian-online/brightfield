@@ -80,7 +80,6 @@ fn summary_form(draft: &mut Draft, ui: &mut egui::Ui, cx: &FormCx<'_>) -> FormEv
 
 const fn spec(
     long_name: &'static str,
-    menu_words: &'static str,
     starts: &'static [Start],
     begin: fn(&Begin<'_>) -> Result<Draft, String>,
     field: Option<InPlace>,
@@ -92,7 +91,6 @@ const fn spec(
         stage: Stage::Shape,
         icon: "pencil",
         starts,
-        menu_words,
         begin,
         keeps: Keeps::OnEnter,
         field,
@@ -107,7 +105,6 @@ const fn spec(
 
 static RENAME: OperationUi = spec(
     "rename-column",
-    "Rename column",
     &[
         Start::Header(HeaderPart::Name),
         Start::Header(HeaderPart::Menu),
@@ -131,7 +128,6 @@ fn begin_rename_named(b: &Begin<'_>) -> Result<Draft, String> {
 
 static RENAME_NAMED: OperationUi = spec(
     "rename-column",
-    "Rename column",
     &[Start::Header(HeaderPart::Name)],
     begin_rename_named,
     Some(InPlace {
@@ -146,7 +142,6 @@ static RENAME_NAMED: OperationUi = spec(
 /// An operation that starts from a header's menu and from no part of it.
 static MENU_ONLY: OperationUi = spec(
     "hide-column",
-    "Hide column",
     &[Start::Header(HeaderPart::Menu)],
     begin_rename,
     None,
@@ -155,7 +150,6 @@ static MENU_ONLY: OperationUi = spec(
 
 static CAST: OperationUi = spec(
     "cast-column",
-    "Cast column",
     &[Start::Header(HeaderPart::Type)],
     begin_cast,
     Some(InPlace {
@@ -169,7 +163,6 @@ static CAST: OperationUi = spec(
 
 static FILL: OperationUi = spec(
     "fill-nulls",
-    "Fill nulls",
     &[
         Start::Header(HeaderPart::Missing),
         Start::Header(HeaderPart::Menu),
@@ -189,7 +182,6 @@ static DERIVE: OperationUi = derive();
 const fn derive() -> OperationUi {
     spec(
         "derive-column",
-        "Derive column",
         &[Start::Header(HeaderPart::NewColumn)],
         begin_derive,
         Some(InPlace {
@@ -211,7 +203,6 @@ static SUMMARISE: OperationUi = OperationUi {
     },
     ..spec(
         "summarise-rows",
-        "Summarise by this column",
         &[Start::Header(HeaderPart::Menu)],
         begin_summarise,
         None,
@@ -300,7 +291,7 @@ fn a_click_on_the_type_and_on_the_missing_count_start_theirs() {
     assert!(win.app.making().is_none());
     assert_eq!(
         win.said().as_deref(),
-        Some("Fill missing values needs a column with missing values.")
+        Some("Fill in missing values needs a column with missing values.")
     );
 }
 
@@ -320,10 +311,13 @@ fn the_header_menu_lists_each_operation_that_starts_from_a_header_with_its_key()
     assert_eq!(
         rows,
         [
-            ("Rename column".to_string(), key("shift-r")),
-            ("Cast column".to_string(), key("shift-t")),
-            ("Fill nulls".to_string(), key("f")),
-            ("Summarise by this column".to_string(), key("shift-f")),
+            ("Rename a column".to_string(), key("shift-r")),
+            (
+                brightfield_shell::operation_ui::title("cast-column"),
+                key("shift-t")
+            ),
+            ("Fill in missing values".to_string(), key("f")),
+            ("Summarise by group".to_string(), key("shift-f")),
         ]
     );
     assert!(
@@ -337,7 +331,7 @@ fn the_header_menu_lists_each_operation_that_starts_from_a_header_with_its_key()
     for part in [HeaderPart::Name, HeaderPart::Missing] {
         win.header("house_age", part, Gesture::Secondary);
         assert!(
-            win.texts.iter().any(|t| t.starts_with("Rename column")),
+            win.texts.iter().any(|t| t.starts_with("Rename a column")),
             "a secondary click on the {part:?} opens the menu: {:?}",
             win.texts
         );
@@ -347,7 +341,7 @@ fn the_header_menu_lists_each_operation_that_starts_from_a_header_with_its_key()
     }
     win.header("house_age", HeaderPart::Menu, Gesture::Secondary);
     // Choosing a row starts its operation on that column.
-    win.click_text("Rename column");
+    win.click_text("Rename a column");
     win.settle();
     let making = win.app.making().expect("the rename started from the menu");
     assert_eq!(making.spec.long_name, "rename-column");
@@ -363,7 +357,7 @@ fn an_operation_the_column_cannot_take_is_greyed_in_the_menu_with_its_sentence()
             .header_drawn()
             .menu
             .iter()
-            .find(|row| row.words == "Fill nulls")
+            .find(|row| row.words == "Fill in missing values")
             .expect("the menu lists the fill")
             .sentence
             .clone()
@@ -371,7 +365,7 @@ fn an_operation_the_column_cannot_take_is_greyed_in_the_menu_with_its_sentence()
     win.header("city", HeaderPart::Menu, Gesture::Secondary);
     assert_eq!(
         sentence(&win).as_deref(),
-        Some("Fill missing values needs a column with missing values.")
+        Some("Fill in missing values needs a column with missing values.")
     );
     assert!(
         win.texts
@@ -381,7 +375,7 @@ fn an_operation_the_column_cannot_take_is_greyed_in_the_menu_with_its_sentence()
         win.texts
     );
     // The greyed row starts no operation.
-    win.click_text("Fill nulls");
+    win.click_text("Fill in missing values");
     win.settle();
     assert!(win.app.making().is_none());
 
@@ -577,7 +571,7 @@ fn the_new_column_cell_stands_beside_a_wide_tables_last_header() {
 #[test]
 fn the_operation_section_draws_the_form_of_the_operation_being_made() {
     let mut win = window(SAMPLE, &[&RENAME, &SUMMARISE]);
-    win.header_menu("house_age", "Summarise by this column");
+    win.header_menu("house_age", "Summarise by group");
     win.settle();
     let making = win.app.making().expect("the summary started");
     assert_eq!(making.spec.long_name, "summarise-rows");
@@ -588,7 +582,7 @@ fn the_operation_section_draws_the_form_of_the_operation_being_made() {
         "the Operation section drew the form's line {line:?}: {:?}",
         win.texts
     );
-    assert!(win.texts.iter().any(|t| t == "Summarise rows"));
+    assert!(win.texts.iter().any(|t| t == "Summarise by group"));
     // Kept on Enter, as an operation typed in place is.
     win.settle_reads();
     win.key(egui::Key::Enter);
@@ -597,4 +591,31 @@ fn the_operation_section_draws_the_form_of_the_operation_being_made() {
         win.kept()[0].name,
         format!("{table}_summarised_by_house_age")
     );
+}
+
+#[test]
+fn option_typed_into_a_field_in_place_shows_no_key_tips_and_opens_no_tab() {
+    let mut win = window(SAMPLE, &[&RENAME, &DERIVE]);
+    win.header("median_income", HeaderPart::Name, Gesture::DoubleClick);
+    assert_eq!(win.field_text().as_deref(), Some(""));
+    let before = win.app.ribbon();
+    // ⌥C on macOS types ç, and ⌥R types ®; neither is the ribbon's while the field takes the
+    // typing.
+    for (key, typed) in [(egui::Key::C, "ç"), (egui::Key::R, "®")] {
+        win.run(vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            },
+            egui::Event::Text(typed.to_owned()),
+        ]);
+        assert!(!win.app.key_tips(), "a key tip showed over the field");
+        win.settle();
+    }
+    assert_eq!(win.field_text().as_deref(), Some("ç®"));
+    assert_eq!(win.app.ribbon(), before, "⌥ moved the ribbon");
+    assert!(win.making().is_some(), "the operation is still being made");
 }

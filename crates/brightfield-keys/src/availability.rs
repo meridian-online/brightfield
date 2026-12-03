@@ -109,8 +109,11 @@ pub enum Condition {
     ShelfDrawn,
     /// No run of the Protocol is under way.
     NotRunning,
-    /// A chart the window can show reads the table or view in focus.
-    ChartReadsFocus,
+    /// The rows of the table or view in focus can be read: it is the table
+    /// the window holds, or the Protocol has a folder whose run holds them or
+    /// a preview of it can make them. A data file opened and not yet saved
+    /// has no folder for that run.
+    RowsReachable,
     /// The window holds a Protocol of the analyst's own, made from a data file
     /// or a folder, which a Save records a step into.
     ProtocolSource,
@@ -126,9 +129,25 @@ pub enum Condition {
     /// The Protocol holds a table other than the one in front that shares a
     /// column's name with it.
     AnotherTableSharingAColumn,
-    /// The open places are drawn above the spine: neither the model pane nor
-    /// the Protocol's panel tiles hold the canvas.
+    /// The open places are drawn above the spine: the Protocol's panel tiles
+    /// do not hold the canvas.
     PlacesShown,
+    /// Chart can put the chart of the node in focus on the canvas: neither the
+    /// model nor a Protocol's panel tiles hold the window, or the chart is the
+    /// one the window already holds over its table.
+    ChartOpens,
+    /// New chart can start a draft over the node in focus: neither the model
+    /// nor a Protocol's panel tiles hold the window.
+    DraftOpens,
+    /// The canvas holds a chart a rename names anew: a new chart not saved
+    /// yet, or a chart or dashboard saved in the Protocol's own folder, other
+    /// than the dashboard of the table the Protocol opened as.
+    ChartToRename,
+    /// The table or view in focus has rows from the Protocol's last run.
+    NodeRun,
+    /// The table or view in focus fits in one Excel worksheet alongside its
+    /// header row (at most 1,048,575 data rows).
+    RowsFitASheet,
 }
 
 impl Need {
@@ -181,7 +200,7 @@ impl Need {
                 "{command} needs a column kept from the shelf since the last Save."
             }
             Need::Condition(Condition::UnsavedWork) => {
-                "{command} needs a change that is not saved yet."
+                "Nothing to save: every change is saved."
             }
             Need::Condition(Condition::ProtocolToRun) => {
                 "{command} needs a Protocol to act on: open one, or open a data file or a folder."
@@ -202,8 +221,8 @@ impl Need {
             Need::Condition(Condition::FileToReload) => "{command} needs a data file open.",
             Need::Condition(Condition::ShelfDrawn) => "{command} needs the chart's shelf.",
             Need::Condition(Condition::NotRunning) => "{command} waits for the run under way.",
-            Need::Condition(Condition::ChartReadsFocus) => {
-                "{command} needs a chart that reads the table or view in focus."
+            Need::Condition(Condition::RowsReachable) => {
+                "{command} needs the Protocol saved: save it to read the rows of the node in focus."
             }
             Need::Condition(Condition::ProtocolSource) => {
                 "{command} needs a Protocol of your own: open a data file or a folder."
@@ -224,7 +243,20 @@ impl Need {
                 "{command} needs a second table with matching columns."
             }
             Need::Condition(Condition::PlacesShown) => {
-                "{command} needs the open places above the spine: close the model or the panels first."
+                "{command} needs the open places above the spine: close the panels first."
+            }
+            Need::Condition(Condition::ChartToRename) => {
+                "{command} needs a new or saved chart on the canvas."
+            }
+            Need::Condition(Condition::ChartOpens) => {
+                "{command} needs a table of the Protocol's own: the model and the panels open no other chart."
+            }
+            Need::Condition(Condition::DraftOpens) => {
+                "{command} needs a table of the Protocol's own: the model and the panels start no chart."
+            }
+            Need::Condition(Condition::NodeRun) => "Run the Protocol to save its rows.",
+            Need::Condition(Condition::RowsFitASheet) => {
+                "This table has more rows than an Excel sheet holds; save it as CSV."
             }
         }
     }
@@ -263,6 +295,31 @@ impl Requirement {
     }
 }
 
+/// What the window knows of the grid cursor's column that helps the palette
+/// raise fitting operations on an empty query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CursorColumn {
+    /// Missing values in the cursor's column.
+    pub missing: u64,
+    /// Whether FineType's plain-castable detected type differs from the
+    /// column's stored SQL type.
+    pub detected_type_differs: bool,
+}
+
+impl CursorColumn {
+    /// Whether the column has missing values.
+    #[must_use]
+    pub const fn has_missing(&self) -> bool {
+        self.missing > 0
+    }
+
+    /// Whether the detected type differs from the column's stored type.
+    #[must_use]
+    pub const fn detected_type_differs(&self) -> bool {
+        self.detected_type_differs
+    }
+}
+
 /// What the window holds, as far as a command's needs can ask.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Situation {
@@ -280,6 +337,9 @@ pub struct Situation {
     /// place of the sentence the command declares: a step's preview, whose
     /// table has not been loaded, says how to load it.
     pub instead: Vec<(Need, String)>,
+    /// Facts about the grid cursor's column when the grid's rows are in front
+    /// and profiled, used to raise fitting operations on an empty palette query.
+    pub cursor_column: Option<CursorColumn>,
 }
 
 impl Situation {
@@ -348,6 +408,13 @@ impl Availability {
 /// ([`Situation::instead`]), and the verb's otherwise.
 #[must_use]
 pub fn availability(verb: &VerbEntry, situation: &Situation) -> Availability {
+    availability_named(verb, verb.label, situation)
+}
+
+/// Like [`availability`], naming the command as `label` in the sentence when
+/// a need is unmet.
+#[must_use]
+pub fn availability_named(verb: &VerbEntry, label: &str, situation: &Situation) -> Availability {
     verb.needs
         .iter()
         .find(|requirement| !situation.meets(requirement.need))
@@ -356,8 +423,8 @@ pub fn availability(verb: &VerbEntry, situation: &Situation) -> Availability {
                 .instead
                 .iter()
                 .find(|(need, _)| *need == requirement.need)
-                .map(|(_, words)| words.replace("{command}", verb.label));
-            Availability::Missing(own.unwrap_or_else(|| requirement.sentence(verb.label)))
+                .map(|(_, words)| words.replace("{command}", label));
+            Availability::Missing(own.unwrap_or_else(|| requirement.sentence(label)))
         })
 }
 
@@ -369,10 +436,22 @@ pub fn availability(verb: &VerbEntry, situation: &Situation) -> Availability {
 pub fn sentence(longname: &str, need: Need) -> Option<String> {
     let reg = registry();
     let verb = reg.iter().find(|v| v.longname == longname)?;
+    sentence_for(verb, verb.label, need)
+}
+
+/// Like [`sentence`], naming the command as `label` in the sentence.
+#[must_use]
+pub fn sentence_named(longname: &str, label: &str, need: Need) -> Option<String> {
+    let reg = registry();
+    let verb = reg.iter().find(|v| v.longname == longname)?;
+    sentence_for(verb, label, need)
+}
+
+fn sentence_for(verb: &VerbEntry, label: &str, need: Need) -> Option<String> {
     verb.needs
         .iter()
         .find(|requirement| requirement.need == need)
-        .map(|requirement| requirement.sentence(verb.label))
+        .map(|requirement| requirement.sentence(label))
 }
 
 #[cfg(test)]
@@ -593,5 +672,46 @@ mod tests {
             sentence("no-such-verb", Need::Selected(Selected::Chart)),
             None
         );
+        assert_eq!(
+            sentence_named(
+                "derive-column",
+                "Add a calculated column",
+                Need::Condition(Condition::ProtocolSource),
+            )
+            .as_deref(),
+            Some("Add a calculated column needs a Protocol of your own: open a data file or a folder.")
+        );
+        assert_eq!(
+            availability_named(
+                &verb("derive-column"),
+                "Add a calculated column",
+                &Situation::default(),
+            ),
+            Availability::Missing(
+                "Add a calculated column needs a Protocol of your own: open a data file or a folder."
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn cursor_column_reports_missing_and_type_difference() {
+        let clean = CursorColumn::default();
+        assert!(!clean.has_missing());
+        assert!(!clean.detected_type_differs());
+
+        let with_nulls = CursorColumn {
+            missing: 3,
+            detected_type_differs: false,
+        };
+        assert!(with_nulls.has_missing());
+        assert!(!with_nulls.detected_type_differs());
+
+        let differs = CursorColumn {
+            missing: 0,
+            detected_type_differs: true,
+        };
+        assert!(!differs.has_missing());
+        assert!(differs.detected_type_differs());
     }
 }

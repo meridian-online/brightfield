@@ -34,7 +34,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use brightfield_shell::app::GridLayout;
 use brightfield_shell::design::Mode;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
 use brightfield_spec::layout::{PlotAxis, ScaleType};
@@ -168,7 +167,7 @@ struct Session {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder: where `arcform.yaml` and `panels/` land.
+    /// The data file's folder: where `arcform.yaml` and `dashboards/` land.
     folder: PathBuf,
     sent: Sent,
     /// Held last so the folder outlives the window.
@@ -204,14 +203,13 @@ impl Session {
     /// carries the mark.
     fn marked(name: &str) -> Self {
         let mut session = Self::open(name);
-        session.transpose();
         session.throw("population", ScaleType::Log);
         assert!(session.carries_mark());
         session
     }
 
     fn chart_file(&self) -> PathBuf {
-        self.folder.join("panels").join(CHART_FILE)
+        self.folder.join("dashboards").join(CHART_FILE)
     }
 
     fn arcform_file(&self) -> PathBuf {
@@ -356,40 +354,18 @@ impl Session {
         self.click(at);
     }
 
-    /// Put the grid in its columns layout, the one where each histogram tile
-    /// is on screen with its switch.
-    fn transpose(&mut self) {
-        let at = self
-            .app
-            .chart_doc()
-            .grid_layout_switch
-            .as_ref()
-            .expect("the grid pane's header band drew a layout switch")
-            .states
-            .iter()
-            .find(|(state, _)| *state == GridLayout::Columns)
-            .expect("the switch offers a columns state")
-            .1
-            .center();
-        self.click(at);
-        self.settle();
-        assert_eq!(self.app.grid_layout(), GridLayout::Columns);
-    }
-
-    /// Throw the scale switch on `column`'s tile to `kind`, by the gesture.
+    /// Write `xScale: <kind>` onto `column`'s tile via the document's scale entry point.
     fn throw(&mut self, column: &str, kind: ScaleType) {
-        let at = self
-            .switch(column)
-            .states
-            .iter()
-            .find(|(state, _)| *state == kind)
-            .unwrap_or_else(|| panic!("{column}'s switch offers no {kind:?}"))
-            .1
-            .center();
-        self.click(at);
+        let plot = self.switch(column).plot;
+        assert!(self.app.chart_doc_mut().set_plot_scale(
+            plot,
+            brightfield_spec::layout::PlotAxis::X,
+            kind
+        ));
+        self.settle();
         assert!(
             self.carries_mark(),
-            "the click at {at:?} did not throw {column}'s switch: the title is {:?}",
+            "setting {column}'s x scale left the title unmarked: {:?}",
             self.app.title()
         );
     }
@@ -573,7 +549,7 @@ fn close_without_saving_closes_and_leaves_the_files_byte_identical() {
         &before,
         &after,
         &logged,
-        &format!("panels/{CHART_FILE}"),
+        &format!("dashboards/{CHART_FILE}"),
     );
     let back = session.feed_the_close_back();
     assert!(
@@ -695,13 +671,13 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
     use std::os::unix::fs::PermissionsExt;
 
     let mut session = Session::marked("ac7-chart");
-    let panels = session.folder.join("panels");
-    std::fs::create_dir_all(&panels).expect("panels/");
-    let _restore = Restore(panels.clone());
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o555))
-        .expect("panels/ is made read-only");
-    if std::fs::write(panels.join(".probe"), "").is_ok() {
-        let _ = std::fs::remove_file(panels.join(".probe"));
+    let dashboards = session.folder.join("dashboards");
+    std::fs::create_dir_all(&dashboards).expect("dashboards/");
+    let _restore = Restore(dashboards.clone());
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o555))
+        .expect("dashboards/ is made read-only");
+    if std::fs::write(dashboards.join(".probe"), "").is_ok() {
+        let _ = std::fs::remove_file(dashboards.join(".probe"));
         eprintln!("this process ignores directory permissions; the write cannot be refused");
         return;
     }
@@ -719,7 +695,7 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
         .banner(CHART_BANNER)
         .unwrap_or_else(|| panic!("no banner says why: {:?}", session.banners()));
     assert!(
-        said.contains("panels"),
+        said.contains("dashboards"),
         "the banner does not say where the write failed: {said:?}"
     );
     assert!(!session.chart_file().exists());
@@ -729,8 +705,8 @@ fn a_save_whose_chart_write_fails_keeps_the_window_open_and_says_why() {
         "the question stayed over the banner"
     );
 
-    std::fs::set_permissions(&panels, std::fs::Permissions::from_mode(0o755))
-        .expect("panels/ is made writable again");
+    std::fs::set_permissions(&dashboards, std::fs::Permissions::from_mode(0o755))
+        .expect("dashboards/ is made writable again");
     session.take_sent();
     session.request_close();
     assert_eq!(

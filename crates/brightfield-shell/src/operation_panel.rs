@@ -230,7 +230,7 @@ impl Item<ChartDoc> for OperationPane {
             if let Some(form) = making.form() {
                 let sem = semantic(cx.mode.is_dark());
                 ui.label(
-                    egui::RichText::new(crate::operation_ui::label(making.spec.long_name))
+                    egui::RichText::new(crate::operation_ui::title(making.spec.long_name))
                         .font(ui_font())
                         .color(chrome::colour(sem.text.primary)),
                 );
@@ -268,7 +268,7 @@ impl Item<ChartDoc> for OperationPane {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(hand.long_name)
+                    egui::RichText::new(crate::operation_ui::title(hand.long_name))
                         .font(ui_font())
                         .color(primary),
                 );

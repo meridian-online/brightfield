@@ -13,8 +13,7 @@ use brightfield_keys::ribbon::{
     SHOW_MODEL_TAB, SHOW_PUBLISH_TAB, SHOW_SHAPE_TAB, TOGGLE_RIBBON,
 };
 use brightfield_keys::{
-    availability, fires, keys_label, registry, Availability, DispatchContext, KeyPlatform,
-    Situation,
+    fires, keys_label, registry, Availability, DispatchContext, KeyPlatform, Situation, VerbEntry,
 };
 
 use crate::operation_ui::{self, Start};
@@ -40,8 +39,9 @@ pub struct ReasonShown {
 pub struct CommandView {
     /// The registry verb it performs.
     pub longname: &'static str,
-    /// Its name, the registry's label.
-    pub label: &'static str,
+    /// Its name: the operation's catalogue title for a built operation, and
+    /// the registry's label otherwise.
+    pub label: String,
     /// Its Tabler icon's name.
     pub icon: &'static str,
     /// The key that performs it where the keys are now, or `None` when its
@@ -109,6 +109,33 @@ fn with_groups(
         .collect()
 }
 
+/// The key that performs `longname` where the keys are (`dispatch`), as its
+/// keycap reads on `platform`, or `None` when the registry lacks it or no
+/// binding fires there (`keycap_of_matches_ribbon_views_and_respects_dispatch`).
+#[must_use]
+pub fn keycap_of(
+    longname: &str,
+    dispatch: DispatchContext,
+    platform: KeyPlatform,
+) -> Option<String> {
+    let reg = registry();
+    let verb = reg.iter().find(|v| v.longname == longname)?;
+    verb_keycap(verb, dispatch, platform)
+}
+
+/// The keycap of `verb`'s first binding that fires where the keys are
+/// (`dispatch`), as `platform` writes it.
+fn verb_keycap(
+    verb: &VerbEntry,
+    dispatch: DispatchContext,
+    platform: KeyPlatform,
+) -> Option<String> {
+    verb.binding_specs
+        .iter()
+        .find(|b| fires(b.context, dispatch))
+        .map(|b| keys_label(b.keystrokes, platform))
+}
+
 /// Each command of `groups` read against what the window holds: its label, its
 /// keycap where the keys are (`dispatch`), and its sentence when `situation`
 /// does not meet its needs. A longname the registry lacks is left out.
@@ -127,18 +154,14 @@ pub fn ribbon_views(
                 .iter()
                 .filter_map(|entry| {
                     let verb = reg.iter().find(|v| v.longname == entry.longname)?;
-                    let keycap = verb
-                        .binding_specs
-                        .iter()
-                        .find(|b| fires(b.context, dispatch))
-                        .map(|b| keys_label(b.keystrokes, platform));
-                    let unavailable = match availability(verb, situation) {
+                    let keycap = verb_keycap(verb, dispatch, platform);
+                    let unavailable = match operation_ui::verb_availability(verb, situation) {
                         Availability::Available => None,
                         Availability::Missing(sentence) => Some(sentence),
                     };
                     Some(CommandView {
                         longname: verb.longname,
-                        label: verb.label,
+                        label: operation_ui::verb_label(verb),
                         icon: entry.icon,
                         keycap,
                         unavailable,
@@ -147,6 +170,18 @@ pub fn ribbon_views(
                 .collect()
         })
         .collect()
+}
+
+/// Whether the ribbon shows its key tips: while ⌥ is the only modifier held
+/// and no text field of egui's has the keyboard, since ⌥ types characters
+/// there on macOS. The window also hides them while an operation's field in
+/// place takes the typing, which egui does not see.
+#[must_use]
+pub fn key_tips_shown(ctx: &egui::Context) -> bool {
+    let held = ctx.input(|i| i.modifiers);
+    held.alt
+        && !(held.shift || held.ctrl || held.command || held.mac_cmd)
+        && !ctx.egui_wants_keyboard_input()
 }
 
 /// The stage tab that lists `longname`: a form's own stage, or the stage the
@@ -176,6 +211,9 @@ pub struct RibbonState {
     pub selected: RibbonPick,
     /// Whether the ribbon shows its tabs alone.
     pub collapsed: bool,
+    /// Whether a collapsed ribbon shows the selected tab's commands in a row
+    /// dropped under its tabs. Always `false` while the ribbon is open.
+    pub dropdown: bool,
 }
 
 impl Default for RibbonState {
@@ -183,6 +221,7 @@ impl Default for RibbonState {
         Self {
             selected: RibbonPick::Stage(Stage::Shape),
             collapsed: false,
+            dropdown: false,
         }
     }
 }
@@ -198,12 +237,28 @@ impl RibbonState {
             SHOW_CONTEXT_TAB => RibbonPick::Context,
             TOGGLE_RIBBON => {
                 self.collapsed = !self.collapsed;
+                self.dropdown = false;
                 return true;
             }
             _ => return false,
         };
-        self.selected = pick;
+        self.pick(pick);
         true
+    }
+
+    /// Select the tab `pick`. On a collapsed ribbon this also drops the tab's
+    /// commands under the tabs, and picking the tab whose commands are already
+    /// dropped puts them away again, as a menu title does.
+    pub fn pick(&mut self, pick: RibbonPick) {
+        if self.collapsed {
+            self.dropdown = !(self.dropdown && self.selected == pick);
+        }
+        self.selected = pick;
+    }
+
+    /// Put a dropped row of commands away, leaving the ribbon collapsed.
+    pub fn close_dropdown(&mut self) {
+        self.dropdown = false;
     }
 }
 
@@ -287,7 +342,7 @@ mod tests {
             .expect("the filter is registered");
         assert_eq!(
             views[0][0].unavailable,
-            availability(filter, &Situation::default())
+            operation_ui::verb_availability(filter, &Situation::default())
                 .missing()
                 .map(str::to_owned)
         );
@@ -361,6 +416,89 @@ mod tests {
         state.perform(TOGGLE_RIBBON);
         assert!(!state.collapsed);
         assert_eq!(state.selected, RibbonPick::Stage(Stage::Model));
+    }
+
+    #[test]
+    fn a_tab_of_a_collapsed_ribbon_drops_its_commands_and_a_second_pick_puts_them_away() {
+        let mut state = RibbonState::default();
+        state.perform(SHOW_SHAPE_TAB);
+        assert!(!state.dropdown, "an open ribbon drops nothing");
+        state.perform(TOGGLE_RIBBON);
+        state.perform(SHOW_PUBLISH_TAB);
+        assert!(state.dropdown);
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Publish));
+        state.perform(SHOW_MODEL_TAB);
+        assert!(
+            state.dropdown,
+            "another tab moves the dropped row to its commands"
+        );
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Model));
+        state.perform(SHOW_MODEL_TAB);
+        assert!(!state.dropdown);
+        assert!(state.collapsed);
+    }
+
+    #[test]
+    fn opening_the_ribbon_puts_its_dropped_row_away() {
+        let mut state = RibbonState::default();
+        state.perform(TOGGLE_RIBBON);
+        state.perform(SHOW_CONNECT_TAB);
+        assert!(state.dropdown);
+        state.perform(TOGGLE_RIBBON);
+        assert!(!state.collapsed);
+        assert!(!state.dropdown);
+        assert_eq!(state.selected, RibbonPick::Stage(Stage::Connect));
+    }
+
+    #[test]
+    fn keycap_of_matches_ribbon_views_and_respects_dispatch() {
+        for dispatch in [
+            DispatchContext::CanvasFocused,
+            DispatchContext::GridFocused,
+            DispatchContext::OverlayOpen,
+        ] {
+            for stage in Stage::ALL {
+                let views = ribbon_views(
+                    &stage_commands(stage),
+                    &Situation::default(),
+                    dispatch,
+                    KeyPlatform::Mac,
+                );
+                for view in views.iter().flatten() {
+                    assert_eq!(
+                        keycap_of(view.longname, dispatch, KeyPlatform::Mac),
+                        view.keycap,
+                        "{} under {dispatch:?}",
+                        view.longname
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            keycap_of(
+                "filter-rows-at-cursor",
+                DispatchContext::GridFocused,
+                KeyPlatform::Mac
+            )
+            .as_deref(),
+            Some("W")
+        );
+        assert_eq!(
+            keycap_of(
+                "filter-rows-at-cursor",
+                DispatchContext::CanvasFocused,
+                KeyPlatform::Mac
+            ),
+            None
+        );
+        assert_eq!(
+            keycap_of(
+                "no-such-verb",
+                DispatchContext::CanvasFocused,
+                KeyPlatform::Mac
+            ),
+            None
+        );
     }
 
     #[test]

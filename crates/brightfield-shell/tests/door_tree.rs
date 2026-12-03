@@ -633,7 +633,7 @@ fn a_symlinked_folder_is_not_followed_and_the_walk_is_bounded() {
 
 #[test]
 fn opening_a_protocol_keeps_its_own_grid_settings_in_recents() {
-    use brightfield_workbench::{GridLayout, GridSpot, Recent};
+    use brightfield_workbench::{GridLayout, Recent};
     let (_held, root) = folders_of("grid_settings");
     let b = protocols_dir::root().join("second");
     let b_id = b.join("arcform.yaml").to_string_lossy().into_owned();
@@ -642,8 +642,9 @@ fn opening_a_protocol_keeps_its_own_grid_settings_in_recents() {
         id: b_id.clone(),
         name: "second".into(),
         run: RunState::NeverRun,
-        grid_layout: GridLayout::Columns,
-        grid_spot: GridSpot::Ledger,
+        grid_layout: GridLayout::Charts,
+        grid_sort: Default::default(),
+        grid_scale: Default::default(),
         opened_at: 1,
     });
     let mut win = Window {
@@ -664,8 +665,8 @@ fn opening_a_protocol_keeps_its_own_grid_settings_in_recents() {
         .expect("the second Protocol is in Recents")
         .clone();
     assert_eq!(
-        (entry.grid_layout, entry.grid_spot),
-        (GridLayout::Columns, GridSpot::Ledger),
+        entry.grid_layout,
+        GridLayout::Charts,
         "the first Protocol's grid settings were written over the second's"
     );
 }
@@ -688,7 +689,8 @@ fn a_recent_edited_since_its_run_still_reads_stale() {
             name: "edited".into(),
             run,
             grid_layout: Default::default(),
-            grid_spot: Default::default(),
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
             opened_at,
         });
         let mut win = Window {
@@ -921,6 +923,15 @@ fn old_own_protocols_stay_in_recents() {
         .join("made_before-1");
     protocol_at(&old, "made_before-1");
     std::fs::write(old.join(brightfield_shell::discovery::MODEL_FILE), "{}\n").unwrap();
+    // The record of the sources its open found, which is what makes it an own-files Protocol of
+    // several tables.
+    std::fs::write(
+        old.join(".sources.json"),
+        "{\"dir\": \".\", \"tables\": [\
+         {\"name\": \"a\", \"file\": \"a.csv\", \"reader\": \"csv\"}, \
+         {\"name\": \"b\", \"file\": \"b.csv\", \"reader\": \"csv\"}], \"skipped\": []}\n",
+    )
+    .unwrap();
     let old = std::path::absolute(&old).unwrap();
 
     let mut win = Window::new();
@@ -998,7 +1009,8 @@ fn door_tree_with_recents_surface(mode: Mode, name: &str) {
             name: dir.file_name().unwrap().to_string_lossy().into_owned(),
             run: RunState::NeverRun,
             grid_layout: Default::default(),
-            grid_spot: Default::default(),
+            grid_sort: Default::default(),
+            grid_scale: Default::default(),
             opened_at: now - ago,
         });
     }

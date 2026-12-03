@@ -15,9 +15,11 @@
 
 use std::path::PathBuf;
 
-use brightfield_keys::{Availability, Condition, Need, Requirement, Selected, Situation};
+use brightfield_keys::{
+    Availability, Condition, CursorColumn, Need, Requirement, Selected, Situation,
+};
 
-use super::{label, OperationUi};
+use super::{title, OperationUi};
 use crate::one_step::ColumnFacts;
 
 /// What the window holds, as far as starting an operation asks.
@@ -71,22 +73,20 @@ pub fn needs(spec: &OperationUi) -> &'static [Requirement] {
         .map_or(&[], |v| v.needs)
 }
 
-/// What `spec` is called where a command is listed: its verb's label in the
-/// key registry, and its long name in words for a verb the registry lacks.
+/// What `spec` is called where a command is listed: its catalogue title, or
+/// its long name in words for a name the catalogue lacks.
 #[must_use]
 pub fn command(spec: &OperationUi) -> String {
-    brightfield_keys::registry()
-        .iter()
-        .find(|v| v.longname == spec.verb)
-        .map_or_else(|| label(spec.long_name), |v| v.label.to_string())
+    title(spec.long_name)
 }
 
 /// The sentence `spec` says when `need` is unmet: the one its verb declares,
-/// and the need's own otherwise.
+/// and the need's own otherwise, naming the operation by its catalogue title.
 #[must_use]
 pub fn sentence(spec: &OperationUi, need: Need) -> String {
-    brightfield_keys::sentence(spec.verb, need)
-        .unwrap_or_else(|| need.default_sentence().replace("{command}", &command(spec)))
+    let name = command(spec);
+    brightfield_keys::sentence_named(spec.verb, &name, need)
+        .unwrap_or_else(|| need.default_sentence().replace("{command}", &name))
 }
 
 /// **Add to `situation` what `cx` holds**, for an operation started on
@@ -138,6 +138,18 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
             .instead
             .push((Need::Condition(Condition::LoadedTable), offer.to_string()));
     }
+    if let (Some(front), Some(name)) = (front.filter(|f| f.rows), column) {
+        if let Some(facts) = front.facts.iter().find(|c| c.column == name) {
+            situation.cursor_column = Some(CursorColumn {
+                missing: facts.nulls,
+                detected_type_differs: super::cast_column::fine_type_for(
+                    facts,
+                    super::transforms(),
+                )
+                .is_some(),
+            });
+        }
+    }
 }
 
 /// The Protocol's tables other than the one in front.
@@ -155,10 +167,11 @@ fn others(cx: &OperationContext) -> impl Iterator<Item = &(String, Option<Vec<St
 /// lacks needs nothing.
 #[must_use]
 pub fn availability(spec: &OperationUi, situation: &Situation) -> Availability {
+    let name = command(spec);
     brightfield_keys::registry()
         .iter()
         .find(|v| v.longname == spec.verb)
         .map_or(Availability::Available, |verb| {
-            brightfield_keys::availability(verb, situation)
+            brightfield_keys::availability_named(verb, &name, situation)
         })
 }

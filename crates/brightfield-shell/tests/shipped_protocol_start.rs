@@ -172,11 +172,17 @@ impl Window {
     }
 
     fn frame(&mut self) {
+        self.input(Vec::new());
+    }
+
+    /// One frame that hears `events`.
+    fn input(&mut self, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1280.0, 820.0),
             )),
+            events,
             ..Default::default()
         };
         let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
@@ -956,28 +962,28 @@ fn coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run() {
 const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::PALMER_PENGUINS,
-        1,
-        "22be6ee482cd01180e1e04505e7bc71797f3e618225e5d97a612668d20bfd78e",
+        2,
+        "b0ae6b126cd5573eaa0f8d041cf5d5a2dccea408af3bb50fc8d093e39cb030e3",
     ),
     (
         starts::USGS_EARTHQUAKES,
-        1,
-        "3deb5fa0f2e1a92fcd563a17f06f44f509f7066145ee5a30061d5344bce0806f",
+        3,
+        "6d3edd1cdc37a25c2f9d1bbd6f71599b231599e264ea6bb284a9489ccb8ae205",
     ),
     (
         starts::NYC_YELLOW_TAXI,
-        1,
-        "dd27c9c29c6ea30aa4c003b58bb6011fd4cbc0a311d046541ea4f629aa384961",
+        2,
+        "a7a45b3f14415f977d17eb9474f809fb24d57151f966dbf30aa05ccf81287206",
     ),
     (
         starts::ONLINE_RETAIL,
-        1,
-        "d640c3f69524fbd629e6335f12e12da3342626244727b811495dba2e3802a57f",
+        3,
+        "30e01bedf39cdfc29eb908c59184077b31f0242018f20e030ee40f17cd982e9c",
     ),
     (
         starts::EPOCH_AI_MODELS,
-        2,
-        "e0b32a200e4641a74767c5e266a33bda069b2d3b92596ec32fbcb2c4ae1232e0",
+        3,
+        "bb3989295c574ebcd42f0982c615378aa5d23e69f7317ffb452e03750f908e2e",
     ),
 ];
 
@@ -1365,4 +1371,496 @@ fn the_epoch_ai_models_load_step_leaves_out_authors_and_abstract_offline() {
     );
     assert_eq!(columns_of(&dir, "models"), EPOCH_MODELS_COLUMNS);
     assert_eq!(rows_of(&dir, "models"), 6, "the six synthetic models");
+}
+
+// ---------------------------------------------------------------------------
+// The maps the starts draw over the world's countries
+// ---------------------------------------------------------------------------
+
+/// The first value of the first row `sql` answers over the database the
+/// Protocol in `dir` made, read as a float.
+fn one_number(dir: &Path, sql: &str) -> f64 {
+    let db = arc::spec::protocol_db_path(dir).expect("the Protocol names its database");
+    let conn = duckdb::Connection::open_with_flags(
+        &db,
+        duckdb::Config::default()
+            .access_mode(duckdb::AccessMode::ReadOnly)
+            .expect("a read-only config"),
+    )
+    .unwrap_or_else(|e| panic!("open {}: {e}", db.display()));
+    conn.query_row(sql, [], |row| row.get(0))
+        .unwrap_or_else(|e| panic!("{sql}: {e}"))
+}
+
+/// The layers of the first plot of the panel `panel`, as the spec states them.
+fn first_plot_layers(panel: &str) -> Vec<serde_yaml::Value> {
+    let spec: serde_yaml::Value = serde_yaml::from_str(panel).expect("the panel parses");
+    let mut at = &spec;
+    loop {
+        if let Some(plot) = at.get("plot") {
+            return plot.as_sequence().expect("a plot's layers").clone();
+        }
+        at = ["hconcat", "vconcat"]
+            .iter()
+            .find_map(|key| at.get(*key))
+            .and_then(|list| list.get(0))
+            .expect("the panel's first entry is a plot or a concat");
+    }
+}
+
+/// **The earthquake start's map draws its points over the world's
+/// countries**: the panel's map plot opens with a `geo` layer over the
+/// bundled `countries` the start's Protocol now reads, drawn before both
+/// layers of points, and the start lands with no banner, no diagnostic and no
+/// mark the engine refused. Antarctica is kept, or filtered out, as the
+/// generated point map decides it: by whether the start's own quakes reach
+/// south of 60°S.
+#[test]
+fn the_earthquake_map_draws_over_countries() {
+    let _config = datasets_into_scratch("earthquake_countries");
+    let start = starts::find(starts::USGS_EARTHQUAKES).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("it is a Protocol start");
+    let mut win = Window::open(runner());
+    win.take_and_land(protocol);
+    assert!(win.banners().is_empty(), "{:?}", win.banners());
+    let composed = &win.app.chart_doc().composed;
+    assert!(
+        composed.diagnostics.is_empty(),
+        "{:?}",
+        composed.diagnostics.lines()
+    );
+    assert!(
+        composed.mark_faults.is_empty(),
+        "{:?}",
+        composed.mark_faults
+    );
+    assert_eq!(
+        composed.plots[0].marks,
+        [
+            brightfield_spec::MarkKind::Geo,
+            brightfield_spec::MarkKind::Dot,
+            brightfield_spec::MarkKind::Hexbin
+        ],
+        "the map draws the countries first, under its two layers of points"
+    );
+    drop(win);
+
+    let dir = starts::protocol_path(protocol);
+    let panel = std::fs::read_to_string(dir.join("panels/dashboard.yaml")).expect("the panel");
+    let backdrop = &first_plot_layers(&panel)[0];
+    assert_eq!(backdrop["mark"].as_str(), Some("geo"));
+    assert_eq!(backdrop["data"]["from"].as_str(), Some("countries"));
+    let south = one_number(&dir, "SELECT min(latitude) FROM earthquakes");
+    assert_eq!(
+        backdrop["data"].get("filter").is_none(),
+        south < -60.0,
+        "the quakes reach {south}°, so Antarctica is kept only when that is south of 60°S"
+    );
+}
+
+/// The countries a Protocol's `retail_orders` holds that no name of the
+/// bundled `country_names` matches, each with its rows, counted from the
+/// Protocol's own tables with the folding the join applies.
+fn unmatched_countries(dir: &Path) -> Vec<(String, u64)> {
+    let db = arc::spec::protocol_db_path(dir).expect("the Protocol names its database");
+    let conn = duckdb::Connection::open_with_flags(
+        &db,
+        duckdb::Config::default()
+            .access_mode(duckdb::AccessMode::ReadOnly)
+            .expect("a read-only config"),
+    )
+    .unwrap_or_else(|e| panic!("open {}: {e}", db.display()));
+    let mut stmt = conn
+        .prepare(
+            "SELECT country, count(*) FROM retail_orders AS r WHERE NOT EXISTS (\
+               SELECT 1 FROM country_names AS n JOIN countries AS c ON c.iso_a3 = n.iso_a3 \
+               WHERE n.name_key = strip_accents(lower(trim(r.country)))) \
+             GROUP BY country ORDER BY count(*) DESC, country",
+        )
+        .expect("prepare the unmatched query");
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .expect("count the unmatched rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("read the unmatched rows");
+    rows.into_iter()
+        .map(|(c, n)| (c, u64::try_from(n).expect("a count")))
+        .collect()
+}
+
+/// How many of `retail_orders`'s rows name `country`.
+fn orders_in(dir: &Path, country: &str) -> f64 {
+    one_number(
+        dir,
+        &format!(
+            "SELECT count(*)::DOUBLE FROM retail_orders WHERE country = '{}'",
+            country.replace('\'', "''")
+        ),
+    )
+}
+
+/// Take the retail start's Protocol `protocol` and hold its page to the
+/// choropleth beside its country bar: see
+/// `the_retail_start_has_a_choropleth_beside_its_country_bar`.
+fn assert_retail_choropleth(protocol: &'static starts::ShippedProtocol) {
+    use brightfield_spec::MarkKind;
+    let mut win = Window::open(runner());
+    win.take_and_land(protocol);
+    assert!(win.banners().is_empty(), "{:?}", win.banners());
+    let composed = &win.app.chart_doc().composed;
+    assert!(
+        composed.diagnostics.is_empty(),
+        "{:?}",
+        composed.diagnostics.lines()
+    );
+    assert!(
+        composed.mark_faults.is_empty(),
+        "{:?}",
+        composed.mark_faults
+    );
+    let bar = composed
+        .plots
+        .iter()
+        .position(|p| p.marks == [MarkKind::BarX] && p.y_column.as_deref() == Some("country"))
+        .unwrap_or_else(|| {
+            let seen: Vec<_> = composed
+                .plots
+                .iter()
+                .map(|p| (&p.path, &p.marks, &p.x_column, &p.y_column))
+                .collect();
+            panic!("the page has no bar of orders by country: {seen:?}")
+        });
+    let map = composed
+        .plots
+        .iter()
+        .position(|p| {
+            p.shapes
+                .as_ref()
+                .is_some_and(|s| s.table.as_deref() == Some("retail_orders_countries"))
+        })
+        .expect("the page has a map over the orders joined to the countries");
+    assert_eq!(
+        composed.plots[map].marks,
+        [MarkKind::Geo, MarkKind::Geo],
+        "the map draws every country, then the ones with orders over them"
+    );
+    let parent = |path: &str| path.rsplit_once('/').map(|(p, _)| p.to_string());
+    assert!(
+        map == bar + 1 && parent(&composed.plots[map].path) == parent(&composed.plots[bar].path),
+        "the map sits next to the country bar: bar {}, map {}",
+        composed.plots[bar].path,
+        composed.plots[map].path
+    );
+    let unmatched = composed.plots[map]
+        .shapes
+        .as_ref()
+        .and_then(|s| s.unmatched.clone())
+        .expect("the map counts the rows that matched no country");
+    drop(win);
+
+    let dir = starts::protocol_path(protocol);
+    for alias in ["EIRE", "RSA", "USA"] {
+        assert!(
+            orders_in(&dir, alias) > 0.0,
+            "the orders name no {alias}, so its match is not held here"
+        );
+    }
+    let truly = unmatched_countries(&dir);
+    for alias in ["EIRE", "RSA", "USA"] {
+        assert!(
+            !truly.iter().any(|(c, _)| c == alias),
+            "{alias} matches no country: {truly:?}"
+        );
+        assert!(
+            !unmatched.top.iter().any(|(c, _)| c == alias),
+            "the note lists {alias}, which matches a country through the aliases: {unmatched:?}"
+        );
+    }
+    assert!(
+        !unmatched.top.is_empty(),
+        "the orders hold values no country matches"
+    );
+    for listed in &unmatched.top {
+        assert!(
+            truly.contains(listed),
+            "the note lists {listed:?}, which the orders do not leave unmatched: {truly:?}"
+        );
+    }
+    assert_eq!(
+        unmatched.rows,
+        truly.iter().map(|(_, n)| n).sum::<u64>(),
+        "the note counts every unmatched row: {truly:?}"
+    );
+}
+
+/// The retail start's `retail_lines` load step, stood in for by a cut of
+/// `rows` rows of its committed reduced copy: the first order of each
+/// country in `countries`, then United Kingdom orders up to `rows`.
+fn retail_cut(rows: usize, countries: &[&str]) -> PathBuf {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let reduced = crate_dir.join("tests/data/online-retail-ii-reduced.parquet");
+    let cut = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("shipped_protocol_start")
+        .join("online-retail-ii-cut.parquet");
+    std::fs::create_dir_all(cut.parent().expect("a folder")).expect("a scratch folder");
+    let listed: Vec<String> = countries
+        .iter()
+        .map(|c| format!("'{}'", c.replace('\'', "''")))
+        .collect();
+    let conn = duckdb::Connection::open_in_memory().expect("open DuckDB");
+    conn.execute_batch(&format!(
+        "COPY (WITH lines AS (SELECT * FROM read_parquet('{reduced}') \
+                  WHERE invoice NOT LIKE 'C%' AND quantity * price > 0), \
+              firsts AS (SELECT * FROM lines WHERE country IN ({listed}) \
+                  QUALIFY row_number() OVER (PARTITION BY country ORDER BY invoice) = 1), \
+              home AS (SELECT * FROM lines WHERE country = 'United Kingdom' ORDER BY invoice \
+                  LIMIT {rest}) \
+              SELECT * FROM firsts UNION ALL SELECT * FROM home ORDER BY invoice) \
+         TO '{cut}' (FORMAT parquet)",
+        reduced = reduced.display(),
+        listed = listed.join(", "),
+        rest = rows - countries.len(),
+        cut = cut.display(),
+    ))
+    .expect("cut the reduced copy");
+    cut
+}
+
+/// **The retail start has a choropleth of its orders by country beside its
+/// country bar**, over a 20-row cut of its orders, with no network: the map
+/// sits next to "Orders, by country (top eight)", the page composes with no
+/// warning, and the note under the map lists only values the orders really
+/// leave unmatched. "EIRE", "RSA" and "USA" match through the aliases, so the
+/// note names none of them; which values are left over is counted from the
+/// Protocol's own rows against `country_names`.
+#[test]
+fn the_retail_start_has_a_choropleth_beside_its_country_bar_over_a_cut_of_its_orders() {
+    let _config = datasets_into_scratch("retail_choropleth_cut");
+    let offline = retail_over_a_cut();
+    assert_retail_choropleth(offline);
+    assert_eq!(
+        rows_of(&starts::protocol_path(offline), "retail_orders"),
+        20,
+        "the cut makes twenty orders"
+    );
+}
+
+/// **The retail start's join is the step a choropleth records**: its model file is the statement
+/// `add_country_join` writes for the orders' country names, a table that holds each order's code
+/// and no copy of its country's outline.
+#[test]
+fn the_retail_starts_join_is_the_recorded_step() {
+    use brightfield_shell::boundaries::{country_join_statement, CountryForm};
+    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("a shipped Protocol");
+    let (_, bytes) = protocol
+        .files
+        .iter()
+        .find(|(path, _)| *path == "models/05_retail_orders_countries.sql")
+        .expect("the start ships its join");
+    assert_eq!(
+        std::str::from_utf8(bytes).expect("text"),
+        format!(
+            "{}\n",
+            country_join_statement("retail_orders", "country", CountryForm::Name)
+        )
+    );
+}
+
+/// **The retail start's folder, opened again, opens on its panels**, by its folder or by its
+/// manifest, through the window's own open, once trusted: the model file its country join holds
+/// does not make it an own-files Protocol, which would open in the model pane.
+#[test]
+fn the_retail_starts_folder_reopens_on_its_panels() {
+    let _config = datasets_into_scratch("retail_reopen");
+    let offline = retail_over_a_cut();
+    let dir = starts::protocol_path(offline);
+    let mut win = Window::open(runner());
+    win.take_and_land(offline);
+    assert!(
+        dir.join("model.ossie.yaml").is_file(),
+        "the join's model is there"
+    );
+    // Trusted, as a reader who trusts the folder has it, so the open takes the route its shape
+    // decides rather than the restricted one every untrusted folder takes.
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("the folder is trusted");
+    for path in [dir.clone(), dir.join("arcform.yaml")] {
+        let ctx = win.ctx.clone();
+        win.app.open_protocol_path(&ctx, &path.to_string_lossy());
+        win.settle();
+        assert!(
+            win.banners().is_empty(),
+            "{}: {:?}",
+            path.display(),
+            win.banners()
+        );
+        assert!(
+            win.app.model_pane().is_none(),
+            "{} opened in the model pane",
+            path.display()
+        );
+        assert!(
+            win.app
+                .panel_tiles()
+                .is_some_and(|t| t.panels().is_some_and(|p| p.dir == dir)),
+            "{} did not open on its panels",
+            path.display()
+        );
+    }
+}
+
+/// The retail start, its `retail_lines` load stood in for by a 20-row cut of its reduced copy:
+/// see [`retail_cut`].
+fn retail_over_a_cut() -> &'static starts::ShippedProtocol {
+    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
+    // Cut once, so tests running side by side do not write the file over each other.
+    static CUT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let cut = CUT.get_or_init(|| {
+        retail_cut(
+            20,
+            &[
+                "EIRE",
+                "RSA",
+                "USA",
+                "France",
+                "Channel Islands",
+                "European Community",
+                "Unspecified",
+                "Singapore",
+                "Hong Kong",
+            ],
+        )
+    });
+    let url = shipped_protocol::PROTOCOL_LOAD_COPIES
+        .iter()
+        .find(|(_, step, _)| *step == "retail_lines")
+        .expect("the retail start's load step has a copy")
+        .0;
+    shipped_protocol::stand_in_with_loads(
+        start.protocol.as_ref().expect("it is a Protocol start"),
+        &[],
+        &[(url, "retail_lines", cut.as_path())],
+    )
+}
+
+/// The same, over UCI's own workbook: every value the note lists is one the
+/// shop's two years of orders really leave unmatched, and none is "EIRE",
+/// "RSA" or "USA".
+///
+/// `cargo test -p brightfield-shell --test shipped_protocol_start -- --ignored`.
+#[test]
+#[ignore = "network: fetches Online Retail II from the UCI Machine Learning Repository, about 45 MB"]
+fn the_retail_start_has_a_choropleth_beside_its_country_bar() {
+    let _config = datasets_into_scratch("retail_choropleth");
+    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
+    assert_retail_choropleth(start.protocol.as_ref().expect("it is a Protocol start"));
+}
+
+/// **A press on a backdrop country under the earthquake map's axis is the axis's.** The countries
+/// drawn behind the points answer no press, with no tip and no selection of their own, so a click
+/// where x's line reaches into the data area over Antarctica, with no earthquake under it, opens
+/// x's `range`, as it does over open sea.
+#[test]
+fn a_press_on_a_backdrop_country_under_the_axis_is_the_axis() {
+    use brightfield_shell::shelf::{ListTab, RANGE_ROW};
+    use brightfield_workbench::channel::ShelfChannel;
+    let _config = datasets_into_scratch("earthquake_axis_press");
+    let start = starts::find(starts::USGS_EARTHQUAKES).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("it is a Protocol start");
+    let mut win = Window::open(runner());
+    win.take_and_land(protocol);
+    let origin = win
+        .app
+        .composed_plot_rects()
+        .first()
+        .expect("the map drew")
+        .min;
+    let (shapes, axis, rect) = {
+        let doc = win.app.chart_doc();
+        assert!(doc.axis_targets_live, "fixture check: the axes are targets");
+        let map = &doc.composed.plots[0];
+        let shapes = map
+            .shapes
+            .clone()
+            .expect("fixture check: the map draws countries");
+        assert!(!shapes.tip, "fixture check: the backdrop has no tip");
+        (shapes, map.axes.x.expect("x drew an axis"), map.rect)
+    };
+    // Along x's line, 3 px inside the data area, a point over a country with no earthquake near.
+    let y = axis.line.y1 - 5.0 - 3.0;
+    let mut on_land = None;
+    let mut x = axis.line.x0 + 2.0;
+    while x < axis.line.x1 && on_land.is_none() {
+        let local = kurbo::Point::new(x, y);
+        if shapes
+            .row_at(&rect, kurbo::Point::new(rect.x + x, rect.y + y))
+            .is_some()
+        {
+            let at = origin + egui::vec2(local.x as f32, local.y as f32);
+            win.input(vec![egui::Event::PointerMoved(at)]);
+            win.settle();
+            if win.app.chart_doc().hover_readout.is_none() {
+                on_land = Some(at);
+            }
+        }
+        x += 4.0;
+    }
+    let at = on_land.expect("fixture check: Antarctica lies under x's line, away from the points");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    win.input(vec![button(true)]);
+    win.input(vec![button(false)]);
+    win.settle();
+    let open = win
+        .app
+        .protocol_model()
+        .column_list()
+        .and_then(|list| Some((list.channel(), list.tab(), list.setting_cursor()?.name)));
+    assert_eq!(
+        open,
+        Some((ShelfChannel::X, ListTab::Settings, RANGE_ROW)),
+        "a click on a backdrop country in x's line reach at {at:?}"
+    );
+}
+
+/// **The retail start's two columns end together**: the plots of its right-hand column, the bars
+/// and the map, are declared as tall in all as the hero beside them, so its first screen drawn at
+/// its own size has no column running past the other.
+#[test]
+fn the_retail_starts_two_columns_end_together() {
+    let start = starts::find(starts::ONLINE_RETAIL).expect("the shipped set has it");
+    let protocol = start.protocol.as_ref().expect("a shipped Protocol");
+    let (_, bytes) = protocol
+        .files
+        .iter()
+        .find(|(path, _)| *path == "panels/dashboard.yaml")
+        .expect("the start ships its panel");
+    let panel: serde_yaml::Value = serde_yaml::from_slice(bytes).expect("the panel parses");
+    let heights: Vec<u64> = panel["hconcat"]
+        .as_sequence()
+        .expect("two columns")
+        .iter()
+        .map(|column| {
+            column["vconcat"]
+                .as_sequence()
+                .expect("a column of plots")
+                .iter()
+                .map(|plot| {
+                    plot["height"]
+                        .as_u64()
+                        .expect("each plot declares its height")
+                })
+                .sum()
+        })
+        .collect();
+    assert_eq!(heights.len(), 2, "{heights:?}");
+    assert_eq!(heights[0], heights[1], "the columns' heights: {heights:?}");
 }

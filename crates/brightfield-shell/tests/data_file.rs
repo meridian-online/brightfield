@@ -157,7 +157,7 @@ impl Window {
             .expect("the grid pane's header band drew a layout switch")
             .states
             .iter()
-            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Columns)
+            .find(|(state, _)| *state == brightfield_shell::app::GridLayout::Charts)
             .expect("the switch offers a columns state")
             .1
             .center();
@@ -168,7 +168,7 @@ impl Window {
         self.settle();
         assert_eq!(
             self.app.grid_layout(),
-            brightfield_shell::app::GridLayout::Columns,
+            brightfield_shell::app::GridLayout::Charts,
             "the click at {at:?} did not throw the switch, so no tile past the \
              hero is on screen"
         );
@@ -484,6 +484,127 @@ fn a_one_category_table_opens_without_a_banner_over_its_picture() {
     );
 }
 
+/// A true/false column, a row id and a measure: the shape of the file whose
+/// first dashboard held a mark that drew nothing and a histogram of its ids.
+fn survivors_csv() -> String {
+    let mut out = String::from("id,survived,age\n");
+    for id in 1..=60_u32 {
+        let survived = id % 3 != 0;
+        let age = 18 + (id * 37) % 53;
+        out.push_str(&format!("{id},{survived},{age}\n"));
+    }
+    out
+}
+
+/// **A true/false column's ranking draws its bars.** DuckDB reads `true` and
+/// `false` as a `BOOLEAN`, the dashboard ranks it with a `barX`, and a boolean
+/// had no scale on a positional axis, so the mark's bars were missing and the
+/// window said *"y has no scale to be placed on"* over a dashboard its reader
+/// did not write.
+///
+/// Read at the window, as the one-category test above reads its banner, and
+/// then clicked: a bar that is on the page publishes its value, and the
+/// sibling tile's query takes it without losing the page.
+#[test]
+fn a_true_false_column_opens_as_a_ranking_that_draws() {
+    let dir = TempDir::new("true-false");
+    let path = dir.write("survivors.csv", &survivors_csv());
+
+    let opened = data_file::open(&path.to_string_lossy()).expect("the file opens");
+    let chosen: Vec<(&str, String)> = opened
+        .dashboard
+        .tiles()
+        .iter()
+        .map(|t| (t.column(), t.kind().to_string()))
+        .collect();
+    assert_eq!(
+        chosen,
+        vec![
+            ("survived", "ranked-category-bars".to_string()),
+            ("age", "binned-histogram".to_string()),
+        ]
+    );
+    drop(opened);
+
+    let mut win = Window::open();
+    win.settle();
+    let ctx = win.ctx.clone();
+    win.app.open_data_file(&ctx, &path.to_string_lossy());
+    win.settle();
+
+    let said = |win: &Window| -> Vec<String> {
+        win.app
+            .load_diagnostics()
+            .diagnostics
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert_eq!(
+        win.app.notifications().len(),
+        0,
+        "the dashboard Brightfield wrote holds a mark that drew nothing: {:?}",
+        said(&win)
+    );
+
+    // A quarter of the way down the data area is inside the first of the two
+    // bands; halfway down is the gap between them.
+    let drawn = win.app.composed_plot_rects()[0];
+    let l = &win.app.chart_doc().composed.plots[0].layout;
+    let x = l.plot_x_start() + (l.plot_x_end() - l.plot_x_start()) * 0.05;
+    let y = l.plot_y_start() + (l.plot_y_end() - l.plot_y_start()) * 0.25;
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = egui::pos2(drawn.left() + x as f32, drawn.top() + y as f32);
+    win.run(vec![vec![
+        egui::Event::PointerMoved(pos),
+        button_at(pos, true),
+    ]]);
+    win.run(vec![vec![button_at(pos, false)]]);
+    win.settle();
+
+    let held = win
+        .app
+        .chart_doc()
+        .selection_sql()
+        .expect("a click on a true/false bar commits a clause");
+    assert!(held.contains("survived"), "{held}");
+    assert_eq!(
+        win.app.chart_doc().composed.plots.len(),
+        2,
+        "clicking a true/false bar took a tile off the page: {held}"
+    );
+    assert_eq!(
+        win.app.notifications().len(),
+        0,
+        "the clause {held} drew a notification: {:?}",
+        said(&win)
+    );
+}
+
+/// **A row id gets no tile.** `id` runs 1 to 60, one to a row; its histogram
+/// is a flat block, and as the first column it would be the hero. The spec
+/// says why it was left out.
+#[test]
+fn a_column_that_numbers_the_rows_gets_no_tile() {
+    let dir = TempDir::new("row-id");
+    let path = dir.write("survivors.csv", &survivors_csv());
+
+    let data_file::OpenedFile { dashboard, .. } =
+        data_file::open(&path.to_string_lossy()).expect("the file opens");
+    let spec = dashboard.to_spec();
+    let left: Vec<(&str, &dashboard::Omission)> = dashboard
+        .omitted()
+        .iter()
+        .map(|o| (o.column.as_str(), &o.because))
+        .collect();
+    assert_eq!(left, vec![("id", &dashboard::Omission::NumbersRows)]);
+    assert!(
+        dashboard.tiles().iter().all(|t| t.column() != "id"),
+        "the row id was charted"
+    );
+    assert!(spec.contains("id: it numbers the rows"), "{spec}");
+}
+
 /// **Which chart documents carry the kind that chose their picture** —
 /// enumerated over the routes that open one, rather than swept.
 ///
@@ -674,9 +795,10 @@ fn three_columns_csv() -> String {
     for hour in 0..90 {
         let day = 1 + hour / 24;
         out.push_str(&format!(
-            "2026-01-{day:02} {:02}:00:00,{},{hour}\n",
+            "2026-01-{day:02} {:02}:00:00,{},{}\n",
             hour % 24,
             REGIONS[hour % REGIONS.len()],
+            hour * 3,
         ));
     }
     out
@@ -956,7 +1078,7 @@ fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
 const TWO_MEASURES_CSV: &str = "temp,power\n\
                                 1,4\n2,12\n3,7\n4,16\n5,9\n6,21\n\
                                 7,13\n8,18\n9,24\n10,11\n11,27\n12,19\n\
-                                13,33\n14,22\n15,38\n16,26\n17,41\n18,29\n";
+                                13,33\n14,22\n15,38\n16,26\n17,41\n20,29\n";
 
 /// **A brush on one tile filters every other tile, and not itself — and no
 /// tile's denominator moves.**
@@ -2088,7 +2210,7 @@ fn a_file_opened_after_another_draws_its_own_columns_on_its_first_frame() {
     let dir = TempDir::new("second-file-columns");
     let first = dir.write(
         "housing.csv",
-        "median_income,house_age\n1,10\n2,20\n3,30\n4,40\n5,50\n",
+        "median_income,house_age\n1,10\n2,20\n3,30\n5,40\n8,50\n",
     );
     let second = dir.write(
         "earthquakes.csv",

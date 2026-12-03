@@ -24,7 +24,9 @@
 //!   dest that reaches no other export becomes the terminal **Dataset**;
 //!   `finetype_validate` is a shield on its guarded edge, never a node.
 //! - **Status.** An asset whose `produced_by` step was skipped/failed is not
-//!   materialised — flagged, and not re-kinded to the Dataset sink. Its
+//!   materialised — flagged, and not re-kinded to the Dataset sink. One whose
+//!   step was skipped as current is in place instead: an earlier run made it
+//!   and it is still there, so it is not flagged. Its
 //!   `row_count` is whatever the record carries: arc measures the table a
 //!   step skipped as current left in place, so a skipped step's table has a
 //!   count, while one a failed step did not make is left uncounted. The `.json` is the authoritative complete step set; the
@@ -34,7 +36,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contract::{Asset, Contract, ContractAssetKind, Outcome, Step, StepKind, StepState};
+use crate::contract::{
+    Asset, Contract, ContractAssetKind, Outcome, SkipReason, Step, StepKind, StepState,
+};
 use crate::graph::{
     AssetGraph, AssetId, AssetKind, AssetNode, Edge, Seam, SeamKind, StepId, EXPORT_OP, GATE_OP,
 };
@@ -110,7 +114,7 @@ pub struct StepView {
 
 /// A recorded number of seconds as whole milliseconds: `None` for a missing,
 /// negative or non-finite value, which no timing can be drawn from.
-fn millis(seconds: Option<f64>) -> Option<u64> {
+pub(crate) fn millis(seconds: Option<f64>) -> Option<u64> {
     let seconds = seconds.filter(|s| s.is_finite() && *s >= 0.0)?;
     // A value past what a u64 of milliseconds holds saturates, and the
     // timings that add these saturate too.
@@ -128,10 +132,14 @@ pub struct AssetMeta {
     /// step skipped as current left in place is measured, so it has a count
     /// though `materialized` is `false`.
     pub row_count: Option<u64>,
-    /// `true` when the asset was actually produced: its producing step
-    /// succeeded (or it is an external input). A skipped/failed producer leaves
-    /// this `false` even though the node still shows in the lineage.
+    /// `true` when the run wrote the asset: its producing step succeeded (or
+    /// it is an external input). A skipped/failed producer leaves this `false`
+    /// even though the node still shows in the lineage.
     pub materialized: bool,
+    /// `true` when the run left the asset as an earlier run made it: its
+    /// producing step was skipped for a reason that proves the data current.
+    /// Such an asset is there though `materialized` is `false`.
+    pub in_place: bool,
     /// Size in bytes, when measured.
     pub bytes: Option<u64>,
     /// Content hash, when computed.
@@ -158,13 +166,11 @@ pub struct ContractView {
 
 impl StepView {
     /// The typed form of the recorded skip reason — see
-    /// [`SkipReason`](crate::contract::SkipReason). `None` when the step was
+    /// [`SkipReason`]. `None` when the step was
     /// not skipped (or the reason is deferred).
     #[must_use]
-    pub fn skip_reason_kind(&self) -> Option<crate::contract::SkipReason> {
-        self.skip_reason
-            .as_deref()
-            .map(crate::contract::SkipReason::parse)
+    pub fn skip_reason_kind(&self) -> Option<SkipReason> {
+        self.skip_reason.as_deref().map(SkipReason::parse)
     }
 
     /// The seam's execution-status tint: the live stream state wins when the
@@ -406,15 +412,26 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         }
         // Producer status: materialised only when the producing step succeeded
         // (or there is no producer — an external input). A skipped/failed
-        // producer leaves the asset unmaterialised, flagged, and out of the
-        // Dataset re-kind below.
-        let producer_state = asset
+        // producer leaves the asset unmaterialised and out of the Dataset
+        // re-kind below, and flagged unless the skip left it in place.
+        let producer = asset
             .produced_by
             .as_deref()
-            .and_then(|p| step_by_name.get(p))
-            .map(|s| s.status.state);
+            .and_then(|p| step_by_name.get(p));
+        let producer_state = producer.map(|s| s.status.state);
         let materialized = !matches!(producer_state, Some(StepState::Skipped | StepState::Failed));
+        // A step skipped as current left what an earlier run made, so its
+        // asset is there and has nothing to report. A skip whose reason proves
+        // nothing is not taken as that.
+        let in_place = producer.is_some_and(|step| {
+            step.status.state == StepState::Skipped
+                && step
+                    .status
+                    .skip_reason_kind()
+                    .is_some_and(SkipReason::proves_fresh)
+        });
         let issue = match producer_state {
+            _ if in_place => None,
             Some(StepState::Skipped) => Some(format!(
                 "not materialised: step {} skipped",
                 asset.produced_by.as_deref().unwrap_or("?")
@@ -441,6 +458,7 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
             AssetMeta {
                 row_count: asset.row_count,
                 materialized,
+                in_place,
                 bytes: asset.bytes,
                 content_hash: asset.content_hash.clone(),
             },
@@ -457,6 +475,13 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                 index,
                 kind: seam_kind(step),
                 gate: step.op_name() == Some(GATE_OP),
+                description: step
+                    .narrative
+                    .as_ref()
+                    .and_then(|n| n.doc.as_deref())
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string),
             },
         );
     }
@@ -816,6 +841,30 @@ mod tests {
                   "assets": [{assets}], "steps": [{steps}] }}"#
         );
         parse_contract(json.as_bytes()).expect("chain contract parses")
+    }
+
+    /// A run record read alone gives each step's reason from its
+    /// `narrative.doc`, trimmed; a blank doc, or none, is no reason.
+    #[test]
+    fn a_records_narrative_doc_is_the_steps_reason() {
+        let mut contract = chain_contract();
+        let doc = |text: &str| {
+            Some(crate::contract::Narrative {
+                label: None,
+                stage: None,
+                doc: Some(text.to_string()),
+            })
+        };
+        contract.steps[0].narrative = doc("  So the chart reads typed numbers  ");
+        contract.steps[1].narrative = doc("   ");
+        let view = build_contract_view(&contract);
+        let reason = |step: &str| view.graph.seams[step].description.clone();
+        assert_eq!(
+            reason("s1").as_deref(),
+            Some("So the chart reads typed numbers")
+        );
+        assert_eq!(reason("s2"), None);
+        assert_eq!(reason("s3"), None);
     }
 
     /// The content fingerprint is deterministic across identical views,

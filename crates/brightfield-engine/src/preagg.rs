@@ -38,7 +38,8 @@ use brightfield_spec::analysis::{plot_node_path, ComponentPath};
 use brightfield_spec::ast::ParamNode;
 use brightfield_sql::cube;
 use brightfield_sql::emit::{
-    emit_query, interpolate_sql, lower_mark_plan, mark_selection_name, plan_for_mark,
+    emit_query_keyed, interpolate_sql, lower_mark_plan_keyed, mark_selection_name,
+    plan_for_mark_keyed,
 };
 use brightfield_sql::ir::{Predicate, SelectionPredicate, SelectionResolution};
 
@@ -167,6 +168,19 @@ impl Session {
     /// Every early return leaves the affected marks WITHOUT a serve, which
     /// means the dispatch runs the direct query — the transparent fallback.
     pub(crate) fn preagg_prepare(&mut self, name: &str, contributor: &ComponentPath) {
+        self.preagg_prepare_for(name, contributor, None);
+    }
+
+    /// Derive / refresh cube serves scoped to `only_marks` when `Some`. Stale
+    /// serves for subscribers are cleared without building cubes for excluded
+    /// marks, and upfront cube pre-builds are skipped when active targets exceed
+    /// [`CUBE_CAP`] so earlier TEMP tables are not evicted before execution.
+    pub(crate) fn preagg_prepare_for(
+        &mut self,
+        name: &str,
+        contributor: &ComponentPath,
+        only_marks: Option<&HashSet<usize>>,
+    ) {
         if self.preagg.disabled {
             return;
         }
@@ -178,6 +192,14 @@ impl Session {
         // the previous state; they are re-registered below when still derivable.
         for idx in &marks {
             self.preagg.serves.remove(idx);
+        }
+
+        let target_marks: Vec<usize> = match only_marks {
+            Some(only) => marks.into_iter().filter(|idx| only.contains(idx)).collect(),
+            None => marks,
+        };
+        if target_marks.is_empty() || (only_marks.is_some() && target_marks.len() > CUBE_CAP) {
+            return;
         }
 
         let Some(entries) = self.selection_state.get(name) else {
@@ -196,7 +218,7 @@ impl Session {
             _ => return,
         };
 
-        for idx in marks {
+        for idx in target_marks {
             if let Some(serve) =
                 self.preagg_prepare_one(idx, name, contributor, &entries, resolution, &active)
             {
@@ -270,7 +292,7 @@ impl Session {
         };
 
         // Derive from the mark's pre-selection plan.
-        let (plan, _) = lower_mark_plan(&self.spec, mark_index).ok()?;
+        let (plan, _) = lower_mark_plan_keyed(&self.spec, mark_index, &self.geometry_keys).ok()?;
         let derivation = cube::derive_cube(&plan, active, rest.as_ref())?;
 
         // The exact direct SQL the dispatch will execute for this mark under
@@ -288,9 +310,17 @@ impl Session {
         } else {
             Some(selections.as_slice())
         };
-        let direct_sql = emit_query(&self.spec, mark_index, params_ref, selections_ref)
-            .ok()?
-            .sql;
+        let direct_sql = emit_query_keyed(
+            &self.spec,
+            mark_index,
+            params_ref,
+            selections_ref,
+            &[],
+            None,
+            &self.geometry_keys,
+        )
+        .ok()?
+        .sql;
 
         self.preagg_finish_serve(derivation, direct_sql)
     }
@@ -361,7 +391,14 @@ impl Session {
         // clause has to be REMOVED from the base and re-expressed as a
         // dimension. Here the extent is not in this plan at all — the pass adds
         // it afterwards — so there is nothing to remove.)
-        let plan = plan_for_mark(&self.spec, mark_index, selections_ref, self.sample).ok()?;
+        let plan = plan_for_mark_keyed(
+            &self.spec,
+            mark_index,
+            selections_ref,
+            self.sample,
+            &self.geometry_keys,
+        )
+        .ok()?;
         let mut clauses = pass.cube_active_clauses(&plan)?;
         let active = if clauses.len() == 1 {
             clauses.remove(0)

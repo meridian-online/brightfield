@@ -501,6 +501,9 @@ pub struct StripDrawn {
     /// so a name that would reach under it is dropped by the rule the control
     /// already imposes.
     pub summary: Option<egui::Rect>,
+    /// Where the trailing keycap drew, on a strip that was given one — see
+    /// [`Trailing::keycap`].
+    pub keycap: Option<egui::Rect>,
     /// Where the trailing action drew, on a strip that was given one — see
     /// [`StripAction`].
     pub action: Option<egui::Rect>,
@@ -530,15 +533,21 @@ pub struct StripDrawn {
 
 /// What a strip carries at its trailing end, left of its collapse control.
 ///
-/// Two things, both optional and both the caller's answer rather than this
-/// file's: a line of the rail's own content, and a verb that changes what that
-/// line says. `Trailing::default()` is a strip with neither, which is what
-/// the navigator and inspector rails draw.
+/// Three things, each optional and each the caller's answer rather than this
+/// file's: a line of the rail's own content, the key that opens and closes
+/// the rail, and a verb that changes what that line says.
+/// The navigator and inspector rails draw `Trailing::default()`, a strip with
+/// no summary, keycap or action.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Trailing<'a> {
     /// A line of the rail's own content, drawn in muted ink against the
     /// trailing end.
     pub summary: Option<&'a str>,
+    /// The key that opens and closes the rail, as its keycap reads, drawn as a
+    /// key chip after [`Self::summary`] and against the collapse control it
+    /// stands for. The caller passes one only where the key acts now, so a
+    /// keycap on the strip is always a key that works.
+    pub keycap: Option<&'a str>,
     /// A verb drawn as a control immediately before [`Self::summary`].
     pub action: Option<StripAction<'a>>,
 }
@@ -617,31 +626,18 @@ pub fn rail_selector(
 /// the strip at the head of that rect, and the rest of the rect in the
 /// strip's own fill.
 ///
-/// The rect is taller because the arrangement says so. The ledger rail
-/// declares `rail_selector_height() + status_rail_height()`, and the second
-/// term is clearance: the status rail floats over the window's bottom edge as
-/// an `egui::Area`, so a strip that ended at the top of that band was drawn,
-/// recorded and unclickable. What that clearance *looks like* is this
-/// function's question, and painting it with the strip's own
-/// `tabs.bar_background` is the answer — the region's frame fills the whole
-/// collapsed rect with the panel fill, so a strip that painted only its own
-/// head left the clearance as a second, different fill under it and the
-/// collapsed rail read as a strip sitting on a slab.
-///
 /// The same shape [`rail_stub`] already has on the other axis: a collapsed
-/// side rail's stub covers the whole of the rect it was given, which is why
-/// this showed on the ledger and not on the two side rails.
+/// side rail's stub covers the whole of the rect it was given. When the
+/// collapsed rect equals [`rail_selector_height`], this paints the strip alone;
+/// when a taller rect is handed in, the space below the strip takes the strip's
+/// own `tabs.bar_background` rather than showing the region's panel fill under
+/// it.
 ///
 /// **The strip keeps its rule here, as it does open.** The rule is the line-tab
 /// strip's own — the words stand on it and the open name's bar sits over it —
 /// and not a division between the strip and a pane, so a collapsed strip that
-/// dropped it would stop reading as tabs. The clearance below is in the strip's
+/// dropped it would stop reading as tabs. The space below is in the strip's
 /// own fill, so the rule is the one line on that fill.
-///
-/// Takes the whole collapsed rect rather than a pre-split strip, so where the
-/// strip sits inside it is decided here rather than at the call site — the
-/// clearance is below the strip and not above it because the strip has to be
-/// out of the floating band to be clickable.
 pub fn collapsed_rail(
     ui: &mut egui::Ui,
     rect: egui::Rect,
@@ -700,6 +696,20 @@ fn strip(
         controls.push(NamedControl::hovered(square, collapse.hint));
         room.max.x = square.left();
     }
+
+    // The keycap, against the control it opens and closes, so the key reads as
+    // the control's and the summary stays the line's last word before it.
+    let keycap = trailing.keycap.map(|key| {
+        let mut chip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("rail-keycap", rect.min.x as i32, rect.min.y as i32))
+                .max_rect(room.shrink2(egui::vec2(spacing::SPACE_4, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let drawn = meridian_egui::key_chip(&mut chip_ui, key).rect;
+        room.max.x = drawn.left() - spacing::SPACE_4;
+        drawn
+    });
 
     // The summary, against the trailing end of what the control left. Muted
     // ink and the same face as the names: it is what the rail is about rather
@@ -805,6 +815,7 @@ fn strip(
         names: drawn,
         control,
         summary,
+        keycap,
         action,
         acted,
         picked,
@@ -925,6 +936,7 @@ pub fn rail_stub(
         names: Vec::new(),
         control: Some(square),
         summary: None,
+        keycap: None,
         action: None,
         acted: false,
         picked: None,
@@ -1128,6 +1140,8 @@ pub struct HeaderDrawn {
     /// Each crumb the header drew, by its label and where it landed, most
     /// general first. Empty when the header drew the title instead.
     pub crumbs: Vec<(String, egui::Rect)>,
+    /// Where the title was drawn, when the header drew it in place of crumbs.
+    pub title: Option<egui::Rect>,
     /// The linked crumb, where it was drawn and whether it was clicked.
     pub crumb_link: Option<(egui::Rect, bool)>,
     /// Where the activity switcher was drawn, when it was.
@@ -1139,6 +1153,24 @@ pub struct HeaderDrawn {
     pub activity: Option<Verb>,
     /// Where the size note was drawn, when it was.
     pub size_note: Option<egui::Rect>,
+    /// Where the stale state note was drawn beside the table name, when it was.
+    pub state_note: Option<egui::Rect>,
+}
+
+impl HeaderDrawn {
+    /// Where the header's leading end stops: the right edge of the furthest of
+    /// its title or crumbs, its state note, and its switcher. A note drawn into
+    /// the rest of the band starts right of this, so it lands on none of them.
+    #[must_use]
+    pub fn leading_end(&self) -> Option<f32> {
+        self.title
+            .into_iter()
+            .chain(self.state_note)
+            .chain(self.switcher)
+            .chain(self.crumbs.iter().map(|(_, rect)| *rect))
+            .map(|rect| rect.right())
+            .reduce(f32::max)
+    }
 }
 
 /// The pane header: icon, then the breadcrumb (or the title when there is no
@@ -1210,23 +1242,51 @@ fn header_band(ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject, mode: Mod
         .width()
     });
 
+    let state_galley = subject.state_note.as_ref().map(|(words, tone)| {
+        let color = tone_colour(*tone, mode);
+        let galley = ui.painter().layout_no_wrap(
+            words.clone(),
+            egui::FontId::monospace(typography::UI_SIZE - 1.0),
+            color,
+        );
+        (galley, color)
+    });
+    let state_reserved = state_galley
+        .as_ref()
+        .map_or(0.0, |(g, _)| g.size().x + spacing::SPACE_3);
+
     if subject.breadcrumb.is_empty() {
         let galley =
             ui.painter()
                 .layout_no_wrap(subject.title.clone(), ui_font(), colour(sem.text.primary));
-        let width = galley.size().x;
-        ui.painter().galley(
-            egui::pos2(x, rect.center().y - galley.size().y / 2.0),
-            galley,
-            colour(sem.text.primary),
-        );
-        x += width;
+        let size = galley.size();
+        let at = egui::pos2(x, rect.center().y - size.y / 2.0);
+        ui.painter().galley(at, galley, colour(sem.text.primary));
+        drawn.title = Some(egui::Rect::from_min_size(at, size));
+        x += size.x;
     } else {
-        // The crumbs take what the switcher leaves: it is measured first, in
-        // a pass that paints and senses nothing, and the crumb that would
-        // run into it is cut short with an ellipsis.
-        let limit = right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4);
+        // The crumbs take what the switcher, state note and any trailing controls
+        // leave: the switcher is measured first, in a pass that paints and
+        // senses nothing, and the crumb that would run into them is cut short
+        // with an ellipsis while still keeping a readable stub.
+        let trailing_reserve = f32::from(subject.trailing_reserve);
+        let normal_limit =
+            right_edge - switcher_width.map_or(0.0, |w| w + spacing::SPACE_4) - state_reserved;
+        let limit =
+            (normal_limit - trailing_reserve).max((x + spacing::SPACE_4 * 2.0).min(normal_limit));
         x = header_crumbs(ui, rect, x, limit, &subject.breadcrumb, mode, &mut drawn);
+    }
+
+    let switcher_reserved = switcher_width.map_or(0.0, |w| w + spacing::SPACE_4);
+    if let Some((galley, color)) = state_galley {
+        let size = galley.size();
+        let start = x + spacing::SPACE_3;
+        if start + size.x <= right_edge - f32::from(subject.trailing_reserve) - switcher_reserved {
+            let at = egui::pos2(start, rect.center().y - size.y / 2.0);
+            ui.painter().galley(at, galley, color);
+            drawn.state_note = Some(egui::Rect::from_min_size(at, size));
+            x = start + size.x;
+        }
     }
 
     let right = right_edge;
@@ -1819,7 +1879,7 @@ fn toolbar_button_at(
     (response.rect, response.clicked().then_some(entry.verb))
 }
 
-/// What a status rail did this frame.
+/// What the status band did this frame.
 ///
 /// `Eq` is gone from the derive because [`StatusDrawn::rect`] is a rect and a
 /// rect is floats. Nothing compared two of these for equality; every reader
@@ -1830,15 +1890,7 @@ pub struct StatusDrawn {
     pub drawn: Vec<&'static str>,
     /// The verbs the user activated by dismissing an entry.
     pub dismissed: Vec<Verb>,
-    /// The band's rect in window space, or `None` on a frame where the rail
-    /// had no line to draw.
-    ///
-    /// Reported for the reason every other region's rect is recorded: a
-    /// region whose drawn extent nothing reads is a region whose declared
-    /// extent nothing holds. The shell records this under the status band's
-    /// [`RegionId`](crate::arrangement::RegionId), and
-    /// `every_regions_drawn_extent_is_the_one_it_declares` compares it with
-    /// the `Extent::Overlay` the arrangement declares.
+    /// The band's rect in window space.
     pub rect: Option<egui::Rect>,
     /// Each entry a click dismisses, by the hover text that says so and the
     /// rect its line landed in. An entry with no dismissal is a readout and is
@@ -1846,141 +1898,354 @@ pub struct StatusDrawn {
     pub controls: Vec<NamedControl>,
 }
 
-/// The height [`status_rail_overlay`] gives the rail's band, in logical
-/// points — the window bar rung: the grid row plus a breath above and below,
-/// the same arithmetic the shell's top and hint bars use for theirs.
+/// What sits in the middle of the status band, between its leading and trailing
+/// entries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusCentre<'a> {
+    /// Nothing in the middle.
+    #[default]
+    None,
+    /// A surface's key grammar, such as the asset graph's motion keys.
+    Grammar(&'a str),
+    /// A command's key, taught after a pointer use.
+    Teaching {
+        /// The command's label.
+        command: &'a str,
+        /// The keystroke that runs it.
+        keystroke: &'a str,
+    },
+}
+
+/// The height of the status band, in logical points — the window bar rung:
+/// the grid row plus a breath above and below, matching the title band.
 #[must_use]
 pub const fn status_rail_height() -> f32 {
     spacing::ROW_GRID + 2.0 * spacing::SPACE_2
 }
 
-/// The status rail, floated over the window's bottom edge.
-///
-/// An anchored foreground layer rather than a bottom panel, and the
-/// difference is the point: the rail **draws nothing when it has nothing to
-/// say** — which is most frames — so a standing band would spend a bar's
-/// height of every window reserving room for silence, move the window
-/// arithmetic of every view, and re-baseline every pixel test. Floating, it
-/// costs nothing until a line exists, exactly as the notification layers do.
-///
-/// `.fade_in(false)`: `egui::Area` fades a *newly-visible* layer in over
-/// `Style::animation_time` by default (120 ms here — `meridian_design`'s
-/// theme sets it below egui's stock 200 ms, see `theme.rs`), which is right
-/// for a toast or a modal announcing itself but wrong for a status line
-/// reporting a fact that was already true the frame before: a fact does not
-/// need to announce its own arrival. Without this, two headless captures of
-/// the identical idle state, captured after a different number of settled
-/// frames, show the rail at two different opacities —
-/// which is real: `RawInput::time` is `None` across this workspace's
-/// capture paths, so egui advances its clock by `predicted_dt` each frame either
-/// way, and a two-frame capture and a four-frame capture land at different
-/// points on the same 120 ms curve. Disabling the fade removes the curve
-/// rather than out-waiting it.
-///
-/// `.sense(Sense::hover())`: an anchored `egui::Area` still registers a move
-/// widget over its whole rect, and one that is not movable senses a *click*
-/// there, to raise the layer — so the band read as one unnamed control the
-/// width of the window. A hover sense changes that one widget's sense and
-/// leaves the layer's own state as it was, which is why it is preferred to
-/// `.interactable(false)`: that also drops the layer from
-/// `Context::layer_id_at`, which `Context::is_pointer_over_egui` reads, while
-/// on egui 0.35 it clears the click no more than this does.
-/// `the_status_rails_band_is_not_a_control_and_its_line_still_is` holds the
-/// band click-free and the dismissable line still named and still taken.
-///
-/// Drawn *here* rather than by the shell because this file is where every
-/// pixel of workbench chrome is painted — a shell hand-placing an
-/// `egui::Area` around the rail would be the first line of a second drawing
-/// file.
-///
-/// `extent` is the band's height, handed in by the caller rather than taken
-/// from [`status_rail_height`] here. The two are the same number today — the
-/// shipped arrangement declares `Extent::Overlay(status_rail_height())` — and
-/// that is the point: a draw path that calls the measure itself is a second
-/// spelling of it, and a second spelling is what stops the declaration from
-/// being the thing the screen follows. The shell reads the region and passes
-/// what it says.
-pub fn status_rail_overlay(
+/// The per-context clock record for [`HideAffordance::Transient`] entries.
+#[derive(Clone, Default)]
+struct TransientClock {
+    first_seen: std::collections::HashMap<(&'static str, String), f64>,
+}
+
+const TRANSIENT_CLOCK_ID: &str = "workbench-status-transient";
+
+/// Clear any active [`HideAffordance::Transient`] timer for entries carrying
+/// `id`, so a repeated event with the same text starts a fresh lifetime.
+pub fn reset_status_transient(ctx: &egui::Context, id: &'static str) {
+    ctx.data_mut(|data| {
+        let clock =
+            data.get_temp_mut_or_default::<TransientClock>(egui::Id::new(TRANSIENT_CLOCK_ID));
+        clock.first_seen.retain(|(entry_id, _), _| *entry_id != id);
+    });
+}
+
+/// Filter `entries` against [`HideAffordance::Transient`], tracking each
+/// transient entry's arrival time in `ctx`'s memory and scheduling a repaint
+/// when the soonest live one expires.
+fn live_status_entries<'a>(
     ctx: &egui::Context,
+    entries: &'a [StatusEntry],
+) -> Vec<&'a StatusEntry> {
+    let now = ctx.input(|i| i.time);
+    let present: std::collections::HashSet<(&'static str, String)> = entries
+        .iter()
+        .filter(|e| matches!(e.hide, HideAffordance::Transient { .. }))
+        .map(|e| (e.id, e.text.clone()))
+        .collect();
+
+    let id = egui::Id::new(TRANSIENT_CLOCK_ID);
+    let (live_flags, min_remaining) = ctx.data_mut(|data| {
+        let clock = data.get_temp_mut_or_default::<TransientClock>(id);
+        clock.first_seen.retain(|k, _| present.contains(k));
+
+        let mut flags = Vec::with_capacity(entries.len());
+        let mut soonest: Option<f64> = None;
+        for entry in entries {
+            let keep = match entry.hide {
+                HideAffordance::Transient { ms } => {
+                    let key = (entry.id, entry.text.clone());
+                    let first = clock.first_seen.entry(key).or_insert(now);
+                    if now < *first {
+                        *first = now;
+                    }
+                    let limit = f64::from(ms) / 1000.0;
+                    let elapsed = now - *first;
+                    if elapsed < limit {
+                        let remaining = limit - elapsed;
+                        soonest = Some(soonest.map_or(remaining, |r| r.min(remaining)));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                HideAffordance::Verb(_) | HideAffordance::WithRail => true,
+            };
+            flags.push(keep);
+        }
+        (flags, soonest)
+    });
+
+    if let Some(remaining) = min_remaining {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+    }
+
+    entries
+        .iter()
+        .zip(live_flags)
+        .filter_map(|(entry, keep)| keep.then_some(entry))
+        .collect()
+}
+
+/// The status band: leading entries at the left, an optional centre line
+/// (a surface's key grammar or a taught command key), and trailing entries at
+/// the right.
+///
+/// Drawn inside a fixed bottom `Panel` framed with [`band_frame`]. Enforces
+/// [`HideAffordance::Transient`] by dropping entries whose lifetime has
+/// elapsed and requesting a repaint for the next expiry.
+pub fn status_band(
+    ui: &mut egui::Ui,
     entries: &[StatusEntry],
-    extent: f32,
+    centre: StatusCentre<'_>,
     mode: Mode,
 ) -> StatusDrawn {
-    if entries.is_empty() {
-        return StatusDrawn::default();
-    }
-    let screen = ctx.content_rect();
     let mut out = StatusDrawn::default();
-    egui::Area::new(egui::Id::new("workbench-status-rail"))
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::ZERO)
-        .order(egui::Order::Foreground)
-        .fade_in(false)
-        .sense(egui::Sense::hover())
-        .show(ctx, |ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(screen.width(), extent), egui::Sense::hover());
-            let mut band = ui.new_child(
+    let rect = ui.max_rect();
+    out.rect = Some(rect);
+
+    let live = live_status_entries(ui.ctx(), entries);
+    let mut left_end = rect.left();
+    let mut right_start = rect.right();
+
+    // Draw trailing entries first so the right-end count and engine state keep
+    // their space even in a narrow window; append their drawn records after
+    // leading entries so `StatusDrawn::drawn` keeps leading-then-trailing order.
+    let trailing: Vec<&StatusEntry> = live
+        .iter()
+        .copied()
+        .filter(|e| e.side == StatusSide::Trailing)
+        .collect();
+    let mut trailing_out = StatusDrawn::default();
+    if !trailing.is_empty() {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        child.shrink_clip_rect(rect);
+        child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
+        for entry in trailing.iter().rev() {
+            let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut trailing_out);
+            right_start = right_start.min(drawn_rect.left());
+        }
+    }
+
+    let leading: Vec<&StatusEntry> = live
+        .iter()
+        .copied()
+        .filter(|e| e.side == StatusSide::Leading)
+        .collect();
+    if !leading.is_empty() {
+        let leading_right = if right_start < rect.right() {
+            (right_start - spacing::SPACE_3).max(rect.left())
+        } else {
+            rect.right()
+        };
+        let leading_rect =
+            egui::Rect::from_min_max(rect.min, egui::pos2(leading_right, rect.bottom()));
+        if leading_rect.width() > 0.0 {
+            let mut child = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(rect)
+                    .max_rect(leading_rect)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            out = status_rail(&mut band, entries, mode);
-            out.rect = Some(rect);
-        });
+            child.shrink_clip_rect(leading_rect);
+            child.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
+            for entry in leading {
+                let drawn_rect = draw_status_entry(&mut child, entry, mode, &mut out);
+                left_end = left_end.max(drawn_rect.right().min(leading_right));
+            }
+        }
+    }
+
+    out.drawn.extend(trailing_out.drawn);
+    out.dismissed.extend(trailing_out.dismissed);
+    out.controls.extend(trailing_out.controls);
+
+    let avail_left = if left_end > rect.left() {
+        left_end + spacing::SPACE_3
+    } else {
+        rect.left()
+    };
+    let avail_right = if right_start < rect.right() {
+        right_start - spacing::SPACE_3
+    } else {
+        rect.right()
+    };
+    if avail_right > avail_left {
+        draw_status_centre(ui, rect, avail_left, avail_right, centre, mode);
+    }
+
     out
 }
 
-/// The status rail: leading entries at the left, trailing at the right.
-pub fn status_rail(ui: &mut egui::Ui, entries: &[StatusEntry], mode: Mode) -> StatusDrawn {
-    let mut out = StatusDrawn::default();
-    let rect = ui.max_rect();
-    // The band this rail paints is the status region's declared frame, read
-    // from the one function that resolves it rather than assembled here from
-    // a token and a radius. The declaration is what a reader asking "what
-    // does this region look like" finds; a second spelling in the draw path
-    // is what would make that answer wrong.
-    let frame = overlay_frame(mode);
-    ui.painter()
-        .rect_filled(rect, frame.corner_radius, frame.fill);
+#[derive(Clone, Default)]
+struct TeachingWidthCache {
+    last: Option<(String, String, f32)>,
+}
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = spacing::CONTROL_GAP;
-        for entry in entries.iter().filter(|e| e.side == StatusSide::Leading) {
-            draw_status_entry(ui, entry, mode, &mut out);
+const TEACHING_WIDTH_CACHE_ID: &str = "workbench-status-teaching-width";
+
+fn draw_status_centre(
+    ui: &mut egui::Ui,
+    band: egui::Rect,
+    avail_left: f32,
+    avail_right: f32,
+    centre: StatusCentre<'_>,
+    mode: Mode,
+) {
+    let sem = semantic(mode.is_dark());
+    let (text, font, color) = match centre {
+        StatusCentre::None => return,
+        StatusCentre::Grammar(line) => (
+            line.to_string(),
+            egui::TextStyle::Small.resolve(ui.style()),
+            colour(sem.text.muted),
+        ),
+        StatusCentre::Teaching { command, keystroke } => {
+            draw_status_teaching(ui, band, avail_left, avail_right, command, keystroke);
+            return;
         }
-        let trailing: Vec<&StatusEntry> = entries
-            .iter()
-            .filter(|e| e.side == StatusSide::Trailing)
-            .collect();
-        if !trailing.is_empty() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for entry in trailing.iter().rev() {
-                    draw_status_entry(ui, entry, mode, &mut out);
-                }
-            });
-        }
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font.clone(), color);
+    let width = galley.size().x;
+    let avail_width = avail_right - avail_left;
+    let left = if width <= avail_width {
+        let ideal = band.center().x - width * 0.5;
+        ideal.clamp(avail_left, avail_right - width)
+    } else {
+        avail_left
+    };
+    let slot = egui::Rect::from_min_max(
+        egui::pos2(left, band.top()),
+        egui::pos2((left + width).min(avail_right), band.bottom()),
+    );
+    let clip = egui::Rect::from_min_max(
+        egui::pos2(avail_left, band.top()),
+        egui::pos2(avail_right, band.bottom()),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(slot)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.shrink_clip_rect(clip);
+    child.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).truncate());
+}
+
+/// Draw [`meridian_egui::teaching_message`] centred on `band` within
+/// `[avail_left, avail_right]`, caching the measured width so subsequent passes
+/// place it at the exact centre without duplicating its width math.
+fn draw_status_teaching(
+    ui: &mut egui::Ui,
+    band: egui::Rect,
+    avail_left: f32,
+    avail_right: f32,
+    command: &str,
+    keystroke: &str,
+) {
+    let avail_width = avail_right - avail_left;
+    let clip = egui::Rect::from_min_max(
+        egui::pos2(avail_left, band.top()),
+        egui::pos2(avail_right, band.bottom()),
+    );
+    let top = band.center().y - spacing::ROW_GRID * 0.5;
+    let cached = ui.ctx().data(|data| {
+        data.get_temp::<TeachingWidthCache>(egui::Id::new(TEACHING_WIDTH_CACHE_ID))
+            .and_then(|c| c.last)
+            .filter(|(c, k, _)| c == command && k == keystroke)
+            .map(|(_, _, w)| w)
     });
-    out
+    let (slot, layout) = if let Some(width) = cached {
+        let left = if width <= avail_width {
+            let ideal = band.center().x - width * 0.5;
+            ideal.clamp(avail_left, avail_right - width)
+        } else {
+            avail_left
+        };
+        (
+            egui::Rect::from_min_max(
+                egui::pos2(left, top),
+                egui::pos2((left + width).min(avail_right), top + spacing::ROW_GRID),
+            ),
+            egui::Layout::left_to_right(egui::Align::Center),
+        )
+    } else {
+        (
+            egui::Rect::from_min_max(
+                egui::pos2(avail_left, top),
+                egui::pos2(avail_right, top + spacing::ROW_GRID),
+            ),
+            egui::Layout::top_down(egui::Align::Center),
+        )
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(layout));
+    child.shrink_clip_rect(clip);
+    let response = meridian_egui::teaching_message(&mut child, command, keystroke);
+    let width = response.rect.width();
+    if cached.is_none_or(|w| (w - width).abs() > 0.5) {
+        ui.ctx().data_mut(|data| {
+            let cache = data.get_temp_mut_or_default::<TeachingWidthCache>(egui::Id::new(
+                TEACHING_WIDTH_CACHE_ID,
+            ));
+            cache.last = Some((command.to_string(), keystroke.to_string(), width));
+        });
+        let ideal_left = if width <= avail_width {
+            (band.center().x - width * 0.5).clamp(avail_left, avail_right - width)
+        } else {
+            avail_left
+        };
+        if (response.rect.left() - ideal_left).abs() > 0.5 {
+            ui.ctx().request_discard("centre teaching message");
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 /// The registry's verb a status entry can carry to take back what it names.
 const UNDO_VERB: &str = "undo";
+/// The registry's verb a status entry can carry to promote a brushed selection
+/// into the grid's `where` filter.
+const KEEP_SELECTION_AS_FILTER_VERB: &str = "keep-selection-as-filter";
 
-fn draw_status_entry(ui: &mut egui::Ui, entry: &StatusEntry, mode: Mode, out: &mut StatusDrawn) {
+fn draw_status_entry(
+    ui: &mut egui::Ui,
+    entry: &StatusEntry,
+    mode: Mode,
+    out: &mut StatusDrawn,
+) -> egui::Rect {
     out.drawn.push(entry.id);
-    let label = ui.label(
-        egui::RichText::new(&entry.text)
-            .font(ui_font())
-            .color(tone_colour(entry.tone, mode)),
+    let label = ui.add(
+        egui::Label::new(
+            egui::RichText::new(&entry.text)
+                .font(ui_font())
+                .color(tone_colour(entry.tone, mode)),
+        )
+        .extend(),
     );
     if let HideAffordance::Verb(verb) = entry.hide {
         // A dismissable entry says so by being clickable, and the keystroke
         // that also clears it comes from the registry. The word is what a
-        // click does: an entry that names an edit takes the edit back.
-        let word = if verb.as_str() == UNDO_VERB {
-            "undo"
-        } else {
-            "dismiss"
+        // click does: an entry that names an edit takes the edit back, and
+        // promoting a brush keeps it as the grid's filter.
+        let word = match verb.as_str() {
+            UNDO_VERB => "undo",
+            KEEP_SELECTION_AS_FILTER_VERB => "keep as filter",
+            _ => "dismiss",
         };
         let hint = verb
             .keys()
@@ -1995,6 +2260,7 @@ fn draw_status_entry(ui: &mut egui::Ui, entry: &StatusEntry, mode: Mode, out: &m
             out.dismissed.push(verb);
         }
     }
+    label.rect
 }
 
 // ---------------------------------------------------------------------------

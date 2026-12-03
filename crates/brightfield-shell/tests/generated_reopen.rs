@@ -504,11 +504,17 @@ fn a_manifest_outside_the_data_files_folder_is_not_opened_this_way() {
         std::fs::write(&file, text.replace(&spelled, &moved)).expect("the file writes");
     }
 
-    let refused = Boot::open(&manifest(&folder), Flow::Vertical, None)
-        .err()
-        .expect("a manifest away from its data file opened through it");
+    let boot = Boot::open(&manifest(&folder), Flow::Vertical, None)
+        .expect("a manifest away from its data file opens through arc's reading");
 
-    assert!(refused.contains(OFFLINE_VAR), "{refused}");
+    assert!(
+        boot.protocol.generated.is_none(),
+        "opened through the generated data-file route instead of arc's reading"
+    );
+    assert!(
+        boot.protocol.reading.is_some(),
+        "expected arc's reading on the hand-written open route"
+    );
 }
 
 #[test]
@@ -576,7 +582,7 @@ fn w_on_a_generated_step_offers_run() {
 }
 
 #[test]
-fn after_a_run_the_step_reads_as_run_and_still_shows_the_labelled_preview() {
+fn after_a_run_the_step_reads_as_run_and_opens_its_own_table() {
     let root = TempDir::new("ran");
     let folder = saved_folder(&root, Some("house_age > 28"), None);
     let mut win = reopen(&folder);
@@ -593,11 +599,17 @@ fn after_a_run_the_step_reads_as_run_and_still_shows_the_labelled_preview() {
     assert_eq!(win.app.protocol_model().sheet().len(), 2);
     assert_eq!(win.status_of(FILTER_STEP), "ok");
     win.click_grid_under(FILTER_STEP);
-    assert!(win.drew(PREVIEW_LABEL), "the preview label was not drawn");
-    win.press_cell(0, 1);
-    win.key(egui::Key::W, "w");
-    let said = win.foot_status().expect("the status band says why");
-    assert!(said.contains("later version"), "{said}");
+    assert!(win.app.chart_doc().grid_preview().is_none());
+    assert!(
+        !win.drew(PREVIEW_LABEL),
+        "a ran step's grid showed a preview"
+    );
+    let drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("the ran step's grid drew its table");
+    assert!(drawn.rows > PREVIEW_ROWS, "got {} rows", drawn.rows);
 }
 
 #[test]
@@ -901,10 +913,16 @@ fn a_load_brightfield_did_not_write_is_not_opened_this_way() {
     let model = generated_model(&folder);
     rewrite(&model, "on california_housing", "on housing");
     rewrite(&model, "FROM california_housing", "FROM housing");
-    let refused = Boot::open(&manifest(&folder), Flow::Vertical, None)
-        .err()
-        .expect("a load of another table opened as brightfield's");
-    assert!(refused.contains(OFFLINE_VAR), "{refused}");
+    let boot = Boot::open(&manifest(&folder), Flow::Vertical, None)
+        .expect("a load of another table opens through arc's reading");
+    assert!(
+        boot.protocol.generated.is_none(),
+        "opened through Brightfield's generated route"
+    );
+    assert!(
+        boot.protocol.reading.is_some(),
+        "expected arc's reading on the hand-written open route"
+    );
 
     // A load whose model is at another path.
     let root = TempDir::new("renamed-model");
@@ -919,10 +937,16 @@ fn a_load_brightfield_did_not_write_is_not_opened_this_way() {
         "sql: models/load.sql",
         "sql: models/00_load.sql",
     );
-    let refused = Boot::open(&manifest(&folder), Flow::Vertical, None)
-        .err()
-        .expect("a load at another path opened as brightfield's");
-    assert!(refused.contains(OFFLINE_VAR), "{refused}");
+    let boot = Boot::open(&manifest(&folder), Flow::Vertical, None)
+        .expect("a load at another path opens through arc's reading");
+    assert!(
+        boot.protocol.generated.is_none(),
+        "opened through Brightfield's generated route"
+    );
+    assert!(
+        boot.protocol.reading.is_some(),
+        "expected arc's reading on the hand-written open route"
+    );
 }
 
 #[test]
@@ -942,14 +966,16 @@ fn a_manifest_outside_the_data_files_folder_is_not_refused_for_its_steps() {
     rewrite(&folder.join("models").join("load.sql"), &spelled, &moved);
     rewrite(&generated_model(&folder), "SELECT *", "SELECT house_age");
 
-    let refused = Boot::open(&manifest(&folder), Flow::Vertical, None)
-        .err()
-        .expect("a manifest away from its data file opened through it");
+    let boot = Boot::open(&manifest(&folder), Flow::Vertical, None)
+        .expect("a manifest away from its data file opens through arc's reading");
 
-    assert!(refused.contains(OFFLINE_VAR), "{refused}");
     assert!(
-        !refused.contains(FILTER_STEP),
-        "refused for a step it does not open: {refused}"
+        boot.protocol.generated.is_none(),
+        "opened through Brightfield's generated route"
+    );
+    assert!(
+        boot.protocol.reading.is_some(),
+        "expected arc's reading on the hand-written open route"
     );
 }
 

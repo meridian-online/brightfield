@@ -27,7 +27,8 @@
 //! keeps nothing.
 //!
 //! **Enter applies** the text as the document's grid view
-//! ([`ChartDoc::apply_grid_view`]), and writes no file. The field carries a dot
+//! ([`ChartDoc::apply_grid_view`]), and writes no file. Cmd+Enter does the
+//! same, as it keeps a statement typed on the statement form. The field carries a dot
 //! while its text is in no file, and the window's unsaved mark and its close
 //! question cover the view as they cover a chart edit. Save records the view
 //! through arc as a generated step (see [`crate::operation`]). An emptied field
@@ -77,6 +78,7 @@ use crate::app::ChartDoc;
 use crate::data_grid::{cell_font, grid_state_id, GridPage};
 use crate::design::Mode;
 use crate::pipeline::LiveDashboard;
+use crate::text_ink;
 
 /// The band's height, in logical points, taken off the foot of the grid tile.
 ///
@@ -101,6 +103,10 @@ pub(crate) fn paint_unrecorded_dot(painter: &egui::Painter, centre: egui::Pos2, 
 
 /// The share of the band's room, after the count, the `where` field takes.
 const WHERE_SHARE: f32 = 0.6;
+
+/// The least room a field keeps after its word, in points: a few characters of
+/// a condition, so a narrow band still shows that the field takes typing.
+const FIELD_FLOOR: f32 = 40.0;
 
 /// One of the band's two fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -653,6 +659,72 @@ impl ChartDoc {
         self.apply_foot_view(view);
     }
 
+    /// Whether the document currently holds a brushed/selected chart condition
+    /// that can be promoted into the grid's footer `where` filter right now.
+    ///
+    /// Shared by the chart toolbar and status-band action so both offer Keep
+    /// as filter under the exact same preconditions [`Self::keep_selection_as_filter`]
+    /// enforces.
+    #[must_use]
+    pub fn can_keep_selection_as_filter(&self) -> bool {
+        self.selection_active()
+            && self.grid_condition_held().is_none()
+            && self.grid_preview().is_none()
+            && self.brush_filter_sql().is_some()
+    }
+
+    /// **Promote the current brushed/selected chart condition into the grid's
+    /// footer `where`**, retiring the ephemeral brush gesture while keeping
+    /// every chart and the grid narrowed to those rows and leaving the
+    /// condition unrecorded until Save.
+    ///
+    /// If the grid already holds an unrecorded `where` condition, the brushed
+    /// condition is conjoined onto it with `AND` (preserving any pending
+    /// `order by`). Refuses cleanly without clearing the brush over an unrun
+    /// step preview, while a recorded `where` is held read-only alongside a
+    /// pending `order by`, or if DuckDB rejects the condition against the
+    /// grid's table.
+    ///
+    /// # Errors
+    ///
+    /// A human-readable reason when the grid cannot accept the brushed
+    /// condition right now.
+    pub fn keep_selection_as_filter(&mut self) -> Result<bool, String> {
+        if self.preview_refuses_ask() {
+            return Err(self.preview_said().unwrap_or_else(|| {
+                "This table is a preview; run the step to filter it.".to_owned()
+            }));
+        }
+        if let Some(step) = self.grid_condition_held() {
+            return Err(format!(
+                "where is already recorded as {step}; record or empty order by to change it"
+            ));
+        }
+        let Some(brush_sql) = self.brush_filter_sql() else {
+            if self.selection_active() {
+                return Err(
+                    "Keep as filter applies to crossfilter or intersect selections.".to_owned(),
+                );
+            }
+            return Ok(false);
+        };
+        let combined = combine_where_conditions(self.grid_view().condition.as_deref(), &brush_sql);
+        let candidate = FootField::Where.with(self.grid_view(), &combined);
+        let mark = self.live_dashboard().map_or(0, LiveDashboard::rows_mark);
+        let Some(coordinator) = self.live_coordinator() else {
+            return Ok(false);
+        };
+        coordinator
+            .session()
+            .step_rows_count_view(mark, RowsAudience::Reader, &candidate)
+            .map_err(|e| e.to_string())?;
+        self.grid_foot.cancel();
+        self.clear_typed_where();
+        self.clear_conjunctive_gestures();
+        self.apply_foot_view(candidate);
+        Ok(true)
+    }
+
     /// Apply `view` as the grid's view from the band, and put the cursor on the
     /// first row shown, in its column.
     fn apply_foot_view(&mut self, view: RowsView) {
@@ -799,10 +871,9 @@ pub fn count_text(rows: u64, columns: usize, under_selection: bool) -> String {
 /// `columns` at the trailing end.
 ///
 /// The field being edited is tried against the step after each edit, which is
-/// how the grid follows it. A press on the `where` field while neither field is
-/// edited opens it with its applied text. The field losing the keyboard to
-/// anything but Enter or Esc, which the window takes first, puts it back as
-/// Esc does.
+/// how the grid follows it. A press on a field that is not being edited opens
+/// it with its applied text. The field losing the keyboard to anything but
+/// Enter or Esc, which the window takes first, puts it back as Esc does.
 ///
 /// With `fixed`, the band is read-only: it is the band of a generated step's
 /// preview, so each field shows the text given, neither takes the keyboard nor
@@ -848,17 +919,43 @@ pub fn foot_band(
         )
     };
     let pad = spacing::SPACE_2;
-    let count_galley = painter.layout_no_wrap(count.clone(), font.clone(), muted);
+    let left = rect.left() + pad;
+    // Each field's word and the least room after it. The count gives way to
+    // them, cut short with an ellipsis, so in a narrow pane the two words are
+    // never drawn over the count or over each other.
+    let word_width = |field: FootField| {
+        painter
+            .layout_no_wrap(field.word().to_owned(), font.clone(), muted)
+            .size()
+            .x
+    };
+    let field_need = |field: FootField| word_width(field) + spacing::SPACE_2 + FIELD_FLOOR;
+    let where_need = field_need(FootField::Where);
+    let order_need = field_need(FootField::OrderBy);
+    let fields_need = where_need + spacing::SPACE_3 + order_need;
+    let count_room = rect.right() - pad - spacing::SPACE_3 - fields_need - left;
+    let count_galley = text_ink::fit(&painter, &count, font.clone(), count_room, muted);
     let count_at = egui::pos2(
         rect.right() - pad - count_galley.size().x,
         rect.center().y - count_galley.size().y / 2.0,
     );
-    painter.galley(count_at, count_galley, muted);
+    // With no room at all the count is left out, and the fields take its place.
+    let count_left = if count_room > 0.0 {
+        painter.galley(count_at, count_galley, muted);
+        count_at.x
+    } else {
+        rect.right() - pad + spacing::SPACE_3
+    };
 
-    // The two fields share the room the count leaves.
-    let left = rect.left() + pad;
-    let room = (count_at.x - spacing::SPACE_3 - left).max(0.0);
-    let split = left + room * WHERE_SHARE;
+    // The two fields share the room the count leaves, the order field keeping
+    // its word and its floor however the share falls. In a band too narrow for
+    // both, the order field starts after the condition field's word and floor
+    // all the same, and the band's edge cuts it, rather than drawing its word
+    // over `where`.
+    let room = (count_left - spacing::SPACE_3 - left).max(0.0);
+    let split = (left + room * WHERE_SHARE)
+        .min(left + room - order_need)
+        .max(left + where_need + spacing::SPACE_3);
     let applied = doc.grid_view().clone();
     let unrecorded = [
         fixed.is_none() && doc.grid_condition_unrecorded().is_some(),
@@ -896,14 +993,12 @@ pub fn foot_band(
             egui::pos2(to, rect.bottom()),
         );
         let editing = fixed.is_none() && state.asking.as_ref().is_some_and(|a| a.field == field);
-        // The order field takes typing only once a key has opened it; a press
-        // opens the condition field, unless a recorded condition is held or
-        // the band is read-only.
-        let interactive = editing
-            || (fixed.is_none()
-                && field == FootField::Where
-                && state.asking.is_none()
-                && !condition_held);
+        // A press opens either field, the one beside a field being edited
+        // included, which then goes back as Esc puts it. The condition field
+        // does not open while a recorded condition is held, and neither does
+        // while the band is read-only.
+        let interactive =
+            editing || (fixed.is_none() && !(field == FootField::Where && condition_held));
 
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -917,10 +1012,13 @@ pub fn foot_band(
                 .unwrap_or_default()
                 .to_owned(),
         };
+        let mut focus_requested = false;
+        let mut wants_select = false;
         if let Some(asking) = state.asking.as_mut().filter(|_| editing) {
+            wants_select = asking.select_value;
             if asking.focus {
                 child.memory_mut(|m| m.request_focus(field.id()));
-                asking.focus = false;
+                focus_requested = true;
             } else if child.memory(|m| m.has_focus(field.id())) && swap_signs(&child, asking) {
                 outcome.repaint = true;
             }
@@ -954,6 +1052,17 @@ pub fn foot_band(
             let Some(asking) = state.asking.as_mut() else {
                 continue;
             };
+            if focused {
+                asking.focus = false;
+            } else if focus_requested {
+                // Closing a modal overlay such as the command palette leaves
+                // egui's previous modal layer active through the next frame's
+                // draw, so a focus request on that frame does not take. Keep
+                // asking for focus and its initial value selection until the
+                // field holds the keyboard.
+                asking.select_value |= wants_select;
+                outcome.repaint = true;
+            }
             if asking.had_focus && !focused {
                 // The keyboard went elsewhere: back to the applied text.
                 state.asking = None;
@@ -1002,4 +1111,111 @@ pub fn foot_band(
         order_dot,
     });
     outcome
+}
+
+/// Combine an existing `where` condition (when non-blank) with a newly kept
+/// brush condition using `AND`, preserving boolean precedence without adding
+/// redundant outer parentheses around already-parenthesised clauses.
+fn combine_where_conditions(existing: Option<&str>, added: &str) -> String {
+    let added = added.trim();
+    let Some(prev) = existing.map(str::trim).filter(|s| !s.is_empty()) else {
+        return added.to_owned();
+    };
+    let wrap = |sql: &str| {
+        if is_enclosed_in_parens(sql) {
+            sql.to_owned()
+        } else {
+            format!("({sql})")
+        }
+    };
+    format!("{} AND {}", wrap(prev), wrap(added))
+}
+
+/// Whether `sql` begins with `(` and ends with its matching `)`, respecting
+/// SQL single-quoted strings and double-quoted identifiers (with doubled-quote
+/// escapes).
+fn is_enclosed_in_parens(sql: &str) -> bool {
+    if !sql.starts_with('(') || !sql.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = sql.char_indices().peekable();
+    let last_start = sql.len() - 1;
+    while let Some((idx, ch)) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|&(_, next)| next == '\'') {
+                    chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                if chars.peek().is_some_and(|&(_, next)| next == '"') {
+                    chars.next();
+                } else {
+                    in_double = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && idx < last_start {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && !in_single && !in_double
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combine_where_uses_added_verbatim_when_empty() {
+        assert_eq!(
+            combine_where_conditions(None, r#"("median_income" >= 8 AND "median_income" <= 15)"#),
+            r#"("median_income" >= 8 AND "median_income" <= 15)"#
+        );
+        assert_eq!(
+            combine_where_conditions(Some("   "), r#""ocean_proximity" = 'INLAND'"#),
+            r#""ocean_proximity" = 'INLAND'"#
+        );
+    }
+
+    #[test]
+    fn combine_where_avoids_double_parens_and_preserves_precedence() {
+        assert_eq!(
+            combine_where_conditions(
+                Some(r#"("median_income" >= 8 AND "median_income" <= 15)"#),
+                r#"("housing_median_age" >= 30 AND "housing_median_age" <= 50)"#,
+            ),
+            r#"("median_income" >= 8 AND "median_income" <= 15) AND ("housing_median_age" >= 30 AND "housing_median_age" <= 50)"#
+        );
+        assert_eq!(
+            combine_where_conditions(Some("(a = 1) OR (b = 2)"), "c = 3"),
+            "((a = 1) OR (b = 2)) AND (c = 3)"
+        );
+        assert_eq!(
+            combine_where_conditions(Some("name = 'a)b' OR name = 'c(d'"), "x > 1"),
+            "(name = 'a)b' OR name = 'c(d') AND (x > 1)"
+        );
+        assert_eq!(
+            combine_where_conditions(Some("(name = 'a)b')"), r#""x" = 1"#),
+            r#"(name = 'a)b') AND ("x" = 1)"#
+        );
+    }
 }

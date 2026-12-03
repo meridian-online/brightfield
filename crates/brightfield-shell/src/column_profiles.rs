@@ -28,10 +28,14 @@
 
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
 
-use brightfield_engine::{PreviewOp, PreviewStop};
+use brightfield_engine::semantic::SchemaCatalogue;
+use brightfield_engine::{ColumnProfile, PreviewOp, PreviewStop};
 
+use crate::dashboard::{ChosenBy, Dashboard};
 use crate::one_step::ColumnFacts;
+use crate::type_glyph::{glyph_for, Glyph};
 use crate::typed_sql::TypedSource;
 
 /// What the inspector knows about a table's columns.
@@ -42,6 +46,32 @@ pub enum ProfileRead {
     /// The table's columns, in the table's order.
     Read(Rc<[ColumnFacts]>),
     /// Why the table's columns could not be read, in a sentence.
+    Failed(String),
+}
+
+/// Per-column display metadata derived from a previewed table's profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewColumnMeta {
+    pub(crate) glyph: Glyph,
+    pub(crate) is_histogram: bool,
+    pub(crate) omission: Option<String>,
+}
+
+/// Complete preview profile of a table for the grid's columns view.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PreviewTableProfile {
+    pub(crate) profiles: Arc<[ColumnProfile]>,
+    pub(crate) meta: Arc<[PreviewColumnMeta]>,
+}
+
+/// What the grid's columns view knows about an unrun step's preview table.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PreviewProfilesRead {
+    /// The preview table's profiles are still being read.
+    Reading,
+    /// Full profiles and generator metadata for each column.
+    Read(PreviewTableProfile),
+    /// Why the preview profile read failed or was refused.
     Failed(String),
 }
 
@@ -83,13 +113,40 @@ struct Refused {
     passing: bool,
 }
 
-/// The answer a worker sends: the table's columns, or why there are none.
-type Answer = Result<Vec<ColumnFacts>, Refused>;
+/// The answer a worker sends: the table's profiles, or why there are none.
+type Answer = Result<(Vec<ColumnFacts>, PreviewTableProfile), Refused>;
 
 /// The most profiles kept at once. A profile is a table's worth of column
 /// facts, and the inspector is asked about the tables a reader visits, so a
 /// handful covers going back and forth between them.
 const PROFILES_KEPT: usize = 8;
+
+/// A kept entry in [`ColumnProfiles`]: both the inspector's [`ColumnFacts`] and
+/// the full [`PreviewTableProfile`] for the grid's preview columns view.
+#[derive(Clone, Debug, PartialEq)]
+enum KeptEntry {
+    Read {
+        facts: Rc<[ColumnFacts]>,
+        preview: PreviewTableProfile,
+    },
+    Failed(String),
+}
+
+impl KeptEntry {
+    fn as_profile_read(&self) -> ProfileRead {
+        match self {
+            Self::Read { facts, .. } => ProfileRead::Read(Rc::clone(facts)),
+            Self::Failed(sentence) => ProfileRead::Failed(sentence.clone()),
+        }
+    }
+
+    fn as_preview_read(&self) -> PreviewProfilesRead {
+        match self {
+            Self::Read { preview, .. } => PreviewProfilesRead::Read(preview.clone()),
+            Self::Failed(sentence) => PreviewProfilesRead::Failed(sentence.clone()),
+        }
+    }
+}
 
 /// A read under way.
 struct Reading {
@@ -106,7 +163,7 @@ struct Reading {
 #[derive(Default)]
 pub struct ColumnProfiles {
     /// Each profile read, or the refusal that will not change by asking again.
-    kept: Vec<(ProfileKey, ProfileRead)>,
+    kept: Vec<(ProfileKey, KeptEntry)>,
     /// A refusal that may: shown until the table is next asked about afresh
     /// (see [`is_fresh_ask`]), then read again.
     passing: Option<(ProfileKey, String)>,
@@ -115,6 +172,8 @@ pub struct ColumnProfiles {
     /// those asks is a fresh one.
     viewing: Option<ProfileKey>,
     reading: Option<Reading>,
+    /// Cached FineType schema catalogue for the open document's bundle.
+    catalogue: Option<Arc<SchemaCatalogue>>,
     /// Each worker started and not yet seen to finish, the stopped ones
     /// among them, so dropping the profiles can wait for them.
     workers: Vec<std::thread::JoinHandle<()>>,
@@ -128,6 +187,10 @@ pub struct ColumnProfiles {
 const WORKERS_AWAITED: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl ColumnProfiles {
+    /// Set the FineType schema catalogue inherited from the open document.
+    pub(crate) fn set_catalogue(&mut self, catalogue: Option<Arc<SchemaCatalogue>>) {
+        self.catalogue = catalogue;
+    }
     /// What a profile of `table` of `source` is kept against.
     pub(crate) fn key(table: &str, content_hash: Option<&str>, source: &TypedSource) -> ProfileKey {
         let chain = source.read_over(source.chain_reading(&[table.to_string()]));
@@ -146,21 +209,58 @@ impl ColumnProfiles {
         }
     }
 
-    /// Where the profile under `key` stands, without starting a read: what is
-    /// kept for it, that a read of it is under way, or the refusal held for
-    /// it that may pass; `None` when there is no such answer.
-    pub(crate) fn peek(&mut self, key: &ProfileKey) -> Option<ProfileRead> {
+    fn peek_entry(&mut self, key: &ProfileKey) -> Option<KeptEntry> {
         self.poll();
-        if let Some((_, read)) = self.kept.iter().find(|(k, _)| k == key) {
-            return Some(read.clone());
+        if let Some((_, entry)) = self.kept.iter().find(|(k, _)| k == key) {
+            return Some(entry.clone());
         }
         if self.reading.as_ref().is_some_and(|r| r.key == *key) {
-            return Some(ProfileRead::Reading);
+            return None;
         }
         self.passing
             .as_ref()
             .filter(|(k, _)| k == key)
-            .map(|(_, sentence)| ProfileRead::Failed(sentence.clone()))
+            .map(|(_, sentence)| KeptEntry::Failed(sentence.clone()))
+    }
+
+    /// Where the profile under `key` stands, without starting a read: what is
+    /// kept for it, that a read of it is under way, or the refusal held for
+    /// it that may pass; `None` when there is no such answer.
+    pub(crate) fn peek(&mut self, key: &ProfileKey) -> Option<ProfileRead> {
+        if let Some(entry) = self.peek_entry(key) {
+            return Some(entry.as_profile_read());
+        }
+        self.reading
+            .as_ref()
+            .is_some_and(|r| r.key == *key)
+            .then_some(ProfileRead::Reading)
+    }
+
+    /// Shared read driver for both inspector facts and preview table profiles.
+    fn read_entry(
+        &mut self,
+        key: ProfileKey,
+        source: &TypedSource,
+        hooks: &crate::data_grid::PreviewHooks,
+        for_inspector: bool,
+        wake: Option<egui::Context>,
+    ) -> Option<KeptEntry> {
+        let known = self.peek_entry(&key);
+        let in_flight = self.reading.as_ref().is_some_and(|r| r.key == key);
+        let passing_here = self.passing.as_ref().is_some_and(|(k, _)| *k == key);
+        let fresh = is_fresh_ask(self.viewing.as_ref(), &key, for_inspector);
+        if for_inspector {
+            self.viewing = Some(key.clone());
+        }
+        if in_flight {
+            return None;
+        }
+        if let Some(entry) = known.filter(|_| !(passing_here && fresh)) {
+            return Some(entry);
+        }
+        self.passing = None;
+        self.start(key, source, hooks.clone(), for_inspector, wake);
+        None
     }
 
     /// Where the profile under `key` stands, starting a read of it on a worker
@@ -179,18 +279,26 @@ impl ColumnProfiles {
         hooks: &crate::data_grid::PreviewHooks,
         for_inspector: bool,
     ) -> ProfileRead {
-        let known = self.peek(&key);
-        let passing_here = self.passing.as_ref().is_some_and(|(k, _)| *k == key);
-        let fresh = is_fresh_ask(self.viewing.as_ref(), &key, for_inspector);
-        if for_inspector {
-            self.viewing = Some(key.clone());
+        match self.read_entry(key, source, hooks, for_inspector, None) {
+            Some(entry) => entry.as_profile_read(),
+            None => ProfileRead::Reading,
         }
-        if let Some(read) = known.filter(|_| !(passing_here && fresh)) {
-            return read;
+    }
+
+    /// Where the full preview profile under `key` stands, starting a worker read
+    /// unless one is already kept or in flight.
+    pub(crate) fn read_profiles(
+        &mut self,
+        key: ProfileKey,
+        source: &TypedSource,
+        hooks: &crate::data_grid::PreviewHooks,
+        for_inspector: bool,
+        wake: Option<egui::Context>,
+    ) -> PreviewProfilesRead {
+        match self.read_entry(key, source, hooks, for_inspector, wake) {
+            Some(entry) => entry.as_preview_read(),
+            None => PreviewProfilesRead::Reading,
         }
-        self.passing = None;
-        self.start(key, source, hooks.clone(), for_inspector);
-        ProfileRead::Reading
     }
 
     /// Stop the read under way when the inspector started it: the canvas has
@@ -209,7 +317,7 @@ impl ColumnProfiles {
     #[must_use]
     pub fn kept(&self, read: &Rc<[ColumnFacts]>) -> Option<&[ColumnFacts]> {
         self.kept.iter().find_map(|(_, kept)| match kept {
-            ProfileRead::Read(columns) if Rc::ptr_eq(columns, read) => Some(&**columns),
+            KeptEntry::Read { facts, .. } if Rc::ptr_eq(facts, read) => Some(&**facts),
             _ => None,
         })
     }
@@ -241,8 +349,11 @@ impl ColumnProfiles {
             }),
         };
         let key = self.reading.take().expect("a read is under way").key;
-        let read = match answer {
-            Ok(columns) => ProfileRead::Read(columns.into()),
+        let entry = match answer {
+            Ok((facts, preview)) => KeptEntry::Read {
+                facts: facts.into(),
+                preview,
+            },
             Err(Refused {
                 sentence,
                 passing: true,
@@ -250,12 +361,12 @@ impl ColumnProfiles {
                 self.passing = Some((key, sentence));
                 return;
             }
-            Err(Refused { sentence, .. }) => ProfileRead::Failed(sentence),
+            Err(Refused { sentence, .. }) => KeptEntry::Failed(sentence),
         };
         if self.kept.len() >= PROFILES_KEPT {
             self.kept.remove(0);
         }
-        self.kept.push((key, read));
+        self.kept.push((key, entry));
     }
 
     fn start(
@@ -264,6 +375,7 @@ impl ColumnProfiles {
         source: &TypedSource,
         hooks: crate::data_grid::PreviewHooks,
         for_inspector: bool,
+        wake: Option<egui::Context>,
     ) {
         if let Some(reading) = self.reading.take() {
             reading.stop.stop();
@@ -275,6 +387,7 @@ impl ColumnProfiles {
         let data = source.data.clone();
         let reader = source.reader;
         let hidden = source.raw_columns();
+        let catalogue = self.catalogue.clone();
         let stopped = stop.clone();
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
@@ -290,11 +403,16 @@ impl ColumnProfiles {
                     &stopped,
                 )
                 .map(|(_, columns)| {
-                    columns
-                        .iter()
+                    let profiles: Vec<ColumnProfile> = columns
+                        .into_iter()
                         .filter(|column| !hidden.contains(&column.name))
+                        .collect();
+                    let facts: Vec<ColumnFacts> = profiles
+                        .iter()
                         .map(crate::one_step::facts_of_column)
-                        .collect()
+                        .collect();
+                    let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
+                    (facts, preview)
                 })
                 .map_err(|refusal| Refused {
                     passing: matches!(
@@ -306,6 +424,9 @@ impl ColumnProfiles {
                 })
             });
             let _ = tell.send(answer);
+            if let Some(ctx) = wake {
+                ctx.request_repaint();
+            }
         });
         self.workers.push(worker);
         self.reading = Some(Reading {
@@ -315,6 +436,40 @@ impl ColumnProfiles {
             for_inspector,
         });
         self.started += 1;
+    }
+}
+
+/// Build full column profiles and dashboard omission/coordinate metadata once on
+/// the worker thread so preview column lists reuse them on UI frames.
+fn preview_table_profile(
+    data: &std::path::Path,
+    profiles: Vec<ColumnProfile>,
+    catalogue: Option<&SchemaCatalogue>,
+) -> PreviewTableProfile {
+    let dash = Dashboard::of(data, &profiles);
+    let meta: Vec<PreviewColumnMeta> = profiles
+        .iter()
+        .map(|profile| {
+            let coordinate = dash.tiles().iter().any(|t| {
+                matches!(t.chosen_by(), ChosenBy::CoordinatePair { .. })
+                    && (t.column() == profile.name
+                        || t.paired_column() == Some(profile.name.as_str()))
+            });
+            let omission = dash
+                .omitted()
+                .iter()
+                .find(|o| o.column == profile.name)
+                .map(|o| o.because.to_string());
+            PreviewColumnMeta {
+                glyph: glyph_for(&profile.semantic, &profile.type_name, catalogue, coordinate),
+                is_histogram: omission.is_none() && profile.moments.is_some(),
+                omission,
+            }
+        })
+        .collect();
+    PreviewTableProfile {
+        profiles: profiles.into(),
+        meta: meta.into(),
     }
 }
 

@@ -95,6 +95,8 @@ struct Window {
     screen: egui::Rect,
     /// The text the frame before drew.
     texts: Vec<text_ink::DrawnText>,
+    /// Platform commands emitted across frames.
+    commands: Vec<egui::OutputCommand>,
 }
 
 impl Window {
@@ -104,6 +106,7 @@ impl Window {
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             texts: Vec::new(),
+            commands: Vec::new(),
         };
         win.settle();
         win
@@ -167,6 +170,7 @@ impl Window {
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             texts: Vec::new(),
+            commands: Vec::new(),
         };
         win.settle();
         win.app
@@ -197,10 +201,11 @@ impl Window {
             ..Default::default()
         };
         let mut texts = Vec::new();
-        let _ = self.ctx.run_ui(raw, |ui| {
+        let out = self.ctx.run_ui(raw, |ui| {
             self.app.draw(ui);
             texts = text_ink::frame_text(ui.ctx());
         });
+        self.commands.extend(out.platform_output.commands);
         self.texts = texts;
     }
 
@@ -1157,6 +1162,59 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} did not fold or open the inspector"
                 );
             }
+            "toggle-console" => {
+                let mut at = Window::crosswalk();
+                let rail = brightfield_workbench::arrangement::LEDGER_RAIL;
+                let before = at.app.rail_is_collapsed(rail);
+                at.confirm(verb);
+                assert_ne!(
+                    at.app.rail_is_collapsed(rail),
+                    before,
+                    "{verb} did not open or put away the console"
+                );
+            }
+            "open-run-log" | "open-run-quality" | "open-chart-versions" => {
+                let mut at = Window::crosswalk();
+                let rail = brightfield_workbench::arrangement::LEDGER_RAIL;
+                at.confirm(verb);
+                let want = match verb {
+                    "open-run-log" => "Run log",
+                    "open-run-quality" => "Problems",
+                    _ => "Versions",
+                };
+                assert!(
+                    !at.app.rail_is_collapsed(rail),
+                    "{verb} left the console closed"
+                );
+                assert_eq!(
+                    at.app.rail_pane_title(rail).as_deref(),
+                    Some(want),
+                    "{verb} opened the console on the wrong tab"
+                );
+            }
+            "split-canvas" => {
+                // This palette lists Split only while the graph holds the
+                // canvas, and a split pairs a chart with the rows it reads, so
+                // here it is refused: the canvas is left as it was, and the
+                // window says why, as the key does over the graph
+                // (`split_over_the_graph_changes_nothing_and_says_why`).
+                let mut at = Window::fixture();
+                at.graph_to_canvas();
+                let before = at.app.canvas_holds().clone();
+                if at.confirm_leaving(verb).is_some() {
+                    at.press(egui::Key::Escape);
+                }
+                assert_eq!(
+                    at.app.canvas_holds(),
+                    &before,
+                    "{verb} over the graph changed the canvas"
+                );
+                assert_eq!(
+                    at.app.menu_said(),
+                    Some(brightfield_shell::window::SPLIT_NEEDS),
+                    "{verb} over the graph did not say why it made no split"
+                );
+            }
             "open-home" => {
                 let mut at = Window::crosswalk();
                 at.confirm(verb);
@@ -1238,6 +1296,29 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     at.confirm_leaving(verb),
                     Some("preferences"),
                     "{verb} opened no Preferences sheet"
+                );
+            }
+            "share-protocol" => {
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                assert_eq!(
+                    at.confirm_leaving(verb),
+                    Some("share-protocol"),
+                    "{verb} opened no Share dialog"
+                );
+            }
+            verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
+                let want =
+                    brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");
+                let mut at = Window::crosswalk();
+                at.commands.clear();
+                at.confirm(verb);
+                assert_eq!(
+                    at.commands,
+                    vec![egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab(
+                        brightfield_shell::share_door::door_url(want)
+                    ))],
+                    "{verb} did not open its door URL"
                 );
             }
             verb if brightfield_keys::ribbon::RIBBON_VERBS.contains(&verb) => {

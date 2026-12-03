@@ -35,7 +35,10 @@ pub const LACKED: &str = "null";
 
 fn begin(b: &Begin<'_>) -> Result<Draft, String> {
     if b.taken.is_empty() {
-        return Err("Append rows needs a second table with matching columns.".to_string());
+        return Err(format!(
+            "{} needs a second table with matching columns.",
+            super::title("append-rows")
+        ));
     }
     let mut draft = Draft::empty("append-rows");
     draft.on = b.table.map(str::to_string);
@@ -169,7 +172,6 @@ static UI: OperationUi = OperationUi {
         Start::Cell,
         Start::Header(HeaderPart::Menu),
     ],
-    menu_words: "Append rows of other tables",
     begin,
     keeps: Keeps::OnEnter,
     field: None,

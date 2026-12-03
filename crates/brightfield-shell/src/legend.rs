@@ -72,6 +72,19 @@ pub enum LegendSpec {
         /// The ramp's control points, low → high, straight-alpha RGBA.
         stops: Vec<[f32; 4]>,
     },
+    /// A colour ramp that runs along the logarithm (`colorScale: log`): the same
+    /// vertical ramp as a sequential one, its two ends named, with a label at each
+    /// power of ten between them that stands clear of the others.
+    Log {
+        /// Domain minimum: the smallest positive value drawn.
+        min: f64,
+        /// Domain maximum.
+        max: f64,
+        /// The ramp's control points, low → high, straight-alpha RGBA.
+        stops: Vec<[f32; 4]>,
+        /// The powers of ten strictly between the ends, low first.
+        ticks: Vec<f64>,
+    },
     /// A colour ramp about a pivot: a vertical ramp from the high pole at the
     /// top through the midpoint colour to the low pole, with the pivot named at
     /// the middle.
@@ -86,7 +99,7 @@ pub enum LegendSpec {
         /// straight-alpha RGBA.
         stops: Vec<[f32; 4]>,
     },
-    /// A stepped colour scale (`colorScale: quantize`): one flat block for each
+    /// A stepped colour scale (`colorScale: quantize` or `quantile`): one flat block for each
     /// step, the highest step at the top, with the value each block begins and
     /// ends at beside it.
     Steps {
@@ -146,6 +159,16 @@ impl LegendSpec {
                 max: *domain_max,
                 stops: stops.clone(),
             }),
+            log @ Scale::LogSequential {
+                domain_min,
+                domain_max,
+                stops,
+            } => Some(Self::Log {
+                min: *domain_min,
+                max: *domain_max,
+                stops: stops.clone(),
+                ticks: log.log_decades(),
+            }),
             Scale::Diverging {
                 domain_min,
                 domain_max,
@@ -157,10 +180,12 @@ impl LegendSpec {
                 pivot: *pivot,
                 stops: stops.clone(),
             }),
-            quantized @ Scale::Quantized { colours, .. } => Some(Self::Steps {
-                colours: colours.clone(),
-                edges: quantized.step_edges()?,
-            }),
+            quantized @ (Scale::Quantized { colours, .. } | Scale::Quantile { colours, .. }) => {
+                Some(Self::Steps {
+                    colours: colours.clone(),
+                    edges: quantized.step_edges()?,
+                })
+            }
             _ => None,
         }
     }
@@ -185,7 +210,10 @@ impl LegendSpec {
     pub fn labels(&self) -> Vec<&str> {
         match self {
             Self::Categorical { entries } => entries.iter().map(|e| e.label.as_str()).collect(),
-            Self::Sequential { .. } | Self::Diverging { .. } | Self::Steps { .. } => Vec::new(),
+            Self::Sequential { .. }
+            | Self::Log { .. }
+            | Self::Diverging { .. }
+            | Self::Steps { .. } => Vec::new(),
         }
     }
 }
@@ -343,6 +371,36 @@ pub fn carve_right(rect: Rect) -> (Rect, Rect) {
 pub fn below_title(band: Rect, top: f64) -> Rect {
     let drop = top.clamp(0.0, band.height);
     Rect::new(band.x, band.y + drop, band.width, band.height - drop)
+}
+
+/// How far below its box's top a projected plot's map begins, in points: the
+/// highest the north or south edge of the map's data reaches through the
+/// plot's projection and its fitted y scale. `None` for a plot with no
+/// projection or no projected data.
+///
+/// A projected plot keeps the shape of its map, so in a box taller than the
+/// map needs the map is centred and the box's top is empty space. A legend
+/// started at the box's top stood by itself there, well above the map it
+/// describes, so the band at a map's right starts level with the map instead
+/// ([`below_title`] moves it). The edges are sampled along their length because
+/// a curved projection bows them, and both are read because a projection may
+/// draw north at the bottom.
+#[must_use]
+pub fn map_top(scales: &ScaleSet) -> Option<f64> {
+    /// Points along each edge; enough to find where a conic's parallel peaks.
+    const SAMPLES: u32 = 16;
+    let projection = scales.projection()?;
+    let data = scales.geo_extent()?;
+    let y = scales.get(Channel::Y)?;
+    (0..=SAMPLES)
+        .flat_map(|i| {
+            let lon = data.lon_min + data.lon_span() * f64::from(i) / f64::from(SAMPLES);
+            [data.lat_min, data.lat_max].map(|lat| projection.project(lon, lat))
+        })
+        .flatten()
+        .map(|(_, v)| y.map_f64(v))
+        .filter(|top| top.is_finite())
+        .reduce(f64::min)
 }
 
 /// The paths of the plots whose legend is drawn at their right: the plots the
@@ -587,6 +645,15 @@ pub fn draw_below_block(
             below_value(painter, ramp, egui::Align::Min, *min, &font, ink);
             below_value(painter, ramp, egui::Align::Max, *max, &font, ink);
         }
+        LegendSpec::Log {
+            min,
+            max,
+            stops,
+            ticks,
+        } => {
+            let ramp = below_ramp(painter, band, stops, &font, &name_at);
+            below_log_values(painter, ramp, (*min, *max), ticks, &font, ink);
+        }
         LegendSpec::Diverging {
             min,
             max,
@@ -760,6 +827,61 @@ fn below_value(
     );
 }
 
+/// Where `value` stands along a log ramp from `min` to `max`: `0.0` at the low
+/// end, `1.0` at the high end.
+fn log_fraction(min: f64, max: f64, value: f64) -> f64 {
+    let span = max.ln() - min.ln();
+    if span > f64::EPSILON && min > 0.0 && value > 0.0 {
+        ((value.ln() - min.ln()) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The values under a log ramp: its two ends, and each power of ten between
+/// them that stands clear of its neighbours ([`kept_labels`]), each centred under
+/// its place on the ramp and kept inside the ramp's own extent.
+fn below_log_values(
+    painter: &egui::Painter,
+    ramp: egui::Rect,
+    (min, max): (f64, f64),
+    ticks: &[f64],
+    font: &egui::FontId,
+    ink: egui::Color32,
+) {
+    let mut values = vec![(0.0, min)];
+    values.extend(ticks.iter().map(|v| (log_fraction(min, max, *v), *v)));
+    values.push((1.0, max));
+    let galleys: Vec<_> = values
+        .iter()
+        .map(|(_, v)| text_ink::fit(painter, &format_domain(*v), font.clone(), ramp.width(), ink))
+        .collect();
+    let last = values.len() - 1;
+    let spans: Vec<(f32, f32)> = values
+        .iter()
+        .zip(&galleys)
+        .enumerate()
+        .map(|(i, ((frac, _), galley))| {
+            let width = galley.size().x;
+            let start = if i == 0 {
+                ramp.left()
+            } else if i == last {
+                ramp.right() - width
+            } else {
+                ramp.left() + *frac as f32 * ramp.width() - width / 2.0
+            };
+            (start, start + width)
+        })
+        .collect();
+    for i in kept_labels(&spans, spacing::CONTROL_GAP) {
+        painter.galley(
+            egui::pos2(spans[i].0, ramp.bottom() + spacing::SPACE_2),
+            galleys[i].clone(),
+            ink,
+        );
+    }
+}
+
 /// One legend block at `origin`: the legend's name over the block, then a
 /// swatch and its label for each category of a categorical scale, or a ramp
 /// running top to bottom with its values beside it for a continuous one — the
@@ -827,6 +949,27 @@ fn draw_block(
                 max: *max,
                 pivot: None,
                 min: *min,
+                ticks: &[],
+            };
+            used_bottom =
+                used_bottom.max(number_legend(painter, origin, bottom, &values, &font, ink));
+        }
+        LegendSpec::Log {
+            min,
+            max,
+            stops,
+            ticks,
+        } => {
+            let at: Vec<(f64, f64)> = ticks
+                .iter()
+                .map(|v| (log_fraction(*min, *max, *v), *v))
+                .collect();
+            let values = RampValues {
+                stops,
+                max: *max,
+                pivot: None,
+                min: *min,
+                ticks: &at,
             };
             used_bottom =
                 used_bottom.max(number_legend(painter, origin, bottom, &values, &font, ink));
@@ -842,6 +985,7 @@ fn draw_block(
                 max: *max,
                 pivot: Some(*pivot),
                 min: *min,
+                ticks: &[],
             };
             used_bottom =
                 used_bottom.max(number_legend(painter, origin, bottom, &values, &font, ink));
@@ -870,6 +1014,9 @@ struct RampValues<'a> {
     max: f64,
     pivot: Option<f64>,
     min: f64,
+    /// Interior labels of a log ramp: `(fraction along the ramp from its low end,
+    /// value)`, low first. Empty for the other ramps.
+    ticks: &'a [(f64, f64)],
 }
 
 /// A number column's legend under its name, at `origin`, in the room down to
@@ -904,11 +1051,32 @@ fn number_legend(
     match number_fit(bottom - origin.y, label_height, values.pivot.is_some()) {
         NumberFit::Ramp { strips, pivot } => {
             let ramp = draw_ramp(painter, origin, values.stops, strips);
-            ramp_value(painter, ramp, egui::Align::Min, high, ink);
+            ramp_value(painter, ramp, egui::Align::Min, high.clone(), ink);
             if let Some(pivot) = values.pivot.filter(|_| pivot) {
                 ramp_value(painter, ramp, egui::Align::Center, label(pivot), ink);
             }
-            ramp_value(painter, ramp, egui::Align::Max, low, ink);
+            ramp_value(painter, ramp, egui::Align::Max, low.clone(), ink);
+            // A power of ten is drawn when it stands clear of the ends and of
+            // the other powers drawn, top to bottom.
+            let mut spans = vec![(ramp.top(), ramp.top() + label_height)];
+            let mut galleys = vec![high];
+            for (frac, value) in values.ticks.iter().rev() {
+                let centre = ramp.bottom() - *frac as f32 * ramp.height();
+                let top = centre - label_height / 2.0;
+                spans.push((top, top + label_height));
+                galleys.push(label(*value));
+            }
+            spans.push((ramp.bottom() - label_height, ramp.bottom()));
+            galleys.push(low);
+            for i in kept_labels(&spans, LABEL_GAP) {
+                if i != 0 && i != spans.len() - 1 {
+                    painter.galley(
+                        egui::pos2(ramp.right() + spacing::ICON_LABEL_GAP, spans[i].0),
+                        galleys[i].clone(),
+                        ink,
+                    );
+                }
+            }
             ramp.bottom()
         }
         NumberFit::Labels => end_labels(painter, origin, bottom, [high, low], ink),
@@ -1220,6 +1388,43 @@ pub(crate) fn chart_ink(c: [f32; 4]) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plot whose y scale spans `-120..120` planar units over 240 points,
+    /// north up, as an aspect fit widens a map's domain in a box taller than
+    /// the map.
+    fn widened_y() -> Scale {
+        Scale::Linear {
+            domain_min: -120.0,
+            domain_max: 120.0,
+            range_start: 240.0,
+            range_end: 0.0,
+        }
+    }
+
+    /// **A map's top is where its northern edge lands through the fitted y
+    /// scale**: the plate carrée's 60°N, in a domain widened to 120° each way
+    /// over 240 points, lands 60 points below the box's top.
+    #[test]
+    fn a_maps_top_is_its_northern_edge_through_the_y_scale() {
+        use brightfield_render::mark::{GeoExtent, Projection};
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::Y, widened_y());
+        scales.set_projection(
+            Projection::Equirectangular,
+            Some(GeoExtent::new(-30.0, 30.0, -60.0, 60.0)),
+        );
+        let top = map_top(&scales).expect("a projected plot has a top");
+        assert!((top - 60.0).abs() < 1e-9, "the map's top is at {top}");
+    }
+
+    /// A plot with no projection has no map to align a legend with, and its
+    /// band keeps its place.
+    #[test]
+    fn an_unprojected_plot_has_no_map_top() {
+        let mut scales = ScaleSet::new();
+        scales.insert(Channel::Y, widened_y());
+        assert_eq!(map_top(&scales), None);
+    }
 
     /// A line plot of more categories than the palette has colours: its legend
     /// names the first seven and folds the rest into one "Other", each row in

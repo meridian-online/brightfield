@@ -19,7 +19,6 @@ static UI: OperationUi = OperationUi {
     stage: Stage::Shape,
     icon: "filter",
     starts: &[Start::FootField(FootField::Where)],
-    menu_words: "Filter rows",
     // No Protocol is asked for: the field applies a view, which a window with no Protocol
     // of its own shows too, and a click on the field opens it there.
     begin,

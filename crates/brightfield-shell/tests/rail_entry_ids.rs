@@ -240,12 +240,25 @@ const RAIL_IDS: &[(&str, Owner, Reach)] = &[
     ("watch-data", Owner::One("chart-canvas"), Reach::Observed),
     ("editor-saved", Owner::One("spec-editor"), Reach::Observed),
     ("editor-warning", Owner::One("spec-editor"), Reach::Observed),
+    ("status-lead", Owner::One("<window>"), Reach::Observed),
+    (
+        "graph-yank",
+        Owner::One("<window>"),
+        Reach::Declared("needs `y` pressed over a node on the graph canvas"),
+    ),
     ("chart-idle", Owner::One("<window>"), Reach::Observed),
     (
         "chart-selected-rows",
         Owner::One("<window>"),
         Reach::Declared(
             "needs a committed selection on a live session; `tests/predicate_readout.rs` reads it",
+        ),
+    ),
+    (
+        "grid-keep-brush",
+        Owner::One("<window>"),
+        Reach::Declared(
+            "needs a committed brush selection on a live grid; `tests/keep_brush_as_filter.rs` reads it",
         ),
     ),
     ("activity", Owner::One("<window>"), Reach::Observed),

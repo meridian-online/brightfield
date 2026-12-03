@@ -67,6 +67,9 @@ use crate::one_step::{data_file_of_load, table_name, MODEL_PATH};
 /// The line arc opens a generated model with.
 const HEADER: &str = "-- generated:";
 
+/// The optional one-line JSON record arc writes directly beneath [`HEADER`].
+const OPERATION_RECORD: &str = "-- operation:";
+
 /// The operations whose generated steps brightfield can read back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KnownOperation {
@@ -231,8 +234,7 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
     };
     let model_sql = model_sql.replace("\r\n", "\n");
     let text = model_sql.strip_suffix('\n').unwrap_or(&model_sql);
-    let mut lines = text.splitn(5, '\n');
-    let header = lines.next().unwrap_or("");
+    let (header, after_header) = text.split_once('\n').unwrap_or((text, ""));
     let Some(said) = header.strip_prefix(HEADER) else {
         return Err(format!(
             "step {step_name:?} is not a generated step: its model does not open with `{HEADER}`"
@@ -261,16 +263,24 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
     let Some(on) = tables else {
         return refuse("its header does not say `<operation> on <table>`");
     };
+    // arc writes a one-line `-- operation: <json>` record directly under the
+    // generated header; older models carry no record line.
+    let body = match after_header.split_once('\n') {
+        Some((line, rest)) if line.starts_with(OPERATION_RECORD) => rest,
+        None if after_header.starts_with(OPERATION_RECORD) => "",
+        _ => after_header,
+    };
+    let mut lines = body.splitn(4, '\n');
     let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
     if lines.next() != Some(want_create.as_str()) {
-        return refuse(&format!("its second line is not `{want_create}`"));
+        return refuse(&format!("its CREATE line is not `{want_create}`"));
     }
     if lines.next() != Some("SELECT *") {
-        return refuse("its third line is not `SELECT *`");
+        return refuse("its SELECT line is not `SELECT *`");
     }
     let from = lines.next().unwrap_or("");
     let Some(spelled) = from.strip_prefix("FROM ") else {
-        return refuse("its fourth line is not `FROM <table>`");
+        return refuse("its FROM line is not `FROM <table>`");
     };
     if unspell_table(spelled).as_deref() != Some(on) {
         return refuse(&format!("it reads {spelled} where its header says {on:?}"));
@@ -351,9 +361,10 @@ pub fn parse_generated(step_name: &str, model_sql: &str) -> Result<GeneratedStep
 /// `tables` as its header lists them.
 ///
 /// The model is kept as written and is not read back into the operation's
-/// values. What is checked is that it makes the step's own table: the line
-/// `CREATE OR REPLACE TABLE "<step_name>" AS` comes second, after the header,
-/// or third, after `BEGIN TRANSACTION;`, which is where arc's templates put it.
+/// values. What is checked is that it makes the step's own table: after the
+/// header and arc's optional `-- operation:` record line, the line
+/// `CREATE OR REPLACE TABLE "<step_name>" AS` comes next, or follows
+/// `BEGIN TRANSACTION;`, which is where arc's templates put it.
 /// The step reads `tables`, and is on the first of them, or on no table for an
 /// operation that reads no table.
 ///
@@ -371,9 +382,12 @@ pub fn parse_any_generated(
     let model_sql = model_sql.replace("\r\n", "\n");
     let want_create = format!("CREATE OR REPLACE TABLE {} AS", quoted(step_name));
     let mut lines = model_sql.lines().skip(1);
-    let second = lines.next();
-    let makes_it = second == Some(want_create.as_str())
-        || (second == Some("BEGIN TRANSACTION;") && lines.next() == Some(want_create.as_str()));
+    let first_sql = match lines.next() {
+        Some(line) if line.starts_with(OPERATION_RECORD) => lines.next(),
+        other => other,
+    };
+    let makes_it = first_sql == Some(want_create.as_str())
+        || (first_sql == Some("BEGIN TRANSACTION;") && lines.next() == Some(want_create.as_str()));
     if !makes_it {
         return Err(format!(
             "step {step_name:?} carries the generated header but its model does not make {step_name:?}"
@@ -1054,6 +1068,34 @@ pub fn generated_protocol_of_folder_table(
     })
 }
 
+/// **The steps arc recorded from the grid of `source`'s table into the Protocol in `dir`, which
+/// Brightfield did not make**: each step whose model opens with arc's generated header and
+/// whose chain starts at that table, as [`generated_protocol_of_folder_table`] lists them.
+///
+/// Every other step is its author's: it is drawn from arc's reading of the Protocol, and is
+/// neither previewed nor read back as a step the window made, whatever its SQL reads.
+#[must_use]
+pub fn generated_protocol_of_hand_written_table(
+    manifest: &brightfield_protocol::Manifest,
+    dir: &Path,
+    source: &crate::one_step::OneStepProtocol,
+) -> Option<GeneratedProtocol> {
+    let authors: std::collections::HashSet<String> = manifest
+        .steps
+        .iter()
+        .filter(|step| {
+            !step
+                .sql
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(dir.join(p)).ok())
+                .is_some_and(|model| has_header(&model))
+        })
+        .map(|step| step.name.clone())
+        .collect();
+    let text = std::fs::read_to_string(dir.join(brightfield_protocol::MANIFEST_FILENAME)).ok()?;
+    generated_protocol_of_folder_table(&text, dir, source, &authors)
+}
+
 /// Whether the data file `data` sits in `dir`, the folder of the manifest that
 /// names it. A Protocol opened through its data file is kept in the data
 /// file's own folder ([`crate::one_step`]), so a manifest elsewhere naming it
@@ -1074,13 +1116,20 @@ fn in_folder(data: &Path, dir: &Path) -> bool {
     }
 }
 
-/// `text` as a slug: a character outside `[A-Za-z0-9_]` becomes `_`, a run of
-/// `_` collapses to one, and a leading or trailing `_` is trimmed.
+/// `text` as a slug: a letter is lower-cased, a character outside
+/// `[A-Za-z0-9_]` becomes `_`, a run of `_` collapses to one, and a leading or
+/// trailing `_` is trimmed. A step's table is spelled case folded wherever the
+/// window names it, as DuckDB resolves it, so a step named in lower case reads
+/// the same as the table it makes.
 /// `a_column_arc_would_refuse_in_a_name_is_slugged` holds the cases.
 fn slug(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
-        let c = if c.is_ascii_alphanumeric() { c } else { '_' };
+        let c = if c.is_ascii_alphanumeric() {
+            c.to_ascii_lowercase()
+        } else {
+            '_'
+        };
         if c != '_' || !out.ends_with('_') {
             out.push(c);
         }
@@ -1313,6 +1362,26 @@ mod tests {
         assert_eq!(s.on, "california_housing");
         assert_eq!(s.argument, "house_age > 28");
         assert_eq!(s.name, "x");
+
+        let with_record = "-- generated: filter-rows on california_housing\n\
+            -- operation: {\"arguments\":{\"where\":\"house_age > 28\"},\"on\":\"california_housing\",\"operation\":\"filter-rows\"}\n\
+            CREATE OR REPLACE TABLE \"x\" AS\n\
+            SELECT *\n\
+            FROM california_housing\n\
+            WHERE house_age > 28;\n";
+        assert_eq!(
+            parse_generated("x", with_record).expect("record line under header parses"),
+            s
+        );
+
+        let any_with_record = "-- generated: hide-column on t\n\
+            -- operation: {\"arguments\":{\"column\":\"c\"},\"on\":\"t\",\"operation\":\"hide-column\"}\n\
+            CREATE OR REPLACE TABLE \"h\" AS\n\
+            SELECT * EXCLUDE (\"c\") FROM t;\n";
+        let hidden =
+            parse_generated("h", any_with_record).expect("any generated with record parses");
+        assert_eq!(hidden.effect, StepEffect::Generated("hide-column".into()));
+        assert_eq!(hidden.on, "t");
     }
 
     #[test]
@@ -1478,6 +1547,7 @@ mod tests {
         assert_eq!(by(" price "), "california_housing_filtered_by_price");
         assert_eq!(by("a - b"), "california_housing_filtered_by_a_b");
         assert_eq!(by("###"), "california_housing_filtered");
+        assert_eq!(by("Survived"), "california_housing_filtered_by_survived");
         let rooted = step_name_for(
             KnownOperation::SortRows,
             "my data!",
@@ -1509,7 +1579,7 @@ mod tests {
                 "HOUSING_FILTERED_BY_HOUSE_AGE_2",
             ]),
         );
-        assert_eq!(name, "Housing_filtered_by_HOUSE_AGE_3");
+        assert_eq!(name, "housing_filtered_by_house_age_3");
     }
 
     #[test]

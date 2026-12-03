@@ -1130,6 +1130,7 @@ impl EditorPane {
             if let Some(path) = self.path().map(std::path::Path::to_path_buf) {
                 doc.watch.note_own_write(&path);
             }
+            doc.note_editor_saved();
         }
         report
     }
@@ -1315,7 +1316,15 @@ impl Item<ChartDoc> for EditorPane {
         // route in from a toolbar or a test. A buffer this save did not write
         // stops there, with the editor's own warning saying why and what the
         // next press does: the window's Save would only say it again.
-        if out.focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+        // egui's key match lets an Option the pattern leaves out through, and
+        // Cmd+Option+S is Share's, which saves nothing. Share, like Run, does
+        // not answer its key while a text field holds the keyboard, so here
+        // the chord does nothing.
+        if out.focused
+            && ui.input_mut(|i| {
+                !i.modifiers.alt && i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
+            })
+        {
             doc.note_key_answered("save-spec");
             if self.save_and_note(doc, true).wrote() {
                 cx.request(Verb::new(crate::window::SAVE_PROTOCOL));

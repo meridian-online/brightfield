@@ -1,0 +1,1125 @@
+//! End-to-end checks for opening hand-written Protocols through arc's reading.
+//!
+//! Every test opens committed fixtures from `tests/data/hand-written/` through
+//! `MeridianApp::open_protocol_path` (the same entry point `tests/door_tree.rs`
+//! exercises) with process-wide config and Protocols directories isolated under
+//! a scratch root behind a mutex.
+
+#[path = "support/agent_protocol.rs"]
+mod agent_protocol;
+#[path = "support/hand_written.rs"]
+mod hand_written;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+use brightfield_shell::design::Mode;
+use brightfield_shell::protocol::{SpineRole, OFFLINE_VAR};
+use brightfield_shell::run::{self, Runner, ENGINE_ENV, RUNNER_ENV};
+use brightfield_shell::spine::SpineState;
+use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_shell::{protocols_dir, startup, trust};
+use meridian_egui::Severity;
+
+fn scratch() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        agent_protocol::arc_stores();
+        let root =
+            std::env::temp_dir().join(format!("bf-open-hand-written-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a scratch root");
+        root
+    })
+}
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[must_use = "the environment isolation guard must live for the whole test"]
+fn isolate(test: &str) -> (MutexGuard<'static, ()>, PathBuf) {
+    let held = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let root = scratch().join(test);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("config")).expect("a config folder");
+    std::env::set_var(startup::CONFIG_DIR_VAR, root.join("config"));
+    std::env::set_var(protocols_dir::PROTOCOLS_DIR_VAR, root.join("protocols"));
+    std::env::remove_var(OFFLINE_VAR);
+    (held, root)
+}
+
+struct EnvRestore {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvRestore {
+    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvRestore {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+struct Window {
+    app: MeridianApp,
+    ctx: egui::Context,
+    time: f64,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            app: MeridianApp::headless(Boot::empty(), Mode::Light)
+                .running_with(Some(Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")))),
+            ctx: egui::Context::default(),
+            time: 0.0,
+        }
+    }
+
+    fn run(&mut self) {
+        self.run_with(Vec::new());
+    }
+
+    fn run_with(&mut self, events: Vec<egui::Event>) {
+        self.time += 1.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        self.run_with(vec![
+            egui::Event::PointerMoved(at),
+            button(true),
+            button(false),
+        ]);
+        self.settle();
+    }
+
+    /// Put the grid of `table` on the canvas, by a click on the `grid` row
+    /// under its row of the spine.
+    fn show_grid_of(&mut self, table: &str) {
+        let rows = self.app.spine_rows().to_vec();
+        let labels = || -> Vec<String> {
+            rows.iter()
+                .map(|r| format!("{:?} {}", r.role, r.label))
+                .collect()
+        };
+        let at = rows
+            .iter()
+            .position(|row| row.role == SpineRole::Asset && row.label == table)
+            .unwrap_or_else(|| panic!("no asset row {table}: {:?}", labels()));
+        let grid = rows
+            .get(at + 1)
+            .filter(|row| row.role == SpineRole::View && row.label == "grid")
+            .unwrap_or_else(|| panic!("no grid row under {table}: {:?}", labels()));
+        self.click(grid.rect.center());
+    }
+
+    /// The label of the table whose rows the window holds.
+    fn held_table(&self) -> Option<String> {
+        let model = self.app.protocol_model();
+        model
+            .table()
+            .and_then(|id| model.label_of(id))
+            .map(str::to_string)
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.run();
+        }
+    }
+
+    fn open_protocol(&mut self, dir: &Path) {
+        let ctx = self.ctx.clone();
+        let spec = dir.join(arc::spec::MANIFEST_FILENAME);
+        self.app.open_protocol_path(&ctx, &spec.to_string_lossy());
+        self.settle();
+    }
+
+    fn error_banners(&self) -> Vec<String> {
+        self.app
+            .notifications()
+            .iter()
+            .filter(|n| n.severity == Severity::Error)
+            .map(|n| n.body.clone().unwrap_or_else(|| n.title.clone()))
+            .collect()
+    }
+}
+
+fn spine_step_names(win: &Window) -> Vec<String> {
+    let mut steps: Vec<String> = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| row.label)
+        .collect();
+    steps.dedup();
+    steps
+}
+
+fn snapshot_folder(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).expect("read directory") {
+            let entry = entry.expect("directory entry");
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .expect("relative path")
+                    .to_path_buf();
+                let bytes = std::fs::read(&path).expect("read file");
+                out.insert(rel, bytes);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn run_pinned_arc(dir: &Path, db_dir: &Path, args: &[&str]) -> std::process::Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brightfield-shell"));
+    cmd.env(RUNNER_ENV, "1")
+        .env("ARCFORM_DB_DIR", db_dir)
+        .current_dir(dir)
+        .args(args);
+    if std::env::var_os(ENGINE_ENV).is_none() {
+        let pinned = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/duckdb-cli/duckdb");
+        if pinned.is_file() {
+            cmd.env(ENGINE_ENV, pinned);
+        }
+    }
+    cmd.output().expect("run pinned arc child")
+}
+
+#[test]
+fn every_standard_shape_opens() {
+    let (_held, _root) = isolate("every_standard_shape_opens");
+    for &shape in hand_written::STANDARD_SHAPES {
+        let dir = hand_written::fixture(shape);
+        trust::Store::current()
+            .trust(dir.path())
+            .expect("trust fixture");
+        let manifest = arc::spec::Manifest::load(dir.path())
+            .unwrap_or_else(|e| panic!("Manifest::load failed for '{shape}': {e}"));
+        let expected_steps: Vec<String> = manifest.steps.iter().map(|s| s.name.clone()).collect();
+
+        let mut win = Window::new();
+        win.settle();
+        win.open_protocol(dir.path());
+
+        assert!(
+            !win.app.front_door_is_live(),
+            "shape '{shape}' did not leave the front door; banners: {:?}",
+            win.error_banners()
+        );
+        assert!(
+            win.error_banners().is_empty(),
+            "shape '{shape}' raised an error banner: {:?}",
+            win.error_banners()
+        );
+        assert!(
+            win.app.restricted().is_none(),
+            "trusted shape '{shape}' opened restricted"
+        );
+        assert!(
+            win.app.protocol_model().reading().is_some(),
+            "shape '{shape}' did not open through arc's reading"
+        );
+        assert_eq!(
+            spine_step_names(&win),
+            expected_steps,
+            "spine for '{shape}' did not list the manifest's steps in order"
+        );
+    }
+}
+
+#[test]
+fn a_refused_protocol_shows_arcs_words() {
+    let (_held, _root) = isolate("a_refused_protocol_shows_arcs_words");
+    let dir = hand_written::fixture(hand_written::REFUSED);
+    let expected = arc::spec::read_protocol(
+        dir.path(),
+        &arc::spec::ReadOptions {
+            duckdb: run::reading_duckdb(),
+        },
+    )
+    .expect_err("refused fixture must be rejected by arc")
+    .to_string();
+
+    // Untrusted (restricted route) also shows arc's words.
+    let mut untrusted = Window::new();
+    untrusted.settle();
+    untrusted.open_protocol(dir.path());
+    let untrusted_errors = untrusted.error_banners();
+    assert_eq!(
+        untrusted_errors,
+        vec![expected.clone()],
+        "untrusted refusal must carry arc's exact words"
+    );
+    assert!(
+        !untrusted_errors[0].contains(OFFLINE_VAR),
+        "refusal must never name {OFFLINE_VAR}: {}",
+        untrusted_errors[0]
+    );
+
+    // Trusted route shows arc's words too.
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust refused fixture");
+    let mut trusted = Window::new();
+    trusted.settle();
+    trusted.open_protocol(dir.path());
+    let trusted_errors = trusted.error_banners();
+    assert_eq!(
+        trusted_errors,
+        vec![expected],
+        "trusted refusal must carry arc's exact words"
+    );
+    assert!(
+        !trusted_errors[0].contains(OFFLINE_VAR),
+        "refusal must never name {OFFLINE_VAR}: {}",
+        trusted_errors[0]
+    );
+}
+
+#[test]
+fn opening_runs_nothing() {
+    let (_held, _root) = isolate("opening_runs_nothing");
+    for &shape in hand_written::ALL_SHAPES {
+        let dir = hand_written::fixture(shape);
+        let before = snapshot_folder(dir.path());
+        trust::Store::current()
+            .trust(dir.path())
+            .expect("trust fixture");
+
+        let mut win = Window::new();
+        win.settle();
+        win.open_protocol(dir.path());
+
+        let after = snapshot_folder(dir.path());
+        assert_eq!(
+            after, before,
+            "opening '{shape}' must not write or alter any file in the Protocol folder"
+        );
+    }
+}
+
+#[test]
+fn a_hand_written_protocol_opens_when_no_duckdb_is_reachable() {
+    let (_held, root) = isolate("no_duckdb_reachable");
+    let missing_duckdb = root.join("no-such-duckdb");
+    let _restore = EnvRestore::set(ENGINE_ENV, &missing_duckdb);
+
+    let dir = hand_written::fixture("several_statements");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust several_statements");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(
+        win.error_banners().is_empty(),
+        "opening without DuckDB raised an error: {:?}",
+        win.error_banners()
+    );
+    let reading = win
+        .app
+        .protocol_model()
+        .reading()
+        .expect("opened through arc's reading");
+    let sql_readers: Vec<&str> = reading
+        .steps
+        .iter()
+        .flat_map(|s| s.statements.iter())
+        .map(|stmt| stmt.read_by.as_str())
+        .collect();
+    assert!(
+        !sql_readers.is_empty() && sql_readers.iter().all(|r| *r == "sqlparser"),
+        "expected arc's sqlparser-rs fallback reading, got {sql_readers:?}"
+    );
+
+    let graph = win.app.protocol_model().displayed_graph();
+    assert!(graph.nodes.values().any(|n| n.label == "customers"));
+    assert!(graph.nodes.values().any(|n| n.label == "orders"));
+    assert!(graph.nodes.values().any(|n| n.label == "order_summary"));
+}
+
+#[test]
+fn a_hand_written_protocol_that_has_run_shows_its_newest_run() {
+    let (_held, _root) = isolate("shows_its_newest_run");
+    let dir = hand_written::fixture("create_then_upsert");
+    let db = tempfile::TempDir::new().expect("temp db dir");
+    let out = run_pinned_arc(dir.path(), db.path(), &["run"]);
+    assert!(
+        out.status.success(),
+        "pinned arc run failed on create_then_upsert:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+
+    assert!(
+        win.error_banners().is_empty(),
+        "unexpected error banners: {:?}",
+        win.error_banners()
+    );
+    let step_states: Vec<(String, Option<SpineState>)> = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| (row.label, row.state))
+        .collect();
+    assert_eq!(
+        step_states,
+        vec![
+            ("create_orders".to_string(), Some(SpineState::Ok)),
+            ("upsert_orders".to_string(), Some(SpineState::Ok)),
+        ],
+        "expected both steps to carry their ran state on the spine"
+    );
+}
+
+#[test]
+fn the_restricted_route_reads_through_arc() {
+    let (_held, _root) = isolate("restricted_route_reads_through_arc");
+    let dir = hand_written::fixture("create_then_upsert");
+
+    let mut restricted_win = Window::new();
+    restricted_win.settle();
+    restricted_win.open_protocol(dir.path());
+    assert!(
+        restricted_win.app.restricted().is_some(),
+        "untrusted fixture must open restricted"
+    );
+    let restricted_graph = restricted_win
+        .app
+        .protocol_model()
+        .displayed_graph()
+        .clone();
+    let restricted_reading = restricted_win
+        .app
+        .protocol_model()
+        .reading()
+        .cloned()
+        .expect("restricted route must read through arc");
+
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut trusted_win = Window::new();
+    trusted_win.settle();
+    trusted_win.open_protocol(dir.path());
+    assert!(
+        trusted_win.app.restricted().is_none(),
+        "trusted fixture must not open restricted"
+    );
+    let trusted_graph = trusted_win.app.protocol_model().displayed_graph().clone();
+    let trusted_reading = trusted_win
+        .app
+        .protocol_model()
+        .reading()
+        .cloned()
+        .expect("trusted route must read through arc");
+
+    assert_eq!(restricted_graph, trusted_graph);
+    assert_eq!(restricted_reading, trusted_reading);
+}
+
+#[test]
+fn agent_panels_steps_read_through_arc() {
+    let (_held, _root) = isolate("agent_panels_steps_read_through_arc");
+    let fixture = agent_protocol::ran_fixture("co2-per-capita");
+    trust::Store::current()
+        .trust(&fixture.dir)
+        .expect("trust co2-per-capita fixture");
+    let manifest = arc::spec::Manifest::load(&fixture.dir).expect("manifest loads");
+    let expected_steps: Vec<String> = manifest.steps.iter().map(|s| s.name.clone()).collect();
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(&fixture.dir);
+
+    assert!(
+        win.app.panel_tiles().is_some(),
+        "fixture with agent panels must open as panels"
+    );
+    assert!(
+        win.app.protocol_model().reading().is_some(),
+        "agent panels steps must come from arc's reading"
+    );
+    assert_eq!(
+        spine_step_names(&win),
+        expected_steps,
+        "agent panels spine must list the manifest's steps in order"
+    );
+}
+
+#[test]
+fn a_missing_model_file_reports_a_degrade() {
+    let (_held, _root) = isolate("missing_model_degrade");
+    let dir = hand_written::fixture("several_statements");
+    std::fs::remove_file(dir.path().join("models/load_customers.sql")).expect("remove model file");
+
+    let duckdb = run::reading_duckdb();
+    let inputs =
+        brightfield_shell::protocol::load_protocol_through_arc(dir.path(), duckdb.as_deref())
+            .expect("missing model file opens degraded rather than failing");
+    let report = inputs.degrade_report();
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains("models/load_customers.sql")),
+        "expected degrade report naming missing model, got {report:?}"
+    );
+}
+
+#[test]
+fn a_non_arcform_yaml_manifest_is_refused_without_reading_a_sibling() {
+    let (_held, _root) = isolate("non_arcform_yaml_manifest");
+    let dir = hand_written::fixture("several_statements");
+    let other = dir.path().join("other.yaml");
+    std::fs::write(
+        &other,
+        "name: other-protocol\nengine: duckdb\nsteps:\n  - name: s\n    command: \"true\"\n",
+    )
+    .expect("write sibling manifest");
+
+    let err = Boot::open(
+        &other.to_string_lossy(),
+        brightfield_protocol::Flow::Vertical,
+        None,
+    )
+    .err()
+    .expect("a non-arcform.yaml manifest must not silently open the sibling arcform.yaml");
+    assert!(
+        err.contains(arc::spec::MANIFEST_FILENAME),
+        "refusal must state the required filename: {err}"
+    );
+    assert!(
+        !err.contains(OFFLINE_VAR),
+        "refusal must not name {OFFLINE_VAR}: {err}"
+    );
+}
+
+#[test]
+fn step_only_spine_row_does_not_claim_following_external_file() {
+    let (_held, root) = isolate("step_only_spine_lane");
+    let dir = root.join("upsert_then_load");
+    std::fs::create_dir_all(dir.join("data")).expect("data dir");
+    std::fs::create_dir_all(dir.join("models")).expect("models dir");
+    std::fs::write(dir.join("data/a.csv"), "id,v\n1,10\n").expect("a.csv");
+    std::fs::write(dir.join("data/b.csv"), "id,v\n2,20\n").expect("b.csv");
+    std::fs::write(
+        dir.join("models/create_t.sql"),
+        "CREATE OR REPLACE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);\n",
+    )
+    .expect("create_t.sql");
+    std::fs::write(
+        dir.join("models/upsert_t.sql"),
+        "INSERT INTO t SELECT id, v FROM read_csv_auto('data/a.csv') ON CONFLICT (id) DO UPDATE SET v = excluded.v;\n",
+    )
+    .expect("upsert_t.sql");
+    std::fs::write(
+        dir.join("models/load_u.sql"),
+        "CREATE TABLE u AS SELECT * FROM read_csv_auto('data/b.csv');\n",
+    )
+    .expect("load_u.sql");
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "\
+name: upsert-then-load
+engine: duckdb
+steps:
+  - name: create_t
+    sql: models/create_t.sql
+  - name: upsert_t
+    sql: models/upsert_t.sql
+  - name: load_u
+    sql: models/load_u.sql
+",
+    )
+    .expect("arcform.yaml");
+
+    let duckdb = run::reading_duckdb();
+    let inputs = brightfield_shell::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())
+        .expect("loads through arc");
+    let model = brightfield_shell::protocol::ProtocolModel::new(
+        inputs,
+        brightfield_protocol::Flow::Vertical,
+    );
+    let rows = model.spine();
+    let b_row = rows
+        .iter()
+        .find(|row| row.role == SpineRole::Asset && row.label == "data/b.csv")
+        .expect("data/b.csv asset row in spine");
+    assert!(
+        b_row.lanes.from_above.is_empty(),
+        "external input data/b.csv must have no incoming lane from the preceding step-only row: {rows:#?}"
+    );
+}
+
+#[test]
+fn boot_open_of_hand_written_protocol_sets_manifest_dir() {
+    let (_held, _root) = isolate("boot_open_manifest_dir");
+    let dir = hand_written::fixture("op_fetch_and_export");
+    let spec = dir.path().join(arc::spec::MANIFEST_FILENAME);
+    let boot = Boot::open(
+        &spec.to_string_lossy(),
+        brightfield_protocol::Flow::Vertical,
+        None,
+    )
+    .expect("hand-written op Protocol opens via Boot::open");
+    assert_eq!(boot.protocol.manifest_dir.as_deref(), Some(dir.path()));
+}
+
+#[test]
+fn marks_show_in_the_row_and_on_the_node() {
+    let (_held, _root) = isolate("marks_show_in_the_row_and_on_the_node");
+    let dir = hand_written::fixture("two_creators");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust two_creators");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(
+        win.error_banners().is_empty(),
+        "a marked step must not refuse the Protocol: {:?}",
+        win.error_banners()
+    );
+
+    let words = "orders is created by more than one step (load_orders, replace_orders), so \
+                 where it came from has no single answer. Keep one step that creates it, and \
+                 have the others insert into it.";
+    let model = win.app.protocol_model();
+
+    // The row: each creator's step row carries the words.
+    for step in ["load_orders", "replace_orders"] {
+        let row = model
+            .spine()
+            .into_iter()
+            .find(|row| row.role == SpineRole::Step && row.label == step)
+            .unwrap_or_else(|| panic!("no spine row for {step}"));
+        assert_eq!(row.marks, vec![words.to_string()], "{step}");
+    }
+    // ...and the drawn row puts a flag after its name.
+    let flagged: Vec<&str> = win
+        .app
+        .spine_rows()
+        .iter()
+        .filter(|row| row.flag.is_some())
+        .map(|row| row.label.as_str())
+        .collect();
+    assert_eq!(flagged, vec!["load_orders", "replace_orders"]);
+
+    // The node: `orders` carries the issue badge, and the inspector's Issue
+    // field says why.
+    let graph = model.displayed_graph();
+    let orders: Vec<_> = graph
+        .nodes
+        .values()
+        .filter(|n| n.label == "orders")
+        .collect();
+    assert!(!orders.is_empty(), "no orders node: {:?}", graph.nodes);
+    for node in orders {
+        assert_eq!(node.issue.as_deref(), Some(words), "{}", node.id);
+        // What the inspector shows with `orders` selected.
+        let facts = brightfield_protocol::panel::inspector_for(
+            graph,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            Some(&node.id),
+        );
+        assert_eq!(facts.issue.as_deref(), Some(words), "{}", node.id);
+    }
+}
+
+#[test]
+fn an_unmarked_hand_written_protocol_draws_no_flag() {
+    let (_held, _root) = isolate("an_unmarked_hand_written_protocol_draws_no_flag");
+    let dir = hand_written::fixture("create_then_upsert");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.app.spine_rows().iter().all(|row| row.flag.is_none()));
+    assert!(win
+        .app
+        .protocol_model()
+        .spine()
+        .iter()
+        .all(|row| row.marks.is_empty()));
+}
+
+/// The folder arc keeps a Protocol's working database in for this process,
+/// which a run the test starts has to share with the window that reads it.
+fn arc_db_dir() -> PathBuf {
+    scratch();
+    PathBuf::from(std::env::var_os("ARCFORM_DB_DIR").expect("arc's stores are set"))
+}
+
+/// `create_then_upsert` in a folder of its own, run once by the pinned arc.
+fn ran_create_then_upsert() -> tempfile::TempDir {
+    let dir = hand_written::fixture("create_then_upsert");
+    let out = run_pinned_arc(dir.path(), &arc_db_dir(), &["run"]);
+    assert!(
+        out.status.success(),
+        "pinned arc run failed on create_then_upsert:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    dir
+}
+
+const FILTER: &str = "amount > 20";
+const FILTER_STEP: &str = "orders_filtered_by_amount";
+
+#[test]
+fn a_trusted_hand_written_protocol_takes_a_new_step_through_arc() {
+    use brightfield_shell::generated::KnownOperation;
+
+    let (_held, _root) = isolate("takes_a_new_step_through_arc");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let manifest_path = dir.path().join(arc::spec::MANIFEST_FILENAME);
+    let before = std::fs::read(&manifest_path).expect("the manifest reads");
+
+    // What `arc operation record` writes for the same step, asked directly
+    // in a second copy of the folder.
+    let direct = hand_written::fixture("create_then_upsert");
+    brightfield_shell::operation::record(
+        &Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")),
+        direct.path(),
+        KnownOperation::FilterRows.long_name(),
+        "orders",
+        FILTER_STEP,
+        &[(KnownOperation::FilterRows.argument_key(), FILTER)],
+    )
+    .expect("arc records the step directly");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+
+    // The grid of a table the run made holds its rows.
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(
+        snapshot_folder(dir.path()).get(Path::new("arcform.yaml")),
+        Some(&before),
+        "showing a table's grid must leave the manifest as it was"
+    );
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some(FILTER.to_string()),
+            order: None,
+        });
+    win.settle();
+    let ctx = win.ctx.clone();
+    let saved = win
+        .app
+        .save_protocol(&ctx)
+        .expect("a trusted hand-written Protocol has a Protocol to save");
+    win.settle();
+    assert_eq!(saved.as_deref(), Ok(manifest_path.as_path()));
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+
+    // Every byte before the new step is as it was, and the step is arc's.
+    let after = std::fs::read(&manifest_path).expect("the manifest reads");
+    assert!(
+        after.len() > before.len() && after.starts_with(&before),
+        "the manifest must keep every byte it held and end with the new step:\n{}",
+        String::from_utf8_lossy(&after)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&after),
+        std::fs::read_to_string(direct.path().join(arc::spec::MANIFEST_FILENAME))
+            .expect("the direct manifest reads"),
+        "the manifest must be the one `arc operation record` writes"
+    );
+    let manifest = arc::spec::Manifest::load(dir.path()).expect("the manifest still loads");
+    let step = manifest.steps.last().expect("a last step");
+    assert_eq!(step.name, FILTER_STEP);
+    let model = step.sql.as_ref().expect("a sql step");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(model)).expect("the model reads"),
+        std::fs::read_to_string(direct.path().join(model)).expect("the direct model reads"),
+        "the step's model must be the one `arc operation record` writes"
+    );
+
+    // The window shows the Protocol the folder now holds, still through arc.
+    assert!(win.app.protocol_model().reading().is_some());
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", FILTER_STEP]
+    );
+    assert!(!win.app.chart_doc().grid_view_unrecorded());
+
+    // And a second window opens it as any hand-written Protocol.
+    let mut again = Window::new();
+    again.settle();
+    again.open_protocol(dir.path());
+    assert!(
+        again.error_banners().is_empty(),
+        "{:?}",
+        again.error_banners()
+    );
+    assert_eq!(
+        spine_step_names(&again),
+        vec!["create_orders", "upsert_orders", FILTER_STEP]
+    );
+}
+
+#[test]
+fn an_untrusted_hand_written_protocol_records_nothing() {
+    let (_held, _root) = isolate("an_untrusted_records_nothing");
+    let dir = ran_create_then_upsert();
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.app.restricted().is_some(), "must open restricted");
+
+    win.show_grid_of("orders");
+    assert_eq!(
+        win.held_table(),
+        None,
+        "a restricted Protocol holds no table to add a step to"
+    );
+    let trust_it = "needs the Protocol trusted: trust it from the band over its canvas.";
+    for verb in [
+        "filter-rows-at-cursor",
+        "sort-rows-at-cursor",
+        "hide-column",
+    ] {
+        match win.app.availability_of(verb) {
+            Some(brightfield_keys::Availability::Missing(why)) => {
+                assert!(why.ends_with(trust_it), "{verb}: {why}");
+            }
+            other => panic!("{verb} must be greyed while restricted: {other:?}"),
+        }
+    }
+    assert_eq!(
+        win.app.unheld_grid_said(),
+        Some(brightfield_shell::window::UNHELD_UNTRUSTED),
+    );
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.save_protocol(&ctx).is_none(),
+        "a restricted Protocol has nothing to save"
+    );
+    win.settle();
+    assert_eq!(snapshot_folder(dir.path()), before);
+}
+
+#[test]
+fn a_never_run_hand_written_protocol_offers_no_table_to_start_from() {
+    let (_held, _root) = isolate("a_never_run_offers_no_table");
+    let dir = hand_written::fixture("create_then_upsert");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let before = snapshot_folder(dir.path());
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+
+    assert_eq!(win.held_table(), None);
+    assert_eq!(
+        win.app.unheld_grid_said(),
+        Some(brightfield_shell::window::UNHELD_NOT_RUN),
+    );
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert!(
+        win.app.notifications().is_empty(),
+        "a Protocol that has not run is no failure"
+    );
+    assert_eq!(snapshot_folder(dir.path()), before);
+}
+
+#[test]
+fn a_kept_step_is_laid_out_after_the_authors_steps_and_saved_through_arc() {
+    use brightfield_shell::operation::StepRequest;
+    use brightfield_shell::operation_ui::draft::draft_model;
+
+    let (_held, _root) = isolate("a_kept_step_is_laid_out_and_saved");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let manifest_path = dir.path().join(arc::spec::MANIFEST_FILENAME);
+    let before = std::fs::read(&manifest_path).expect("the manifest reads");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+
+    // Keep a hide-column draft on the held table: no file is written, and
+    // the step is laid out after the author's own, not recorded.
+    let name = "orders_without_customer";
+    let request = StepRequest {
+        long_name: "hide-column".to_string(),
+        on: Some("orders".to_string()),
+        reads: Vec::new(),
+        args: vec![("column".to_string(), "customer".to_string())],
+    };
+    let runner = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));
+    let model = draft_model(&runner, name, &request)
+        .expect("arc drafts the step")
+        .model;
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app
+            .keep_draft(&ctx, name.to_string(), request, model.clone()),
+        "banners: {:?}",
+        win.error_banners()
+    );
+    win.settle();
+    assert_eq!(
+        std::fs::read(&manifest_path).expect("the manifest reads"),
+        before,
+        "keeping a step writes nothing"
+    );
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", name]
+    );
+    assert!(
+        win.app.protocol_model().is_typed(name),
+        "the kept step is not recorded yet"
+    );
+    let graph = win.app.protocol_model().displayed_graph();
+    assert!(
+        graph.nodes.values().any(|n| n.label == name),
+        "the kept step's table is drawn: {:?}",
+        graph.nodes.keys().collect::<Vec<_>>()
+    );
+
+    // Save records it through arc, after every byte the manifest held.
+    let saved = win
+        .app
+        .save_protocol(&ctx)
+        .expect("a Protocol to save")
+        .expect("the Save records the step");
+    win.settle();
+    assert_eq!(saved, manifest_path);
+    let after = std::fs::read(&manifest_path).expect("the manifest reads");
+    assert!(after.len() > before.len() && after.starts_with(&before));
+    let manifest = arc::spec::Manifest::load(dir.path()).expect("the manifest still loads");
+    let step = manifest.steps.last().expect("a last step");
+    assert_eq!(step.name, name);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(step.sql.as_ref().expect("a sql step")))
+            .expect("the model reads"),
+        model,
+        "the recorded model is the one arc drafted"
+    );
+    assert!(
+        !win.app.protocol_model().is_typed(name),
+        "the step is recorded now"
+    );
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", name]
+    );
+}
+
+/// Draw frames until no run is under way, and the frames after it lands.
+fn wait_for_the_run(win: &mut Window) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    while win.app.run_in_progress() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run();
+    }
+    win.settle();
+}
+
+/// The rows of the table the grid drew.
+fn grid_rows(win: &Window) -> Option<u64> {
+    win.app.chart_doc().grid_drawn().map(|drawn| drawn.rows)
+}
+
+#[test]
+fn a_run_from_the_window_reads_the_held_table_again() {
+    let (_held, _root) = isolate("a_run_reads_the_held_table_again");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(grid_rows(&win), Some(4));
+    let on_the_grid = win.app.canvas_holds().clone();
+
+    // The data the Protocol loads gains a row, and the window runs it.
+    let csv = dir.path().join("data/orders.csv");
+    let mut text = std::fs::read_to_string(&csv).expect("the data reads");
+    text.push_str("105,Eli,12.75\n");
+    std::fs::write(&csv, text).expect("the data writes");
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.run_protocol(&ctx),
+        "Run acts on a hand-written Protocol whose table the window holds: {:?}",
+        win.error_banners()
+    );
+    wait_for_the_run(&mut win);
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(win.app.canvas_holds(), &on_the_grid);
+    assert_eq!(grid_rows(&win), Some(5), "the grid lists what the run made");
+    assert!(win.app.protocol_model().reading().is_some());
+
+    // With a step kept and not yet saved, a run leaves the held rows alone:
+    // the run records the step, and the document holding it is not replaced.
+    let name = "orders_without_customer";
+    let request = brightfield_shell::operation::StepRequest {
+        long_name: "hide-column".to_string(),
+        on: Some("orders".to_string()),
+        reads: Vec::new(),
+        args: vec![("column".to_string(), "customer".to_string())],
+    };
+    let runner = Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"));
+    let model = brightfield_shell::operation_ui::draft::draft_model(&runner, name, &request)
+        .expect("arc drafts the step")
+        .model;
+    assert!(win.app.keep_draft(&ctx, name.to_string(), request, model));
+    win.settle();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(
+        spine_step_names(&win),
+        vec!["create_orders", "upsert_orders", name]
+    );
+    assert!(!win.app.protocol_model().is_typed(name));
+}
+
+/// In the managed edition a Protocol with a `command:` step opens restricted
+/// however it is trusted, and its band offers no trust: the grid and the
+/// operations send the analyst to the full edition, not to a Trust that is
+/// not there.
+#[cfg(feature = "managed-edition")]
+#[test]
+fn a_protocol_beyond_the_edition_does_not_ask_for_trust() {
+    let (_held, root) = isolate("beyond_the_edition_does_not_ask_for_trust");
+    // A copy under this test's own root, which is granted below.
+    let fixture = hand_written::fixture("command_declared");
+    let dir = root.join("protocols/command_declared");
+    for (file, bytes) in snapshot_folder(fixture.path()) {
+        let to = dir.join(file);
+        std::fs::create_dir_all(to.parent().expect("a parent")).expect("a folder");
+        std::fs::write(to, bytes).expect("the file writes");
+    }
+    trust::Store::current()
+        .trust(&dir)
+        .expect("trust command_declared");
+    // The managed edition opens a folder it has been granted without asking.
+    brightfield_shell::grants::store()
+        .grant(&dir)
+        .expect("the Protocol's folder is granted");
+
+    let mut win = Window::new();
+    win.settle();
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &dir.to_string_lossy());
+    win.settle();
+    let banners: Vec<String> = win
+        .app
+        .notifications()
+        .iter()
+        .map(|n| format!("{}: {}", n.title, n.body.clone().unwrap_or_default()))
+        .collect();
+    let restricted = win
+        .app
+        .restricted()
+        .unwrap_or_else(|| panic!("opens restricted; banners: {banners:?}"));
+    assert!(restricted.beyond.is_some(), "restricted by the edition");
+
+    let table = win
+        .app
+        .spine_rows()
+        .iter()
+        .zip(win.app.spine_rows().iter().skip(1))
+        .find(|(_, next)| next.role == SpineRole::View)
+        .map(|(row, _)| row.label.clone())
+        .expect("a table with a grid row");
+    win.show_grid_of(&table);
+    assert_eq!(
+        win.app.unheld_grid_said(),
+        Some(brightfield_shell::window::UNHELD_BEYOND_EDITION),
+    );
+    match win.app.availability_of("filter-rows-at-cursor") {
+        Some(brightfield_keys::Availability::Missing(why)) => {
+            assert!(
+                why.ends_with("needs the full edition of Brightfield."),
+                "{why}"
+            );
+            assert!(!why.contains("trust"), "{why}");
+        }
+        other => panic!("filter must be greyed: {other:?}"),
+    }
+}

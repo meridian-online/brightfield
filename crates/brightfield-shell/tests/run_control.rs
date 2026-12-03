@@ -477,7 +477,7 @@ fn taking_run_writes_the_record_where_arc_writes_it() {
         "after the run the step row is marked {mark:?}"
     );
 
-    for (index, pane) in [(0, "Log"), (1, "Quality")] {
+    for (index, pane) in [(0, "Run log"), (1, "Problems")] {
         let drawn = win.open_ledger_pane(index);
         assert!(
             drawn

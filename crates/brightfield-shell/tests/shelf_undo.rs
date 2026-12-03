@@ -90,7 +90,7 @@ struct Window {
     app: MeridianApp,
     ctx: egui::Context,
     screen: egui::Rect,
-    /// The data file's folder, where Save writes `panels/`.
+    /// The data file's folder, where Save writes `dashboards/`.
     folder: std::path::PathBuf,
     /// The text the frame before drew.
     texts: Vec<text_ink::DrawnText>,
@@ -302,8 +302,8 @@ impl Window {
 
     /// The chart file Save wrote.
     fn written(&self) -> String {
-        let chart = std::fs::read_dir(self.folder.join("panels"))
-            .expect("Save wrote a panels folder")
+        let chart = std::fs::read_dir(self.folder.join("dashboards"))
+            .expect("Save wrote a dashboards folder")
             .filter_map(Result::ok)
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|e| e == "yaml"))

@@ -54,7 +54,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::manifest::{Manifest, Step, StepExt};
-use crate::sql_assets::{extract_statement_assets, StatementAssets};
+use crate::sql_assets::{extract_statement_assets, ScopedReads, StatementAssets};
 
 /// What a node IS — the visual class the renderer draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,6 +77,10 @@ pub enum AssetKind {
     /// own — a node, not a way of looking at the relation it reads, because
     /// the spec is a thing the Protocol has in its own right.
     Dashboard,
+    /// One plot with a mosaic spec of its own, read from the table or tables
+    /// its marks draw — a node because the spec is a thing the Protocol has
+    /// in its own right, and a dashboard can be made of it.
+    Chart,
 }
 
 impl AssetKind {
@@ -300,6 +304,11 @@ pub struct Seam {
     /// `true` for `finetype_validate` — a gate renders as a shield on its
     /// guarded edge, never as a lineage node.
     pub gate: bool,
+    /// What the step is for, in its author's words: the step's `description`
+    /// in the manifest, or its `narrative.doc` in a run record. The inspector
+    /// draws it when the step is picked. `None` for a step whose description
+    /// is absent or blank, and for a family tile, which stands for several.
+    pub description: Option<String>,
 }
 
 /// A lineage edge between two assets.
@@ -435,6 +444,55 @@ fn is_path_like(entry: &str) -> bool {
     entry.contains('/')
 }
 
+/// Known data-file extensions for bare filenames (`x.csv`, `orders.parquet`)
+/// when no asset-kind map from arc's reading settles whether a name is a file
+/// or a schema-qualified table (`main.orders`).
+fn has_file_extension(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "csv"
+            | "tsv"
+            | "parquet"
+            | "json"
+            | "jsonl"
+            | "ndjson"
+            | "xlsx"
+            | "xls"
+            | "zip"
+            | "gz"
+            | "txt"
+            | "sql"
+            | "db"
+            | "duckdb"
+            | "arrow"
+            | "ipc"
+    )
+}
+
+fn is_glob_pattern(name: &str) -> bool {
+    name.contains('*') || name.contains('?') || name.contains('[')
+}
+
+fn is_remote_asset(name: &str, asset_kinds: &BTreeMap<String, &str>) -> bool {
+    asset_kinds.get(&name.to_lowercase()) == Some(&"remote") || name.contains("://")
+}
+
+fn is_file_asset(name: &str, asset_kinds: &BTreeMap<String, &str>) -> bool {
+    if is_remote_asset(name, asset_kinds) {
+        return false;
+    }
+    match asset_kinds.get(&name.to_lowercase()).copied() {
+        Some("file" | "directory") => true,
+        Some("remote") => false,
+        // arc maps `AssetKind::Pattern` (e.g. `raw/*.csv`) to `"source"` or
+        // `"table"`, so path-like, glob, or extension-bearing names stay files.
+        _ => is_path_like(name) || is_glob_pattern(name) || has_file_extension(name),
+    }
+}
+
 /// Does produced path `p` (a real file or directory, never a glob) cover
 /// consumed path `c` (possibly a glob, possibly a deeper path)? Component-wise:
 /// `*` in the consumed path matches one component; a consumed path deeper than
@@ -455,14 +513,25 @@ struct StepIr {
     name: StepId,
     index: usize,
     op_name: Option<String>,
-    url: Option<String>,
+    urls: Vec<String>,
     out_files: Vec<String>,
+    out_tables: Vec<String>,
+    stmt_out_files: BTreeMap<usize, Vec<String>>,
+    /// Step-level declared or overridden outputs on a SQL step (not produced by
+    /// an individual statement reading).
+    declared_out_files: Vec<String>,
+    declared_out_tables: Vec<String>,
+    declared_changes: Vec<String>,
     input_rels: Vec<String>,
     other_paths: Vec<String>,
+    /// Legacy manifest-route `depends_on` entries (classified syntactically).
     depends: Vec<String>,
+    /// Reading-route file dependencies (classified directly by arc's asset kinds).
+    depends_files: Vec<String>,
     stmts: Vec<StatementAssets>,
     sql_error: Option<String>,
     gate_target: Option<String>,
+    legacy_no_output_issue: bool,
     seam: Seam,
 }
 
@@ -486,20 +555,31 @@ fn decode_step(
     };
     let gate = op_name.as_deref() == Some(GATE_OP);
 
-    let mut url = None;
+    let mut urls = Vec::new();
     let mut out_files = Vec::new();
     let mut input_rels = Vec::new();
     let mut other_paths = Vec::new();
     if let Some(with) = step.with.as_ref().and_then(serde_yaml::Value::as_mapping) {
         for (key, value) in with {
-            let (Some(key), Some(value)) = (key.as_str(), value.as_str()) else {
-                continue; // nested mappings (headers) / sequences (members) / scalars
+            let Some(key) = key.as_str() else {
+                continue;
             };
-            match key {
-                "url" => url = Some(value.to_string()),
-                "out" | "dest" => out_files.push(value.to_string()),
-                "input" => input_rels.push(value.to_string()),
-                _ => other_paths.push(value.to_string()),
+            if let Some(value) = value.as_str() {
+                match key {
+                    "url" => urls.push(value.to_string()),
+                    "out" | "dest" => out_files.push(value.to_string()),
+                    "input" => input_rels.push(value.to_string()),
+                    _ => other_paths.push(value.to_string()),
+                }
+            } else if key == "inputs" {
+                // Role-keyed input tables (such as `splink@1`'s `inputs: [{ role, path }]`).
+                if let Some(items) = value.as_sequence() {
+                    for item in items {
+                        if let Some(path) = item.get("path").and_then(serde_yaml::Value::as_str) {
+                            other_paths.push(path.to_string());
+                        }
+                    }
+                }
             }
         }
     }
@@ -517,19 +597,281 @@ fn decode_step(
         name: step.name.clone(),
         index,
         op_name,
-        url,
+        urls,
         out_files,
+        out_tables: Vec::new(),
+        stmt_out_files: BTreeMap::new(),
+        declared_out_files: Vec::new(),
+        declared_out_tables: Vec::new(),
+        declared_changes: Vec::new(),
         input_rels,
         other_paths,
         depends: step.depends_on.clone(),
+        depends_files: Vec::new(),
         stmts,
         sql_error,
         gate_target: step.with_str("parquet").map(str::to_string),
+        legacy_no_output_issue: true,
         seam: Seam {
             step: step.name.clone(),
             index,
             kind: seam_kind,
             gate,
+            description: step
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_string),
+        },
+    }
+}
+
+fn decode_step_from_reading(
+    step: &Step,
+    index: usize,
+    step_reading: Option<&arc::spec::StepReading>,
+    asset_kinds: &BTreeMap<String, &str>,
+    warnings: &[String],
+) -> StepIr {
+    let op_parts = step_reading
+        .and_then(|sr| sr.operator.as_ref())
+        .map(|op| {
+            let version = if op.version.is_empty() {
+                "?".to_string()
+            } else {
+                op.version.clone()
+            };
+            (op.name.clone(), version)
+        })
+        .or_else(|| step.op_parts());
+    let op_name = op_parts.as_ref().map(|(n, _)| n.clone());
+    let sql_model = step
+        .sql
+        .as_ref()
+        .or(step.check.as_ref())
+        .or(step.measure.as_ref());
+    let seam_kind = if let Some((name, version)) = op_parts {
+        SeamKind::Op { name, version }
+    } else if let Some(model) = sql_model {
+        SeamKind::Sql {
+            model: model.clone(),
+        }
+    } else if step.command.is_some() {
+        SeamKind::Command
+    } else {
+        SeamKind::Opaque
+    };
+    let gate = op_name.as_deref() == Some(GATE_OP);
+
+    let mut urls = Vec::new();
+    let mut out_files = Vec::new();
+    let mut out_tables = Vec::new();
+    let mut stmt_out_files: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    let mut declared_out_files = Vec::new();
+    let mut declared_out_tables = Vec::new();
+    let mut declared_changes = Vec::new();
+    let mut input_rels = Vec::new();
+    let mut depends = Vec::new();
+    let mut depends_files = Vec::new();
+    let mut stmts = Vec::new();
+    let mut sql_error = None;
+
+    if let Some(sr) = step_reading {
+        if !sr.statements.is_empty() {
+            // Lowercased statement sets so step-level lowercased names match
+            // statement-level file paths that kept their original case.
+            let mut stmt_reads_lower: BTreeSet<String> = BTreeSet::new();
+            let mut stmt_creates_lower: BTreeSet<String> = BTreeSet::new();
+            let mut stmt_changes_lower: BTreeSet<String> = BTreeSet::new();
+            for stmt in &sr.statements {
+                let stmt_idx = stmt.index.saturating_sub(1);
+                let range = stmt.byte_range.unwrap_or((0, 0));
+                if stmt.read_by == "nothing" {
+                    let error = stmt
+                        .unread
+                        .clone()
+                        .unwrap_or_else(|| format!("statement {} could not be read", stmt.index));
+                    stmts.push(StatementAssets::Opaque {
+                        index: stmt_idx,
+                        error,
+                        range,
+                    });
+                    continue;
+                }
+                let mut consumed_relations = BTreeSet::new();
+                let mut consumed_files = BTreeSet::new();
+                for read in &stmt.reads {
+                    let lower = read.to_lowercase();
+                    stmt_reads_lower.insert(lower.clone());
+                    if is_remote_asset(read, asset_kinds) {
+                        // A remote URL read by a SQL statement stays an unowned
+                        // Source input rather than being owned by this step.
+                        consumed_files.insert(read.clone());
+                    } else if is_file_asset(read, asset_kinds) {
+                        consumed_files.insert(lower);
+                    } else {
+                        consumed_relations.insert(lower);
+                    }
+                }
+
+                let mut produced = None;
+                for created in &stmt.creates {
+                    let lower = created.to_lowercase();
+                    stmt_creates_lower.insert(lower.clone());
+                    if is_file_asset(created, asset_kinds) {
+                        out_files.push(lower.clone());
+                        stmt_out_files.entry(stmt_idx).or_default().push(lower);
+                    } else if produced.is_none() {
+                        produced = Some(lower);
+                    } else {
+                        out_tables.push(lower.clone());
+                        declared_out_tables.push(lower);
+                    }
+                }
+
+                let mut changed = BTreeSet::new();
+                for ch in &stmt.changes {
+                    let lower = ch.to_lowercase();
+                    stmt_changes_lower.insert(lower.clone());
+                    if is_file_asset(ch, asset_kinds) {
+                        out_files.push(lower.clone());
+                        stmt_out_files.entry(stmt_idx).or_default().push(lower);
+                    } else {
+                        changed.insert(lower);
+                    }
+                }
+
+                if let Some(p) = &produced {
+                    consumed_relations.remove(p);
+                }
+                for ch in &changed {
+                    consumed_relations.remove(ch);
+                }
+
+                stmts.push(StatementAssets::Parsed {
+                    index: stmt_idx,
+                    produced,
+                    changed,
+                    consumed_relations,
+                    consumed_files,
+                    ctes: Vec::new(),
+                    main_reads: ScopedReads::default(),
+                    degraded: None,
+                    range,
+                });
+            }
+            for read in &sr.reads {
+                let lower = read.to_lowercase();
+                if stmt_reads_lower.contains(&lower) {
+                    continue;
+                }
+                if is_remote_asset(read, asset_kinds) {
+                    depends_files.push(read.clone());
+                } else if is_file_asset(read, asset_kinds) {
+                    depends_files.push(lower);
+                } else {
+                    input_rels.push(lower);
+                }
+            }
+            // Step-level `produces:` and top-level `assets:` overrides not
+            // already accounted for by an individual statement reading.
+            for created in &sr.creates {
+                let lower = created.to_lowercase();
+                if stmt_creates_lower.contains(&lower) {
+                    continue;
+                }
+                if is_file_asset(created, asset_kinds) {
+                    out_files.push(lower.clone());
+                    declared_out_files.push(lower);
+                } else {
+                    out_tables.push(lower.clone());
+                    declared_out_tables.push(lower);
+                }
+            }
+            for ch in &sr.changes {
+                let lower = ch.to_lowercase();
+                if stmt_changes_lower.contains(&lower) {
+                    continue;
+                }
+                if is_file_asset(ch, asset_kinds) {
+                    out_files.push(lower.clone());
+                    declared_out_files.push(lower);
+                } else {
+                    declared_changes.push(lower);
+                }
+            }
+        } else {
+            if let Some(model) = sql_model {
+                let prefix = format!("could not read {model}: ");
+                if let Some(warning) = warnings.iter().find(|w| w.starts_with(&prefix)) {
+                    let tagged = if warning.contains("Permission denied") {
+                        format!("unreadable: {warning}")
+                    } else if warning.contains("No such file") {
+                        format!("absent: {warning}")
+                    } else {
+                        warning.clone()
+                    };
+                    sql_error = Some(tagged);
+                }
+            }
+            for created in &sr.creates {
+                let lower = created.to_lowercase();
+                if is_file_asset(created, asset_kinds) {
+                    out_files.push(lower);
+                } else {
+                    out_tables.push(lower);
+                }
+            }
+            for read in &sr.reads {
+                let lower = read.to_lowercase();
+                if is_remote_asset(read, asset_kinds) {
+                    if step.op.is_some() {
+                        urls.push(read.clone());
+                    } else {
+                        depends_files.push(read.clone());
+                    }
+                } else if is_file_asset(read, asset_kinds) {
+                    depends_files.push(lower);
+                } else {
+                    input_rels.push(lower);
+                }
+            }
+        }
+    } else {
+        depends.clone_from(&step.depends_on);
+    }
+
+    StepIr {
+        name: step.name.clone(),
+        index,
+        op_name,
+        urls,
+        out_files,
+        out_tables,
+        stmt_out_files,
+        declared_out_files,
+        declared_out_tables,
+        declared_changes,
+        input_rels,
+        other_paths: Vec::new(),
+        depends,
+        depends_files,
+        stmts,
+        sql_error,
+        gate_target: step.with_str("parquet").map(str::to_lowercase),
+        legacy_no_output_issue: false,
+        seam: Seam {
+            step: step.name.clone(),
+            index,
+            kind: seam_kind,
+            gate,
+            description: step
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_string),
         },
     }
 }
@@ -545,9 +887,12 @@ struct RelInfo {
 /// statement's relation is consumed later within the same file and never
 /// referenced by any other step; TABLE otherwise (spec §1.2).
 fn classify_relations(proto: &str, irs: &[StepIr]) -> BTreeMap<String, RelInfo> {
-    // Last producer wins: (step index, statement index) per relation.
-    let mut producers: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    // Last producer wins: (step index, optional statement index) per relation.
+    let mut producers: BTreeMap<String, (usize, Option<usize>)> = BTreeMap::new();
     for ir in irs {
+        for table in &ir.out_tables {
+            producers.insert(table.clone(), (ir.index, None));
+        }
         for stmt in &ir.stmts {
             if let StatementAssets::Parsed {
                 index,
@@ -555,28 +900,45 @@ fn classify_relations(proto: &str, irs: &[StepIr]) -> BTreeMap<String, RelInfo> 
                 ..
             } = stmt
             {
-                producers.insert(rel.clone(), (ir.index, *index));
+                producers.insert(rel.clone(), (ir.index, Some(*index)));
             }
         }
     }
 
     let mut out = BTreeMap::new();
     for (rel, (step_idx, stmt_idx)) in &producers {
-        let consumed_later_same_file = irs[*step_idx].stmts.iter().any(|s| {
-            matches!(s, StatementAssets::Parsed { index, consumed_relations, .. }
-                if index > stmt_idx && consumed_relations.contains(rel))
+        // Only a later statement reading `rel` into another target makes `rel`
+        // an intra-step intermediate; an in-place change (`INSERT`/`UPDATE`)
+        // mutates the output table rather than consuming an intermediate.
+        let consumed_later_same_file = stmt_idx.is_some_and(|stmt_idx| {
+            irs[*step_idx].stmts.iter().any(|s| {
+                matches!(
+                    s,
+                    StatementAssets::Parsed {
+                        index,
+                        consumed_relations,
+                        ..
+                    } if *index > stmt_idx && consumed_relations.contains(rel)
+                )
+            })
         });
         let referenced_elsewhere = irs.iter().filter(|ir| ir.index != *step_idx).any(|ir| {
             ir.input_rels.iter().any(|r| r == rel)
                 || ir.depends.iter().any(|d| !is_path_like(d) && d == rel)
                 || ir.stmts.iter().any(|s| {
-                    matches!(s, StatementAssets::Parsed { consumed_relations, .. }
-                        if consumed_relations.contains(rel))
+                    matches!(
+                        s,
+                        StatementAssets::Parsed {
+                            consumed_relations,
+                            changed,
+                            ..
+                        } if consumed_relations.contains(rel) || changed.contains(rel)
+                    )
                 })
         });
         let internal = consumed_later_same_file && !referenced_elsewhere;
         let step_name = &irs[*step_idx].name;
-        let (id, kind) = if internal {
+        let (id, kind) = if let (true, Some(stmt_idx)) = (internal, stmt_idx) {
             (
                 format!("stmt.{proto}.{step_name}#{stmt_idx}"),
                 AssetKind::Internal,
@@ -630,6 +992,20 @@ impl Builder {
         }
     }
 
+    /// Record an in-place change to `asset` through step `via`: one edge leaving
+    /// `asset` into `via` and returning to `asset`, without creating a second node.
+    fn push_change_edge(&mut self, asset: &AssetId, via: &StepId) {
+        let key = (asset.clone(), asset.clone(), Some(via.clone()));
+        if self.edge_seen.insert(key) {
+            self.edges.push(Edge {
+                from: asset.clone(),
+                to: asset.clone(),
+                via: Some(via.clone()),
+                shield: false,
+            });
+        }
+    }
+
     /// Resolve a consumed path against produced files: exact match, else ALL
     /// deepest covering produced entries (ancestor dirs / glob matches).
     fn resolve_file_existing(&self, path: &str) -> Vec<AssetId> {
@@ -675,9 +1051,20 @@ impl Builder {
             .collect()
     }
 
-    /// [`Self::resolve_file_existing`], creating an external FILE node when
-    /// nothing produced covers the path (a repo/local input).
+    /// [`Self::resolve_file_existing`], falling back to an external FILE node
+    /// (or SOURCE node for a URL) when no produced entry covers the path.
     fn resolve_file_or_create(&mut self, path: &str) -> Vec<AssetId> {
+        if path.contains("://") {
+            let id = self.ensure_node(AssetNode {
+                id: format!("source.{}.{path}", self.proto),
+                kind: AssetKind::Source,
+                label: host_of(path),
+                step: None,
+                family_count: None,
+                issue: None,
+            });
+            return vec![id];
+        }
         let found = self.resolve_file_existing(path);
         if !found.is_empty() {
             return found;
@@ -775,6 +1162,101 @@ pub fn build_graph(
         .enumerate()
         .map(|(i, s)| decode_step(s, i, sources))
         .collect();
+    build_graph_from_irs(proto, irs)
+}
+
+/// Build the typed asset graph from a parsed manifest and arc's own reading of
+/// the Protocol ([`arc::spec::read_protocol`]).
+///
+/// Each SQL statement is wired from arc's per-statement reads, creates and
+/// changes rather than re-parsed locally. A statement with `read_by == "nothing"`
+/// becomes an opaque chip carrying arc's unread text. An in-place change
+/// (`INSERT`, `MERGE`, `UPDATE`, `DELETE`) wires its inputs into the target
+/// asset and records a change edge through the step on that same asset without
+/// creating a second node.
+#[must_use]
+pub fn build_graph_from_reading(
+    manifest: &Manifest,
+    reading: &arc::spec::ProtocolReading,
+) -> AssetGraph {
+    let proto = manifest.name.clone();
+    let asset_kinds: BTreeMap<String, &str> = reading
+        .assets
+        .iter()
+        .map(|a| (a.name.to_lowercase(), a.kind.as_str()))
+        .collect();
+    let step_readings: BTreeMap<&str, &arc::spec::StepReading> = reading
+        .steps
+        .iter()
+        .filter(|s| s.kind != arc::spec::StepKind::Hook)
+        .map(|s| (s.name.as_str(), s))
+        .collect();
+    let irs: Vec<StepIr> = manifest
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            decode_step_from_reading(
+                s,
+                i,
+                step_readings.get(s.name.as_str()).copied(),
+                &asset_kinds,
+                &reading.warnings,
+            )
+        })
+        .collect();
+    let mut graph = build_graph_from_irs(proto, irs);
+    badge_marks(&mut graph, &crate::marks::step_marks(reading));
+    graph
+}
+
+/// Put each mark's words ([`crate::marks::StepMark::words`]) on the nodes it
+/// is about, as their issue, so the graph draws the badge and the inspector
+/// says what is missing.
+///
+/// A mark about one asset (two creators, a change nothing created) badges
+/// that asset's node; a mark about the step as a whole badges the nodes the
+/// step makes. An unread statement is already its own chip carrying arc's
+/// words, so it adds nothing here.
+fn badge_marks(graph: &mut AssetGraph, marks: &BTreeMap<String, Vec<crate::marks::StepMark>>) {
+    use crate::marks::StepMark;
+    for (step, list) in marks {
+        for mark in list {
+            if matches!(mark, StepMark::UnreadStatement { .. }) {
+                continue;
+            }
+            let words = mark.words();
+            let asset = mark.asset().map(str::to_lowercase);
+            for node in graph.nodes.values_mut() {
+                let about = match &asset {
+                    Some(asset) => {
+                        node.kind != AssetKind::Opaque && node.label.to_lowercase() == *asset
+                    }
+                    // A source node carries the name of the step that
+                    // fetches it, but it is an input, not something the
+                    // step makes.
+                    None => {
+                        node.kind != AssetKind::Source
+                            && node.step.as_deref() == Some(step.as_str())
+                    }
+                };
+                if !about {
+                    continue;
+                }
+                match &mut node.issue {
+                    Some(issue) if issue.contains(&words) => {}
+                    Some(issue) => {
+                        issue.push('\n');
+                        issue.push_str(&words);
+                    }
+                    None => node.issue = Some(words.clone()),
+                }
+            }
+        }
+    }
+}
+
+fn build_graph_from_irs(proto: String, irs: Vec<StepIr>) -> AssetGraph {
     let rels = classify_relations(&proto, &irs);
 
     let mut b = Builder {
@@ -803,7 +1285,7 @@ pub fn build_graph(
             });
             b.produced_file.insert(path.clone(), id);
         }
-        if let Some(url) = &ir.url {
+        for url in &ir.urls {
             b.ensure_node(AssetNode {
                 id: format!("source.{proto}.{url}"),
                 kind: AssetKind::Source,
@@ -844,15 +1326,21 @@ pub fn build_graph(
             continue; // a gate is a shield on an edge, never a node (below)
         }
         if ir.stmts.is_empty() && ir.sql_error.is_none() {
-            // op / command / opaque step: consumed set -> produced files.
+            // op / command / opaque step: consumed set -> produced files and tables.
             let mut consumed: BTreeSet<AssetId> = BTreeSet::new();
-            if let Some(url) = &ir.url {
+            for url in &ir.urls {
                 consumed.insert(format!("source.{proto}.{url}"));
             }
             for rel in &ir.input_rels {
                 let id = resolve_rel(&mut b, rel);
                 b.record_strict(&id, &ir.name);
                 consumed.insert(id);
+            }
+            for path in &ir.depends_files {
+                for id in b.resolve_file_or_create(path) {
+                    b.record_strict(&id, &ir.name);
+                    consumed.insert(id);
+                }
             }
             for dep in &ir.depends {
                 let ids = if is_path_like(dep) {
@@ -879,19 +1367,25 @@ pub fn build_graph(
                     b.push_edge(from, &to, &ir.name);
                 }
             }
-            if ir.out_files.is_empty() {
-                // An op/command/opaque step that declares no output asset
-                // (out/dest) has no data-state node to hang its seam on — the
-                // interim contract can't type its effect. Surface it as an
-                // issue-badged chip wired from its inputs, never a silent drop
-                // from the DAG.
+            for table in &ir.out_tables {
+                let to = resolve_rel(&mut b, table);
+                for from in &consumed {
+                    b.push_edge(from, &to, &ir.name);
+                }
+            }
+            if ir.out_files.is_empty() && ir.out_tables.is_empty() {
+                // An op/command/opaque step that declares no output asset has no
+                // data-state node to hang its seam on. Surface it as an opaque
+                // chip wired from its inputs, never a silent drop from the DAG.
                 let chip = b.ensure_node(AssetNode {
                     id: format!("stmt.{proto}.{}#effect", ir.name),
                     kind: AssetKind::Opaque,
                     label: ir.name.clone(),
                     step: Some(ir.name.clone()),
                     family_count: None,
-                    issue: Some("step declares no output asset".to_string()),
+                    issue: ir
+                        .legacy_no_output_issue
+                        .then(|| "step declares no output asset".to_string()),
                 });
                 for from in &consumed {
                     b.push_edge(from, &chip, &ir.name);
@@ -920,6 +1414,17 @@ pub fn build_graph(
                 family_count: None,
                 issue: Some(format!("{}: {detail}{}", class.tag(), class.guidance())),
             });
+            for path in &ir.depends_files {
+                for id in b.resolve_file_or_create(path) {
+                    b.record_strict(&id, &ir.name);
+                    b.push_edge(&id, &chip, &ir.name);
+                }
+            }
+            for rel in &ir.input_rels {
+                let id = resolve_rel(&mut b, rel);
+                b.record_strict(&id, &ir.name);
+                b.push_edge(&id, &chip, &ir.name);
+            }
             for dep in &ir.depends {
                 let ids = if is_path_like(dep) {
                     b.resolve_file_or_create(dep)
@@ -951,6 +1456,17 @@ pub fn build_graph(
                         // Wire the chip from the step's depends_on (like the
                         // step-level degrade) so a failed MIDDLE statement sits
                         // inside its lineage, not adrift in the input column.
+                        for path in &ir.depends_files {
+                            for id in b.resolve_file_or_create(path) {
+                                b.record_strict(&id, &ir.name);
+                                b.push_edge(&id, &chip, &ir.name);
+                            }
+                        }
+                        for rel in &ir.input_rels {
+                            let id = resolve_rel(&mut b, rel);
+                            b.record_strict(&id, &ir.name);
+                            b.push_edge(&id, &chip, &ir.name);
+                        }
                         for dep in &ir.depends {
                             let ids = if is_path_like(dep) {
                                 b.resolve_file_or_create(dep)
@@ -966,45 +1482,39 @@ pub fn build_graph(
                     StatementAssets::Parsed {
                         index,
                         produced,
+                        changed,
                         consumed_relations,
                         consumed_files,
                         degraded,
                         ..
                     } => {
-                        // A targetless statement (INSERT/COPY/UPDATE — no
-                        // CREATE TABLE/VIEW) produces no relation node in the
-                        // interim contract; do NOT fabricate orphan consumed
-                        // nodes with no edge to hang them on (DML lineage is a
-                        // later card).
-                        let Some(target) = produced.as_ref().map(|rel| resolve_rel(&mut b, rel))
-                        else {
+                        let produced_target = produced.as_ref().map(|rel| resolve_rel(&mut b, rel));
+                        let file_targets: Vec<AssetId> = ir
+                            .stmt_out_files
+                            .get(index)
+                            .into_iter()
+                            .flatten()
+                            .map(|path| format!("file.{proto}.{path}"))
+                            .collect();
+                        let changed_targets: Vec<AssetId> =
+                            changed.iter().map(|rel| resolve_rel(&mut b, rel)).collect();
+
+                        // A statement that neither produces nor changes any asset
+                        // (e.g. PRAGMA or SET) creates no orphan consumed nodes.
+                        if produced_target.is_none()
+                            && file_targets.is_empty()
+                            && changed_targets.is_empty()
+                        {
                             continue;
-                        };
-                        // A statement recovered from its WITH-stripped form is
-                        // real but INCOMPLETE — whatever its malformed body
-                        // read is unknowable and has no edge here. Two things
-                        // carry that, because they are read in different
-                        // places:
-                        //
-                        // - the produced node gets the reason as its `issue`,
-                        //   which is what an inspector reads. First badge wins,
-                        //   so the reason is stable when several statements
-                        //   share a relation;
-                        // - an issue-badged CHIP is drawn feeding that node,
-                        //   because a renderer keys a tile's treatment on
-                        //   `kind` — a badged Table still paints as an ordinary
-                        //   healthy table. Without the chip the only on-canvas
-                        //   trace of the defect is gone, which is LESS than the
-                        //   whole-statement chip this recovery replaced. The
-                        //   incomplete lineage must be visible without
-                        //   selecting anything.
-                        if let Some(reason) = degraded {
+                        }
+
+                        if let (Some(reason), Some(target)) = (degraded, &produced_target) {
                             let detail = format!(
                                 "partial lineage: this statement did not parse in full, so \
                                  anything its malformed CTE body reads is missing from the \
                                  graph. {reason}"
                             );
-                            if let Some(node) = b.nodes.get_mut(&target) {
+                            if let Some(node) = b.nodes.get_mut(target) {
                                 if node.issue.is_none() {
                                     node.issue = Some(detail.clone());
                                 }
@@ -1017,8 +1527,9 @@ pub fn build_graph(
                                 family_count: None,
                                 issue: Some(detail),
                             });
-                            b.push_edge(&chip, &target, &ir.name);
+                            b.push_edge(&chip, target, &ir.name);
                         }
+
                         let mut consumed: BTreeSet<AssetId> = BTreeSet::new();
                         for rel in consumed_relations {
                             let id = resolve_rel(&mut b, rel);
@@ -1031,18 +1542,81 @@ pub fn build_graph(
                                 consumed.insert(id);
                             }
                         }
-                        for from in &consumed {
-                            b.push_edge(from, &target, &ir.name);
+
+                        for target in produced_target.iter().chain(&file_targets) {
+                            for from in &consumed {
+                                b.push_edge(from, target, &ir.name);
+                            }
+                            if first_target.is_none() {
+                                first_target = Some(target.clone());
+                            }
                         }
-                        if first_target.is_none() {
-                            first_target = Some(target.clone());
+                        for target in &changed_targets {
+                            for from in &consumed {
+                                b.push_edge(from, target, &ir.name);
+                            }
+                            b.push_change_edge(target, &ir.name);
+                            if first_target.is_none() {
+                                first_target = Some(target.clone());
+                            }
                         }
                         covered.extend(consumed);
                     }
                 }
             }
+            // Step-level declared or overridden outputs (e.g. `produces:` or
+            // top-level `assets:` overrides) not produced by a single statement.
+            let mut declared_targets: Vec<AssetId> = Vec::new();
+            for path in &ir.declared_out_files {
+                let id = format!("file.{proto}.{path}");
+                declared_targets.push(id.clone());
+                if first_target.is_none() {
+                    first_target = Some(id);
+                }
+            }
+            for table in &ir.declared_out_tables {
+                let id = resolve_rel(&mut b, table);
+                declared_targets.push(id.clone());
+                if first_target.is_none() {
+                    first_target = Some(id);
+                }
+            }
+            let mut declared_change_targets: Vec<AssetId> = Vec::new();
+            for table in &ir.declared_changes {
+                let id = resolve_rel(&mut b, table);
+                b.push_change_edge(&id, &ir.name);
+                declared_change_targets.push(id.clone());
+                if first_target.is_none() {
+                    first_target = Some(id);
+                }
+            }
+
+            // Wire declared outputs from the step's statement inputs (or from
+            // step-level depends below).
+            for target in declared_targets.iter().chain(&declared_change_targets) {
+                for from in &covered {
+                    b.push_edge(from, target, &ir.name);
+                }
+            }
+
             // depends_on entries the statements didn't already consume wire
-            // into the step's first produced node.
+            // into the step's first produced node and any step-level declared outputs.
+            let mut extra_deps: Vec<AssetId> = Vec::new();
+            for path in &ir.depends_files {
+                for id in b.resolve_file_or_create(path) {
+                    b.record_strict(&id, &ir.name);
+                    if !covered.contains(&id) {
+                        extra_deps.push(id);
+                    }
+                }
+            }
+            for rel in &ir.input_rels {
+                let id = resolve_rel(&mut b, rel);
+                b.record_strict(&id, &ir.name);
+                if !covered.contains(&id) {
+                    extra_deps.push(id);
+                }
+            }
             for dep in &ir.depends {
                 let ids = if is_path_like(dep) {
                     b.resolve_file_or_create(dep)
@@ -1052,10 +1626,16 @@ pub fn build_graph(
                 for id in ids {
                     b.record_strict(&id, &ir.name);
                     if !covered.contains(&id) {
-                        if let Some(target) = &first_target {
-                            b.push_edge(&id, target, &ir.name);
-                        }
+                        extra_deps.push(id);
                     }
+                }
+            }
+            for id in &extra_deps {
+                if let Some(target) = &first_target {
+                    b.push_edge(id, target, &ir.name);
+                }
+                for target in declared_targets.iter().chain(&declared_change_targets) {
+                    b.push_edge(id, target, &ir.name);
                 }
             }
         }
@@ -1086,7 +1666,7 @@ pub fn build_graph(
     // depends_on/SQL/with.input AND (b) does not feed — through any edge,
     // including annotator-style op consumption — another parquet_export dest.
     // (b) is what stops a mid-pipeline export consumed by a later op through a
-    // named `with:` key (splink's `edgar:`) from being mistaken for the
+    // `with:` input entry (such as `splink`'s `inputs`) from being mistaken for the
     // terminal even when nothing depends_on it; a describe/validate read of the
     // terminal produces only a leaf sidecar, so the terminal still qualifies.
     let export_dests: BTreeSet<AssetId> = irs
@@ -1617,9 +2197,9 @@ steps:
     #[test]
     fn pds_dataset_sink_ignores_annotator_but_not_pipeline_consumption() {
         // A mid-pipeline parquet_export dest consumed by a LATER op through a
-        // named `with:` key (splink-style `edgar:`) must NOT be re-kinded the
+        // `with:` input list (`splink@1`'s `inputs`) must NOT be re-kinded the
         // terminal sink — even when nothing depends_on it. This is the
-        // fixture's own splink_resolve shape MINUS load.sql's depends_on
+        // fixture's own resolve shape MINUS load.sql's depends_on
         // backstop: the under-sampled input that hid the two-Dataset bug.
         let yaml = r"
 name: f
@@ -1630,8 +2210,13 @@ steps:
     op: parquet_export@1
     with: { input: sec_entities, dest: build/sec_entities.parquet }
   - name: resolve
-    op: splink_resolve@1
-    with: { edgar: build/sec_entities.parquet, gleif: gleif.parquet, out: build/resolved.parquet }
+    op: splink@1
+    with:
+      inputs:
+        - { role: edgar, path: build/sec_entities.parquet }
+        - { role: gleif, path: gleif.parquet }
+      model: models/model.json
+      out: build/resolved.parquet
   - name: tier
     sql: models/tier.sql
     depends_on: [build/resolved.parquet]
@@ -1917,5 +2502,861 @@ steps:
                 "lineage keeps {id} across the focus cycle"
             );
         }
+    }
+
+    /// arc's reading of one of the hand-written test Protocols, with its
+    /// manifest.
+    fn read_fixture(shape: &str) -> (Manifest, arc::spec::ProtocolReading) {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../brightfield-shell/tests/data/hand-written")
+            .join(shape);
+        let reading = arc::spec::read_protocol(&dir, &arc::spec::ReadOptions::default())
+            .unwrap_or_else(|e| panic!("{shape}: {e}"));
+        let manifest = arc::spec::Manifest::load(&dir).unwrap();
+        (manifest, reading)
+    }
+
+    #[test]
+    fn a_second_creator_badges_the_asset_it_creates() {
+        let (manifest, reading) = read_fixture("two_creators");
+        let g = build_graph_from_reading(&manifest, &reading);
+        let badged: Vec<&AssetNode> = g.nodes.values().filter(|n| n.label == "orders").collect();
+        assert!(!badged.is_empty(), "{:?}", g.nodes);
+        for node in badged {
+            let issue = node.issue.as_deref().unwrap_or_default();
+            assert!(
+                issue.contains("orders is created by more than one step"),
+                "{}: {issue:?}",
+                node.id
+            );
+        }
+    }
+
+    #[test]
+    fn an_undeclared_command_badges_its_own_chip_only() {
+        let (manifest, reading) = read_fixture("command_undeclared_between");
+        let g = build_graph_from_reading(&manifest, &reading);
+        for node in g.nodes.values() {
+            let marked = node
+                .issue
+                .as_deref()
+                .is_some_and(|i| i.starts_with("Does work but declares no data"));
+            assert_eq!(
+                marked,
+                node.step.as_deref() == Some("check_notes"),
+                "{}: {:?}",
+                node.id,
+                node.issue
+            );
+        }
+    }
+
+    #[test]
+    fn a_mark_on_a_whole_step_leaves_the_sources_it_reads_unbadged() {
+        let node = |id: &str, kind: AssetKind| AssetNode {
+            id: id.to_string(),
+            kind,
+            label: id.to_string(),
+            step: Some("fetch".to_string()),
+            family_count: None,
+            issue: None,
+        };
+        let mut g = AssetGraph {
+            protocol: "p".to_string(),
+            nodes: [
+                ("source".to_string(), node("source", AssetKind::Source)),
+                ("table".to_string(), node("table", AssetKind::Table)),
+            ]
+            .into_iter()
+            .collect(),
+            seams: BTreeMap::new(),
+            edges: Vec::new(),
+        };
+        let marks = BTreeMap::from([(
+            "fetch".to_string(),
+            vec![crate::marks::StepMark::UnknownOperator {
+                name: "http_fetch".to_string(),
+                version: "9.0.0".to_string(),
+            }],
+        )]);
+        badge_marks(&mut g, &marks);
+        assert_eq!(g.nodes["source"].issue, None);
+        assert!(g.nodes["table"].issue.is_some());
+    }
+
+    #[test]
+    fn an_unmarked_protocol_badges_nothing() {
+        for shape in ["create_then_upsert", "several_statements", "explicit_empty"] {
+            let (manifest, reading) = read_fixture(shape);
+            let g = build_graph_from_reading(&manifest, &reading);
+            let issues: Vec<_> = g.nodes.values().filter_map(|n| n.issue.as_ref()).collect();
+            assert!(issues.is_empty(), "{shape}: {issues:?}");
+        }
+    }
+
+    fn reading_stmt(
+        index: usize,
+        reads: &[&str],
+        creates: &[&str],
+        changes: &[&str],
+    ) -> arc::spec::StatementReading {
+        arc::spec::StatementReading {
+            index,
+            line: 1,
+            byte_range: None,
+            reads: reads.iter().map(|s| (*s).to_string()).collect(),
+            creates: creates.iter().map(|s| (*s).to_string()).collect(),
+            changes: changes.iter().map(|s| (*s).to_string()).collect(),
+            internal: Vec::new(),
+            read_by: "duckdb".to_string(),
+            unread: None,
+        }
+    }
+
+    fn reading_step(
+        name: &str,
+        kind: arc::spec::StepKind,
+        statements: Vec<arc::spec::StatementReading>,
+        reads: &[&str],
+        creates: &[&str],
+        changes: &[&str],
+    ) -> arc::spec::StepReading {
+        arc::spec::StepReading {
+            name: name.to_string(),
+            kind,
+            operator: None,
+            statements,
+            reads: reads.iter().map(|s| (*s).to_string()).collect(),
+            creates: creates.iter().map(|s| (*s).to_string()).collect(),
+            changes: changes.iter().map(|s| (*s).to_string()).collect(),
+            depends_on: arc::spec::Declared::Absent,
+            produces: arc::spec::Declared::Absent,
+        }
+    }
+
+    fn reading_asset(
+        name: &str,
+        kind: &str,
+        created_by: &[&str],
+        changed_by: &[&str],
+    ) -> arc::spec::AssetReading {
+        arc::spec::AssetReading {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            created_by: created_by.iter().map(|s| (*s).to_string()).collect(),
+            changed_by: changed_by.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn each_statement_is_its_own_node() {
+        let yaml = "name: multi\nsteps:\n  - name: build\n    sql: models/build.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "multi".to_string(),
+            steps: vec![reading_step(
+                "build",
+                arc::spec::StepKind::Sql,
+                vec![
+                    reading_stmt(1, &[], &["a"], &[]),
+                    reading_stmt(2, &["a"], &["b"], &[]),
+                ],
+                &[],
+                &["a", "b"],
+                &[],
+            )],
+            assets: vec![
+                reading_asset("a", "table", &["build"], &[]),
+                reading_asset("b", "table", &["build"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let a_id = "stmt.multi.build#0";
+        let b_id = "asset.multi.b";
+        assert_eq!(g.nodes[a_id].kind, AssetKind::Internal);
+        assert_eq!(g.nodes[a_id].label, "a");
+        assert_eq!(g.nodes[b_id].kind, AssetKind::Table);
+        assert_eq!(g.nodes[b_id].label, "b");
+        assert!(
+            g.edges
+                .iter()
+                .any(|e| e.from == a_id && e.to == b_id && e.via.as_deref() == Some("build")),
+            "expected edge from a to b: {:?}",
+            g.edges
+        );
+    }
+
+    #[test]
+    fn a_change_draws_into_and_out_of_the_same_table() {
+        let yaml = "\
+name: upsert
+steps:
+  - name: create_orders
+    sql: models/create_orders.sql
+  - name: upsert_orders
+    sql: models/upsert_orders.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "upsert".to_string(),
+            steps: vec![
+                reading_step(
+                    "create_orders",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &[], &["orders"], &[])],
+                    &[],
+                    &["orders"],
+                    &[],
+                ),
+                reading_step(
+                    "upsert_orders",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["data/orders.csv"], &[], &["orders"])],
+                    &["data/orders.csv"],
+                    &[],
+                    &["orders"],
+                ),
+            ],
+            assets: vec![
+                reading_asset("data/orders.csv", "file", &[], &[]),
+                reading_asset("orders", "table", &["create_orders"], &["upsert_orders"]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let orders_nodes: Vec<&AssetNode> =
+            g.nodes.values().filter(|n| n.label == "orders").collect();
+        assert_eq!(
+            orders_nodes.len(),
+            1,
+            "changing an asset must not create a second node: {orders_nodes:?}"
+        );
+        let orders_id = &orders_nodes[0].id;
+        assert_eq!(orders_nodes[0].step.as_deref(), Some("create_orders"));
+        assert!(
+            g.edges.iter().any(|e| {
+                e.from == *orders_id
+                    && e.to == *orders_id
+                    && e.via.as_deref() == Some("upsert_orders")
+            }),
+            "expected change edge leaving and returning to orders via upsert_orders: {:?}",
+            g.edges
+        );
+        assert!(
+            g.edges.iter().any(|e| {
+                e.from == "file.upsert.data/orders.csv"
+                    && e.to == *orders_id
+                    && e.via.as_deref() == Some("upsert_orders")
+            }),
+            "expected input edge from orders.csv into orders via upsert_orders: {:?}",
+            g.edges
+        );
+    }
+
+    #[test]
+    fn an_unread_statement_is_an_opaque_chip_with_arcs_words() {
+        let yaml = "name: unread\nsteps:\n  - name: weird\n    sql: models/weird.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let warning = "step 'weird' (models/weird.sql) statement 1 at line 3 could not be read";
+        let reading = arc::spec::ProtocolReading {
+            name: "unread".to_string(),
+            steps: vec![reading_step(
+                "weird",
+                arc::spec::StepKind::Sql,
+                vec![arc::spec::StatementReading {
+                    index: 1,
+                    line: 3,
+                    byte_range: Some((10, 42)),
+                    reads: Vec::new(),
+                    creates: Vec::new(),
+                    changes: Vec::new(),
+                    internal: Vec::new(),
+                    read_by: "nothing".to_string(),
+                    unread: Some(warning.to_string()),
+                }],
+                &[],
+                &[],
+                &[],
+            )],
+            assets: Vec::new(),
+            warnings: vec![warning.to_string()],
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let chip = &g.nodes["stmt.unread.weird#0"];
+        assert_eq!(chip.kind, AssetKind::Opaque);
+        assert_eq!(chip.issue.as_deref(), Some(warning));
+    }
+
+    #[test]
+    fn a_join_is_drawn_as_a_join() {
+        let yaml = "\
+name: joined
+steps:
+  - name: load_a
+    sql: models/load_a.sql
+  - name: load_b
+    sql: models/load_b.sql
+  - name: combine
+    sql: models/combine.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "joined".to_string(),
+            steps: vec![
+                reading_step(
+                    "load_a",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &[], &["a"], &[])],
+                    &[],
+                    &["a"],
+                    &[],
+                ),
+                reading_step(
+                    "load_b",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &[], &["b"], &[])],
+                    &[],
+                    &["b"],
+                    &[],
+                ),
+                reading_step(
+                    "combine",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["a", "b"], &["ab"], &[])],
+                    &["a", "b"],
+                    &["ab"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("a", "table", &["load_a"], &[]),
+                reading_asset("b", "table", &["load_b"], &[]),
+                reading_asset("ab", "table", &["combine"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert!(
+            g.nodes.values().all(|n| n.kind != AssetKind::Opaque),
+            "join must produce no opaque statement chip: {:?}",
+            g.nodes
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "asset.joined.a"
+                && e.to == "asset.joined.ab"
+                && e.via.as_deref() == Some("combine")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "asset.joined.b"
+                && e.to == "asset.joined.ab"
+                && e.via.as_deref() == Some("combine")
+        }));
+    }
+
+    #[test]
+    fn a_lone_insert_draws_its_table() {
+        let yaml = "name: lone\nsteps:\n  - name: append\n    sql: models/append.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "lone".to_string(),
+            steps: vec![reading_step(
+                "append",
+                arc::spec::StepKind::Sql,
+                vec![reading_stmt(1, &["x.csv"], &[], &["t"])],
+                &["x.csv"],
+                &[],
+                &["t"],
+            )],
+            assets: vec![
+                reading_asset("t", "table", &[], &["append"]),
+                reading_asset("x.csv", "file", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert!(g.nodes.contains_key("file.lone.x.csv"));
+        assert!(g.nodes.contains_key("asset.lone.t"));
+        assert!(
+            g.edges.iter().any(|e| {
+                e.from == "file.lone.x.csv"
+                    && e.to == "asset.lone.t"
+                    && e.via.as_deref() == Some("append")
+            }),
+            "expected x.csv -> t edge: {:?}",
+            g.edges
+        );
+    }
+
+    #[test]
+    fn copy_to_file_and_declared_command_wire_their_files() {
+        let yaml = "\
+name: files
+steps:
+  - name: stage
+    command: cp data/in.csv build/staged.csv
+    depends_on: [data/in.csv]
+    produces: [build/staged.csv]
+  - name: export
+    sql: models/export.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "files".to_string(),
+            steps: vec![
+                reading_step(
+                    "stage",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &["data/in.csv"],
+                    &["build/staged.csv"],
+                    &[],
+                ),
+                reading_step(
+                    "export",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(
+                        1,
+                        &["build/staged.csv"],
+                        &["build/out.csv"],
+                        &[],
+                    )],
+                    &["build/staged.csv"],
+                    &["build/out.csv"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/out.csv", "file", &["export"], &[]),
+                reading_asset("build/staged.csv", "file", &["stage"], &[]),
+                reading_asset("data/in.csv", "file", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert!(g.nodes.contains_key("file.files.build/staged.csv"));
+        assert!(g.nodes.contains_key("file.files.build/out.csv"));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.files.data/in.csv"
+                && e.to == "file.files.build/staged.csv"
+                && e.via.as_deref() == Some("stage")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.files.build/staged.csv"
+                && e.to == "file.files.build/out.csv"
+                && e.via.as_deref() == Some("export")
+        }));
+    }
+
+    #[test]
+    fn create_then_insert_in_one_step_stays_a_table() {
+        let yaml = "name: single\nsteps:\n  - name: build\n    sql: models/build.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "single".to_string(),
+            steps: vec![reading_step(
+                "build",
+                arc::spec::StepKind::Sql,
+                vec![
+                    reading_stmt(1, &[], &["t"], &[]),
+                    reading_stmt(2, &["x.csv"], &[], &["t"]),
+                ],
+                &["x.csv"],
+                &["t"],
+                &["t"],
+            )],
+            assets: vec![
+                reading_asset("t", "table", &["build"], &["build"]),
+                reading_asset("x.csv", "file", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let t_id = "asset.single.t";
+        assert_eq!(g.nodes[t_id].kind, AssetKind::Table);
+        assert!(
+            !g.nodes.contains_key("stmt.single.build#0"),
+            "output table mutated in place must not become Internal: {:?}",
+            g.nodes
+        );
+        assert!(g
+            .edges
+            .iter()
+            .any(|e| { e.from == t_id && e.to == t_id && e.via.as_deref() == Some("build") }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.single.x.csv" && e.to == t_id && e.via.as_deref() == Some("build")
+        }));
+    }
+
+    #[test]
+    fn separator_free_declared_file_wires_producer_to_consumer() {
+        let yaml = "\
+name: barefile
+steps:
+  - name: make_raw
+    command: echo ok
+    produces: [raw_tables]
+  - name: use_raw
+    command: echo ok
+    depends_on: [raw_tables]
+    produces: [build/done.csv]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "barefile".to_string(),
+            steps: vec![
+                reading_step(
+                    "make_raw",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &[],
+                    &["raw_tables"],
+                    &[],
+                ),
+                reading_step(
+                    "use_raw",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &["raw_tables"],
+                    &["build/done.csv"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/done.csv", "file", &["use_raw"], &[]),
+                reading_asset("raw_tables", "file", &["make_raw"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert!(g.nodes.contains_key("file.barefile.raw_tables"));
+        assert!(
+            !g.nodes.contains_key("asset.barefile.raw_tables"),
+            "must not invent a separate table node for an arc-classified file: {:?}",
+            g.nodes
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.barefile.raw_tables"
+                && e.to == "file.barefile.build/done.csv"
+                && e.via.as_deref() == Some("use_raw")
+        }));
+    }
+
+    #[test]
+    fn glob_read_resolves_against_produced_directory() {
+        let yaml = "\
+name: globs
+steps:
+  - name: extract
+    command: echo ok
+    produces: [raw]
+  - name: load
+    sql: models/load.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "globs".to_string(),
+            steps: vec![
+                reading_step(
+                    "extract",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &[],
+                    &["raw"],
+                    &[],
+                ),
+                reading_step(
+                    "load",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["raw/*.csv"], &["orders"], &[])],
+                    &["raw/*.csv"],
+                    &["orders"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("orders", "table", &["load"], &[]),
+                reading_asset("raw", "directory", &["extract"], &[]),
+                // arc maps AssetKind::Pattern to "source" when uncreated.
+                reading_asset("raw/*.csv", "source", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert!(
+            !g.nodes.contains_key("asset.globs.raw/*.csv"),
+            "glob pattern must not become a table node: {:?}",
+            g.nodes
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.globs.raw"
+                && e.to == "asset.globs.orders"
+                && e.via.as_deref() == Some("load")
+        }));
+    }
+
+    #[test]
+    fn mixed_case_statement_file_path_does_not_duplicate_node() {
+        let yaml = "\
+name: cased
+steps:
+  - name: write_out
+    sql: models/write_out.sql
+  - name: read_out
+    sql: models/read_out.sql
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "cased".to_string(),
+            steps: vec![
+                reading_step(
+                    "write_out",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &[], &["build/Out.parquet"], &[])],
+                    &[],
+                    &["build/out.parquet"],
+                    &[],
+                ),
+                reading_step(
+                    "read_out",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["build/Out.parquet"], &["summary"], &[])],
+                    &["build/out.parquet"],
+                    &["summary"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/out.parquet", "file", &["write_out"], &[]),
+                reading_asset("summary", "table", &["read_out"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let file_nodes: Vec<&AssetNode> = g
+            .nodes
+            .values()
+            .filter(|n| n.kind == AssetKind::File)
+            .collect();
+        assert_eq!(
+            file_nodes.len(),
+            1,
+            "mixed-case file path must produce one node, not duplicates: {file_nodes:?}"
+        );
+        assert_eq!(file_nodes[0].id, "file.cased.build/out.parquet");
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.cased.build/out.parquet"
+                && e.to == "asset.cased.summary"
+                && e.via.as_deref() == Some("read_out")
+        }));
+    }
+
+    #[test]
+    fn sql_step_declared_produces_wires_to_downstream_consumer() {
+        let yaml = "\
+name: declout
+steps:
+  - name: export_sql
+    sql: models/export.sql
+    produces: [build/x.parquet]
+  - name: package
+    command: echo ok
+    depends_on: [build/x.parquet]
+    produces: [build/bundle.zip]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "declout".to_string(),
+            steps: vec![
+                reading_step(
+                    "export_sql",
+                    arc::spec::StepKind::Sql,
+                    vec![reading_stmt(1, &["orders"], &["tmp_out"], &[])],
+                    &["orders"],
+                    &["tmp_out", "build/x.parquet"],
+                    &[],
+                ),
+                reading_step(
+                    "package",
+                    arc::spec::StepKind::Command,
+                    Vec::new(),
+                    &["build/x.parquet"],
+                    &["build/bundle.zip"],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/bundle.zip", "file", &["package"], &[]),
+                reading_asset("build/x.parquet", "file", &["export_sql"], &[]),
+                reading_asset("orders", "source", &[], &[]),
+                reading_asset("tmp_out", "table", &["export_sql"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let x_node = &g.nodes["file.declout.build/x.parquet"];
+        assert_eq!(x_node.kind, AssetKind::File);
+        assert_eq!(x_node.step.as_deref(), Some("export_sql"));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "asset.declout.orders"
+                && e.to == "file.declout.build/x.parquet"
+                && e.via.as_deref() == Some("export_sql")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.declout.build/x.parquet"
+                && e.to == "file.declout.build/bundle.zip"
+                && e.via.as_deref() == Some("package")
+        }));
+    }
+
+    #[test]
+    fn missing_sql_model_degrades_to_issue_badged_chip() {
+        let yaml = "\
+name: missing
+steps:
+  - name: broken
+    sql: models/missing.sql
+    depends_on: [data/orders.csv]
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let warning =
+            "could not read models/missing.sql: No such file or directory (os error 2) - treating as opaque step";
+        let reading = arc::spec::ProtocolReading {
+            name: "missing".to_string(),
+            steps: vec![reading_step(
+                "broken",
+                arc::spec::StepKind::Sql,
+                Vec::new(),
+                &["data/orders.csv"],
+                &[],
+                &[],
+            )],
+            assets: vec![reading_asset("data/orders.csv", "file", &[], &[])],
+            warnings: vec![warning.to_string()],
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let chip = &g.nodes["stmt.missing.broken#0"];
+        assert_eq!(chip.kind, AssetKind::Opaque);
+        assert_eq!(chip.label, "absent: models/missing.sql");
+        assert!(chip
+            .issue
+            .as_deref()
+            .is_some_and(|i| i.contains("models/missing.sql")));
+        assert_eq!(degrades(&g).len(), 1);
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.missing.data/orders.csv"
+                && e.to == "stmt.missing.broken#0"
+                && e.via.as_deref() == Some("broken")
+        }));
+    }
+
+    #[test]
+    fn gate_shields_mixed_case_produced_parquet_on_reading_route() {
+        let yaml = "\
+name: gated
+steps:
+  - name: export
+    op: parquet_export@1
+    with:
+      input: orders
+      dest: build/Out.parquet
+  - name: check
+    op: finetype_validate@1
+    with:
+      parquet: build/Out.parquet
+      schema: schema.json
+";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "gated".to_string(),
+            steps: vec![
+                reading_step(
+                    "export",
+                    arc::spec::StepKind::Op,
+                    Vec::new(),
+                    &["orders"],
+                    &["build/out.parquet"],
+                    &[],
+                ),
+                reading_step(
+                    "check",
+                    arc::spec::StepKind::Op,
+                    Vec::new(),
+                    &["build/out.parquet"],
+                    &[],
+                    &[],
+                ),
+            ],
+            assets: vec![
+                reading_asset("build/out.parquet", "file", &["export"], &[]),
+                reading_asset("orders", "source", &[], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let shielded: Vec<&Edge> = g
+            .edges
+            .iter()
+            .filter(|e| e.to == "file.gated.build/out.parquet")
+            .collect();
+        assert!(!shielded.is_empty());
+        assert!(
+            shielded.iter().all(|e| e.shield),
+            "gate over mixed-case parquet path must shield the edge: {shielded:?}"
+        );
+    }
+
+    #[test]
+    fn sql_remote_read_is_an_unowned_source_node() {
+        let yaml = "name: remote\nsteps:\n  - name: load\n    sql: models/load.sql\n";
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let reading = arc::spec::ProtocolReading {
+            name: "remote".to_string(),
+            steps: vec![reading_step(
+                "load",
+                arc::spec::StepKind::Sql,
+                vec![reading_stmt(
+                    1,
+                    &["https://example.com/data.parquet"],
+                    &["items"],
+                    &[],
+                )],
+                &["https://example.com/data.parquet"],
+                &["items"],
+                &[],
+            )],
+            assets: vec![
+                reading_asset("https://example.com/data.parquet", "remote", &[], &[]),
+                reading_asset("items", "table", &["load"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        let src = &g.nodes["source.remote.https://example.com/data.parquet"];
+        assert_eq!(src.kind, AssetKind::Source);
+        assert_eq!(src.label, "example.com");
+        assert_eq!(
+            src.step, None,
+            "SQL-read remote URL must stay an unowned external Source node"
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "source.remote.https://example.com/data.parquet"
+                && e.to == "asset.remote.items"
+                && e.via.as_deref() == Some("load")
+        }));
     }
 }

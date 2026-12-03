@@ -135,6 +135,8 @@ mod tests {
             max: max.map(str::to_string),
             semantic: SemanticType::NotAsked,
             moments: None,
+            temporal: None,
+            top: None,
         }
     }
 

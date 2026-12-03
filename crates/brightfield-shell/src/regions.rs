@@ -677,6 +677,8 @@ fn profile_rows(
                 min: None,
                 max: None,
                 semantic: SemanticType::NotAsked,
+                temporal: None,
+                top: None,
                 moments: None,
             })
         })
@@ -943,6 +945,9 @@ impl RegionsWorker {
     /// runs nothing. A plot whose regions cannot be drawn records none.
     pub(crate) fn note_shown(&mut self, session: &Session, spec: &Spec, plots: &[PlotHandle]) {
         for plot in plots {
+            if plot.rect.width <= 0.0 || plot.rect.height <= 0.0 {
+                continue;
+            }
             let rows = qualifying_layer(spec, &plot.path)
                 .and_then(|(mark, _, _)| session.region_rows_sql(mark).ok());
             match rows {

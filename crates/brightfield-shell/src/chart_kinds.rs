@@ -53,7 +53,7 @@ use brightfield_workbench::registry::{
 };
 use brightfield_workbench::Icon;
 
-use crate::data_file::SOURCE;
+use crate::data_file::{ROWS, SOURCE};
 
 /// A numeric column's distribution: `rectY` over its bin edges, counted.
 pub const BINNED_HISTOGRAM: ChartKindId = ChartKindId::new("binned-histogram");
@@ -71,6 +71,9 @@ pub const SCATTER: ChartKindId = ChartKindId::new("scatter");
 /// and latitude drawn through `projectionType`, with a labelled graticule in
 /// place of the cartesian axes.
 pub const POINT_MAP: ChartKindId = ChartKindId::new("point-map");
+/// A column of countries drawn as a world map, each country filled by its
+/// rows: a `geo` layer over the table joined to the bundled countries.
+pub const CHOROPLETH: ChartKindId = ChartKindId::new("choropleth");
 
 /// The widest **category** axis this registry will cross: a `distinct ×
 /// distinct` grid past this on either side is a wall of cells rather than a
@@ -227,6 +230,7 @@ fn kinds() -> Vec<ChartKind<String>> {
         binned_histogram(),
         scatter(),
         point_map(),
+        choropleth(),
         counts_over_time(),
         line_over_time(),
         count_grid(),
@@ -238,6 +242,71 @@ fn kinds() -> Vec<ChartKind<String>> {
 #[must_use]
 pub fn find(id: ChartKindId) -> Option<&'static ChartKind<String>> {
     registry().find(id)
+}
+
+/// A spec written over [`SOURCE`], pointed at the table named `table` instead.
+///
+/// The kinds and the dashboard write the fixed source name, which is a file
+/// opened on its own; a node in a graph is read by its table name. A mark's
+/// `from:` naming [`SOURCE`] is rewritten to `table`, written exactly as given,
+/// and the top-level `data:` entry that declared [`SOURCE`] is dropped, since
+/// the table is declared where the node is. A `data:` block left empty goes
+/// with it.
+///
+/// Where [`SOURCE`] is a query over the file read under [`ROWS`], because a
+/// column is derived beside the file's own, the query is kept and reads `table`
+/// in place of that file, the [`ROWS`] entry is dropped, and the query is
+/// declared as `<table>_derived`, which the marks read: the node's table with
+/// its derived columns, under a name that cannot be the table's own.
+///
+/// # Errors
+///
+/// When `spec` is not YAML, or serialising the rewrite fails.
+pub fn rebind_source(spec: &str, table: &str) -> Result<String, String> {
+    use serde_yaml::Value;
+
+    fn rewrite(value: &mut Value, table: &str) {
+        match value {
+            Value::Mapping(map) => {
+                for (key, child) in map.iter_mut() {
+                    if key.as_str() == Some("from") && child.as_str() == Some(SOURCE) {
+                        *child = Value::String(table.to_string());
+                    } else {
+                        rewrite(child, table);
+                    }
+                }
+            }
+            Value::Sequence(items) => items.iter_mut().for_each(|v| rewrite(v, table)),
+            _ => {}
+        }
+    }
+
+    let mut doc: Value = serde_yaml::from_str(spec).map_err(|e| format!("not YAML: {e}"))?;
+    let mut read = table.to_string();
+    if let Some(map) = doc.as_mapping_mut() {
+        let emptied = map
+            .get_mut("data")
+            .and_then(Value::as_mapping_mut)
+            .is_some_and(|data| {
+                if let Some(Value::String(sql)) = data.get_mut(SOURCE) {
+                    let rows = format!("\"{ROWS}\"");
+                    let node = format!("\"{}\"", table.replace('"', "\"\""));
+                    let query = sql.replace(&rows, &node);
+                    data.remove(ROWS);
+                    data.remove(SOURCE);
+                    read = format!("{table}_derived");
+                    data.insert(Value::String(read.clone()), Value::String(query));
+                } else {
+                    data.remove(SOURCE);
+                }
+                data.is_empty()
+            });
+        if emptied {
+            map.remove("data");
+        }
+    }
+    rewrite(&mut doc, &read);
+    serde_yaml::to_string(&doc).map_err(|e| format!("could not write the spec: {e}"))
 }
 
 /// A numeric column's distribution, **ghosted**: the unfiltered total behind
@@ -471,13 +540,20 @@ fn point_map() -> ChartKind<String> {
             "Plots a coordinate pair on a projected map, the whole cloud behind the selection",
         slots: POINT_MAP_SLOTS,
         controls: Vec::new,
-        build: |bound, _options| {
+        build: |bound, options| {
             let lon = bound.name("lon").unwrap_or_default();
             let lat = bound.name("lat").unwrap_or_default();
             let mut out = String::from("params:\n");
             let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
             out.push_str("hconcat:\n");
-            out.push_str(&point_map_tile(lon, lat, 2));
+            out.push_str(&point_map_tile_sized(
+                lon,
+                lat,
+                2,
+                crate::dashboard::TILE_WIDTH,
+                crate::dashboard::TILE_HEIGHT,
+                backdrop_of(options),
+            ));
             out
         },
     }
@@ -498,7 +574,77 @@ pub fn point_map_tile(lon: &str, lat: &str, indent: usize) -> String {
         indent,
         crate::dashboard::TILE_WIDTH,
         crate::dashboard::TILE_HEIGHT,
+        None,
     )
+}
+
+/// The option a point map is built with when the Protocol it reads holds the
+/// countries table ([`crate::boundaries::COUNTRIES`]): the map then draws them
+/// behind its points (`backdrop_layer`).
+///
+/// An option no control declares, so the chart pane never shows it: the
+/// generator sets it from what the Protocol holds, and a map built without it
+/// names no table that may not be there.
+pub const COUNTRIES_BACKDROP: &str = "countries-backdrop";
+
+/// The option that says some of the map's points lie south of 60°S, so the
+/// countries behind them keep Antarctica. Read beside
+/// [`COUNTRIES_BACKDROP`].
+pub const POINTS_BELOW_60S: &str = "points-below-60s";
+
+/// The latitude below which a point is in the Southern Ocean or on Antarctica,
+/// and the countries behind a map keep Antarctica for it.
+pub const ANTARCTIC_LATITUDE: f64 = -60.0;
+
+/// What `options` ask of the backdrop: `None` for no backdrop, or whether the points
+/// reach below [`ANTARCTIC_LATITUDE`].
+fn backdrop_of(options: &brightfield_workbench::registry::ModuleOptions) -> Option<bool> {
+    options
+        .is_on(COUNTRIES_BACKDROP)
+        .then(|| options.is_on(POINTS_BELOW_60S))
+}
+
+/// The countries' fill: the design system's gray at step 10, which its light
+/// and dark scales give almost the same value, as a wash. A spec carries a
+/// colour as a literal and not as a token the renderer resolves per theme, so
+/// one colour has to sit back in both: at this alpha it comes out close to
+/// step 4 of the light scale over the light surface and close to step 4 of the
+/// dark scale over the dark one, lighter than the ghost ink in light and darker
+/// than it in dark.
+const BACKDROP_FILL: meridian_design::colour::Rgba =
+    meridian_design::scales::GRAY_LIGHT[9].with_alpha_u8(0x30);
+
+/// The countries' borders: the page's own colour, so a border reads as a gap
+/// between two shapes rather than as a line. Observable Plot's name for the page
+/// behind a plot, which the renderer paints in the surface of the theme drawn.
+const BACKDROP_STROKE: &str = "var(--plot-background)";
+
+/// The world's countries as one `geo` layer of a plot, indented by `indent`
+/// spaces at its `- mark:` line: [`crate::boundaries::COUNTRIES`] in a quiet
+/// fill with hairline borders, for a map's points to be drawn over.
+///
+/// Unless `below_60s`, the layer filters out Antarctica (`iso_a3 <> 'ATA'`),
+/// so a map whose points lie north of 60°S draws no shape for it.
+///
+/// It reads the whole table and no selection: the land does not narrow when a
+/// brush does.
+pub(crate) fn backdrop_layer(indent: usize, below_60s: bool) -> String {
+    let pad = " ".repeat(indent);
+    let countries = crate::boundaries::COUNTRIES;
+    let mut out = String::new();
+    let _ = writeln!(out, "{pad}- mark: geo");
+    if below_60s {
+        let _ = writeln!(out, "{pad}  data: {{ from: {countries} }}");
+    } else {
+        let _ = writeln!(
+            out,
+            "{pad}  data: {{ from: {countries}, filter: \"iso_a3 <> 'ATA'\" }}"
+        );
+    }
+    let _ = writeln!(out, "{pad}  fill: \"{}\"", BACKDROP_FILL.hex());
+    let _ = writeln!(out, "{pad}  stroke: \"{BACKDROP_STROKE}\"");
+    let _ = writeln!(out, "{pad}  strokeWidth: 0.5");
+    out
 }
 
 /// The projection the generated point-map tile draws through, as it is written
@@ -513,6 +659,10 @@ pub const POINT_MAP_PROJECTION: &str = "equirectangular";
 
 /// [`point_map_tile`] at a declared size — the weight a constrained concat
 /// shares its box out by. See [`crate::dashboard::HERO_WIDTH`].
+///
+/// With `backdrop` the countries are drawn first, behind both dot layers
+/// (`backdrop_layer`); its value is whether the points reach below
+/// [`ANTARCTIC_LATITUDE`].
 #[must_use]
 pub fn point_map_tile_sized(
     lon: &str,
@@ -520,11 +670,16 @@ pub fn point_map_tile_sized(
     indent: usize,
     width: u32,
     height: u32,
+    backdrop: Option<bool>,
 ) -> String {
     let pad = " ".repeat(indent);
     let (xq, yq) = (yaml_quoted(lon), yaml_quoted(lat));
     let mut out = String::new();
     let _ = writeln!(out, "{pad}- plot:");
+    // The land, first of all, so both clouds of points are drawn over it.
+    if let Some(below_60s) = backdrop {
+        out.push_str(&backdrop_layer(indent + 2, below_60s));
+    }
     // The ghost, first so the subset covers it: the whole table, with no
     // `filterBy:` to narrow it.
     let _ = writeln!(out, "{pad}  - mark: dot");
@@ -564,6 +719,244 @@ pub fn point_map_tile_sized(
     // projection written last returns to the line it was taken from.
     let _ = writeln!(out, "{pad}  projectionType: {POINT_MAP_PROJECTION}");
     out
+}
+
+/// The column a choropleth fills countries from, and the measure it sums.
+///
+/// The country is a [`FieldType::Place`], a type [`fields_of`] does not give
+/// a column, so the registry does not offer a choropleth for a column of text
+/// by its type (`not_offered_without_a_country_column`): [`choropleth_offer`] reads the column as one of countries first,
+/// by its label or its name. The measure is optional, and with none the map
+/// counts each country's rows.
+const CHOROPLETH_SLOTS: &[FieldSlot] = &[
+    FieldSlot::required("country", &[FieldType::Place]),
+    FieldSlot::optional("measure", &[FieldType::Quantitative]),
+];
+
+/// The one-hue ramp a choropleth fills its countries with, light to dark.
+const CHOROPLETH_SCHEME: &str = "blues";
+
+/// A column of countries as a filled world map.
+///
+/// The registry's form of the kind reads the join of [`SOURCE`] to the
+/// countries, as the registry's kinds read [`SOURCE`]. A choropleth of a
+/// Protocol's own table is made by [`choose_choropleth`], which records the
+/// countries and the join in the Protocol first and builds the same block over
+/// the join it recorded.
+fn choropleth() -> ChartKind<String> {
+    ChartKind {
+        id: CHOROPLETH,
+        icon: Icon("globe"),
+        description: "Fills each country by its rows, joined to the world's countries",
+        slots: CHOROPLETH_SLOTS,
+        controls: Vec::new,
+        build: |bound, _options| {
+            let join = crate::boundaries::CountryJoin {
+                step: crate::boundaries::join_step(SOURCE),
+                key: "iso_a3".to_string(),
+            };
+            choropleth_block(&join, bound.name("measure"))
+        },
+    }
+}
+
+/// A choropleth over the join `join` as a self-contained block: one plot of
+/// the countries behind (`backdrop_layer`, Antarctica left out), then a
+/// `geo` layer over the joined table filled by its rows through the page's
+/// selection, Antarctica left out of it too by the same filter on the join's
+/// key, which Brightfield's lowering applies to the shapes as well. The layer
+/// is filled by a count, or by the sum of `measure` when one is given, with a
+/// tip, and a `select: toggle` into `SELECTION`.
+///
+/// The block writes no attribute of Brightfield's own, but only Brightfield
+/// draws it: the joined table holds each row's code and not its outline, which
+/// the Protocol's model says comes from the countries through that code, and
+/// Brightfield's lowering reads it there. A reader without the model has no
+/// outlines to draw.
+#[must_use]
+pub fn choropleth_block(join: &crate::boundaries::CountryJoin, measure: Option<&str>) -> String {
+    let mut out = String::from("params:\n");
+    let _ = writeln!(out, "  {SELECTION}: {{ select: crossfilter }}");
+    out.push_str("hconcat:\n");
+    out.push_str("  - plot:\n");
+    // The countries first, so the filled ones are drawn over them, and a
+    // country with no rows still has its shape.
+    out.push_str(&backdrop_layer(4, false));
+    let _ = writeln!(out, "    - mark: geo");
+    let _ = writeln!(
+        out,
+        "      data: {{ from: {}, filter: \"{} <> 'ATA'\", filterBy: ${SELECTION} }}",
+        yaml_quoted(&join.step),
+        join.key
+    );
+    match measure {
+        Some(measure) => {
+            let _ = writeln!(out, "      fill: {{ sum: {} }}", yaml_quoted(measure));
+        }
+        None => {
+            let _ = writeln!(out, "      fill: {{ count: }}");
+        }
+    }
+    let _ = writeln!(out, "      stroke: \"{BACKDROP_STROKE}\"");
+    let _ = writeln!(out, "      strokeWidth: 0.5");
+    let _ = writeln!(out, "      tip: true");
+    let _ = writeln!(out, "    - select: toggle");
+    let _ = writeln!(out, "      as: ${SELECTION}");
+    let _ = writeln!(out, "    colorScheme: {CHOROPLETH_SCHEME}");
+    let _ = writeln!(out, "    colorScale: linear");
+    let _ = writeln!(out, "    projectionType: {POINT_MAP_PROJECTION}");
+    out
+}
+
+/// A choropleth offered for a table: the column it fills the countries from,
+/// and whether it can be chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoroplethOffer {
+    /// The column of countries.
+    pub column: String,
+    /// How the column names its countries.
+    pub form: crate::boundaries::CountryForm,
+    /// Which test found the column: `label` or `name`.
+    pub rule: &'static str,
+    /// The offer's line: the kind's own, and for a column of names, that names
+    /// match less surely than codes.
+    pub description: String,
+    /// Why it cannot be chosen, when the Protocol is not one a form may add a
+    /// step to: the forms' own sentence. `None` when it can be.
+    pub greyed: Option<String>,
+}
+
+/// The name a refusal gives the choropleth, in the forms' sentences.
+const CHOROPLETH_COMMAND: &str = "A choropleth";
+
+/// The choropleth offered over a table of `columns`, or `None` when no column
+/// holds countries (`crate::dashboard::country_column`).
+///
+/// `protocol` is the folder of the Protocol the table is in, when it is one a
+/// form may add a step to, as a Save records a form's step into. With none,
+/// such as a shared start's, the offer is greyed with the sentence a form says
+/// there.
+#[must_use]
+pub fn choropleth_offer(
+    columns: &[ColumnProfile],
+    protocol: Option<&std::path::Path>,
+) -> Option<ChoroplethOffer> {
+    use brightfield_keys::availability::{Condition, Need};
+    let (i, form, rule) = crate::dashboard::country_column(columns)?;
+    let kind = choropleth();
+    let description = if form == crate::boundaries::CountryForm::Name {
+        format!(
+            "{} by name, which matches less surely than a code",
+            kind.description
+        )
+    } else {
+        kind.description.to_string()
+    };
+    let greyed = protocol.is_none().then(|| {
+        Need::Condition(Condition::ProtocolSource)
+            .default_sentence()
+            .replace("{command}", CHOROPLETH_COMMAND)
+    });
+    Some(ChoroplethOffer {
+        column: columns[i].name.clone(),
+        form,
+        rule,
+        description,
+        greyed,
+    })
+}
+
+/// What choosing a choropleth made: the block, the join it reads, and what it
+/// wrote into the Protocol, which [`crate::boundaries::undo`] takes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoroplethChoice {
+    /// The block, as [`choropleth_block`] writes it over [`Self::join`].
+    pub block: String,
+    /// The join step the map reads.
+    pub join: crate::boundaries::CountryJoin,
+    /// What this choice wrote. Empty when the Protocol already held the
+    /// countries and the join, as a second choice over the same table finds it.
+    pub written: crate::boundaries::Written,
+}
+
+/// **Choose a choropleth of `table`**, a table of the Protocol in `protocol`
+/// whose profile is `columns`, filled by its rows or by the sum of `measure`.
+///
+/// The Protocol is written first, through the steps a hand-built Protocol
+/// would hold and the path a form's step is saved by: the countries and their
+/// names as sources unless they are there ([`crate::boundaries::add_countries`]),
+/// and the join of the country column to them, with its relationship in the
+/// model ([`crate::boundaries::add_country_join`]). The join reads the table's
+/// columns, so a table not yet made is made first by running the Protocol, as
+/// a preview. Once something is written the Protocol is run again, so the map
+/// has the tables it reads. A choice over a Protocol that holds all of it
+/// already writes nothing and reuses what is there.
+///
+/// # Errors
+///
+/// The table has no column of countries; the Protocol is not one a form may
+/// add a step to, with the forms' sentence; `measure` is not a number column
+/// of the table; a run fails, with its log; or a write is refused, with its
+/// reason. When a write or the run after it fails, what this choice wrote is
+/// taken back.
+pub fn choose_choropleth(
+    runner: &crate::run::Runner,
+    protocol: Option<&std::path::Path>,
+    table: &str,
+    columns: &[ColumnProfile],
+    measure: Option<&str>,
+) -> Result<ChoroplethChoice, String> {
+    use crate::boundaries;
+    let offer = choropleth_offer(columns, protocol)
+        .ok_or_else(|| format!("{table} has no column of countries to draw a choropleth from"))?;
+    if let Some(why) = offer.greyed {
+        return Err(why);
+    }
+    let dir = protocol.expect("an offer that is not greyed has a Protocol");
+    if let Some(measure) = measure {
+        let number = columns
+            .iter()
+            .any(|c| c.name == measure && is_binnable_type(&c.type_name));
+        if !number {
+            return Err(format!(
+                "{measure} is not a column of numbers in {table}, so a choropleth cannot sum it"
+            ));
+        }
+    }
+    if !boundaries::table_is_made(runner, dir, table) {
+        crate::own_files::run_preview(dir, runner).map_err(|log| {
+            format!("{table} could not be made, so it cannot be joined to the countries: {log}")
+        })?;
+    }
+    // A profile carries no values of a text column, so a column read as two-letter codes is
+    // read again from its values, now that the table is made.
+    let form = if offer.form == boundaries::CountryForm::Alpha2
+        && boundaries::values_are_three_long(runner, dir, table, &offer.column)
+    {
+        boundaries::CountryForm::Alpha3
+    } else {
+        offer.form
+    };
+    let before = boundaries::before(dir)?;
+    let joined = boundaries::add_country_join(runner, dir, table, &offer.column, form);
+    let written = boundaries::written_since(dir, &before)?;
+    let taken_back = |why: String| match boundaries::undo(runner, dir, &written) {
+        Ok(()) => why,
+        Err(e) => format!("{why} What it wrote could not all be taken back: {e}"),
+    };
+    let join = joined.map_err(taken_back)?;
+    if !written.steps.is_empty() {
+        crate::own_files::run_preview(dir, runner).map_err(|log| {
+            taken_back(format!(
+                "the countries could not be joined to {table}, so nothing was kept: {log}"
+            ))
+        })?;
+    }
+    Ok(ChoroplethChoice {
+        block: choropleth_block(&join, measure),
+        join,
+        written,
+    })
 }
 
 /// A dated column's rows counted per day, **in time order**.
@@ -823,6 +1216,23 @@ fn is_binnable_type(duckdb_type: &str) -> bool {
     )
 }
 
+/// Whether a DuckDB column type holds whole numbers only.
+pub(crate) fn is_integer_type(duckdb_type: &str) -> bool {
+    matches!(
+        type_base(duckdb_type).as_str(),
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "BIGINT"
+            | "HUGEINT"
+            | "UTINYINT"
+            | "USMALLINT"
+            | "UINTEGER"
+            | "UBIGINT"
+            | "UHUGEINT"
+    )
+}
+
 /// Whether a DuckDB column type is a **calendar date** — the one temporal type
 /// this build draws a picture over.
 ///
@@ -914,8 +1324,28 @@ mod tests {
             min: None,
             max: None,
             semantic: brightfield_engine::SemanticType::NotAsked,
+            temporal: None,
+            top: None,
             moments: None,
         }
+    }
+
+    #[test]
+    fn rebind_source_points_every_read_at_the_table_and_drops_the_opened_entry() {
+        let spec = "data:\n  opened:\n    file: x.parquet\nhconcat:\n- plot:\n  - mark: dot\n    data: { from: opened, filterBy: $s }\n";
+        let out = rebind_source(spec, "Sales Q1").unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert!(doc.get("data").is_none(), "{out}");
+        assert!(out.contains("from: Sales Q1"), "{out}");
+        assert!(!out.contains("opened"), "{out}");
+    }
+
+    #[test]
+    fn rebind_source_keeps_other_data_entries_and_rejects_non_yaml() {
+        let spec = "data:\n  opened:\n    file: x\n  rows:\n    file: y\n";
+        let out = rebind_source(spec, "t").unwrap();
+        assert!(out.contains("rows") && !out.contains("opened"), "{out}");
+        assert!(rebind_source("a: [", "t").is_err());
     }
 
     /// The registry the running binary reads passes the workbench's own
@@ -936,6 +1366,7 @@ mod tests {
                 BINNED_HISTOGRAM,
                 SCATTER,
                 POINT_MAP,
+                CHOROPLETH,
                 COUNTS_OVER_TIME,
                 LINE_OVER_TIME,
                 COUNT_GRID,
@@ -1119,6 +1550,7 @@ mod tests {
                 FieldType::Quantitative | FieldType::Temporal => ["1", "4", "9", "16"],
                 FieldType::Categorical => ["north", "north", "south", "east"],
                 FieldType::Boolean => ["true", "true", "false", "true"],
+                FieldType::Place => ["France", "France", "Spain", "Italy"],
             })
             .collect();
         let mut out = String::from("data:\n  opened:\n");
@@ -1129,6 +1561,38 @@ mod tests {
                 .map(|(i, values)| format!("c{i}: {}", values[row]))
                 .collect();
             out.push_str(&format!("    - {{ {} }}\n", cells.join(", ")));
+        }
+        // A choropleth reads the table joined to the countries, and the
+        // countries behind it: two shapes, one of them matched.
+        if kind.id == CHOROPLETH {
+            let square = |x: u8| {
+                format!(
+                    "'{{\"type\":\"Polygon\",\"coordinates\":[[[{x},0],[{x1},0],[{x1},1],[{x},1],[{x},0]]]}}'",
+                    x1 = x + 1
+                )
+            };
+            out.push_str("  opened_countries:\n");
+            for (country, code, x) in [
+                ("France", "FRA", 0),
+                ("France", "FRA", 0),
+                ("Spain", "ESP", 2),
+            ] {
+                out.push_str(&format!(
+                    "    - {{ c0: {country}, iso_a3: {code}, geom: {} }}\n",
+                    square(x)
+                ));
+            }
+            out.push_str("  countries:\n");
+            for (name, code, x) in [
+                ("France", "FRA", 0),
+                ("Spain", "ESP", 2),
+                ("Italy", "ITA", 4),
+            ] {
+                out.push_str(&format!(
+                    "    - {{ iso_a3: {code}, name: {name}, geom: {} }}\n",
+                    square(x)
+                ));
+            }
         }
         out
     }

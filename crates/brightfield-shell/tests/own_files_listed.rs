@@ -19,7 +19,8 @@ fn scratch() -> &'static Path {
     })
 }
 
-/// A folder under `parent` that reads as an own-files Protocol with a model.
+/// A folder under `parent` that reads as an own-files Protocol of several tables, with a model:
+/// the record of the sources its open found is what makes it one.
 fn protocol_in(parent: &Path, name: &str) -> PathBuf {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir).unwrap();
@@ -29,6 +30,13 @@ fn protocol_in(parent: &Path, name: &str) -> PathBuf {
     )
     .unwrap();
     std::fs::write(dir.join(MODEL_FILE), "{}\n").unwrap();
+    std::fs::write(
+        dir.join(".sources.json"),
+        "{\"dir\": \".\", \"tables\": [\
+         {\"name\": \"a\", \"file\": \"a.csv\", \"reader\": \"csv\"}, \
+         {\"name\": \"b\", \"file\": \"b.csv\", \"reader\": \"csv\"}], \"skipped\": []}\n",
+    )
+    .unwrap();
     std::path::absolute(&dir).unwrap()
 }
 
@@ -52,6 +60,18 @@ fn listed_returns_protocols_from_the_protocols_folder_and_the_older_one() {
         1,
         "each is listed once"
     );
+}
+
+/// **A Protocol with a model file and no record of its sources is not an own-files Protocol**,
+/// as an agent's Protocol or a shipped start is once a country join has written its model file:
+/// the door does not list it among the own-files Protocols.
+#[test]
+fn a_model_file_without_a_record_of_sources_is_not_listed() {
+    scratch();
+    let joined = protocol_in(&protocols_dir::root(), "joined_by_hand");
+    std::fs::remove_file(joined.join(".sources.json")).unwrap();
+    assert_eq!(own_files::own_kind(&joined), None);
+    assert!(!own_files::listed().contains(&joined));
 }
 
 #[test]
