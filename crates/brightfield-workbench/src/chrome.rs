@@ -884,10 +884,9 @@ fn strip_action(
 /// What a collapsed side rail's stub carries, when it carries one: the words
 /// [`rail_stub`] sets on their side under the collapse control.
 ///
-/// `None` is a caller whose stub draws no label — the front door's navigator
-/// passes it and keeps the bare square this crate drew before this change:
-/// the frames that shaped this rail draw it open, so a label there would be a
-/// picture nobody has looked at.
+/// `None` is a caller whose stub draws no label, only the control that
+/// reopens the rail. The window's navigator and inspector stubs pass one, so
+/// a collapsed side rail still says what it hides.
 pub struct StubLabel {
     /// The rail's own name, drawn on its own in every state — never
     /// appended with a selection. Two of the three named places a clicked
