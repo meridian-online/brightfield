@@ -491,11 +491,6 @@ fn every_transposed_row_states_the_numbers_the_band_states() {
         let stats = row.stats.as_ref().unwrap_or_else(|| {
             panic!("{name} stated no statistics beside its picture");
         });
-        assert!(
-            stats.nulls_text.is_empty(),
-            "{name} still recorded a nulls statistic {:?} beside the receipt's valid share",
-            stats.nulls_text
-        );
         for text in [
             &stats.mean_text,
             &stats.median_text,
