@@ -107,10 +107,10 @@ use std::path::{Path, PathBuf};
 /// takes no id and shows up below as an empty argument rather than as a name
 /// written into this test.
 ///
-/// The substring also matches the variants of the shell's own enums whose
-/// names end in `Panel`, such as `ProtocolsPanel::First(panel)`, which draw no
-/// panel at all. So a match counts only when the whole type name it ends is
-/// one of [`PANEL_TYPES`].
+/// The substring also matches a variant of one of the shell's own enums whose
+/// name ends in `Panel`, such as `ProtocolsPanel::First(panel)`, which draws
+/// no panel. So a match is read when the whole type name it ends is one of
+/// [`PANEL_TYPES`], and passed over otherwise.
 const PANEL: &str = "Panel::";
 
 /// The type names a match of [`PANEL`] may end: egui's edge panel and its
