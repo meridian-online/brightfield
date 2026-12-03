@@ -158,6 +158,9 @@ struct Window {
     screen: egui::Rect,
     shapes: Vec<egui::epaint::ClippedShape>,
     texts: Vec<(egui::Pos2, String)>,
+    /// The nodes of the last frame's accesskit update: what a screen reader
+    /// is told about each drawn widget, its disabled state included.
+    accesskit: Vec<egui::accesskit::Node>,
 }
 
 impl Window {
@@ -174,7 +177,9 @@ impl Window {
             screen,
             shapes: Vec::new(),
             texts: Vec::new(),
+            accesskit: Vec::new(),
         };
+        win.ctx.enable_accesskit();
         win.settle();
         win
     }
@@ -193,6 +198,9 @@ impl Window {
             }
             self.shapes = out.shapes;
             self.texts = texts;
+            if let Some(update) = out.platform_output.accesskit_update {
+                self.accesskit = update.nodes.into_iter().map(|(_, node)| node).collect();
+            }
         }
     }
 
@@ -1119,6 +1127,71 @@ fn clear_selection_toolbar_sits_above_row_zero_without_overlap() {
     assert!(
         !win.app.chart_doc().selection_active(),
         "clicking Clear selection toolbar button did not clear active selection"
+    );
+}
+
+/// Whether the chart pane's Clear selection is drawn disabled, read from the
+/// accesskit node at the control's own rect. The pane also lays its toolbar
+/// out once in an invisible sizing pass, which egui reports as a disabled
+/// node of the same name, so the node is picked by where the control landed.
+fn clear_selection_disabled(win: &Window) -> bool {
+    let at = win
+        .app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == "Clear selection")
+        .expect("Clear selection toolbar control")
+        .rect;
+    let node = win
+        .accesskit
+        .iter()
+        .find(|node| {
+            node.label() == Some("Clear selection")
+                && node.bounds().is_some_and(|b| {
+                    (b.x0 as f32 - at.left()).abs() < 1.0 && (b.y0 as f32 - at.top()).abs() < 1.0
+                })
+        })
+        .unwrap_or_else(|| panic!("no accesskit node at Clear selection's rect {at:?}"));
+    node.is_disabled()
+}
+
+/// A step's charts, opened from its spine row, hold no selection, so their
+/// Clear selection is drawn greyed until a brush makes one, and live after.
+#[test]
+fn clear_selection_is_greyed_until_a_brush_makes_a_selection() {
+    let root = TempDir::new("clear-greyed");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let mut win = reopen(&folder, TRANSPOSED_SCREEN);
+    win.run_to_completion();
+
+    win.click_grid_under(FILTER_STEP);
+    win.app.set_grid_layout(GridLayout::Charts);
+    win.settle();
+
+    // The step's own filter is published to the charts, and is not a
+    // selection Clear selection could retract.
+    assert!(!win.app.chart_doc().selection_active());
+    assert!(
+        clear_selection_disabled(&win),
+        "Clear selection is drawn live with nothing selected"
+    );
+
+    let row0 = win.app.chart_doc().transposed_rows[0].clone();
+    let plot0 = win
+        .app
+        .composed_plot_rects()
+        .into_iter()
+        .find(|rect| {
+            (rect.left() - row0.cell.right()).abs() < 1.0
+                && (rect.top() - row0.cell.top()).abs() < 1.0
+        })
+        .expect("tile beside row 0");
+    win.brush_tile(plot0, 0.25, 0.60);
+    win.settle();
+    assert!(win.app.chart_doc().selection_active());
+    assert!(
+        !clear_selection_disabled(&win),
+        "Clear selection stays greyed over a held selection"
     );
 }
 
