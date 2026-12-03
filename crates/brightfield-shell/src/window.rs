@@ -6302,6 +6302,7 @@ impl MeridianApp {
         let own_table = !(self.has_moved() || in_join);
         let Some(source) = self.typed_source(None).filter(|_| own_table) else {
             self.charts.doc.clear_grid_rows_facts();
+            self.charts.grid_rows_profiles.stop_the_inspectors();
             return;
         };
         let mut key = ColumnProfiles::key(&source.root_table, None, &source);
