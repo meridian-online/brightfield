@@ -923,10 +923,6 @@ fn a_column_put_from_its_row_leaves_the_spec_the_bands_route_leaves() {
     }
 }
 
-/// The Protocol palette opens over the graph, where a column put on a channel
-/// is dropped, so with a column under the Outline's cursor it greys the three
-/// put rows, each with the sentence it declares; choosing one puts no column,
-/// and `z c` there changes nothing either.
 /// The Protocol palette opens over the graph, where a split has no chart and
 /// rows to pair, so it greys Split with its sentence; choosing the row keeps
 /// the palette open and leaves the canvas as it was.
@@ -961,6 +957,10 @@ fn the_protocol_palette_greys_split_over_the_graph_with_its_sentence() {
     );
 }
 
+/// The Protocol palette opens over the graph, where a column put on a channel
+/// is dropped, so with a column under the Outline's cursor it greys the three
+/// put rows, each with the sentence it declares; choosing one puts no column,
+/// and `z c` there changes nothing either.
 #[test]
 fn the_protocol_palette_greys_the_put_rows_over_the_graph_with_their_sentence() {
     let mut win = Window::fixture();
