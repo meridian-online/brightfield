@@ -102,7 +102,7 @@ Tables of such a Protocol show their `grid` row before one is held, restricted o
 - no run of the Protocol has made the table yet;
 - the table's rows could not be read from the last run, with the reason.
 
-A restricted Protocol holds no table and nothing is recorded into it, and each operation says it needs the Protocol trusted.
+A restricted Protocol holds no table and nothing is recorded into it, and each operation says it needs the Protocol trusted. A greyed Run says why it is restricted rather than asking for a Protocol to be opened: that it needs trusting, or, when a step is beyond this edition or this Brightfield, the step and the reason, as in "This Protocol is restricted: step fetch_gleif_sec_registrations runs uv, which this edition can't run." (`Restricted::run_refused`).
 
 The editing offered is what the window offers for its own Protocols and no more. No way of editing an `op:` or `command:` step someone else wrote is built, and no way of adding a step without a grid.
 

@@ -3241,6 +3241,25 @@ impl Restricted {
         }
     }
 
+    /// What a greyed Run says over this Protocol: the step that holds it back and why, or, when
+    /// nothing but trust does, that it needs trusting. `{command}` stands for the command's label.
+    #[must_use]
+    pub fn run_refused(&self) -> String {
+        match &self.beyond {
+            Some(beyond) => {
+                let why = crate::beyond_edition::sentence(beyond);
+                let mut chars = why.chars();
+                let why = chars.next().map_or_else(String::new, |first| {
+                    first.to_lowercase().chain(chars).collect()
+                });
+                format!("This Protocol is restricted: {why}")
+            }
+            None => brightfield_keys::Need::Condition(brightfield_keys::Condition::Trusted)
+                .default_sentence()
+                .to_string(),
+        }
+    }
+
     /// Whether the band offers Trust: not when the Protocol is held for a step this edition cannot
     /// run, which trust would not let run.
     #[must_use]
@@ -13635,6 +13654,14 @@ impl MeridianApp {
         self.protocol.doc.model.source().is_some()
     }
 
+    /// Whether the window holds a Protocol of the kind Run acts on: one a data file or a folder
+    /// made, one whose panels it holds as tiles, or the one the model pane is over.
+    fn holds_protocol_to_run(&self) -> bool {
+        self.has_protocol_to_save()
+            || self.tiles.is_some()
+            || self.model.as_ref().is_some_and(|m| m.shown())
+    }
+
     /// **What the window holds**, as far as a command's declared needs can ask:
     /// how many sources, what is selected or on the canvas, the column under
     /// the Outline's cursor, the edition's grants and the conditions that hold.
@@ -13758,9 +13785,16 @@ impl MeridianApp {
         );
         when(self.anything_to_save(), Condition::UnsavedWork);
         // What Run acts on: a Protocol a data file or a folder made, one whose
-        // panels the window holds as tiles, and the model pane's.
+        // panels the window holds as tiles, and the model pane's. A Protocol
+        // held back by a step this edition or this Brightfield cannot run is
+        // none, panels or not: trust would not let it run, so Run says why
+        // in the restriction's words below rather than asking for trust.
         when(
-            self.has_protocol_to_save() || self.tiles.is_some() || model_pane.is_some(),
+            self.holds_protocol_to_run()
+                && self
+                    .restricted
+                    .as_ref()
+                    .is_none_or(|restricted| restricted.beyond.is_none()),
             Condition::ProtocolToRun,
         );
         // What Save the spec writes: that Protocol's source, or a panel open
@@ -13828,6 +13862,17 @@ impl MeridianApp {
             instead.push((
                 brightfield_keys::Need::Condition(Condition::RowsFitASheet),
                 format!("{table} has {rows} rows, more than an Excel sheet holds; save it as CSV."),
+            ));
+        }
+
+        // A restricted Protocol is one Run has nothing it may act on, so Run
+        // greys for the restriction's reason: the step this edition or this
+        // Brightfield cannot run, or the trust it lacks. The sentence for a
+        // window holding no Protocol would send the analyst to open one.
+        if let Some(restricted) = &self.restricted {
+            instead.push((
+                brightfield_keys::Need::Condition(Condition::ProtocolToRun),
+                restricted.run_refused(),
             ));
         }
 
@@ -23451,9 +23496,7 @@ impl MeridianApp {
             }
             return Some(TitleActivity::NotRun);
         }
-        self.situation()
-            .conditions
-            .contains(&brightfield_keys::Condition::ProtocolToRun)
+        self.holds_protocol_to_run()
             .then_some(TitleActivity::NotRun)
     }
 
