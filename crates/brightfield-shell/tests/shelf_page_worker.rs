@@ -535,9 +535,10 @@ fn columns_passed_while_a_page_loads_load_only_the_last() {
     for _ in 0..4 {
         win.run(Window::letter_events(egui::Key::J, "j"));
     }
-    assert!(
-        win.loading(),
-        "fixture check: the first page landed before the fourth `j`"
+    assert_eq!(
+        win.app.chart_doc().shelf_pages_begun() - before,
+        1,
+        "fixture check: a second load began before the fourth `j`, so the first had landed"
     );
     let stopped_on = win.cursor().expect("the list has a cursor");
     win.drive_until_landed(Instant::now(), Duration::ZERO);

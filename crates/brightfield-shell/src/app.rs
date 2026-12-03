@@ -786,6 +786,15 @@ impl ShelfWorker {
         Ok(())
     }
 
+    /// Take back the request waiting in the slot, if one is: its page is no
+    /// longer wanted. A load already running runs to its end.
+    fn withdraw(&self) {
+        self.next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     /// Load the slot's requests, newest first, until it is empty.
     fn serve(
         next: &std::sync::Mutex<Option<PageRequest>>,
@@ -3858,6 +3867,8 @@ impl ChartDoc {
     /// replaced by another does, since the edit was the replaced document's.
     fn forget_shelf_load(&mut self) {
         if self.shelf_load.take().is_some() {
+            // The slot holds this load's request, if any: the newest asked for.
+            self.shelf_worker.withdraw();
             self.activity.end(Activity::EngineQuery);
         }
     }
