@@ -32,7 +32,20 @@ The window then shows a different dataset from the one asked for, so once the op
 
 An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.
 
-What is decided before the read stays on the window's thread, because it raises panels and banners and changes the window: folder grants, trust, following a move made in the Finder. A Protocol of the analyst's own files (one made by opening data into the Protocols folder) still opens on the window's thread; it runs through arc and was not part of this change.
+What is decided before the read stays on the window's thread, because it raises panels and banners and changes the window: folder grants, trust, following a move made in the Finder.
+
+A Protocol of the analyst's own files (one made by opening data into the Protocols folder) opens on the worker too. Its open runs the Protocol through arc, which reads each source file again, so it is the longest open of all on a larger file. Of one source, the worker also writes the table's grid copy, opens it and draws the saved chart over it, and the window takes the document as it takes a saved Protocol's. Of several tables, the worker runs the Protocol for the model its folder holds, and the window opens the model pane over it.
+
+Opening new data, a file, a folder, a workbook or a database (or several handed over at once), makes its Protocol in the Protocols folder on the worker as well: the Protocol is written and run, its tables profiled, and one table's dashboard drawn or several tables' model found. The window takes the table, or opens the model pane, when it lands. A Protocol made there that lands over unsaved work is asked about by its new folder, so agreeing opens the Protocol already made rather than making another.
+
+Measured on an Apple M5 Max, release build, with two other builds running, over a 300,000-row table of 7 columns (a 16 MB CSV, the same table in a DuckDB file and beside a second small table in a folder, and its first 100,000 rows in a workbook), the window was held on its thread for:
+
+| Open | First open, making the Protocol | Opened again |
+|---|---|---|
+| CSV | 3.4 s | 1.0 s |
+| Folder of two tables | 3.7 s | 1.1 s |
+| DuckDB database | 3.3 s | 1.1 s |
+| Workbook | 1.6 s | 0.7 s |
 
 While the worker reads:
 
@@ -43,6 +56,8 @@ While the worker reads:
 
 `MeridianApp::poll_opening` takes the document at the head of the next frame, before the queue and before layout, and the rest of the open (adopting the document, remembering it in the layout, the `Opened` toast, telemetry) runs there on the window's thread.
 
+The worker drops its end of the channel before it wakes the window, so a worker that panics is reported, under `Could not open that Protocol`, on the frame its wake-up draws rather than at the next input.
+
 ## Why tests open on the window's thread
 
 `MeridianApp::open_protocol_path` opens before it returns, and a window opens on a worker only when `opening_protocols_on_a_worker` is set, which `main` does. A suite that asks for an open in one frame then reads the document in the next without waiting on a thread. The tests of the worker path turn it on and draw frames until the open lands (`crates/brightfield-shell/tests/chart_save_reopens_chart.rs`).
@@ -50,4 +65,5 @@ While the worker reads:
 ## Not covered
 
 - A rename or move reopens the Protocol on the window's thread, since what follows it reads the reopened document.
-- A Protocol of the analyst's own files, a folder, a workbook and a database open on the window's thread.
+- A Protocol of the analyst's own files dropped for another document while its worker runs arc goes on running to the end. Asked for again before that run ends, its second run can find arc's database still held by the first, and says it could not open.
+- New data whose open is dropped for another document while its worker runs still leaves the Protocol the worker made in the Protocols folder, unopened.

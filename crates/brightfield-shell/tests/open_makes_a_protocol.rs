@@ -1605,3 +1605,142 @@ fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
     );
     assert!(win.app.chart_doc().is_live(), "its dashboard is drawn");
 }
+
+impl Window {
+    /// A window that opens on a worker, as the app's own does.
+    fn on_a_worker() -> Self {
+        let mut win = Self::new();
+        win.app.set_opening_protocols_on_a_worker(true);
+        win
+    }
+
+    /// Ask the queue to open `path`, run the one frame that takes it, and say what the window
+    /// shows while the open runs: whether it began on a worker, and the banners it raised.
+    fn begin(&mut self, path: &Path) -> (bool, Vec<String>) {
+        self.app
+            .open_queue()
+            .push(OpenRequest::Path(path.to_path_buf()));
+        self.frame();
+        let titles = self
+            .app
+            .notifications()
+            .iter()
+            .map(|n| n.title.to_string())
+            .collect();
+        (self.app.opening_protocol().is_some(), titles)
+    }
+
+    /// Draw frames until no open runs on a worker.
+    fn until_opened(&mut self) {
+        let began = std::time::Instant::now();
+        while self.app.opening_protocol().is_some() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(120),
+                "the open on a worker did not land in two minutes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.frame();
+        }
+        self.frame();
+    }
+}
+
+/// Opening a CSV makes its Protocol on a worker: the frame that takes the request leaves the door
+/// up under a banner naming the file, and the Protocol's table opens once the worker lands.
+#[test]
+fn a_csv_makes_its_protocol_on_a_worker_while_the_window_draws() {
+    let folder = input("worker-csv");
+    let csv = folder.join("worker_readings.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+
+    let mut win = Window::on_a_worker();
+    let (under_way, banners) = win.begin(&csv);
+    assert!(under_way, "the open ran in the frame: {}", win.said());
+    assert!(win.app.front_door_is_live(), "the frame opened the CSV itself");
+    assert!(
+        banners.iter().any(|t| t == "Opening worker_readings.csv"),
+        "{banners:?}"
+    );
+
+    win.until_opened();
+    assert_eq!(
+        win.app.own_protocol().map(|p| p.dir.clone()),
+        Some(protocols().join("worker_readings")),
+        "{}",
+        win.said()
+    );
+    assert!(win.app.chart_doc().is_live(), "the dashboard is drawn");
+    assert!(
+        !win.said().contains("Opening"),
+        "the opening banner outlived the open: {}",
+        win.said()
+    );
+}
+
+/// A folder of two tables makes its Protocol on a worker and opens the model pane once it lands.
+#[test]
+fn a_folder_makes_its_protocol_on_a_worker_and_opens_the_model() {
+    let folder = input("worker-shop");
+    std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n").unwrap();
+    std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n").unwrap();
+
+    let mut win = Window::on_a_worker();
+    let (under_way, _) = win.begin(&folder);
+    assert!(under_way, "the open ran in the frame: {}", win.said());
+    assert!(win.app.model_pane().is_none());
+
+    win.until_opened();
+    let pane = win
+        .app
+        .model_pane()
+        .unwrap_or_else(|| panic!("two tables open the model: {}", win.said()));
+    assert_eq!(pane.protocol.dir, protocols().join("worker_shop"));
+}
+
+/// A Protocol of the analyst's own files opened again runs through arc on a worker, of one source
+/// and of several tables alike, and lands on its table or its model.
+#[test]
+fn an_own_files_protocol_reopens_on_a_worker() {
+    let folder = input("worker-again");
+    let csv = folder.join("worker_again.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+    let shop = input("worker-again-shop");
+    std::fs::write(shop.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n").unwrap();
+    std::fs::write(shop.join("orders.csv"), "id,customer_id\n10,1\n11,2\n").unwrap();
+    // Made on the window's thread, so only the reopen below runs on a worker.
+    let mut made = Window::new();
+    made.open(&csv);
+    made.open(&shop);
+    let one = protocols().join("worker_again");
+    let several = protocols().join("worker_again_shop");
+    assert!(one.join("arcform.yaml").is_file(), "{}", made.said());
+    assert!(several.join("arcform.yaml").is_file(), "{}", made.said());
+
+    let mut win = Window::on_a_worker();
+    let (under_way, banners) = win.begin(&one);
+    assert!(under_way, "the reopen ran in the frame: {}", win.said());
+    assert!(
+        banners.iter().any(|t| t == "Opening worker_again"),
+        "{banners:?}"
+    );
+    assert!(win.app.own_protocol().is_none());
+    win.until_opened();
+    assert_eq!(
+        win.app.own_protocol().map(|p| p.dir.clone()),
+        Some(one),
+        "{}",
+        win.said()
+    );
+    assert!(win.app.chart_doc().is_live(), "the dashboard is drawn");
+
+    let mut win = Window::on_a_worker();
+    let (under_way, _) = win.begin(&several);
+    assert!(under_way, "the reopen ran in the frame: {}", win.said());
+    win.until_opened();
+    assert_eq!(
+        win.app.model_pane().map(|pane| pane.protocol.dir.clone()),
+        Some(several),
+        "{}",
+        win.said()
+    );
+}
