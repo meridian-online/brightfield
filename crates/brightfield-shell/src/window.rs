@@ -3711,8 +3711,8 @@ struct ChartView {
     /// The column profiles of the rows the grid's `where` keeps, which its
     /// header band draws while the condition holds; see
     /// [`MeridianApp::follow_grid_condition`]. Apart from
-    /// [`Self::column_profiles`], so the inspector's reads and these never
-    /// stop each other.
+    /// [`Self::column_profiles`], so a read of the inspector's does not stop
+    /// one of these, nor one of these the inspector's.
     grid_rows_profiles: ColumnProfiles,
     /// The hero pane's shelf: the band carved under its header, and who holds
     /// the keys. See [`ShelfHold`].

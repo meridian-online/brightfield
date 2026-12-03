@@ -5478,7 +5478,7 @@ impl ChartDoc {
     }
 
     /// **What the grid's header band describes**: [`Self::column_facts`]
-    /// while the grid shows every row, and those facts measured over the rows
+    /// while the grid holds no condition, and those facts measured over the rows
     /// the grid's `where` keeps while one holds, once the window has read
     /// them. Until the first read under a condition answers, the band keeps
     /// the whole table's figures; while a newer condition is read, the last
