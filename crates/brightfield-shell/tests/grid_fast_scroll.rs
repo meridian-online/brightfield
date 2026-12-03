@@ -246,7 +246,6 @@ fn each_window_a_scroll_reaches_was_read_ahead_of_it() {
         top += 20;
     }
     assert!(rows.error().is_none(), "{:?}", rows.error());
-    drop(rows);
     assert!(
         read_ahead >= 5_000 / (2 * PAGE_PAD as usize),
         "the scroll read ahead only {read_ahead} times"
