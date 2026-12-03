@@ -5058,9 +5058,9 @@ pub struct SpineRowDrawn {
     /// click was answered by; elsewhere, the sense the row was allocated with.
     pub control: bool,
     /// Whether the row was drawn struck through: a step removed and not yet
-    /// saved, and what it makes. Only a spine row is struck. Its name keeps the
-    /// step row's own ink, primary for a step and secondary for a table, and
-    /// the rule alone marks it as going.
+    /// saved, and what it makes. Only a spine row is struck. The step row
+    /// draws its name and the rule through it in the secondary ink, inside the
+    /// row, so both fade with a muted row.
     pub struck: bool,
     /// Whether the row was drawn faded: while the spine picks a table for an
     /// operation, a row that is not a table and a table the pick dims.
