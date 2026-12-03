@@ -29051,7 +29051,25 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
             Some(label) => brightfield_engine::SemanticType::Labelled {
                 label: label.clone(),
                 confidence: 1.0,
-                check: brightfield_engine::semantic::ValueCheck::NoConstraint,
+                // The facts carry the invalid count, not the sample it was
+                // read from, so it stands for a check of every value.
+                check: if column.invalid > 0 {
+                    brightfield_engine::semantic::ValueCheck::Checked {
+                        checked: column.rows.saturating_sub(column.nulls),
+                        failed: column.invalid,
+                    }
+                } else {
+                    brightfield_engine::semantic::ValueCheck::NoConstraint
+                },
+            },
+            // A column whose values contradict its type carries no label in
+            // its facts, but its failed values still count against its share.
+            None if column.invalid > 0 => brightfield_engine::SemanticType::Unusable {
+                label: String::new(),
+                confidence: 0.0,
+                checked: column.rows.saturating_sub(column.nulls),
+                failed: column.invalid,
+                first_failure: None,
             },
             None => brightfield_engine::SemanticType::NotAsked,
         },
@@ -29084,8 +29102,6 @@ fn band_stats_and_range(profile: &brightfield_engine::ColumnProfile) -> BandRang
         .map(|moments| crate::column_header::BandStats {
             mean: moments.mean,
             mean_text: format!("mean {}", val("mean")),
-            nulls: profile.nulls,
-            nulls_text: String::new(),
             median: moments.median,
             median_text: format!("median {}", val("median")),
             sd: moments.sd,
@@ -29136,8 +29152,8 @@ fn band_drawn_of_receipt(
         cell,
         clip,
         extent: crate::receipt::receipt_extent(),
-        valid: profile.non_null,
-        invalid: 0,
+        valid: crate::receipt::valid_values(profile),
+        invalid: crate::receipt::invalid_values(profile),
         missing: profile.nulls,
         validity: valid_rect,
         segments: [egui::Rect::NOTHING; 3],
@@ -29183,8 +29199,8 @@ fn band_drawn_of_list_line(
         cell: line.line_rect,
         clip,
         extent: line.line_rect.height(),
-        valid: profile.non_null,
-        invalid: 0,
+        valid: crate::receipt::valid_values(profile),
+        invalid: crate::receipt::invalid_values(profile),
         missing: profile.nulls,
         validity: line.valid_rect,
         segments: [egui::Rect::NOTHING; 3],
@@ -31812,6 +31828,36 @@ plot:
         );
     }
 
+    /// A column the header band draws at `0% valid` because its values
+    /// contradict its type reads the same in the receipt the fallback
+    /// profile feeds, though its facts carry no label.
+    #[test]
+    fn the_fallback_profile_keeps_the_failed_values_of_an_unlabelled_column() {
+        let mut col = crate::one_step::facts_of_column(&brightfield_engine::ColumnProfile {
+            name: "when".to_owned(),
+            type_name: "VARCHAR".to_owned(),
+            non_null: 100,
+            nulls: 0,
+            distinct: 100,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        });
+        col.invalid = 100;
+        let fallback = fallback_profile(&col);
+        assert_eq!(crate::receipt::valid_share_text(&fallback), "0%");
+        assert_eq!(crate::receipt::type_label(&fallback), "VARCHAR");
+
+        col.invalid = 0;
+        assert_eq!(
+            crate::receipt::valid_share_text(&fallback_profile(&col)),
+            "100%"
+        );
+    }
+
     #[test]
     fn receipt_fallback_and_drawn_record_reflect_what_was_painted() {
         let col = crate::one_step::ColumnFacts {
@@ -31825,6 +31871,7 @@ plot:
             coordinate: false,
             rows: 50,
             nulls: 5,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,
@@ -31937,6 +31984,7 @@ plot:
             coordinate: true,
             rows: 10,
             nulls: 0,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,

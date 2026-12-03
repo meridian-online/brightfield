@@ -524,8 +524,6 @@ impl ColumnBandFacts {
 pub struct BandStats {
     pub mean: f64,
     pub mean_text: String,
-    pub nulls: u64,
-    pub nulls_text: String,
     pub median: f64,
     pub median_text: String,
     pub sd: Option<f64>,
@@ -543,7 +541,7 @@ pub struct BandParts {
     /// The column's type: its leaf and storage type, else its title, else its
     /// glyph. `None` for a column that drew no such thing.
     pub kind: Option<egui::Rect>,
-    /// The validity band with its count of missing values.
+    /// The validity band with its share of valid values.
     pub missing: egui::Rect,
 }
 
@@ -579,8 +577,8 @@ pub struct ColumnBandDrawn {
     pub extent: f32,
     /// Rows carrying a value that is neither invalid nor missing.
     pub valid: u64,
-    /// Rows a per-column invalid count reports, which is zero on a file whose
-    /// type source reports none.
+    /// Rows whose value fails the column's FineType type, which is zero for a
+    /// column whose values nothing checked.
     pub invalid: u64,
     /// Rows where the column is null.
     pub missing: u64,
@@ -942,14 +940,16 @@ pub fn draw_column_band(
 
     // 2. The validity band, with its count at the trailing end.
     //
-    // The invalid segment is drawn at whatever width the invalid count gives
-    // it. No type source in this build reports a per-column invalid count, so
-    // that is zero today and the segment has no width; the count then names
-    // what IS known, which is how many rows are missing.
-    let invalid = 0u64;
+    // The count is the share of the column's rows that hold a value valid for
+    // its FineType type: present, and not failing the type's check. Nulls and
+    // failed values both count against it, so it is the one figure where the
+    // band once named the missing rows and the statistics the nulls. A column
+    // nothing checked has no invalid values, and its share is the rows that
+    // carry a value.
     let missing = facts.nulls;
+    let invalid = facts.invalid.min(facts.rows.saturating_sub(missing));
     let valid = facts.rows.saturating_sub(invalid).saturating_sub(missing);
-    let count_text = format!("{} missing", thousands(missing));
+    let count_text = format!("{} valid", crate::receipt::share_text(valid, facts.rows));
     let count_width = painter
         .layout_no_wrap(count_text.clone(), count_font(), egui::Color32::PLACEHOLDER)
         .size()
@@ -1081,8 +1081,6 @@ pub fn draw_column_band(
             let stats = BandStats {
                 mean: moments.mean,
                 mean_text: format!("mean {}", format_statistic(moments.mean)),
-                nulls: facts.nulls,
-                nulls_text: format!("nulls {}", thousands(facts.nulls)),
                 median: moments.median,
                 median_text: format!("median {}", format_statistic(moments.median)),
                 sd: moments.sd,
@@ -1099,7 +1097,7 @@ pub fn draw_column_band(
             // row above uses: `median 859,702` and `sd 5,634,890` at fixed
             // anchors shared 28 points of ink on this file's own numbers.
             for (left, right) in [
-                (stats.mean_text.as_str(), stats.nulls_text.as_str()),
+                (stats.mean_text.as_str(), ""),
                 (stats.median_text.as_str(), stats.sd_text.as_str()),
                 (stats.distinct_text.as_str(), ""),
             ] {
@@ -1374,6 +1372,7 @@ mod tests {
             coordinate: false,
             rows: distinct,
             nulls: 0,
+            invalid: 0,
             min: Some("0".to_owned()),
             max: Some("1".to_owned()),
             moments: Some(ColumnMoments {
@@ -1394,6 +1393,47 @@ mod tests {
             icon: None,
             representation: crate::representation::Representation::default(),
         }
+    }
+
+    /// **The band's count is the share of rows holding a valid value**, and
+    /// the values that fail the column's type take the invalid segment.
+    ///
+    /// 100 rows, 10 of them null and 18 failing the type: 72% valid, with
+    /// the band's three segments in proportion and no `missing` or `nulls`
+    /// text left anywhere in the record.
+    #[test]
+    fn the_band_states_the_valid_share_and_draws_the_invalid_values() {
+        let painter = painter();
+        let frame = column_header_frame(GridDensity::Full, Mode::Light);
+        let mut facts = facts(100);
+        facts.nulls = 10;
+        facts.invalid = 18;
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, frame.extent()));
+        let drawn = draw_column_band(&painter, cell, 0, &facts, 0, &frame);
+
+        assert_eq!(drawn.count_text, "72% valid");
+        assert_eq!((drawn.valid, drawn.invalid, drawn.missing), (72, 18, 10));
+        let [valid, invalid, missing] = drawn.segments;
+        let width = drawn.validity.width();
+        for (segment, share) in [(valid, 0.72), (invalid, 0.18), (missing, 0.10)] {
+            assert!(
+                (segment.width() - width * share).abs() < 1.0,
+                "a segment of {} points where {share} of {width} is due",
+                segment.width()
+            );
+        }
+        let stats = drawn.stats.expect("a numeric column states its statistics");
+        assert!(
+            ![
+                &stats.mean_text,
+                &stats.median_text,
+                &stats.sd_text,
+                &stats.distinct_text
+            ]
+            .iter()
+            .any(|t| t.contains("null") || t.contains("missing")),
+            "the statistics still name the nulls: {stats:?}"
+        );
     }
 
     /// **The width a column claims covers the distinct row it draws.**
@@ -1595,6 +1635,7 @@ mod tests {
             coordinate: false,
             rows: 0,
             nulls: 0,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,
