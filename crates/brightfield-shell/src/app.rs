@@ -2007,7 +2007,7 @@ impl ChartDoc {
         self.version_shown = None;
         self.stepped_back = None;
         self.shelf_preview = None;
-        self.cancel_shelf_load();
+        self.forget_shelf_load();
         self.shelf_undo = ShelfUndo::default();
         // …and the extent described the replaced document's plots.
         self.nav.clear();
@@ -3336,6 +3336,8 @@ impl ChartDoc {
         if self.refuse_edit_on_named_charts() {
             return false;
         }
+        // A column kept while its page loads is on the page this edit is made to.
+        self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
@@ -3408,6 +3410,9 @@ impl ChartDoc {
         spec: brightfield_spec::ast::Spec,
         stacked: bool,
     ) -> Result<(LiveDashboard, Composed), String> {
+        // A column kept while its page loads lands before another page replaces
+        // the one it was kept over.
+        self.settle_shelf_keep();
         let Some(live) = self.live.as_ref() else {
             return Err("no live session is behind this chart".to_string());
         };
@@ -3465,6 +3470,9 @@ impl ChartDoc {
         column: &str,
         table: &[ColumnProfile],
     ) -> bool {
+        // A column kept while its page loads is part of the spec this one is
+        // put on, so it lands first.
+        self.settle_shelf_keep();
         // A version the Versions panel's cursor draws is not the chart the
         // shelf edits: the chart as it is now is put back first.
         self.return_to_now();
@@ -3638,6 +3646,19 @@ impl ChartDoc {
         self.shelf_pages_on_a_worker = on;
     }
 
+    /// The column, and its channel, the shelf last asked to draw as a preview:
+    /// the one whose page is loading on a worker, or else the one drawn
+    /// ([`Self::shelf_preview`]).
+    #[must_use]
+    pub fn shelf_preview_asked(&self) -> Option<(ShelfChannel, &str)> {
+        match self.shelf_load.as_ref() {
+            Some(load) if load.keep.is_none() && load.row.is_none() => {
+                Some((load.channel, load.column.as_str()))
+            }
+            _ => self.shelf_preview(),
+        }
+    }
+
     /// Whether a shelf page is loading on a worker.
     #[must_use]
     pub fn shelf_page_loading(&self) -> bool {
@@ -3656,6 +3677,8 @@ impl ChartDoc {
         edits: Vec<ChartEdit>,
         stacked: bool,
     ) -> bool {
+        // A keep under way is never replaced: it lands first.
+        self.settle_shelf_keep();
         let (Some(over), Some(live)) = (self.shelf_kept_spec(), self.live.as_ref()) else {
             return false;
         };
@@ -3698,9 +3721,18 @@ impl ChartDoc {
         true
     }
 
-    /// Drop the shelf page loading on a worker, if one is: its page is not
-    /// drawn when it lands.
+    /// Drop the shelf page loading on a worker as a preview, if one is: its
+    /// page is not drawn when it lands. A page whose keep was asked for is an
+    /// edit made, not a preview, and is left to land.
     fn cancel_shelf_load(&mut self) {
+        if self.shelf_load.as_ref().is_some_and(|l| l.keep.is_none()) {
+            self.forget_shelf_load();
+        }
+    }
+
+    /// Drop the shelf page loading on a worker, kept or not: what a document
+    /// replaced by another does, since the edit was the replaced document's.
+    fn forget_shelf_load(&mut self) {
         if self.shelf_load.take().is_some() {
             self.activity.end(Activity::EngineQuery);
         }
@@ -3868,6 +3900,8 @@ impl ChartDoc {
         if self.refuse_edit_on_named_charts() {
             return false;
         }
+        // A column kept while its page loads is on the page this edit is made to.
+        self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
@@ -3960,6 +3994,7 @@ impl ChartDoc {
     /// page back, which is how a field typed back to the title the axis already
     /// has draws the chart as it was. Returns whether the page drawn changed.
     pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        self.settle_shelf_keep();
         self.return_to_now();
         let Some((path, kept_spec, stacked)) = self.shelf_kept_target(plot) else {
             return false;

@@ -13216,7 +13216,7 @@ impl MeridianApp {
     fn chip_preview_is_up(&self) -> bool {
         match (
             &self.charts.shelf.chip_preview,
-            self.charts.doc.shelf_preview(),
+            self.charts.doc.shelf_preview_asked(),
         ) {
             (Some((channel, column)), Some((up, shown))) => *channel == up && column == shown,
             _ => false,

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;
+use brightfield_shell::data_grid::DATA;
 use brightfield_shell::design::Mode;
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::window::{Boot, MeridianApp, UNSAVED_MARK};
@@ -413,4 +414,69 @@ fn walk_yaml(dir: &std::path::Path) -> Vec<String> {
         }
     }
     out
+}
+
+/// **A column kept while its page loads survives the keys leaving the hero.**
+/// With the hero's pane no longer focused the window lets go of the shelf on
+/// every frame, backing out of any preview; a keep is an edit made, not a
+/// preview, so it still lands and draws.
+#[test]
+fn a_colour_kept_while_its_page_loads_survives_the_keys_leaving_the_hero() {
+    let mut win = Window::open("leave");
+    win.open_colour_list();
+    win.walk_to_before(DEPTH);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+    assert!(
+        win.app.focus_pane(PaneKey::new(DATA)),
+        "the grid's pane takes focus"
+    );
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(DEPTH),
+        "the column kept before the keys left the hero is not drawn on colour"
+    );
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the kept column's edit was lost when the keys left the hero"
+    );
+}
+
+/// **A column kept while its page loads, then another channel's list opened
+/// and a column kept there, leaves both on the map.** The second column is
+/// put on the spec the first was kept onto, not on the one before it.
+#[test]
+fn a_second_channel_changed_before_the_first_keep_lands_keeps_both() {
+    let mut win = Window::open("both");
+    win.open_colour_list();
+    win.walk_to_before(MAG);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+
+    win.type_letter(egui::Key::Y, "y");
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    win.run(events);
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+    win.settle();
+
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(MAG),
+        "the colour kept first is not drawn once y was changed after it"
+    );
+    let y = win.hero_column(Channel::Y);
+    assert!(
+        y.as_deref().is_some_and(|c| c != "latitude"),
+        "the column kept on y is not drawn: y reads {y:?}"
+    );
 }
