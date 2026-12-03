@@ -22,6 +22,12 @@ Measured on an Apple M5 Max, release build, on a 2,676,577-byte CSV of 14,132 ro
 
 One read is still made per row-level mark before the copy: the count that decides whether a chart is drawn from a sample runs while the session is loaded, ahead of the copy.
 
+## A file inside a Protocol's folder
+
+A file handed over by itself, by a double-click in the Finder, a drop or the picker, whose folder holds an `arcform.yaml` opens that Protocol rather than a new one made of the file (`open_queue::route`). An earlier Brightfield saved a Protocol's manifest beside the data it read, so that folder, and every file in it, is that Protocol's.
+
+The window then shows a different dataset from the one asked for, so once the open lands (on the worker's frame, or at once when it ran on the window's thread) a banner titled `The file's Protocol was opened` names the file and the Protocol, and says to move the file out of that folder to open it by itself. It is raised after the open and not before, and only when the window then holds that Protocol, so it does not say a Protocol opened while it is still opening, after the open was dropped for another document, or beside the banner saying the open failed. A Protocol's folder or manifest handed over is the Protocol itself, and opens with no banner.
+
 ## The read runs on a worker
 
 An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.

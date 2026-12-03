@@ -236,6 +236,81 @@ fn a_protocol_with_an_ungranted_source_folder_asks_for_it() {
     }
 }
 
+/// Whether the window says the Protocol `name` opened in place of `file`.
+fn said_opened_in_place(app: &MeridianApp, file: &str, name: &str) -> bool {
+    let words = format!("{file} sits in the folder of the Protocol {name}");
+    app.notifications()
+        .iter()
+        .any(|n| n.body.as_deref().is_some_and(|b| b.contains(&words)))
+}
+
+/// A file inside a Protocol's folder opens that Protocol, and when the open waits on a grant for
+/// a folder its source reads, the banner saying why waits with it: said once the grant lets the
+/// Protocol open, and never said when the grant is turned down.
+#[test]
+fn a_file_inside_a_protocol_says_why_once_its_grant_lets_it_open() {
+    for choose in [true, false] {
+        let root = folder(if choose {
+            "inside-granted"
+        } else {
+            "inside-refused"
+        });
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).expect("the other folder");
+        let csv = housing_in(&other, "x.csv");
+        let dir = root.join("held");
+        protocol_in(&dir, Some(&csv));
+        let inside = housing_in(&dir, "airports.csv");
+        grants::store()
+            .grant(&dir)
+            .expect("the Protocol's folder is granted");
+
+        let panel = Panel::default();
+        panel.choose(choose);
+        let mut app = app(&panel);
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx);
+        app.open_queue().push(OpenRequest::Path(inside));
+        for _ in 0..4 {
+            frame(&mut app, &ctx);
+        }
+        if managed() {
+            assert_eq!(
+                panel.asked(),
+                vec![other.clone()],
+                "the source's folder is asked for"
+            );
+        }
+        if choose || !managed() {
+            assert_eq!(app.held_protocol_dir(), Some(dir.clone()), "{}", said(&app));
+            assert!(
+                said_opened_in_place(&app, "airports.csv", "held"),
+                "the banner says why the Protocol opened: {}",
+                said(&app)
+            );
+        } else {
+            assert!(app.front_door_is_live(), "nothing opens: {}", said(&app));
+            assert!(
+                !said_opened_in_place(&app, "airports.csv", "held"),
+                "a Protocol held for a refused grant is not said to have opened: {}",
+                said(&app)
+            );
+            // Opened later by its own folder, it says nothing of the file handed over before.
+            panel.choose(true);
+            app.open_queue().push(OpenRequest::Path(dir.clone()));
+            for _ in 0..4 {
+                frame(&mut app, &ctx);
+            }
+            assert_eq!(app.held_protocol_dir(), Some(dir.clone()), "{}", said(&app));
+            assert!(
+                !said_opened_in_place(&app, "airports.csv", "held"),
+                "the refused open's banner is forgotten: {}",
+                said(&app)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_source_whose_folder_is_gone_is_reported_missing_not_asked_for() {
     let root = folder("gone-source");

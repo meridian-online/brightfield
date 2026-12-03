@@ -964,6 +964,115 @@ fn a_protocol_handed_over_with_files_opens_alone_and_says_so() {
     );
 }
 
+#[test]
+fn a_file_inside_a_protocol_folder_opens_that_protocol_and_says_why() {
+    file_inside_a_protocol_folder_says_why("single_inside", false);
+}
+
+/// As the app opens, with the Protocol's read on a worker: the banner waits for the open to land.
+#[test]
+fn a_file_inside_a_protocol_folder_says_why_once_a_worker_open_lands() {
+    file_inside_a_protocol_folder_says_why("single_inside_worker", true);
+}
+
+/// A Protocol that fails to open did not open in the file's place, so only its failure is said.
+#[test]
+fn a_file_inside_a_broken_protocol_folder_says_only_that_it_failed() {
+    for (folder, on_a_worker) in [("broken_inside", false), ("broken_inside_worker", true)] {
+        let dir = scratch().join("input").join(folder).join("shipped_broken");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A manifest that does not read, so the open fails. Trusted, so it is read as the app
+        // reads it (on a worker, for the second run) rather than opened restricted.
+        std::fs::write(dir.join("arcform.yaml"), "name: [unclosed\nsteps: {\n").unwrap();
+        brightfield_shell::trust::Store::current()
+            .trust(&dir)
+            .expect("the Protocol is trusted");
+        let csv = housing_copy(folder, "airports.csv");
+        let inside = dir.join("airports.csv");
+        std::fs::copy(&csv, &inside).unwrap();
+        let mut app = app();
+        app.set_opening_protocols_on_a_worker(on_a_worker);
+        app.open_queue().push(OpenRequest::Path(inside));
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !app
+            .notifications()
+            .iter()
+            .any(|n| n.title.contains("Could not open"))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the failed open is said: {}",
+                said(&app)
+            );
+            frame(&mut app, &ctx, egui::RawInput::default());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        frame(&mut app, &ctx, egui::RawInput::default());
+        assert!(
+            !app.notifications().iter().any(|n| n
+                .body
+                .as_deref()
+                .is_some_and(|b| b.contains("opened in its place"))),
+            "a Protocol that did not open is not said to have opened: {}",
+            said(&app)
+        );
+    }
+}
+
+fn file_inside_a_protocol_folder_says_why(folder: &str, on_a_worker: bool) {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/shipped-protocol");
+    let dir = scratch().join("input").join(folder).join("shipped_single");
+    for file in [
+        "arcform.yaml",
+        "models/measures.sql",
+        "data/measures.csv",
+        "panels/overview.yaml",
+    ] {
+        let to = dir.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(fixture.join(file), &to).expect("the fixture copies");
+    }
+    let csv = housing_copy(folder, "airports.csv");
+    let inside = dir.join("airports.csv");
+    std::fs::copy(&csv, &inside).unwrap();
+    let mut app = app();
+    app.set_opening_protocols_on_a_worker(on_a_worker);
+    // As Finder hands over a double-clicked file.
+    app.open_queue().push(OpenRequest::Path(inside));
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while app.panel_tiles().map(|t| t.dir().to_path_buf()) != Some(dir.clone()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Protocol opens where it is: {}",
+            said(&app)
+        );
+        frame(&mut app, &ctx, egui::RawInput::default());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    frame(&mut app, &ctx, egui::RawInput::default());
+    assert!(
+        app.notifications()
+            .iter()
+            .any(|n| n.body.as_deref().is_some_and(|b| {
+                b.contains(
+                    "airports.csv sits in the folder of the Protocol shipped_single, so that \
+                 Protocol opened in its place",
+                )
+            })),
+        "a banner names the Protocol the file belongs to and why it opened: {}",
+        said(&app)
+    );
+    assert!(
+        !app.notifications()
+            .iter()
+            .any(|n| n.body.as_deref().is_some_and(|b| b.contains("not opened"))),
+        "no other file was handed over, so none is said unopened: {}",
+        said(&app)
+    );
+}
+
 /// Answer the close question with `answer`, then run frames until `done` holds of the window, or
 /// fail saying `what`.
 fn answer_and_frame_until(
