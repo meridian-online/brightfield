@@ -71,6 +71,8 @@ The rail declares one pane, `inspector`, so its strip names it and offers no cho
 
 Each open body scrolls within the room the headers below it leave, so those headers stay in the rail where a click can reach them. That room also leaves each open section below its body's inset above and below, which it keeps however little room its body is given, so a chart's seven sections keep the Step header in a short rail.
 
+A body's scroll bar takes its own strip. It is the window's fading bar, but while a body scrolls it gives up the bar's widest, hovered width and the gap inside it, so its rows wrap short of the bar. egui's floating bar takes no width, and over a rail dragged to its 200pt floor it covered the right-hand ends of a step's value bars (the high word and the upper bound) and of a long read path. The section's scroll area is the only one: the Step body used to scroll inside it too, and that inner area drew its own bar over the rows, so the body now draws straight into the section's. The body's own widgets keep the floating bar, since the strip is set only on the section's scroll area.
+
 ## Its key
 
 ⌘⌥B (`toggle-inspector-rail`, in the Window menu) hides the inspector and brings it back, over an open Protocol, as ⌘B moves to the spine on the left. The chart's own rail toggle (`toggle-controls-rail`) is gone, since there is no longer a chart rail apart from the inspector.

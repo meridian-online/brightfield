@@ -27292,6 +27292,11 @@ fn draw_inspector_sections(
             // it, so a tall body cannot push them out of the rail.
             let room =
                 (body.bottom() - headers_below - spacing::SPACE_5 - ui.cursor().min.y).max(0.0);
+            // While the body scrolls its bar keeps its own strip, so it never
+            // covers the right-hand ends of a row; the body's own widgets keep
+            // the window's floating bars.
+            let content_scroll = ui.spacing().scroll;
+            ui.spacing_mut().scroll = section_scroll_style(content_scroll);
             egui::ScrollArea::vertical()
                 .id_salt(("inspector-section", *section))
                 .max_height(room)
@@ -27301,6 +27306,7 @@ fn draw_inspector_sections(
                 .min_scrolled_height(0.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.spacing_mut().scroll = content_scroll;
                     let item = match section {
                         Section::Operation => crate::operation_panel::OPERATION,
                         Section::Step => PROTOCOL_INSPECTOR,
@@ -27334,6 +27340,7 @@ fn draw_inspector_sections(
                         .body_ui(ui, tile, key);
                     }
                 });
+            ui.spacing_mut().scroll = content_scroll;
         });
         if drawn.toggled {
             toggled = Some(*section);
@@ -27341,6 +27348,18 @@ fn draw_inspector_sections(
     }
     charts.inspector_sections.drawing(None);
     toggled
+}
+
+/// The scroll style an inspector section's body scrolls with: `content`'s
+/// bar, which still fades in over the body's right edge, but which takes the
+/// width of its widest, hovered bar and the gap inside it from the body while
+/// the body scrolls. With egui's floating bar taking no width, a body that
+/// overflowed a narrow rail drew its rows' right-hand ends under the bar.
+fn section_scroll_style(content: egui::style::ScrollStyle) -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating_allocated_width: content.bar_width + content.bar_inner_margin,
+        ..content
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -31844,6 +31863,51 @@ mod tests {
 
     fn app() -> MeridianApp {
         MeridianApp::headless(Boot::empty(), Mode::Light)
+    }
+
+    /// A section body that overflows lays its rows out short of the strip its
+    /// scroll bar takes at its widest, so the bar never draws over a row's
+    /// right-hand end; one that fits keeps the full width.
+    #[test]
+    fn a_scrolling_section_body_keeps_clear_of_its_bar() {
+        let ctx = egui::Context::default();
+        let width = 200.0;
+        let body_width = |tall: f32| {
+            let mut seen = 0.0;
+            for _ in 0..3 {
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let floating = ui.spacing().scroll;
+                        ui.spacing_mut().scroll = section_scroll_style(floating);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("section-bar", tall as u32))
+                            .max_height(100.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                seen = ui.available_width();
+                                ui.allocate_space(egui::vec2(10.0, tall));
+                            });
+                    },
+                );
+            }
+            seen
+        };
+        let floating = egui::style::ScrollStyle::default();
+        let bar = floating.bar_width + floating.bar_inner_margin;
+        let fits = body_width(50.0);
+        let scrolls = body_width(400.0);
+        assert!(bar > floating.bar_width, "a gap is kept inside the bar");
+        assert!(
+            (fits - scrolls - bar).abs() < 0.5,
+            "a scrolling body gives up {bar} to its bar: {fits} against {scrolls}"
+        );
     }
 
     /// A handler that refuses for a need its command declares says the
