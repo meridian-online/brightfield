@@ -3027,8 +3027,20 @@ impl ProtocolModel {
         } else {
             crate::spine::spine_state(status, effective)
         };
+        // A step whose file the system refused says so, over whatever its last run recorded:
+        // that run read a file this one cannot.
+        let unreadable = brightfield_protocol::graph::degrades(graph)
+            .iter()
+            .any(|d| {
+                d.class == brightfield_protocol::graph::Degradation::ModelUnreadable
+                    && d.step.as_ref() == Some(step)
+            });
         let (word, marker) = match typed {
             Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
+            None if unreadable => (
+                brightfield_protocol::graph::Degradation::ModelUnreadable.tag(),
+                SpineMarker::Hollow,
+            ),
             None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
             None if status == SeamStatus::Ok => (status_word(status), SpineMarker::Filled),
             None => (status_word(status), SpineMarker::Hollow),

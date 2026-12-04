@@ -1605,3 +1605,82 @@ fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
     );
     assert!(win.app.chart_doc().is_live(), "its dashboard is drawn");
 }
+
+/// A Protocol made from a file opens again when one of its step files cannot be read: the window
+/// holds the Protocol over the tables its last run made, and the refused-access banner names the
+/// step file in one sentence rather than a banner headed for a data file carrying arc's output.
+#[cfg(unix)]
+#[test]
+fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let csv = input("unreadable-step").join("unreadable_step.csv");
+    std::fs::write(&csv, "day,reading\n2026-02-01,1\n2026-02-02,2\n").unwrap();
+    let mut win = Window::new();
+    win.open(&csv);
+    let dir = open_dir(&win).unwrap_or_else(|| panic!("the CSV made a Protocol: {}", win.said()));
+    let step = dir.join("models").join("02_silver_unreadable_step.sql");
+    assert!(step.is_file(), "the silver step is where it was written");
+
+    /// Puts the file's mode back when the test ends, panic or not.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&step, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(step.clone());
+    if std::fs::read(&step).is_ok() {
+        // Root reads a file at mode 000, so there is no refusal to stage.
+        return;
+    }
+
+    let mut again = Window::new();
+    again.open(&dir);
+    assert_eq!(
+        open_dir(&again).as_deref(),
+        Some(dir.as_path()),
+        "the Protocol opened: {}",
+        again.said()
+    );
+    let titles: Vec<String> = again
+        .app
+        .notifications()
+        .iter()
+        .map(|n| n.title.clone())
+        .collect();
+    assert!(
+        !titles.iter().any(|t| t.contains("data file")),
+        "no banner is headed for a data file: {}",
+        again.said()
+    );
+    let refused = again
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
+        .and_then(|n| n.body.clone())
+        .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
+    assert!(
+        refused.starts_with(
+            "Brightfield cannot read models/02_silver_unreadable_step.sql: macOS refused it."
+        ),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("treating as opaque") && !refused.contains("os error"),
+        "the banner carries no engine output: {refused}"
+    );
+    let silver = again
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .find(|row| row.label == "silver_unreadable_step")
+        .unwrap_or_else(|| panic!("the silver step is listed: {:?}", spine_labels(&again)));
+    assert_eq!(
+        silver.kind, "sql \u{b7} unreadable",
+        "the step whose file was refused is marked as unreadable"
+    );
+}

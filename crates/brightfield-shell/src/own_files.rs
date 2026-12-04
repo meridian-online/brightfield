@@ -1555,22 +1555,73 @@ pub fn folder_table_steps(dir: &Path, table: &str) -> Option<HashSet<String>> {
 
 /// Open the own-files Protocol of one source in `dir` again: the table its open recorded, the
 /// Protocol run, which reads the source file afresh where it changed, and the raw table profiled.
-/// No folder is made.
+/// No folder is made. A run stopped by a step file the system refused does not stop the open
+/// ([`run_preview_for_open`]): the Protocol opens over the tables its last run made, and the
+/// refused file is answered beside it for the window to name.
 ///
 /// # Errors
 ///
 /// The reason when the folder holds no record of its tables, its source file is missing, the run
-/// fails, or the raw table cannot be profiled.
-pub fn reopen_one_source(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
+/// fails for another reason, or the raw table cannot be profiled.
+pub fn reopen_one_source(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
     let mut p = OwnProtocol {
         dir: dir.to_path_buf(),
         sources: read_sources(dir)?,
         profiles: Vec::new(),
     };
     sources_present(&p.dir, &p.sources)?;
-    run_loads(&p, runner)?;
+    let refused = run_preview_for_open(&p.dir, runner)?;
     profile(&mut p)?;
-    Ok(p)
+    Ok(Reopened {
+        protocol: p,
+        refused,
+    })
+}
+
+/// An own-files Protocol opened again, and the step file its preview run was refused, if one was.
+#[derive(Debug)]
+pub struct Reopened {
+    /// The Protocol, its raw tables profiled.
+    pub protocol: OwnProtocol,
+    /// The step file in the Protocol's folder the system refused to read, which stopped the
+    /// preview run; the tables are then the ones the last run made.
+    pub refused: Option<PathBuf>,
+}
+
+/// Run the preview an open of the Protocol in `dir` makes ([`run_preview`]), carrying on past a
+/// step file in the Protocol's folder that the system refused to read: the file is answered, and
+/// the open goes on over the tables the last run made, so a file whose permissions were changed
+/// does not keep the explorer out of the whole Protocol.
+///
+/// # Errors
+///
+/// What `arc` printed, when the run failed for any other reason, a refused source among them.
+pub fn run_preview_for_open(dir: &Path, runner: &Runner) -> Result<Option<PathBuf>, String> {
+    match run_preview(dir, runner) {
+        Ok(()) => Ok(None),
+        Err(log) => refused_step_file(dir, &log).map(Some).ok_or(log),
+    }
+}
+
+/// The step file in the Protocol folder `dir` that a failed run's `log` says the system refused:
+/// a `sql:` file the manifest names. `None` when the log names no refusal, or one of a path that
+/// is not one of the Protocol's step files.
+fn refused_step_file(dir: &Path, log: &str) -> Option<PathBuf> {
+    let refused = crate::refusal::refusal_in_engine_text(log)?;
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let rel = refused.strip_prefix(&dir).ok().or_else(|| {
+        let canonical = dir.canonicalize().ok()?;
+        refused.strip_prefix(canonical).ok()
+    })?;
+    let manifest = std::fs::read_to_string(dir.join(arc::spec::MANIFEST_FILENAME)).ok()?;
+    let manifest: serde_yaml::Value = serde_yaml::from_str(&manifest).ok()?;
+    let named = manifest
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)?
+        .iter()
+        .filter_map(|s| s.get("sql").and_then(serde_yaml::Value::as_str))
+        .any(|sql| Path::new(sql) == rel);
+    named.then(|| dir.join(rel))
 }
 
 /// The own-files Protocol of one source in `dir` with its raw table read afresh from the source
