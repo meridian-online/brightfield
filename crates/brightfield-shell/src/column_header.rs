@@ -112,7 +112,8 @@ const INSET_X: f32 = spacing::SPACE_4;
 
 /// The row carrying the glyph and the column's name.
 /// The clear space kept between the two ends of a row that carries a label at
-/// each end — the range row, the statistics rows and the leaf-and-storage row.
+/// each end: the statistics rows and the leaf-and-storage row. The range row
+/// keeps the wider [`RANGE_ROW_GAP`].
 ///
 /// **The smallest step of the scale, and deliberately not a comfortable one.**
 /// This gap is what the leading label is elided to make room for, so every
@@ -136,6 +137,27 @@ const RANGE_GAP: f32 = spacing::SPACE_1;
 // one frame. Asserted here rather than in a test because it is decidable
 // without running anything.
 const _: () = assert!(RANGE_GAP >= text_ink::MIN_OVERLAP);
+
+/// The clear space kept between a column's minimum and its maximum.
+///
+/// Wider than [`RANGE_GAP`] because the two ends of this row are the same kind
+/// of thing in the same face. Two points apart, a longitude's `-124.35` and
+/// `-114.31` read as one string, `-124.35-114.31`, and a pair of dates or
+/// thousands-separated numbers ran together the same way. Eight points is a
+/// little over one character of the detail face, so a space always shows
+/// between them. The column claims the width to keep both bounds whole at this
+/// gap ([`band_content_width`]), so the wider gap costs no characters up to
+/// [`RANGE_CLAIM_MAX`].
+const RANGE_ROW_GAP: f32 = spacing::SPACE_4;
+
+const _: () = assert!(RANGE_ROW_GAP >= text_ink::MIN_OVERLAP);
+
+/// The most content width a column claims for its range row, in logical
+/// points. Two fifteen-character bounds at the detail face fit inside it; a
+/// wider pair, such as a nineteen-digit identifier's, keeps its upper bound
+/// whole and elides the lower one, still [`RANGE_ROW_GAP`] apart, rather than
+/// widening the column past what the rest of its header needs.
+const RANGE_CLAIM_MAX: f32 = 192.0;
 
 const NAME_ROW: f32 = 16.0;
 
@@ -487,6 +509,45 @@ impl ColumnBandFacts {
     pub fn tint_index(&self, facts: &ColumnFacts) -> usize {
         self.tints.get(&facts.storage).copied().unwrap_or(0)
     }
+
+    /// **These facts, measured over fewer rows**: each column `profiles`
+    /// names takes its row and null counts, its bounds and its moments from
+    /// that profile, and keeps everything else (its label, tile, glyph and
+    /// how its values are shown), which the rows a filter keeps cannot
+    /// change. A column `profiles` does not name keeps its own figures.
+    ///
+    /// The grid's band reads this while a `where` holds, so its counts,
+    /// ranges and histograms describe the rows the grid shows rather than
+    /// the whole table.
+    #[must_use]
+    pub fn narrowed(&self, profiles: &[brightfield_engine::ColumnProfile]) -> Self {
+        let mut narrowed = self.clone();
+        for profile in profiles {
+            if let Some(facts) = narrowed.by_name.get_mut(&profile.name) {
+                let had = facts.rows.saturating_sub(facts.nulls);
+                facts.invalid = invalid_share_of(facts.invalid, had, profile.non_null);
+                facts.rows = profile.non_null.saturating_add(profile.nulls);
+                facts.nulls = profile.nulls;
+                facts.min.clone_from(&profile.min);
+                facts.max.clone_from(&profile.max);
+                facts.moments.clone_from(&profile.moments);
+            }
+        }
+        narrowed
+    }
+}
+
+/// The table's `invalid` count of `had` values carried to `kept` of them at
+/// the same rate. The count is the FineType sample's failure rate scaled to
+/// the table, and the filtered rows carry no type source to check again, so
+/// the rate is what is known. A column with failures keeps at least one
+/// while any value remains, so the band still shows the type failed there.
+fn invalid_share_of(invalid: u64, had: u64, kept: u64) -> u64 {
+    if invalid == 0 || had == 0 || kept == 0 {
+        return 0;
+    }
+    let scaled = u128::from(invalid) * u128::from(kept) / u128::from(had);
+    u64::try_from(scaled).unwrap_or(u64::MAX).clamp(1, kept)
 }
 
 // ---------------------------------------------------------------------------
@@ -500,8 +561,6 @@ impl ColumnBandFacts {
 pub struct BandStats {
     pub mean: f64,
     pub mean_text: String,
-    pub nulls: u64,
-    pub nulls_text: String,
     pub median: f64,
     pub median_text: String,
     pub sd: Option<f64>,
@@ -519,7 +578,7 @@ pub struct BandParts {
     /// The column's type: its leaf and storage type, else its title, else its
     /// glyph. `None` for a column that drew no such thing.
     pub kind: Option<egui::Rect>,
-    /// The validity band with its count of missing values.
+    /// The validity band with its share of valid values.
     pub missing: egui::Rect,
 }
 
@@ -555,8 +614,8 @@ pub struct ColumnBandDrawn {
     pub extent: f32,
     /// Rows carrying a value that is neither invalid nor missing.
     pub valid: u64,
-    /// Rows a per-column invalid count reports, which is zero on a file whose
-    /// type source reports none.
+    /// Rows whose value fails the column's FineType type, which is zero for a
+    /// column whose values nothing checked.
     pub invalid: u64,
     /// Rows where the column is null.
     pub missing: u64,
@@ -703,12 +762,14 @@ pub fn is_fractional_storage(storage: &str) -> bool {
     )
 }
 
-/// A range bound as the band prints it: the engine's text for `storage`
-/// rounded by [`format_value`] when the column holds fractional numbers, and
-/// the engine's text unchanged for a date or an integer column, which
-/// `a_value_reads_at_two_places_and_a_whole_one_as_digits` pins. The
-/// inspector's rail keeps the engine's text whole, so the exact bound stays
-/// one click away.
+/// One bound of a column stored as `storage`: the engine's text rounded by
+/// [`format_value`] when the column holds fractional numbers, and the engine's
+/// text unchanged otherwise, which
+/// `a_value_reads_at_two_places_and_a_whole_one_as_digits` pins. The band's
+/// range row does not print a date or a timestamp through this:
+/// [`range_bounds`] sends those through
+/// [`crate::receipt::fitted_temporal_bounds`]. The inspector's rail keeps the
+/// engine's text whole, so the exact bound stays one click away.
 #[must_use]
 pub fn format_bound(storage: &str, text: &str) -> String {
     if is_fractional_storage(storage) {
@@ -719,6 +780,26 @@ pub fn format_bound(storage: &str, text: &str) -> String {
         }
     }
     text.to_string()
+}
+
+/// The two bounds the range row prints for `facts`, or `None` for a column
+/// with no minimum or maximum.
+///
+/// A date or timestamp column's bounds are printed at the resolution their
+/// span fits ([`crate::receipt::fitted_temporal_bounds`]), the receipt's rule:
+/// a year of timestamps prints two dates, not two full stamps that cannot both
+/// fit a column. A number's bounds go through [`format_bound`], as
+/// `a_timestamp_range_prints_at_the_resolution_its_span_fits` reads back.
+#[must_use]
+pub fn range_bounds(facts: &ColumnFacts) -> Option<(String, String)> {
+    let (min, max) = facts.min.as_deref().zip(facts.max.as_deref())?;
+    if crate::receipt::is_temporal_type(&facts.storage) {
+        return Some(crate::receipt::fitted_temporal_bounds(min, max));
+    }
+    Some((
+        format_bound(&facts.storage, min),
+        format_bound(&facts.storage, max),
+    ))
 }
 
 /// The FineType glyph a column carries: the coordinate icon for one half of a
@@ -835,7 +916,13 @@ pub fn band_content_width(
             )
         })
     };
-    2.0f32.mul_add(INSET_X, name.max(types).max(distinct))
+    // Both bounds whole with the range row's gap between them, up to a limit:
+    // past it the row elides its lower bound rather than widen the column.
+    let range = range_bounds(facts).map_or(0.0, |(min, max)| {
+        (width_of(&min, detail_font()) + RANGE_ROW_GAP + width_of(&max, detail_font()))
+            .min(RANGE_CLAIM_MAX)
+    });
+    2.0f32.mul_add(INSET_X, name.max(types).max(distinct).max(range))
 }
 
 /// Paint one column's band cell into `cell`, and report what it drew.
@@ -918,14 +1005,16 @@ pub fn draw_column_band(
 
     // 2. The validity band, with its count at the trailing end.
     //
-    // The invalid segment is drawn at whatever width the invalid count gives
-    // it. No type source in this build reports a per-column invalid count, so
-    // that is zero today and the segment has no width; the count then names
-    // what IS known, which is how many rows are missing.
-    let invalid = 0u64;
+    // The count is the share of the column's rows that hold a value valid for
+    // its FineType type: present, and not failing the type's check. Nulls and
+    // failed values both count against it, so it is the one figure where the
+    // band once named the missing rows and the statistics the nulls. A column
+    // nothing checked has no invalid values, and its share is the rows that
+    // carry a value.
     let missing = facts.nulls;
+    let invalid = facts.invalid.min(facts.rows.saturating_sub(missing));
     let valid = facts.rows.saturating_sub(invalid).saturating_sub(missing);
-    let count_text = format!("{} missing", thousands(missing));
+    let count_text = format!("{} valid", crate::receipt::share_text(valid, facts.rows));
     let count_width = painter
         .layout_no_wrap(count_text.clone(), count_font(), egui::Color32::PLACEHOLDER)
         .size()
@@ -1020,11 +1109,8 @@ pub fn draw_column_band(
     y += frame.plot_row();
 
     // 5. The range.
-    let range = facts.min.as_ref().zip(facts.max.as_ref());
-    let (range_texts, range_rects) = match range {
+    let (range_texts, range_rects) = match range_bounds(facts) {
         Some((min, max)) => {
-            let min = format_bound(&facts.storage, min);
-            let max = format_bound(&facts.storage, max);
             // The upper bound is laid out first and the lower one fitted to
             // what is left. Drawn at fixed anchors this row put
             // `2026-02-02` on top of `2026-02-07` on a date column at the
@@ -1040,7 +1126,7 @@ pub fn draw_column_band(
                     leading: &min,
                     trailing: &max,
                     font: detail_font(),
-                    gap: RANGE_GAP,
+                    gap: RANGE_ROW_GAP,
                     leading_ink: frame.range,
                     trailing_ink: frame.range,
                 },
@@ -1057,8 +1143,6 @@ pub fn draw_column_band(
             let stats = BandStats {
                 mean: moments.mean,
                 mean_text: format!("mean {}", format_statistic(moments.mean)),
-                nulls: facts.nulls,
-                nulls_text: format!("nulls {}", thousands(facts.nulls)),
                 median: moments.median,
                 median_text: format!("median {}", format_statistic(moments.median)),
                 sd: moments.sd,
@@ -1075,7 +1159,7 @@ pub fn draw_column_band(
             // row above uses: `median 859,702` and `sd 5,634,890` at fixed
             // anchors shared 28 points of ink on this file's own numbers.
             for (left, right) in [
-                (stats.mean_text.as_str(), stats.nulls_text.as_str()),
+                (stats.mean_text.as_str(), ""),
                 (stats.median_text.as_str(), stats.sd_text.as_str()),
                 (stats.distinct_text.as_str(), ""),
             ] {
@@ -1350,6 +1434,7 @@ mod tests {
             coordinate: false,
             rows: distinct,
             nulls: 0,
+            invalid: 0,
             min: Some("0".to_owned()),
             max: Some("1".to_owned()),
             moments: Some(ColumnMoments {
@@ -1370,6 +1455,183 @@ mod tests {
             icon: None,
             representation: crate::representation::Representation::default(),
         }
+    }
+
+    /// One column of `storage` running from `min` to `max`.
+    fn bounded(storage: &str, min: &str, max: &str) -> ColumnFacts {
+        ColumnFacts {
+            storage: storage.to_owned(),
+            leaf: storage.to_owned(),
+            min: Some(min.to_owned()),
+            max: Some(max.to_owned()),
+            ..facts(10)
+        }
+    }
+
+    fn width(painter: &egui::Painter, text: &str) -> f32 {
+        painter
+            .layout_no_wrap(text.to_owned(), detail_font(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    }
+
+    /// **A column claims the width to print both bounds whole, a clear gap
+    /// apart.** Longitude's `-124.35` and `-114.31` fit the compact floor two
+    /// points apart and read as one string there; the claim is what keeps the
+    /// wider gap from eliding either.
+    #[test]
+    fn the_width_a_column_claims_keeps_both_bounds_whole_and_apart() {
+        let painter = painter();
+        let compact = column_header_frame(GridDensity::Compact, Mode::Light);
+        // What the constants' doc comments say of them, measured.
+        assert!(RANGE_ROW_GAP > width(&painter, "0"));
+        let fifteen = width(&painter, "123456789012345");
+        assert!(2.0f32.mul_add(fifteen, RANGE_ROW_GAP) <= RANGE_CLAIM_MAX);
+        for (storage, min, max) in [
+            ("DOUBLE", "-124.35", "-114.31"),
+            ("DOUBLE", "-1234567.5", "9876543.25"),
+            ("DATE", "2024-01-01", "2024-12-30"),
+        ] {
+            let facts = bounded(storage, min, max);
+            let (lo, hi) = range_bounds(&facts).expect("a range");
+            let wanted = width(&painter, &lo) + RANGE_ROW_GAP + width(&painter, &hi);
+            let claimed = band_content_width(&painter, &facts, &compact) - 2.0 * INSET_X;
+            assert!(
+                claimed >= wanted,
+                "{lo:?} and {hi:?} need {wanted} points with the gap between \
+                 them and the column claims {claimed}"
+            );
+        }
+    }
+
+    /// **Drawn in the column it claims, the two bounds stand the range row's
+    /// gap apart and neither is elided.**
+    #[test]
+    fn the_range_rows_bounds_are_drawn_whole_and_a_gap_apart() {
+        let painter = painter();
+        for density in [GridDensity::Compact, GridDensity::Full] {
+            let frame = column_header_frame(density, Mode::Light);
+            let facts = bounded("DOUBLE", "-124.35", "-114.31");
+            let w = band_content_width(&painter, &facts, &frame).max(frame.floor());
+            let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, frame.extent()));
+            let drawn = draw_column_band(&painter, cell, 0, &facts, 0, &frame);
+            let (lo, hi) = drawn.range_rects.expect("a range was drawn");
+            assert!(
+                hi.left() - lo.right() >= RANGE_ROW_GAP - 0.01,
+                "{density:?}: the bounds stand {} points apart, under the \
+                 row's gap of {RANGE_ROW_GAP}",
+                hi.left() - lo.right()
+            );
+            assert!(
+                lo.width() >= width(&painter, "-124.35") - 0.01,
+                "{density:?}: the lower bound was elided to {} points",
+                lo.width()
+            );
+        }
+    }
+
+    /// **A timestamp column's bounds print at the resolution their span
+    /// fits.** A year of stamps printed whole is two 26-character strings in
+    /// one row, which overprinted on the earthquakes file's `time` column.
+    #[test]
+    fn a_timestamp_range_prints_at_the_resolution_its_span_fits() {
+        let year = bounded(
+            "TIMESTAMP WITH TIME ZONE",
+            "2024-01-01 00:01:02.123+00",
+            "2024-12-30 23:56:29.977+00",
+        );
+        assert_eq!(
+            range_bounds(&year),
+            Some(("2024-01-01".to_owned(), "2024-12-30".to_owned()))
+        );
+        let afternoon = bounded("TIMESTAMP", "2024-03-01 12:00:05", "2024-03-01 18:30:59");
+        assert_eq!(
+            range_bounds(&afternoon),
+            Some(("2024-03-01 12:00".to_owned(), "2024-03-01 18:30".to_owned()))
+        );
+        let minute = bounded("TIMESTAMP", "2024-03-01 12:00:05", "2024-03-01 12:00:59");
+        assert_eq!(
+            range_bounds(&minute),
+            Some((
+                "2024-03-01 12:00:05".to_owned(),
+                "2024-03-01 12:00:59".to_owned()
+            ))
+        );
+        // A number keeps the rule it had.
+        assert_eq!(
+            range_bounds(&bounded("DOUBLE", "-124.3456", "-114.31")),
+            Some(("-124.35".to_owned(), "-114.31".to_owned()))
+        );
+    }
+
+    /// **A narrowed band keeps the table's invalid rate**: the whole table's
+    /// count measured against a filter's few rows would read as none valid.
+    #[test]
+    fn narrowed_carries_the_invalid_rate_to_the_kept_rows() {
+        let mut column = facts(16_640);
+        column.invalid = 832;
+        let band = ColumnBandFacts::new(&[column]);
+        let profile = |non_null| brightfield_engine::ColumnProfile {
+            name: "n".to_owned(),
+            type_name: "BIGINT".to_owned(),
+            non_null,
+            nulls: 0,
+            distinct: non_null,
+            min: None,
+            max: None,
+            semantic: brightfield_engine::SemanticType::NotAsked,
+            moments: None,
+            temporal: None,
+            top: None,
+        };
+        let narrowed = band.narrowed(&[profile(800)]);
+        let kept = narrowed.by_name.get("n").expect("the column");
+        assert_eq!((kept.rows, kept.invalid), (800, 40));
+        let few = band.narrowed(&[profile(3)]);
+        assert_eq!(few.by_name.get("n").expect("the column").invalid, 1);
+        let none = band.narrowed(&[profile(0)]);
+        assert_eq!(none.by_name.get("n").expect("the column").invalid, 0);
+    }
+
+    /// **The band's count is the share of rows holding a valid value**, and
+    /// the values that fail the column's type take the invalid segment.
+    ///
+    /// 100 rows, 10 of them null and 18 failing the type: 72% valid, with
+    /// the band's three segments in proportion and no `missing` or `nulls`
+    /// text left anywhere in the record.
+    #[test]
+    fn the_band_states_the_valid_share_and_draws_the_invalid_values() {
+        let painter = painter();
+        let frame = column_header_frame(GridDensity::Full, Mode::Light);
+        let mut facts = facts(100);
+        facts.nulls = 10;
+        facts.invalid = 18;
+        let cell = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, frame.extent()));
+        let drawn = draw_column_band(&painter, cell, 0, &facts, 0, &frame);
+
+        assert_eq!(drawn.count_text, "72% valid");
+        assert_eq!((drawn.valid, drawn.invalid, drawn.missing), (72, 18, 10));
+        let [valid, invalid, missing] = drawn.segments;
+        let width = drawn.validity.width();
+        for (segment, share) in [(valid, 0.72), (invalid, 0.18), (missing, 0.10)] {
+            assert!(
+                (segment.width() - width * share).abs() < 1.0,
+                "a segment of {} points where {share} of {width} is due",
+                segment.width()
+            );
+        }
+        let stats = drawn.stats.expect("a numeric column states its statistics");
+        assert!(
+            ![
+                &stats.mean_text,
+                &stats.median_text,
+                &stats.sd_text,
+                &stats.distinct_text
+            ]
+            .iter()
+            .any(|t| t.contains("null") || t.contains("missing")),
+            "the statistics still name the nulls: {stats:?}"
+        );
     }
 
     /// **The width a column claims covers the distinct row it draws.**
@@ -1571,6 +1833,7 @@ mod tests {
             coordinate: false,
             rows: 0,
             nulls: 0,
+            invalid: 0,
             min: None,
             max: None,
             moments: None,

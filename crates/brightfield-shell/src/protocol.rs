@@ -6074,6 +6074,13 @@ pub(crate) fn spine_list_ui(
         })
         .max()
         .unwrap_or(0);
+    // The timeline column is the list's, drawn only once a step has a timing
+    // to put in it. Before a run it would mark out a run that has not
+    // happened and take half the rail's row from the names.
+    let timed = spine
+        .rows
+        .iter()
+        .any(|row| matches!(row.role, SpineRole::Step | SpineRole::Model) && row.timing.is_some());
     let (record, graph_picked) =
         spine_head_row(ui, style.caption, style.holds_graph, style.chip_live, mode);
     rows.push(record);
@@ -6090,7 +6097,7 @@ pub(crate) fn spine_list_ui(
             row,
             (style.shows)(row),
             ((style.senses_click)(row), (style.muted)(row), style.folds),
-            (gutter, step_lanes),
+            (gutter, step_lanes, timed),
             mode,
         );
         rows.push(record);
@@ -6394,12 +6401,15 @@ pub const GRAPH_CHIP_HINT: &str =
 ///   tables are what the eye lands on.
 /// - A step short of the open standard has a warning flag after its name.
 /// - The join curves stay Brightfield's, in `gutter` of room left of the row.
+///
+/// `timed` says whether any step of the spine has a timing: a spine with none
+/// draws no timeline column on any row, so the names take its room.
 fn spine_row(
     ui: &mut egui::Ui,
     row: &SpineRow,
     on_canvas: bool,
     (senses_click, muted, folds): (bool, bool, bool),
-    (gutter, lanes): (f32, u8),
+    (gutter, lanes, timed): (f32, u8, bool),
     mode: Mode,
 ) -> (SpineRowDrawn, SpineRowClicks) {
     use meridian_egui::{Fold, Gutter, StepEntry, StepRow, Timeline};
@@ -6442,7 +6452,8 @@ fn spine_row(
         .focused(on_canvas)
         .cursor(row.selected)
         .inert(!senses_click)
-        .struck(row.struck);
+        .struck(row.struck)
+        .timeline_column(timed);
         if let Some(output) = output {
             config = config.output(output);
         }
