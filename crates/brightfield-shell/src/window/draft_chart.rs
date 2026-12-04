@@ -338,7 +338,20 @@ impl MeridianApp {
             if let Some(name) = name {
                 draft.name = name;
             }
-            draft.wrote = (!choice.written.is_empty()).then(|| (dir, choice.written.clone()));
+            // What an earlier unsaved map of this folder added, waiting for a
+            // run to land before it goes, is what this map reads now: this
+            // draft takes it over, so it goes only if this one goes unsaved.
+            let waiting = self
+                .choropleth_take_backs
+                .iter()
+                .position(|(waiting, _)| waiting == &dir)
+                .map(|at| self.choropleth_take_backs.remove(at));
+            draft.wrote = if choice.written.is_empty() {
+                waiting
+            } else {
+                self.choropleth_take_backs.extend(waiting);
+                Some((dir, choice.written.clone()))
+            };
         }
         self.mark_draft_edited();
         true

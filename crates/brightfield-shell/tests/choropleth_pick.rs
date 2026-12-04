@@ -349,12 +349,10 @@ impl Drop for HeldRunner {
     }
 }
 
-/// A map left unsaved while a run writes into its folder leaves the folder
-/// alone until the run lands, then takes its countries back.
-#[test]
-fn a_map_left_during_a_run_takes_its_countries_back_once_the_run_lands() {
-    let held = HeldRunner::new("during_run");
-    let name = "during_run_orders";
+/// A window over the orders run by `held`, with the map picked and then left
+/// unsaved while a held run writes into its folder. Answers the window, the
+/// folder, the join step, and the four-square's choropleth cell.
+fn left_during_a_run(held: &HeldRunner, name: &str) -> (scenes::Window, PathBuf, String, usize) {
     let input = scenes::scratch().join("input").join(name);
     std::fs::create_dir_all(&input).expect("an input folder");
     let csv = input.join(format!("{name}.csv"));
@@ -404,19 +402,53 @@ fn a_map_left_during_a_run_takes_its_countries_back_once_the_run_lands() {
         steps(&dir).iter().any(|s| s == &join),
         "the folder was changed while a run wrote into it"
     );
+    (win, dir, join, at)
+}
 
+/// Let the held run go, and run frames until it lands.
+fn land(win: &mut scenes::Window, held: &HeldRunner) {
     held.release();
     for _ in 0..600 {
         win.settle();
-        if !win.app.run_in_progress() && !steps(&dir).iter().any(|s| s == &join) {
+        if !win.app.run_in_progress() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    win.settle();
+}
+
+/// A map left unsaved while a run writes into its folder leaves the folder
+/// alone until the run lands, then takes its countries back.
+#[test]
+fn a_map_left_during_a_run_takes_its_countries_back_once_the_run_lands() {
+    let held = HeldRunner::new("during_run");
+    let (mut win, dir, join, _) = left_during_a_run(&held, "during_run_orders");
+    land(&mut win, &held);
     let left = steps(&dir);
     assert!(
         !left.iter().any(|s| s == &join || s == "countries"),
         "the unsaved map's steps stayed once the run landed: {left:?} {}",
         win.said()
+    );
+}
+
+/// A map picked again while the last one's countries wait for a run to land
+/// takes them over: they stay once the run lands, under the new map.
+#[test]
+fn a_map_picked_again_during_the_run_keeps_the_countries_it_reads() {
+    let held = HeldRunner::new("repick");
+    let (mut win, dir, join, at) = left_during_a_run(&held, "repick_orders");
+    win.press("cmd-alt-n");
+    pick(&mut win, at);
+    land(&mut win, &held);
+    assert!(
+        steps(&dir).iter().any(|s| s == &join),
+        "the steps the new map reads were taken back: {}",
+        win.said()
+    );
+    assert!(
+        win.app.draft().is_some_and(|d| d.wrote.is_some()),
+        "the new map does not hold what it would take back"
     );
 }

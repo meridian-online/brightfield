@@ -126,7 +126,13 @@ impl MeridianApp {
         self.notifications.dismiss(banner);
         let _ = self.say_chart_saved(Ok(not_recorded));
         // The draft is a chart of the Protocol's now: the chart it took the
-        // place of is not put back.
+        // place of is not put back. What an unsaved map of this folder added,
+        // waiting for a run to land before it goes, may be what this chart
+        // reads, so it stays.
+        if let Some(dir) = self.protocol.doc.model.source().map(|s| s.dir.clone()) {
+            self.choropleth_take_backs
+                .retain(|(waiting, _)| waiting != &dir);
+        }
         self.charts.draft = None;
         self.charts.four_square = None;
         self.charts.draft_stash = None;
