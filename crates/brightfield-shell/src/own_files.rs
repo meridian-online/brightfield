@@ -1758,11 +1758,16 @@ pub fn listed() -> Vec<PathBuf> {
 /// profiled. The run makes again only what has changed or is missing, since arc skips a step
 /// whose SQL and inputs are as they were after its last success.
 ///
+/// A run stopped by a step file the system refused does not stop the open, as in
+/// [`reopen_one_source`]. The silver steps are written before the run, so a refused silver step
+/// file fails the open there.
+///
 /// # Errors
 ///
 /// The reason when the folder holds no record of its tables or no model Brightfield reads, a
-/// source file it names is missing, a step cannot be written, the run fails, or the raw tables cannot be profiled.
-pub fn reopen(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
+/// source file it names is missing, a step cannot be written, the run fails for another reason,
+/// or the raw tables cannot be profiled.
+pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
     let sources = read_sources(dir)?;
     sources_present(dir, &sources)?;
     let model_path = dir.join(MODEL_FILE);
@@ -1777,9 +1782,12 @@ pub fn reopen(dir: &Path, runner: &Runner) -> Result<OwnProtocol, String> {
     };
     write_silver(&p, &model)?;
     drop_unmade_silver(&p, &model)?;
-    run_loads(&p, runner)?;
+    let refused = run_preview_for_open(&p.dir, runner)?;
     profile(&mut p)?;
-    Ok(p)
+    Ok(Reopened {
+        protocol: p,
+        refused,
+    })
 }
 
 /// Copy the silver table `name` to a Parquet file in the Protocol folder, its lineage columns

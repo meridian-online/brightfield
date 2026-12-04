@@ -18989,7 +18989,7 @@ impl MeridianApp {
         let reason = match crate::refusal::refusal_in_engine_text(&reason) {
             Some(path) => crate::refusal::Refusal {
                 path,
-                during: crate::refusal::RefusedDuring::Run,
+                during: crate::refusal::RefusedDuring::Open,
             }
             .sentence(),
             None => reason,
@@ -21480,7 +21480,7 @@ impl MeridianApp {
         telemetry: ProtocolOpenTelemetry,
     ) {
         match crate::own_files::reopen(dir, &runner) {
-            Ok(protocol) => {
+            Ok(crate::own_files::Reopened { protocol, refused }) => {
                 let record_open = match telemetry {
                     ProtocolOpenTelemetry::User(how) => {
                         self.telemetry_open_how = how;
@@ -21489,6 +21489,14 @@ impl MeridianApp {
                     ProtocolOpenTelemetry::Internal => false,
                 };
                 self.open_model_pane_with(ctx, protocol, runner, false, record_open);
+                // The pane holds the Protocol only when it opened; a failed open says why itself.
+                let opened = self
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| m.doc.protocol.dir == dir);
+                if let (Some(path), true) = (refused, opened) {
+                    self.note_refused_step_file(path);
+                }
             }
             Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
         }

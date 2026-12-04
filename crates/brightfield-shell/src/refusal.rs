@@ -18,9 +18,10 @@ use crate::edition::{self, Capability};
 
 /// What the banner calls the system that refused a read.
 #[cfg(target_os = "macos")]
-const SYSTEM: &str = "macOS";
+pub const SYSTEM: &str = "macOS";
+/// What the banner calls the system that refused a read.
 #[cfg(not(target_os = "macos"))]
-const SYSTEM: &str = "the system";
+pub const SYSTEM: &str = "the system";
 
 /// Exit status of the headless capture when a model read was refused. The PNG is still written;
 /// 1 stays "no image was produced" and 2 a usage error.
@@ -37,6 +38,8 @@ pub enum RefusedDuring {
     Write,
     /// A run, whose child said it was refused.
     Run,
+    /// Opening a Protocol, which failed for it.
+    Open,
     /// A step's file in the Protocol's folder, which the preview run an open makes could not
     /// read. The Protocol still opens, over the tables its last run made.
     StepFile,
@@ -83,6 +86,10 @@ impl Refusal {
             ),
             RefusedDuring::Run | RefusedDuring::Write => format!(
                 "The system refused {path}, so the run could not finish. {}",
+                self.remedy()
+            ),
+            RefusedDuring::Open => format!(
+                "The system refused {path}, so the Protocol could not open. {}",
                 self.remedy()
             ),
             RefusedDuring::StepFile => format!(

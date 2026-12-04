@@ -1662,12 +1662,11 @@ fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
         .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
         .and_then(|n| n.body.clone())
         .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
-    assert!(
-        refused.starts_with(
-            "Brightfield cannot read models/02_silver_unreadable_step.sql: macOS refused it."
-        ),
-        "{refused}"
+    let expected = format!(
+        "Brightfield cannot read models/02_silver_unreadable_step.sql: {} refused it.",
+        brightfield_shell::refusal::SYSTEM
     );
+    assert!(refused.starts_with(&expected), "{refused}");
     assert!(
         !refused.contains("treating as opaque") && !refused.contains("os error"),
         "the banner carries no engine output: {refused}"
@@ -1683,4 +1682,64 @@ fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
         silver.kind, "sql \u{b7} unreadable",
         "the step whose file was refused is marked as unreadable"
     );
+}
+
+/// A Protocol of several tables opens into the model pane again when one of its load steps' files
+/// cannot be read, with the refused-access banner naming that file.
+#[cfg(unix)]
+#[test]
+fn a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = input("unreadable-shop");
+    std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n").unwrap();
+    std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n").unwrap();
+    let mut win = Window::new();
+    win.open(&folder);
+    let dir = win
+        .app
+        .model_pane()
+        .map(|pane| pane.protocol.dir.clone())
+        .unwrap_or_else(|| panic!("two tables open the model: {}", win.said()));
+    let load = std::fs::read_dir(dir.join("models"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("_load_"))
+        .min()
+        .expect("a load step's file");
+    let step = dir.join("models").join(&load);
+
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&step, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(step.clone());
+    if std::fs::read(&step).is_ok() {
+        return;
+    }
+
+    let mut again = Window::new();
+    again.open(&dir);
+    assert_eq!(
+        again.app.model_pane().map(|pane| pane.protocol.dir.clone()),
+        Some(dir.clone()),
+        "the Protocol opened into the model pane: {}",
+        again.said()
+    );
+    let refused = again
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
+        .and_then(|n| n.body.clone())
+        .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
+    let expected = format!(
+        "Brightfield cannot read models/{load}: {} refused it.",
+        brightfield_shell::refusal::SYSTEM
+    );
+    assert!(refused.starts_with(&expected), "{refused}");
 }
