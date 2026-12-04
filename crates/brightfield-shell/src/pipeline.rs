@@ -1962,6 +1962,18 @@ impl LiveDashboard {
         true
     }
 
+    /// Whether [`Self::set_column_stack`] with `stack` would reshape the page:
+    /// a stacking other than the page's, over a root of the generated shape.
+    pub(crate) fn restacks_to(&self, stack: bool) -> bool {
+        self.column_stacked != stack
+            && self
+                .spec
+                .root
+                .as_ref()
+                .and_then(|root| reshape_column_stack_root(root, stack))
+                .is_some()
+    }
+
     /// Reshape a multi-plot generated dashboard between its hero-plus-column
     /// `hconcat` layout and a uniform single `vconcat` of the plots (including
     /// plot 0) so columns mode over tables without a separate hero pane shows
