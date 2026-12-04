@@ -5709,6 +5709,13 @@ impl ChartDoc {
         self.min_page_height = height;
     }
 
+    /// The floor [`Self::set_min_page_height`] last set: the page is composed
+    /// at the taller of this and the room it is offered.
+    #[must_use]
+    pub const fn min_page_height(&self) -> f32 {
+        self.min_page_height
+    }
+
     /// Hold each column tile at `height` during layout when `Some`, or restore
     /// proportional stretching when `None`.
     pub fn set_column_tile_height(&mut self, height: Option<f32>) {
