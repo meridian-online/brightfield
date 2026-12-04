@@ -106,7 +106,16 @@ use std::path::{Path, PathBuf};
 /// constructor egui has, and, as a substring, `CentralPanel::` too — which
 /// takes no id and shows up below as an empty argument rather than as a name
 /// written into this test.
+///
+/// The substring also matches a variant of one of the shell's own enums whose
+/// name ends in `Panel`, such as `ProtocolsPanel::First(panel)`, which draws
+/// no panel. So a match is read when the whole type name it ends is one of
+/// [`PANEL_TYPES`], and passed over otherwise.
 const PANEL: &str = "Panel::";
+
+/// The type names a match of [`PANEL`] may end: egui's edge panel and its
+/// central one. Any other name ending in `Panel` is not an egui container.
+const PANEL_TYPES: &[&str] = &["Panel", "CentralPanel"];
 
 /// The one call that may supply an edge panel's id.
 const ID_CALL: &str = "panel_id(";
@@ -281,6 +290,13 @@ fn every_panel_this_shell_draws_is_addressed_by_a_declared_region() {
         }
 
         for (idx, _) in src.match_indices(PANEL) {
+            let name_end = idx + PANEL.len() - "::".len();
+            let name_start = src[..name_end]
+                .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+                .map_or(0, |i| i + 1);
+            if !PANEL_TYPES.contains(&&src[name_start..name_end]) {
+                continue;
+            }
             let loc = format!("{rel}:{}", line_of(&src, idx));
             let Some(open) = src[idx..].find('(').map(|o| idx + o) else {
                 continue;
