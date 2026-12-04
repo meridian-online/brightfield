@@ -581,6 +581,7 @@ mod tests {
             }),
             temporal: None,
             top: None,
+            example: None,
         }
     }
 
@@ -597,6 +598,7 @@ mod tests {
             moments: None,
             temporal: Some(quantiles),
             top: None,
+            example: None,
         }
     }
 
@@ -659,6 +661,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: Some("Oakland".to_owned()),
+            example: None,
         };
 
         for (profile, expected_valid) in [(&num, "80%"), (&temp, "99.9%"), (&text, "100%")] {
@@ -810,6 +813,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: Some("harbour-north".to_owned()),
+            example: None,
         };
         assert_eq!(
             receipt_lines(&profile),
@@ -983,6 +987,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         assert_eq!(
             receipt_lines(&all_null),
@@ -1056,6 +1061,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         assert_eq!(
             range_text(&dt),
@@ -1074,6 +1080,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         assert_eq!(
             receipt_lines(&fallback_text),

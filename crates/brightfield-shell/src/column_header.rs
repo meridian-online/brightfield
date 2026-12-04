@@ -1583,6 +1583,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         let narrowed = band.narrowed(&[profile(800)]);
         let kept = narrowed.by_name.get("n").expect("the column");

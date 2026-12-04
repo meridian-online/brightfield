@@ -413,6 +413,7 @@ fn text_profile(name: &str) -> ColumnProfile {
         semantic: SemanticType::NotAsked,
         temporal: None,
         top: None,
+        example: None,
         moments: None,
     }
 }

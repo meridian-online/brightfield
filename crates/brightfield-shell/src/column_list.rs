@@ -3,7 +3,9 @@
 //! brushable sparkline (the column's shared tile, or an omission box with the
 //! reason on hover), valid share, median (top value for text), and range
 //! (distinct count for text). Clicking a line outside its live sparkline
-//! opens that column's full chart row directly beneath it.
+//! opens that column's full chart row directly beneath it. The `example`
+//! switch at the heading strip's trailing end puts one value from each column
+//! in place of its sparkline.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +32,30 @@ use crate::type_glyph::Glyph;
 pub const LINE_HEIGHT: f32 = 30.0;
 
 const SPARK_HEIGHT: f32 = 22.0;
+
+/// The `example` switch's word at the heading strip's trailing end.
+pub const EXAMPLE_LABEL: &str = "example";
+
+/// The heading strip must be this wide before it gives room to the `example`
+/// switch, so the five sort fields keep their words.
+const EXAMPLE_SWITCH_FROM: f32 = 260.0;
+
+fn examples_id() -> egui::Id {
+    egui::Id::new("column-list-show-example")
+}
+
+/// Whether the column lists show each column's example value in place of its
+/// sparkline. One choice for the window, held for the session and never saved,
+/// as a list's open lines are.
+#[must_use]
+pub fn showing_examples(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(examples_id()).unwrap_or(false))
+}
+
+/// Set whether the column lists show example values in place of sparklines.
+pub fn set_showing_examples(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(examples_id(), on));
+}
 const LINE_FONT_SIZE: f32 = typography::UI_SIZE - 1.0;
 
 /// Per-column tile metadata indexed by column name for [`draw_column_list`].
@@ -225,6 +251,10 @@ pub struct ListPlan {
     pub total_height: f32,
     /// Vertical scroll reach below the heading strip.
     pub scroll_reach: f32,
+    /// Whether closed lines show the column's example value in place of its
+    /// sparkline, so no sparkline tile is placed in them. Set from
+    /// [`showing_examples`] by the caller; [`plan_list_layout`] leaves it off.
+    pub examples: bool,
 }
 
 fn strictly_intersects(a: egui::Rect, b: egui::Rect) -> bool {
@@ -305,6 +335,7 @@ pub fn plan_list_layout(
         items,
         total_height: cursor,
         scroll_reach,
+        examples: false,
     }
 }
 
@@ -370,6 +401,9 @@ pub struct ListLineDrawn {
     pub open: bool,
     /// Generator omission reason when this column has no tile.
     pub omission: Option<String>,
+    /// The example value drawn in the sparkline's place, when the list shows
+    /// examples and the column has one.
+    pub example: Option<String>,
 }
 
 /// Complete painted record of the column list for assertions and hit inspection.
@@ -383,6 +417,10 @@ pub struct ColumnListDrawn {
     pub open_rows: Vec<ChartRowDrawn>,
     /// Column names whose live tile was drawn on screen during the frame.
     pub tiles_drawn: Vec<String>,
+    /// The `example` switch's box, when the heading strip had room for it.
+    pub example_switch: Option<egui::Rect>,
+    /// Whether the lines showed example values in place of sparklines.
+    pub examples: bool,
 }
 
 /// Outcome returned by [`draw_column_list`].
@@ -392,6 +430,9 @@ pub struct ListOutcome {
     pub clicked_sort: Option<SortField>,
     /// Column names whose live tile was drawn on screen this frame.
     pub tiles_drawn: Vec<String>,
+    /// Whether the `example` switch was clicked this frame. The click has
+    /// already flipped [`showing_examples`]; the next frame draws it.
+    pub toggled_examples: bool,
 }
 
 /// Full outcome returned by [`draw_column_list_at`], combining [`ListOutcome`]
@@ -524,6 +565,101 @@ fn sense_line_edges(
     (hovered, clicked)
 }
 
+/// Split the heading strip at `rect` into the sort fields' room and the
+/// `example` switch's box at its trailing end, or give the fields all of it
+/// when the strip is too narrow to spare the switch room.
+fn split_example_switch(ui: &egui::Ui, rect: egui::Rect) -> (egui::Rect, Option<egui::Rect>) {
+    if rect.width() < EXAMPLE_SWITCH_FROM || rect.height() <= 0.0 {
+        return (rect, None);
+    }
+    let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(EXAMPLE_LABEL.to_owned(), font, egui::Color32::PLACEHOLDER)
+        .size()
+        .x;
+    // The word, a pad each side inside its box, and the strip's own trailing
+    // inset, which the sort fields keep at their end too.
+    let box_w = label_w + 2.0 * spacing::SPACE_2;
+    let right = rect.right() - spacing::SPACE_2;
+    let switch = egui::Rect::from_min_max(
+        egui::pos2(right - box_w, rect.top() + 3.0),
+        egui::pos2(right, rect.bottom() - 3.0),
+    );
+    let fields = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2(switch.left() - spacing::SPACE_1, rect.bottom()),
+    );
+    (fields, Some(switch))
+}
+
+/// Paint the `example` switch in `switch`, filled while `on`, and return
+/// whether it was clicked.
+fn draw_example_switch(
+    ui: &mut egui::Ui,
+    strip: egui::Rect,
+    switch: egui::Rect,
+    on: bool,
+    mode: Mode,
+) -> bool {
+    let hit = switch.intersect(ui.clip_rect());
+    if hit.width() <= 0.0 || hit.height() <= 0.0 {
+        return false;
+    }
+    let response = ui
+        .interact(
+            hit,
+            ui.id().with("column-list-example"),
+            egui::Sense::click(),
+        )
+        .on_hover_text(if on {
+            "Show each column's sparkline"
+        } else {
+            "Show one value from each column in place of its sparkline"
+        });
+    if response.has_focus() {
+        meridian_egui::widgets::focus_ring_for(ui, &response);
+    }
+    let sem = semantic(mode.is_dark());
+    let painter = ui.painter().with_clip_rect(strip);
+    // The sort fields paint the strip's ground over their own room; the
+    // switch's end of the strip takes the same ground and rule.
+    let end = egui::Rect::from_min_max(
+        egui::pos2(switch.left() - spacing::SPACE_1, strip.top()),
+        strip.max,
+    );
+    painter.rect_filled(end, 0.0, chrome::colour(sem.rows.header_background));
+    painter.line_segment(
+        [end.left_bottom(), end.right_bottom()],
+        egui::Stroke::new(1.0, chrome::colour(sem.rows.row_border)),
+    );
+    if on {
+        painter.rect_filled(
+            switch,
+            radius::CONTROL,
+            chrome::colour(sem.rows.hover_background),
+        );
+        painter.rect_stroke(
+            switch,
+            radius::CONTROL,
+            egui::Stroke::new(1.0, chrome::colour(sem.borders.control)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let ink = if on {
+        chrome::colour(sem.text.primary)
+    } else if response.hovered() {
+        chrome::colour(sem.text.secondary)
+    } else {
+        chrome::colour(sem.text.muted)
+    };
+    let font = egui::FontId::proportional(typography::UI_SIZE - 1.0);
+    let galley = text_ink::fit(&painter, EXAMPLE_LABEL, font, switch.width(), ink);
+    let pos = switch.center() - galley.size() * 0.5;
+    painter.galley(pos, galley, ink);
+    response.clicked()
+}
+
 /// Draw the sortable heading strip and scrollable column list at `scroll`
 /// inside `rect`, returning both [`ListOutcome`] and [`ColumnListDrawn`].
 #[allow(clippy::too_many_arguments)]
@@ -540,7 +676,8 @@ pub fn draw_column_list_at(
     scroll: f32,
     mode: Mode,
 ) -> ListDraw {
-    let plan = plan_list_layout(rect, columns, order, open, scroll);
+    let mut plan = plan_list_layout(rect, columns, order, open, scroll);
+    plan.examples = showing_examples(ui.ctx());
     draw_column_list_planned(
         ui,
         &plan,
@@ -568,8 +705,19 @@ pub(crate) fn draw_column_list_planned(
     brush_enabled: bool,
     mode: Mode,
 ) -> ListDraw {
-    let (heading, clicked_sort) =
-        draw_heading_strip_recorded(ui, plan.heading_rect, &SORT_FIELDS, sort, mode);
+    let examples = plan.examples;
+    let (sort_rect, example_switch) = split_example_switch(ui, plan.heading_rect);
+    let (mut heading, clicked_sort) =
+        draw_heading_strip_recorded(ui, sort_rect, &SORT_FIELDS, sort, mode);
+    // The strip is the whole width the list draws in, the switch's end of it
+    // included.
+    heading.rect = plan.heading_rect;
+    let toggled_examples = example_switch
+        .is_some_and(|switch| draw_example_switch(ui, plan.heading_rect, switch, examples, mode));
+    if toggled_examples {
+        set_showing_examples(ui.ctx(), !examples);
+        ui.ctx().request_repaint();
+    }
 
     let mut drawn_lines = Vec::new();
     let mut drawn_open_rows = Vec::new();
@@ -580,12 +728,15 @@ pub(crate) fn draw_column_list_planned(
             outcome: ListOutcome {
                 clicked_sort,
                 tiles_drawn: Vec::new(),
+                toggled_examples,
             },
             drawn: ColumnListDrawn {
                 heading,
                 lines: Vec::new(),
                 open_rows: Vec::new(),
                 tiles_drawn: Vec::new(),
+                example_switch,
+                examples,
             },
         };
     }
@@ -634,7 +785,12 @@ pub(crate) fn draw_column_list_planned(
                 .painter()
                 .with_clip_rect(item.line_rect.intersect(clip));
             let line_hit = item.line_rect.intersect(clip);
-            let live_spark = brush_enabled && has_tile && !item.open;
+            let live_spark = brush_enabled && has_tile && !item.open && !examples;
+            let example = if examples && !item.open {
+                profile.example.as_deref()
+            } else {
+                None
+            };
 
             let mut hovered = false;
             if live_spark {
@@ -650,7 +806,7 @@ pub(crate) fn draw_column_list_planned(
                     toggle_column = Some(profile.name.clone());
                 }
             } else if line_hit.width() > 0.0 && line_hit.height() > 0.0 {
-                if let Some(reason) = omission {
+                if let Some(reason) = omission.filter(|_| !examples) {
                     let (h, c) = sense_line_edges(
                         &mut rows_ui,
                         item.line_rect,
@@ -671,11 +827,14 @@ pub(crate) fn draw_column_list_planned(
                         toggle_column = Some(profile.name.clone());
                     }
                 } else {
-                    let resp = rows_ui.interact(
+                    let mut resp = rows_ui.interact(
                         line_hit,
                         rows_ui.id().with(("list-line", &profile.name)),
                         egui::Sense::click(),
                     );
+                    if let Some(value) = example {
+                        resp = resp.on_hover_text(value);
+                    }
                     hovered |= resp.hovered();
                     if resp.clicked() {
                         toggle_column = Some(profile.name.clone());
@@ -745,6 +904,17 @@ pub(crate) fn draw_column_list_planned(
 
             if item.open {
                 draw_open_spark_indicator(&line_painter, item.slots.spark, mode);
+            } else if examples {
+                if let Some(value) = example {
+                    paint_fitted_text(
+                        &line_painter,
+                        item.slots.spark,
+                        value,
+                        font.clone(),
+                        primary_ink,
+                        false,
+                    );
+                }
             } else if omission.is_none()
                 && (has_tile || static_bars)
                 && item.slots.spark.width() > 2.0
@@ -812,10 +982,14 @@ pub(crate) fn draw_column_list_planned(
                 range_text,
                 open: item.open,
                 omission: omission.map(str::to_owned),
+                example: example.map(str::to_owned),
             });
         }
 
-        if has_tile && ((item.open && item.open_row_visible) || (!item.open && item.line_visible)) {
+        if has_tile
+            && ((item.open && item.open_row_visible)
+                || (!item.open && item.line_visible && !examples))
+        {
             tiles_drawn.push(profile.name.clone());
         }
 
@@ -859,12 +1033,15 @@ pub(crate) fn draw_column_list_planned(
         outcome: ListOutcome {
             clicked_sort,
             tiles_drawn: tiles_drawn.clone(),
+            toggled_examples,
         },
         drawn: ColumnListDrawn {
             heading,
             lines: drawn_lines,
             open_rows: drawn_open_rows,
             tiles_drawn,
+            example_switch,
+            examples,
         },
     }
 }
@@ -917,6 +1094,7 @@ mod tests {
             semantic: SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: Some(ColumnMoments {
                 mean: median,
                 median,
@@ -946,6 +1124,7 @@ mod tests {
             semantic: SemanticType::NotAsked,
             temporal: None,
             top: top.map(str::to_owned),
+            example: None,
             moments: None,
         }
     }

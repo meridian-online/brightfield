@@ -26,6 +26,7 @@ fn column(name: &str, type_name: &str, distinct: u64) -> ColumnProfile {
         semantic: SemanticType::NotAsked,
         temporal: None,
         top: None,
+        example: None,
         moments: None,
     }
 }

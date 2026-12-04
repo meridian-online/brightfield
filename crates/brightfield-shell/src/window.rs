@@ -10392,13 +10392,14 @@ impl MeridianApp {
                                     &mut charts.doc,
                                     &mut canvas_scroll,
                                 );
-                                let plan = crate::column_list::plan_list_layout(
+                                let mut plan = crate::column_list::plan_list_layout(
                                     rows_body,
                                     &columns.profiles,
                                     &order,
                                     open_columns,
                                     canvas_scroll,
                                 );
+                                plan.examples = crate::column_list::showing_examples(ui.ctx());
                                 let (rehomed, placements) = list_rehomed_and_placements(
                                     &charts.doc,
                                     false,
@@ -17496,6 +17497,16 @@ impl MeridianApp {
             controls.extend(strip.headings.iter().map(|(field, rect)| {
                 chrome::NamedControl::labelled(*rect, crate::column_rows::heading_label(*field))
             }));
+        }
+        if let Some(switch) = doc
+            .column_list_drawn
+            .as_ref()
+            .and_then(|list| list.example_switch)
+        {
+            controls.push(chrome::NamedControl::labelled(
+                switch,
+                crate::column_list::EXAMPLE_LABEL,
+            ));
         }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
@@ -27840,13 +27851,14 @@ fn draw_side_list_in_rows_pane(
         open_columns,
     );
     advance_pane_scroll(ui, config.side_rect, reach, &mut charts.doc, side_scroll);
-    let plan = crate::column_list::plan_list_layout(
+    let mut plan = crate::column_list::plan_list_layout(
         list_area,
         &columns.profiles,
         &order,
         open_columns,
         *side_scroll,
     );
+    plan.examples = crate::column_list::showing_examples(ui.ctx());
     let (rehomed, placements) =
         list_rehomed_and_placements(&charts.doc, config.has_hero, &columns.tile_indices, &plan);
     charts.doc.set_plot_placements(placements);
@@ -28454,7 +28466,9 @@ fn build_list_placements(
                 .flatten()
                 .map(|r| (r, crate::pipeline::PlotAppearance::Full))
         } else {
-            item.line_visible
+            // While the list shows example values, a closed line's sparkline
+            // slot holds text, so its tile is placed nowhere.
+            (item.line_visible && !plan.examples)
                 .then_some((item.slots.spark, crate::pipeline::PlotAppearance::Sparkline))
         };
         if let Some((target_rect, appearance)) =
@@ -28732,8 +28746,9 @@ fn draw_preview_column_list(
     let reach =
         crate::column_list::list_scroll_reach(list_rect.size(), profiles, &order, open_columns);
     advance_pane_scroll(ui, scroll_hit_rect, reach, doc, scroll);
-    let plan =
+    let mut plan =
         crate::column_list::plan_list_layout(list_rect, profiles, &order, open_columns, *scroll);
+    plan.examples = crate::column_list::showing_examples(ui.ctx());
     let mut tile_index = crate::column_list::TileIndex::new();
     let mut glyphs = Vec::with_capacity(profiles.len());
     let mut tile_indices = Vec::with_capacity(profiles.len());
@@ -29358,13 +29373,14 @@ fn draw_transposed_pane_group(
             let order = crate::column_order::ordered(&columns.profiles, sort);
             (columns, order)
         });
-        let plan = crate::column_list::plan_list_layout(
+        let mut plan = crate::column_list::plan_list_layout(
             grid_body,
             &columns.profiles,
             &order,
             open_columns,
             scroll,
         );
+        plan.examples = crate::column_list::showing_examples(ui.ctx());
         let (rehomed, placements) =
             list_rehomed_and_placements(&charts.doc, true, &columns.tile_indices, &plan);
         charts.doc.set_plot_placements(placements);
@@ -29508,6 +29524,7 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
         moments: column.moments.clone(),
         temporal: None,
         top: None,
+        example: None,
     }
 }
 
@@ -32277,6 +32294,7 @@ plot:
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         });
         col.invalid = 100;
         let fallback = fallback_profile(&col);
@@ -32398,6 +32416,7 @@ plot:
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
         assert_eq!(

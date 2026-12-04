@@ -349,6 +349,7 @@ mod tests {
             semantic: SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         }
     }
