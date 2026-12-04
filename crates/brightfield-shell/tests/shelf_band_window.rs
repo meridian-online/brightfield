@@ -567,21 +567,27 @@ fn assert_the_hero_gives_up_the_band_once(label: &str, with: &Window, without: &
     );
 }
 
-/// **AC3, with the grid transposed.** The rows pane is laid out as before and
-/// the page is composed at the same height with the band as without, in a
-/// window that is short, one that is as tall as the rows and one taller than
-/// them. The hero's own room is the one that gives up the band's 44, and it
-/// gives it up once.
+/// **AC3, with the grid transposed.** The rows pane is laid out as before, the
+/// rows' floor is the same with the band as without, and the page is the
+/// taller of that floor and the hero's room, in a window too short for the
+/// rows, one whose hero room straddles the floor and one taller than them. The
+/// hero's own room is the one that gives up the band's 44, and it gives it up
+/// once.
 ///
-/// The page's height is the taller of the rows' stack and the two panes' rooms,
-/// and the grid pane's room is the hero pane's, so the band takes nothing from
-/// it: a page floor that counted the band as added room would compose it 44
-/// taller in the window the rows leave room in. The hero's plot is read off the
+/// The floor is the rows' stack, which the band takes nothing from: a floor
+/// that counted the band as added room would compose the page 44 taller in the
+/// short window. Above the floor the page is the hero's room, so there it is
+/// the band's 44 shorter with the band, and in the straddling window it stops
+/// at the floor. Each window is checked to stand where it is meant to against
+/// the floor, so a change to the rows' height that moves the floor says so here
+/// rather than leaving a case untested. The hero's plot is read off the
 /// composed rects, because the view the pane hands the document stays whole
 /// when the room is taken from it twice.
 #[test]
 fn with_the_grid_transposed_the_rows_pane_and_the_page_are_as_before() {
-    for height in [900.0, 1500.0, 2200.0] {
+    // Where each window's hero room stands against the rows' floor: under it
+    // both with and without the band, either side of it, and over it both ways.
+    for (height, place) in [(900.0, "under"), (1150.0, "across"), (2200.0, "over")] {
         let mut with = Window::open_at(true, height);
         let mut without = Window::open_at(false, height);
         with.transpose();
@@ -605,10 +611,31 @@ fn with_the_grid_transposed_the_rows_pane_and_the_page_are_as_before() {
             without.app.canvas_panes().pane("grid"),
             "{height}: the grid pane is laid out as before"
         );
+        let floor = with.app.chart_doc().min_page_height();
         assert_eq!(
-            with.app.chart_doc().composed.height,
-            without.app.chart_doc().composed.height,
-            "{height}: the page is composed at the height it was"
+            floor,
+            without.app.chart_doc().min_page_height(),
+            "{height}: the band adds nothing to the rows' floor"
+        );
+        let (page_with, page_without) = (
+            f64::from(with.app.chart_doc().composed.height),
+            f64::from(without.app.chart_doc().composed.height),
+        );
+        let floor_f = f64::from(floor);
+        let placed = match place {
+            "under" => page_without <= floor_f,
+            "across" => floor_f < page_without && page_without - f64::from(BAND_HEIGHT) < floor_f,
+            _ => page_without - f64::from(BAND_HEIGHT) > floor_f,
+        };
+        assert!(
+            placed,
+            "{height}: the hero's room is no longer {place} the rows' floor of {floor} (the page \
+             is {page_without} without the band), so pick a window that is"
+        );
+        assert_eq!(
+            page_with,
+            (page_without - f64::from(BAND_HEIGHT)).max(f64::from(floor)),
+            "{height}: the page is the taller of the rows' floor and the hero's room"
         );
         assert_the_hero_gives_up_the_band_once(&format!("{height}, transposed"), &with, &without);
     }

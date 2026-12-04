@@ -4587,6 +4587,8 @@ impl<'a> Profiler<'a> {
         // whether it contributed the most-frequent-value cell.
         let mut dated: Vec<bool> = Vec::with_capacity(columns.len());
         let mut topped: Vec<bool> = Vec::with_capacity(columns.len());
+        // Per column: whether it contributed the example value cell.
+        let mut sampled: Vec<bool> = Vec::with_capacity(columns.len());
         // `Ok(())` — this column contributed a typing cell to the SELECT.
         // `Err(reason)` — the type source declined it, or there is none.
         let mut typed: Vec<Result<(), SemanticType>> = Vec::with_capacity(columns.len());
@@ -4645,6 +4647,17 @@ impl<'a> Profiler<'a> {
                 selects.push(format!("CAST(approx_top_k(\"{q}\", 10)[1] AS VARCHAR)"));
             }
             topped.push(t);
+            // One value from the column, for the column list to show in place
+            // of its sparkline. `any_value` keeps the first non-null value the
+            // scan reaches, one value of state whatever the column holds. It
+            // is asked of the types the bounds and the most frequent value
+            // are, which are the ones whose text cast cannot fail: a BLOB
+            // that is not UTF-8 would fail the whole pass.
+            let e = g || t;
+            if e {
+                selects.push(format!("CAST(any_value(\"{q}\") AS VARCHAR)"));
+            }
+            sampled.push(e);
             // The semantic pass rides HERE, in the aggregate that is already
             // being issued, rather than in a second scan beside it: FineType's
             // `ft_profile` is a true DuckDB aggregate, so one extra term per
@@ -4687,12 +4700,13 @@ impl<'a> Profiler<'a> {
         let row_count = profile::read_count(&batch, 0);
         let mut out = Vec::with_capacity(columns.len());
         let mut idx = 1usize;
-        for ((((((col, ty), &g), &m), &d), &t), asked) in columns
+        for (((((((col, ty), &g), &m), &d), &t), &e), asked) in columns
             .iter()
             .zip(gated.iter())
             .zip(momented.iter())
             .zip(dated.iter())
             .zip(topped.iter())
+            .zip(sampled.iter())
             .zip(typed)
         {
             let non_null = profile::read_count(&batch, idx);
@@ -4774,6 +4788,13 @@ impl<'a> Profiler<'a> {
             } else {
                 None
             };
+            let example = if e {
+                let cell = profile::read_text(&batch, idx);
+                idx += 1;
+                cell
+            } else {
+                None
+            };
             let semantic = match (asked, self.type_source) {
                 (Err(answer), _) => answer,
                 (Ok(()), None) => SemanticType::NotAsked,
@@ -4795,6 +4816,7 @@ impl<'a> Profiler<'a> {
                 moments,
                 temporal,
                 top,
+                example,
             });
         }
         let extras = (idx..idx + extra.len())
@@ -6406,6 +6428,33 @@ plot:
         assert_eq!(cols[1].top, Some("x:y".to_string()));
         assert_eq!(cols[2].top, None);
         assert!(cols[0].temporal.is_none());
+    }
+
+    /// Every scalar column states one of its values as text, skipping nulls,
+    /// whatever its type; an all-null column and a nested one state none.
+    #[test]
+    fn each_column_carries_an_example_value() {
+        let yaml = r#"
+data:
+  t: "SELECT * FROM (VALUES (NULL::VARCHAR, 3.5, DATE '2024-02-03', NULL::INTEGER, [1, 2]), ('kelp', 4.5, DATE '2024-05-06', NULL, [3])) AS x(v, d, day, n, l)"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: d
+    y: d
+"#;
+        let (spec, analysis) = parse_and_analyse(yaml);
+        let session = Engine::new()
+            .load_spec(spec, analysis, None)
+            .unwrap()
+            .session;
+        let profiles = session.profile_sources();
+        let cols = profiled_columns(&profiles[0].outcome);
+        assert_eq!(cols[0].example, Some("kelp".to_string()));
+        assert_eq!(cols[1].example, Some("3.5".to_string()));
+        assert_eq!(cols[2].example, Some("2024-02-03".to_string()));
+        assert_eq!(cols[3].example, None);
+        assert_eq!(cols[4].example, None);
     }
 
     /// Skewness is undefined for a NaN, an infinity or a magnitude past what

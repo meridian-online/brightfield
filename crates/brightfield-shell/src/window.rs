@@ -1920,6 +1920,74 @@ impl Boot {
         Ok(Self::of_opened_file(opened))
     }
 
+    /// The document of the own-files Protocol `protocol` of one source, `opened` being its
+    /// table's grid copy opened: [`Self::with_saved_chart`], with the Protocol and its source
+    /// file carried beside it for the window to take.
+    ///
+    /// # Errors
+    ///
+    /// A chart file that will not parse or load.
+    fn of_one_source(
+        opened: crate::data_file::OpenedFile,
+        protocol: crate::own_files::OwnProtocol,
+        refused: Option<PathBuf>,
+    ) -> Result<OneSourceRead, String> {
+        // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
+        let source_path = protocol
+            .sources
+            .tables
+            .first()
+            .map(|t| t.file.clone())
+            .unwrap_or_else(|| opened.protocol.data.clone());
+        Ok(OneSourceRead {
+            boot: Self::with_saved_chart(opened)?,
+            protocol,
+            source_path,
+            refused,
+        })
+    }
+
+    /// A new Protocol made in the Protocols folder of `paths`, what one gesture handed over, as
+    /// far as it goes without a window ([`crate::data_file::open_all`]): one table's document
+    /// with its dashboard drawn, or the Protocol of several for the model pane. A worker's open
+    /// runs it whole.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::data_file::open_all`], and a chart file that will not parse or load.
+    fn make_protocol_of(
+        paths: &[PathBuf],
+        runner: &crate::run::Runner,
+    ) -> Result<MadeRead, String> {
+        Ok(match crate::data_file::open_all(paths, runner)? {
+            crate::data_file::Opened::OneTable(opened, protocol) => {
+                let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
+                MadeRead::OneTable(
+                    Box::new(Self::of_one_source(opened, protocol, None)?),
+                    skipped,
+                )
+            }
+            crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
+        })
+    }
+
+    /// The own-files Protocol of one source in `dir` opened again where it is, as far as it goes
+    /// without a window: its Protocol run, which rereads the source file where it changed, its
+    /// table's grid copy written afresh and opened, and its saved chart drawn. A worker's open
+    /// runs it whole.
+    ///
+    /// # Errors
+    ///
+    /// The run, the grid copy or the saved chart failing, each with its reason.
+    fn reopen_one_source(
+        dir: &std::path::Path,
+        runner: &crate::run::Runner,
+    ) -> Result<OneSourceRead, String> {
+        let reopened = crate::own_files::reopen_one_source(dir, runner)?;
+        let opened = crate::data_file::open_one_table(&reopened.protocol)?;
+        Self::of_one_source(opened, reopened.protocol, reopened.refused)
+    }
+
     /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
     /// `panels/`) in place of its generated dashboard, when that file is there. `opened` is left as it was when the file is not there,
     /// and when it will not parse or load.
@@ -2969,14 +3037,68 @@ enum AfterOpen {
 const OPEN_PROTOCOL_BANNER: &str = "open-protocol";
 
 /// A saved Protocol's open under way on a worker: reading its data file, typing its columns and
-/// running its chart's marks, none of which the window waits for.
+/// running its chart's marks, or running a Protocol of the analyst's own files through arc, none
+/// of which the window waits for.
 struct OpeningProtocol {
     /// The path the open was asked for.
     path: String,
     telemetry: ProtocolOpenTelemetry,
     then: AfterOpen,
-    /// Where the opened document, or the reason there is none, arrives.
-    answer: std::sync::mpsc::Receiver<Result<Boot, String>>,
+    /// Where what the worker read, or the reason it could not, arrives.
+    answer: std::sync::mpsc::Receiver<OpenRead>,
+}
+
+/// The document of an own-files Protocol of one source, read and ready for the window to take
+/// ([`Boot::of_one_source`]).
+struct OneSourceRead {
+    boot: Boot,
+    protocol: crate::own_files::OwnProtocol,
+    /// The source file the Protocol reads, reported as the file opened.
+    source_path: PathBuf,
+    /// A step file the system refused while the Protocol ran, which the open passes over and
+    /// names ([`crate::own_files::Reopened`]).
+    refused: Option<PathBuf>,
+}
+
+/// A new Protocol made of what one gesture handed over, read and ready for the window to take
+/// ([`Boot::make_protocol_of`]).
+enum MadeRead {
+    /// One table, and the line naming what the open passed over, if it passed over anything.
+    OneTable(Box<OneSourceRead>, Option<String>),
+    /// Several tables, for the model pane.
+    Model(crate::own_files::OwnProtocol),
+}
+
+/// What a worker's open of a Protocol read, by the kind of Protocol it is: the part of the open
+/// that needs no window, done before the window takes it.
+enum OpenRead {
+    /// A saved Protocol read back as its document ([`Boot::open`]).
+    Saved(Result<Boot, String>),
+    /// A Protocol of the analyst's own files of one source in the folder named, run through arc, its table's grid
+    /// copy opened and its saved chart drawn over it.
+    OneSource(PathBuf, Result<OneSourceRead, String>),
+    /// A Protocol of the analyst's own files of several tables in the folder named, run through arc for the model its
+    /// folder holds, and the runner it ran with, which the model pane keeps.
+    Model(
+        PathBuf,
+        Result<crate::own_files::Reopened, String>,
+        crate::run::Runner,
+    ),
+    /// A new Protocol made in the Protocols folder of the paths named, and the runner it ran
+    /// with.
+    Made(Vec<PathBuf>, Result<MadeRead, String>, crate::run::Runner),
+}
+
+impl OpenRead {
+    /// Whether the read produced something to open.
+    fn is_ok(&self) -> bool {
+        match self {
+            Self::Made(_, read, _) => read.is_ok(),
+            Self::Saved(read) => read.is_ok(),
+            Self::OneSource(_, read) => read.is_ok(),
+            Self::Model(_, read, _) => read.is_ok(),
+        }
+    }
 }
 
 /// What a [`GrantAsk`] carries out once its folders are granted.
@@ -4388,6 +4510,10 @@ pub struct MeridianApp {
     /// once the runs land or at a second close or quit, is kept as a version first
     /// ([`Self::keep_what_changed_while_waiting`]).
     close_after_runs: bool,
+    /// The workers making a Protocol or running one through arc for an open, kept until they
+    /// finish, the dropped ones too: a close waits for them as it waits for a run, so the process
+    /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
+    open_writers: Vec<std::thread::JoinHandle<()>>,
     /// Whether the close question for a quit was answered Close without saving after it said the
     /// work could not be kept: the analyst chose to lose it, so a close during that quit's run
     /// wait that cannot keep the work either closes rather than ask again. Any other way out
@@ -5171,6 +5297,7 @@ impl MeridianApp {
             leaving_open_how: None,
             held_for_question: Vec::new(),
             close_after_runs: false,
+            open_writers: Vec::new(),
             unkept_accepted: false,
             open_queue: crate::open_queue::OpenQueue::default(),
             installed_extensions: None,
@@ -6315,6 +6442,9 @@ impl MeridianApp {
     /// shows. The rows are read as a preview reads a step's table: the data
     /// file loaded on a connection of its own, the condition kept as one more
     /// step, and that table profiled on a worker, under the preview's limits.
+    /// After a move to another node, the file loaded is the copy of that
+    /// node's rows the grid reads, under the casts its session read it
+    /// through ([`Self::moved_source`]).
     /// An answer is kept against the condition and the file, so returning to
     /// a condition already read reads nothing.
     ///
@@ -6343,12 +6473,19 @@ impl MeridianApp {
         if self.charts.doc.column_facts().is_empty() {
             return;
         }
-        // Only the file's own table is measured. After a move the grid reads
-        // a copy of another node's rows, and a model's join is held by no
-        // file: both keep their own figures.
+        // The rows the grid reads: the file's own table under the window's
+        // casts, or after a move the copy of the moved-to node's rows under
+        // the casts its session read them through. A model's join is held by
+        // no file, and keeps its own figures.
         let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
-        let own_table = !(self.has_moved() || in_join);
-        let Some(source) = self.typed_source(None).filter(|_| own_table) else {
+        let source = if in_join {
+            None
+        } else if self.has_moved() {
+            self.moved_source()
+        } else {
+            self.typed_source(None)
+        };
+        let Some(source) = source else {
             self.charts.doc.clear_grid_rows_facts();
             self.charts.grid_rows_profiles.stop_the_inspectors();
             return;
@@ -9251,10 +9388,19 @@ impl MeridianApp {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
                         // The door draws no document, so its navigator stub
-                        // has no selection to say — the bare square, as
-                        // before.
-                        door_strip =
-                            Some(chrome::rail_stub(ui, ui.max_rect(), collapse, mode, None));
+                        // has no selection to mark and no dot, but it still
+                        // names the rail it hides, with the word its open
+                        // strip reads.
+                        door_strip = Some(chrome::rail_stub(
+                            ui,
+                            ui.max_rect(),
+                            collapse,
+                            mode,
+                            Some(chrome::StubLabel {
+                                name: NAVIGATOR_DOOR_NAME.to_string(),
+                                selection: None,
+                            }),
+                        ));
                         return;
                     }
                     ui.set_min_width(ui.available_width());
@@ -9360,8 +9506,18 @@ impl MeridianApp {
                 .show(ui, |ui| {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
-                        rail_strip =
-                            Some(chrome::rail_stub(ui, ui.max_rect(), collapse, mode, None));
+                        // Named with the word the open strip reads, as the
+                        // dock's navigator stub is.
+                        rail_strip = Some(chrome::rail_stub(
+                            ui,
+                            ui.max_rect(),
+                            collapse,
+                            mode,
+                            Some(chrome::StubLabel {
+                                name: "Protocol".to_string(),
+                                selection: None,
+                            }),
+                        ));
                         return;
                     }
                     ui.set_min_width(ui.available_width());
@@ -9551,6 +9707,10 @@ impl MeridianApp {
             };
             let ledger_labels = self.pane_titles(ledger_panes);
             let navigator_labels = self.pane_titles(navigator_panes);
+            let navigator_stub_name = navigator_labels
+                .first()
+                .cloned()
+                .unwrap_or_else(|| NAVIGATOR_DOOR_NAME.to_string());
             let inspector_labels = self.pane_titles(inspector_panes);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
@@ -9973,15 +10133,21 @@ impl MeridianApp {
                 .show(ui, |ui| {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
-                        // A side rail collapses along its width, so what is left
-                        // is that measure of *width* — a stub with room for the
-                        // control that reopens it and none for a name. That is
-                        // still true here, and only here: the frames that
-                        // shaped this rail draw it open, so this stub passes no
-                        // label and stays bare. The inspector's own stub below
-                        // takes one.
-                        navigator_strip =
-                            Some(chrome::rail_stub(ui, ui.max_rect(), collapse, mode, None));
+                        // The stub names the rail it hides, with the title its
+                        // open strip reads, so a collapsed navigator does not
+                        // read as empty space. It marks no selection: the
+                        // spine's selected row is the canvas's own, and the
+                        // canvas already shows it.
+                        navigator_strip = Some(chrome::rail_stub(
+                            ui,
+                            ui.max_rect(),
+                            collapse,
+                            mode,
+                            Some(chrome::StubLabel {
+                                name: navigator_stub_name.clone(),
+                                selection: None,
+                            }),
+                        ));
                         return;
                     }
                     ui.set_min_width(ui.available_width());
@@ -10250,12 +10416,16 @@ impl MeridianApp {
                                     &mut charts.doc,
                                     &mut canvas_scroll,
                                 );
-                                let plan = crate::column_list::plan_list_layout(
+                                let mut plan = crate::column_list::plan_list_layout(
                                     rows_body,
                                     &columns.profiles,
                                     &order,
                                     open_columns,
                                     canvas_scroll,
+                                );
+                                plan.examples = crate::column_list::shows_examples_in(
+                                    ui.ctx(),
+                                    plan.heading_rect,
                                 );
                                 let (rehomed, placements) = list_rehomed_and_placements(
                                     &charts.doc,
@@ -11794,16 +11964,6 @@ impl MeridianApp {
         }
     }
 
-    /// Say in a toast why the canvas did not split though its needs are met:
-    /// it holds nothing a second pane could show. This is the split's own
-    /// refusal, not a declared need, so it is not anchored on the ribbon.
-    fn say_split_refused(&mut self, ctx: &egui::Context) {
-        self.toasts
-            .push(Toast::new(Severity::Info, SPLIT_NEEDS.to_owned()));
-        self.menu_said = Some(SPLIT_NEEDS.to_owned());
-        ctx.request_repaint();
-    }
-
     /// **Refuse a key whose command cannot act here**, saying why. True when
     /// `longname`'s declared needs are not met, and then its sentence is shown:
     /// under the command when the window drew it (on the ribbon's row, or Run
@@ -12548,8 +12708,17 @@ impl MeridianApp {
     /// panel holds the canvas, or the chart has no tiles to draw as the pair.
     #[must_use]
     pub fn split_partner(&self) -> Option<CanvasHolds> {
-        if !self.split_open
-            || self.tiles.is_some()
+        if !self.split_open {
+            return None;
+        }
+        self.split_partner_of(&self.canvas_holds)
+    }
+
+    /// The rows a split would pair with `holds` were the split open: what
+    /// [`Self::split_partner`] answers for the canvas, asked of what the
+    /// canvas would hold.
+    fn split_partner_of(&self, holds: &CanvasHolds) -> Option<CanvasHolds> {
+        if self.tiles.is_some()
             || self.model.as_ref().is_some_and(ModelDoc::shown)
             || self.model_behind_grid()
             || self.charts.doc.stacked_tiles().is_none()
@@ -12559,7 +12728,7 @@ impl MeridianApp {
         let model = &self.protocol.doc.model;
         // The chart the document holds: the held chart, or a draft, over the
         // held table.
-        match &self.canvas_holds {
+        match holds {
             CanvasHolds::Dashboard { node, table }
                 if model.held_chart() == Some(node) && model.table() == Some(table) =>
             {
@@ -12598,6 +12767,32 @@ impl MeridianApp {
             && self.charts.doc.is_live()
             && !self.model.as_ref().is_some_and(ModelDoc::shown)
             && !self.model_behind_grid()
+    }
+
+    /// **Whether Split would change the canvas**: a split pair to close, a
+    /// live standalone chart to show its rows beside, a table's grid with a
+    /// chart that reads it, or a chart whose rows the split would open. What
+    /// [`Self::split_canvas`] does, asked without doing it, so Split is greyed
+    /// with its sentence over the graph
+    /// (`the_protocol_palette_greys_split_over_the_graph_with_its_sentence`).
+    fn canvas_splits(&self) -> bool {
+        if self.standalone_chart_can_split() || self.split_partner().is_some() {
+            return true;
+        }
+        let opened = match &self.canvas_holds {
+            CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            } => match self.chart_reading(node) {
+                Some(chart) => CanvasHolds::Dashboard {
+                    node: chart,
+                    table: node.clone(),
+                },
+                None => return false,
+            },
+            holds => holds.clone(),
+        };
+        self.split_partner_of(&opened).is_some()
     }
 
     /// Whether a live standalone chart is currently split with its rows on the
@@ -12702,7 +12897,8 @@ impl MeridianApp {
 
     /// Split the canvas, or close the pane without focus, if the registry's
     /// `split-canvas` keystroke is down this frame. Gated exactly as
-    /// [`Self::home_key`] is. A split that cannot be made says why in a toast.
+    /// [`Self::home_key`] is. Where a split would change nothing the key is
+    /// refused with Split's sentence, as its greyed row says it.
     fn split_key(&mut self, ctx: &egui::Context) {
         if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
             return;
@@ -12711,13 +12907,7 @@ impl MeridianApp {
             && !self.refuse_key(ctx, SPLIT_CANVAS)
         {
             self.answered(SPLIT_CANVAS);
-            if matches!(
-                self.availability_of(SPLIT_CANVAS),
-                Some(brightfield_keys::Availability::Available)
-            ) && !self.split_canvas(ctx)
-            {
-                self.say_split_refused(ctx);
-            }
+            self.split_canvas(ctx);
         }
     }
 
@@ -14011,6 +14201,7 @@ impl MeridianApp {
             Condition::ChartOpens,
         );
         when(self.has_chart_to_rename(), Condition::ChartToRename);
+        when(self.canvas_splits(), Condition::CanvasSplits);
         let focused_table = focus.as_ref().and_then(|f| f.table());
         let node_run = focused_table
             .is_some_and(|node| self.held_protocol_dir().is_some() && protocol.node_has_run(node));
@@ -15567,7 +15758,7 @@ impl MeridianApp {
         // On the door the close is the app ending, which waits for a run the window started, as a
         // quit does, so the run keeps its record.
         if self.front_door_is_live() {
-            if self.run_outstanding() {
+            if self.work_outstanding() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.leave(ctx, Leaving::Quit);
                 ctx.request_repaint();
@@ -15787,7 +15978,7 @@ impl MeridianApp {
     /// (`a_second_quit_while_waiting_for_a_run_closes_now`), and keeps the
     /// work made during the wait as a version first.
     fn close_once_runs_land(&mut self, ctx: &egui::Context) {
-        if !self.run_outstanding() {
+        if !self.work_outstanding() {
             self.close_window(ctx);
             return;
         }
@@ -15903,7 +16094,15 @@ impl MeridianApp {
     /// saying why ([`Self::keep_what_changed_while_waiting`],
     /// `a_quit_whose_run_lands_keeps_yaml_typed_while_waiting`).
     fn close_when_runs_land(&mut self, ctx: &egui::Context) {
-        if !self.close_after_runs || self.run_outstanding() {
+        if !self.close_after_runs {
+            return;
+        }
+        if self.work_outstanding() {
+            // An open's worker wakes the window before its thread reads as finished, so the frame
+            // it wakes can still find it running: the window looks again until it has finished.
+            if self.open_writers.iter().any(|w| !w.is_finished()) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             return;
         }
         // The run landing is not the analyst asking to close over work that cannot be kept, so
@@ -17347,6 +17546,16 @@ impl MeridianApp {
                 chrome::NamedControl::labelled(*rect, crate::column_rows::heading_label(*field))
             }));
         }
+        if let Some(switch) = doc
+            .column_list_drawn
+            .as_ref()
+            .and_then(|list| list.example_switch)
+        {
+            controls.push(chrome::NamedControl::labelled(
+                switch,
+                crate::column_list::EXAMPLE_LABEL,
+            ));
+        }
         // The shelf band's cells sense a click, each named by the channel's
         // word it draws.
         if let Some(band) = &self.charts.shelf.drawn {
@@ -17510,15 +17719,6 @@ impl MeridianApp {
                 }
                 Request::Verb(verb) if verb.as_str() == SPLIT_CANVAS => {
                     taken = self.split_canvas(ctx);
-                    // Available but with nothing to split: say why, as the key does.
-                    if !taken
-                        && matches!(
-                            self.availability_of(SPLIT_CANVAS),
-                            Some(brightfield_keys::Availability::Available)
-                        )
-                    {
-                        self.say_split_refused(ctx);
-                    }
                 }
                 // reload-data is the window's verb for the same reason
                 // open-home is: the notice that raises it lives on the chart
@@ -19044,36 +19244,46 @@ impl MeridianApp {
         kind: OneSourceOpenKind,
     ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
-        // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
-        let source_path = protocol
-            .sources
-            .tables
-            .first()
-            .map(|t| t.file.clone())
-            .unwrap_or_else(|| opened.protocol.data.clone());
-        match Boot::with_saved_chart(opened) {
-            Ok(boot) => {
-                self.adopt_opened_boot(ctx, boot);
-                self.remember_own_protocol(&protocol.dir, true);
-                self.own_protocol = Some(protocol);
-                match kind {
-                    OneSourceOpenKind::New => {
-                        self.record_telemetry_file_opened(&source_path);
-                        self.record_telemetry_chart_made_current();
-                    }
-                    OneSourceOpenKind::Reopen => {
-                        self.record_telemetry_file_opened(&source_path);
-                        self.front_the_last_recorded_step();
-                    }
-                    OneSourceOpenKind::Reload => {}
-                }
-            }
+        match Boot::of_one_source(opened, protocol, None) {
+            Ok(read) => self.adopt_one_source_boot(ctx, read, kind),
             Err(e) => match kind {
                 OneSourceOpenKind::New => self.say_open_failed(ctx, &dir, e),
                 OneSourceOpenKind::Reopen | OneSourceOpenKind::Reload => {
                     self.say_protocol_open_failed(ctx, &dir, e);
                 }
             },
+        }
+    }
+
+    /// [`Self::adopt_one_source`] once its saved chart is drawn.
+    fn adopt_one_source_boot(
+        &mut self,
+        ctx: &egui::Context,
+        read: OneSourceRead,
+        kind: OneSourceOpenKind,
+    ) {
+        let OneSourceRead {
+            boot,
+            protocol,
+            source_path,
+            refused,
+        } = read;
+        self.adopt_opened_boot(ctx, boot);
+        self.remember_own_protocol(&protocol.dir, true);
+        self.own_protocol = Some(protocol);
+        match kind {
+            OneSourceOpenKind::New => {
+                self.record_telemetry_file_opened(&source_path);
+                self.record_telemetry_chart_made_current();
+            }
+            OneSourceOpenKind::Reopen => {
+                self.record_telemetry_file_opened(&source_path);
+                self.front_the_last_recorded_step();
+            }
+            OneSourceOpenKind::Reload => {}
+        }
+        if let Some(path) = refused {
+            self.note_refused_step_file(path);
         }
     }
 
@@ -19150,12 +19360,21 @@ impl MeridianApp {
         runner: &crate::run::Runner,
         telemetry: ProtocolOpenTelemetry,
     ) {
-        let opened = crate::own_files::reopen_one_source(dir, runner).and_then(|reopened| {
-            crate::data_file::open_one_table(&reopened.protocol)
-                .map(|opened| (opened, reopened.protocol, reopened.refused))
-        });
-        match opened {
-            Ok((opened, protocol, refused)) => {
+        let read = Boot::reopen_one_source(dir, runner);
+        self.land_one_source(ctx, dir, read, telemetry);
+    }
+
+    /// Take the own-files Protocol of one source in `dir` that [`Boot::reopen_one_source`] read,
+    /// on whichever thread, or say why it did not open.
+    fn land_one_source(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        read: Result<OneSourceRead, String>,
+        telemetry: ProtocolOpenTelemetry,
+    ) {
+        match read {
+            Ok(read) => {
                 let kind = match telemetry {
                     ProtocolOpenTelemetry::User(how) => {
                         self.telemetry_open_how = how;
@@ -19163,10 +19382,7 @@ impl MeridianApp {
                     }
                     ProtocolOpenTelemetry::Internal => OneSourceOpenKind::Reload,
                 };
-                self.adopt_one_source(ctx, opened, protocol, kind);
-                if let Some(path) = refused {
-                    self.note_refused_step_file(path);
-                }
+                self.adopt_one_source_boot(ctx, read, kind);
             }
             Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
         }
@@ -19359,13 +19575,62 @@ impl MeridianApp {
             );
             return;
         };
-        match crate::data_file::open_all(paths, &runner) {
-            Ok(crate::data_file::Opened::OneTable(opened, protocol)) => {
+        self.make_protocol_of(ctx, paths.to_vec(), runner);
+    }
+
+    /// Make a new Protocol of `paths`, what one gesture handed over, and open it: on a worker when
+    /// this window opens there and holds no unsaved work, since making it runs the Protocol
+    /// through arc and profiles each table, which holds the window for seconds on a larger file.
+    fn make_protocol_of(
+        &mut self,
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+        runner: crate::run::Runner,
+    ) {
+        if self.opens_on_a_worker && !self.carries_unsaved_mark() {
+            let Some(first) = paths.first() else {
+                return;
+            };
+            let first = first.to_string_lossy().into_owned();
+            let how = self.telemetry_open_how;
+            let read = Box::new(move || {
+                let read = Boot::make_protocol_of(&paths, &runner);
+                OpenRead::Made(paths, read, runner)
+            });
+            self.begin_opening(
+                ctx,
+                &first,
+                read,
+                true,
+                ProtocolOpenTelemetry::User(how),
+                AfterOpen::Nothing,
+            );
+            return;
+        }
+        let read = Boot::make_protocol_of(&paths, &runner);
+        self.land_made(ctx, &paths, read, runner);
+    }
+
+    /// Take the Protocol [`Boot::make_protocol_of`] made of `paths`, on whichever thread, into
+    /// the window: one table on its grid and dashboard, several into the model pane. Or say why
+    /// it was not made.
+    fn land_made(
+        &mut self,
+        ctx: &egui::Context,
+        paths: &[PathBuf],
+        read: Result<MadeRead, String>,
+        runner: crate::run::Runner,
+    ) {
+        let [first, rest @ ..] = paths else {
+            return;
+        };
+        match read {
+            Ok(MadeRead::OneTable(read, skipped)) => {
+                self.adopt_one_source_boot(ctx, *read, OneSourceOpenKind::New);
                 // The model pane names what an open passed over; one table has no pane, so a
-                // banner says it instead, or a file handed over with the table would go unmentioned.
-                let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::New);
-                if let Some(line) = skipped {
+                // banner says it instead, or a file handed over with the table would go
+                // unmentioned.
+                if let Some(line) = skipped.filter(|_| !rest.is_empty()) {
                     self.notifications.raise(
                         Notification::new(
                             NotificationId::new("open-skipped"),
@@ -19376,10 +19641,31 @@ impl MeridianApp {
                     );
                 }
             }
-            Ok(crate::data_file::Opened::Model(protocol)) => {
+            Ok(MadeRead::Model(protocol)) => {
                 self.open_model_pane(ctx, protocol, runner, true);
+                // A folder whose tables dovetail proposes joins between opens the browser on its
+                // canvas, by every way in, so its joins are accepted before the analyst works on
+                // the model; a workbook or database opens on the model.
+                if rest.is_empty() && first.is_dir() {
+                    self.offer_folder_joins(ctx, first);
+                }
             }
-            Err(e) => self.say_open_failed(ctx, &first.to_string_lossy(), e),
+            // A database that needs a file beside it, such as its write-ahead log, asks for its
+            // folder in the managed edition, and opens once that is granted.
+            Err(e) => match crate::ask_grant::database_needs_folder(first, &e)
+                .filter(|_| rest.is_empty())
+            {
+                Some(folder) => {
+                    let how = self.telemetry_open_how;
+                    self.hold_for_grants(
+                        ctx,
+                        vec![folder],
+                        crate::ask_grant::why_open,
+                        GrantThen::Paths(vec![first.clone()], how),
+                    );
+                }
+                None => self.say_open_failed(ctx, &first.to_string_lossy(), e),
+            },
         }
     }
 
@@ -19580,9 +19866,9 @@ impl MeridianApp {
         self.leave_open(ctx, request, how);
     }
 
-    /// [`Self::open_path`] without the wait for a frame. Like a flat file's open it runs on the
-    /// calling thread, so a folder or workbook holds the window for as long as its tables take to
-    /// load and profile.
+    /// [`Self::open_path`] without the wait for a frame. Making a new Protocol of data runs on a
+    /// worker when the window opens there and holds no unsaved work ([`Self::make_protocol_of`]),
+    /// and on the calling thread otherwise.
     ///
     /// A Protocol directory, or a file in one, opens where it is ([`Self::open_protocol_path`]).
     /// Anything else is data, and a new Protocol is made of it in the Protocols folder: one table
@@ -19625,34 +19911,7 @@ impl MeridianApp {
                     );
                     return;
                 };
-                match crate::data_file::open_any(&path, &runner) {
-                    Ok(crate::data_file::Opened::OneTable(opened, protocol)) => {
-                        self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::New);
-                    }
-                    Ok(crate::data_file::Opened::Model(protocol)) => {
-                        self.open_model_pane(ctx, protocol, runner, true);
-                        // A folder whose tables dovetail proposes joins between opens the browser
-                        // on its canvas, by every way in, so its joins are accepted before the
-                        // analyst works on the model; a workbook or database opens on the model.
-                        if path.is_dir() {
-                            self.offer_folder_joins(ctx, &path);
-                        }
-                    }
-                    // A database that needs a file beside it, such as its write-ahead log, asks
-                    // for its folder in the managed edition, and opens once that is granted.
-                    Err(e) => match crate::ask_grant::database_needs_folder(&path, &e) {
-                        Some(folder) => {
-                            let how = self.telemetry_open_how;
-                            self.hold_for_grants(
-                                ctx,
-                                vec![folder],
-                                crate::ask_grant::why_open,
-                                GrantThen::Paths(vec![path.clone()], how),
-                            );
-                        }
-                        None => self.say_open_failed(ctx, chosen, e),
-                    },
-                }
+                self.make_protocol_of(ctx, vec![path], runner);
             }
         }
     }
@@ -21486,7 +21745,21 @@ impl MeridianApp {
         runner: crate::run::Runner,
         telemetry: ProtocolOpenTelemetry,
     ) {
-        match crate::own_files::reopen(dir, &runner) {
+        let read = crate::own_files::reopen(dir, &runner);
+        self.land_model_pane(ctx, dir, read, runner, telemetry);
+    }
+
+    /// Take the own-files Protocol in `dir` that [`crate::own_files::reopen`] ran, on whichever
+    /// thread, into the model pane, or say why it did not open.
+    fn land_model_pane(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &std::path::Path,
+        read: Result<crate::own_files::Reopened, String>,
+        runner: crate::run::Runner,
+        telemetry: ProtocolOpenTelemetry,
+    ) {
+        match read {
             Ok(crate::own_files::Reopened { protocol, refused }) => {
                 let record_open = match telemetry {
                     ProtocolOpenTelemetry::User(how) => {
@@ -23727,6 +24000,16 @@ impl MeridianApp {
         !self.running.is_empty()
     }
 
+    /// Whether a close waits: a run this window started has yet to land
+    /// ([`Self::run_outstanding`]), or a worker is still making a Protocol or running one
+    /// through arc for an open, whether or not the window still wants what it opens. Ending the
+    /// process under such a worker would leave a Protocol half made in the Protocols folder, or
+    /// a run half written.
+    #[must_use]
+    pub fn work_outstanding(&self) -> bool {
+        self.run_outstanding() || self.open_writers.iter().any(|w| !w.is_finished())
+    }
+
     /// How far the run under way for the document open now has got, read from the live stream
     /// `arc` writes beside its record; `None` while no run of it is under way.
     ///
@@ -24402,7 +24685,9 @@ impl MeridianApp {
     /// whether the open is under way there: the caller then leaves what it does after an open to
     /// `then`, which [`Self::poll_opening`] carries out once the open lands. Everything decided
     /// before that read is decided here, on the calling thread: grants, trust, a move in the
-    /// Finder, and a Protocol of the analyst's own files, which opens before this returns.
+    /// Finder. A Protocol of the analyst's own files runs through arc on the worker too, and opens
+    /// before this returns only when no worker is used: no `then`, the worker off, or unsaved
+    /// work held.
     fn open_protocol_path_then(
         &mut self,
         ctx: &egui::Context,
@@ -24475,62 +24760,80 @@ impl MeridianApp {
             self.adopt_empty_protocol(ctx, protocol, said);
             return false;
         }
-        // An own-files Protocol opens into the model pane over the model its folder holds.
-        if let Some(dir) = crate::own_files::own_protocol_dir(std::path::Path::new(path)) {
-            match self.runner.clone().or_else(crate::run::Runner::this_binary) {
-                Some(runner) => self.reopen_model_pane(ctx, &dir, runner, telemetry),
-                None => self.say_protocol_open_failed(
-                    ctx,
-                    path,
-                    "no runner to run its Protocol with".to_string(),
-                ),
-            }
-            return false;
-        }
-        // An own-files Protocol of one source opens on its table's grid and dashboard.
-        if let Some(dir) = crate::own_files::one_source_protocol_dir(std::path::Path::new(path)) {
-            match self.runner.clone().or_else(crate::run::Runner::this_binary) {
-                Some(runner) => self.reopen_one_source(ctx, &dir, &runner, telemetry),
-                None => self.say_protocol_open_failed(
-                    ctx,
-                    path,
-                    "no runner to run its Protocol with".to_string(),
-                ),
-            }
-            return false;
-        }
-        let flow = self.protocol.doc.model.flow();
         // An open over unsaved work is one the analyst has just agreed to, by the close question,
         // and it replaces that work in this frame: on a worker, an edit made while it read would
         // be replaced with it, unasked and unkept. So a worker's open begins over saved work, and
         // unsaved work it lands over was made since ([`Self::poll_opening`]).
-        if let Some(then) = then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark())
-        {
-            self.begin_opening(ctx, path, flow, telemetry, then);
-            return true;
+        let then = then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark());
+        // An own-files Protocol opens into the model pane over the model its folder holds, or, of
+        // one source, on its table's grid and dashboard. Either runs its Protocol through arc
+        // first, which reads every source file again.
+        let own = crate::own_files::own_protocol_dir(named)
+            .map(|dir| (dir, false))
+            .or_else(|| crate::own_files::one_source_protocol_dir(named).map(|dir| (dir, true)));
+        if let Some((dir, one_source)) = own {
+            let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
+                self.say_protocol_open_failed(
+                    ctx,
+                    path,
+                    "no runner to run its Protocol with".to_string(),
+                );
+                return false;
+            };
+            let Some(then) = then else {
+                if one_source {
+                    self.reopen_one_source(ctx, &dir, &runner, telemetry);
+                } else {
+                    self.reopen_model_pane(ctx, &dir, runner, telemetry);
+                }
+                return false;
+            };
+            let read: Box<dyn FnOnce() -> OpenRead + Send> = if one_source {
+                Box::new(move || {
+                    let read = Boot::reopen_one_source(&dir, &runner);
+                    OpenRead::OneSource(dir, read)
+                })
+            } else {
+                Box::new(move || {
+                    let read = crate::own_files::reopen(&dir, &runner);
+                    OpenRead::Model(dir, read, runner)
+                })
+            };
+            return self.begin_opening(ctx, path, read, true, telemetry, then);
+        }
+        let flow = self.protocol.doc.model.flow();
+        if let Some(then) = then {
+            let asked = path.to_string();
+            let read = Box::new(move || OpenRead::Saved(Boot::open(&asked, flow, None)));
+            return self.begin_opening(ctx, path, read, false, telemetry, then);
         }
         let opened = Boot::open(path, flow, None);
         self.land_protocol_open(ctx, path, telemetry, opened);
         false
     }
 
-    /// Start `path`'s open on a worker and say so in a banner. An open already under way is
-    /// dropped for this one, the last asked for.
+    /// Start `path`'s open on a worker, `read` being the part of it that needs no window, and say
+    /// so in a banner. An open already under way is dropped for this one, the last asked for.
+    /// Answers whether the open is under way there: with no thread to run it on, it opens here
+    /// before this returns.
     fn begin_opening(
         &mut self,
         ctx: &egui::Context,
         path: &str,
-        flow: Flow,
+        read: Box<dyn FnOnce() -> OpenRead + Send>,
+        writes: bool,
         telemetry: ProtocolOpenTelemetry,
         then: AfterOpen,
-    ) {
+    ) -> bool {
         // An open this one replaces says nothing of the files handed over with it.
         if let Some(replaced) = self.opening.take().filter(|o| o.path != path) {
             self.forget_rest_of_open(&replaced.path);
         }
         let (send, answer) = std::sync::mpsc::channel();
         let wake = ctx.clone();
-        let asked = path.to_string();
+        // Taken back from the worker when no thread could be made for it, to run here.
+        let read = std::sync::Arc::new(std::sync::Mutex::new(Some(read)));
+        let on_the_worker = std::sync::Arc::clone(&read);
         let spawned = std::thread::Builder::new()
             .name("open-protocol".to_string())
             .spawn(move || {
@@ -24543,15 +24846,30 @@ impl MeridianApp {
                     }
                 }
                 let _wake = Wake(wake);
+                // Declared after the guard so it drops first: the frame the guard wakes finds
+                // the channel closed, and reports a panic then rather than at the next input.
+                let send = send;
+                let read = on_the_worker.lock().ok().and_then(|mut read| read.take());
                 // A window that moved on has dropped the receiver, and the document with it.
-                let _ = send.send(Boot::open(&asked, flow, None));
+                if let Some(read) = read {
+                    let _ = send.send(read());
+                }
             });
-        if let Err(e) = spawned {
-            // No thread to open on: it opens here, as it did before there was one.
-            eprintln!("warning: {path}: opening on the window's thread: {e}");
-            let opened = Boot::open(path, flow, None);
-            self.land_opened(ctx, path, telemetry, opened, then);
-            return;
+        let worker = match spawned {
+            Ok(worker) => worker,
+            Err(e) => {
+                // No thread to open on: it opens here, as it did before there was one.
+                eprintln!("warning: {path}: opening on the window's thread: {e}");
+                let read = read.lock().ok().and_then(|mut read| read.take());
+                if let Some(read) = read {
+                    self.land_opened(ctx, path, telemetry, read(), then);
+                }
+                return false;
+            }
+        };
+        self.open_writers.retain(|w| !w.is_finished());
+        if writes {
+            self.open_writers.push(worker);
         }
         let name = crate::open_queue::route(std::path::Path::new(path));
         let name = match &name {
@@ -24575,6 +24893,7 @@ impl MeridianApp {
             answer,
         });
         ctx.request_repaint();
+        true
     }
 
     /// Take the Protocol a worker has finished opening, if it has: called at the head of
@@ -24592,7 +24911,7 @@ impl MeridianApp {
             Ok(opened) => opened,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                Err("the open stopped before it finished".to_string())
+                OpenRead::Saved(Err("the open stopped before it finished".to_string()))
             }
         };
         let Some(OpeningProtocol {
@@ -24613,8 +24932,17 @@ impl MeridianApp {
             };
             // Asked for by its folder, as what was handed over with it is kept
             // ([`Self::rest_not_opened`]), so an open the analyst turns down forgets that too.
-            let asked = match crate::open_queue::route(std::path::Path::new(&path)) {
-                crate::open_queue::Route::Existing(dir) => dir,
+            let asked = match (
+                &opened,
+                crate::open_queue::route(std::path::Path::new(&path)),
+            ) {
+                // A Protocol made while it read is in the Protocols folder now, and is asked for
+                // by its folder, so agreeing opens it rather than making another.
+                (OpenRead::Made(_, Ok(MadeRead::OneTable(read, _)), _), _) => {
+                    read.protocol.dir.clone()
+                }
+                (OpenRead::Made(_, Ok(MadeRead::Model(protocol)), _), _) => protocol.dir.clone(),
+                (_, crate::open_queue::Route::Existing(dir)) => dir,
                 _ => PathBuf::from(path),
             };
             // Taken as a request made now is: asked about over the unsaved work, held behind a
@@ -24636,12 +24964,34 @@ impl MeridianApp {
         ctx: &egui::Context,
         path: &str,
         telemetry: ProtocolOpenTelemetry,
-        opened: Result<Boot, String>,
+        opened: OpenRead,
         then: AfterOpen,
     ) {
         let report_only = self.grant_report_only;
         self.grant_report_only = report_only || then == AfterOpen::Launch;
-        self.land_protocol_open(ctx, path, telemetry, opened);
+        match opened {
+            OpenRead::Saved(opened) => self.land_protocol_open(ctx, path, telemetry, opened),
+            // These say a failure under a banner of their own, so the one saying the Protocol is
+            // opening goes first.
+            OpenRead::OneSource(dir, read) => {
+                self.notifications
+                    .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+                self.land_one_source(ctx, &dir, read, telemetry);
+            }
+            OpenRead::Model(dir, read, runner) => {
+                self.notifications
+                    .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+                self.land_model_pane(ctx, &dir, read, runner, telemetry);
+            }
+            OpenRead::Made(paths, read, runner) => {
+                self.notifications
+                    .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+                if let ProtocolOpenTelemetry::User(how) = telemetry {
+                    self.telemetry_open_how = how;
+                }
+                self.land_made(ctx, &paths, read, runner);
+            }
+        }
         self.grant_report_only = report_only;
         self.after_open(ctx, path, then);
     }
@@ -26621,16 +26971,18 @@ fn load_saved_chart(
             _ => None,
         })
         .collect();
-    let mut live =
-        crate::pipeline::LiveDashboard::load_parsed(parsed, Some(name), base.as_deref())?;
-    live.set_names_charts(resolved.names_charts);
     // A chart's marks each query its sources, and so does each frame's row count once it is
     // drawn. Over a view on the file each of those statements reads and parses the file
     // again, so a small file is read once into the session before the first mark runs, as the
     // generated dashboard's is (`crate::data_file`'s module header has the measurement). A copy
-    // DuckDB refuses leaves the view, and the chart draws off the file as it did.
+    // DuckDB refuses leaves the view, and the chart draws off the file as it did. The count
+    // that decides whether a row-level mark is drawn from a sample is a statement per such mark
+    // too, so the chart is loaded unsampled and its sample decided once the copies are made.
+    let mut loaded =
+        crate::pipeline::LiveDashboard::load_parsed_unsampled(parsed, Some(name), base.as_deref())?;
     for source in &small {
-        if let Err(e) = live.materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES)
+        if let Err(e) =
+            loaded.materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES)
         {
             eprintln!(
                 "warning: {}: drawing from the file directly, because {source} could not be \
@@ -26639,6 +26991,8 @@ fn load_saved_chart(
             );
         }
     }
+    let mut live = loaded.sampled();
+    live.set_names_charts(resolved.names_charts);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.
@@ -27039,6 +27393,8 @@ impl CanvasHeader<'_> {
 
 /// What `split-canvas` says when the canvas holds nothing it can split: the
 /// split pairs a chart with the rows it reads, and neither is on the canvas.
+/// It is the sentence Split's declared need says, greyed on the palette and
+/// the menus and said by a refused key.
 pub const SPLIT_NEEDS: &str = "Split needs a table and the chart that reads it on the canvas.";
 
 /// One pane of the canvas's pane group, as it was drawn.
@@ -27584,13 +27940,14 @@ fn draw_side_list_in_rows_pane(
         open_columns,
     );
     advance_pane_scroll(ui, config.side_rect, reach, &mut charts.doc, side_scroll);
-    let plan = crate::column_list::plan_list_layout(
+    let mut plan = crate::column_list::plan_list_layout(
         list_area,
         &columns.profiles,
         &order,
         open_columns,
         *side_scroll,
     );
+    plan.examples = crate::column_list::shows_examples_in(ui.ctx(), plan.heading_rect);
     let (rehomed, placements) =
         list_rehomed_and_placements(&charts.doc, config.has_hero, &columns.tile_indices, &plan);
     charts.doc.set_plot_placements(placements);
@@ -28198,7 +28555,9 @@ fn build_list_placements(
                 .flatten()
                 .map(|r| (r, crate::pipeline::PlotAppearance::Full))
         } else {
-            item.line_visible
+            // While the list shows example values, a closed line's sparkline
+            // slot holds text, so its tile is placed nowhere.
+            (item.line_visible && !plan.examples)
                 .then_some((item.slots.spark, crate::pipeline::PlotAppearance::Sparkline))
         };
         if let Some((target_rect, appearance)) =
@@ -28476,8 +28835,9 @@ fn draw_preview_column_list(
     let reach =
         crate::column_list::list_scroll_reach(list_rect.size(), profiles, &order, open_columns);
     advance_pane_scroll(ui, scroll_hit_rect, reach, doc, scroll);
-    let plan =
+    let mut plan =
         crate::column_list::plan_list_layout(list_rect, profiles, &order, open_columns, *scroll);
+    plan.examples = crate::column_list::shows_examples_in(ui.ctx(), plan.heading_rect);
     let mut tile_index = crate::column_list::TileIndex::new();
     let mut glyphs = Vec::with_capacity(profiles.len());
     let mut tile_indices = Vec::with_capacity(profiles.len());
@@ -29102,13 +29462,14 @@ fn draw_transposed_pane_group(
             let order = crate::column_order::ordered(&columns.profiles, sort);
             (columns, order)
         });
-        let plan = crate::column_list::plan_list_layout(
+        let mut plan = crate::column_list::plan_list_layout(
             grid_body,
             &columns.profiles,
             &order,
             open_columns,
             scroll,
         );
+        plan.examples = crate::column_list::shows_examples_in(ui.ctx(), plan.heading_rect);
         let (rehomed, placements) =
             list_rehomed_and_placements(&charts.doc, true, &columns.tile_indices, &plan);
         charts.doc.set_plot_placements(placements);
@@ -29252,6 +29613,7 @@ fn fallback_profile(column: &crate::one_step::ColumnFacts) -> brightfield_engine
         moments: column.moments.clone(),
         temporal: None,
         top: None,
+        example: None,
     }
 }
 
@@ -32021,6 +32383,7 @@ plot:
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         });
         col.invalid = 100;
         let fallback = fallback_profile(&col);
@@ -32142,6 +32505,7 @@ plot:
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         let normal = prepare_column_meta(&email_profile, None, None, Some(&catalogue));
         assert_eq!(

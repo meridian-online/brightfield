@@ -202,6 +202,17 @@ pub fn isolated_ci(
             command.env_remove(&key);
         }
     }
+    // Last, once nothing above can refuse the run, so a caller that retries
+    // (the nightly, without open-analytics) sets the times once; and before
+    // anything builds into the lane's target, so its DuckDB build is reused
+    // when the tree's vendored libduckdb-sys is the one it was made from.
+    match crate::duckdb_times::settle(tree, lane_dir) {
+        Ok(settled) => eprintln!("cargo xtask: {}", settled.line()),
+        Err(e) => eprintln!(
+            "cargo xtask: could not set the times of {}, so the run may compile DuckDB: {e}",
+            crate::duckdb_times::VENDORED
+        ),
+    }
     Ok(command)
 }
 

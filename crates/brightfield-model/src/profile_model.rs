@@ -137,6 +137,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         }
     }
 

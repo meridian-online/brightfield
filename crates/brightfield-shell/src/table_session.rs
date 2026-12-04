@@ -735,8 +735,16 @@ fn load_live_dashboard(
     profiles: &[ColumnProfile],
     columns: &[ColumnFacts],
 ) -> Result<(LiveDashboard, Composed), String> {
-    let mut live =
-        LiveDashboard::load_str(spec, None).map_err(|e| format!("{}: {e}", snapshot.display()))?;
+    // Loaded unsampled, so the count that decides a sample reads the copy below and not the file.
+    let mut loaded = LiveDashboard::load_str_unsampled(spec, None)
+        .map_err(|e| format!("{}: {e}", snapshot.display()))?;
+    let bytes = std::fs::metadata(snapshot)
+        .map(|meta| meta.len())
+        .unwrap_or(u64::MAX);
+    if bytes <= crate::data_file::MATERIALISE_UNDER_BYTES {
+        let _ = loaded.materialise_source(SOURCE, MATERIALISE_BUDGET_BYTES);
+    }
+    let mut live = loaded.sampled();
     live.set_region_columns(
         profiles
             .iter()
@@ -747,12 +755,6 @@ fn load_live_dashboard(
             })
             .collect(),
     );
-    let bytes = std::fs::metadata(snapshot)
-        .map(|meta| meta.len())
-        .unwrap_or(u64::MAX);
-    if bytes <= crate::data_file::MATERIALISE_UNDER_BYTES {
-        let _ = live.materialise_source(SOURCE, MATERIALISE_BUDGET_BYTES);
-    }
     let composed = live
         .present()
         .map_err(|e| format!("{}: {e}", snapshot.display()))?;

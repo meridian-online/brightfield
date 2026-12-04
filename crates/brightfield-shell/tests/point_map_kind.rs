@@ -104,6 +104,7 @@ fn column(name: &str, type_name: &str, distinct: u64) -> ColumnProfile {
         semantic: brightfield_engine::SemanticType::NotAsked,
         temporal: None,
         top: None,
+        example: None,
         moments: None,
     }
 }

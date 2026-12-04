@@ -5551,7 +5551,12 @@ impl ChartDoc {
         if !live.regions_mut().poll() {
             return false;
         }
-        // Served from the batches already held: only the overlay is new.
+        // Only the overlay is new, so it is drawn over the page already held
+        // rather than the page being composed again on this thread.
+        if live.reink(&mut self.composed) {
+            self.canvas.invalidate();
+            return true;
+        }
         match live.present() {
             Ok(composed) => {
                 self.composed = composed;
@@ -5707,6 +5712,13 @@ impl ChartDoc {
     /// scrolled. See [`crate::dashboard::row_stack_extent`].
     pub fn set_min_page_height(&mut self, height: f32) {
         self.min_page_height = height;
+    }
+
+    /// The floor [`Self::set_min_page_height`] last set: the page is composed
+    /// at the taller of this and the room it is offered.
+    #[must_use]
+    pub const fn min_page_height(&self) -> f32 {
+        self.min_page_height
     }
 
     /// Hold each column tile at `height` during layout when `Some`, or restore
@@ -7288,6 +7300,7 @@ vconcat:
                 semantic: brightfield_engine::SemanticType::NotAsked,
                 temporal: None,
                 top: None,
+                example: None,
                 moments: None,
             },
         )];

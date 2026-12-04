@@ -49,6 +49,7 @@ pub fn column(name: &str, type_name: &str) -> ColumnProfile {
         semantic: SemanticType::NotAsked,
         temporal: None,
         top: None,
+        example: None,
         moments: None,
     }
 }

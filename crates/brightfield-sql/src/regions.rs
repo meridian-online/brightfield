@@ -185,10 +185,11 @@ pub mod label_kind {
 /// How many equal-width bins span a number column's range in the view, for the
 /// histogram the rest of the view's quartiles are read from. Each bin carries
 /// its count and the least and greatest value in it, so a quartile read off
-/// the histogram always lies between two values of its bin that the rows
-/// hold, and is exact when that bin holds at most two values. A bin's width
-/// only decides which values share it: one outlier widens every bin, but the
-/// interpolation stays inside the values each bin holds. The summary stays at
+/// the histogram always lies between two values the rows hold (within one
+/// bin, or between one bin's greatest and the next one's least), and is exact
+/// where the bins it falls in hold at most two values. A bin's width only
+/// decides which values share it: one outlier widens every bin, but the
+/// estimate still lies between values the rows hold. The summary stays at
 /// most this many bins per region per number column, however many rows the
 /// view holds.
 pub const NUMBER_BINS: u32 = 1024;

@@ -1366,6 +1366,7 @@ mod tests {
             semantic: brightfield_engine::SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         }
     }
@@ -1493,6 +1494,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         let facts = facts_of_column(&profile);
         assert_eq!(facts.label, None);

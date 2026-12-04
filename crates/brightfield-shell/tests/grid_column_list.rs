@@ -947,6 +947,116 @@ fn a_text_column_shows_its_top_value_and_distinct_count() {
 }
 
 #[test]
+fn the_example_switch_shows_a_value_in_place_of_each_sparkline() {
+    let dir = TempDir::new("example-values");
+    let csv = dir.0.join("shore.csv");
+    let mut text = String::from("measure_a,measure_b,place,one_value\n");
+    for i in 0..40 {
+        let a = 1.5 + f64::from(i);
+        let b = 100.0 + f64::from(i * 2);
+        // The first row's place is empty, so its example is the first value
+        // the scan reaches after it.
+        let place = match i {
+            0 => "",
+            1 => "harbour",
+            _ if i % 2 == 0 => "cliff",
+            _ => "marsh",
+        };
+        text.push_str(&format!("{a:.1},{b:.1},{place},42\n"));
+    }
+    std::fs::write(&csv, text).expect("shore csv writes");
+
+    let mut live = Live::open_path(&csv, TRANSPOSED_SCREEN);
+    live.throw(GridLayout::List);
+    assert!(!live.list().examples, "a list opens on its sparklines");
+    assert!(live.list().tiles_drawn.iter().any(|c| c == "measure_a"));
+    let switch = live
+        .list()
+        .example_switch
+        .expect("a wide list draws the example switch");
+    let strip_end = live.line_of("measure_a").line_rect.right();
+    assert!(
+        switch.right() <= strip_end
+            && live
+                .list()
+                .heading
+                .headings
+                .iter()
+                .all(|(_, r)| r.right() <= switch.left()),
+        "the switch stands clear of the sort fields at the strip's end"
+    );
+
+    live.click(switch.center());
+    let list = live.list().clone();
+    assert!(list.examples, "the switch turns examples on");
+    assert!(
+        list.tiles_drawn.is_empty(),
+        "no sparkline is drawn while examples show: {:?}",
+        list.tiles_drawn
+    );
+    let plot = live.plot_index_of("measure_a");
+    assert_eq!(
+        live.doc().rehomed_plots.get(plot).copied().flatten(),
+        None,
+        "measure_a's tile is not placed in its line"
+    );
+    let a = live.line_of("measure_a");
+    let place = live.line_of("place");
+    let one = live.line_of("one_value");
+    assert_eq!(a.example.as_deref(), Some("1.5"));
+    assert_eq!(place.example.as_deref(), Some("harbour"));
+    // A column with no tile still has a value to show.
+    assert_eq!(one.example.as_deref(), Some("42"));
+
+    let shapes = live.run_shapes(vec![Vec::new()]);
+    let mut painted = Vec::new();
+    for s in &shapes {
+        collect_texts(&s.shape, &mut painted);
+    }
+    for line in [&a, &place, &one] {
+        let value = line.example.as_deref().expect("example");
+        assert!(
+            painted
+                .iter()
+                .any(|(t, r)| t == value && line.spark_rect.intersects(*r)),
+            "{value:?} not painted in {}'s sparkline place",
+            line.column
+        );
+    }
+    assert_eq!(
+        brightfield_shell::text_ink::collision_report(&live.ctx, "example values"),
+        None
+    );
+
+    // A line still opens its chart row, which keeps the column's histogram.
+    live.click(a.name_rect.center());
+    assert!(live
+        .list()
+        .open_rows
+        .iter()
+        .any(|r| r.column == "measure_a"));
+    assert!(live.list().tiles_drawn.iter().any(|c| c == "measure_a"));
+    live.click(a.name_rect.center());
+
+    // The side list beside the rows follows the same choice.
+    live.throw(GridLayout::Rows);
+    live.screen = WIDE_SPLIT_SCREEN;
+    live.settle();
+    assert!(live.list().examples, "the side list shows examples too");
+    assert_eq!(live.line_of("place").example.as_deref(), Some("harbour"));
+
+    // Back in the list, a second click brings the sparklines back.
+    live.screen = TRANSPOSED_SCREEN;
+    live.settle();
+    live.throw(GridLayout::List);
+    let switch = live.list().example_switch.expect("switch");
+    live.click(switch.center());
+    assert!(!live.list().examples);
+    assert!(live.line_of("measure_a").example.is_none());
+    assert!(live.list().tiles_drawn.iter().any(|c| c == "measure_a"));
+}
+
+#[test]
 fn a_fresh_documents_columns_view_opens_on_the_list() {
     hermetic_home();
     let root = TempDir::new("fresh-opens-list");

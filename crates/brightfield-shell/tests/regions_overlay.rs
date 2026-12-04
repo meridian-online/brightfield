@@ -13,6 +13,7 @@ use brightfield_engine::{ColumnProfile, SemanticType};
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::ViewExtent;
 use brightfield_shell::app::ChartDoc;
+use brightfield_shell::design::Mode;
 use brightfield_shell::navigation::NavOutcome;
 use brightfield_shell::pipeline::LiveDashboard;
 use brightfield_shell::regions::{place_names, qualifying_layer, RegionsWorker};
@@ -412,6 +413,7 @@ fn text_profile(name: &str) -> ColumnProfile {
         semantic: SemanticType::NotAsked,
         temporal: None,
         top: None,
+        example: None,
         moments: None,
     }
 }
@@ -437,5 +439,53 @@ fn a_profile_column_the_rows_lack_leaves_the_outlines() {
         regions.names.iter().any(Option::is_some),
         "the column the rows have still names them: {:?}",
         regions.names
+    );
+}
+
+/// The frame a region answer lands on draws the regions over the page the
+/// window already holds: it composes no page and issues no query, and the page
+/// it leaves is the page a whole compose draws with those regions on it.
+#[test]
+fn the_frame_the_regions_land_on_composes_no_page() {
+    let mut doc = doc_over(&earthquake_scatter());
+    let map = doc.composed.plots[0].path.clone();
+    let bare_paths = doc.composed.scene.encoding().path_data.len();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    doc.tend_regions(None);
+    let landed = loop {
+        assert!(Instant::now() < deadline, "the region run did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+        let count = |doc: &ChartDoc| {
+            let live = doc.live_dashboard().expect("live");
+            (live.composes(), live.executes())
+        };
+        let before = count(&doc);
+        if doc.tend_regions(None) {
+            break (before, count(&doc));
+        }
+    };
+    assert_eq!(
+        landed.1 .0, landed.0 .0,
+        "the landing frame composed the page again"
+    );
+    assert_eq!(
+        landed.1 .1, landed.0 .1,
+        "the landing frame queried the marks"
+    );
+    let regions = worker(&doc).regions(&map).expect("the run's answer lands");
+    assert!(!regions.regions.is_empty(), "the map has regions");
+    let inked = doc.composed.scene.encoding().path_data.clone();
+    assert!(
+        inked.len() > bare_paths,
+        "the regions are drawn over the page"
+    );
+
+    // A whole compose, there and back through the other mode: its geometry is
+    // the page the landing frame left.
+    assert!(doc.set_mode(Mode::Dark) && doc.set_mode(Mode::Light));
+    assert_eq!(
+        doc.composed.scene.encoding().path_data,
+        inked,
+        "the page the regions landed on is the page a whole compose draws"
     );
 }

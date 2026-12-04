@@ -1992,6 +1992,7 @@ mod tests {
             semantic: SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         }
     }
@@ -3430,6 +3431,7 @@ mod tests {
             semantic: SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         };
         let source = Dashboard::of(&csv, std::slice::from_ref(&profile)).to_spec();

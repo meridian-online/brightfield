@@ -460,7 +460,17 @@ fn a_failed_rows_step_skipped_as_current_stays_off_the_spine() {
         .into_iter()
         .find(|row| row.label == "silver_twice_run")
         .expect("the silver step is listed");
-    assert!(silver.kind.contains("skipped"), "{}", silver.kind);
+    // Its table is current, so its row says so rather than reading as a step that did not happen.
+    assert!(
+        silver.kind.contains(brightfield_protocol::UP_TO_DATE),
+        "{}",
+        silver.kind
+    );
+    assert!(
+        again.app.protocol_model().step_ran("silver_twice_run"),
+        "a step skipped as current has made its table: {}",
+        again.said()
+    );
     let labels = spine_labels(&again);
     assert!(
         labels.iter().any(|l| l == "twice_run") && !labels.iter().any(|l| l.contains("failed")),
@@ -1570,6 +1580,7 @@ fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
         semantic: SemanticType::NotAsked,
         temporal: None,
         top: None,
+        example: None,
         moments: None,
     };
     let table = format!("raw_{}", protocol.sources.tables[0].name);
@@ -1608,7 +1619,8 @@ fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
 
 /// A Protocol made from a file opens again when one of its step files cannot be read: the window
 /// holds the Protocol over the tables its last run made, and the refused-access banner names the
-/// step file in one sentence rather than a banner headed for a data file carrying arc's output.
+/// step file in one sentence rather than a banner headed for a data file carrying arc's output,
+/// whether the open runs on the window's thread or on a worker.
 #[cfg(unix)]
 #[test]
 fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
@@ -1636,52 +1648,64 @@ fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
         return;
     }
 
-    let mut again = Window::new();
-    again.open(&dir);
-    assert_eq!(
-        open_dir(&again).as_deref(),
-        Some(dir.as_path()),
-        "the Protocol opened: {}",
-        again.said()
-    );
-    let titles: Vec<String> = again
-        .app
-        .notifications()
-        .iter()
-        .map(|n| n.title.clone())
-        .collect();
-    assert!(
-        !titles.iter().any(|t| t.contains("data file")),
-        "no banner is headed for a data file: {}",
-        again.said()
-    );
-    let refused = again
-        .app
-        .notifications()
-        .iter()
-        .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
-        .and_then(|n| n.body.clone())
-        .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
-    let expected = format!(
-        "Brightfield cannot read models/02_silver_unreadable_step.sql: {} refused it.",
-        brightfield_shell::refusal::SYSTEM
-    );
-    assert!(refused.starts_with(&expected), "{refused}");
-    assert!(
-        !refused.contains("treating as opaque") && !refused.contains("os error"),
-        "the banner carries no engine output: {refused}"
-    );
-    let silver = again
-        .app
-        .protocol_model()
-        .spine()
-        .into_iter()
-        .find(|row| row.label == "silver_unreadable_step")
-        .unwrap_or_else(|| panic!("the silver step is listed: {:?}", spine_labels(&again)));
-    assert_eq!(
-        silver.kind, "sql \u{b7} unreadable",
-        "the step whose file was refused is marked as unreadable"
-    );
+    // On the window's thread, and on a worker as the app's own window opens it.
+    for on_a_worker in [false, true] {
+        let again = if on_a_worker {
+            let mut win = Window::on_a_worker();
+            let (under_way, _) = win.begin(&dir);
+            assert!(under_way, "the reopen ran in the frame: {}", win.said());
+            win.until_opened();
+            win
+        } else {
+            let mut win = Window::new();
+            win.open(&dir);
+            win
+        };
+        assert_eq!(
+            open_dir(&again).as_deref(),
+            Some(dir.as_path()),
+            "the Protocol opened: {}",
+            again.said()
+        );
+        let titles: Vec<String> = again
+            .app
+            .notifications()
+            .iter()
+            .map(|n| n.title.clone())
+            .collect();
+        assert!(
+            !titles.iter().any(|t| t.contains("data file")),
+            "no banner is headed for a data file: {}",
+            again.said()
+        );
+        let refused = again
+            .app
+            .notifications()
+            .iter()
+            .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
+            .and_then(|n| n.body.clone())
+            .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
+        let expected = format!(
+            "Brightfield cannot read models/02_silver_unreadable_step.sql: {} refused it.",
+            brightfield_shell::refusal::SYSTEM
+        );
+        assert!(refused.starts_with(&expected), "{refused}");
+        assert!(
+            !refused.contains("treating as opaque") && !refused.contains("os error"),
+            "the banner carries no engine output: {refused}"
+        );
+        let silver = again
+            .app
+            .protocol_model()
+            .spine()
+            .into_iter()
+            .find(|row| row.label == "silver_unreadable_step")
+            .unwrap_or_else(|| panic!("the silver step is listed: {:?}", spine_labels(&again)));
+        assert_eq!(
+            silver.kind, "sql \u{b7} unreadable",
+            "the step whose file was refused is marked as unreadable"
+        );
+    }
 }
 
 /// A Protocol of several tables opens into the model pane again when one of its load steps' files
@@ -1722,26 +1746,37 @@ fn a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file()
         return;
     }
 
-    let mut again = Window::new();
-    again.open(&dir);
-    assert_eq!(
-        again.app.model_pane().map(|pane| pane.protocol.dir.clone()),
-        Some(dir.clone()),
-        "the Protocol opened into the model pane: {}",
-        again.said()
-    );
-    let refused = again
-        .app
-        .notifications()
-        .iter()
-        .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
-        .and_then(|n| n.body.clone())
-        .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
-    let expected = format!(
-        "Brightfield cannot read models/{load}: {} refused it.",
-        brightfield_shell::refusal::SYSTEM
-    );
-    assert!(refused.starts_with(&expected), "{refused}");
+    for on_a_worker in [false, true] {
+        let again = if on_a_worker {
+            let mut win = Window::on_a_worker();
+            let (under_way, _) = win.begin(&dir);
+            assert!(under_way, "the reopen ran in the frame: {}", win.said());
+            win.until_opened();
+            win
+        } else {
+            let mut win = Window::new();
+            win.open(&dir);
+            win
+        };
+        assert_eq!(
+            again.app.model_pane().map(|pane| pane.protocol.dir.clone()),
+            Some(dir.clone()),
+            "the Protocol opened into the model pane: {}",
+            again.said()
+        );
+        let refused = again
+            .app
+            .notifications()
+            .iter()
+            .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
+            .and_then(|n| n.body.clone())
+            .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
+        let expected = format!(
+            "Brightfield cannot read models/{load}: {} refused it.",
+            brightfield_shell::refusal::SYSTEM
+        );
+        assert!(refused.starts_with(&expected), "{refused}");
+    }
 }
 
 /// A Protocol made from a file whose source the system refuses still fails to open, but under a
@@ -1790,4 +1825,204 @@ fn a_protocol_whose_source_is_refused_fails_under_a_protocol_heading() {
         "{failed}"
     );
     assert!(!failed.contains("os error"), "no engine output: {failed}");
+}
+
+impl Window {
+    /// A window that opens on a worker, as the app's own does.
+    fn on_a_worker() -> Self {
+        let mut win = Self::new();
+        win.app.set_opening_protocols_on_a_worker(true);
+        win
+    }
+
+    /// Ask the queue to open `path`, run the one frame that takes it, and say what the window
+    /// shows while the open runs: whether it began on a worker, and the banners it raised.
+    fn begin(&mut self, path: &Path) -> (bool, Vec<String>) {
+        self.app
+            .open_queue()
+            .push(OpenRequest::Path(path.to_path_buf()));
+        self.frame();
+        let titles = self
+            .app
+            .notifications()
+            .iter()
+            .map(|n| n.title.to_string())
+            .collect();
+        (self.app.opening_protocol().is_some(), titles)
+    }
+
+    /// Draw frames until no open runs on a worker.
+    fn until_opened(&mut self) {
+        let began = std::time::Instant::now();
+        while self.app.opening_protocol().is_some() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(120),
+                "the open on a worker did not land in two minutes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.frame();
+        }
+        self.frame();
+    }
+}
+
+/// Opening a CSV makes its Protocol on a worker: the frame that takes the request leaves the door
+/// up under a banner naming the file, and the Protocol's table opens once the worker lands.
+#[test]
+fn a_csv_makes_its_protocol_on_a_worker_while_the_window_draws() {
+    let folder = input("worker-csv");
+    let csv = folder.join("worker_readings.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+
+    let mut win = Window::on_a_worker();
+    let (under_way, banners) = win.begin(&csv);
+    assert!(under_way, "the open ran in the frame: {}", win.said());
+    assert!(
+        win.app.front_door_is_live(),
+        "the frame opened the CSV itself"
+    );
+    assert!(
+        banners.iter().any(|t| t == "Opening worker_readings.csv"),
+        "{banners:?}"
+    );
+
+    win.until_opened();
+    assert_eq!(
+        win.app.own_protocol().map(|p| p.dir.clone()),
+        Some(protocols().join("worker_readings")),
+        "{}",
+        win.said()
+    );
+    assert!(win.app.chart_doc().is_live(), "the dashboard is drawn");
+    assert!(
+        !win.said().contains("Opening"),
+        "the opening banner outlived the open: {}",
+        win.said()
+    );
+}
+
+/// A folder of two tables makes its Protocol on a worker and opens the model pane once it lands.
+#[test]
+fn a_folder_makes_its_protocol_on_a_worker_and_opens_the_model() {
+    let folder = input("worker-shop");
+    std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n").unwrap();
+    std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n").unwrap();
+
+    let mut win = Window::on_a_worker();
+    let (under_way, _) = win.begin(&folder);
+    assert!(under_way, "the open ran in the frame: {}", win.said());
+    assert!(win.app.model_pane().is_none());
+
+    win.until_opened();
+    let pane = win
+        .app
+        .model_pane()
+        .unwrap_or_else(|| panic!("two tables open the model: {}", win.said()));
+    assert_eq!(pane.protocol.dir, protocols().join("worker_shop"));
+}
+
+/// A Protocol of the analyst's own files opened again runs through arc on a worker, of one source
+/// and of several tables alike, and lands on its table or its model.
+#[test]
+fn an_own_files_protocol_reopens_on_a_worker() {
+    let folder = input("worker-again");
+    let csv = folder.join("worker_again.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+    let shop = input("worker-again-shop");
+    std::fs::write(shop.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n").unwrap();
+    std::fs::write(shop.join("orders.csv"), "id,customer_id\n10,1\n11,2\n").unwrap();
+    // Made on the window's thread, so only the reopen below runs on a worker.
+    let mut made = Window::new();
+    made.open(&csv);
+    made.open(&shop);
+    let one = protocols().join("worker_again");
+    let several = protocols().join("worker_again_shop");
+    assert!(one.join("arcform.yaml").is_file(), "{}", made.said());
+    assert!(several.join("arcform.yaml").is_file(), "{}", made.said());
+
+    let mut win = Window::on_a_worker();
+    let (under_way, banners) = win.begin(&one);
+    assert!(under_way, "the reopen ran in the frame: {}", win.said());
+    assert!(
+        banners.iter().any(|t| t == "Opening worker_again"),
+        "{banners:?}"
+    );
+    assert!(win.app.own_protocol().is_none());
+    win.until_opened();
+    assert_eq!(
+        win.app.own_protocol().map(|p| p.dir.clone()),
+        Some(one),
+        "{}",
+        win.said()
+    );
+    assert!(win.app.chart_doc().is_live(), "the dashboard is drawn");
+
+    let mut win = Window::on_a_worker();
+    let (under_way, _) = win.begin(&several);
+    assert!(under_way, "the reopen ran in the frame: {}", win.said());
+    win.until_opened();
+    assert_eq!(
+        win.app.model_pane().map(|pane| pane.protocol.dir.clone()),
+        Some(several),
+        "{}",
+        win.said()
+    );
+}
+
+/// A close on the door while a worker makes a Protocol waits for it, as a close waits for a run,
+/// so the process does not end under a Protocol half made: the close is cancelled, and the window
+/// closes once the make has finished.
+#[test]
+fn a_close_while_a_protocol_is_made_on_a_worker_waits_for_it() {
+    let folder = input("worker-close");
+    let csv = folder.join("worker_close.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+
+    let mut win = Window::on_a_worker();
+    let (under_way, _) = win.begin(&csv);
+    assert!(under_way, "the open ran in the frame: {}", win.said());
+    assert!(win.app.work_outstanding(), "the make is not waited for");
+
+    let mut raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1440.0, 900.0),
+        )),
+        ..Default::default()
+    };
+    raw.viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let out = win.ctx.run_ui(raw, |ui| win.app.draw(ui));
+    let cancelled = out
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .is_some_and(|root| {
+            root.commands
+                .iter()
+                .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+        });
+    assert!(cancelled, "the close went through under the make");
+    assert!(!win.app.is_closing(), "the window closed under the make");
+
+    let began = std::time::Instant::now();
+    while !win.app.is_closing() {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(120),
+            "the window did not close once the make finished: {}",
+            win.said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        win.frame();
+    }
+    assert!(!win.app.work_outstanding());
+    assert!(
+        protocols()
+            .join("worker_close")
+            .join("arcform.yaml")
+            .is_file(),
+        "the make finished before the window closed"
+    );
 }

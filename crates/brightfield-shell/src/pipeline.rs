@@ -883,6 +883,12 @@ impl IntervalControl {
 pub struct Composed {
     /// The single composited Vello scene (all plots placed on the page plane).
     pub scene: Scene,
+    /// [`Self::scene`] before the overlays a live dashboard draws over it (the
+    /// dense regions and the committed selections), when a live dashboard
+    /// composed it. [`LiveDashboard::reink`] draws the overlays again over a
+    /// copy of it, so a region answer that lands changes the page without the
+    /// marks being queried and composed again.
+    pub(crate) bare: Option<Scene>,
     /// Dashboard width in logical pixels.
     pub width: u32,
     /// Dashboard height in logical pixels.
@@ -1050,6 +1056,7 @@ impl Composed {
     pub fn empty() -> Self {
         Self {
             scene: Scene::new(),
+            bare: None,
             width: 0,
             height: 0,
             title: None,
@@ -1450,12 +1457,12 @@ pub struct LiveDashboard {
     /// holds no equivalent and needs none.
     pins: PlotPins,
     /// The plots the last composition drew a legend at the right of, by path,
-    /// or `None` before the first. The next composition carves its bands from
+    /// each with the width its band took, or `None` before the first. The next composition carves its bands from
     /// these first, so a plot whose file and scales disagree about its legend
     /// (a legend item left over a plot with nothing on colour) is drawn once
     /// per composition rather than twice. Like [`Self::pins`], it outlives the
     /// composition that produced it; the one-shot path starts from the file.
-    right_legends: Option<Vec<String>>,
+    right_legends: Option<Vec<crate::legend::RightBand>>,
     /// The box this dashboard composes into, in logical pixels — what a
     /// surface hands over through [`LiveDashboard::set_viewport`] once it
     /// knows how much room the chart has.
@@ -1488,6 +1495,9 @@ pub struct LiveDashboard {
     /// has to carry it too, and a parameter the gesture path could forget is a
     /// dashboard that reverts to light on the first brush.
     mode: Mode,
+    /// How many pages [`LiveDashboard::present`] has composed, for
+    /// [`LiveDashboard::composes`].
+    composes: usize,
     /// The region runs of this dashboard's plots, and their answers, which
     /// [`LiveDashboard::present`] draws. Here rather than on the document so
     /// that every re-present draws them, and a dashboard rebuilt from a new
@@ -1603,6 +1613,34 @@ pub fn view_extent_of(extent: &NavigationExtent) -> ViewExtent {
     }
 }
 
+/// A loaded dashboard whose automatic sample is not decided yet, from
+/// [`LiveDashboard::load_parsed_unsampled`] or [`LiveDashboard::load_str_unsampled`].
+///
+/// An open copies each small file it reads into the session before anything is drawn over it.
+/// The sample is decided by counting the rows each row-level mark would draw, so deciding it at
+/// load would read the file once per such mark ahead of the copy. This holds the dashboard while
+/// its sources are copied, and the field is private, so the dashboard is reached through
+/// [`UnsampledDashboard::sampled`], which decides the sample.
+#[must_use = "a dashboard is drawn only once its sample is decided by `sampled`"]
+pub struct UnsampledDashboard(LiveDashboard);
+
+impl UnsampledDashboard {
+    /// [`LiveDashboard::materialise_source`].
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::materialise_source`]: the view is left in place.
+    pub fn materialise_source(&mut self, name: &str, budget_bytes: u64) -> Result<(), String> {
+        self.0.materialise_source(name, budget_bytes)
+    }
+
+    /// Decide the automatic sample over the sources as they now stand, and hand the dashboard
+    /// over.
+    pub fn sampled(self) -> LiveDashboard {
+        LiveDashboard::sampled_by_policy(self.0)
+    }
+}
+
 impl LiveDashboard {
     /// Load a spec and hold its session live for interaction. `spec_dir` is
     /// where relative `file:` paths resolve (`None` for inline-data specs).
@@ -1633,6 +1671,7 @@ impl LiveDashboard {
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
                 mode: Mode::Light,
+                composes: 0,
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
@@ -1677,10 +1716,11 @@ impl LiveDashboard {
     /// Put the automatic rate on a freshly-loaded dashboard, before anything
     /// has executed.
     ///
-    /// **Both constructors go through here** — [`LiveDashboard::load`] and
-    /// [`LiveDashboard::load_parsed`], which is what [`LiveDashboard::load_str`]
-    /// and every file-opening path resolve to — so a document opened from a
-    /// file, from spec text or from an embedded start is decided the same way.
+    /// [`LiveDashboard::load`] goes through here, and [`LiveDashboard::load_parsed`]
+    /// and [`LiveDashboard::load_str`] do by way of [`UnsampledDashboard::sampled`],
+    /// which a file-opening path that copies its file calls once the copy is made,
+    /// so a document opened from a file, from spec text or from an embedded start
+    /// is decided the same way.
     /// A caller with a rate of its own overrides afterwards with
     /// [`LiveDashboard::set_sample`] — see [`live_spec_sampled`], which is why
     /// that call is conditional there rather than unconditional.
@@ -1701,14 +1741,32 @@ impl LiveDashboard {
         source: Option<String>,
         spec_dir: Option<&Path>,
     ) -> Result<Self, String> {
+        Ok(Self::load_parsed_unsampled(parsed, source, spec_dir)?.sampled())
+    }
+
+    /// [`LiveDashboard::load_parsed`], with the automatic sample left to decide until
+    /// [`UnsampledDashboard::sampled`], so the sources it reads can be copied into the session
+    /// first.
+    ///
+    /// The sample is decided by counting what each row-level mark would draw, and over a view on a
+    /// file each count reads and parses the file. Decided after the copy, the counts read the copy.
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::load`].
+    pub fn load_parsed_unsampled(
+        parsed: ParseOutput,
+        source: Option<String>,
+        spec_dir: Option<&Path>,
+    ) -> Result<UnsampledDashboard, String> {
         let spec = parsed.spec;
         let analysis = analyse_spec(&spec).map_err(|e| format!("analysis error: {e}"))?;
         let diagnostics =
             LoadDiagnostics::collect(source, &spec, &parsed.warnings, &analysis.warnings);
         let coordinator = Coordinator::load(spec.clone(), analysis, spec_dir)
             .map_err(|e| format!("engine error: {e}"))?;
-        Ok(Self::sampled_by_policy(Self::keyed_by_model(
-            Self::raw_hidden(Self {
+        Ok(UnsampledDashboard(Self::keyed_by_model(Self::raw_hidden(
+            Self {
                 coordinator,
                 spec,
                 diagnostics,
@@ -1719,6 +1777,7 @@ impl LiveDashboard {
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
                 mode: Mode::Light,
+                composes: 0,
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
@@ -1730,8 +1789,8 @@ impl LiveDashboard {
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
-            }),
-        )))
+            },
+        ))))
     }
 
     /// Load from spec text (mirrors [`compose_spec_str`]).
@@ -1742,6 +1801,20 @@ impl LiveDashboard {
     pub fn load_str(source: &str, spec_dir: Option<&Path>) -> Result<Self, String> {
         let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
         Self::load_parsed(parsed, None, spec_dir)
+    }
+
+    /// [`LiveDashboard::load_str`], with the automatic sample left to decide as
+    /// [`LiveDashboard::load_parsed_unsampled`] says.
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::load`].
+    pub fn load_str_unsampled(
+        source: &str,
+        spec_dir: Option<&Path>,
+    ) -> Result<UnsampledDashboard, String> {
+        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+        Self::load_parsed_unsampled(parsed, None, spec_dir)
     }
 
     /// What this dashboard's load had to say.
@@ -2016,9 +2089,9 @@ impl LiveDashboard {
             .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
             .collect();
         if let Some(legends) = &mut self.right_legends {
-            for path in legends {
-                if let Some(next) = remap.get(path) {
-                    *path = next.clone();
+            for band in legends {
+                if let Some(next) = remap.get(&band.path) {
+                    band.path = next.clone();
                 }
             }
         }
@@ -2274,6 +2347,7 @@ impl LiveDashboard {
     ///
     /// As [`compose_spec`] (returns `Err` when nothing renders).
     pub fn present(&mut self) -> Result<Composed, String> {
+        self.composes += 1;
         let (results, facts) = self.execute_for_present();
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
@@ -2325,9 +2399,39 @@ impl LiveDashboard {
         // rows (before a parameter moved) is not drawn over these.
         self.regions
             .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
-        ink_regions(&mut composed, &self.regions, self.coordinator.session());
-        ink_committed_selections(&mut composed, self.coordinator.session());
+        composed.bare = Some(composed.scene.clone());
+        self.ink_overlays(&mut composed);
         Ok(composed)
+    }
+
+    /// Draw the overlays again over `composed`, a page this dashboard composed:
+    /// its scene becomes its bare scene with the dense regions and committed
+    /// selections inked over it as they stand now. The page is not composed
+    /// again and no mark is queried (`the_frame_the_regions_land_on_composes_no_page`),
+    /// so this is what a region answer that lands costs the window's thread,
+    /// in place of a whole [`Self::present`].
+    ///
+    /// The rows each plot was drawn over are left as [`Self::present`] noted
+    /// them, since the page is still that page: an answer found over other
+    /// rows is still not drawn over it.
+    ///
+    /// False, with `composed` unchanged, when it carries no bare scene (it was
+    /// not composed by a live dashboard), and the caller presents instead.
+    pub fn reink(&self, composed: &mut Composed) -> bool {
+        let Some(bare) = composed.bare.as_ref() else {
+            return false;
+        };
+        composed.scene = bare.clone();
+        self.ink_overlays(composed);
+        true
+    }
+
+    /// The overlays [`Self::present`] and [`Self::reink`] draw over the bare
+    /// page, in the one order both keep: the regions, then the committed
+    /// selections over them.
+    fn ink_overlays(&self, composed: &mut Composed) {
+        ink_regions(composed, &self.regions, self.coordinator.session());
+        ink_committed_selections(composed, self.coordinator.session());
     }
 
     /// Read `name` once into a session-scoped table and point the view at it,
@@ -2776,6 +2880,15 @@ impl LiveDashboard {
     #[must_use]
     pub fn executes(&self) -> usize {
         self.coordinator.session().duckdb_execute_count()
+    }
+
+    /// How many pages [`Self::present`] has composed. A frame that changes
+    /// only an overlay ([`Self::reink`]) composes none, and a test reads this
+    /// around such a frame to hold it to that: [`Self::executes`] cannot tell,
+    /// since a whole compose is served from the session's cache.
+    #[must_use]
+    pub const fn composes(&self) -> usize {
+        self.composes
     }
 
     /// How many distinct SQL strings the session's renderer-side cache holds.
@@ -3615,7 +3728,7 @@ fn compose_from_results(
     extents: &ViewExtents,
     beyond_frame: &[bool],
     pins: &mut PlotPins,
-    right_legends: &mut Option<Vec<String>>,
+    right_legends: &mut Option<Vec<crate::legend::RightBand>>,
     viewport: Rect,
     mode: Mode,
     session: Option<&Session>,
@@ -3648,7 +3761,7 @@ fn compose_from_results_with_layout(
     // The plots the last composition drew a legend at the right of, read as
     // this one's first guess and written with its answer; `None` guesses from
     // the file. See `LiveDashboard::right_legends`.
-    right_legends: &mut Option<Vec<String>>,
+    right_legends: &mut Option<Vec<crate::legend::RightBand>>,
     viewport: Rect,
     mode: Mode,
     // The live session, for the one thing this function cannot get from its
@@ -3731,16 +3844,27 @@ fn compose_from_results_with_layout(
     // says, and drawn again when the scales disagree: a legend item over a plot
     // with nothing on colour draws no legend and gives up no room, and a
     // standalone legend with no `for:` falls to the one plot whose scales call
-    // for it. Carving changes neither a plot's scales nor what the file
-    // declares, so the second pass draws what the first one found. The first
+    // for it. The band is as wide as the legend it holds
+    // ([`crate::legend::right_band_width_of`]): a list of categories takes the
+    // widest block, and a number legend the width of its values, which is
+    // also known once the scales are, so the first guess from the file is
+    // the widest and a number legend narrows it on the second pass. Carving
+    // changes neither a plot's colour scale nor what the file declares, so the
+    // second pass draws what the first one found. The first
     // guess is the last composition's answer when there is one, so a plot the
     // file and the scales disagree about is drawn twice once, not on every
-    // re-present.
-    let mut carved: Vec<String> = right_legends.clone().unwrap_or_else(|| {
+    // re-present; and a number legend's band does not shrink while its column
+    // stays the same ([`crate::legend::right_legend_bands`]), so a brush that moves
+    // its domain does not move the plot on each update.
+    let mut carved: Vec<crate::legend::RightBand> = right_legends.clone().unwrap_or_else(|| {
         placed
             .iter()
             .filter(|p| colour_legend_placement(spec, &p.path) == LegendPlacement::Right)
-            .map(|p| p.path.clone())
+            .map(|p| crate::legend::RightBand {
+                path: p.path.clone(),
+                name: None,
+                width: crate::legend::right_band_width(),
+            })
             .collect()
     });
     let tile_atlas_x = plot_placements.map_or(0.0, |ps| {
@@ -3793,11 +3917,13 @@ fn compose_from_results_with_layout(
                     tile_atlas_y += r.height + 2.0;
                     (r, None)
                 }
-                _ if carved.contains(&plot.path) => {
-                    let (rect, band) = crate::legend::carve_right(plot.rect);
-                    (rect, Some(band))
-                }
-                _ => (plot.rect, None),
+                _ => match carved.iter().find(|band| band.path == plot.path) {
+                    Some(carve) => {
+                        let (rect, band) = crate::legend::carve_right(plot.rect, carve.width);
+                        (rect, Some(band))
+                    }
+                    None => (plot.rect, None),
+                },
             };
 
             // The extent this plot is navigated to, if any — read from the ONE
@@ -4450,8 +4576,8 @@ fn compose_from_results_with_layout(
             });
         }
         crate::legend::declare_legends(spec, viewport, &mut plots);
-        let drawn = crate::legend::right_legend_paths(&plots);
-        if drawn == carved || passes == 2 {
+        let drawn = crate::legend::right_legend_bands(&plots, &carved);
+        if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
             break (placements, plots);
         }
@@ -4513,6 +4639,7 @@ fn compose_from_results_with_layout(
     let title = spec.meta.as_ref().and_then(|m| m.title.clone());
     Ok(Composed {
         scene,
+        bare: None,
         width,
         height,
         title,
@@ -4948,15 +5075,23 @@ pub fn presenting_rows_mark(spec: &Spec) -> usize {
     ghost_subset_marks(spec).map_or(0, |(_ghost, subset)| subset)
 }
 
-/// The data source the mark at [`presenting_rows_mark`] reads from, by its
-/// `data:` name. `None` when that mark has inline data or no mark exists.
+/// The mark a reader names the chart's table by, and that table's `data:`
+/// name: the mark at [`presenting_rows_mark`] where it reads a source, and
+/// otherwise the first mark that does.
+///
+/// A hand-written spec may draw its first layer from rows written on the
+/// mark itself, an annotation rule say, and its later layers from a table.
+/// That chart still reads the table, so the presenting mark's inline rows
+/// pass it to the next mark rather than answer that there is none. `None`
+/// when no mark reads a source.
 #[must_use]
-pub fn presenting_source(spec: &Spec) -> Option<String> {
+pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
     let marks = collect_marks(spec);
-    match marks.get(presenting_rows_mark(spec))?.data.as_ref()? {
-        MarkData::From { source, .. } => Some(source.clone()),
-        _ => None,
-    }
+    let from = |at: usize| match marks.get(at)?.data.as_ref()? {
+        MarkData::From { source, .. } => Some((at, source.clone())),
+        MarkData::Inline(_) => None,
+    };
+    from(presenting_rows_mark(spec)).or_else(|| (0..marks.len()).find_map(from))
 }
 
 /// The status band's row count, read off `session` under its CURRENT

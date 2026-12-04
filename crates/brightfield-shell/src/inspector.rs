@@ -1192,20 +1192,21 @@ impl InspectorPane {
     }
 
     /// What the Reads section says, or `None` for a chart with no live
-    /// session or no table behind its presenting mark.
+    /// session or no mark that reads a table.
     ///
     /// The table is named as the Protocol names it where the chart's columns
     /// belong to one, and by the spec's `data:` name otherwise.
     ///
-    /// The rows are the presenting mark's, as the grid reads them. Where the
-    /// spec draws a faded layer of every row under the selected ones, the
-    /// window already counts both, and the line says how many of the table's
-    /// rows are drawn; otherwise it counts the mark's rows once per change of
-    /// the session.
+    /// The rows are the presenting mark's, as the grid reads them, or the
+    /// first mark's that reads a table where the presenting mark's rows are
+    /// written in the spec. Where the spec draws a faded layer of every row
+    /// under the selected ones, the window already counts both, and the line
+    /// says how many of the table's rows are drawn; otherwise it counts the
+    /// mark's rows once per change of the session.
     fn reads_line(&mut self, doc: &mut ChartDoc) -> Option<String> {
         use crate::column_header::thousands;
         let spec = doc.live_spec()?;
-        let source = crate::pipeline::presenting_source(spec)?;
+        let (mark, source) = crate::pipeline::reads_source(spec)?;
         // A data file's chart reads its table under the source name the
         // window loaded it as; the Protocol's own name for that table is the
         // one the reader knows it by, and the one the Column section names.
@@ -1217,7 +1218,6 @@ impl InspectorPane {
                 thousands(rows.total)
             ));
         }
-        let mark = crate::pipeline::presenting_rows_mark(spec);
         let coordinator = doc.live_coordinator()?;
         let at = (coordinator.serial(), coordinator.generation());
         let rows = match self.rows_drawn {

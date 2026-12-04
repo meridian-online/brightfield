@@ -173,6 +173,7 @@ mod tests {
             semantic: brightfield_engine::SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         }
     }

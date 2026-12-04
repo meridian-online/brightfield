@@ -110,10 +110,12 @@ impl Window {
         let raw = egui::RawInput {
             time: Some(self.time),
             // Tall enough that every row of the retail Protocol's spine is drawn inside the rail,
-            // beside the model pane and beside the grid, so a click lands without scrolling.
+            // beside the model pane and beside the grid, so a click lands without scrolling. The
+            // rail stops above the bottom console and the status band, and at 1600 points the
+            // spine's last table row was drawn under them, where a click opens nothing.
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, 1600.0),
+                egui::vec2(1440.0, 2000.0),
             )),
             events,
             ..Default::default()
@@ -476,6 +478,23 @@ fn a_collapsed_navigator_beside_the_model_records_no_rows() {
         win.app.spine_rows().is_empty(),
         "rows beside a collapsed rail"
     );
+    let stub = win
+        .app
+        .region_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("the collapsed rail drew its stub");
+    let label = win
+        .app
+        .rail_stub_label_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("the stub beside the model names the rail it hides");
+    assert!(
+        stub.contains(label.min),
+        "the stub's label at {label:?} is outside the stub {stub:?}"
+    );
+    assert_eq!(
+        win.app.rail_stub_dot(arrangement::NAVIGATOR_RAIL),
+        None,
+        "the navigator stub marks no selection"
+    );
     assert!(win.app.region_rect(arrangement::CANVAS).is_some());
     let toggle = win
         .app
@@ -612,8 +631,15 @@ fn every_table_opens_from_one_row(mut win: Window) {
         let row = win.drawn_row(&label);
         win.click(row.rect.center());
         let Some(table) = win.app.model_grid_table().map(str::to_string) else {
-            let refused =
-                refused_table(&win).unwrap_or_else(|| panic!("a click on {label} opened no table"));
+            let refused = refused_table(&win).unwrap_or_else(|| {
+                let said: Vec<String> = win
+                    .app
+                    .notifications()
+                    .iter()
+                    .map(|n| format!("{}: {}", n.title, n.body.as_deref().unwrap_or("")))
+                    .collect();
+                panic!("a click on {label} opened no table; the window said {said:?}")
+            });
             opened.push(refused);
             continue;
         };

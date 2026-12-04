@@ -157,6 +157,33 @@ impl Live {
         self.ctx.run_ui(raw, |ui| self.app.draw(ui)).shapes
     }
 
+    /// The rotated words a collapsed rail `id`'s stub painted inside its own
+    /// region on one more frame, with the rect the stub reported for its
+    /// label, and whether it reported a selection dot.
+    ///
+    /// Read off the painted frame, as `shapes` is: the stub's name is a
+    /// claim about what a person sees on the strip.
+    fn stub_words(&mut self, id: arrangement::RegionId) -> (Vec<String>, bool, bool) {
+        let shapes = self.shapes();
+        let region = self
+            .app
+            .region_rect(id)
+            .unwrap_or_else(|| panic!("{id} did not draw"));
+        let mut words = Vec::new();
+        for clipped in &shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                if text.angle != 0.0 && region.contains(text.pos) {
+                    words.push(text.galley.text().to_string());
+                }
+            }
+        }
+        (
+            words,
+            self.app.rail_stub_label_rect(id).is_some(),
+            self.app.rail_stub_dot(id).is_some(),
+        )
+    }
+
     /// Click the collapse control of rail `id` where the last frame drew it.
     fn click_collapse(&mut self, id: arrangement::RegionId) {
         let rect = self
@@ -521,12 +548,29 @@ fn the_navigator_rail_collapses_from_its_strip_and_reopens() {
         "the navigator rail opened at {open}pt against the {declared}pt declared"
     );
 
+    let name = win
+        .app
+        .rail_pane_title(arrangement::NAVIGATOR_RAIL)
+        .expect("the navigator rail is a rail of panes");
+    assert_eq!(
+        win.stub_words(arrangement::NAVIGATOR_RAIL),
+        (Vec::new(), false, false),
+        "the open navigator rail drew a stub's label"
+    );
+
     win.click_collapse(arrangement::NAVIGATOR_RAIL);
     let drawn = win.extent(arrangement::NAVIGATOR_RAIL);
     assert!(
         (drawn - collapsed).abs() < 1e-3,
         "the collapsed navigator rail drew at {drawn}pt against the {collapsed}pt \
          the arrangement declares it collapses to"
+    );
+    // The stub names what it hides with the title its open strip read, and
+    // marks no selection.
+    assert_eq!(
+        win.stub_words(arrangement::NAVIGATOR_RAIL),
+        (vec![name], true, false),
+        "the collapsed navigator stub does not name its rail"
     );
 
     win.click_collapse(arrangement::NAVIGATOR_RAIL);
@@ -583,6 +627,16 @@ fn the_doors_navigator_rail_collapses_from_its_strip_and_reopens() {
         (drawn - collapsed).abs() < 1e-3,
         "the door's collapsed navigator rail drew at {drawn}pt against the \
          {collapsed}pt the arrangement declares it collapses to"
+    );
+    // The door's stub names the rail with the word its open strip reads.
+    assert_eq!(
+        win.stub_words(arrangement::NAVIGATOR_RAIL),
+        (
+            vec![brightfield_shell::window::NAVIGATOR_DOOR_NAME.to_string()],
+            true,
+            false
+        ),
+        "the door's collapsed navigator stub does not name its rail"
     );
 
     win.click_collapse(arrangement::NAVIGATOR_RAIL);
