@@ -1450,12 +1450,12 @@ pub struct LiveDashboard {
     /// holds no equivalent and needs none.
     pins: PlotPins,
     /// The plots the last composition drew a legend at the right of, by path,
-    /// or `None` before the first. The next composition carves its bands from
+    /// each with the width its band took, or `None` before the first. The next composition carves its bands from
     /// these first, so a plot whose file and scales disagree about its legend
     /// (a legend item left over a plot with nothing on colour) is drawn once
     /// per composition rather than twice. Like [`Self::pins`], it outlives the
     /// composition that produced it; the one-shot path starts from the file.
-    right_legends: Option<Vec<String>>,
+    right_legends: Option<Vec<crate::legend::RightBand>>,
     /// The box this dashboard composes into, in logical pixels — what a
     /// surface hands over through [`LiveDashboard::set_viewport`] once it
     /// knows how much room the chart has.
@@ -2016,9 +2016,9 @@ impl LiveDashboard {
             .map(|(k, v)| (remap.get(&k).cloned().unwrap_or(k), v))
             .collect();
         if let Some(legends) = &mut self.right_legends {
-            for path in legends {
-                if let Some(next) = remap.get(path) {
-                    *path = next.clone();
+            for band in legends {
+                if let Some(next) = remap.get(&band.path) {
+                    band.path = next.clone();
                 }
             }
         }
@@ -3615,7 +3615,7 @@ fn compose_from_results(
     extents: &ViewExtents,
     beyond_frame: &[bool],
     pins: &mut PlotPins,
-    right_legends: &mut Option<Vec<String>>,
+    right_legends: &mut Option<Vec<crate::legend::RightBand>>,
     viewport: Rect,
     mode: Mode,
     session: Option<&Session>,
@@ -3648,7 +3648,7 @@ fn compose_from_results_with_layout(
     // The plots the last composition drew a legend at the right of, read as
     // this one's first guess and written with its answer; `None` guesses from
     // the file. See `LiveDashboard::right_legends`.
-    right_legends: &mut Option<Vec<String>>,
+    right_legends: &mut Option<Vec<crate::legend::RightBand>>,
     viewport: Rect,
     mode: Mode,
     // The live session, for the one thing this function cannot get from its
@@ -3731,16 +3731,27 @@ fn compose_from_results_with_layout(
     // says, and drawn again when the scales disagree: a legend item over a plot
     // with nothing on colour draws no legend and gives up no room, and a
     // standalone legend with no `for:` falls to the one plot whose scales call
-    // for it. Carving changes neither a plot's scales nor what the file
-    // declares, so the second pass draws what the first one found. The first
+    // for it. The band is as wide as the legend it holds
+    // ([`crate::legend::right_band_width_of`]): a list of categories takes the
+    // widest block, and a number legend the width of its values, which is
+    // also known once the scales are, so the first guess from the file is
+    // the widest and a number legend narrows it on the second pass. Carving
+    // changes neither a plot's colour scale nor what the file declares, so the
+    // second pass draws what the first one found. The first
     // guess is the last composition's answer when there is one, so a plot the
     // file and the scales disagree about is drawn twice once, not on every
-    // re-present.
-    let mut carved: Vec<String> = right_legends.clone().unwrap_or_else(|| {
+    // re-present; and a number legend's band does not shrink while its column
+    // stays the same ([`crate::legend::right_legend_bands`]), so a brush that moves
+    // its domain does not move the plot on each update.
+    let mut carved: Vec<crate::legend::RightBand> = right_legends.clone().unwrap_or_else(|| {
         placed
             .iter()
             .filter(|p| colour_legend_placement(spec, &p.path) == LegendPlacement::Right)
-            .map(|p| p.path.clone())
+            .map(|p| crate::legend::RightBand {
+                path: p.path.clone(),
+                name: None,
+                width: crate::legend::right_band_width(),
+            })
             .collect()
     });
     let tile_atlas_x = plot_placements.map_or(0.0, |ps| {
@@ -3793,11 +3804,13 @@ fn compose_from_results_with_layout(
                     tile_atlas_y += r.height + 2.0;
                     (r, None)
                 }
-                _ if carved.contains(&plot.path) => {
-                    let (rect, band) = crate::legend::carve_right(plot.rect);
-                    (rect, Some(band))
-                }
-                _ => (plot.rect, None),
+                _ => match carved.iter().find(|band| band.path == plot.path) {
+                    Some(carve) => {
+                        let (rect, band) = crate::legend::carve_right(plot.rect, carve.width);
+                        (rect, Some(band))
+                    }
+                    None => (plot.rect, None),
+                },
             };
 
             // The extent this plot is navigated to, if any — read from the ONE
@@ -4450,8 +4463,8 @@ fn compose_from_results_with_layout(
             });
         }
         crate::legend::declare_legends(spec, viewport, &mut plots);
-        let drawn = crate::legend::right_legend_paths(&plots);
-        if drawn == carved || passes == 2 {
+        let drawn = crate::legend::right_legend_bands(&plots, &carved);
+        if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
             break (placements, plots);
         }
