@@ -1337,6 +1337,41 @@ fn the_reads_section_names_the_table_and_the_rows_drawn() {
     );
 }
 
+/// **The Reads section names the table a later mark reads** where the first
+/// mark's rows are written on the mark itself, as an annotation rule's are: the
+/// chart still reads `points`, and the line counts the dots drawn from it
+/// rather than the rule's one row.
+#[test]
+fn the_reads_section_names_a_later_marks_table_under_an_inline_first_mark() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    let spec = dir.path().join("annotated.yaml");
+    std::fs::write(
+        &spec,
+        r"data:
+  points:
+    - { x: 1, y: 3 }
+    - { x: 2, y: 5 }
+    - { x: 3, y: 2 }
+plot:
+  - mark: ruleY
+    data: [{ level: 4 }]
+    y: level
+  - mark: dot
+    data: { from: points }
+    x: x
+    y: y
+width: 640
+height: 400
+",
+    )
+    .expect("the spec writes");
+    let win = live_open(spec.to_str().expect("a utf-8 path"));
+    assert_eq!(
+        win.app.inspector_reads().as_deref(),
+        Some("points \u{b7} 3 rows")
+    );
+}
+
 /// **The Fields section counts the fields the chart can use**: the table's
 /// columns, which the shelf's list offers, one per column of the file, listed
 /// in the file's order under a header that counts them.
