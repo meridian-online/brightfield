@@ -5551,7 +5551,12 @@ impl ChartDoc {
         if !live.regions_mut().poll() {
             return false;
         }
-        // Served from the batches already held: only the overlay is new.
+        // Only the overlay is new, so it is drawn over the page already held
+        // rather than the page being composed again on this thread.
+        if live.reink(&mut self.composed) {
+            self.canvas.invalidate();
+            return true;
+        }
         match live.present() {
             Ok(composed) => {
                 self.composed = composed;
