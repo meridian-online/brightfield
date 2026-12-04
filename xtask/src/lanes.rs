@@ -548,10 +548,17 @@ mod tests {
         let waiter = std::thread::spawn(move || {
             take_ahead_of_gates(&wlanes, 2, Some(&wtickets), None, "the nightly", |_| {})
         });
+        // The file is made a moment before it is locked, so wait for both.
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
         let filed = loop {
-            if let Some(name) = queue(&tickets).pop() {
-                break tickets.join(name);
+            let found = queue(&tickets).pop().map(|name| tickets.join(name));
+            if let Some(path) = found.filter(|path| is_locked(path)) {
+                break path;
             }
+            assert!(
+                std::time::Instant::now() < give_up,
+                "no locked ticket was filed while every lane was held"
+            );
             std::thread::sleep(POLL);
         };
         assert!(
@@ -563,7 +570,6 @@ mod tests {
             "{}",
             filed.display()
         );
-        assert!(is_locked(&filed), "held while every lane is");
         drop(second);
         let lane = waiter.join().unwrap().unwrap();
         assert_eq!(lane.number, 2);
