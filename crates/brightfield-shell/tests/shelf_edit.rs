@@ -1174,7 +1174,11 @@ fn a_page_loaded_from_a_chart_holding_the_legend_item_draws_it_and_one_without_t
         "the chart holding the item drew no sequential legend: {:?}",
         hero_legend(&with)
     );
-    let band = right_band_width();
+    let hero = &with.chart_doc().composed.plots[0];
+    let band = right_band_width_of(
+        &hero_legend(&with).expect("the chart holding the item drew a legend"),
+        legend_name(hero),
+    );
     assert!(
         with.chart_doc().composed.plots[0].legend_right.is_some(),
         "the chart holding the item gave up no band"
