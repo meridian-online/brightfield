@@ -563,8 +563,9 @@ pub fn code_surface_at(
     let status_rect =
         egui::Rect::from_min_max(egui::pos2(avail.min.x, editor_rect.max.y), avail.max);
 
+    // The surface fills its pane edge to edge, so it is a band and stays square.
     ui.painter()
-        .rect_filled(editor_rect, radius::CONTROL, to_color32(treat.background));
+        .rect_filled(editor_rect, radius::NONE, to_color32(treat.background));
 
     let inner_rect = editor_rect.shrink(spacing::SPACE_3);
     let mut inner = ui.new_child(

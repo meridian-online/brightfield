@@ -340,7 +340,9 @@ fn draw_bar(
             egui::pos2(bar_rect.left(), bar_rect.center().y - TRACK_HEIGHT / 2.0),
             egui::vec2(bar_rect.width(), TRACK_HEIGHT),
         );
-        painter.rect_filled(track, radius::CHIP, chrome::colour(sem.borders.default_));
+        // The track, its fill and the readout mark are a bar and its mark: square,
+        // as the design system keeps bars and data marks, whatever a chip rounds by.
+        painter.rect_filled(track, radius::NONE, chrome::colour(sem.borders.default_));
 
         if let Some(num) = value.in_force.as_ref().and_then(serde_json::Value::as_f64) {
             let t = mark_at(num, lower, upper, scale);
@@ -361,7 +363,7 @@ fn draw_bar(
             let fill_w = (t * track.width()).clamp(0.0, track.width());
             if fill_w > 0.0 {
                 let filled = egui::Rect::from_min_size(track.min, egui::vec2(fill_w, TRACK_HEIGHT));
-                painter.rect_filled(filled, radius::CHIP, fill_ink);
+                painter.rect_filled(filled, radius::NONE, fill_ink);
             }
             let max_left = (track.right() - MARK_WIDTH).max(track.left());
             let mark_left = (track.left() + t * (track.width() - MARK_WIDTH).max(0.0))
@@ -370,7 +372,7 @@ fn draw_bar(
                 egui::pos2(mark_left, bar_rect.center().y - MARK_HEIGHT / 2.0),
                 egui::vec2(MARK_WIDTH.min(track.width()), MARK_HEIGHT),
             );
-            painter.rect_filled(mark_rect, 1.0, mark_ink);
+            painter.rect_filled(mark_rect, radius::NONE, mark_ink);
         }
     }
 
