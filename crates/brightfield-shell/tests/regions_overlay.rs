@@ -60,20 +60,6 @@ fn earthquake_spec() -> String {
     format!("data:\n  earthquakes:\n    query: |\n{select}  countries:\n    query: {countries:?}\n{panel}")
 }
 
-/// The panel's map alone, its grey dot layer over the start's Parquet: a plot
-/// whose axes follow a zoom. (On the whole panel the brushed hexbin layer
-/// holds the drawn axes at its lattice's extent through a zoom, so the map's
-/// frame does not move there.)
-fn earthquake_scatter() -> String {
-    let parquet = start_dir().join("data/earthquakes_2025.parquet");
-    format!(
-        "data:\n  earthquakes:\n    file: \"{}\"\nplot:\n  - mark: dot\n    \
-         data: {{ from: earthquakes }}\n    x: longitude\n    y: latitude\n\
-         width: 760\nheight: 400\n",
-        parquet.display()
-    )
-}
-
 /// A live chart document over `spec`, composed at the spec's own size.
 fn doc_over(spec: &str) -> ChartDoc {
     let mut live = LiveDashboard::load_str(spec, None).expect("the spec loads");
@@ -228,7 +214,7 @@ fn a_result_for_a_stale_extent_is_dropped() {
 
 #[test]
 fn a_settled_zoom_recomputes_over_the_view() {
-    let mut doc = doc_over(&earthquake_scatter());
+    let mut doc = doc_over(&earthquake_spec());
     let map = doc.composed.plots[0].path.clone();
     settle_regions(&mut doc);
     let wide = worker(&doc).regions(&map).expect("wide regions").clone();
@@ -248,7 +234,7 @@ fn a_settled_zoom_recomputes_over_the_view() {
 
 #[test]
 fn a_zoom_onto_empty_space_draws_no_regions() {
-    let mut doc = doc_over(&earthquake_scatter());
+    let mut doc = doc_over(&earthquake_spec());
     let map = doc.composed.plots[0].path.clone();
     settle_regions(&mut doc);
     // Open ocean off South America's east coast, where no quake of 2025
@@ -368,7 +354,7 @@ fn a_slider_drag_finds_the_regions_once_it_lets_go() {
 
 #[test]
 fn old_regions_are_hidden_while_a_zoom_is_answered() {
-    let mut doc = doc_over(&earthquake_scatter());
+    let mut doc = doc_over(&earthquake_spec());
     let path = doc.composed.plots[0].path.clone();
     settle_regions(&mut doc);
     assert!(
@@ -447,7 +433,7 @@ fn a_profile_column_the_rows_lack_leaves_the_outlines() {
 /// it leaves is the page a whole compose draws with those regions on it.
 #[test]
 fn the_frame_the_regions_land_on_composes_no_page() {
-    let mut doc = doc_over(&earthquake_scatter());
+    let mut doc = doc_over(&earthquake_spec());
     let map = doc.composed.plots[0].path.clone();
     let bare_paths = doc.composed.scene.encoding().path_data.len();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -487,5 +473,31 @@ fn the_frame_the_regions_land_on_composes_no_page() {
         doc.composed.scene.encoding().path_data,
         inked,
         "the page the regions landed on is the page a whole compose draws"
+    );
+}
+
+/// A zoom on the whole panel moves the map's drawn frame, its brushed hexbin
+/// layer included: the hexbin's lattice does not widen the frame back to the
+/// whole table once the reader has chosen a narrower one.
+#[test]
+fn a_zoom_moves_the_frame_of_a_plot_with_a_hexbin_layer() {
+    let mut doc = doc_over(&earthquake_spec());
+    let (x0, x1) = displayed(&doc, 0, Channel::X);
+    let (y0, y1) = displayed(&doc, 0, Channel::Y);
+
+    assert!(doc.zoom_view(4.0), "the zoom settles");
+    let (zx0, zx1) = displayed(&doc, 0, Channel::X);
+    let (zy0, zy1) = displayed(&doc, 0, Channel::Y);
+    assert!(
+        zx1 - zx0 < (x1 - x0) / 2.0,
+        "the x frame did not zoom: {:?} then {:?}",
+        (x0, x1),
+        (zx0, zx1)
+    );
+    assert!(
+        zy1 - zy0 < (y1 - y0) / 2.0,
+        "the y frame did not zoom: {:?} then {:?}",
+        (y0, y1),
+        (zy0, zy1)
     );
 }

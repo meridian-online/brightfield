@@ -17,7 +17,7 @@ use crate::ink::ChartInk;
 use crate::kde::{kde_1d_weighted, kde_2d, silverman_1d_weighted, silverman_2d_per_axis_weighted};
 use crate::scale::{
     anchor_scale, apply_colour_override, diverging_scale, diverging_stops, merge_linear_scale,
-    ColourOverride, ColourScale, Scale, ScaleSet, SequentialScheme,
+    ColourOverride, ColourScale, HexLattice, Scale, ScaleSet, SequentialScheme,
 };
 use crate::text::{draw_text, TextAnchor};
 
@@ -3738,9 +3738,48 @@ impl MarkRenderer for HexbinRenderer {
         // clip on the outermost edge hex; bins represent data inside the raw
         // extent, so that is honest. Falls back to the centre-column span only
         // when the raw-extent columns are absent (a non-hexbin batch).
+        //
+        // A navigated plot is the exception: once a pan or zoom has installed
+        // the frame the reader chose, the scene re-runs this pass over that
+        // frame, and widening to the lattice here would union the whole
+        // table's extent back in, so the plot would not move on screen. The
+        // frame is left as navigated, and the lattice is recorded on the scale
+        // set for a sibling hexgrid, which can no longer recover it from the
+        // domains. Only the fill ramp below is built.
         let first = |c| column_as_f64(batch, c).and_then(|v| v.into_iter().flatten().next());
         let dx = first(HEX_DX_COL);
         let dy = first(HEX_DY_COL);
+        if scales.navigated() {
+            if let (
+                Some(half_width),
+                Some(half_height),
+                Some(x_min),
+                Some(x_max),
+                Some(y_min),
+                Some(y_max),
+            ) = (
+                dx,
+                dy,
+                first(HEX_X0_COL),
+                first(HEX_X1_COL),
+                first(HEX_Y0_COL),
+                first(HEX_Y1_COL),
+            ) {
+                scales.set_hex_lattice(HexLattice {
+                    x_min,
+                    x_max,
+                    y_min,
+                    y_max,
+                    half_width,
+                    half_height,
+                });
+            }
+        }
+        let (dx, dy) = if scales.navigated() {
+            (None, None)
+        } else {
+            (dx, dy)
+        };
         for (channel, range, half, lo_col, hi_col) in [
             (Channel::X, x_range, dx, HEX_X0_COL, HEX_X1_COL),
             (Channel::Y, y_range, dy, HEX_Y0_COL, HEX_Y1_COL),
@@ -3987,7 +4026,9 @@ impl HexgridRenderer {
     }
 
     /// Recover the sibling-hexbin lattice from the RAW-anchored widened scales,
-    /// so the mesh rides the hexbin's exact hexes. Returns `None` — falling back
+    /// so the mesh rides the hexbin's exact hexes. Over a navigated frame the
+    /// domains are the reader's and invert to nothing, so the lattice the
+    /// hexbin `recorded` there is read instead. Returns `None` — falling back
     /// to the plot-corner pixel mesh — when there is no sibling to align to: the
     /// scales are the synthesised unit `[0,1]` scales of a DATALESS standalone
     /// hexgrid, are non-linear, or the geometry is degenerate.
@@ -4007,7 +4048,15 @@ impl HexgridRenderer {
     // user-supplied `binWidth`, so NaN is reachable. `!(b > 0.0)` rejects NaN;
     // the suggested `b <= 0.0` accepts it and lets a NaN lattice pitch through.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    fn sibling_lattice(&self, x_scale: &Scale, y_scale: &Scale) -> Option<SiblingLattice> {
+    fn sibling_lattice(
+        &self,
+        x_scale: &Scale,
+        y_scale: &Scale,
+        recorded: Option<HexLattice>,
+    ) -> Option<SiblingLattice> {
+        if let Some(lattice) = recorded {
+            return self.recorded_lattice(lattice);
+        }
         let (x0d, x1d, rsx, rex) = linear_parts(x_scale)?;
         let (y0d, y1d, rsy, rey) = linear_parts(y_scale)?;
         // A dataless standalone hexgrid: augment_scales wrote the exact unit
@@ -4053,6 +4102,42 @@ impl HexgridRenderer {
     }
 }
 
+impl HexgridRenderer {
+    /// The sibling-hexbin lattice from the one the hexbin recorded over a
+    /// navigated frame ([`HexLattice`]), where the domains are the reader's
+    /// frame and inverting them would place the mesh against the frame's
+    /// corner. The lowerer's half-width is `binWidth/2` pixels and its
+    /// half-height `binWidth/√3` pixels of the plot it binned on, so the
+    /// recorded half-extents give back that plot's pixel size.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
+    fn recorded_lattice(&self, lattice: HexLattice) -> Option<SiblingLattice> {
+        let b = self.bin_width;
+        if !(b > 0.0) {
+            return None;
+        }
+        let sqrt3 = 1.732_050_807_568_877_2_f64;
+        let size = b / sqrt3;
+        let xspan_raw = lattice.x_max - lattice.x_min;
+        let yspan_raw = lattice.y_max - lattice.y_min;
+        let w = (b / 2.0) * xspan_raw / lattice.half_width;
+        let h = size * yspan_raw / lattice.half_height;
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+            return None;
+        }
+        Some(SiblingLattice {
+            bin_width: b,
+            xmin_raw: lattice.x_min,
+            xspan_raw,
+            ymin_raw: lattice.y_min,
+            yspan_raw,
+            w,
+            h,
+            dx_data: lattice.half_width,
+            dy_data: lattice.half_height,
+        })
+    }
+}
+
 impl MarkRenderer for HexgridRenderer {
     fn render(
         &self,
@@ -4069,7 +4154,7 @@ impl MarkRenderer for HexgridRenderer {
         let stroke = kurbo::Stroke::new(HEXGRID_STROKE_WIDTH);
         let colour = scales.ink().hexgrid_stroke;
 
-        if let Some(lat) = self.sibling_lattice(x_scale, y_scale) {
+        if let Some(lat) = self.sibling_lattice(x_scale, y_scale, scales.hex_lattice()) {
             // Sibling hexbin: draw the mesh in DATA units and map through the
             // shared (widened) scales, so it coincides with the hexbin's hexes.
             for (cx, cy) in lat.data_centres() {
@@ -8445,6 +8530,48 @@ mod tests {
         }
     }
 
+    /// Over a navigated frame the hexbin leaves the positional domains as the
+    /// reader zoomed them, rather than widening them back out to its lattice,
+    /// and still builds its fill ramp.
+    #[test]
+    fn augment_scales_keeps_a_navigated_frame() {
+        let batch = hexbin_batch(DENSITY_COUNT_COL, vec![1.0, 100.0]);
+        let cm = hexbin_cm(DENSITY_COUNT_COL);
+        let mut scales = ScaleSet::new();
+        for channel in [Channel::X, Channel::Y] {
+            scales.insert(
+                channel,
+                Scale::Linear {
+                    domain_min: 3.0,
+                    domain_max: 5.0,
+                    range_start: 0.0,
+                    range_end: 100.0,
+                },
+            );
+        }
+        scales.set_navigated();
+        HexbinRenderer::default().augment_scales(
+            &mut scales,
+            &batch,
+            &cm,
+            (0.0, 100.0),
+            (0.0, 100.0),
+        );
+        for channel in [Channel::X, Channel::Y] {
+            let scale = scales.get(channel).unwrap();
+            assert_eq!(
+                (scale.domain_min(), scale.domain_max()),
+                (Some(3.0), Some(5.0)),
+                "{channel:?} kept the navigated frame"
+            );
+        }
+        assert_eq!(
+            scales.get(Channel::Fill).and_then(Scale::domain_max),
+            Some(100.0),
+            "the fill ramp is still built"
+        );
+    }
+
     /// augment_scales MERGES the Fill scale — a sibling's categorical
     /// Colour Fill survives untouched (merge-not-clobber, raster/cell precedent).
     #[test]
@@ -9108,6 +9235,7 @@ mod tests {
     /// The probe body: build a faithful hexbin batch for `(w, h, binWidth, raw
     /// extent)`, run it through the real render pipeline, and assert every hexbin
     /// centre coincides with a mesh centre in pixels (1e-6).
+    #[allow(clippy::too_many_arguments)]
     fn assert_hexbin_mesh_coincides(
         w: f64,
         h: f64,
@@ -9116,6 +9244,7 @@ mod tests {
         raw_x1: f64,
         raw_y0: f64,
         raw_y1: f64,
+        zoom: Option<(f64, f64, f64, f64)>,
     ) {
         let x_range = (40.0, 40.0 + w);
         let y_range = (20.0 + h, 20.0); // inverted, as the render pipeline builds it
@@ -9160,6 +9289,27 @@ mod tests {
 
         let mut scales = infer_scales(&batch, &cm, x_range, y_range);
         HexbinRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+        // A zoom installs the reader's frame and re-runs the pass over it, as
+        // the scene does for a navigated plot.
+        if let Some((x0, x1, y0, y1)) = zoom {
+            for (channel, lo, hi, range) in
+                [(Channel::X, x0, x1, x_range), (Channel::Y, y0, y1, y_range)]
+            {
+                scales.insert(
+                    channel,
+                    Scale::Linear {
+                        domain_min: lo,
+                        domain_max: hi,
+                        range_start: range.0,
+                        range_end: range.1,
+                    },
+                );
+            }
+            scales.set_navigated();
+            HexbinRenderer::default().augment_scales(&mut scales, &batch, &cm, x_range, y_range);
+            let x = scales.get(Channel::X).unwrap();
+            assert_eq!((x.domain_min(), x.domain_max()), (Some(x0), Some(x1)));
+        }
         let x_scale = scales.get(Channel::X).unwrap();
         let y_scale = scales.get(Channel::Y).unwrap();
 
@@ -9168,7 +9318,7 @@ mod tests {
         // would surface).
         let hexgrid = HexgridRenderer { bin_width: b };
         let lat = hexgrid
-            .sibling_lattice(x_scale, y_scale)
+            .sibling_lattice(x_scale, y_scale, scales.hex_lattice())
             .expect("a widened data scale yields the sibling lattice");
         let mesh_px: Vec<(f64, f64)> = lat
             .data_centres()
@@ -9196,12 +9346,40 @@ mod tests {
     #[test]
     fn lattice_pitch_matches_hexbin_geometry() {
         // (a) Default binWidth, ISOTROPIC data-per-pixel (both axes ≈ 0.02).
-        assert_hexbin_mesh_coincides(460.0, 370.0, 20.0, 0.0, 9.2, 0.0, 7.4);
+        assert_hexbin_mesh_coincides(460.0, 370.0, 20.0, 0.0, 9.2, 0.0, 7.4, None);
         // (b) NON-default binWidth (30) on an ANISOTROPIC domain: x maps
         // 50 units over 500 px (0.10/px), y maps 6 units over 300 px (0.02/px) —
         // a 5× axis-ratio difference. This exercises binWidth plumbing and
         // independent per-axis scaling; a bug in either would break 1e-6.
-        assert_hexbin_mesh_coincides(500.0, 300.0, 30.0, 0.0, 50.0, 0.0, 6.0);
+        assert_hexbin_mesh_coincides(500.0, 300.0, 30.0, 0.0, 50.0, 0.0, 6.0, None);
+    }
+
+    /// Over a zoomed frame the plot's domains are the reader's, not the
+    /// hexbin's widened extent, and the mesh still sits on the hexbin's hexes:
+    /// the hexgrid reads the lattice the hexbin recorded rather than inverting
+    /// the domains.
+    #[test]
+    fn a_zoomed_hexbin_keeps_its_mesh_on_lattice() {
+        assert_hexbin_mesh_coincides(
+            460.0,
+            370.0,
+            20.0,
+            0.0,
+            9.2,
+            0.0,
+            7.4,
+            Some((2.0, 4.5, 1.0, 3.0)),
+        );
+        assert_hexbin_mesh_coincides(
+            500.0,
+            300.0,
+            30.0,
+            0.0,
+            50.0,
+            0.0,
+            6.0,
+            Some((10.0, 20.0, 2.5, 4.0)),
+        );
     }
 
     /// a DATALESS hexgrid renders headlessly with NO data-driven
