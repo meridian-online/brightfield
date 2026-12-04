@@ -33,12 +33,14 @@ defaults:
 steps:
   # ── Inputs: the published source Datasets (content-addressed openlake) ─────────
   - name: fetch_edgar
+    description: 'Fetch the SEC''s list of company tickers and exchanges from its published copy on openlake, so each SEC filer can carry its ticker'
     op: http_fetch@1
     with:
       url: https://openlake.meridian.online/sec/company_tickers_exchange.parquet
       out: build/edgar.parquet
 
   - name: fetch_gleif
+    description: 'Fetch GLEIF''s register of Legal Entity Identifiers from its published copy on openlake: the other side of the crosswalk, which every SEC filer is matched against'
     op: http_fetch@1
     with:
       url: https://openlake.meridian.online/gleif/lei.parquet
@@ -47,6 +49,7 @@ steps:
   # ── SEC entity universe (crosswalk LEFT side): fetch the raw cik-lookup list, then
   #    parse + ticker-join it in DuckDB, then export the typed Parquet load/resolve read.
   - name: fetch_cik_lookup
+    description: 'Fetch the SEC''s full list of filer names and CIKs, former names included, because a filer''s older names give the name match more to find it by'
     op: http_fetch@1
     with:
       url: https://www.sec.gov/Archives/edgar/cik-lookup-data.txt
@@ -55,10 +58,12 @@ steps:
         User-Agent: "Meridian Protocol (open-analytics; research@meridian.online)"
 
   - name: build_sec_entities
+    description: 'Read each filer''s CIK and name off the lookup list and join its ticker and exchange, making the SEC side of the crosswalk; people who file stay in, since they carry no LEI and so can never be matched'
     sql: models/sec_entities.sql
     depends_on: [build/cik_lookup.txt, build/edgar.parquet]
 
   - name: export_sec_entities
+    description: 'Write the SEC side to Parquet, because the name match reads files rather than this database'
     op: parquet_export@1
     with:
       input: sec_entities
@@ -68,6 +73,7 @@ steps:
   # Official sources ONLY (SEC + GLEIF). Authority provides the link for funds;
   # operating companies have no official CIK↔LEI, so they are name-resolved below.
   - name: fetch_gleif_sec_registrations
+    description: 'Fetch the entities GLEIF records as registered with the SEC, each with its CIK or fund series, because these are official CIK to LEI links that need no guessing'
     # GLEIF entities registered at SEC EDGAR (RA000665): LEI + registeredAs (numeric CIK
     # for operating cos, S…/C… series/class for funds) + entity.category. Cursor-paged
     # (GLEIF caps offset paging at 10k; RA000665 has ~27k) — the operator delegates
@@ -100,6 +106,7 @@ steps:
   # quarter: fetch the zip, then extract only REGISTRANT.tsv (registrant CIK↔LEI) +
   # FUND_REPORTED_INFO.tsv (series SERIES_ID↔LEI) — the two tables load.sql globs.
   - name: fetch_ncen_2026q2
+    description: 'Fetch the SEC''s Form N-CEN data for the second quarter of 2026, in which funds report their own LEIs; the quarter is named, not looked up, so a run made again reads the same data'
     op: http_fetch@1
     with:
       url: https://www.sec.gov/files/dera/data/form-n-cen-data-sets/2026q2_ncen.zip
@@ -107,6 +114,7 @@ steps:
       headers:
         User-Agent: "Meridian Protocol (open-analytics; research@meridian.online)"
   - name: extract_ncen_2026q2
+    description: 'Take only the registrant and fund series tables out of the N-CEN archive for the second quarter of 2026, the two that link a fund''s CIK or series to its LEI'
     op: archive_extract@1
     with:
       archive: build/ncen_zips/2026q2.zip
@@ -114,6 +122,7 @@ steps:
       dest: build/ncen/2026q2
 
   - name: fetch_ncen_2026q1
+    description: 'Fetch the SEC''s Form N-CEN data for the first quarter of 2026, in which funds report their own LEIs; the quarter is named, not looked up, so a run made again reads the same data'
     op: http_fetch@1
     with:
       url: https://www.sec.gov/files/dera/data/form-n-cen-data-sets/2026q1_ncen.zip
@@ -121,6 +130,7 @@ steps:
       headers:
         User-Agent: "Meridian Protocol (open-analytics; research@meridian.online)"
   - name: extract_ncen_2026q1
+    description: 'Take only the registrant and fund series tables out of the N-CEN archive for the first quarter of 2026, the two that link a fund''s CIK or series to its LEI'
     op: archive_extract@1
     with:
       archive: build/ncen_zips/2026q1.zip
@@ -128,6 +138,7 @@ steps:
       dest: build/ncen/2026q1
 
   - name: fetch_ncen_2025q4
+    description: 'Fetch the SEC''s Form N-CEN data for the fourth quarter of 2025, in which funds report their own LEIs; the quarter is named, not looked up, so a run made again reads the same data'
     op: http_fetch@1
     with:
       url: https://www.sec.gov/files/dera/data/form-n-cen-data-sets/2025q4_ncen.zip
@@ -135,6 +146,7 @@ steps:
       headers:
         User-Agent: "Meridian Protocol (open-analytics; research@meridian.online)"
   - name: extract_ncen_2025q4
+    description: 'Take only the registrant and fund series tables out of the N-CEN archive for the fourth quarter of 2025, the two that link a fund''s CIK or series to its LEI'
     op: archive_extract@1
     with:
       archive: build/ncen_zips/2025q4.zip
@@ -142,6 +154,7 @@ steps:
       dest: build/ncen/2025q4
 
   - name: fetch_ncen_2025q3
+    description: 'Fetch the SEC''s Form N-CEN data for the third quarter of 2025, in which funds report their own LEIs; the quarter is named, not looked up, so a run made again reads the same data'
     op: http_fetch@1
     with:
       url: https://www.sec.gov/files/dera/data/form-n-cen-data-sets/2025q3_ncen.zip
@@ -149,6 +162,7 @@ steps:
       headers:
         User-Agent: "Meridian Protocol (open-analytics; research@meridian.online)"
   - name: extract_ncen_2025q3
+    description: 'Take only the registrant and fund series tables out of the N-CEN archive for the third quarter of 2025, the two that link a fund''s CIK or series to its LEI'
     op: archive_extract@1
     with:
       archive: build/ncen_zips/2025q3.zip
@@ -157,6 +171,7 @@ steps:
 
   # ── Load + normalize the fetched sources into typed tables ─────────────────────
   - name: load
+    description: 'Load every fetched source into typed tables and write each CIK one way, without leading zeros, because the SEC and GLEIF write CIKs differently and the joins would otherwise miss'
     sql: models/load.sql
     depends_on:
       - build/sec_entities.parquet
@@ -173,6 +188,7 @@ steps:
 
   # ── Resolve: probabilistic name match for the operating-company tail ───────────
   - name: resolve
+    description: 'Match SEC operating companies to GLEIF entities by name, with a fixed, seeded model that prefers a missed match to a wrong one, because no official source links an operating company''s CIK to its LEI'
     # The frozen Fellegi-Sunter/Splink model (SEED=42, precision-first), promoted from
     # an opaque `uv run --script …` call to a versioned operator that embeds the exact
     # script bytes. reads build/sec_entities.parquet + build/gleif.parquet (auto-wired
@@ -194,12 +210,14 @@ steps:
 
   # ── Tier: deterministic (authoritative) ∪ splink (confirmed/candidate) ─────────
   - name: tier
+    description: 'Combine the official links and the name matches into one set of edges, each labelled by how far it can be trusted, and let an official link win over a name match for the same identifier'
     sql: models/tier.sql
     depends_on: [build/resolved.parquet]
     produces: [crosswalk_edges]
 
   # ── Package: materialise the terminal edge table (adds as_of + corpus) ─────────
   - name: package
+    description: 'Add each edge''s company name and tickers, stamp the date the run was made for, and build the text a search reads, giving one row per edge for the published table'
     sql: models/package.sql
     depends_on: [crosswalk_edges]
     produces: [edgar_gleif_out]
@@ -210,6 +228,7 @@ steps:
   # Parquet. Now a first-class produced asset. The TOTAL order_by (company_name is not
   # unique — 6,906 ties) makes the bytes reproducible; row_group_size preserves layout.
   - name: export_edgar_gleif
+    description: 'Write the published Parquet in a fixed order that leaves no ties, so two runs over the same data write the same bytes'
     op: parquet_export@1
     with:
       input: edgar_gleif_out
@@ -229,6 +248,7 @@ steps:
   # never reorders/drops rows, so build/edgar_gleif.parquet stays byte-identical — this
   # step READS the output, it does not touch it.
   - name: validate
+    description: 'Check the built Parquet against the types and ranges recorded for each column, so a run whose data drifts outside them fails instead of publishing; it reads the file and changes nothing'
     op: finetype_validate@1
     with:
       parquet: build/edgar_gleif.parquet
@@ -240,6 +260,7 @@ steps:
   # half (identity, licenses, per-field prose, primaryKey/foreignKeys). Hard-fails if a
   # curated key references a column not in the Parquet (drift is what it exists to catch).
   - name: describe
+    description: 'Write datapackage.json, which describes each column of the published Parquet to its readers, and fail if the hand-written descriptions name a column the Parquet does not have'
     op: datapackage_describe@1
     with:
       parquet: build/edgar_gleif.parquet

@@ -113,7 +113,11 @@
       "timeout_sec": null,
       "io": null,
       "ingress_meta": null,
-      "narrative": null
+      "narrative": {
+        "label": null,
+        "stage": null,
+        "doc": "Fetch the SEC's full list of filer names and CIKs, former names included, because a filer's older names give the name match more to find it by"
+      }
     },
     {
       "name": "fetch_edgar",
@@ -135,7 +139,11 @@
       "timeout_sec": null,
       "io": null,
       "ingress_meta": null,
-      "narrative": null
+      "narrative": {
+        "label": null,
+        "stage": null,
+        "doc": "Fetch the SEC's list of company tickers and exchanges from its published copy on openlake, so each SEC filer can carry its ticker"
+      }
     },
     {
       "name": "build_sec_entities",
@@ -168,7 +176,11 @@
       "timeout_sec": null,
       "io": null,
       "ingress_meta": null,
-      "narrative": null
+      "narrative": {
+        "label": null,
+        "stage": null,
+        "doc": "Read each filer's CIK and name off the lookup list and join its ticker and exchange, making the SEC side of the crosswalk; people who file stay in, since they carry no LEI and so can never be matched"
+      }
     },
     {
       "name": "export_sec_entities",
@@ -190,7 +202,11 @@
       "timeout_sec": null,
       "io": null,
       "ingress_meta": null,
-      "narrative": null
+      "narrative": {
+        "label": null,
+        "stage": null,
+        "doc": "Write the SEC side to Parquet, because the name match reads files rather than this database"
+      }
     }
   ]
 }
