@@ -216,7 +216,7 @@ fn size_of(path: &Path) -> u64 {
 
 /// The profile directories under `target` (`debug`, `release`, and the same
 /// under a target-triple directory): those holding a `.fingerprint`.
-fn profile_dirs(target: &Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn profile_dirs(target: &Path) -> Vec<std::path::PathBuf> {
     let children = |dir: &Path| -> Vec<std::path::PathBuf> {
         fs::read_dir(dir)
             .into_iter()

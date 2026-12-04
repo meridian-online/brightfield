@@ -6,22 +6,25 @@
 //! worktree whose files all carry new ones, so every run compiled DuckDB
 //! again in each step that builds (clippy, check-release, doc and warm-cache).
 //!
-//! So before a run starts, [`settle`] gives the vendored crate's files one
-//! modification time (`a_tree_with_the_recorded_folder_takes_the_recorded_time`), and records it in the lane beside the git tree id
-//! of the crate's folder. When a later run's tree has the same id, its files
-//! get the recorded time back, and cargo finds the lane's DuckDB build newer
-//! than them and reuses it. When the id differs, or nothing is recorded, the
-//! files get the current time, so cargo rebuilds, and that time is recorded.
+//! So before a run builds, [`settle`] gives the vendored crate's files one
+//! modification time and records it in the lane with the git tree id of the
+//! crate's folder, and after the run [`finish`] records when it ended. When a
+//! later run's tree has the same id, its files get the recorded time back,
+//! and cargo finds the lane's DuckDB build newer than them and reuses it.
+//! Otherwise the files get the current time, cargo rebuilds, and that time
+//! and id are recorded.
 //!
-//! What keeps it correct: the record `(id, time)` is written before the run
-//! builds anything, and only runs holding the lane's lock build into its
-//! target directory, so whatever DuckDB build there is newer than the
-//! recorded time was made from the files the recorded id names. A build
-//! older than that time is from other files, and cargo rebuilds it, since the
-//! files are newer. A run that stops before building leaves an older build
-//! behind, which the next run with the same id rebuilds for that reason. The
-//! prune keeps the crate's artifacts for the same reason it may: see
-//! `prune::REUSED`.
+//! What keeps it correct: a run reuses only when the last run ended, wrote
+//! its end, and no DuckDB build in the lane is newer than that end. The start
+//! is recorded before the run builds anything and the end is cleared, so
+//! every DuckDB build made between the recorded start and end came from the
+//! files the recorded id names. A build older than the start is from other
+//! files, and cargo rebuilds it, since the files are newer. A build newer
+//! than the end was made by something that keeps no record, such as a gate
+//! started from a checkout without this module, so the run does not reuse.
+//! A run that was killed wrote no end, so the next run does not reuse either.
+//! The prune keeps the crate's artifacts so there is something to reuse:
+//! see `prune::REUSED`.
 
 use std::fs;
 use std::path::Path;
@@ -31,15 +34,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The vendored crate's folder in the tree.
 pub const VENDORED: &str = "vendor/libduckdb-sys";
 
+/// The package's name, as the target directory's `.fingerprint` names it.
+const PACKAGE: &str = "libduckdb-sys";
+
 /// The record's file name in the lane's folder.
 const RECORD: &str = "libduckdb-sys.times";
 
 /// What [`settle`] did, for the run's first lines.
 #[derive(Debug, PartialEq)]
 pub enum Settled {
-    /// The id matched the record, so the files took the recorded time.
+    /// The id matched a finished run's record, so the files took its time.
     Reused,
-    /// No record matched, so the files took the current time.
+    /// No finished run's record matched, so the files took the current time.
     Changed,
 }
 
@@ -47,13 +53,23 @@ impl Settled {
     pub fn line(&self) -> &'static str {
         match self {
             Settled::Reused => {
-                "the vendored libduckdb-sys is unchanged since this lane last built it, so the run reuses that DuckDB build"
+                "the vendored libduckdb-sys is the one this lane last built, so the run reuses that DuckDB build"
             }
             Settled::Changed => {
-                "the vendored libduckdb-sys differs from the one this lane last built, or the lane has none, so the run compiles DuckDB"
+                "the vendored libduckdb-sys is not one this lane has a finished build of, so the run compiles DuckDB"
             }
         }
     }
+}
+
+/// The lane's record: the folder's id, the time its files were given, the
+/// process that gave it, and when that run ended, if it did.
+#[derive(Debug, PartialEq)]
+struct Record {
+    id: String,
+    start: SystemTime,
+    owner: u32,
+    end: Option<SystemTime>,
 }
 
 /// Set the times of the vendored crate's files in `tree` from the record in
@@ -62,32 +78,98 @@ impl Settled {
 /// whatever times they have, which at worst makes cargo rebuild.
 pub fn settle(tree: &Path, lane_dir: &Path) -> Result<Settled, String> {
     let record = lane_dir.join(RECORD);
-    let settled = settle_inner(tree, &record);
+    let settled = settle_inner(tree, &record, &lane_dir.join("target"));
     if settled.is_err() {
         let _ = fs::remove_file(&record);
     }
     settled
 }
 
-fn settle_inner(tree: &Path, record: &Path) -> Result<Settled, String> {
+fn settle_inner(tree: &Path, record: &Path, target: &Path) -> Result<Settled, String> {
     let id = folder_id(tree)?;
     let folder = tree.join(VENDORED);
-    if let Some(time) = read_record(record)
-        .filter(|(recorded, _)| *recorded == id)
-        .map(|(_, time)| time)
-    {
-        set_times(&folder, time)?;
-        return Ok(Settled::Reused);
+    let reusable = read_record(record).filter(|found| {
+        found.id == id
+            && found
+                .end
+                .is_some_and(|end| newest_build(target).is_none_or(|newest| newest <= end))
+    });
+    let (start, settled) = match reusable {
+        Some(found) => (found.start, Settled::Reused),
+        None => (SystemTime::now(), Settled::Changed),
+    };
+    // The record names no end while the run is under way, so a run killed
+    // part way leaves none for the next to trust.
+    remove_record(record)?;
+    set_times(&folder, start)?;
+    write_record(
+        record,
+        &Record {
+            id,
+            start,
+            owner: std::process::id(),
+            end: None,
+        },
+    )?;
+    Ok(settled)
+}
+
+/// Record that the run this process began in `lane_dir` with [`settle`] has
+/// ended, so the next run may reuse its build. Call it once the run's builds
+/// have stopped, still holding the lane, and before the prune. A record this
+/// process did not begin, or one already ended, is left as it is, so a run
+/// that stopped before it settled never vouches for another run's build.
+pub fn finish(lane_dir: &Path) -> Result<(), String> {
+    let record = lane_dir.join(RECORD);
+    let Some(found) = read_record(&record) else {
+        return Ok(());
+    };
+    if found.owner != std::process::id() || found.end.is_some() {
+        return Ok(());
     }
+    write_record(
+        &record,
+        &Record {
+            end: Some(SystemTime::now()),
+            ..found
+        },
+    )
+}
+
+/// The newest modification time among the files cargo keeps for
+/// libduckdb-sys's fingerprints in `target`, which it writes each time it
+/// builds the crate or runs its build script; `None` when there are none.
+fn newest_build(target: &Path) -> Option<SystemTime> {
+    let mut newest = None;
+    for profile in crate::prune::profile_dirs(target) {
+        let units = fs::read_dir(profile.join(".fingerprint"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        for unit in units {
+            let is_ours = unit.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix(PACKAGE)
+                    .is_some_and(|rest| rest.starts_with('-') && rest.len() == 17)
+            });
+            if !is_ours {
+                continue;
+            }
+            for file in fs::read_dir(unit.path()).into_iter().flatten().flatten() {
+                if let Ok(time) = file.metadata().and_then(|meta| meta.modified()) {
+                    newest = newest.max(Some(time));
+                }
+            }
+        }
+    }
+    newest
+}
+
+fn remove_record(record: &Path) -> Result<(), String> {
     match fs::remove_file(record) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot remove {}: {e}", record.display())),
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot remove {}: {e}", record.display())),
     }
-    let now = SystemTime::now();
-    set_times(&folder, now)?;
-    write_record(record, &id, now)?;
-    Ok(Settled::Changed)
 }
 
 /// The git tree id of the vendored folder at the tree's `HEAD`, refused when
@@ -123,23 +205,46 @@ fn folder_id(tree: &Path) -> Result<String, String> {
     git(&["rev-parse", &format!("HEAD:{VENDORED}")])
 }
 
-/// The record's id and time; `None` when the record is missing or unreadable.
-fn read_record(record: &Path) -> Option<(String, SystemTime)> {
+fn nanos(time: SystemTime) -> Result<u128, String> {
+    time.duration_since(UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .map_err(|e| format!("the clock reads before 1970: {e}"))
+}
+
+fn time_of(text: &str) -> Option<SystemTime> {
+    text.parse()
+        .ok()
+        .map(|nanos| UNIX_EPOCH + Duration::from_nanos(nanos))
+}
+
+/// The lane's record; `None` when it is missing or unreadable.
+fn read_record(record: &Path) -> Option<Record> {
     let text = fs::read_to_string(record).ok()?;
-    let (id, nanos) = text.trim().split_once(' ')?;
-    let nanos: u64 = nanos.parse().ok()?;
-    Some((id.to_owned(), UNIX_EPOCH + Duration::from_nanos(nanos)))
+    let mut words = text.split_whitespace();
+    let id = words.next()?.to_owned();
+    let start = time_of(words.next()?)?;
+    let owner = words.next()?.parse().ok()?;
+    let end = match words.next() {
+        Some(word) => Some(time_of(word)?),
+        None => None,
+    };
+    Some(Record {
+        id,
+        start,
+        owner,
+        end,
+    })
 }
 
 /// Write the record whole or not at all, through a file renamed into place.
-fn write_record(record: &Path, id: &str, time: SystemTime) -> Result<(), String> {
-    let nanos = time
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| format!("the clock reads before 1970: {e}"))?
-        .as_nanos();
+fn write_record(record: &Path, found: &Record) -> Result<(), String> {
+    let mut text = format!("{} {} {}", found.id, nanos(found.start)?, found.owner);
+    if let Some(end) = found.end {
+        text.push_str(&format!(" {}", nanos(end)?));
+    }
+    text.push('\n');
     let partial = record.with_extension("partial");
-    fs::write(&partial, format!("{id} {nanos}\n"))
-        .map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
+    fs::write(&partial, text).map_err(|e| format!("cannot write {}: {e}", partial.display()))?;
     fs::rename(&partial, record).map_err(|e| format!("cannot write {}: {e}", record.display()))
 }
 
@@ -228,14 +333,19 @@ mod tests {
         fs::metadata(path).unwrap().modified().unwrap()
     }
 
+    fn pause() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     #[test]
     fn a_tree_with_the_recorded_folder_takes_the_recorded_time() {
         let (first, second, lane) = trees("same");
         assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
         let recorded = modified(&first.join(VENDORED).join("src/lib.rs"));
         assert_eq!(modified(&first.join(VENDORED).join("build.rs")), recorded);
+        assert_eq!(finish(&lane), Ok(()));
 
-        std::thread::sleep(Duration::from_millis(20));
+        pause();
         assert_eq!(settle(&second, &lane), Ok(Settled::Reused));
         for file in ["build.rs", "src/lib.rs"] {
             assert_eq!(
@@ -252,19 +362,63 @@ mod tests {
         let (first, second, lane) = trees("changed");
         assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
         let first_time = modified(&first.join(VENDORED).join("build.rs"));
+        assert_eq!(finish(&lane), Ok(()));
 
         fs::write(second.join(VENDORED).join("build.rs"), "fn main() { }\n").unwrap();
         git(&second, &["commit", "--quiet", "-am", "two"]);
-        std::thread::sleep(Duration::from_millis(20));
+        pause();
         assert_eq!(settle(&second, &lane), Ok(Settled::Changed));
         let second_time = modified(&second.join(VENDORED).join("build.rs"));
         assert!(second_time > first_time);
+        assert_eq!(finish(&lane), Ok(()));
 
         // Back to the first folder: the record now names the second, so the
         // first rebuilds too rather than reuse a build of other files.
-        std::thread::sleep(Duration::from_millis(20));
+        pause();
         assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
         assert!(modified(&first.join(VENDORED).join("build.rs")) > second_time);
+        fs::remove_dir_all(first.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_run_that_never_finished_leaves_nothing_to_reuse() {
+        let (first, second, lane) = trees("killed");
+        assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
+        pause();
+        assert_eq!(settle(&second, &lane), Ok(Settled::Changed));
+        assert_eq!(finish(&lane), Ok(()));
+        // A reusing run clears the end again until it finishes.
+        assert_eq!(settle(&first, &lane), Ok(Settled::Reused));
+        assert_eq!(settle(&second, &lane), Ok(Settled::Changed));
+        fs::remove_dir_all(first.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_build_newer_than_the_last_runs_end_is_not_reused() {
+        let (first, second, lane) = trees("unrecorded");
+        let unit = lane.join("target/debug/.fingerprint/libduckdb-sys-0123456789abcdef");
+        fs::create_dir_all(&unit).unwrap();
+        fs::write(unit.join("lib-libduckdb_sys"), "").unwrap();
+        assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
+        assert_eq!(finish(&lane), Ok(()));
+
+        // A build in the lane by something that keeps no record, such as a
+        // gate from a checkout without this module.
+        pause();
+        fs::write(unit.join("lib-libduckdb_sys"), "rebuilt").unwrap();
+        assert_eq!(settle(&second, &lane), Ok(Settled::Changed));
+        fs::remove_dir_all(first.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_run_finishes_only_the_record_it_began() {
+        let (first, _second, lane) = trees("owner");
+        assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
+        let mut found = read_record(&lane.join(RECORD)).unwrap();
+        found.owner = std::process::id().wrapping_add(1);
+        write_record(&lane.join(RECORD), &found).unwrap();
+        assert_eq!(finish(&lane), Ok(()));
+        assert_eq!(read_record(&lane.join(RECORD)).unwrap().end, None);
         fs::remove_dir_all(first.parent().unwrap()).unwrap();
     }
 
@@ -277,7 +431,10 @@ mod tests {
         fs::write(second.join(VENDORED).join("src/lib.rs"), "// edited\n").unwrap();
         assert!(settle(&second, &lane).is_err());
         assert!(!lane.join(RECORD).exists());
-        // With no record, the next run takes a new time.
+        // With no record, the next run takes a new time, and finishing a
+        // run with no record writes none.
+        assert_eq!(finish(&lane), Ok(()));
+        assert!(!lane.join(RECORD).exists());
         assert_eq!(settle(&first, &lane), Ok(Settled::Changed));
         fs::remove_dir_all(first.parent().unwrap()).unwrap();
     }

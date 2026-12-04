@@ -343,6 +343,9 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         }
     };
     drop(scratch);
+    if let Err(e) = crate::duckdb_times::finish(&lane.dir) {
+        say(&format!("the next run will compile DuckDB again: {e}"));
+    }
     crate::prune::after_run(&target, crate::prune::workspace_of(&root), say);
     let (mut gate, network) = statuses_of(verdict.as_ref(), took);
     let report_text = fs::read_to_string(&log).unwrap_or_else(|e| {
