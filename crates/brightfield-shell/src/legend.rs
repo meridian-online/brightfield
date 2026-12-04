@@ -488,9 +488,10 @@ pub(crate) struct RightBand {
 /// column it named there keeps a band at least as wide as it had: a number
 /// legend's width follows its domain, and a brush that filters the rows moves
 /// the domain, so a band sized afresh on each composition would move the plot
-/// under the gesture and draw it twice each time. A band only grows while its
-/// column stays the same, a step of [`spacing::SPACE_2`] at a time, and is
-/// measured afresh for a new column.
+/// under the gesture and draw it twice each time. A band grows and does not
+/// shrink while its column stays the same, a step of [`spacing::SPACE_2`] at a
+/// time, and is measured afresh for a new column
+/// (`a_band_keeps_its_width_for_the_same_column_and_is_measured_afresh_for_another`).
 #[must_use]
 pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> Vec<RightBand> {
     let fresh = plots

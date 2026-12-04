@@ -3740,8 +3740,8 @@ fn compose_from_results_with_layout(
     // second pass draws what the first one found. The first
     // guess is the last composition's answer when there is one, so a plot the
     // file and the scales disagree about is drawn twice once, not on every
-    // re-present; and a number legend's band only grows while its column stays
-    // the same ([`crate::legend::right_legend_bands`]), so a brush that moves
+    // re-present; and a number legend's band does not shrink while its column
+    // stays the same ([`crate::legend::right_legend_bands`]), so a brush that moves
     // its domain does not move the plot on each update.
     let mut carved: Vec<crate::legend::RightBand> = right_legends.clone().unwrap_or_else(|| {
         placed
