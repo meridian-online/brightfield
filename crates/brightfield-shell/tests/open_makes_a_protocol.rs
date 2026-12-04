@@ -1617,6 +1617,216 @@ fn a_protocol_given_a_model_file_by_a_country_join_keeps_its_shape() {
     assert!(win.app.chart_doc().is_live(), "its dashboard is drawn");
 }
 
+/// A Protocol made from a file opens again when one of its step files cannot be read: the window
+/// holds the Protocol over the tables its last run made, and the refused-access banner names the
+/// step file in one sentence rather than a banner headed for a data file carrying arc's output,
+/// whether the open runs on the window's thread or on a worker.
+#[cfg(unix)]
+#[test]
+fn a_protocol_with_an_unreadable_step_file_opens_and_names_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let csv = input("unreadable-step").join("unreadable_step.csv");
+    std::fs::write(&csv, "day,reading\n2026-02-01,1\n2026-02-02,2\n").unwrap();
+    let mut win = Window::new();
+    win.open(&csv);
+    let dir = open_dir(&win).unwrap_or_else(|| panic!("the CSV made a Protocol: {}", win.said()));
+    let step = dir.join("models").join("02_silver_unreadable_step.sql");
+    assert!(step.is_file(), "the silver step is where it was written");
+
+    /// Puts the file's mode back when the test ends, panic or not.
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&step, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(step.clone());
+    if std::fs::read(&step).is_ok() {
+        // Root reads a file at mode 000, so there is no refusal to stage.
+        return;
+    }
+
+    // On the window's thread, and on a worker as the app's own window opens it.
+    for on_a_worker in [false, true] {
+        let again = if on_a_worker {
+            let mut win = Window::on_a_worker();
+            let (under_way, _) = win.begin(&dir);
+            assert!(under_way, "the reopen ran in the frame: {}", win.said());
+            win.until_opened();
+            win
+        } else {
+            let mut win = Window::new();
+            win.open(&dir);
+            win
+        };
+        assert_eq!(
+            open_dir(&again).as_deref(),
+            Some(dir.as_path()),
+            "the Protocol opened: {}",
+            again.said()
+        );
+        let titles: Vec<String> = again
+            .app
+            .notifications()
+            .iter()
+            .map(|n| n.title.clone())
+            .collect();
+        assert!(
+            !titles.iter().any(|t| t.contains("data file")),
+            "no banner is headed for a data file: {}",
+            again.said()
+        );
+        let refused = again
+            .app
+            .notifications()
+            .iter()
+            .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
+            .and_then(|n| n.body.clone())
+            .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
+        let expected = format!(
+            "Brightfield cannot read models/02_silver_unreadable_step.sql: {} refused it.",
+            brightfield_shell::refusal::SYSTEM
+        );
+        assert!(refused.starts_with(&expected), "{refused}");
+        assert!(
+            !refused.contains("treating as opaque") && !refused.contains("os error"),
+            "the banner carries no engine output: {refused}"
+        );
+        let silver = again
+            .app
+            .protocol_model()
+            .spine()
+            .into_iter()
+            .find(|row| row.label == "silver_unreadable_step")
+            .unwrap_or_else(|| panic!("the silver step is listed: {:?}", spine_labels(&again)));
+        assert_eq!(
+            silver.kind, "sql \u{b7} unreadable",
+            "the step whose file was refused is marked as unreadable"
+        );
+    }
+}
+
+/// A Protocol of several tables opens into the model pane again when one of its load steps' files
+/// cannot be read, with the refused-access banner naming that file.
+#[cfg(unix)]
+#[test]
+fn a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = input("unreadable-shop");
+    std::fs::write(folder.join("customers.csv"), "id,name\n1,Ada\n2,Bo\n3,Cy\n").unwrap();
+    std::fs::write(folder.join("orders.csv"), "id,customer_id\n10,1\n11,2\n").unwrap();
+    let mut win = Window::new();
+    win.open(&folder);
+    let dir = win
+        .app
+        .model_pane()
+        .map(|pane| pane.protocol.dir.clone())
+        .unwrap_or_else(|| panic!("two tables open the model: {}", win.said()));
+    let load = std::fs::read_dir(dir.join("models"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("_load_"))
+        .min()
+        .expect("a load step's file");
+    let step = dir.join("models").join(&load);
+
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&step, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(step.clone());
+    if std::fs::read(&step).is_ok() {
+        return;
+    }
+
+    for on_a_worker in [false, true] {
+        let again = if on_a_worker {
+            let mut win = Window::on_a_worker();
+            let (under_way, _) = win.begin(&dir);
+            assert!(under_way, "the reopen ran in the frame: {}", win.said());
+            win.until_opened();
+            win
+        } else {
+            let mut win = Window::new();
+            win.open(&dir);
+            win
+        };
+        assert_eq!(
+            again.app.model_pane().map(|pane| pane.protocol.dir.clone()),
+            Some(dir.clone()),
+            "the Protocol opened into the model pane: {}",
+            again.said()
+        );
+        let refused = again
+            .app
+            .notifications()
+            .iter()
+            .find(|n| n.title == brightfield_shell::window::REFUSED_TITLE)
+            .and_then(|n| n.body.clone())
+            .unwrap_or_else(|| panic!("the refused-access banner is up: {}", again.said()));
+        let expected = format!(
+            "Brightfield cannot read models/{load}: {} refused it.",
+            brightfield_shell::refusal::SYSTEM
+        );
+        assert!(refused.starts_with(&expected), "{refused}");
+    }
+}
+
+/// A Protocol made from a file whose source the system refuses still fails to open, but under a
+/// heading for a Protocol, with the refusal said in one sentence rather than the engine's output.
+#[cfg(unix)]
+#[test]
+fn a_protocol_whose_source_is_refused_fails_under_a_protocol_heading() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let csv = input("refused-source").join("refused_source.csv");
+    std::fs::write(&csv, "day,reading\n2026-02-01,1\n2026-02-02,2\n").unwrap();
+    let mut win = Window::new();
+    win.open(&csv);
+    let dir = open_dir(&win).unwrap_or_else(|| panic!("the CSV made a Protocol: {}", win.said()));
+
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&csv, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(csv.clone());
+    if std::fs::read(&csv).is_ok() {
+        return;
+    }
+
+    let mut again = Window::new();
+    again.open(&dir);
+    assert_eq!(
+        open_dir(&again),
+        None,
+        "the Protocol did not open: {}",
+        again.said()
+    );
+    let failed = again
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "Could not open that Protocol")
+        .and_then(|n| n.body.clone())
+        .unwrap_or_else(|| panic!("the open failed under a Protocol heading: {}", again.said()));
+    assert!(
+        failed.starts_with("The system refused ")
+            && failed.contains("so the Protocol could not open"),
+        "{failed}"
+    );
+    assert!(!failed.contains("os error"), "no engine output: {failed}");
+}
+
 impl Window {
     /// A window that opens on a worker, as the app's own does.
     fn on_a_worker() -> Self {

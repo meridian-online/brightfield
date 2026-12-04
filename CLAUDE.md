@@ -50,7 +50,7 @@ Keep private planning identifiers out of code, commit messages, pull request tex
 
 `docs/maps.md` says where the bundled country boundaries come from, how the point-map backdrop works, how a choropleth joins, lowers, crossfilters and reports unmatched rows, and how `log` and `quantile` colour scales draw; read it before changing `boundaries.rs`, the point-map backdrop, keyed `geo` lowering, choropleth interaction or colour scales.
 
-`docs/opening-a-protocol.md` says what opening a saved Protocol reads, why a small file is copied into each session first, which part of the open runs on a worker, what the window does while it runs, and what it says when a file opens the Protocol whose folder it sits in; read it before changing `open_protocol_path`, the worker open, how a saved chart's session is loaded, or that banner.
+`docs/opening-a-protocol.md` says what opening a saved Protocol reads, why a small file is copied into each session first, which part of the open runs on a worker, what the window does while it runs, what it says when a file opens the Protocol whose folder it sits in, and how a Protocol whose step file the system refuses still opens; read it before changing `open_protocol_path`, the worker open, how a saved chart's session is loaded, that banner, or an own-files Protocol's open failure.
 
 `docs/hand-written-protocols.md` says how a Protocol Brightfield did not make opens through arc's reading of it, what each step must satisfy and the mark it carries otherwise, creating an asset versus changing it, what the window refuses, and how a trusted one holds a table and takes new steps through arc; read it before changing which Protocols open, the route through arc's reading, a mark or its words, or how such a Protocol is edited.
 

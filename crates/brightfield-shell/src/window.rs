@@ -1930,6 +1930,7 @@ impl Boot {
     fn of_one_source(
         opened: crate::data_file::OpenedFile,
         protocol: crate::own_files::OwnProtocol,
+        refused: Option<PathBuf>,
     ) -> Result<OneSourceRead, String> {
         // Report the explorer's original source file (not the internal `.grid/*.parquet` copy).
         let source_path = protocol
@@ -1942,6 +1943,7 @@ impl Boot {
             boot: Self::with_saved_chart(opened)?,
             protocol,
             source_path,
+            refused,
         })
     }
 
@@ -1960,7 +1962,10 @@ impl Boot {
         Ok(match crate::data_file::open_all(paths, runner)? {
             crate::data_file::Opened::OneTable(opened, protocol) => {
                 let skipped = crate::model_pane::skipped_line_of(&protocol.sources.skipped);
-                MadeRead::OneTable(Box::new(Self::of_one_source(opened, protocol)?), skipped)
+                MadeRead::OneTable(
+                    Box::new(Self::of_one_source(opened, protocol, None)?),
+                    skipped,
+                )
             }
             crate::data_file::Opened::Model(protocol) => MadeRead::Model(protocol),
         })
@@ -1978,9 +1983,9 @@ impl Boot {
         dir: &std::path::Path,
         runner: &crate::run::Runner,
     ) -> Result<OneSourceRead, String> {
-        let protocol = crate::own_files::reopen_one_source(dir, runner)?;
-        let opened = crate::data_file::open_one_table(&protocol)?;
-        Self::of_one_source(opened, protocol)
+        let reopened = crate::own_files::reopen_one_source(dir, runner)?;
+        let opened = crate::data_file::open_one_table(&reopened.protocol)?;
+        Self::of_one_source(opened, reopened.protocol, reopened.refused)
     }
 
     /// Put the chart Save wrote under `opened`'s Protocol's `dashboards/` (or, saved before that,
@@ -3050,6 +3055,9 @@ struct OneSourceRead {
     protocol: crate::own_files::OwnProtocol,
     /// The source file the Protocol reads, reported as the file opened.
     source_path: PathBuf,
+    /// A step file the system refused while the Protocol ran, which the open passes over and
+    /// names ([`crate::own_files::Reopened`]).
+    refused: Option<PathBuf>,
 }
 
 /// A new Protocol made of what one gesture handed over, read and ready for the window to take
@@ -3073,7 +3081,7 @@ enum OpenRead {
     /// folder holds, and the runner it ran with, which the model pane keeps.
     Model(
         PathBuf,
-        Result<crate::own_files::OwnProtocol, String>,
+        Result<crate::own_files::Reopened, String>,
         crate::run::Runner,
     ),
     /// A new Protocol made in the Protocols folder of the paths named, and the runner it ran
@@ -5972,13 +5980,14 @@ impl MeridianApp {
     fn say_refused(&mut self, ask: Ask) {
         let mut now = self.protocol.doc.model.refusals();
         if ask == Ask::Not {
-            for run in self
-                .refused
-                .iter()
-                .filter(|r| r.during == crate::refusal::RefusedDuring::Run)
-            {
-                if now.iter().all(|r| r.path != run.path) {
-                    now.push(run.clone());
+            for run in self.refused.iter().filter(|r| r.during.from_a_run()) {
+                match now.iter_mut().find(|r| r.path == run.path) {
+                    // The open's run said which step's file it was: that sentence stands.
+                    Some(same) if run.during == crate::refusal::RefusedDuring::StepFile => {
+                        same.during = run.during;
+                    }
+                    Some(_) => {}
+                    None => now.push(run.clone()),
                 }
             }
         }
@@ -6049,8 +6058,7 @@ impl MeridianApp {
     /// The refusals the previous run reported are dropped first, so a run that no longer meets
     /// one takes the banner down; the model reads' refusals stay until the models are read again.
     fn note_run_refusal(&mut self, finished: &crate::run::Finished) {
-        self.refused
-            .retain(|r| r.during != crate::refusal::RefusedDuring::Run);
+        self.refused.retain(|r| !r.during.from_a_run());
         let Some(refusal) = crate::refusal::refusal_in_run(finished) else {
             self.raise_refused();
             return;
@@ -6058,6 +6066,22 @@ impl MeridianApp {
         if self.refused.iter().all(|r| r.path != refusal.path) {
             eprintln!("refused access: {}", refusal.path.display());
             self.refused.push(refusal);
+        }
+        self.raise_refused();
+    }
+
+    /// Note the step file `path` that the preview run of an open was refused, and raise the
+    /// refused-access banner over it. It stands until the next run lands, as a run's refusal does.
+    /// The model read may have named the same file as unreadable already; the step file's
+    /// sentence replaces its, since it says what to do about this one file.
+    fn note_refused_step_file(&mut self, path: PathBuf) {
+        let during = crate::refusal::RefusedDuring::StepFile;
+        match self.refused.iter_mut().find(|r| r.path == path) {
+            Some(same) => same.during = during,
+            None => {
+                eprintln!("refused access: {}", path.display());
+                self.refused.push(crate::refusal::Refusal { path, during });
+            }
         }
         self.raise_refused();
     }
@@ -19216,22 +19240,49 @@ impl MeridianApp {
 
     /// Raise the one banner a failed open leaves.
     fn say_open_failed(&mut self, ctx: &egui::Context, chosen: &str, reason: String) {
+        let kind = crate::telemetry::events::FileOpenFailureKind::classify_message(&reason);
+        self.say_open_failed_titled(ctx, chosen, reason, "Could not open that data file", kind);
+    }
+
+    /// [`Self::say_open_failed`] for a Protocol of the analyst's own files, headed as a Protocol
+    /// rather than a data file. A refusal in the reason is said in one sentence naming the path,
+    /// in place of the engine's output. The failure is classed from the engine's own words, which
+    /// that sentence does not carry.
+    fn say_protocol_open_failed(&mut self, ctx: &egui::Context, chosen: &str, reason: String) {
+        let kind = crate::telemetry::events::FileOpenFailureKind::classify_message(&reason);
+        let reason = match crate::refusal::refusal_in_engine_text(&reason) {
+            Some(path) => crate::refusal::Refusal {
+                path,
+                during: crate::refusal::RefusedDuring::Open,
+            }
+            .sentence(),
+            None => reason,
+        };
+        self.say_open_failed_titled(ctx, chosen, reason, "Could not open that Protocol", kind);
+    }
+
+    fn say_open_failed_titled(
+        &mut self,
+        ctx: &egui::Context,
+        chosen: &str,
+        reason: String,
+        title: &str,
+        failure_kind: crate::telemetry::events::FileOpenFailureKind,
+    ) {
         self.telemetry_open_how = crate::telemetry::events::OpenHow::Finder;
         self.telemetry
             .record(crate::telemetry::events::UsageEvent::FileOpenFailed {
                 format: crate::telemetry::events::FileFormat::from_path(std::path::Path::new(
                     chosen,
                 )),
-                failure_kind: crate::telemetry::events::FileOpenFailureKind::classify_message(
-                    &reason,
-                ),
+                failure_kind,
             });
         eprintln!("could not open {chosen}: {reason}");
         self.notifications.raise(
             Notification::new(
                 NotificationId::new("open-data-file"),
                 Severity::Error,
-                "Could not open that data file",
+                title,
             )
             .body(reason),
         );
@@ -19254,9 +19305,14 @@ impl MeridianApp {
         kind: OneSourceOpenKind,
     ) {
         let dir = protocol.dir.to_string_lossy().into_owned();
-        match Boot::of_one_source(opened, protocol) {
+        match Boot::of_one_source(opened, protocol, None) {
             Ok(read) => self.adopt_one_source_boot(ctx, read, kind),
-            Err(e) => self.say_open_failed(ctx, &dir, e),
+            Err(e) => match kind {
+                OneSourceOpenKind::New => self.say_open_failed(ctx, &dir, e),
+                OneSourceOpenKind::Reopen | OneSourceOpenKind::Reload => {
+                    self.say_protocol_open_failed(ctx, &dir, e);
+                }
+            },
         }
     }
 
@@ -19271,6 +19327,7 @@ impl MeridianApp {
             boot,
             protocol,
             source_path,
+            refused,
         } = read;
         self.adopt_opened_boot(ctx, boot);
         self.remember_own_protocol(&protocol.dir, true);
@@ -19285,6 +19342,9 @@ impl MeridianApp {
                 self.front_the_last_recorded_step();
             }
             OneSourceOpenKind::Reload => {}
+        }
+        if let Some(path) = refused {
+            self.note_refused_step_file(path);
         }
     }
 
@@ -19385,7 +19445,7 @@ impl MeridianApp {
                 };
                 self.adopt_one_source_boot(ctx, read, kind);
             }
-            Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
+            Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
         }
     }
 
@@ -21756,12 +21816,12 @@ impl MeridianApp {
         &mut self,
         ctx: &egui::Context,
         dir: &std::path::Path,
-        read: Result<crate::own_files::OwnProtocol, String>,
+        read: Result<crate::own_files::Reopened, String>,
         runner: crate::run::Runner,
         telemetry: ProtocolOpenTelemetry,
     ) {
         match read {
-            Ok(protocol) => {
+            Ok(crate::own_files::Reopened { protocol, refused }) => {
                 let record_open = match telemetry {
                     ProtocolOpenTelemetry::User(how) => {
                         self.telemetry_open_how = how;
@@ -21770,8 +21830,16 @@ impl MeridianApp {
                     ProtocolOpenTelemetry::Internal => false,
                 };
                 self.open_model_pane_with(ctx, protocol, runner, false, record_open);
+                // The pane holds the Protocol only when it opened; a failed open says why itself.
+                let opened = self
+                    .model
+                    .as_ref()
+                    .is_some_and(|m| m.doc.protocol.dir == dir);
+                if let (Some(path), true) = (refused, opened) {
+                    self.note_refused_step_file(path);
+                }
             }
-            Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
+            Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
         }
     }
 
@@ -21825,7 +21893,7 @@ impl MeridianApp {
                 doc
             }
             Err(e) => {
-                self.say_open_failed(ctx, &dir.to_string_lossy(), e);
+                self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e);
                 return;
             }
         };
@@ -22167,9 +22235,9 @@ impl MeridianApp {
                     Ok((opened, protocol)) => {
                         self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
                     }
-                    Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
+                    Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
                 },
-                None => self.say_open_failed(
+                None => self.say_protocol_open_failed(
                     ctx,
                     &dir.to_string_lossy(),
                     "no runner to run its Protocol with".to_string(),
@@ -24766,7 +24834,11 @@ impl MeridianApp {
             .or_else(|| crate::own_files::one_source_protocol_dir(named).map(|dir| (dir, true)));
         if let Some((dir, one_source)) = own {
             let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
-                self.say_open_failed(ctx, path, "no runner to run its Protocol with".to_string());
+                self.say_protocol_open_failed(
+                    ctx,
+                    path,
+                    "no runner to run its Protocol with".to_string(),
+                );
                 return false;
             };
             let Some(then) = then else {

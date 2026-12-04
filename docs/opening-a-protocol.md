@@ -28,6 +28,14 @@ A file handed over by itself, by a double-click in the Finder, a drop or the pic
 
 The window then shows a different dataset from the one asked for, so once the open lands (on the worker's frame, or at once when it ran on the window's thread) a banner titled `The file's Protocol was opened` names the file and the Protocol, and says to move the file out of that folder to open it by itself. It is raised after the open and not before, and only when the window then holds that Protocol, so it does not say a Protocol opened while it is still opening, after the open was dropped for another document, or beside the banner saying the open failed. A Protocol's folder or manifest handed over is the Protocol itself, and opens with no banner.
 
+## A step file the system refuses
+
+Opening a Protocol of the analyst's own files again runs it as a preview first, and arc stops that run at a step whose `sql:` file it cannot read. When the file the run names as refused is one of the Protocol's own step files, the open goes on over the tables the last run made (`own_files::run_preview_for_open`), rather than leaving the window on the front door. The refused-access banner names the file in one sentence, relative to the Protocol's folder: "Brightfield cannot read models/02_silver_titanic.sql: macOS refused it. Check the file's permissions, then open the Protocol again." The step's spine row says `unreadable` in place of the word its last run recorded, since that run read a file this one cannot. The banner stands until the next run lands. This holds for a Protocol of one table and for one of several, which opens into the model pane, with one exception: the model pane's open writes its silver steps afresh before it runs, so a refused silver step file in a Protocol of several tables fails the open at that write.
+
+A refusal of anything else, such as a source file, still fails the open, under the heading `Could not open that Protocol` and with the refusal said in one sentence rather than arc's output. Brightfield's own Protocols open under that heading when they fail; `Could not open that data file` is for data files.
+
+Why: the folder was readable, since its manifest was, so a refused file in it is a permissions change on that one file. Keeping the explorer out of the whole Protocol for it, under a heading that named a data file and a body of engine output, said less than the window already knew.
+
 ## The read runs on a worker
 
 An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.

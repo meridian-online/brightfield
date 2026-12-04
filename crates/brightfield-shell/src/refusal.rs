@@ -16,6 +16,13 @@ use brightfield_protocol::graph::{degrades, AssetGraph, Degradation};
 
 use crate::edition::{self, Capability};
 
+/// What the banner calls the system that refused a read.
+#[cfg(target_os = "macos")]
+pub const SYSTEM: &str = "macOS";
+/// What the banner calls the system that refused a read.
+#[cfg(not(target_os = "macos"))]
+pub const SYSTEM: &str = "the system";
+
 /// Exit status of the headless capture when a model read was refused. The PNG is still written;
 /// 1 stays "no image was produced" and 2 a usage error.
 pub const EXIT_REFUSED: u8 = 3;
@@ -31,6 +38,20 @@ pub enum RefusedDuring {
     Write,
     /// A run, whose child said it was refused.
     Run,
+    /// Opening a Protocol, which failed for it.
+    Open,
+    /// A step's file in the Protocol's folder, which the preview run an open makes could not
+    /// read. The Protocol still opens, over the tables its last run made.
+    StepFile,
+}
+
+impl RefusedDuring {
+    /// Whether a run's log reported this refusal, rather than the model read that draws the
+    /// Protocol: such a refusal stands until the next run lands.
+    #[must_use]
+    pub const fn from_a_run(self) -> bool {
+        matches!(self, Self::Run | Self::StepFile)
+    }
 }
 
 /// One refused path, and what was being done when it was refused.
@@ -67,7 +88,27 @@ impl Refusal {
                 "The system refused {path}, so the run could not finish. {}",
                 self.remedy()
             ),
+            RefusedDuring::Open => format!(
+                "The system refused {path}, so the Protocol could not open. {}",
+                self.remedy()
+            ),
+            RefusedDuring::StepFile => format!(
+                "Brightfield cannot read {}: {SYSTEM} refused it. Check the file's permissions, \
+                 then open the Protocol again.",
+                self.in_its_protocol().display()
+            ),
         }
+    }
+
+    /// The refused path as the Protocol spells it: relative to the folder of the Protocol it is
+    /// in, or whole when it is in none.
+    #[must_use]
+    pub fn in_its_protocol(&self) -> PathBuf {
+        manifest_above(&self.path)
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(|dir| self.path.strip_prefix(dir).ok())
+            .map_or_else(|| self.path.clone(), Path::to_path_buf)
     }
 
     /// The sentence saying how to let Brightfield in, for this edition: grant the folder in the
