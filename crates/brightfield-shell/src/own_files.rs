@@ -2178,6 +2178,7 @@ mod tests {
             },
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         };
         let f = field(&column);

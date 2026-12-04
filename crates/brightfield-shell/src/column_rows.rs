@@ -1073,6 +1073,7 @@ mod tests {
             semantic: SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: Some(ColumnMoments {
                 mean: min + span * 0.4,
                 median: min + span * 0.35,
@@ -1299,6 +1300,7 @@ mod tests {
             semantic: SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         };
         let narrow = egui::Rect::from_min_size(
