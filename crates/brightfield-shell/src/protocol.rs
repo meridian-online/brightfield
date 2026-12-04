@@ -3032,9 +3032,11 @@ impl ProtocolModel {
             None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
             None if status == SeamStatus::Ok => (status_word(status), SpineMarker::Filled),
             None => (
+                // A stale step took the arm above, so this one is not.
                 step_status_word(
                     status,
                     self.steps.get(step).and_then(StepView::skip_reason_kind),
+                    false,
                 ),
                 SpineMarker::Hollow,
             ),
@@ -3732,7 +3734,11 @@ impl ProtocolModel {
         Some(crate::inspector::ColumnTable {
             table: facts.label,
             kind: seam_kind_word(&self.graph_collapsed, &step),
-            state: step_status_word(facts.status, facts.skip_reason),
+            state: step_status_word(
+                facts.status,
+                facts.skip_reason,
+                self.node_stale_state(node).is_some(),
+            ),
             step,
         })
     }
@@ -7254,10 +7260,11 @@ impl Item<ProtocolDoc> for InspectorPane {
         // Shrunk to its content's height, since this is one section of the
         // inspector and the sections below it follow where it ends.
         let step_values = doc.step_values.as_ref();
+        let stale = doc.model.node_stale_state(&facts.address).is_some();
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                inspector_body(ui, &facts, step_values, mode, key_grammar_fed);
+                inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
             });
     }
 }
@@ -7279,12 +7286,17 @@ pub const ASKING_STEP_VALUES: &str = "Asking arc for this step's values";
 /// names `y` when it is fed, and drops the clause when it is not: this pane
 /// draws on a data-file window too, where no keystroke reaches the model,
 /// and a hint for a key that does nothing is worse than no hint.
+///
+/// `stale` is whether an edit since the run has made the producing step stale
+/// ([`ProtocolModel::node_stale_state`]), which takes back the Status field's
+/// claim that a skipped step is up to date.
 fn inspector_body(
     ui: &mut egui::Ui,
     facts: &InspectorFacts,
     step_values: Option<&StepValuesView>,
     mode: Mode,
     key_grammar_fed: bool,
+    stale: bool,
 ) {
     let sem = semantic(mode.is_dark());
     ui.label(
@@ -7358,8 +7370,8 @@ fn inspector_body(
         ui,
         mode,
         "Status",
-        step_status_word(facts.status, facts.skip_reason),
-        step_status_gloss(facts.status, facts.skip_reason),
+        step_status_word(facts.status, facts.skip_reason, stale),
+        step_status_gloss(facts.status, facts.skip_reason, stale),
         false,
     );
 
@@ -7902,15 +7914,18 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
     }
 }
 
-/// The word for a step's run status, given the skip reason its record carries.
+/// The word for a step's run status, given the skip reason its record carries
+/// and whether an edit since that record has made the step stale.
 ///
 /// A skip the runner proved current reads [`brightfield_protocol::UP_TO_DATE`]
 /// rather than `skipped`: reopening a Protocol previews its steps, which makes
 /// their tables, and the next run skips them as current. `skipped` beside a
 /// grid showing the table's rows read as "this step did not happen". The Steps
-/// sheet spells the same state the same way.
-fn step_status_word(s: SeamStatus, skip: Option<SkipReason>) -> &'static str {
-    if proven_current(s, skip) {
+/// sheet spells the same state the same way. An edit to the step, or to one
+/// above it, since the run overtakes the proof, so a `stale` step keeps
+/// `skipped`.
+fn step_status_word(s: SeamStatus, skip: Option<SkipReason>, stale: bool) -> &'static str {
+    if !stale && proven_current(s, skip) {
         brightfield_protocol::UP_TO_DATE
     } else {
         status_word(s)
@@ -7923,8 +7938,8 @@ fn proven_current(s: SeamStatus, skip: Option<SkipReason>) -> bool {
 }
 
 /// The inspector's one-line explanation of a step's run status.
-fn step_status_gloss(s: SeamStatus, skip: Option<SkipReason>) -> &'static str {
-    if proven_current(s, skip) {
+fn step_status_gloss(s: SeamStatus, skip: Option<SkipReason>, stale: bool) -> &'static str {
+    if !stale && proven_current(s, skip) {
         "Not run again: nothing it reads or does changed, so its table is current."
     } else {
         status_gloss(s)
@@ -8229,7 +8244,7 @@ mod tests {
                     step.name
                 );
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    inspector_body(ui, &facts, None, Mode::Light, true);
+                    inspector_body(ui, &facts, None, Mode::Light, true, false);
                 });
                 let painted = painted_text(&output.shapes);
                 assert!(
@@ -8271,6 +8286,7 @@ mod tests {
                 Some(&StepValuesView::Pending),
                 Mode::Light,
                 true,
+                false,
             );
         });
         let pending_texts = painted_text(&pending.shapes);
@@ -8287,6 +8303,7 @@ mod tests {
                 Some(&StepValuesView::Failed(sentence.to_string())),
                 Mode::Light,
                 true,
+                false,
             );
         });
         let failed_texts = painted_text(&failed.shapes);
@@ -9674,6 +9691,12 @@ steps:
     /// A seven-step chain contract, every step a recorded success except s4
     /// (a hash-clean skip — the engine's own freshness proof).
     fn chain_view() -> brightfield_protocol::ContractView {
+        brightfield_protocol::view_from_contract_bytes(chain_json().as_bytes()).expect("chain view")
+    }
+
+    /// The run record [`chain_view`] reads: s1 to s7 in a line, s4 skipped as
+    /// `hash_clean` and the rest succeeded.
+    fn chain_json() -> String {
         let mut assets = String::new();
         let mut steps = String::new();
         for i in 1..=7 {
@@ -9706,13 +9729,12 @@ steps:
                 if i > 1 { "," } else { "" },
             ));
         }
-        let json = format!(
+        format!(
             r#"{{ "contract_version": "b4/1",
                   "run": {{ "run_id": "r1", "protocol": {{ "name": "chain" }},
                             "outcome": "success" }},
                   "assets": [{assets}], "steps": [{steps}] }}"#
-        );
-        brightfield_protocol::view_from_contract_bytes(json.as_bytes()).expect("chain view")
+        )
     }
 
     /// The recorded run-state for a step of the chain view, composed the way
@@ -9867,10 +9889,34 @@ steps:
             "data channel: the typed hash-clean skip is proof of freshness"
         );
         assert_eq!(
-            step_status_word(facts.status, facts.skip_reason),
+            step_status_word(facts.status, facts.skip_reason, false),
             brightfield_protocol::UP_TO_DATE,
             "the inspector words a proven skip as current, not as a step that did not happen"
         );
+    }
+
+    /// A table whose step the run skipped as current reads up to date, until an
+    /// edit to its step or one above it overtakes the run's proof.
+    #[test]
+    fn an_edit_since_the_run_takes_back_up_to_date() {
+        let model_with = |edited: Option<&str>| {
+            let mut inputs = load_contract_str(chain_json().as_bytes()).expect("chain inputs");
+            if let Some(step) = edited {
+                let graph = inputs.graph_full.clone();
+                inputs.edits.mark_edited(step, &graph);
+            }
+            ProtocolModel::new(inputs, Flow::Vertical)
+        };
+        let state_of_a4 = |model: &ProtocolModel| {
+            let node = model.node_of_step_table("a4").expect("a4 node").clone();
+            model.column_table(&node).expect("a4 table").state
+        };
+        assert_eq!(
+            state_of_a4(&model_with(None)),
+            brightfield_protocol::UP_TO_DATE
+        );
+        assert_eq!(state_of_a4(&model_with(Some("s4"))), "skipped");
+        assert_eq!(state_of_a4(&model_with(Some("s2"))), "skipped");
     }
 
     /// Only a skip whose reason proves the table current reads up to date; a
@@ -9879,16 +9925,28 @@ steps:
     #[test]
     fn only_a_proven_skip_reads_up_to_date() {
         assert_eq!(
-            step_status_word(SeamStatus::Skipped, Some(SkipReason::PreconditionFresh)),
+            step_status_word(
+                SeamStatus::Skipped,
+                Some(SkipReason::PreconditionFresh),
+                false
+            ),
             brightfield_protocol::UP_TO_DATE
         );
         assert_eq!(
-            step_status_word(SeamStatus::Skipped, Some(SkipReason::Other)),
+            step_status_word(SeamStatus::Skipped, Some(SkipReason::Other), false),
             "skipped"
         );
-        assert_eq!(step_status_word(SeamStatus::Skipped, None), "skipped");
         assert_eq!(
-            step_status_word(SeamStatus::Ok, Some(SkipReason::HashClean)),
+            step_status_word(SeamStatus::Skipped, None, false),
+            "skipped"
+        );
+        assert_eq!(
+            step_status_word(SeamStatus::Skipped, Some(SkipReason::HashClean), true),
+            "skipped",
+            "an edit since the run takes back the proof"
+        );
+        assert_eq!(
+            step_status_word(SeamStatus::Ok, Some(SkipReason::HashClean), false),
             "ok"
         );
     }
