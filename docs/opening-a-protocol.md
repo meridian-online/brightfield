@@ -20,7 +20,7 @@ The saved chart's session and the typing session did not copy until this was mea
 
 Measured on an Apple M5 Max, release build, on a 2,676,577-byte CSV of 14,132 rows and 22 columns whose saved chart has 33 marks: the open took between 3.3 and 6.1 seconds before and between 0.7 and 1.2 seconds after, over runs of each taken in turn with other builds running on the machine (load average 25). On the M1 Pro the wait was first seen on, samples of the window's thread showed it busy for about 30 seconds across two opens of that Protocol.
 
-The count that decides whether a chart is drawn from a sample, a statement per row-level mark, waits for the copy too. A session that copies its file is loaded with its sample undecided (`LiveDashboard::load_parsed_unsampled`), and the sample is decided once the copies are made (`UnsampledDashboard::sampled`), so each count reads the copy rather than the file.
+The count that decides whether a chart is drawn from a sample, a statement per row-level mark, waits for the copy too. A session that copies its file is loaded with its sample undecided (`LiveDashboard::load_parsed_unsampled`), and the sample is decided once the copies are made (`UnsampledDashboard::sampled`), so each count reads the copy rather than the file. A table's session, which copies a step's snapshot the same way, does the same.
 
 ## A file inside a Protocol's folder
 
