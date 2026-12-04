@@ -284,6 +284,14 @@ impl MeridianApp {
                 .push(Toast::new(Severity::Info, why.to_string()));
             return false;
         }
+        // A take-back whose wait ended since this frame's check goes first, so
+        // the pick reads the folder without what an unsaved map left in it.
+        if !self.choropleth_take_backs.is_empty() {
+            if let Err(e) = self.take_back_now() {
+                self.say_choropleth_kept(&e);
+                return false;
+            }
+        }
         let model = &self.protocol.doc.model;
         let (Some(table), Some(dir)) = (model.table(), model.source().map(|s| s.dir.clone()))
         else {
@@ -351,8 +359,8 @@ impl MeridianApp {
             if let Some(name) = name {
                 draft.name = name;
             }
-            // No take-back waits here: a pick waits for the runs, and what an
-            // earlier unsaved map left waiting goes once they land.
+            // No take-back waits here: a pick waits for the runs and open
+            // workers, and takes back what an earlier unsaved map left first.
             draft.wrote = (!choice.written.is_empty()).then(|| (dir, vec![choice.written.clone()]));
         }
         self.mark_draft_edited();
