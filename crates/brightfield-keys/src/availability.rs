@@ -143,6 +143,10 @@ pub enum Condition {
     /// yet, or a chart or dashboard saved in the Protocol's own folder, other
     /// than the dashboard of the table the Protocol opened as.
     ChartToRename,
+    /// Split would change the canvas: it holds a chart and the rows it reads
+    /// as a pair, opened or ready to open, or a table's grid with a chart
+    /// that reads it, or a live chart opened from its spec alone.
+    CanvasSplits,
     /// The table or view in focus has rows from the Protocol's last run.
     NodeRun,
     /// The table or view in focus fits in one Excel worksheet alongside its
@@ -253,6 +257,9 @@ impl Need {
             }
             Need::Condition(Condition::DraftOpens) => {
                 "{command} needs a table of the Protocol's own: the model and the panels start no chart."
+            }
+            Need::Condition(Condition::CanvasSplits) => {
+                "{command} needs a table and the chart that reads it on the canvas."
             }
             Need::Condition(Condition::NodeRun) => "Run the Protocol to save its rows.",
             Need::Condition(Condition::RowsFitASheet) => {

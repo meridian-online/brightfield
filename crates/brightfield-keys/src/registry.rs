@@ -408,6 +408,13 @@ const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
     Need::Condition(Condition::ChartToRename),
     "Rename chart needs a new or saved chart on the canvas.",
 )];
+// Split pairs a chart with the rows it reads, so it waits while the canvas
+// holds nothing a second pane could show: the graph, the model, the panels, or
+// a table no chart reads.
+const NEEDS_SPLIT: &[Requirement] = &[
+    A_PROTOCOL,
+    Requirement::of(Need::Condition(Condition::CanvasSplits)),
+];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
     "Relate needs two sources.",
@@ -1977,7 +1984,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "split-canvas",
             label: "Split",
-            needs: &[A_PROTOCOL],
+            needs: NEEDS_SPLIT,
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-\\")],
             scope_applicability: vec![Dashboard, View, Protocol],

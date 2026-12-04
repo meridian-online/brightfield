@@ -415,6 +415,7 @@ pub fn arrange(win: &mut Window, need: Need) -> bool {
             | Condition::ChartOpens
             | Condition::DraftOpens
             | Condition::NodeRun
+            | Condition::CanvasSplits
             | Condition::RowsFitASheet => true,
             Condition::ChartToRename => open_a_draft(win),
             Condition::ColumnHasNulls => click_a_cell_with_nulls(win),

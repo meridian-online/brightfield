@@ -783,16 +783,29 @@ fn split_again_closes_the_pane_without_focus() {
     assert_eq!(win.app.canvas_holds().view(), Some(NodeView::Grid));
 }
 
+/// Over the graph a split has nothing to pair, so Split is greyed with its
+/// sentence: the key is refused, saying why, and the canvas stays as it was.
 #[test]
-fn split_over_the_graph_changes_nothing_and_says_why() {
+fn split_over_the_graph_is_refused_and_says_why() {
     let mut win = scenes::data_file();
     assert!(
         win.graph_to_canvas(),
         "the graph could not be put on the canvas"
     );
+    assert_eq!(
+        win.app.availability_of(SPLIT_CANVAS),
+        Some(Availability::Missing(
+            brightfield_shell::window::SPLIT_NEEDS.to_owned()
+        )),
+        "Split is not greyed with its sentence over the graph"
+    );
     let before = win.app.canvas_holds().clone();
     win.press("cmd-\\");
-    assert_eq!(win.answered, [SPLIT_CANVAS]);
+    assert!(
+        win.answered.is_empty(),
+        "a refused Split was answered: {:?}",
+        win.answered
+    );
     assert_eq!(win.app.canvas_holds(), &before);
     assert!(
         win.drawn
