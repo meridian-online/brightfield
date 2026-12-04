@@ -932,3 +932,64 @@ fn zooming_in_keeps_every_row_the_coarser_rate_drew() {
         fine_rate.modulus()
     );
 }
+
+/// **An open that copies its file decides the sample over the copy.**
+///
+/// The count that decides a sample is a statement per row-level mark, and over a view on a file
+/// each one reads the file. An open copies a small file into the session first, so the count
+/// waits for the copy: the file is taken away between the copy and the decision, and the chart
+/// still decides the rate its rows call for.
+#[test]
+fn a_copied_file_is_counted_for_the_sample_after_the_copy() {
+    use brightfield_shell::data_file::MATERIALISE_BUDGET_BYTES;
+    use brightfield_shell::pipeline::LiveDashboard;
+
+    let rows = MEASURED_INKED_MAX * 2;
+    let dir = std::env::temp_dir().join(format!("bf-auto-sample-copied-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let csv = dir.join("points.csv");
+    duckdb::Connection::open_in_memory()
+        .expect("duckdb")
+        .execute_batch(&format!(
+            "COPY (SELECT (i * 2654435761 % 100003) / 1000.0 AS spread, \
+             ((i * 40503 + 12345) % 100019) / 1000.0 AS depth \
+             FROM range({rows}) AS t(i)) TO '{}' (FORMAT CSV, HEADER)",
+            csv.display()
+        ))
+        .expect("write the rows");
+    let spec = format!(
+        "data:
+  points:
+    file: points.csv
+plot:
+  - mark: dot
+    data: {{ from: points }}
+    x: spread
+    y: depth
+width: {W}
+height: {H}
+"
+    );
+
+    let mut loaded = LiveDashboard::load_str_unsampled(&spec, Some(&dir)).expect("load");
+    loaded
+        .materialise_source("points", MATERIALISE_BUDGET_BYTES)
+        .expect("the file is copied into the session");
+    std::fs::remove_file(&csv).expect("the file is taken away after the copy");
+    let mut live = loaded.sampled();
+
+    let expected = sample_exponent(rows).and_then(SampleRate::from_exponent);
+    assert!(expected.is_some(), "{rows} rows call for a sample");
+    assert_eq!(
+        live.coordinator().session().sample(),
+        expected,
+        "the rate is decided by counting the copy, with the file gone"
+    );
+    let composed = live.present().expect("the chart draws from the copy");
+    let fact = composed.plots[0]
+        .sample
+        .expect("the chart is drawn from a sample");
+    assert_eq!(fact.of, rows, "`of` counts every row of the copy");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
