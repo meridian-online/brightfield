@@ -338,20 +338,22 @@ impl MeridianApp {
             if let Some(name) = name {
                 draft.name = name;
             }
-            // What an earlier unsaved map of this folder added, waiting for a
-            // run to land before it goes, is what this map reads now: this
-            // draft takes it over, so it goes only if this one goes unsaved.
-            let waiting = self
-                .choropleth_take_backs
-                .iter()
-                .position(|(waiting, _)| waiting == &dir)
-                .map(|at| self.choropleth_take_backs.remove(at));
-            draft.wrote = if choice.written.is_empty() {
-                waiting
-            } else {
-                self.choropleth_take_backs.extend(waiting);
-                Some((dir, choice.written.clone()))
-            };
+            // What earlier unsaved maps of this folder added, waiting for a run
+            // to land before it goes, may be what this map reads: the countries,
+            // or this table's own join. This draft takes all of it over, so it
+            // goes only if this one goes unsaved, and newest first.
+            let mut owned: Vec<crate::boundaries::Written> = Vec::new();
+            self.choropleth_take_backs.retain(|(waiting, written)| {
+                let mine = waiting == &dir;
+                if mine {
+                    owned.push(written.clone());
+                }
+                !mine
+            });
+            if !choice.written.is_empty() {
+                owned.push(choice.written.clone());
+            }
+            draft.wrote = (!owned.is_empty()).then_some((dir, owned));
         }
         self.mark_draft_edited();
         true
@@ -364,10 +366,11 @@ impl MeridianApp {
     /// ([`Self::take_back_once_runs_land`]). Answers why, when not all of it
     /// could be taken back.
     pub(super) fn take_back_an_unsaved_choropleth(&mut self) -> Result<(), String> {
-        let Some(wrote) = self.charts.draft.as_mut().and_then(|d| d.wrote.take()) else {
+        let Some((dir, wrote)) = self.charts.draft.as_mut().and_then(|d| d.wrote.take()) else {
             return Ok(());
         };
-        self.choropleth_take_backs.push(wrote);
+        self.choropleth_take_backs
+            .extend(wrote.into_iter().map(|written| (dir.clone(), written)));
         if self.run_outstanding() {
             return Ok(());
         }
@@ -392,7 +395,9 @@ impl MeridianApp {
             return Err("Brightfield has no arc to remove the steps with".to_string());
         };
         let mut failed = Vec::new();
-        for (dir, written) in waiting {
+        // Newest first: a later map's join reads the countries an earlier one
+        // added.
+        for (dir, written) in waiting.into_iter().rev() {
             if let Err(e) = crate::boundaries::undo(&runner, &dir, &written) {
                 failed.push(e);
             }
