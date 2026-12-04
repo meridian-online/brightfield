@@ -464,23 +464,79 @@ pub fn map_top(scales: &ScaleSet) -> Option<f64> {
         .reduce(f64::min)
 }
 
-/// The plots whose legend is drawn at their right, each with the width its band
-/// takes ([`right_band_width_of`]): the plots the file puts a legend on, whose
-/// scales call for one, and whose legend the file does not put under them. The
+/// A band a plot gave up at its right for its legend: the plot's path, the
+/// name its legend carries ([`legend_name`]), and the width the plot gave up,
+/// the gap included.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RightBand {
+    /// The plot's path.
+    pub(crate) path: String,
+    /// The name the legend carries, `None` for a guess made before the scales
+    /// existed.
+    pub(crate) name: Option<String>,
+    /// What the plot gives up, the gap included.
+    pub(crate) width: f32,
+}
+
+/// The plots whose legend is drawn at their right, each with the band it takes
+/// ([`right_band_width_of`]): the plots the file puts a legend on, whose scales
+/// call for one, and whose legend the file does not put under them. The
 /// composition carves a band that wide out of each of these plots
-/// ([`carve_right`]) and draws them again if what it guessed from the file is
-/// not this.
+/// ([`carve_right`]) and draws them again if what it guessed is not this.
+///
+/// `before` is the last composition's bands. A plot whose legend names the
+/// column it named there keeps a band at least as wide as it had: a number
+/// legend's width follows its domain, and a brush that filters the rows moves
+/// the domain, so a band sized afresh on each composition would move the plot
+/// under the gesture and draw it twice each time. A band only grows while its
+/// column stays the same, a step of [`spacing::SPACE_2`] at a time, and is
+/// measured afresh for a new column.
 #[must_use]
-pub(crate) fn right_legend_bands(plots: &[PlotHandle]) -> Vec<(String, f32)> {
-    plots
+pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> Vec<RightBand> {
+    let fresh = plots
         .iter()
         .filter(|plot| plot.legend_below.is_none())
         .filter_map(|plot| {
             let legend = LegendSpec::of_plot(plot)?;
-            let width = right_band_width_of(&legend, legend_name(plot));
-            Some((plot.path.clone(), width))
+            let name = legend_name(plot).map(str::to_string);
+            let width = right_band_width_of(&legend, name.as_deref());
+            Some(RightBand {
+                path: plot.path.clone(),
+                name,
+                width,
+            })
+        })
+        .collect();
+    keep_wider(fresh, before)
+}
+
+/// The bands `fresh` measured, each widened to the band `before` gave the same
+/// plot when its legend named the same column. A band `before` holds with no
+/// name is a guess made before the scales existed, and keeps nothing.
+fn keep_wider(fresh: Vec<RightBand>, before: &[RightBand]) -> Vec<RightBand> {
+    fresh
+        .into_iter()
+        .map(|mut band| {
+            let kept = before
+                .iter()
+                .find(|old| old.path == band.path && old.name.is_some() && old.name == band.name)
+                .map_or(0.0, |old| old.width);
+            band.width = band.width.max(kept);
+            band
         })
         .collect()
+}
+
+/// Whether two lists of bands carve the same plots by the same widths: what
+/// decides whether the composition draws its plots again. The names are left
+/// out, since a guess made before the scales existed has none and carves what
+/// a named band of the same width carves.
+#[must_use]
+pub(crate) fn same_carving(a: &[RightBand], b: &[RightBand]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.path == b.path && a.width == b.width)
 }
 
 /// The reserved column a counting aggregate lands in. `fill: { count: }` binds
@@ -1883,7 +1939,9 @@ mod tests {
                 Some("population"),
             ),
         ];
+        // The face the app draws in, the one `block_width_of` measures.
         let ctx = egui::Context::default();
+        crate::design::install_fonts(&ctx);
         for (legend, name) in cases {
             let width = block_width_of(&legend, name);
             assert!(
@@ -1929,6 +1987,53 @@ mod tests {
             entries: Vec::new(),
         };
         assert_eq!(block_width_of(&list, Some("a")), block_width());
+    }
+
+    /// A band only grows while its legend names the same column, so a brush
+    /// that narrows a number legend's domain does not move the plot; a new
+    /// column, or a guess made before the scales existed, is measured afresh.
+    #[test]
+    fn a_band_keeps_its_width_for_the_same_column_and_is_measured_afresh_for_another() {
+        let band = |path: &str, name: Option<&str>, width: f32| RightBand {
+            path: path.to_string(),
+            name: name.map(str::to_string),
+            width,
+        };
+        let (narrow, wide) = (60.0, 100.0);
+        let kept = keep_wider(
+            vec![band("p", Some("v"), narrow)],
+            &[band("p", Some("v"), wide)],
+        );
+        assert_eq!(kept[0].width, wide, "the same column's band narrowed");
+        let grown = keep_wider(
+            vec![band("p", Some("v"), wide)],
+            &[band("p", Some("v"), narrow)],
+        );
+        assert_eq!(grown[0].width, wide, "the same column's band did not grow");
+        let fresh = keep_wider(
+            vec![band("p", Some("w"), narrow)],
+            &[band("p", Some("v"), wide)],
+        );
+        assert_eq!(
+            fresh[0].width, narrow,
+            "a new column kept the last one's band"
+        );
+        let guessed = keep_wider(vec![band("p", Some("v"), narrow)], &[band("p", None, wide)]);
+        assert_eq!(guessed[0].width, narrow, "a guess's width was kept");
+        let other = keep_wider(
+            vec![band("p", Some("v"), narrow)],
+            &[band("q", Some("v"), wide)],
+        );
+        assert_eq!(other[0].width, narrow, "another plot's band was kept");
+
+        assert!(same_carving(
+            &[band("p", None, wide)],
+            &[band("p", Some("v"), wide)]
+        ));
+        assert!(!same_carving(
+            &[band("p", None, wide)],
+            &[band("p", Some("v"), narrow)]
+        ));
     }
 
     /// A block at the right reports the rect it drew: its origin, the block's
