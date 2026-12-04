@@ -1,6 +1,7 @@
 # edgar_gleif Protocol fixture — provenance
 
-`arcform.yaml` and `models/*.sql` are vendored **verbatim** from the public
+`models/*.sql` are vendored **verbatim**, and `arcform.yaml` with one change
+named below, from the public
 [open-analytics](https://github.com/meridian-online/open-analytics) repository
 (MIT licence, same project family) at `datasets/edgar_gleif/` — the arcform
 Protocol that builds the EDGAR ↔ GLEIF crosswalk dataset. Only the manifest and
