@@ -296,3 +296,127 @@ fn a_refused_rename_leaves_no_map_over_steps_that_are_gone() {
         win.said()
     );
 }
+
+/// A runner that is the real one, except that a run waits while the file
+/// `hold` exists, for two minutes at most: a run a test keeps outstanding for
+/// as long as it needs, then lets finish.
+struct HeldRunner {
+    hold: PathBuf,
+    runner: brightfield_shell::run::Runner,
+}
+
+impl HeldRunner {
+    fn new(name: &str) -> Self {
+        let dir = scenes::scratch()
+            .join("input")
+            .join(format!("{name}_runner"));
+        std::fs::create_dir_all(&dir).expect("the runner's folder");
+        let hold = dir.join("hold");
+        let script = dir.join("held-runner");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = run ]; then\n  i=0\n  while [ -f '{}' ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\nfi\nexec '{}' \"$@\"\n",
+                hold.display(),
+                env!("CARGO_BIN_EXE_brightfield-shell"),
+            ),
+        )
+        .expect("the runner writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("the runner is executable");
+        }
+        Self {
+            hold,
+            runner: brightfield_shell::run::Runner::at(script),
+        }
+    }
+
+    fn hold(&self) {
+        std::fs::write(&self.hold, "").expect("the hold writes");
+    }
+
+    fn release(&self) {
+        let _ = std::fs::remove_file(&self.hold);
+    }
+}
+
+impl Drop for HeldRunner {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// A map left unsaved while a run writes into its folder leaves the folder
+/// alone until the run lands, then takes its countries back.
+#[test]
+fn a_map_left_during_a_run_takes_its_countries_back_once_the_run_lands() {
+    let held = HeldRunner::new("during_run");
+    let name = "during_run_orders";
+    let input = scenes::scratch().join("input").join(name);
+    std::fs::create_dir_all(&input).expect("an input folder");
+    let csv = input.join(format!("{name}.csv"));
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/orders_by_country.csv"),
+        &csv,
+    )
+    .expect("the fixture copies");
+    let mut win = scenes::Window::open_with_runner(
+        brightfield_shell::window::Boot::empty(),
+        Some(held.runner.clone()),
+    );
+    win.open_path(&csv);
+    win.press("cmd-alt-n");
+    let at = win
+        .app
+        .four_square_cells()
+        .expect("the four-square shows")
+        .iter()
+        .position(|says| says.starts_with(MAP_SAYS))
+        .expect("the choropleth is offered");
+    let table = label(&win);
+    pick(&mut win, at);
+    let dir = folder(&win);
+    let join = format!("{table}_countries");
+    assert!(steps(&dir).iter().any(|s| s == &join), "nothing was joined");
+
+    held.hold();
+    win.run(vec![vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]]);
+    assert!(
+        win.app.run_in_progress(),
+        "cmd-enter started no run: {}",
+        win.said()
+    );
+    win.press("cmd-w");
+    let ctx = win.ctx.clone();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    win.settle();
+    assert!(
+        steps(&dir).iter().any(|s| s == &join),
+        "the folder was changed while a run wrote into it"
+    );
+
+    held.release();
+    for _ in 0..600 {
+        win.settle();
+        if !win.app.run_in_progress() && !steps(&dir).iter().any(|s| s == &join) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let left = steps(&dir);
+    assert!(
+        !left.iter().any(|s| s == &join || s == "countries"),
+        "the unsaved map's steps stayed once the run landed: {left:?} {}",
+        win.said()
+    );
+}

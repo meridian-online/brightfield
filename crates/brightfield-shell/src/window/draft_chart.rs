@@ -346,15 +346,49 @@ impl MeridianApp {
 
     /// **Take back what an unsaved choropleth draft wrote** into the
     /// Protocol, as the draft goes: the countries and the join its pick added,
-    /// which only its Save keeps. Answers why, when not all of it could be.
+    /// which only its Save keeps. While a run writes into the folder, the
+    /// folder is left alone and the take-back waits for the run to land
+    /// ([`Self::take_back_once_runs_land`]). Answers why, when not all of it
+    /// could be taken back.
     pub(super) fn take_back_an_unsaved_choropleth(&mut self) -> Result<(), String> {
-        let Some((dir, written)) = self.charts.draft.as_mut().and_then(|d| d.wrote.take()) else {
+        let Some(wrote) = self.charts.draft.as_mut().and_then(|d| d.wrote.take()) else {
             return Ok(());
         };
+        self.choropleth_take_backs.push(wrote);
+        if self.run_outstanding() {
+            return Ok(());
+        }
+        self.take_back_now()
+    }
+
+    /// **Take back what unsaved maps added**, once no run writes into the
+    /// folders, saying on a toast what could not be.
+    pub(super) fn take_back_once_runs_land(&mut self) {
+        if self.choropleth_take_backs.is_empty() || self.run_outstanding() {
+            return;
+        }
+        if let Err(e) = self.take_back_now() {
+            self.say_choropleth_kept(&e);
+        }
+    }
+
+    /// Every take-back waiting, done now.
+    fn take_back_now(&mut self) -> Result<(), String> {
+        let waiting = std::mem::take(&mut self.choropleth_take_backs);
         let Some(runner) = self.runner.clone() else {
             return Err("Brightfield has no arc to remove the steps with".to_string());
         };
-        crate::boundaries::undo(&runner, &dir, &written)
+        let mut failed = Vec::new();
+        for (dir, written) in waiting {
+            if let Err(e) = crate::boundaries::undo(&runner, &dir, &written) {
+                failed.push(e);
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
     }
 
     /// Say on a toast that an unsaved map's countries stayed in the Protocol.
