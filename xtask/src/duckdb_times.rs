@@ -138,7 +138,7 @@ pub fn finish(lane_dir: &Path) -> Result<(), String> {
 
 /// The newest modification time among the files cargo keeps for
 /// libduckdb-sys's fingerprints in `target`, which it writes each time it
-/// builds the crate or runs its build script; `None` when there are none.
+/// builds the crate or runs its build script; `None` when the lane holds no such file.
 fn newest_build(target: &Path) -> Option<SystemTime> {
     let mut newest = None;
     for profile in crate::prune::profile_dirs(target) {
