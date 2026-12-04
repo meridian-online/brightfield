@@ -6299,6 +6299,9 @@ impl MeridianApp {
     /// shows. The rows are read as a preview reads a step's table: the data
     /// file loaded on a connection of its own, the condition kept as one more
     /// step, and that table profiled on a worker, under the preview's limits.
+    /// After a move to another node, the file loaded is the copy of that
+    /// node's rows the grid reads, under the casts its session read it
+    /// through ([`Self::moved_source`]).
     /// An answer is kept against the condition and the file, so returning to
     /// a condition already read reads nothing.
     ///
@@ -6327,12 +6330,19 @@ impl MeridianApp {
         if self.charts.doc.column_facts().is_empty() {
             return;
         }
-        // Only the file's own table is measured. After a move the grid reads
-        // a copy of another node's rows, and a model's join is held by no
-        // file: both keep their own figures.
+        // The rows the grid reads: the file's own table under the window's
+        // casts, or after a move the copy of the moved-to node's rows under
+        // the casts its session read them through. A model's join is held by
+        // no file, and keeps its own figures.
         let in_join = self.model.as_ref().is_some_and(|m| m.in_grid.is_some());
-        let own_table = !(self.has_moved() || in_join);
-        let Some(source) = self.typed_source(None).filter(|_| own_table) else {
+        let source = if in_join {
+            None
+        } else if self.has_moved() {
+            self.moved_source()
+        } else {
+            self.typed_source(None)
+        };
+        let Some(source) = source else {
             self.charts.doc.clear_grid_rows_facts();
             self.charts.grid_rows_profiles.stop_the_inspectors();
             return;
