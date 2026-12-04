@@ -620,3 +620,73 @@ fn a_typed_own_files_protocol_reopens_its_model() {
         );
     }
 }
+
+/// A relationship the model file holds between tables that are not the model's, as choosing a
+/// choropleth records one from the join step to the bundled countries, survives a Save from
+/// the pane: the pane sets it aside, as the file view does, and writes it back.
+#[test]
+fn a_save_keeps_a_relationship_between_tables_the_model_does_not_hold() {
+    let opened = opened_pane();
+    let dir = opened.protocol.dir.clone();
+    let protocol = opened.protocol.clone();
+    drop(opened);
+    let path = dir.join("model.ossie.yaml");
+    let entry: serde_yaml::Value = serde_yaml::from_str(
+        r#"name: orders_countries_countries
+from: orders_countries
+to: countries
+from_columns:
+- iso_a3
+to_columns:
+- iso_a3
+custom_extensions:
+- vendor_name: MERIDIAN
+  data: '{"grade":"likely","evidence":{"value_overlap":0.0,"orphans":0,"child_rows":0,"types_agree":false,"name_similarity":0.0},"cardinality":"N:1","verified":"unmeasured","decided_by":"analyst","geometry":"geom","source_column":"country"}'
+"#,
+    )
+    .expect("the relationship is YAML");
+    let mut file: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let relationships = file
+        .as_mapping_mut()
+        .expect("the model file is a mapping")
+        .entry("relationships".into())
+        .or_insert_with(|| serde_yaml::Value::Sequence(Vec::new()));
+    if !relationships.is_sequence() {
+        *relationships = serde_yaml::Value::Sequence(Vec::new());
+    }
+    relationships.as_sequence_mut().unwrap().push(entry);
+    std::fs::write(&path, serde_yaml::to_string(&file).unwrap()).unwrap();
+    let outlines = brightfield_ossie::read(&std::fs::read_to_string(&path).unwrap())
+        .expect("the model file reads with the relationship")
+        .relationships
+        .into_iter()
+        .find(|r| r.name == "orders_countries_countries")
+        .expect("the relationship is read");
+    let mut pane = ModelPane::open(protocol, runner()).expect("the model reads");
+    assert!(
+        !pane
+            .model
+            .relationships
+            .iter()
+            .any(|r| r.name == outlines.name),
+        "a join to a table the model lacks is no join of the diagram"
+    );
+    let mut edited = pane.model.clone();
+    edited.datasets[0].meta.excluded = !edited.datasets[0].meta.excluded;
+    pane.save_model(edited).expect("the save runs");
+
+    let written = brightfield_ossie::read(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(
+        written
+            .relationships
+            .iter()
+            .any(|r| r.name == outlines.name && r.from == outlines.from && r.to == outlines.to),
+        "the Save dropped the relationship to the countries: {:?}",
+        written
+            .relationships
+            .iter()
+            .map(|r| &r.name)
+            .collect::<Vec<_>>()
+    );
+}

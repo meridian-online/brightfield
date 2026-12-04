@@ -4514,6 +4514,10 @@ pub struct MeridianApp {
     /// finish, the dropped ones too: a close waits for them as it waits for a run, so the process
     /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
     open_writers: Vec<std::thread::JoinHandle<()>>,
+    /// What unsaved maps added to their Protocols and must give back once the
+    /// runs and open workers that may write into those folders finish: a draft
+    /// that went while one did leaves the folder alone until then.
+    choropleth_take_backs: Vec<(PathBuf, crate::boundaries::Written)>,
     /// Whether the close question for a quit was answered Close without saving after it said the
     /// work could not be kept: the analyst chose to lose it, so a close during that quit's run
     /// wait that cannot keep the work either closes rather than ask again. Any other way out
@@ -5302,6 +5306,7 @@ impl MeridianApp {
             held_for_question: Vec::new(),
             close_after_runs: false,
             open_writers: Vec::new(),
+            choropleth_take_backs: Vec::new(),
             unkept_accepted: false,
             open_queue: crate::open_queue::OpenQueue::default(),
             installed_extensions: None,
@@ -5700,6 +5705,10 @@ impl MeridianApp {
     /// past this is the same bug again, so the reviewer's question about any
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
+        // A map drafted over countries it added goes unsaved with the draft.
+        if let Err(e) = self.take_back_an_unsaved_choropleth() {
+            self.say_choropleth_kept(&e);
+        }
         self.charts.doc.open(composed);
         self.charts
             .doc
@@ -8818,6 +8827,7 @@ impl MeridianApp {
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
         // A close that waited for those runs, now they have landed.
+        self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
         // A Protocol's panel tiles, when its newest run is not the one they
         // were drawn from: for the reason a finished run lands here.
@@ -15980,6 +15990,30 @@ impl MeridianApp {
         if !matches!(to, Leaving::Quit) {
             self.unkept_accepted = false;
         }
+        // A map drafted over countries it added, and not saved, goes with what
+        // it added before a way out that moves, reopens or leaves the Protocol
+        // reads its folder. The draft goes too, so a way out that is then
+        // refused leaves no map over steps that are gone. While a run writes
+        // into the folder, what it added waits for the run to land; a quit
+        // takes it back in `close_window`.
+        if self
+            .charts
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.wrote.is_some())
+            && matches!(
+                to,
+                Leaving::Close
+                    | Leaving::Home
+                    | Leaving::Open(_)
+                    | Leaving::Move(_)
+                    | Leaving::MoveAll { .. }
+                    | Leaving::Make(_)
+                    | Leaving::Reload
+            )
+        {
+            self.drop_the_draft();
+        }
         match to {
             // The window's close shows the door and leaves the app running, so a run the window
             // started goes on and lands as it does after Home.
@@ -16482,6 +16516,20 @@ impl MeridianApp {
 
     /// Close this window: let the request through and raise it.
     fn close_window(&mut self, ctx: &egui::Context) {
+        // A map drafted over countries it added goes unsaved with the window,
+        // as it goes with any other way out of its draft. The window is gone
+        // before a toast would draw, so a failure is logged.
+        if let Err(e) = self.take_back_an_unsaved_choropleth() {
+            eprintln!("{}", draft_chart::choropleth_kept_sentence(&e));
+        }
+        if !self.choropleth_take_backs.is_empty() {
+            eprintln!(
+                "{}",
+                draft_chart::choropleth_kept_sentence(
+                    "a run or an open was still writing into the folder"
+                )
+            );
+        }
         self.allow_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

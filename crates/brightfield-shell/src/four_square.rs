@@ -41,6 +41,11 @@ pub enum Cell {
     },
     /// The dashboard generated over the node.
     Dashboard { spec: String },
+    /// A world map of the node's column of countries. It draws no picture
+    /// until it is picked: the map reads the countries and a join of the
+    /// column to them, which picking writes into the Protocol
+    /// ([`crate::chart_kinds::choose_choropleth`]).
+    Choropleth { offer: chart_kinds::ChoroplethOffer },
     /// A chart cell no kind could fill: one line saying what the next kind
     /// would have drawn and what it lacked.
     Reason { line: String },
@@ -79,16 +84,34 @@ fn fields_for(
 /// The four cells for a node: the first three chart kinds that fit its
 /// columns, in registry order, then the generated dashboard.
 ///
+/// The choropleth fits a node with a column of countries, and takes its place
+/// in that order. `protocol` is the folder of the Protocol the node is in,
+/// when it is one a form may add a step to: with none, the choropleth's cell
+/// is offered greyed, saying why.
+///
 /// A chart cell left over when fewer than three kinds fit takes the next kind
 /// that does not, and says in one line what it would have drawn and why it
 /// cannot: never blank.
 #[must_use]
-pub fn suggestions(columns: &[ColumnProfile], table: &str, path: &Path) -> [Cell; 4] {
+pub fn suggestions(
+    columns: &[ColumnProfile],
+    table: &str,
+    path: &Path,
+    protocol: Option<&Path>,
+) -> [Cell; 4] {
     let fields = chart_kinds::fields_of(columns);
     let mut cells: Vec<Cell> = Vec::new();
     let mut misses: Vec<String> = Vec::new();
 
     for kind in chart_kinds::registry().kinds() {
+        if kind.id == chart_kinds::CHOROPLETH {
+            if let Some(offer) = chart_kinds::choropleth_offer(columns, protocol) {
+                if cells.len() < CHART_CELLS {
+                    cells.push(Cell::Choropleth { offer });
+                }
+                continue;
+            }
+        }
         match fields_for(kind, columns, &fields) {
             Ok(bound) if cells.len() < CHART_CELLS => {
                 let built = kind
@@ -143,6 +166,7 @@ impl Cell {
     pub fn says(&self) -> &str {
         match self {
             Self::Chart { title, .. } => title,
+            Self::Choropleth { offer } => &offer.description,
             Self::Dashboard { .. } => DASHBOARD_TITLE,
             Self::Reason { line } => line,
         }
@@ -153,7 +177,22 @@ impl Cell {
     pub fn spec(&self) -> Option<&str> {
         match self {
             Self::Chart { spec, .. } | Self::Dashboard { spec } => Some(spec),
-            Self::Reason { .. } => None,
+            Self::Reason { .. } | Self::Choropleth { .. } => None,
+        }
+    }
+
+    /// What a cell that draws no picture says in its place: for the
+    /// choropleth, what picking it writes, or why it cannot be picked.
+    #[must_use]
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Self::Choropleth { offer } => Some(offer.greyed.clone().unwrap_or_else(|| {
+                format!(
+                    "Picking it adds the world's countries to the Protocol and joins {} to them.",
+                    offer.column
+                )
+            })),
+            _ => None,
         }
     }
 
@@ -162,6 +201,7 @@ impl Cell {
     fn header(&self) -> String {
         match self {
             Self::Chart { kind, .. } => kind.to_string(),
+            Self::Choropleth { .. } => chart_kinds::CHOROPLETH.to_string(),
             Self::Dashboard { .. } => "dashboard".to_string(),
             Self::Reason { .. } => REASON_HEADER.to_string(),
         }
@@ -453,9 +493,12 @@ pub fn draw(
             }
             crate::legend::draw_right(&body_ui, page.min, composed);
             crate::legend::draw_below(&body_ui, page.min, composed, composed.mode);
-        } else if let Some(Some(Err(why))) = cells.pictures.get(index) {
+        } else if let Some(why) = cell.note().or_else(|| match cells.pictures.get(index) {
+            Some(Some(Err(why))) => Some(why.clone()),
+            _ => None,
+        }) {
             let mut job = egui::text::LayoutJob::single_section(
-                why.clone(),
+                why,
                 egui::TextFormat::simple(ui_font(), chrome::colour(sem.text.secondary)),
             );
             job.wrap.max_width = page_box.width();
@@ -551,13 +594,13 @@ mod tests {
     fn spec_of(cell: &Cell) -> Option<&str> {
         match cell {
             Cell::Chart { spec, .. } | Cell::Dashboard { spec } => Some(spec),
-            Cell::Reason { .. } => None,
+            Cell::Reason { .. } | Cell::Choropleth { .. } => None,
         }
     }
 
     #[test]
     fn the_first_three_applicable_kinds_fill_the_chart_cells_in_registry_order() {
-        let cells = suggestions(&mixed(), "Sales", path());
+        let cells = suggestions(&mixed(), "Sales", path(), None);
         assert_eq!(
             kinds_of(&cells),
             vec![
@@ -579,7 +622,7 @@ mod tests {
     #[test]
     fn one_category_fills_one_cell_and_says_why_for_the_other_two() {
         let columns = vec![column("region", "VARCHAR", 4)];
-        let cells = suggestions(&columns, "Sales", path());
+        let cells = suggestions(&columns, "Sales", path(), None);
         let reg = chart_kinds::registry();
         let fields = chart_kinds::fields_of(&columns);
         assert_eq!(kinds_of(&cells), vec![crate::ranked_bars::KIND_ID]);
@@ -603,7 +646,7 @@ mod tests {
 
     #[test]
     fn the_fourth_cell_is_the_generated_dashboard_over_the_node_by_name() {
-        let cells = suggestions(&mixed(), "Sales", path());
+        let cells = suggestions(&mixed(), "Sales", path(), None);
         let Cell::Dashboard { spec } = &cells[3] else {
             panic!("cell 3 is the dashboard");
         };
@@ -616,7 +659,7 @@ mod tests {
         let mut stamped = mixed();
         stamped.push(column("seen", "TIMESTAMP", 90));
         for columns in [mixed(), stamped] {
-            let cells = suggestions(&columns, "Sales", path());
+            let cells = suggestions(&columns, "Sales", path(), None);
             for cell in &cells {
                 let Some(spec) = spec_of(cell) else { continue };
                 let doc: serde_yaml::Value = serde_yaml::from_str(spec).expect("parses");
@@ -633,7 +676,7 @@ mod tests {
             column("it's here", "DOUBLE", 40),
             column("sold", "DATE", 30),
         ];
-        let cells = suggestions(&columns, "Sales", path());
+        let cells = suggestions(&columns, "Sales", path(), None);
         assert!(!kinds_of(&cells).is_empty());
         for cell in &cells {
             if let Some(spec) = spec_of(cell) {
@@ -649,7 +692,7 @@ mod tests {
             ranged("northing", "-40.0", "60.0"),
             column("region", "VARCHAR", 4),
         ];
-        let cells = suggestions(&columns, "Sites", path());
+        let cells = suggestions(&columns, "Sites", path(), None);
         let map = cells.iter().find_map(|c| match c {
             Cell::Chart { kind, spec, .. } if *kind == chart_kinds::POINT_MAP => Some(spec),
             _ => None,
@@ -672,7 +715,7 @@ mod tests {
             column("price", "DOUBLE", 90),
             column("seen", "TIMESTAMP", 90),
         ];
-        let cells = suggestions(&columns, "Events", path());
+        let cells = suggestions(&columns, "Events", path(), None);
         let Cell::Dashboard { spec } = &cells[3] else {
             panic!("cell 3 is the dashboard");
         };
@@ -713,7 +756,7 @@ mod tests {
         ];
         let square = FourSquare::new(
             "asset.events.events",
-            suggestions(&columns, "events", &csv),
+            suggestions(&columns, "events", &csv, None),
             "events",
             &csv,
         );
@@ -730,7 +773,61 @@ mod tests {
             column("price", "DOUBLE", 90),
             column("quantity", "DOUBLE", 40),
         ];
-        let cells = suggestions(&columns, "Sales", path());
+        let cells = suggestions(&columns, "Sales", path(), None);
         assert!(!kinds_of(&cells).contains(&chart_kinds::POINT_MAP));
+    }
+
+    /// A table with a column of countries is offered the choropleth in the
+    /// registry's order of preference, after the histogram of its measure: a
+    /// cell that draws no picture, and says what picking it writes.
+    #[test]
+    fn a_column_of_countries_is_offered_a_choropleth_in_its_place() {
+        let columns = vec![
+            column("country", "VARCHAR", 30),
+            column("amount", "DOUBLE", 90),
+        ];
+        let cells = suggestions(&columns, "Orders", path(), Some(Path::new("shop")));
+        assert_eq!(kinds_of(&cells)[0], chart_kinds::BINNED_HISTOGRAM);
+        let Cell::Choropleth { offer } = &cells[1] else {
+            panic!("the second cell is not the choropleth: {cells:?}");
+        };
+        assert_eq!(offer.column, "country");
+        assert_eq!(offer.greyed, None);
+        assert_eq!(cells[1].header(), "choropleth");
+        assert!(
+            cells[1].spec().is_none(),
+            "the map draws before it is picked"
+        );
+        let note = cells[1]
+            .note()
+            .expect("the cell says what picking it writes");
+        assert!(note.contains("joins country"), "{note}");
+    }
+
+    /// With no Protocol a form may add a step to, the choropleth is still
+    /// offered, and its cell says why it cannot be picked.
+    #[test]
+    fn without_a_protocol_the_choropleth_says_why_it_cannot_be_picked() {
+        let columns = vec![column("country", "VARCHAR", 30)];
+        let cells = suggestions(&columns, "Orders", path(), None);
+        let offered = cells
+            .iter()
+            .find(|c| matches!(c, Cell::Choropleth { .. }))
+            .expect("the choropleth is offered");
+        let Cell::Choropleth { offer } = offered else {
+            unreachable!()
+        };
+        let greyed = offer.greyed.clone().expect("the offer is greyed");
+        assert_eq!(offered.note(), Some(greyed));
+    }
+
+    /// A table with no column of countries is offered no choropleth.
+    #[test]
+    fn no_column_of_countries_offers_no_choropleth() {
+        let cells = suggestions(&mixed(), "Sales", path(), Some(Path::new("shop")));
+        assert!(
+            !cells.iter().any(|c| matches!(c, Cell::Choropleth { .. })),
+            "{cells:?}"
+        );
     }
 }

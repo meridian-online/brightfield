@@ -439,7 +439,7 @@ impl MeridianApp {
     /// The rows of each of `tables` from the Protocol's last run, copied into
     /// its `.grid/` folder: what a chart reads of the tables other than the
     /// held one.
-    fn rows_of_other_tables(
+    pub(super) fn rows_of_other_tables(
         &self,
         dir: &std::path::Path,
         tables: &[String],

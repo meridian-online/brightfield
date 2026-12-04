@@ -29,6 +29,13 @@ fn draft_refused_sentence() -> String {
     "Save or discard your changes before starting a new chart.".to_string()
 }
 
+/// What is said when an unsaved map's countries could not all be taken back.
+pub(super) fn choropleth_kept_sentence(why: &str) -> String {
+    format!(
+        "The countries the unsaved map added to the Protocol could not all be taken back: {why}"
+    )
+}
+
 /// What leaving an edited draft says, while there is no question to ask.
 fn leave_refused_sentence(name: &str) -> String {
     format!("{name} has edits no file holds, so it stays open.")
@@ -142,7 +149,7 @@ impl MeridianApp {
             None => self.charts.doc.stash(),
         };
         self.charts.draft_stash = Some(stash);
-        if let Err(e) = self.load_draft_page(&text, None, &file, &profiles) {
+        if let Err(e) = self.load_draft_page(&text, None, &file, &profiles, None) {
             self.put_back_the_stashed_chart();
             self.say_draft_unopened(&e);
             return false;
@@ -152,10 +159,17 @@ impl MeridianApp {
             name,
             table: table.clone(),
             picked: false,
+            wrote: None,
         });
+        let protocol = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .map(|source| source.dir.clone());
         self.charts.four_square = Some(FourSquare::new(
             table,
-            suggestions(&profiles, &label, &file),
+            suggestions(&profiles, &label, &file, protocol.as_deref()),
             &label,
             &file,
         ));
@@ -200,6 +214,10 @@ impl MeridianApp {
         let (kind, suffix) = match chosen {
             Cell::Chart { kind, .. } => (DraftKind::Chart, kind.to_string()),
             Cell::Dashboard { .. } => (DraftKind::Dashboard, DASHBOARD_SUFFIX.to_string()),
+            Cell::Choropleth { offer } => {
+                let offer = offer.clone();
+                return self.pick_choropleth(ctx, &offer);
+            }
             Cell::Reason { line } => {
                 self.toasts.push(Toast::new(Severity::Info, line.clone()));
                 ctx.request_repaint();
@@ -212,7 +230,7 @@ impl MeridianApp {
         let Some((file, profiles)) = self.held_rows() else {
             return false;
         };
-        if let Err(e) = self.load_draft_page(&text, Some(kind), &file, &profiles) {
+        if let Err(e) = self.load_draft_page(&text, Some(kind), &file, &profiles, None) {
             self.say_draft_unopened(&e);
             return false;
         }
@@ -226,6 +244,214 @@ impl MeridianApp {
         self.mark_draft_edited();
         ctx.request_repaint();
         true
+    }
+
+    /// **Pick the choropleth's cell**: add the world's countries and the join
+    /// of `offer`'s column to them to the Protocol
+    /// ([`crate::chart_kinds::choose_choropleth`]), then draw the map over
+    /// the tables that run made as the draft, named for the kind and marked
+    /// edited. The draft holds what was written, so leaving it unsaved takes
+    /// that back ([`Self::take_back_an_unsaved_choropleth`]). Answers whether
+    /// it was picked: a greyed offer says why on a toast, and a write or a
+    /// draw that fails says why and leaves the Protocol as it was.
+    fn pick_choropleth(
+        &mut self,
+        ctx: &egui::Context,
+        offer: &crate::chart_kinds::ChoroplethOffer,
+    ) -> bool {
+        ctx.request_repaint();
+        if let Some(why) = &offer.greyed {
+            self.toasts.push(Toast::new(Severity::Info, why.clone()));
+            return false;
+        }
+        let Some(runner) = self.runner.clone() else {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "A choropleth needs arc to add the countries to the Protocol.".to_string(),
+            ));
+            return false;
+        };
+        // A second writer of a folder a run or an open's worker writes into
+        // could fail it, and a take-back waiting for either would remove what
+        // this pick finds already there.
+        if self.work_outstanding() {
+            let why = if self.run_outstanding() {
+                "A run is still going. Pick the map once it finishes."
+            } else {
+                "A Protocol is still being opened. Pick the map once it is open."
+            };
+            self.toasts
+                .push(Toast::new(Severity::Info, why.to_string()));
+            return false;
+        }
+        // A take-back whose wait ended since this frame's check goes first, so
+        // the pick reads the folder without what an unsaved map left in it.
+        if !self.choropleth_take_backs.is_empty() {
+            if let Err(e) = self.take_back_now() {
+                self.say_choropleth_kept(&e);
+                return false;
+            }
+        }
+        let model = &self.protocol.doc.model;
+        let (Some(table), Some(dir)) = (model.table(), model.source().map(|s| s.dir.clone()))
+        else {
+            return false;
+        };
+        let label = model.label_of(table).unwrap_or(table).to_string();
+        // A data file not yet saved has no manifest to add the countries to:
+        // the Protocol is saved first, as a draft's own Save saves it.
+        if !crate::one_step::OneStepProtocol::manifest_path_in(&dir).exists() {
+            match self.save_protocol(ctx) {
+                Some(Ok(_)) => {}
+                Some(Err(why)) => {
+                    self.say_draft_unopened(&why);
+                    return false;
+                }
+                None => return false,
+            }
+        }
+        let Some((file, profiles)) = self.held_rows() else {
+            return false;
+        };
+        let choice = match crate::chart_kinds::choose_choropleth(
+            &runner,
+            Some(&dir),
+            &label,
+            &profiles,
+            None,
+        ) {
+            Ok(choice) => choice,
+            Err(why) => {
+                self.say_draft_unopened(&why);
+                return false;
+            }
+        };
+        let take_back = |app: &mut Self, why: String| {
+            let why = match crate::boundaries::undo(&runner, &dir, &choice.written) {
+                Ok(()) => why,
+                Err(e) => format!("{why} What it wrote could not all be taken back: {e}"),
+            };
+            app.say_draft_unopened(&why);
+            false
+        };
+        let reads = vec![
+            crate::boundaries::COUNTRIES.to_string(),
+            choice.join.step.clone(),
+        ];
+        let text = match self.rows_of_other_tables(&dir, &reads).and_then(|rows| {
+            rows.iter()
+                .try_fold(choice.block.clone(), |text, (table, rows)| {
+                    with_node_rows(&text, table, rows)
+                })
+        }) {
+            Ok(text) => text,
+            Err(why) => return take_back(self, why),
+        };
+        let kind = DraftKind::Chart;
+        if let Err(why) =
+            self.load_draft_page(&text, Some(kind), &file, &profiles, Some((&dir, &reads)))
+        {
+            return take_back(self, why);
+        }
+        let name = self.draft_name_for(&crate::chart_kinds::CHOROPLETH.to_string(), kind);
+        if let Some(draft) = self.charts.draft.as_mut() {
+            draft.kind = kind;
+            if let Some(name) = name {
+                draft.name = name;
+            }
+            // No take-back waits here: a pick waits for the runs and open
+            // workers, and takes back what an earlier unsaved map left first.
+            draft.wrote = (!choice.written.is_empty()).then(|| (dir, vec![choice.written.clone()]));
+        }
+        self.mark_draft_edited();
+        true
+    }
+
+    /// **Take back what an unsaved choropleth draft wrote** into the
+    /// Protocol, as the draft goes: the countries and the join its pick added,
+    /// which only its Save keeps. While a run, or an open's worker, may write
+    /// into the folder, the folder is left alone and the take-back waits for
+    /// it to finish ([`Self::take_back_once_runs_land`]). Answers why, when not all of it
+    /// could be taken back.
+    pub(super) fn take_back_an_unsaved_choropleth(&mut self) -> Result<(), String> {
+        let Some((dir, wrote)) = self.charts.draft.as_mut().and_then(|d| d.wrote.take()) else {
+            return Ok(());
+        };
+        self.choropleth_take_backs
+            .extend(wrote.into_iter().map(|written| (dir.clone(), written)));
+        if self.work_outstanding() {
+            return Ok(());
+        }
+        self.take_back_now()
+    }
+
+    /// **Take back what unsaved maps added**, once no run or open's worker
+    /// may write into the folders, saying on a toast what could not be.
+    ///
+    /// A worker's thread can wake the window before it reads as finished, so
+    /// while one is waited for the window draws again shortly, as a close
+    /// waiting for one does.
+    pub(super) fn take_back_once_runs_land(&mut self, ctx: &egui::Context) {
+        if self.choropleth_take_backs.is_empty() {
+            return;
+        }
+        if self.work_outstanding() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        if let Err(e) = self.take_back_now() {
+            self.say_choropleth_kept(&e);
+        }
+    }
+
+    /// Every take-back waiting, done now.
+    fn take_back_now(&mut self) -> Result<(), String> {
+        let waiting = std::mem::take(&mut self.choropleth_take_backs);
+        let Some(runner) = self.runner.clone() else {
+            return Err("Brightfield has no arc to remove the steps with".to_string());
+        };
+        let mut failed = Vec::new();
+        let open = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .map(|source| source.dir.clone());
+        let mut shown = false;
+        // Newest first: a later map's join reads the countries an earlier one
+        // added.
+        for (dir, written) in waiting.into_iter().rev() {
+            match crate::boundaries::undo(&runner, &dir, &written) {
+                Ok(()) => shown |= open.as_ref() == Some(&dir) && self.shows_any(&written.steps),
+                Err(e) => failed.push(e),
+            }
+        }
+        // A run that landed since the pick read the steps in from the folder:
+        // the window reads the Protocol again, so it no longer shows them.
+        if shown {
+            self.adopt_saved_protocol();
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
+    /// Whether the window's Protocol shows a table one of `steps` makes.
+    fn shows_any(&self, steps: &[String]) -> bool {
+        self.protocol
+            .doc
+            .model
+            .tables()
+            .iter()
+            .any(|(_, label, _)| steps.contains(label))
+    }
+
+    /// Say on a toast that an unsaved map's countries stayed in the Protocol.
+    pub(super) fn say_choropleth_kept(&mut self, why: &str) {
+        self.toasts
+            .push(Toast::new(Severity::Error, choropleth_kept_sentence(why)));
     }
 
     /// The draft is edited: a cell was picked or a column landed. The
@@ -250,14 +476,20 @@ impl MeridianApp {
     /// column to draw until one lands: the load's notes, which say so, are
     /// not raised over the four-square that stands in its place
     /// (`a_draft_shows_the_shelf_and_the_four_square_with_no_typing`).
+    ///
+    /// `protocol` is, for a page that reads tables of the Protocol besides the
+    /// node's own, its folder, whose model the page is drawn with, and those
+    /// tables, which a Save leaves to be read by name.
     fn load_draft_page(
         &mut self,
         text: &str,
         picked: Option<DraftKind>,
         file: &std::path::Path,
         profiles: &[brightfield_engine::ColumnProfile],
+        protocol: Option<(&std::path::Path, &[String])>,
     ) -> Result<(), String> {
-        let mut live = crate::pipeline::LiveDashboard::load_str(text, None)?;
+        let mut live =
+            crate::pipeline::LiveDashboard::load_str(text, protocol.map(|(dir, _)| dir))?;
         let dashboard = crate::dashboard::Dashboard::of(file, profiles);
         live.set_region_columns(
             profiles
@@ -289,6 +521,11 @@ impl MeridianApp {
             .table()
             .map(|table| model.label_of(table).unwrap_or(table).to_string())
             .into_iter()
+            .chain(
+                protocol
+                    .into_iter()
+                    .flat_map(|(_, reads)| reads.iter().cloned()),
+            )
             .collect();
         // A chart draws in the chart pane with the node's rows beside it; a
         // dashboard draws as the page its generator lays out.
@@ -314,6 +551,9 @@ impl MeridianApp {
 
     /// Put back the chart the draft took the place of, and hold no draft.
     fn put_back_the_stashed_chart(&mut self) {
+        if let Err(e) = self.take_back_an_unsaved_choropleth() {
+            self.say_choropleth_kept(&e);
+        }
         self.charts.draft = None;
         self.charts.four_square = None;
         if let Some(stash) = self.charts.draft_stash.take() {

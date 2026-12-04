@@ -66,6 +66,7 @@ A new chart opens the chart editor with a live shelf above, and the four-square 
 
 - **The cells.** Cells 1 to 3 are the first three chart kinds from `chart_kinds::registry()` that apply to the node's columns, in the registry's order of preference. Each is bound as the first-look chooser would bind it. Cell 4 is the dashboard generated for the node, drawn small.
 - **How the cells draw.** Each cell draws live on the canvas through `present_keyed`. It is composed at the cell's size, composed again once that size settles, and cached by node and size.
+- **The choropleth's cell.** A table with a column of countries is offered the choropleth in its place in that order. Its cell draws no picture until it is picked, and says what picking it writes into the Protocol. `docs/maps.md` says how the pick works and what a Save or an unsaved draft does with what it wrote.
 - **A cell with no kind.** When fewer than three kinds apply, an unfilled cell takes the next kind in order that does not apply, and reads *<description>: <bind error>*. A cell is never blank.
 - **Binding.** Each cell's spec is bound to the node's table by name (`chart_kinds::rebind_source`). A derived suggestion's SQL entry is named `<table>_derived` and reads `FROM "<table>"`, so no suggestion reads the opened file's name.
 - **The shelf works from the start.** It is usable before any cell is picked, so an explorer can build from columns without picking. No suggestion needs typing before it shows.
