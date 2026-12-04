@@ -170,8 +170,8 @@ fn step_kind_label(kind: crate::contract::StepKind) -> &'static str {
 pub const UP_TO_DATE: &str = "up to date";
 
 /// Status label for the grid's `status` column — the honesty stays plain:
-/// a skip is never `ok`, and only a skip the runner proved current reads
-/// [`UP_TO_DATE`].
+/// a skip is not `ok`, and only a skip the runner proved current reads
+/// [`UP_TO_DATE`] (`a_skip_whose_reason_proves_nothing_still_reads_skipped`).
 fn step_state_label(state: crate::contract::StepState, skip: Option<SkipReason>) -> &'static str {
     use crate::contract::StepState;
     match state {
