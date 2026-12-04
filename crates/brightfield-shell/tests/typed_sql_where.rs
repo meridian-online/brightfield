@@ -312,6 +312,83 @@ fn a_typed_filter_keeps_the_pending_order() {
     );
 }
 
+/// **The statistics row is the typed rows'.** While a typed filter is on the
+/// form, the column band states the rows the condition keeps, not the loaded
+/// table's, and the grid says whose figures they are; Esc gives the band the
+/// loaded table's figures back.
+#[test]
+fn a_typed_filter_draws_the_band_of_the_rows_it_keeps() {
+    use brightfield_shell::data_grid::{PreviewStatistics, PREVIEW_STATISTICS};
+    let (mut win, _f) = Window::housing(&TempDir::new("band"));
+    let valid = |win: &Window| {
+        win.app
+            .chart_doc()
+            .grid_drawn()
+            .expect("the grid drew a table")
+            .band_named("house_age")
+            .expect("the band drew house_age")
+            .valid
+    };
+    assert_eq!(valid(&win), 16_640, "the loaded table's band");
+    win.key(egui::Key::Space);
+    win.type_text(FILTER);
+    assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
+    win.settle();
+    let statistics = win
+        .app
+        .chart_doc()
+        .typed_where_statistics()
+        .expect("the typed filter is previewed");
+    assert!(
+        matches!(statistics, PreviewStatistics::Read(_)),
+        "{statistics:?}"
+    );
+    assert_eq!(statistics.line(), PREVIEW_STATISTICS);
+    assert_eq!(
+        valid(&win),
+        8_831,
+        "the band counts the rows the filter keeps"
+    );
+    let min = statistics
+        .facts()
+        .and_then(|facts| facts.get("house_age"))
+        .and_then(|column| column.min.clone());
+    assert_eq!(min.as_deref(), Some("29.0"), "the kept rows' own range");
+    win.key(egui::Key::Escape);
+    assert_eq!(valid(&win), 16_640, "Esc gives the band back");
+}
+
+/// Any other typed statement draws the band of its own result's columns,
+/// where the grid drew none before: every row the statement returns, not the
+/// first page.
+#[test]
+fn a_typed_statement_draws_the_band_of_its_own_rows() {
+    use brightfield_shell::data_grid::PreviewStatistics;
+    let (mut win, _f) = Window::housing(&TempDir::new("band-step"));
+    win.key(egui::Key::Space);
+    win.type_text(BY_AGE);
+    assert!(win.app.finish_typed_reads(Duration::from_secs(60)));
+    win.settle();
+    let preview = win
+        .app
+        .chart_doc()
+        .grid_preview()
+        .expect("the statement is previewed");
+    assert!(preview.is_typed());
+    let statistics = preview.statistics().expect("a typed preview has a band");
+    let facts = statistics
+        .facts()
+        .unwrap_or_else(|| panic!("{statistics:?}"));
+    let groups = facts.get("n").expect("the statement's own column").rows;
+    assert_eq!(groups, preview.page().expect("rows").rows.len() as u64);
+    let drawn = win.app.chart_doc().grid_drawn().expect("the grid drew");
+    assert_eq!(
+        drawn.band_named("n").expect("the band drew n").valid,
+        groups
+    );
+    assert!(matches!(statistics, PreviewStatistics::Read(_)));
+}
+
 impl Window {
     /// Frames until the grid's band has measured the rows its `where` keeps.
     fn await_band(&mut self) {

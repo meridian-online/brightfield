@@ -14,7 +14,7 @@ use brightfield_shell::generated::{GeneratedStep, KnownOperation, StepEffect};
 use brightfield_shell::operation::Recognised;
 use brightfield_shell::run::Runner;
 use brightfield_shell::typed_sql::{
-    spawn_row_count, TypedAnswer, TypedReads, TypedSource, TYPED_PAUSE,
+    spawn_row_count, TypedAnswer, TypedProfile, TypedReads, TypedSource, TYPED_PAUSE,
 };
 
 const FILTER: &str = "select * from california_housing where house_age > 28";
@@ -403,4 +403,45 @@ fn a_statement_that_does_not_parse_is_refused_without_building_a_step() {
         "DuckDB's own words: {refused}"
     );
     assert!(!refused.contains("no_such_table"), "{refused}");
+}
+
+/// An answer's rows are profiled after its page lands; an edit stops the
+/// profile under way, and coming back to the answered text profiles its rows
+/// again without reading its page again.
+#[test]
+fn an_edit_stops_a_profile_and_coming_back_profiles_again() {
+    let _beside = beside_the_others();
+    let mut r = reads(TYPED_PAUSE);
+    r.hold_profiles(true);
+    r.edit(FILTER, Instant::now());
+    r.read_now();
+    poll_until(&mut r, |r| r.current().is_some(), Duration::from_secs(60));
+    assert!(r.profiling(), "the profile waits behind the hold");
+    assert_eq!(r.current().unwrap().profile, TypedProfile::Reading);
+    r.edit("select 1", Instant::now());
+    assert!(!r.profiling(), "the edit stopped the profile");
+    assert_eq!(
+        r.superseded(),
+        0,
+        "a stopped profile is not a superseded read"
+    );
+    assert_eq!(r.shown().unwrap().profile, TypedProfile::Stopped);
+    let started = r.started();
+    r.hold_profiles(false);
+    r.edit(FILTER, Instant::now());
+    assert!(
+        r.profiling(),
+        "back on the answered text, its rows are profiled again"
+    );
+    assert_eq!(r.current().unwrap().profile, TypedProfile::Reading);
+    poll_until(&mut r, |r| !r.profiling(), Duration::from_secs(60));
+    assert_eq!(r.started(), started, "the page was not read again");
+    let TypedProfile::Read(columns) = &r.current().unwrap().profile else {
+        panic!("{:?}", r.current().unwrap().profile);
+    };
+    let age = columns
+        .iter()
+        .find(|c| c.column == "house_age")
+        .expect("house_age profiled");
+    assert_eq!(age.rows, 8_831, "the rows the filter keeps");
 }

@@ -1952,6 +1952,117 @@ pub const PREVIEW_COUNT: &str = "first page \u{b7} preview";
 /// What a step's grid says while its preview is being read.
 pub const PREVIEW_READING: &str = "Reading a preview\u{2026}";
 
+/// The line over a typed statement's rows once the column band is drawn from
+/// their own profile: whose figures the band states.
+pub const PREVIEW_STATISTICS: &str =
+    "Column statistics \u{b7} every row of the typed statement, not the loaded table";
+
+/// What that line says while the statement's rows are being profiled, when
+/// the grid draws the plain header.
+pub const PREVIEW_STATISTICS_READING: &str =
+    "Reading the typed statement's column statistics\u{2026}";
+
+/// What that line says when the text changed before the rows were profiled:
+/// nothing failed, and coming back to the text profiles them.
+pub const PREVIEW_STATISTICS_STOPPED: &str =
+    "Column statistics \u{b7} not read, since the statement was edited";
+
+/// What that line says before the reason when the rows could not be profiled.
+pub const PREVIEW_STATISTICS_FAILED: &str = "The typed statement's column statistics were not read";
+
+/// **The column band of a typed statement's rows**: their profile, being read,
+/// or why it could not be.
+#[derive(Clone, Debug)]
+pub enum PreviewStatistics {
+    /// The rows are being profiled.
+    Reading,
+    /// The facts the band draws: each column's counts, range and shape from
+    /// the statement's rows.
+    Read(std::rc::Rc<ColumnBandFacts>),
+    /// Why the rows could not be profiled.
+    Failed(String),
+    /// The profile was stopped before it landed, because the text changed or
+    /// nothing would draw it.
+    Stopped,
+}
+
+impl PreviewStatistics {
+    /// The band of the statement rows `profile` describes. A column with the
+    /// name and storage type of one of the `loaded` table's keeps that
+    /// column's type, label and way of being shown, as the preview's cells do,
+    /// and takes its counts, range and shape from `profile`; any other column
+    /// is named by its storage type.
+    #[must_use]
+    pub fn of(profile: &crate::typed_sql::TypedProfile, loaded: &ColumnBandFacts) -> Self {
+        use crate::typed_sql::TypedProfile;
+        match profile {
+            TypedProfile::Reading => Self::Reading,
+            // Not a failure, and not a read under way either.
+            TypedProfile::Stopped => Self::Stopped,
+            TypedProfile::Failed(why) => Self::Failed(why.clone()),
+            TypedProfile::Read(columns) => {
+                let columns: Vec<_> = columns
+                    .iter()
+                    .map(|preview| match loaded.get(&preview.column) {
+                        Some(known) if known.storage == preview.storage => {
+                            // The loaded column's invalid count is of its own
+                            // rows: the statement's rows carry it at the same rate.
+                            crate::one_step::ColumnFacts {
+                                rows: preview.rows,
+                                nulls: preview.nulls,
+                                invalid: crate::column_header::invalid_share_of(
+                                    known.invalid,
+                                    known.rows.saturating_sub(known.nulls),
+                                    preview.rows.saturating_sub(preview.nulls),
+                                ),
+                                min: preview.min.clone(),
+                                max: preview.max.clone(),
+                                moments: preview.moments.clone(),
+                                ..known.clone()
+                            }
+                        }
+                        _ => preview.clone(),
+                    })
+                    .collect();
+                Self::Read(std::rc::Rc::new(ColumnBandFacts::new(&columns)))
+            }
+        }
+    }
+
+    /// The band's facts, once the rows are profiled.
+    #[must_use]
+    pub fn facts(&self) -> Option<&ColumnBandFacts> {
+        match self {
+            Self::Read(facts) => Some(facts),
+            Self::Reading | Self::Failed(_) | Self::Stopped => None,
+        }
+    }
+
+    /// The line the grid draws over the rows, saying whose figures the band
+    /// states, that they are being read, or why they are not.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Self::Read(_) => PREVIEW_STATISTICS.to_string(),
+            Self::Reading => PREVIEW_STATISTICS_READING.to_string(),
+            Self::Stopped => PREVIEW_STATISTICS_STOPPED.to_string(),
+            Self::Failed(why) => format!("{PREVIEW_STATISTICS_FAILED}: {why}"),
+        }
+    }
+
+    /// The header the grid draws over the rows at `density`: the band over
+    /// the statement's own facts once they are read, else the plain header,
+    /// since the loaded table's figures are not these rows'.
+    fn header(&self, density: Option<GridDensity>) -> HeaderStyle<'_> {
+        match (density, self.facts()) {
+            (Some(density), Some(facts)) if !facts.is_empty() => {
+                HeaderStyle::Band { density, facts }
+            }
+            _ => HeaderStyle::Plain,
+        }
+    }
+}
+
 /// How many previews' pages the document keeps, so going back to a step's
 /// grid shows its page without reading the file again.
 const PREVIEW_PAGES_KEPT: usize = 8;
@@ -2325,6 +2436,10 @@ pub struct GridPreview {
     /// **What an operation being made adds to its preview**
     /// ([`Self::of_draft`]): `None` for a step's or a statement's preview.
     draft: Option<DraftShown>,
+    /// The column band of a typed statement's rows
+    /// ([`Self::with_statistics`]): `None` for any other preview, which draws
+    /// the plain header.
+    statistics: Option<PreviewStatistics>,
 }
 
 /// What the preview of an operation being made carries beside its page.
@@ -2383,7 +2498,22 @@ impl GridPreview {
             said: false,
             typed: true,
             draft: None,
+            statistics: None,
         }
+    }
+
+    /// This typed statement's preview with the column band of its rows.
+    #[must_use]
+    pub(crate) fn with_statistics(mut self, statistics: PreviewStatistics) -> Self {
+        self.statistics = Some(statistics);
+        self
+    }
+
+    /// The column band of a typed statement's rows: `None` for any other
+    /// preview.
+    #[must_use]
+    pub fn statistics(&self) -> Option<&PreviewStatistics> {
+        self.statistics.as_ref()
     }
 
     /// **The grid's view of an operation being made**: `page`, shown under
@@ -2660,7 +2790,25 @@ impl ChartDoc {
             said,
             typed: false,
             draft: None,
+            statistics: None,
         });
+    }
+
+    /// The typed statement's column band from `profile`, the profile of its
+    /// rows, which lands after them: the rows and the cursor stay as they are.
+    /// Nothing for a preview that is not a typed statement's.
+    pub(crate) fn set_typed_preview_statistics(
+        &mut self,
+        profile: &crate::typed_sql::TypedProfile,
+    ) {
+        let statistics = PreviewStatistics::of(profile, &self.column_facts());
+        if let Some(preview) = self
+            .grid_preview
+            .as_mut()
+            .filter(|p| p.typed && p.draft.is_none())
+        {
+            preview.statistics = Some(statistics);
+        }
     }
 
     /// **Show a typed statement's rows in the grid**: `preview`, built by
@@ -3019,6 +3167,15 @@ impl DataGridItem {
                     .color(chrome::colour(sem.text.muted)),
             );
         }
+        // A typed statement's column band states its own rows' figures, and
+        // says so, or says they are being read or why they are not.
+        if let Some(statistics) = preview.statistics().filter(|_| preview.page().is_some()) {
+            ui.label(
+                egui::RichText::new(statistics.line())
+                    .font(cell_font())
+                    .color(chrome::colour(sem.text.muted)),
+            );
+        }
         // An operation being made states its own missing values: the header
         // band's counts are the loaded table's, and the operation may have
         // changed them.
@@ -3051,6 +3208,9 @@ impl DataGridItem {
                 };
                 let mut source = PreviewRows::whole(page);
                 let set = &self.set_widths;
+                let header = preview
+                    .statistics()
+                    .map_or(HeaderStyle::Plain, |s| s.header(doc.grid_density));
                 drawn = Some(
                     ui.scope_builder(
                         egui::UiBuilder::new()
@@ -3066,7 +3226,7 @@ impl DataGridItem {
                                 mode,
                                 &mut source,
                                 ColumnWidths::Natural,
-                                HeaderStyle::Plain,
+                                header,
                                 set,
                                 Some(cursor),
                             )
@@ -3307,15 +3467,30 @@ impl Item<ChartDoc> for DataGridItem {
         // before it draws because the item cannot see where it is; and the
         // profile of the table's columns, which a document composed from an
         // authored spec rather than opened from a data file does not carry.
-        // While a `where` holds, the profile is of the rows it keeps.
+        //
+        // **A typed filter's rows** were read and counted on a worker by the
+        // statement's reads, so this draw does not ask the session for them
+        // (`typed_where_preview_does_not_block_the_ui_thread` in
+        // `tests/typed_sql_where.rs`), and its band is drawn from their own
+        // profile, never the loaded table's: until that lands, the plain header.
+        // Otherwise, while a `where` holds, the profile is of the rows it keeps.
+        let typed = doc.grid_foot.typed.take();
         let facts = doc.grid_band_facts();
-        let header = match doc.grid_density {
-            Some(density) if !facts.is_empty() => HeaderStyle::Band {
+        let header = match (&typed, doc.grid_density) {
+            (Some(typed), density) => typed.statistics.header(density),
+            (None, Some(density)) if !facts.is_empty() => HeaderStyle::Band {
                 density,
                 facts: &facts,
             },
-            _ => HeaderStyle::Plain,
+            (None, _) => HeaderStyle::Plain,
         };
+        if let Some(typed) = &typed {
+            ui.label(
+                egui::RichText::new(typed.statistics.line())
+                    .font(cell_font())
+                    .color(chrome::colour(sem.text.muted)),
+            );
+        }
         // The cursor, read off the document before the session borrows it.
         // A key's move asks for one scroll to the cursor's cell, and this draw
         // is where it is spent. While a field of the row at the foot holds the
@@ -3368,11 +3543,6 @@ impl Item<ChartDoc> for DataGridItem {
             )
             .inner
         };
-        // **A typed filter's rows** were read and counted on a worker by the
-        // statement's reads, so this draw does not ask the session for them
-        // (`typed_where_preview_does_not_block_the_ui_thread` in
-        // `tests/typed_sql_where.rs`).
-        let typed = doc.grid_foot.typed.take();
         let mut typed_empty = None;
         if let Some(typed) = &typed {
             let mut source = match typed.rows {
@@ -3716,5 +3886,101 @@ mod tests {
 
         assert_eq!(rows[0][1], CellText::primary("2026-10-16"));
         assert_eq!(rows[0][2], CellText::primary("2024"), "an integer is exact");
+    }
+
+    fn column(name: &str, storage: &str, rows: u64, nulls: u64) -> crate::one_step::ColumnFacts {
+        crate::one_step::ColumnFacts {
+            column: name.to_string(),
+            label: None,
+            leaf: storage.to_string(),
+            storage: storage.to_string(),
+            tile: None,
+            because: String::new(),
+            paired: None,
+            coordinate: false,
+            rows,
+            nulls,
+            invalid: 0,
+            min: None,
+            max: None,
+            moments: None,
+            title: None,
+            icon: None,
+            representation: crate::representation::Representation::default(),
+        }
+    }
+
+    /// The band of typed rows takes its counts from their profile, and keeps
+    /// the loaded table's label for a column of the same name and storage
+    /// type; a column the statement made, or one whose type it changed, is
+    /// named by its storage type.
+    #[test]
+    fn typed_rows_band_counts_its_own_rows_and_keeps_a_known_columns_label() {
+        use crate::typed_sql::TypedProfile;
+        let mut labelled = column("age", "BIGINT", 100, 4);
+        labelled.label = Some("representation.numeric.integer_number".to_string());
+        labelled.leaf = "integer_number".to_string();
+        labelled.invalid = 48;
+        let mut price = column("price", "DOUBLE", 100, 0);
+        price.label = Some("representation.numeric.decimal_number".to_string());
+        let loaded = ColumnBandFacts::new(&[labelled, price]);
+        let profile = TypedProfile::Read(
+            vec![
+                column("age", "BIGINT", 12, 1),
+                column("price", "VARCHAR", 12, 0),
+                column("n", "BIGINT", 12, 0),
+            ]
+            .into(),
+        );
+        let statistics = PreviewStatistics::of(&profile, &loaded);
+        let facts = statistics.facts().expect("read");
+        let age = facts.get("age").expect("age");
+        assert_eq!((age.rows, age.nulls), (12, 1), "the typed rows' counts");
+        assert_eq!(age.leaf, "integer_number", "the loaded column's label");
+        assert_eq!(
+            age.invalid, 5,
+            "48 of 96 values failed the type, carried to 11 at the same rate, not copied"
+        );
+        assert_eq!(facts.get("price").expect("price").label, None);
+        assert_eq!(facts.get("price").expect("price").leaf, "VARCHAR");
+        assert_eq!(facts.get("n").expect("n").rows, 12);
+        assert_eq!(statistics.line(), PREVIEW_STATISTICS);
+        assert!(matches!(
+            statistics.header(Some(GridDensity::Full)),
+            HeaderStyle::Band { .. }
+        ));
+    }
+
+    /// Until the typed rows are profiled, or when they could not be, the
+    /// grid draws the plain header and says why, never the loaded table's band.
+    #[test]
+    fn typed_rows_draw_the_plain_header_until_their_profile_lands() {
+        use crate::typed_sql::TypedProfile;
+        let loaded = ColumnBandFacts::new(&[column("age", "BIGINT", 100, 4)]);
+        let reading = PreviewStatistics::of(&TypedProfile::Reading, &loaded);
+        assert!(matches!(
+            reading.header(Some(GridDensity::Full)),
+            HeaderStyle::Plain
+        ));
+        assert_eq!(reading.line(), PREVIEW_STATISTICS_READING);
+        let stopped = PreviewStatistics::of(&TypedProfile::Stopped, &loaded);
+        assert_eq!(
+            stopped.line(),
+            PREVIEW_STATISTICS_STOPPED,
+            "a profile an edit stopped neither failed nor is being read"
+        );
+        assert!(matches!(
+            stopped.header(Some(GridDensity::Full)),
+            HeaderStyle::Plain
+        ));
+        let failed = PreviewStatistics::of(&TypedProfile::Failed("too slow".into()), &loaded);
+        assert!(matches!(
+            failed.header(Some(GridDensity::Full)),
+            HeaderStyle::Plain
+        ));
+        assert_eq!(
+            failed.line(),
+            format!("{PREVIEW_STATISTICS_FAILED}: too slow")
+        );
     }
 }

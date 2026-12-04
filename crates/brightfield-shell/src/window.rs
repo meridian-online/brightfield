@@ -4718,6 +4718,10 @@ pub struct MeridianApp {
     /// table ([`ChartDoc::preview_typed_where`]), so a frame hands the preview
     /// over when a new answer is read rather than each time it draws.
     typed_where_in_grid: Option<String>,
+    /// The profile of the typed rows whose column band the grid draws, so a
+    /// frame hands the band over when the profile lands, without handing the
+    /// rows over again.
+    typed_profile_in_grid: Option<crate::typed_sql::TypedProfile>,
     /// The counts of kept statements' rows under way, each landed on the chart
     /// document and the Protocol once it arrives.
     typed_counts: Vec<TypedCount>,
@@ -5361,6 +5365,7 @@ impl MeridianApp {
             step_sql_read: None,
             view_recorded_as: None,
             typed_where_in_grid: None,
+            typed_profile_in_grid: None,
             typed_counts: Vec::new(),
             overlay_keys: OverlayKeys::from_registry(),
             home_binding: brightfield_keys::registry()
@@ -15302,7 +15307,7 @@ impl MeridianApp {
         if let Some(step) = self.making_grid_step() {
             return Some(step);
         }
-        let Some(Overlay::Statement(card)) = &self.overlay else {
+        let Some(Overlay::Statement(_)) = &self.overlay else {
             return None;
         };
         let answer = self.typed.as_ref()?.shown()?;
@@ -15310,34 +15315,79 @@ impl MeridianApp {
         // table's own grid, with the page and count the read found.
         if let Some(condition) = self.typed_where(answer) {
             if self.typed_where_in_grid.as_deref() != Some(answer.text.as_str()) {
-                let (text, condition, rows) = (
+                let (text, condition, rows, profile) = (
                     answer.text.clone(),
                     condition.to_owned(),
                     answer.filter_rows,
+                    answer.profile.clone(),
                 );
                 match answer.filter_page.clone() {
                     Some(page) => {
-                        self.charts.doc.preview_typed_where(&condition, page, rows);
+                        self.charts
+                            .doc
+                            .preview_typed_where(&condition, page, rows, &profile);
                         self.typed_where_in_grid = Some(text);
+                        self.typed_profile_in_grid = Some(profile);
                     }
                     None => {
                         self.charts.doc.clear_typed_where();
                         self.typed_where_in_grid = None;
+                        // A filter whose page was refused previews no rows,
+                        // so no band is drawn from its profile.
+                        if let Some(typed) = self.typed.as_mut() {
+                            typed.stop_unwanted_profile();
+                        }
                     }
                 }
+            } else if !self
+                .typed_profile_in_grid
+                .as_ref()
+                .is_some_and(|p| p.same(&answer.profile))
+            {
+                // The rows' profile landed after them: the band takes it, and
+                // the cursor and a field being edited stay where they are.
+                let profile = answer.profile.clone();
+                self.charts.doc.set_typed_where_statistics(&profile);
+                self.typed_profile_in_grid = Some(profile);
             }
             return None;
         }
         self.typed_where_in_grid = None;
         self.charts.doc.clear_typed_where();
+        // These rows draw a band, so a profile stopped while nothing drew one
+        // is read again.
+        if answer.profile == crate::typed_sql::TypedProfile::Stopped {
+            if let Some(typed) = self.typed.as_mut() {
+                typed.profile_if_stopped();
+            }
+        }
+        let Some(Overlay::Statement(card)) = &self.overlay else {
+            return None;
+        };
+        let answer = self.typed.as_ref()?.shown()?;
         let step = self.kept_name(answer, card.replacing());
         if self.typed_in_grid.as_deref() != Some(answer.text.as_str())
             || self.charts.doc.grid_preview().is_none()
         {
             self.typed_in_grid = Some(answer.text.clone());
+            let profile = answer.profile.clone();
+            let statistics =
+                crate::data_grid::PreviewStatistics::of(&profile, &self.charts.doc.column_facts());
             let preview =
-                crate::data_grid::GridPreview::of_typed(step.clone(), answer.page.clone());
+                crate::data_grid::GridPreview::of_typed(step.clone(), answer.page.clone())
+                    .with_statistics(statistics);
             self.charts.doc.show_typed_preview(preview);
+            self.typed_profile_in_grid = Some(profile);
+        } else if !self
+            .typed_profile_in_grid
+            .as_ref()
+            .is_some_and(|p| p.same(&answer.profile))
+        {
+            // The rows' profile landed after them: the band takes it, and the
+            // cursor stays where it is.
+            let profile = answer.profile.clone();
+            self.charts.doc.set_typed_preview_statistics(&profile);
+            self.typed_profile_in_grid = Some(profile);
         }
         Some(step)
     }
@@ -16486,6 +16536,14 @@ impl MeridianApp {
         self.typed.as_ref().map(TypedReads::superseded)
     }
 
+    /// Whether the rows of the statement on the form are being profiled for
+    /// the grid's column band — a test hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn typed_profile_pending(&self) -> bool {
+        self.typed.as_ref().is_some_and(TypedReads::profiling)
+    }
+
     /// How many counts of kept statements' rows are under way — a test hook.
     #[doc(hidden)]
     #[must_use]
@@ -16501,14 +16559,17 @@ impl MeridianApp {
     }
 
     /// **Read the statement on the form now, and wait up to `patience` for
-    /// its answer**: true once it has rows or a refusal for the text as it
-    /// stands. A test's way past the pause and the worker.
+    /// its answer**: true once it has rows and their profile, or a refusal,
+    /// for the text as it stands. A test's way past the pause and the worker.
     #[doc(hidden)]
     pub fn finish_typed_reads(&mut self, patience: std::time::Duration) -> bool {
         let Some(typed) = self.typed.as_mut() else {
             return false;
         };
-        let answered = |t: &TypedReads| t.current().is_some() || t.refusal().is_some();
+        // An answer is finished once its rows' profile, read after them, has
+        // landed too.
+        let answered =
+            |t: &TypedReads| (t.current().is_some() && !t.profiling()) || t.refusal().is_some();
         if !answered(typed) {
             typed.read_now();
         }
