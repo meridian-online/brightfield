@@ -578,14 +578,16 @@ fn assert_the_hero_gives_up_the_band_once(label: &str, with: &Window, without: &
 /// that counted the band as added room would compose the page 44 taller in the
 /// short window. Above the floor the page is the hero's room, so there it is
 /// the band's 44 shorter with the band, and in the straddling window it stops
-/// at the floor. The middle window is checked to straddle, so a change to the
-/// rows' height that moves the floor out from between its two rooms says so
-/// here rather than leaving the case untested. The hero's plot is read off the
+/// at the floor. Each window is checked to stand where it is meant to against
+/// the floor, so a change to the rows' height that moves the floor says so here
+/// rather than leaving a case untested. The hero's plot is read off the
 /// composed rects, because the view the pane hands the document stays whole
 /// when the room is taken from it twice.
 #[test]
 fn with_the_grid_transposed_the_rows_pane_and_the_page_are_as_before() {
-    for (height, straddles) in [(900.0, false), (1150.0, true), (2200.0, false)] {
+    // Where each window's hero room stands against the rows' floor: under it
+    // both with and without the band, either side of it, and over it both ways.
+    for (height, place) in [(900.0, "under"), (1150.0, "across"), (2200.0, "over")] {
         let mut with = Window::open_at(true, height);
         let mut without = Window::open_at(false, height);
         with.transpose();
@@ -619,14 +621,17 @@ fn with_the_grid_transposed_the_rows_pane_and_the_page_are_as_before() {
             f64::from(with.app.chart_doc().composed.height),
             f64::from(without.app.chart_doc().composed.height),
         );
-        if straddles {
-            assert!(
-                f64::from(floor) < page_without
-                    && page_without - f64::from(BAND_HEIGHT) < f64::from(floor),
-                "{height}: the hero's room no longer straddles the rows' floor of {floor} \
-                 (the page is {page_without} without the band), so pick a window that does"
-            );
-        }
+        let floor_f = f64::from(floor);
+        let placed = match place {
+            "under" => page_without <= floor_f,
+            "across" => floor_f < page_without && page_without - f64::from(BAND_HEIGHT) < floor_f,
+            _ => page_without - f64::from(BAND_HEIGHT) > floor_f,
+        };
+        assert!(
+            placed,
+            "{height}: the hero's room is no longer {place} the rows' floor of {floor} (the page \
+             is {page_without} without the band), so pick a window that is"
+        );
         assert_eq!(
             page_with,
             (page_without - f64::from(BAND_HEIGHT)).max(f64::from(floor)),
