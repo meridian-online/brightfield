@@ -1609,8 +1609,8 @@ pub fn view_extent_of(extent: &NavigationExtent) -> ViewExtent {
 /// An open copies each small file it reads into the session before anything is drawn over it.
 /// The sample is decided by counting the rows each row-level mark would draw, so deciding it at
 /// load would read the file once per such mark ahead of the copy. This holds the dashboard while
-/// its sources are copied, and [`UnsampledDashboard::sampled`] is the only way out of it, so the
-/// count cannot be skipped.
+/// its sources are copied, and the field is private, so the dashboard is reached through
+/// [`UnsampledDashboard::sampled`], which decides the sample.
 #[must_use = "a dashboard is drawn only once its sample is decided by `sampled`"]
 pub struct UnsampledDashboard(LiveDashboard);
 
@@ -1705,11 +1705,11 @@ impl LiveDashboard {
     /// Put the automatic rate on a freshly-loaded dashboard, before anything
     /// has executed.
     ///
-    /// **Every constructor goes through here** — [`LiveDashboard::load`], and
-    /// [`LiveDashboard::load_parsed`] and [`LiveDashboard::load_str`] by way of
-    /// [`UnsampledDashboard::sampled`], which a file-opening path that copies
-    /// its file calls once the copy is made — so a document opened from a
-    /// file, from spec text or from an embedded start is decided the same way.
+    /// [`LiveDashboard::load`] goes through here, and [`LiveDashboard::load_parsed`]
+    /// and [`LiveDashboard::load_str`] do by way of [`UnsampledDashboard::sampled`],
+    /// which a file-opening path that copies its file calls once the copy is made,
+    /// so a document opened from a file, from spec text or from an embedded start
+    /// is decided the same way.
     /// A caller with a rate of its own overrides afterwards with
     /// [`LiveDashboard::set_sample`] — see [`live_spec_sampled`], which is why
     /// that call is conditional there rather than unconditional.
