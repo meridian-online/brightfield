@@ -953,9 +953,9 @@ fn below_log_values(
 /// domain's maximum level with the ramp's top, its minimum with the ramp's
 /// foot, and for a diverging scale the pivot at the middle.
 ///
-/// The name is cut short inside [`block_width`], the width the band was sized
-/// to, so a long name leaves the block and the band as wide as they were
-/// (`a_long_name_is_cut_short_inside_the_column_and_the_band_stays_as_wide`).
+/// The name is cut short inside [`block_width_of`], the width the band was
+/// sized to, so a long name makes the band no wider than a list's
+/// (`a_long_name_is_cut_short_inside_the_column_and_the_band_is_no_wider_than_a_lists`).
 /// `name` is [`legend_name`]'s, and `None` for a plot whose fill is neither a
 /// column nor a transform's output, which draws no legend through
 /// [`LegendSpec::of_plot`].
