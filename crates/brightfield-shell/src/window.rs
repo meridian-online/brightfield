@@ -26873,16 +26873,18 @@ fn load_saved_chart(
             _ => None,
         })
         .collect();
-    let mut live =
-        crate::pipeline::LiveDashboard::load_parsed(parsed, Some(name), base.as_deref())?;
-    live.set_names_charts(resolved.names_charts);
     // A chart's marks each query its sources, and so does each frame's row count once it is
     // drawn. Over a view on the file each of those statements reads and parses the file
     // again, so a small file is read once into the session before the first mark runs, as the
     // generated dashboard's is (`crate::data_file`'s module header has the measurement). A copy
-    // DuckDB refuses leaves the view, and the chart draws off the file as it did.
+    // DuckDB refuses leaves the view, and the chart draws off the file as it did. The count
+    // that decides whether a row-level mark is drawn from a sample is a statement per such mark
+    // too, so the chart is loaded unsampled and its sample decided once the copies are made.
+    let mut loaded =
+        crate::pipeline::LiveDashboard::load_parsed_unsampled(parsed, Some(name), base.as_deref())?;
     for source in &small {
-        if let Err(e) = live.materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES)
+        if let Err(e) =
+            loaded.materialise_source(source, crate::data_file::MATERIALISE_BUDGET_BYTES)
         {
             eprintln!(
                 "warning: {}: drawing from the file directly, because {source} could not be \
@@ -26891,6 +26893,8 @@ fn load_saved_chart(
             );
         }
     }
+    let mut live = loaded.sampled();
+    live.set_names_charts(resolved.names_charts);
     let composed = live.present()?;
     // The command line's copy of the diagnostics the window raises as banners,
     // as the chart route prints them.

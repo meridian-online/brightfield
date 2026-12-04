@@ -851,8 +851,10 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
             options,
         );
         let spec = dashboard.to_spec();
-        let mut live =
-            LiveDashboard::load_str(&spec, None).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Loaded unsampled: the count that decides a sample reads the source, so it waits for
+        // the copy below and reads that.
+        let mut loaded = LiveDashboard::load_str_unsampled(&spec, None)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         // The one read. What the composition issues after this scans a table,
         // so the tile count stops multiplying the cost of a read — see the
         // module header for the measurement that decided it.
@@ -874,11 +876,10 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
         // and may have failed for a reason the plain copy does not meet.
         if copying {
             let at = std::time::Instant::now();
-            match live.materialise_source(SOURCE, options.materialise_budget_bytes) {
+            match loaded.materialise_source(SOURCE, options.materialise_budget_bytes) {
                 Ok(()) => {
                     materialised = true;
                     materialise_ms = at.elapsed().as_secs_f64() * 1000.0;
-                    materialise_bytes = live.coordinator().session().in_memory_table_bytes();
                 }
                 Err(e) => eprintln!(
                     "warning: {}: composing from the file directly, because it \
@@ -887,6 +888,10 @@ pub fn open_traced(chosen: &str, options: &OpenOptions) -> Result<(OpenedFile, O
                     options.materialise_budget_bytes
                 ),
             }
+        }
+        let mut live = loaded.sampled();
+        if materialised {
+            materialise_bytes = live.coordinator().session().in_memory_table_bytes();
         }
         (live, columns, dashboard, spec)
     };

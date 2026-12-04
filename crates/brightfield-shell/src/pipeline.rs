@@ -1613,6 +1613,34 @@ pub fn view_extent_of(extent: &NavigationExtent) -> ViewExtent {
     }
 }
 
+/// A loaded dashboard whose automatic sample is not decided yet, from
+/// [`LiveDashboard::load_parsed_unsampled`] or [`LiveDashboard::load_str_unsampled`].
+///
+/// An open copies each small file it reads into the session before anything is drawn over it.
+/// The sample is decided by counting the rows each row-level mark would draw, so deciding it at
+/// load would read the file once per such mark ahead of the copy. This holds the dashboard while
+/// its sources are copied, and the field is private, so the dashboard is reached through
+/// [`UnsampledDashboard::sampled`], which decides the sample.
+#[must_use = "a dashboard is drawn only once its sample is decided by `sampled`"]
+pub struct UnsampledDashboard(LiveDashboard);
+
+impl UnsampledDashboard {
+    /// [`LiveDashboard::materialise_source`].
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::materialise_source`]: the view is left in place.
+    pub fn materialise_source(&mut self, name: &str, budget_bytes: u64) -> Result<(), String> {
+        self.0.materialise_source(name, budget_bytes)
+    }
+
+    /// Decide the automatic sample over the sources as they now stand, and hand the dashboard
+    /// over.
+    pub fn sampled(self) -> LiveDashboard {
+        LiveDashboard::sampled_by_policy(self.0)
+    }
+}
+
 impl LiveDashboard {
     /// Load a spec and hold its session live for interaction. `spec_dir` is
     /// where relative `file:` paths resolve (`None` for inline-data specs).
@@ -1688,10 +1716,11 @@ impl LiveDashboard {
     /// Put the automatic rate on a freshly-loaded dashboard, before anything
     /// has executed.
     ///
-    /// **Both constructors go through here** — [`LiveDashboard::load`] and
-    /// [`LiveDashboard::load_parsed`], which is what [`LiveDashboard::load_str`]
-    /// and every file-opening path resolve to — so a document opened from a
-    /// file, from spec text or from an embedded start is decided the same way.
+    /// [`LiveDashboard::load`] goes through here, and [`LiveDashboard::load_parsed`]
+    /// and [`LiveDashboard::load_str`] do by way of [`UnsampledDashboard::sampled`],
+    /// which a file-opening path that copies its file calls once the copy is made,
+    /// so a document opened from a file, from spec text or from an embedded start
+    /// is decided the same way.
     /// A caller with a rate of its own overrides afterwards with
     /// [`LiveDashboard::set_sample`] — see [`live_spec_sampled`], which is why
     /// that call is conditional there rather than unconditional.
@@ -1712,14 +1741,32 @@ impl LiveDashboard {
         source: Option<String>,
         spec_dir: Option<&Path>,
     ) -> Result<Self, String> {
+        Ok(Self::load_parsed_unsampled(parsed, source, spec_dir)?.sampled())
+    }
+
+    /// [`LiveDashboard::load_parsed`], with the automatic sample left to decide until
+    /// [`UnsampledDashboard::sampled`], so the sources it reads can be copied into the session
+    /// first.
+    ///
+    /// The sample is decided by counting what each row-level mark would draw, and over a view on a
+    /// file each count reads and parses the file. Decided after the copy, the counts read the copy.
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::load`].
+    pub fn load_parsed_unsampled(
+        parsed: ParseOutput,
+        source: Option<String>,
+        spec_dir: Option<&Path>,
+    ) -> Result<UnsampledDashboard, String> {
         let spec = parsed.spec;
         let analysis = analyse_spec(&spec).map_err(|e| format!("analysis error: {e}"))?;
         let diagnostics =
             LoadDiagnostics::collect(source, &spec, &parsed.warnings, &analysis.warnings);
         let coordinator = Coordinator::load(spec.clone(), analysis, spec_dir)
             .map_err(|e| format!("engine error: {e}"))?;
-        Ok(Self::sampled_by_policy(Self::keyed_by_model(
-            Self::raw_hidden(Self {
+        Ok(UnsampledDashboard(Self::keyed_by_model(Self::raw_hidden(
+            Self {
                 coordinator,
                 spec,
                 diagnostics,
@@ -1742,8 +1789,8 @@ impl LiveDashboard {
                 plot_placements: None,
                 mark_cache: Vec::new(),
                 mark_cache_sample: None,
-            }),
-        )))
+            },
+        ))))
     }
 
     /// Load from spec text (mirrors [`compose_spec_str`]).
@@ -1754,6 +1801,20 @@ impl LiveDashboard {
     pub fn load_str(source: &str, spec_dir: Option<&Path>) -> Result<Self, String> {
         let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
         Self::load_parsed(parsed, None, spec_dir)
+    }
+
+    /// [`LiveDashboard::load_str`], with the automatic sample left to decide as
+    /// [`LiveDashboard::load_parsed_unsampled`] says.
+    ///
+    /// # Errors
+    ///
+    /// As [`LiveDashboard::load`].
+    pub fn load_str_unsampled(
+        source: &str,
+        spec_dir: Option<&Path>,
+    ) -> Result<UnsampledDashboard, String> {
+        let parsed = parse_spec(source, Format::Yaml).map_err(|e| format!("parse error: {e}"))?;
+        Self::load_parsed_unsampled(parsed, None, spec_dir)
     }
 
     /// What this dashboard's load had to say.
