@@ -13,6 +13,12 @@
 //! nightly's managed and parity builds, and `backstop.lock`, a
 //! short lock the backstop read and the Kata flag writes take so that two
 //! gates never race to find or create the same issue.
+//!
+//! Gates started through the machine's cargo wrapper wait in its queue before
+//! they reach a lane, first come, first served. The nightly starts outside the
+//! wrapper, so while it waits for a lane it files a [`Ticket`] at the head of
+//! that queue, by the wrapper's rules, and no queued gate moves on to take the
+//! lane the nightly is waiting for.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -113,6 +119,98 @@ pub fn take(
         }
         std::thread::sleep(poll);
     }
+}
+
+/// How often the nightly tries the lanes while its ticket holds the queue: a
+/// lane freed while it waits stays free until it takes it, so a short poll
+/// only shortens the idle time.
+pub const NIGHTLY_POLL: Duration = Duration::from_secs(2);
+
+/// The rank of the nightly's ticket in the cargo wrapper's gate queue, ahead
+/// of every gate's `1`.
+const NIGHTLY_RANK: u8 = 0;
+
+/// A place in the cargo wrapper's gate queue, held while the nightly waits for
+/// a lane. It is a file in `gate-tickets/` in the build slots folder named
+/// `<rank>-<nanoseconds since 1970, 20 digits>-<pid>`, which the wrapper reads
+/// in name order, serving the first; the holder keeps an exclusive lock on it,
+/// and the wrapper removes a ticket whose lock is free as left by a run that
+/// died. Dropping it removes the file.
+#[derive(Debug)]
+pub struct Ticket {
+    path: PathBuf,
+    _file: fs::File,
+}
+
+impl Ticket {
+    /// File the nightly's ticket in `tickets`, stamped now.
+    pub fn nightly(tickets: &Path) -> Result<Ticket, String> {
+        fs::create_dir_all(tickets)
+            .map_err(|e| format!("cannot create {}: {e}", tickets.display()))?;
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|e| format!("the clock is before 1970: {e}"))?
+            .as_nanos();
+        let path = tickets.join(format!("{NIGHTLY_RANK}-{nanos:020}-{}", std::process::id()));
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        // Waits only while the wrapper probes the new file, for an instant.
+        file.lock()
+            .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+        Ok(Ticket { path, _file: file })
+    }
+
+    /// The ticket's file.
+    #[cfg(test)]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// The gate queue's ticket folder in the build slots folder `slots`.
+pub fn tickets_dir(slots: &Path) -> PathBuf {
+    slots.join("gate-tickets")
+}
+
+/// Take a lane as [`take`] does, holding the nightly's ticket at the head of
+/// the cargo wrapper's gate queue until a lane is taken or the deadline
+/// passes. Without a ticket folder, or when the ticket cannot be filed, it
+/// says so and waits for a lane all the same.
+pub fn take_ahead_of_gates(
+    lanes: &Path,
+    count: usize,
+    tickets: Option<&Path>,
+    deadline: Option<SystemTime>,
+    what: &str,
+    say: impl Fn(&str),
+) -> Result<Lane, String> {
+    let ticket = match tickets.map(Ticket::nightly) {
+        Some(Ok(ticket)) => Some(ticket),
+        Some(Err(e)) => {
+            say(&format!(
+                "waiting for a lane outside the gate queue, so queued gates may take one first: {e}"
+            ));
+            None
+        }
+        None => {
+            say("waiting for a lane outside the gate queue, so queued gates may take one first: neither MERIDIAN_BUILD_SLOTS_DIR nor HOME is set");
+            None
+        }
+    };
+    let lane = take(lanes, count, NIGHTLY_POLL, deadline, what, say);
+    drop(ticket);
+    lane
 }
 
 /// Who holds each of the `count` lanes, as "lane 1: …; lane 2: …".
@@ -384,6 +482,133 @@ mod tests {
             "the other lane's build is kept"
         );
         drop((first, second));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The tickets in `dir`, in the order the cargo wrapper serves them.
+    fn queue(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    fn is_locked(path: &Path) -> bool {
+        let file = fs::File::open(path).unwrap();
+        matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    }
+
+    #[test]
+    fn the_nightlys_ticket_goes_ahead_of_gates_queued_earlier_and_is_locked_until_dropped() {
+        let dir = scratch("ticket");
+        // A gate the wrapper queued a moment ago, by its own naming.
+        let earlier = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            - 1;
+        let gate = format!("1-{earlier:020}-1");
+        fs::write(dir.join(&gate), "").unwrap();
+
+        let ticket = Ticket::nightly(&dir).unwrap();
+        let name = ticket
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let (rank, rest) = name.split_once('-').unwrap();
+        let (nanos, pid) = rest.split_once('-').unwrap();
+        assert_eq!(rank, "0");
+        assert!(
+            nanos.len() == 20 && nanos.bytes().all(|b| b.is_ascii_digit()),
+            "{name}"
+        );
+        assert_eq!(pid, std::process::id().to_string());
+        assert_eq!(queue(&dir), vec![name.clone(), gate.clone()]);
+        assert!(is_locked(ticket.path()), "held while the nightly waits");
+
+        drop(ticket);
+        assert_eq!(queue(&dir), vec![gate], "removed once dropped");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_nightly_holds_its_ticket_while_it_waits_and_gives_it_up_with_the_lane() {
+        let dir = scratch("nightly-wait");
+        let (lanes, tickets) = (dir.join("lanes"), dir.join("gate-tickets"));
+        let first = take(&lanes, 2, POLL, None, "pull request 1", |_| {}).unwrap();
+        let second = take(&lanes, 2, POLL, None, "pull request 2", |_| {}).unwrap();
+        let (wlanes, wtickets) = (lanes.clone(), tickets.clone());
+        let waiter = std::thread::spawn(move || {
+            take_ahead_of_gates(&wlanes, 2, Some(&wtickets), None, "the nightly", |_| {})
+        });
+        let filed = loop {
+            if let Some(name) = queue(&tickets).pop() {
+                break tickets.join(name);
+            }
+            std::thread::sleep(POLL);
+        };
+        assert!(
+            filed
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("0-"),
+            "{}",
+            filed.display()
+        );
+        assert!(is_locked(&filed), "held while every lane is");
+        drop(second);
+        let lane = waiter.join().unwrap().unwrap();
+        assert_eq!(lane.number, 2);
+        assert!(queue(&tickets).is_empty(), "given up with the lane taken");
+        drop((first, lane));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_nightly_past_its_deadline_gives_up_its_ticket_too() {
+        let dir = scratch("nightly-deadline");
+        let (lanes, tickets) = (dir.join("lanes"), dir.join("gate-tickets"));
+        let only = take(&lanes, 1, POLL, None, "pull request 1", |_| {}).unwrap();
+        let soon = SystemTime::now() + Duration::from_millis(100);
+        let refused =
+            take_ahead_of_gates(&lanes, 1, Some(&tickets), Some(soon), "the nightly", |_| {})
+                .unwrap_err();
+        assert!(refused.contains("still held at the deadline"), "{refused}");
+        assert!(queue(&tickets).is_empty());
+        drop(only);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_nightly_that_cannot_file_a_ticket_says_so_and_still_takes_a_lane() {
+        let dir = scratch("no-ticket");
+        let blocker = dir.join("a-file");
+        fs::write(&blocker, "").unwrap();
+        let said = Mutex::new(Vec::<String>::new());
+        let lane = take_ahead_of_gates(
+            &dir.join("lanes"),
+            1,
+            Some(&blocker.join("gate-tickets")),
+            None,
+            "the nightly",
+            |m| said.lock().unwrap().push(m.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(lane.number, 1);
+        let said = said.into_inner().unwrap();
+        assert!(
+            said.len() == 1 && said[0].contains("outside the gate queue"),
+            "{said:?}"
+        );
+        drop(lane);
         fs::remove_dir_all(&dir).unwrap();
     }
 
