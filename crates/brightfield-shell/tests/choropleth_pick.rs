@@ -473,3 +473,65 @@ fn a_pick_during_a_run_is_refused_and_writes_nothing() {
         win.said()
     );
 }
+
+/// A pick while a worker opens another Protocol is refused and writes
+/// nothing: an unsaved map's take-back waits for that worker too, and would
+/// remove the steps a pick found already there.
+#[test]
+fn a_pick_while_a_protocol_opens_on_a_worker_is_refused_and_writes_nothing() {
+    let held = HeldRunner::new("worker_open");
+    let input = scenes::scratch().join("input").join("worker_open_orders");
+    std::fs::create_dir_all(&input).expect("an input folder");
+    let csv = input.join("worker_open_orders.csv");
+    let other = input.join("worker_open_other.csv");
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/orders_by_country.csv");
+    std::fs::copy(&fixture, &csv).expect("the fixture copies");
+    std::fs::copy(&fixture, &other).expect("the fixture copies");
+    let mut win = scenes::Window::open_with_runner(
+        brightfield_shell::window::Boot::empty(),
+        Some(held.runner.clone()),
+    );
+    win.open_path(&csv);
+    let dir = folder(&win);
+    let before = steps(&dir);
+
+    win.app.set_opening_protocols_on_a_worker(true);
+    held.hold();
+    win.app
+        .open_queue()
+        .push(brightfield_shell::open_queue::OpenRequest::Path(other));
+    win.frame(egui::Modifiers::NONE, Vec::new());
+    assert!(
+        win.app.work_outstanding(),
+        "the open ran in the frame: {}",
+        win.said()
+    );
+    assert!(
+        !win.app.run_outstanding(),
+        "a run of the window's own is going"
+    );
+
+    win.press("cmd-alt-n");
+    let at = win
+        .app
+        .four_square_cells()
+        .expect("the four-square shows")
+        .iter()
+        .position(|says| says.starts_with(MAP_SAYS))
+        .expect("the choropleth is offered");
+    let ctx = win.ctx.clone();
+    assert!(
+        !win.app.pick_suggestion(&ctx, at),
+        "the map was picked while a worker opened a Protocol"
+    );
+    win.settle();
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, text)| text.contains("A Protocol is still being opened")),
+        "the refusal is not said"
+    );
+    assert_eq!(steps(&dir), before, "the pick wrote into the folder");
+    held.release();
+}

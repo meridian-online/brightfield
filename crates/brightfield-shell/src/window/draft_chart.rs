@@ -271,13 +271,17 @@ impl MeridianApp {
             ));
             return false;
         };
-        // A second writer of a folder a run writes into could fail the run, as
-        // a second run of it would.
-        if self.run_outstanding() {
-            self.toasts.push(Toast::new(
-                Severity::Info,
-                "A run is still going. Pick the map once it finishes.".to_string(),
-            ));
+        // A second writer of a folder a run or an open's worker writes into
+        // could fail it, and a take-back waiting for either would remove what
+        // this pick finds already there.
+        if self.work_outstanding() {
+            let why = if self.run_outstanding() {
+                "A run is still going. Pick the map once it finishes."
+            } else {
+                "A Protocol is still being opened. Pick the map once it is open."
+            };
+            self.toasts
+                .push(Toast::new(Severity::Info, why.to_string()));
             return false;
         }
         let model = &self.protocol.doc.model;
