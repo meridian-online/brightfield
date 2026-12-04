@@ -5688,7 +5688,9 @@ impl MeridianApp {
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
         // A map drafted over countries it added goes unsaved with the draft.
-        self.take_back_an_unsaved_choropleth();
+        if let Err(e) = self.take_back_an_unsaved_choropleth() {
+            self.say_choropleth_kept(&e);
+        }
         self.charts.doc.open(composed);
         self.charts
             .doc
@@ -15908,6 +15910,24 @@ impl MeridianApp {
         if !matches!(to, Leaving::Quit) {
             self.unkept_accepted = false;
         }
+        // A map drafted over countries it added, and not saved, takes them back
+        // before a way out that moves, reopens or leaves the Protocol reads its
+        // folder, and while the folder is still where the pick wrote into it.
+        if matches!(
+            to,
+            Leaving::Close
+                | Leaving::Quit
+                | Leaving::Home
+                | Leaving::Open(_)
+                | Leaving::Move(_)
+                | Leaving::MoveAll { .. }
+                | Leaving::Make(_)
+                | Leaving::Reload
+        ) {
+            if let Err(e) = self.take_back_an_unsaved_choropleth() {
+                self.say_choropleth_kept(&e);
+            }
+        }
         match to {
             // The window's close shows the door and leaves the app running, so a run the window
             // started goes on and lands as it does after Home.
@@ -16411,8 +16431,11 @@ impl MeridianApp {
     /// Close this window: let the request through and raise it.
     fn close_window(&mut self, ctx: &egui::Context) {
         // A map drafted over countries it added goes unsaved with the window,
-        // as it goes with any other way out of its draft.
-        self.take_back_an_unsaved_choropleth();
+        // as it goes with any other way out of its draft. The window is gone
+        // before a toast would draw, so a failure is logged.
+        if let Err(e) = self.take_back_an_unsaved_choropleth() {
+            eprintln!("{}", draft_chart::choropleth_kept_sentence(&e));
+        }
         self.allow_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

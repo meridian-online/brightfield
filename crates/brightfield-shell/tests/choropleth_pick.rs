@@ -228,3 +228,40 @@ fn quitting_without_saving_the_map_takes_its_countries_back() {
         win.said()
     );
 }
+
+/// Renaming the Protocol with a map not saved, and closing without saving,
+/// takes its countries back before the folder moves: the renamed Protocol
+/// holds no step the map wrote.
+#[test]
+fn renaming_without_saving_the_map_takes_its_countries_back_before_the_move() {
+    let (mut win, at) = drafted("rename");
+    let table = label(&win);
+    pick(&mut win, at);
+    let dir = folder(&win);
+    let join = format!("{table}_countries");
+    assert!(steps(&dir).iter().any(|s| s == &join), "nothing was joined");
+    let renamed = format!("{table}_renamed");
+
+    let ctx = win.ctx.clone();
+    win.app.rename_protocol(&ctx, &renamed);
+    win.settle();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    for _ in 0..3 {
+        win.settle();
+    }
+    let moved = dir.parent().expect("a parent folder").join(&renamed);
+    assert_eq!(
+        folder(&win),
+        moved,
+        "the Protocol did not move: {}",
+        win.said()
+    );
+    let left = steps(&moved);
+    assert!(!left.is_empty(), "the moved Protocol has no steps");
+    assert!(
+        !left.iter().any(|s| s == &join || s == "countries"),
+        "the unsaved map's steps moved with the Protocol: {left:?} {}",
+        win.said()
+    );
+}

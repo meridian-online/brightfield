@@ -29,6 +29,13 @@ fn draft_refused_sentence() -> String {
     "Save or discard your changes before starting a new chart.".to_string()
 }
 
+/// What is said when an unsaved map's countries could not all be taken back.
+pub(super) fn choropleth_kept_sentence(why: &str) -> String {
+    format!(
+        "The countries the unsaved map added to the Protocol could not all be taken back: {why}"
+    )
+}
+
 /// What leaving an edited draft says, while there is no question to ask.
 fn leave_refused_sentence(name: &str) -> String {
     format!("{name} has edits no file holds, so it stays open.")
@@ -339,22 +346,21 @@ impl MeridianApp {
 
     /// **Take back what an unsaved choropleth draft wrote** into the
     /// Protocol, as the draft goes: the countries and the join its pick added,
-    /// which only its Save keeps. A failure is said on a toast.
-    pub(super) fn take_back_an_unsaved_choropleth(&mut self) {
+    /// which only its Save keeps. Answers why, when not all of it could be.
+    pub(super) fn take_back_an_unsaved_choropleth(&mut self) -> Result<(), String> {
         let Some((dir, written)) = self.charts.draft.as_mut().and_then(|d| d.wrote.take()) else {
-            return;
+            return Ok(());
         };
         let Some(runner) = self.runner.clone() else {
-            return;
+            return Err("Brightfield has no arc to remove the steps with".to_string());
         };
-        if let Err(e) = crate::boundaries::undo(&runner, &dir, &written) {
-            self.toasts.push(Toast::new(
-                Severity::Error,
-                format!(
-                    "The countries the unsaved map added to the Protocol could not all be taken back: {e}"
-                ),
-            ));
-        }
+        crate::boundaries::undo(&runner, &dir, &written)
+    }
+
+    /// Say on a toast that an unsaved map's countries stayed in the Protocol.
+    pub(super) fn say_choropleth_kept(&mut self, why: &str) {
+        self.toasts
+            .push(Toast::new(Severity::Error, choropleth_kept_sentence(why)));
     }
 
     /// The draft is edited: a cell was picked or a column landed. The
@@ -454,7 +460,9 @@ impl MeridianApp {
 
     /// Put back the chart the draft took the place of, and hold no draft.
     fn put_back_the_stashed_chart(&mut self) {
-        self.take_back_an_unsaved_choropleth();
+        if let Err(e) = self.take_back_an_unsaved_choropleth() {
+            self.say_choropleth_kept(&e);
+        }
         self.charts.draft = None;
         self.charts.four_square = None;
         if let Some(stash) = self.charts.draft_stash.take() {
