@@ -16410,6 +16410,9 @@ impl MeridianApp {
 
     /// Close this window: let the request through and raise it.
     fn close_window(&mut self, ctx: &egui::Context) {
+        // A map drafted over countries it added goes unsaved with the window,
+        // as it goes with any other way out of its draft.
+        self.take_back_an_unsaved_choropleth();
         self.allow_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

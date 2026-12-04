@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use brightfield_shell::four_square::Cell;
 use brightfield_shell::overlays::CloseAnswer;
-use brightfield_shell::window::{CanvasHolds, UNSAVED_MARK};
+use brightfield_shell::window::{CanvasHolds, Leaving, UNSAVED_MARK};
 
 /// What the choropleth's cell is headed with in the four-square.
 const MAP_SAYS: &str = "Fills each country by its rows";
@@ -199,5 +199,32 @@ fn a_table_with_no_column_of_countries_is_offered_no_map() {
     assert!(
         !cells.iter().any(|c| matches!(c, Cell::Choropleth { .. })),
         "{cells:?}"
+    );
+}
+
+/// Quitting with a map not saved, and closing without saving, takes its
+/// countries back too: the window goes without dropping the draft first.
+#[test]
+fn quitting_without_saving_the_map_takes_its_countries_back() {
+    let (mut win, at) = drafted("quit");
+    let table = label(&win);
+    pick(&mut win, at);
+    let dir = folder(&win);
+    let join = format!("{table}_countries");
+    assert!(steps(&dir).iter().any(|s| s == &join), "nothing was joined");
+
+    let ctx = win.ctx.clone();
+    win.app.leave(&ctx, Leaving::Quit);
+    win.settle();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    for _ in 0..3 {
+        win.settle();
+    }
+    let left = steps(&dir);
+    assert!(
+        !left.iter().any(|s| s == &join || s == "countries"),
+        "the unsaved map's steps stayed after the quit: {left:?} {}",
+        win.said()
     );
 }
