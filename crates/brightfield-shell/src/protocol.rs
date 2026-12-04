@@ -8219,52 +8219,83 @@ mod tests {
     ///
     /// The getting-started Protocols are there to show a newcomer how an
     /// analysis is built, so a step that loses its reason, or a Step section
-    /// that stops drawing it, fails here. Each step's table is picked the way
-    /// a click on its row picks it, and the section is drawn in a headless
-    /// frame and read back as painted text.
+    /// that stops drawing it, fails here. That holds for the run card too: a
+    /// shipped Protocol's reasons are its manifest's step descriptions, and
+    /// the run's are its record's `narrative.doc`, which is all a record read
+    /// alone has. Each step's table is picked the way a click on its row picks
+    /// it, and the section is drawn in a headless frame and read back as
+    /// painted text.
     #[test]
     fn every_step_of_a_door_protocol_shows_its_reason_when_picked() {
         let ctx = egui::Context::default();
         let mut checked = 0;
+        let mut runs = 0;
         for start in crate::starts::on_door() {
-            let Some(shipped) = &start.protocol else {
-                continue;
+            // The model the start opens, and each step's reason read straight
+            // from the file it ships, not from the graph the model built.
+            let (inputs, reasons): (ProtocolInputs, Vec<(String, Option<String>)>) = match &start
+                .protocol
+            {
+                Some(shipped) => {
+                    let text = shipped
+                        .manifest()
+                        .expect("a shipped Protocol ships its manifest");
+                    let models: Vec<(&str, &str)> = shipped
+                        .files
+                        .iter()
+                        .filter(|(path, _)| path.ends_with(".sql"))
+                        .filter_map(|(path, bytes)| Some((*path, std::str::from_utf8(bytes).ok()?)))
+                        .collect();
+                    let manifest = brightfield_protocol::parse_manifest_str(text).expect("parses");
+                    let inputs = load_protocol_str(text, &models)
+                        .unwrap_or_else(|e| panic!("{}: {e}", start.id));
+                    let reasons = manifest
+                        .steps
+                        .iter()
+                        .map(|step| (step.name.clone(), step.description.clone()))
+                        .collect();
+                    (inputs, reasons)
+                }
+                None if start.id == crate::starts::CROSSWALK_RUN => {
+                    let record =
+                        brightfield_protocol::parse_contract(crate::starts::CROSSWALK_RUN_CONTRACT)
+                            .expect("the run record parses");
+                    let inputs = load_contract_str(crate::starts::CROSSWALK_RUN_CONTRACT)
+                        .expect("the run record loads");
+                    let reasons = record
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            let doc = step.narrative.as_ref().and_then(|n| n.doc.clone());
+                            (step.name.clone(), doc)
+                        })
+                        .collect();
+                    runs += 1;
+                    (inputs, reasons)
+                }
+                None => continue,
             };
-            let text = shipped
-                .manifest()
-                .expect("a shipped Protocol ships its manifest");
-            let models: Vec<(&str, &str)> = shipped
-                .files
-                .iter()
-                .filter(|(path, _)| path.ends_with(".sql"))
-                .filter_map(|(path, bytes)| Some((*path, std::str::from_utf8(bytes).ok()?)))
-                .collect();
-            let manifest = brightfield_protocol::parse_manifest_str(text).expect("parses");
-            let inputs =
-                load_protocol_str(text, &models).unwrap_or_else(|e| panic!("{}: {e}", start.id));
             let mut model = ProtocolModel::new(inputs, Flow::Vertical);
-            for step in &manifest.steps {
-                let reason = step
-                    .description
+            for (step, reason) in &reasons {
+                let reason = reason
                     .as_deref()
                     .map(str::trim)
                     .filter(|d| !d.is_empty())
-                    .unwrap_or_else(|| panic!("{}: step {} gives no reason", start.id, step.name));
+                    .unwrap_or_else(|| panic!("{}: step {step} gives no reason", start.id));
                 let node = model
                     .graph_collapsed
                     .nodes
                     .values()
-                    .find(|node| node.step.as_deref() == Some(step.name.as_str()))
+                    .find(|node| node.step.as_deref() == Some(step.as_str()))
                     .map(|node| node.id.clone())
-                    .unwrap_or_else(|| panic!("{}: step {} has no node", start.id, step.name));
+                    .unwrap_or_else(|| panic!("{}: step {step} has no node", start.id));
                 model.select_id(node);
                 let facts = model.inspector(None);
                 assert_eq!(
                     facts.reason.as_deref(),
                     Some(reason),
-                    "{}: picking {} carries its reason",
+                    "{}: picking {step} carries its reason",
                     start.id,
-                    step.name
                 );
                 let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     inspector_body(ui, &facts, None, Mode::Light, true, false);
@@ -8272,23 +8303,62 @@ mod tests {
                 let painted = painted_text(&output.shapes);
                 assert!(
                     painted.iter().any(|t| *t == REASON_LABEL.to_uppercase()),
-                    "{}: {} draws no {REASON_LABEL} heading in {painted:?}",
+                    "{}: {step} draws no {REASON_LABEL} heading in {painted:?}",
                     start.id,
-                    step.name
                 );
                 assert!(
                     painted.iter().any(|t| t == reason),
-                    "{}: {} draws no reason in {painted:?}",
+                    "{}: {step} draws no reason in {painted:?}",
                     start.id,
-                    step.name
                 );
                 checked += 1;
             }
         }
+        assert_eq!(runs, 1, "the door's run card is checked");
         assert!(
-            checked >= 10,
+            checked >= 14,
             "the door's Protocols have their steps: {checked}"
         );
+    }
+
+    /// **The crosswalk's run gives each step the reason its manifest gives.**
+    ///
+    /// arc does not copy a step's description into a run record, so the run
+    /// card's reasons are written into the record's `narrative.doc` by hand,
+    /// from the vendored manifest. This keeps the two the same text, and keeps
+    /// every step of the manifest giving one, since the protocol view's empty
+    /// pane still opens that manifest on its own.
+    #[test]
+    fn the_crosswalk_run_gives_each_step_its_manifests_reason() {
+        let manifest = brightfield_protocol::parse_manifest_str(
+            &std::fs::read_to_string(EDGAR).expect("the vendored manifest reads"),
+        )
+        .expect("parses");
+        let described: BTreeMap<&str, &str> = manifest
+            .steps
+            .iter()
+            .map(|step| {
+                let reason = step
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| panic!("crosswalk step {} gives no reason", step.name));
+                (step.name.as_str(), reason)
+            })
+            .collect();
+        let record = brightfield_protocol::parse_contract(crate::starts::CROSSWALK_RUN_CONTRACT)
+            .expect("the run record parses");
+        assert!(!record.steps.is_empty(), "the run record has steps");
+        for step in &record.steps {
+            let doc = step.narrative.as_ref().and_then(|n| n.doc.as_deref());
+            assert_eq!(
+                doc,
+                described.get(step.name.as_str()).copied(),
+                "the run's {} gives its manifest's reason",
+                step.name
+            );
+        }
     }
 
     #[test]
