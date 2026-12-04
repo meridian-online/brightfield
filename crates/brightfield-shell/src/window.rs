@@ -21899,9 +21899,9 @@ impl MeridianApp {
                     Ok((opened, protocol)) => {
                         self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload)
                     }
-                    Err(e) => self.say_open_failed(ctx, &dir.to_string_lossy(), e),
+                    Err(e) => self.say_protocol_open_failed(ctx, &dir.to_string_lossy(), e),
                 },
-                None => self.say_open_failed(
+                None => self.say_protocol_open_failed(
                     ctx,
                     &dir.to_string_lossy(),
                     "no runner to run its Protocol with".to_string(),
