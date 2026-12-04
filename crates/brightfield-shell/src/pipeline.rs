@@ -4961,15 +4961,23 @@ pub fn presenting_rows_mark(spec: &Spec) -> usize {
     ghost_subset_marks(spec).map_or(0, |(_ghost, subset)| subset)
 }
 
-/// The data source the mark at [`presenting_rows_mark`] reads from, by its
-/// `data:` name. `None` when that mark has inline data or no mark exists.
+/// The mark a reader names the chart's table by, and that table's `data:`
+/// name: the mark at [`presenting_rows_mark`] where it reads a source, and
+/// otherwise the first mark that does.
+///
+/// A hand-written spec may draw its first layer from rows written on the
+/// mark itself, an annotation rule say, and its later layers from a table.
+/// That chart still reads the table, so the presenting mark's inline rows
+/// pass it to the next mark rather than answer that there is none. `None`
+/// only when no mark reads a source.
 #[must_use]
-pub fn presenting_source(spec: &Spec) -> Option<String> {
+pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
     let marks = collect_marks(spec);
-    match marks.get(presenting_rows_mark(spec))?.data.as_ref()? {
-        MarkData::From { source, .. } => Some(source.clone()),
-        _ => None,
-    }
+    let from = |at: usize| match marks.get(at)?.data.as_ref()? {
+        MarkData::From { source, .. } => Some((at, source.clone())),
+        MarkData::Inline(_) => None,
+    };
+    from(presenting_rows_mark(spec)).or_else(|| (0..marks.len()).find_map(from))
 }
 
 /// The status band's row count, read off `session` under its CURRENT
