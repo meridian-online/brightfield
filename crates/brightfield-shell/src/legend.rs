@@ -243,15 +243,16 @@ pub fn block_width() -> f32 {
 /// digits, so its block is the ramp, the gap and the widest of those labels, or
 /// the name when that is wider. That is about half [`block_width`] for most
 /// columns, and the rest goes back to the plot: a map in a portrait pane is
-/// limited by its width, so every point the band does not take draws it larger.
+/// limited by its width, so the points the band does not take draw it larger.
 ///
 /// The labels are measured in the face and size the block draws them in
 /// ([`typography::UI_SIZE`]), outside any frame, since the band is carved
 /// before one exists. The width is rounded up to the next [`spacing::SPACE_2`]
 /// with that much again to spare, so a rasteriser's rounding cannot cut a
 /// label's last digit and a domain that moves by a digit's sliver does not
-/// move the plot. It never exceeds [`block_width`]: a label past that is cut
-/// short, as it always was.
+/// move the plot. It is at most [`block_width`]
+/// (`a_number_legends_block_holds_its_values_and_is_narrower_than_a_lists`): a
+/// label past that is cut short, as it always was.
 #[must_use]
 pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
     let values: Vec<f64> = match legend {

@@ -3722,7 +3722,7 @@ fn compose_from_results_with_layout(
     // for it. The band is as wide as the legend it holds
     // ([`crate::legend::right_band_width_of`]): a list of categories takes the
     // widest block, and a number legend the width of its values, which is
-    // also known only once the scales are, so the first guess from the file is
+    // also known once the scales are, so the first guess from the file is
     // the widest and a number legend narrows it on the second pass. Carving
     // changes neither a plot's colour scale nor what the file declares, so the
     // second pass draws what the first one found. The first
