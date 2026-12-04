@@ -4969,7 +4969,7 @@ pub fn presenting_rows_mark(spec: &Spec) -> usize {
 /// mark itself, an annotation rule say, and its later layers from a table.
 /// That chart still reads the table, so the presenting mark's inline rows
 /// pass it to the next mark rather than answer that there is none. `None`
-/// only when no mark reads a source.
+/// when no mark reads a source.
 #[must_use]
 pub fn reads_source(spec: &Spec) -> Option<(usize, String)> {
     let marks = collect_marks(spec);
