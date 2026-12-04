@@ -143,15 +143,6 @@ pub fn isolated_ci(
         fs::create_dir_all(dir)
             .map_err(|e| Unready::Scratch(format!("cannot create {}: {e}", dir.display())))?;
     }
-    // Before anything builds into the lane's target, so its DuckDB build is
-    // reused when the tree's vendored libduckdb-sys is the one it was made from.
-    match crate::duckdb_times::settle(tree, lane_dir) {
-        Ok(settled) => eprintln!("cargo xtask: {}", settled.line()),
-        Err(e) => eprintln!(
-            "cargo xtask: could not set the times of {}, so the run may compile DuckDB: {e}",
-            crate::duckdb_times::VENDORED
-        ),
-    }
     let invoking = Ctx {
         root: invoking.to_path_buf(),
         cargo: "cargo".into(),
@@ -210,6 +201,17 @@ pub fn isolated_ci(
         if removed_from_child(&key.to_string_lossy()) {
             command.env_remove(&key);
         }
+    }
+    // Last, once nothing above can refuse the run, so a caller that retries
+    // (the nightly, without open-analytics) sets the times once; and before
+    // anything builds into the lane's target, so its DuckDB build is reused
+    // when the tree's vendored libduckdb-sys is the one it was made from.
+    match crate::duckdb_times::settle(tree, lane_dir) {
+        Ok(settled) => eprintln!("cargo xtask: {}", settled.line()),
+        Err(e) => eprintln!(
+            "cargo xtask: could not set the times of {}, so the run may compile DuckDB: {e}",
+            crate::duckdb_times::VENDORED
+        ),
     }
     Ok(command)
 }
