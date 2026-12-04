@@ -1967,7 +1967,9 @@ impl ProtocolModel {
             nav.cursor().cloned()
         };
         let layout = Self::boot_layout(&inputs, flow);
-        let sheet = StepsSheet::from_rows(inputs.sheet_rows);
+        let mut sheet_rows = inputs.sheet_rows;
+        overtake_up_to_date(&mut sheet_rows, &inputs.edits);
+        let sheet = StepsSheet::from_rows(sheet_rows);
         let fixed_steps = fixed_steps(inputs.source.as_ref(), &inputs.graph_full);
         let family_ids: Vec<AssetId> = inputs
             .graph_collapsed
@@ -3793,15 +3795,15 @@ impl ProtocolModel {
             .find(|id| self.label_of(id).map(str::to_lowercase).as_deref() == Some(&*name))
     }
 
-    /// Whether the run record says the step `name` has made its table: its row
-    /// on the Steps sheet reads ok, or up to date for a step the run skipped
-    /// because its table was already current. A step whose last run failed has
-    /// no table to work from, so it does not count.
+    /// Whether the run record says the step `name` has made its table: it ran
+    /// and succeeded, or the run skipped it because its table was already
+    /// current. A step whose last run failed has no table to work from, so it
+    /// does not count. An edit since the run does not take the table away, so
+    /// it is the record alone that answers.
     #[must_use]
     pub fn step_ran(&self, name: &str) -> bool {
-        self.sheet.rows().iter().any(|row| {
-            row.name == name
-                && (row.status == "ok" || row.status == brightfield_protocol::UP_TO_DATE)
+        self.steps.get(name).is_some_and(|s| {
+            run_state_recorded(Some(s.state), s.skip_reason_kind()) == RunState::Fresh
         })
     }
 
@@ -7932,6 +7934,19 @@ fn step_status_word(s: SeamStatus, skip: Option<SkipReason>, stale: bool) -> &'s
     }
 }
 
+/// Put `skipped` back on each Steps sheet row that reads up to date while
+/// `edits` have made its step stale since the run, as the Inspector and the
+/// spine do: the run's proof that the table is current no longer holds.
+fn overtake_up_to_date(rows: &mut [StepRow], edits: &EditOverlay) {
+    for row in rows {
+        if row.status == brightfield_protocol::UP_TO_DATE
+            && edits.apply(&row.name, RunState::Fresh).is_stale()
+        {
+            row.status = status_word(SeamStatus::Skipped);
+        }
+    }
+}
+
 /// Whether a step's status is a skip whose reason proves its table current.
 fn proven_current(s: SeamStatus, skip: Option<SkipReason>) -> bool {
     s == SeamStatus::Skipped && skip.is_some_and(SkipReason::proves_fresh)
@@ -9911,12 +9926,23 @@ steps:
             let node = model.node_of_step_table("a4").expect("a4 node").clone();
             model.column_table(&node).expect("a4 table").state
         };
-        assert_eq!(
-            state_of_a4(&model_with(None)),
-            brightfield_protocol::UP_TO_DATE
+        let sheet_of_s4 = |model: &ProtocolModel| {
+            let row = model.sheet().rows().iter().find(|row| row.name == "s4");
+            row.expect("s4 row").status
+        };
+        let fresh = model_with(None);
+        assert_eq!(state_of_a4(&fresh), brightfield_protocol::UP_TO_DATE);
+        assert_eq!(sheet_of_s4(&fresh), brightfield_protocol::UP_TO_DATE);
+        assert!(
+            fresh.step_ran("s4"),
+            "a step skipped as current has its table"
         );
-        assert_eq!(state_of_a4(&model_with(Some("s4"))), "skipped");
-        assert_eq!(state_of_a4(&model_with(Some("s2"))), "skipped");
+        for edited in ["s4", "s2"] {
+            let model = model_with(Some(edited));
+            assert_eq!(state_of_a4(&model), "skipped", "edit on {edited}");
+            assert_eq!(sheet_of_s4(&model), "skipped", "edit on {edited}");
+            assert!(model.step_ran("s4"), "an edit does not take the table away");
+        }
     }
 
     /// Only a skip whose reason proves the table current reads up to date; a
