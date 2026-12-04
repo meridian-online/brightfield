@@ -357,9 +357,9 @@ impl MeridianApp {
 
     /// **Take back what an unsaved choropleth draft wrote** into the
     /// Protocol, as the draft goes: the countries and the join its pick added,
-    /// which only its Save keeps. While a run writes into the folder, the
-    /// folder is left alone and the take-back waits for the run to land
-    /// ([`Self::take_back_once_runs_land`]). Answers why, when not all of it
+    /// which only its Save keeps. While a run, or an open's worker, may write
+    /// into the folder, the folder is left alone and the take-back waits for
+    /// it to finish ([`Self::take_back_once_runs_land`]). Answers why, when not all of it
     /// could be taken back.
     pub(super) fn take_back_an_unsaved_choropleth(&mut self) -> Result<(), String> {
         let Some((dir, wrote)) = self.charts.draft.as_mut().and_then(|d| d.wrote.take()) else {
@@ -367,16 +367,16 @@ impl MeridianApp {
         };
         self.choropleth_take_backs
             .extend(wrote.into_iter().map(|written| (dir.clone(), written)));
-        if self.run_outstanding() {
+        if self.work_outstanding() {
             return Ok(());
         }
         self.take_back_now()
     }
 
-    /// **Take back what unsaved maps added**, once no run writes into the
-    /// folders, saying on a toast what could not be.
+    /// **Take back what unsaved maps added**, once no run or open's worker
+    /// may write into the folders, saying on a toast what could not be.
     pub(super) fn take_back_once_runs_land(&mut self) {
-        if self.choropleth_take_backs.is_empty() || self.run_outstanding() {
+        if self.choropleth_take_backs.is_empty() || self.work_outstanding() {
             return;
         }
         if let Err(e) = self.take_back_now() {
