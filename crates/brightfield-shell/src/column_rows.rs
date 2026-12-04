@@ -882,7 +882,8 @@ fn draw_quartile_ladder(
             let half = ((ladder.height() - 5.0) / 2.0).max(2.0);
             let rect =
                 egui::Rect::from_min_max(egui::pos2(lo, cy - half), egui::pos2(hi, cy + half));
-            painter.rect_filled(rect, 1.0, frame.valid);
+            // The box is a data mark, and data marks stay square.
+            painter.rect_filled(rect, meridian_design::radius::NONE, frame.valid);
             Some(rect)
         }
         _ => None,
