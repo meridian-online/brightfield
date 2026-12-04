@@ -435,6 +435,22 @@ fn save_records_views_and_typed_steps_in_the_order_made() {
         .spine_rows()
         .iter()
         .all(|r| r.marker != SpineMarker::Unrecorded));
+    // The statement was made last, so the grid is not moved to the filter's table while the
+    // spine selects the statement's step.
+    let model = win.app.protocol_model();
+    let filter = model
+        .node_of_step_table(FILTER_STEP)
+        .expect("the filter's table is a node");
+    assert!(
+        model.selected().is_some_and(|id| id.contains(STEP)),
+        "the statement's step is not selected: {:?}",
+        model.selected()
+    );
+    assert_ne!(
+        win.app.canvas_holds().node(),
+        Some(filter),
+        "the grid shows the filter's step while the spine selects the statement's"
+    );
 }
 
 #[test]

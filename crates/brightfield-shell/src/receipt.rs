@@ -5,14 +5,14 @@
 //! [`crate::data_grid::NUMERIC_FEATURES`] (`tnum` + `zero`) declared at receipt
 //! scope so columns of values align without switching to monospace.
 
-use brightfield_engine::{ColumnProfile, SemanticType};
+use brightfield_engine::{ColumnProfile, SemanticType, ValueCheck};
 use brightfield_workbench::chrome;
 use meridian_design::typography::{self, FontFeature};
 use meridian_design::{control, semantic, spacing};
 
 use crate::column_header::{format_bound, format_statistic, format_value, thousands};
 use crate::design::Mode;
-use crate::resample::span_micros;
+use crate::resample::{span_between, span_micros};
 use crate::text_ink;
 use crate::type_glyph::Glyph;
 
@@ -82,11 +82,27 @@ enum TemporalResolution {
 }
 
 fn temporal_resolution(profile: &ColumnProfile) -> TemporalResolution {
-    match span_micros(profile) {
+    resolution_for(span_micros(profile))
+}
+
+fn resolution_for(span: Option<i128>) -> TemporalResolution {
+    match span {
         Some(span) if span > TWO_DAYS_US => TemporalResolution::DateOnly,
         Some(span) if span > TWO_HOURS_US => TemporalResolution::DateAndMinutes,
         _ => TemporalResolution::Full,
     }
+}
+
+/// A temporal column's two bounds printed at the resolution their span fits,
+/// the rule the receipt's `min` and `max` follow: dates for a span over two
+/// days, date and minutes for one over two hours, and the engine's whole text
+/// otherwise. The grid header's range row prints its bounds through this, so
+/// a year of timestamps reads `2024-01-01` and `2024-12-30` there rather than
+/// two 26-character stamps fitted into one row.
+#[must_use]
+pub fn fitted_temporal_bounds(min: &str, max: &str) -> (String, String) {
+    let res = resolution_for(span_between(min, max));
+    (format_temporal(min, res), format_temporal(max, res))
 }
 
 fn format_temporal(rendered: &str, resolution: TemporalResolution) -> String {
@@ -132,21 +148,72 @@ pub fn type_label(profile: &ColumnProfile) -> &str {
     }
 }
 
-/// The non-null share of `profile` formatted as a single percentage string.
+/// How many of `profile`'s values fail its FineType type.
+///
+/// FineType checks a bounded sample of a labelled column's values against the
+/// type's own constraint ([`brightfield_engine::semantic::FinetypeBundle::CHECK_ROWS`]),
+/// so the count is that sample's failure rate carried over to the column's
+/// non-null values, and at least one when any checked value failed. A column whose values
+/// nothing checked (no FineType type, a type with no constraint, a label given
+/// rather than asked) has none: nothing says its values are wrong.
+#[must_use]
+pub fn invalid_values(profile: &ColumnProfile) -> u64 {
+    let (checked, failed) = match &profile.semantic {
+        SemanticType::Labelled {
+            check: ValueCheck::Checked { checked, failed },
+            ..
+        }
+        | SemanticType::Unusable {
+            checked, failed, ..
+        } => (*checked, *failed),
+        _ => return 0,
+    };
+    if checked == 0 || failed == 0 {
+        return 0;
+    }
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    let scaled =
+        (profile.non_null as f64 * failed.min(checked) as f64 / checked as f64).round() as u64;
+    scaled.max(1).min(profile.non_null)
+}
+
+/// How many of `profile`'s rows hold a value valid for its FineType type: a
+/// value that is present and does not fail the type's check. A null is not a
+/// valid value, so a column's nulls and its failed values both count against it.
+#[must_use]
+pub fn valid_values(profile: &ColumnProfile) -> u64 {
+    profile.non_null.saturating_sub(invalid_values(profile))
+}
+
+/// The share of `profile`'s rows that hold a valid value (see
+/// [`valid_values`]), formatted as a single percentage string.
 #[must_use]
 pub fn valid_share_text(profile: &ColumnProfile) -> String {
-    let total = profile.non_null.saturating_add(profile.nulls);
-    if total == 0 {
+    share_text(
+        valid_values(profile),
+        profile.non_null.saturating_add(profile.nulls),
+    )
+}
+
+/// `valid` out of `rows` as a percentage: whole when it is whole, else to one
+/// place, and never `0%` or `100%` unless it is exactly that. A dash for no rows.
+#[must_use]
+pub fn share_text(valid: u64, rows: u64) -> String {
+    if rows == 0 {
         return "\u{2014}".to_owned();
     }
-    if profile.nulls == 0 {
+    if valid >= rows {
         return "100%".to_owned();
     }
-    if profile.non_null == 0 {
+    if valid == 0 {
         return "0%".to_owned();
     }
     #[allow(clippy::cast_precision_loss)]
-    let pct = ((profile.non_null as f64 / total as f64) * 100.0).clamp(0.1, 99.9);
+    let pct = ((valid as f64 / rows as f64) * 100.0).clamp(0.1, 99.9);
     let rounded = pct.round();
     if (pct - rounded).abs() < 0.05 && (1.0..=99.0).contains(&rounded) {
         format!("{rounded:.0}%")
@@ -175,7 +242,7 @@ fn distinct_text(non_null: u64, distinct: u64) -> String {
     }
 }
 
-fn is_temporal_type(duckdb_type: &str) -> bool {
+pub(crate) fn is_temporal_type(duckdb_type: &str) -> bool {
     let upper = duckdb_type.trim().to_ascii_uppercase();
     let base = upper.split('(').next().unwrap_or(&upper).trim();
     base.starts_with("TIMESTAMP")
@@ -514,6 +581,7 @@ mod tests {
             }),
             temporal: None,
             top: None,
+            example: None,
         }
     }
 
@@ -530,6 +598,7 @@ mod tests {
             moments: None,
             temporal: Some(quantiles),
             top: None,
+            example: None,
         }
     }
 
@@ -592,6 +661,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: Some("Oakland".to_owned()),
+            example: None,
         };
 
         for (profile, expected_valid) in [(&num, "80%"), (&temp, "99.9%"), (&text, "100%")] {
@@ -610,6 +680,62 @@ mod tests {
                 .collect();
             assert_eq!(valid, vec![expected_valid], "for {}", profile.name);
         }
+    }
+
+    #[test]
+    fn the_valid_share_counts_values_that_fail_the_type_against_it() {
+        let mut p = numeric_profile("nst", "VARCHAR", (1.0, 10.0), (5.0, 5.0, 2.0), 10);
+        p.non_null = 949;
+        p.nulls = 51;
+
+        // Nothing checked the values: the share is the rows that carry one.
+        assert_eq!(invalid_values(&p), 0);
+        assert_eq!(valid_share_text(&p), "94.9%");
+
+        // A type whose check found one value in ten wrong: a tenth of the
+        // present values count against the share as the nulls do.
+        p.semantic = SemanticType::Labelled {
+            label: "representation.numeric.integer_number".to_owned(),
+            confidence: 0.9,
+            check: ValueCheck::Checked {
+                checked: 500,
+                failed: 50,
+            },
+        };
+        assert_eq!(invalid_values(&p), 95);
+        assert_eq!(valid_values(&p), 854);
+        assert_eq!(valid_share_text(&p), "85.4%");
+
+        // One failure in a sample far smaller than the column still counts.
+        p.semantic = SemanticType::Labelled {
+            label: "representation.numeric.integer_number".to_owned(),
+            confidence: 0.9,
+            check: ValueCheck::Checked {
+                checked: 5_000_000,
+                failed: 1,
+            },
+        };
+        assert_eq!(invalid_values(&p), 1);
+        assert_eq!(valid_share_text(&p), "94.8%");
+
+        // A column whose values contradict its type is held to the same rate.
+        p.semantic = SemanticType::Unusable {
+            label: "datetime.date.iso".to_owned(),
+            confidence: 0.9,
+            checked: 500,
+            failed: 500,
+            first_failure: None,
+        };
+        assert_eq!(invalid_values(&p), 949);
+        assert_eq!(valid_share_text(&p), "0%");
+
+        // A label given rather than checked says nothing against the values.
+        p.semantic = SemanticType::Labelled {
+            label: "representation.numeric.integer_number".to_owned(),
+            confidence: 1.0,
+            check: ValueCheck::Given,
+        };
+        assert_eq!(invalid_values(&p), 0);
     }
 
     #[test]
@@ -687,6 +813,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: Some("harbour-north".to_owned()),
+            example: None,
         };
         assert_eq!(
             receipt_lines(&profile),
@@ -860,6 +987,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         assert_eq!(
             receipt_lines(&all_null),
@@ -933,6 +1061,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         assert_eq!(
             range_text(&dt),
@@ -951,6 +1080,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         assert_eq!(
             receipt_lines(&fallback_text),

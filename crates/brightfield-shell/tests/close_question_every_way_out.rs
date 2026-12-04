@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use brightfield_shell::design::Mode;
 use brightfield_shell::open_queue::OpenRequest;
+use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::run::Runner;
 use brightfield_shell::versions::{Listing, CLOSED_UNSAVED};
 use brightfield_shell::window::{
-    Boot, MeridianApp, KEPT_WHILE_CLOSING_TITLE, UNSAVED_MARK, WAITING_FOR_RUN_BODY,
+    Boot, CanvasHolds, MeridianApp, KEPT_WHILE_CLOSING_TITLE, UNSAVED_MARK, WAITING_FOR_RUN_BODY,
     WAITING_FOR_RUN_TITLE,
 };
 use brightfield_workbench::arrangement::LEDGER_RAIL;
@@ -653,6 +654,8 @@ fn waiting_on_a_held_run(name: &str) -> (Window, HeldRunner) {
     win.keep_filter();
     win.key(egui::Key::S, egui::Modifiers::COMMAND);
     assert!(!win.marked(), "the filter is saved: {}", win.said());
+    // The Save left the filter's table in the grid; the edits below are the dashboard's.
+    win.back_to_the_dashboard();
     held.hold();
     win.start_run();
     win.app
@@ -667,6 +670,24 @@ fn waiting_on_a_held_run(name: &str) -> (Window, HeldRunner) {
 }
 
 impl Window {
+    /// Click the dashboard on the spine, so the canvas holds it again.
+    fn back_to_the_dashboard(&mut self) {
+        let row = self
+            .app
+            .spine_rows()
+            .iter()
+            .find(|r| r.role == SpineRole::Asset && r.label == "dashboard")
+            .expect("the spine draws the dashboard")
+            .name_rect;
+        self.click(row.center());
+        self.settle();
+        assert!(
+            matches!(self.app.canvas_holds(), CanvasHolds::Dashboard { .. }),
+            "the canvas holds {:?}",
+            self.app.canvas_holds()
+        );
+    }
+
     fn says_waiting(&self) -> bool {
         self.app.notifications().iter().any(|n| {
             n.title == WAITING_FOR_RUN_TITLE && n.body.as_deref() == Some(WAITING_FOR_RUN_BODY)

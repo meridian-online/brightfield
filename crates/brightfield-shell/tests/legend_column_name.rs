@@ -14,7 +14,8 @@
 
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{
-    block_width, draw_below_block, draw_right, ramp_strip_colours, LegendSpec, RAMP_HEIGHT,
+    block_width, draw_below_block, draw_right, ramp_strip_colours, right_band_width, LegendSpec,
+    RAMP_HEIGHT,
 };
 use brightfield_shell::pipeline::{compose_spec_str, Composed};
 use brightfield_spec::layout::BELOW_LEGEND_HEIGHT;
@@ -312,16 +313,29 @@ fn a_string_column_draws_its_name_over_one_swatch_row_per_category() {
 
 /// **AC3.** A name longer than the legend column is cut short inside it — the
 /// text ends in an ellipsis and its right edge is inside the block — and the band
-/// is as wide as it is for a short name, so the plot's width is unchanged.
+/// is no wider than a list of categories' band, so a long name takes no more of
+/// the plot than a list does. A short name's ramp takes less.
 #[test]
-fn a_long_name_is_cut_short_inside_the_column_and_the_band_stays_as_wide() {
+fn a_long_name_is_cut_short_inside_the_column_and_the_band_is_no_wider_than_a_lists() {
     let long = "median_house_value_over_the_whole_of_the_surveyed_period_in_current_dollars";
     let short = compose(&page("reading", "reading", ""));
     let composed = compose(&page(long, long, ""));
     assert_eq!(composed.plots[0].fill_column.as_deref(), Some(long));
-    assert_eq!(
-        composed.plots[0].rect.width, short.plots[0].rect.width,
-        "a long name widened the band"
+    let taken = |c: &Composed| {
+        let (plot, band) = (&c.plots[0].rect, c.plots[0].legend_right.expect("a band"));
+        (band.x + band.width) - (plot.x + plot.width)
+    };
+    assert!(
+        (taken(&composed) - f64::from(right_band_width())).abs() < 1e-6,
+        "a long name's band is {}, not a list's, {}",
+        taken(&composed),
+        right_band_width()
+    );
+    assert!(
+        taken(&short) < taken(&composed),
+        "a short name's ramp took {} of the plot, no less than a long name's {}",
+        taken(&short),
+        taken(&composed)
     );
 
     let (band, ink) = painted(&composed);

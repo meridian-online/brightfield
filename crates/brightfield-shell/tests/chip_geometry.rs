@@ -385,7 +385,7 @@ const CHIP_SPECIMEN: [&str; 3] = ["Esc", "⌘S", "Space"];
 /// `every_chip_in_every_gallery_specimen_spends_the_named_padding` and says so
 /// in the failure, instead of being discovered as a golden nobody expected to
 /// move. Counts are per frame, and identical in light and dark.
-const CHIP_CENSUS: [(&str, usize, usize); 9] = [
+const CHIP_CENSUS: [(&str, usize, usize); 10] = [
     // (specimen id, pills, keycaps)
     ("activity-switcher", 0, 3),
     ("key-chip", 0, 3),
@@ -396,6 +396,7 @@ const CHIP_CENSUS: [(&str, usize, usize); 9] = [
     ("reason-popover", 0, 1),
     ("ribbon-row", 0, 1),
     ("status-pill", 3, 0),
+    ("teaching-message", 0, 1),
 ];
 
 /// Every chip drawn by every gated gallery specimen is inset from its box by

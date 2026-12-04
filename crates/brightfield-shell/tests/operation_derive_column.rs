@@ -268,10 +268,12 @@ fn derive_column_completes_a_quoted_name_from_its_open_quote() {
 
 #[test]
 fn derive_column_completes_a_name_holding_a_quote_typed_doubled() {
+    // `x` skips a number: 1, 2, 3 would number the rows, and a file whose only
+    // other column is text would then have nothing to draw and not open.
     let mut win = OpWindow::on_copy_prepared(WITH_NULLS, |dir| {
         std::fs::write(
             dir.join(WITH_NULLS),
-            "x,\"say \"\"hi\"\"\"\n1,a\n2,b\n3,c\n",
+            "x,\"say \"\"hi\"\"\"\n1,a\n5,b\n2,c\n",
         )
         .expect("the table writes");
     });

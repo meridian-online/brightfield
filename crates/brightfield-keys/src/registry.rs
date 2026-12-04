@@ -408,6 +408,13 @@ const NEEDS_RENAME_CHART: &[Requirement] = &[Requirement::new(
     Need::Condition(Condition::ChartToRename),
     "Rename chart needs a new or saved chart on the canvas.",
 )];
+// Split pairs a chart with the rows it reads, so it waits while the canvas
+// holds nothing a second pane could show: the graph, the model, the panels, or
+// a table no chart reads.
+const NEEDS_SPLIT: &[Requirement] = &[
+    A_PROTOCOL,
+    Requirement::of(Need::Condition(Condition::CanvasSplits)),
+];
 const NEEDS_RELATE: &[Requirement] = &[Requirement::new(
     Need::Sources(2),
     "Relate needs two sources.",
@@ -1977,7 +1984,7 @@ pub fn registry() -> Vec<VerbEntry> {
         VerbEntry {
             longname: "split-canvas",
             label: "Split",
-            needs: &[A_PROTOCOL],
+            needs: NEEDS_SPLIT,
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-\\")],
             scope_applicability: vec![Dashboard, View, Protocol],
@@ -2047,15 +2054,16 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         // The console's tabs, each opened on its own key. cmd-j opens the
         // console on the tab it last showed; these open it on theirs. A tab is
-        // a motion, so none is on a menu. They sit at Protocol because each
-        // reports on the Protocol: its run, and the chart file it keeps.
+        // a motion, so none is on a menu. Each reports on the Protocol (its
+        // run, and the chart file it keeps), and the console is the window's,
+        // so they sit wherever cmd-j does: over the graph, a chart and a grid.
         VerbEntry {
             longname: "open-chart-versions",
             label: "Versions",
             needs: &[A_PROTOCOL],
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-shift-y")],
-            scope_applicability: vec![Protocol],
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
@@ -2068,7 +2076,7 @@ pub fn registry() -> Vec<VerbEntry> {
             needs: &[A_PROTOCOL],
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-shift-l")],
-            scope_applicability: vec![Protocol],
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
@@ -2081,7 +2089,7 @@ pub fn registry() -> Vec<VerbEntry> {
             needs: &[A_PROTOCOL],
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-shift-m")],
-            scope_applicability: vec![Protocol],
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,

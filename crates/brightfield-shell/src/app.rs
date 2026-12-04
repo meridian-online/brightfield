@@ -672,6 +672,186 @@ impl RegionsSwitchDrawn {
     }
 }
 
+/// What loading a page hands back: its live session and its composition.
+type LoadedPage = Result<(LiveDashboard, Composed), String>;
+
+/// **A shelf page loading on a worker**, and what it is drawn as once it lands.
+///
+/// Loading a page opens a DuckDB session over the chart's data and runs every
+/// mark, which over a table of some thousands of rows takes long enough for the
+/// window to stop answering while it runs. A window that loads the shelf's pages
+/// on a worker ([`ChartDoc::set_shelf_pages_on_a_worker`]) keeps drawing the page
+/// it has until this lands.
+struct ShelfLoad {
+    /// The channel the column is drawn on.
+    channel: ShelfChannel,
+    /// The column under the list's cursor. Empty where [`Self::row`] is held.
+    column: String,
+    /// The settings row whose typed value is drawn, when the preview is a row's.
+    row: Option<&'static str>,
+    /// The edits that put it there, onto the kept spec.
+    ///
+    /// Nothing replaces the kept page while this loads: every edit to it (a
+    /// switch, a settings row, an undo, another column, a restack in columns),
+    /// a version drawn and a document handed over either lets a kept load land
+    /// first or drops a preview's. What may change meanwhile is the page's layout, which the pane
+    /// writes into its spec as it resizes, and a landed page takes the layout
+    /// drawn now.
+    edits: Vec<ChartEdit>,
+    /// The plot to keep it on once it lands, when a keep asked for it before it
+    /// had.
+    keep: Option<usize>,
+    /// Where the worker sends the page.
+    answer: std::sync::mpsc::Receiver<LoadedPage>,
+}
+
+/// **Load a page from `spec`**, set to what the window decided about the page
+/// it replaces: its viewport, ink mode, the profiled columns the region names
+/// read, and whether it is stacked in columns. `dir` is the base the first load
+/// resolved relative `file:` sources against.
+fn load_page(
+    spec: brightfield_spec::ast::Spec,
+    dir: Option<&std::path::Path>,
+    viewport: brightfield_spec::layout::Rect,
+    mode: Mode,
+    region_columns: Vec<crate::regions::KnownColumn>,
+    stacked: bool,
+) -> LoadedPage {
+    LiveDashboard::load(spec, dir).and_then(|mut live| {
+        live.set_viewport(viewport);
+        live.set_mode(mode);
+        live.set_region_columns(region_columns);
+        live.set_column_stacked_flag(stacked);
+        live.present().map(|composed| (live, composed))
+    })
+}
+
+/// A page asked of [`ShelfWorker`]: what [`load_page`] takes, and where to send
+/// the page.
+struct PageRequest {
+    spec: brightfield_spec::ast::Spec,
+    dir: Option<std::path::PathBuf>,
+    viewport: brightfield_spec::layout::Rect,
+    mode: Mode,
+    region_columns: Vec<crate::regions::KnownColumn>,
+    stacked: bool,
+    send: std::sync::mpsc::Sender<LoadedPage>,
+}
+
+/// **The one thread the shelf's pages load on.**
+///
+/// A load opens a DuckDB session over the chart's data and runs every mark, and
+/// one already running cannot be stopped. A cursor held down on a column list,
+/// or a title typed into a settings row, asks for a page on almost every frame;
+/// a thread for each would run dozens of loads at once, each holding its own
+/// copy of the data, and the page finally wanted would wait behind them all. So
+/// one load runs at a time, and a request made meanwhile waits in a single slot,
+/// where a newer request replaces it. The thread ends when the slot is empty.
+#[derive(Default)]
+struct ShelfWorker {
+    /// The newest request not yet taken.
+    next: std::sync::Arc<std::sync::Mutex<Option<PageRequest>>>,
+    /// Whether a thread is serving the slot.
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How many loads have begun, for a test that holds requests made during a
+    /// load to one more.
+    begun: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ShelfWorker {
+    /// Ask for `request`'s page, replacing any request still waiting. `Err`
+    /// when no thread could be started to serve it; the request is withdrawn.
+    fn ask(&self, request: PageRequest) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering;
+        *self
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
+        if self.busy.swap(true, Ordering::AcqRel) {
+            // The thread serving the slot takes it once its load finishes.
+            return Ok(());
+        }
+        let (next, busy, begun) = (self.next.clone(), self.busy.clone(), self.begun.clone());
+        let spawned = std::thread::Builder::new()
+            .name("shelf-page".to_string())
+            .spawn(move || Self::serve(&next, &busy, &begun));
+        if let Err(e) = spawned {
+            self.next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            self.busy.store(false, Ordering::Release);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Take back the request waiting in the slot, if one is: its page is no
+    /// longer wanted. A load already running runs to its end.
+    fn withdraw(&self) {
+        self.next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
+    /// Load the slot's requests, newest first, until it is empty.
+    fn serve(
+        next: &std::sync::Mutex<Option<PageRequest>>,
+        busy: &std::sync::atomic::AtomicBool,
+        begun: &std::sync::atomic::AtomicUsize,
+    ) {
+        use std::sync::atomic::Ordering;
+        let take = || {
+            next.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+        };
+        loop {
+            if let Some(r) = take() {
+                begun.fetch_add(1, Ordering::Relaxed);
+                let PageRequest {
+                    spec,
+                    dir,
+                    viewport,
+                    mode,
+                    region_columns,
+                    stacked,
+                    send,
+                } = r;
+                // A load that panics fails its own request and no other: the
+                // thread goes on serving the slot, so a keep waiting on a later
+                // load is not left waiting on a thread that has gone.
+                let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    load_page(
+                        spec,
+                        dir.as_deref(),
+                        viewport,
+                        mode,
+                        region_columns,
+                        stacked,
+                    )
+                }))
+                .unwrap_or_else(|_| Err("loading the chart's page failed".to_string()));
+                // A request replaced since has dropped its receiver.
+                let _ = send.send(page);
+                continue;
+            }
+            busy.store(false, Ordering::Release);
+            // A request put in after the slot was found empty, whose asker saw
+            // this thread still busy, is served here unless another thread has
+            // since started for it.
+            let waiting = next
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some();
+            if !waiting || busy.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        }
+    }
+}
+
 /// **A column the shelf's list is drawing on a channel and has not kept.**
 ///
 /// The page is drawn from the previewed spec while the cursor is on the
@@ -1408,6 +1588,13 @@ pub struct ChartDoc {
     /// The column the shelf's list is drawing on a channel and has not kept,
     /// and the page it replaced. See [`ShelfPreview`].
     shelf_preview: Option<ShelfPreview>,
+    /// The shelf's page loading on a worker, when one is. See [`ShelfLoad`].
+    shelf_load: Option<ShelfLoad>,
+    /// Whether the shelf's pages load on a worker
+    /// ([`Self::set_shelf_pages_on_a_worker`]).
+    shelf_pages_on_a_worker: bool,
+    /// The thread those pages load on. See [`ShelfWorker`].
+    shelf_worker: ShelfWorker,
     /// The columns the shelf kept since the last Save, which `u` takes back one
     /// at a time. See [`ShelfUndo`].
     shelf_undo: ShelfUndo,
@@ -1450,6 +1637,11 @@ pub struct ChartDoc {
     /// window cannot move one without the other and the band cannot describe
     /// the previous file's table.
     column_facts: std::rc::Rc<crate::column_header::ColumnBandFacts>,
+    /// [`Self::column_facts`] measured over the rows the grid's `where` keeps,
+    /// with the condition they were measured under: the last answer the
+    /// window's worker read, kept while a read of a newer condition is under
+    /// way. See [`Self::grid_band_facts`].
+    grid_rows_facts: Option<(String, std::rc::Rc<crate::column_header::ColumnBandFacts>)>,
     /// Cached FineType schema catalogue for the open document's bundle.
     catalogue: Option<std::sync::Arc<brightfield_engine::semantic::SchemaCatalogue>>,
     /// Which of them the inspector is showing, by index into
@@ -1786,6 +1978,9 @@ impl ChartDoc {
             version_shown: None,
             stepped_back: None,
             shelf_preview: None,
+            shelf_load: None,
+            shelf_pages_on_a_worker: false,
+            shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
@@ -1793,6 +1988,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
             selected_untiled: None,
@@ -1886,6 +2082,9 @@ impl ChartDoc {
             version_shown: None,
             stepped_back: None,
             shelf_preview: None,
+            shelf_load: None,
+            shelf_pages_on_a_worker: false,
+            shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
             nav: NavGesture::new(),
             axis_lock: AxisLock::default(),
@@ -1893,6 +2092,7 @@ impl ChartDoc {
             nav_notice: None,
             tile_columns: Vec::new(),
             column_facts: std::rc::Rc::default(),
+            grid_rows_facts: None,
             catalogue: None,
             selected_tile: None,
             selected_untiled: None,
@@ -1946,6 +2146,7 @@ impl ChartDoc {
         self.version_shown = None;
         self.stepped_back = None;
         self.shelf_preview = None;
+        self.forget_shelf_load();
         self.shelf_undo = ShelfUndo::default();
         // …and the extent described the replaced document's plots.
         self.nav.clear();
@@ -1960,6 +2161,7 @@ impl ChartDoc {
         // …and the columns described the replaced document's table.
         self.tile_columns = Vec::new();
         self.column_facts = std::rc::Rc::default();
+        self.grid_rows_facts = None;
         self.selected_tile = None;
         self.selected_untiled = None;
         // …and the pane group described the replaced document's layout. A
@@ -2043,6 +2245,9 @@ impl ChartDoc {
     /// and the chart put back as it was by [`Self::unstash`]. The document is
     /// left empty, for [`ChartDoc::open`] to fill.
     pub(crate) fn stash(&mut self) -> ChartStash {
+        // A column kept while its page loads is the stashed chart's edit.
+        self.settle_shelf_keep();
+        self.cancel_shelf_load();
         ChartStash {
             composed: std::mem::replace(&mut self.composed, Composed::empty()),
             live: self.live.take(),
@@ -2073,6 +2278,7 @@ impl ChartDoc {
     /// Put a live, session-holding dashboard behind this document — the boot
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
+        self.forget_shelf_load();
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
     }
@@ -2080,6 +2286,8 @@ impl ChartDoc {
     /// Take the live dashboard out of this document so it can be parked back in
     /// the session cache when moving between nodes.
     pub(crate) fn take_live(&mut self) -> Option<LiveDashboard> {
+        self.settle_shelf_keep();
+        self.cancel_shelf_load();
         self.live.take()
     }
 
@@ -2111,11 +2319,14 @@ impl ChartDoc {
     /// which writes the value the spec holds, nor a column the shelf's list is
     /// previewing and has not kept ([`Self::preview_shelf_column`]), nor a
     /// version the Versions panel's cursor is drawing
-    /// ([`Self::move_version_cursor`]). A Save that wrote the edits clears it
+    /// ([`Self::move_version_cursor`]). A column kept while its page loads on a
+    /// worker is one from the keep. A Save that wrote the edits clears it
     /// ([`Self::save_chart_at`]); one that could not leaves it.
     #[must_use]
-    pub const fn has_unsaved_edit(&self) -> bool {
-        !self.pending_edits.is_empty() || self.stepped_back.is_some()
+    pub fn has_unsaved_edit(&self) -> bool {
+        !self.pending_edits.is_empty()
+            || self.stepped_back.is_some()
+            || self.shelf_load.as_ref().is_some_and(|l| l.keep.is_some())
     }
 
     /// The view the data grid reads through; see the field's note above.
@@ -2686,6 +2897,7 @@ impl ChartDoc {
         panel: &std::path::Path,
         history: Option<&HistoryStore>,
     ) -> Result<Option<NotRecorded>, ChartSaveError> {
+        self.settle_shelf_keep();
         let Some(SaveText {
             target,
             replaced,
@@ -3270,6 +3482,8 @@ impl ChartDoc {
         if self.refuse_edit_on_named_charts() {
             return false;
         }
+        // A column kept while its page loads is on the page this edit is made to.
+        self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
@@ -3342,6 +3556,9 @@ impl ChartDoc {
         spec: brightfield_spec::ast::Spec,
         stacked: bool,
     ) -> Result<(LiveDashboard, Composed), String> {
+        // A column kept while its page loads lands before another page replaces
+        // the one it was kept over.
+        self.settle_shelf_keep();
         let Some(live) = self.live.as_ref() else {
             return Err("no live session is behind this chart".to_string());
         };
@@ -3359,13 +3576,14 @@ impl ChartDoc {
         // with the engine's refusal to query a file that is not there.
         let dir = live.base_dir().map(std::path::Path::to_path_buf);
         self.activity.begin(Activity::EngineQuery);
-        let rebuilt = LiveDashboard::load(spec, dir.as_deref()).and_then(|mut live| {
-            live.set_viewport(viewport);
-            live.set_mode(mode);
-            live.set_region_columns(region_columns);
-            live.set_column_stacked_flag(stacked);
-            live.present().map(|composed| (live, composed))
-        });
+        let rebuilt = load_page(
+            spec,
+            dir.as_deref(),
+            viewport,
+            mode,
+            region_columns,
+            stacked,
+        );
         self.activity.end(Activity::EngineQuery);
         // A page that drew is a new picture, and the fault described the last.
         if rebuilt.is_ok() {
@@ -3398,6 +3616,19 @@ impl ChartDoc {
         column: &str,
         table: &[ColumnProfile],
     ) -> bool {
+        if self
+            .shelf_load
+            .as_ref()
+            .is_some_and(|l| l.row.is_none() && l.channel == channel && l.column == column)
+        {
+            // Its page is already loading, as a preview or kept: asked for
+            // again, as a chip still under the pointer after its click asks, it
+            // is not waited for.
+            return false;
+        }
+        // A column kept while its page loads is part of the spec this one is
+        // put on, so it lands first.
+        self.settle_shelf_keep();
         // A version the Versions panel's cursor draws is not the chart the
         // shelf edits: the chart as it is now is put back first.
         self.return_to_now();
@@ -3406,6 +3637,9 @@ impl ChartDoc {
             .as_ref()
             .is_some_and(|p| p.row.is_none() && p.channel == channel && p.column == column)
         {
+            // The cursor came back to the column drawn: a page loading for
+            // another is not wanted.
+            self.cancel_shelf_load();
             return false;
         }
         let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
@@ -3472,6 +3706,12 @@ impl ChartDoc {
     /// page it replaces so backing out puts it back as it stood: the tail a
     /// column's preview and a typed row's share. A spec the engine will not load
     /// puts the kept page back and says why in [`Self::chart_fault`].
+    ///
+    /// Where the shelf's pages load on a worker
+    /// ([`Self::set_shelf_pages_on_a_worker`]) the page is asked for here and
+    /// drawn on the frame it lands ([`Self::poll_shelf_load`]); until then the
+    /// page drawn stays up and the window answers input. Returns whether the
+    /// page drawn changed, or whether its load began.
     fn install_shelf_preview(
         &mut self,
         spec: brightfield_spec::ast::Spec,
@@ -3481,7 +3721,25 @@ impl ChartDoc {
         edits: Vec<ChartEdit>,
         stacked: bool,
     ) -> bool {
-        match self.rebuild(spec, stacked) {
+        if self.shelf_pages_on_a_worker {
+            return self.begin_shelf_load(spec, channel, column, row, edits, stacked);
+        }
+        let rebuilt = self.rebuild(spec, stacked);
+        self.show_shelf_page(rebuilt, channel, column, row, edits)
+    }
+
+    /// Draw `page`, when it loaded, as the shelf's preview of `column` (or of
+    /// `row`) on `channel`, keeping the page it replaces; put the kept page
+    /// back and say why when it did not.
+    fn show_shelf_page(
+        &mut self,
+        page: LoadedPage,
+        channel: ShelfChannel,
+        column: String,
+        row: Option<&'static str>,
+        edits: Vec<ChartEdit>,
+    ) -> bool {
+        match page {
             Ok((live, composed)) => {
                 let shown_live = self.live.replace(live);
                 let shown_composed = std::mem::replace(&mut self.composed, composed);
@@ -3516,13 +3774,192 @@ impl ChartDoc {
         }
     }
 
+    /// **Load the shelf's pages on a worker**, `on`, or on the window's thread
+    /// before the call that asked for one returns, which is what a test that
+    /// reads the page in the next line needs. The window `main` builds turns it
+    /// on: a page's load opens a DuckDB session over the chart's data and runs
+    /// every mark, and over a file of thousands of rows the window stopped
+    /// answering for as long as each column under the list's cursor took.
+    pub fn set_shelf_pages_on_a_worker(&mut self, on: bool) {
+        self.shelf_pages_on_a_worker = on;
+    }
+
+    /// The column, and its channel, the shelf last asked to draw as a preview:
+    /// the one whose page is loading on a worker, or else the one drawn
+    /// ([`Self::shelf_preview`]).
+    #[must_use]
+    pub fn shelf_preview_asked(&self) -> Option<(ShelfChannel, &str)> {
+        match self.shelf_load.as_ref() {
+            Some(load) if load.keep.is_none() && load.row.is_none() => {
+                Some((load.channel, load.column.as_str()))
+            }
+            _ => self.shelf_preview(),
+        }
+    }
+
+    /// How many of the shelf's pages have begun loading on its worker.
+    #[must_use]
+    pub fn shelf_pages_begun(&self) -> usize {
+        self.shelf_worker
+            .begun
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether a shelf page is loading on a worker.
+    #[must_use]
+    pub fn shelf_page_loading(&self) -> bool {
+        self.shelf_load.is_some()
+    }
+
+    /// Ask a worker for the page `spec` draws, as the shelf's preview of
+    /// `column` (or of `row`) on `channel`. A load already under way is
+    /// dropped: the last page asked for is the one drawn.
+    fn begin_shelf_load(
+        &mut self,
+        spec: brightfield_spec::ast::Spec,
+        channel: ShelfChannel,
+        column: String,
+        row: Option<&'static str>,
+        edits: Vec<ChartEdit>,
+        stacked: bool,
+    ) -> bool {
+        // A keep under way is never replaced: it lands first.
+        self.settle_shelf_keep();
+        let Some(live) = self.live.as_ref() else {
+            return false;
+        };
+        let viewport = live.viewport();
+        let mode = live.mode();
+        let region_columns = live.region_columns().to_vec();
+        let dir = live.base_dir().map(std::path::Path::to_path_buf);
+        let (send, answer) = std::sync::mpsc::channel();
+        let asked = self.shelf_worker.ask(PageRequest {
+            spec,
+            dir,
+            viewport,
+            mode,
+            region_columns,
+            stacked,
+            send,
+        });
+        if let Err(e) = asked {
+            // No thread to load on: the page drawn stays, and the preview is not drawn.
+            eprintln!("warning: no thread to load the chart's page on: {e}");
+            self.cancel_shelf_load();
+            return false;
+        }
+        if self.shelf_load.is_none() {
+            self.activity.begin(Activity::EngineQuery);
+        }
+        self.shelf_load = Some(ShelfLoad {
+            channel,
+            column,
+            row,
+            edits,
+            keep: None,
+            answer,
+        });
+        true
+    }
+
+    /// Drop the shelf page loading on a worker as a preview, if one is: its
+    /// page is not drawn when it lands. A page whose keep was asked for is an
+    /// edit made, not a preview, and is left to land.
+    fn cancel_shelf_load(&mut self) {
+        if self.shelf_load.as_ref().is_some_and(|l| l.keep.is_none()) {
+            self.forget_shelf_load();
+        }
+    }
+
+    /// Drop the shelf page loading on a worker, kept or not: what a document
+    /// replaced by another does, since the edit was the replaced document's.
+    fn forget_shelf_load(&mut self) {
+        if self.shelf_load.take().is_some() {
+            // The slot holds this load's request, if any: the newest asked for.
+            self.shelf_worker.withdraw();
+            self.activity.end(Activity::EngineQuery);
+        }
+    }
+
+    /// **Draw the shelf's page if its worker has loaded it**: called once a
+    /// frame. The page is drawn at the viewport and ink the window has now, and
+    /// a keep asked for while it loaded is kept. Nothing compares specs here:
+    /// every edit to the kept page, a version drawn and a document replaced
+    /// either lets a kept load land first or drops a preview's. Returns whether
+    /// a page landed, drawn or not.
+    pub fn poll_shelf_load(&mut self) -> bool {
+        let Some(load) = self.shelf_load.as_ref() else {
+            return false;
+        };
+        let page = match load.answer.try_recv() {
+            Ok(page) => page,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the chart's page stopped loading before it finished".to_string())
+            }
+        };
+        self.land_shelf_load(page);
+        true
+    }
+
+    /// Wait for a shelf page whose keep was asked for, and keep it: what Save
+    /// and undo need before they read the edits kept.
+    pub fn settle_shelf_keep(&mut self) {
+        let Some(load) = self.shelf_load.as_ref().filter(|l| l.keep.is_some()) else {
+            return;
+        };
+        let page = load.answer.recv().unwrap_or_else(|_| {
+            Err("the chart's page stopped loading before it finished".to_string())
+        });
+        self.land_shelf_load(page);
+    }
+
+    /// Draw `page`, the one [`Self::shelf_load`] asked for, and keep it where a
+    /// keep was asked for.
+    fn land_shelf_load(&mut self, page: LoadedPage) {
+        let Some(load) = self.shelf_load.take() else {
+            return;
+        };
+        self.activity.end(Activity::EngineQuery);
+        // The window may have resized or changed its ink while the page loaded.
+        let page = page.map(|(mut live, mut composed)| {
+            if let Some(shown) = self.live.as_ref() {
+                let moved = live.set_viewport(shown.viewport());
+                let inked = live.set_mode(shown.mode());
+                if moved || inked {
+                    if let Ok(again) = live.present() {
+                        composed = again;
+                    }
+                }
+            }
+            (live, composed)
+        });
+        if page.is_ok() {
+            self.interaction_fault = None;
+        }
+        let ShelfLoad {
+            channel,
+            column,
+            row,
+            edits,
+            keep,
+            ..
+        } = load;
+        let shown = self.show_shelf_page(page, channel, column.clone(), row, edits);
+        if let (true, Some(plot)) = (shown, keep) {
+            self.keep_standing_preview(plot, channel, &column);
+        }
+    }
+
     /// **Keep `column` on `channel`**: the page is drawn with it, as
     /// [`Self::preview_shelf_column`] draws it, and its edits join the edits
     /// Save writes, which marks the window [`Self::has_unsaved_edit`].
     ///
     /// A column already previewed there is kept without loading the page
     /// again. A column the kept spec already has on the channel is no edit, and
-    /// keeping it adds nothing. Returns whether an edit was kept.
+    /// keeping it adds nothing. A column whose page is loading on a worker is
+    /// kept when the page lands ([`Self::poll_shelf_load`]). Returns whether an
+    /// edit was kept, or will be once its page lands.
     pub fn keep_shelf_column(
         &mut self,
         plot: usize,
@@ -3534,6 +3971,22 @@ impl ChartDoc {
             return false;
         }
         self.preview_shelf_column(plot, channel, column, table);
+        if let Some(load) = self
+            .shelf_load
+            .as_mut()
+            .filter(|l| l.row.is_none() && l.channel == channel && l.column == column)
+        {
+            // Its page is loading on a worker: it is kept when it lands.
+            load.keep = Some(plot);
+            return true;
+        }
+        self.keep_standing_preview(plot, channel, column)
+    }
+
+    /// Keep the shelf's preview of `column` on `channel` standing on the plot at
+    /// `plot`: the tail of [`Self::keep_shelf_column`]. Returns whether an edit
+    /// was kept; a preview standing of another column is backed out of.
+    fn keep_standing_preview(&mut self, plot: usize, channel: ShelfChannel, column: &str) -> bool {
         let Some(preview) = self.shelf_preview.take() else {
             return false;
         };
@@ -3588,6 +4041,8 @@ impl ChartDoc {
         if self.refuse_edit_on_named_charts() {
             return false;
         }
+        // A column kept while its page loads is on the page this edit is made to.
+        self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
         let Some(handle) = self.composed.plots.get(plot) else {
@@ -3680,6 +4135,7 @@ impl ChartDoc {
     /// page back, which is how a field typed back to the title the axis already
     /// has draws the chart as it was. Returns whether the page drawn changed.
     pub fn preview_axis_row(&mut self, plot: usize, edit: &RowEdit) -> bool {
+        self.settle_shelf_keep();
         self.return_to_now();
         let Some((path, kept_spec, stacked)) = self.shelf_kept_target(plot) else {
             return false;
@@ -4109,6 +4565,7 @@ impl ChartDoc {
     /// leaves the edit kept and says why in [`Self::chart_fault`]. Returns
     /// the words of the edit taken back.
     pub fn undo_shelf_edit(&mut self) -> Option<String> {
+        self.settle_shelf_keep();
         self.drop_shelf_preview();
         self.return_to_now();
         let (before, edit) = self.shelf_undo.take()?;
@@ -4181,6 +4638,7 @@ impl ChartDoc {
     /// and nothing is added to the edits Save writes. Returns whether a
     /// preview was up to back out of.
     pub fn drop_shelf_preview(&mut self) -> bool {
+        self.cancel_shelf_load();
         let Some(preview) = self.shelf_preview.take() else {
             return false;
         };
@@ -4257,6 +4715,8 @@ impl ChartDoc {
         kind: brightfield_protocol::chart_history::HistoryKind,
         text: &str,
     ) -> bool {
+        // A column kept while its page loads is on the page a version replaces.
+        self.settle_shelf_keep();
         self.drop_shelf_preview();
         if self.version_shown.as_ref().is_some_and(|v| v.id == id) {
             return true;
@@ -5091,7 +5551,12 @@ impl ChartDoc {
         if !live.regions_mut().poll() {
             return false;
         }
-        // Served from the batches already held: only the overlay is new.
+        // Only the overlay is new, so it is drawn over the page already held
+        // rather than the page being composed again on this thread.
+        if live.reink(&mut self.composed) {
+            self.canvas.invalidate();
+            return true;
+        }
         match live.present() {
             Ok(composed) => {
                 self.composed = composed;
@@ -5249,6 +5714,13 @@ impl ChartDoc {
         self.min_page_height = height;
     }
 
+    /// The floor [`Self::set_min_page_height`] last set: the page is composed
+    /// at the taller of this and the room it is offered.
+    #[must_use]
+    pub const fn min_page_height(&self) -> f32 {
+        self.min_page_height
+    }
+
     /// Hold each column tile at `height` during layout when `Some`, or restore
     /// proportional stretching when `None`.
     pub fn set_column_tile_height(&mut self, height: Option<f32>) {
@@ -5347,6 +5819,17 @@ impl ChartDoc {
     pub fn set_column_stack(&mut self, stack: bool) -> bool {
         if self.drawn_over.is_some() || self.tile_columns.is_empty() {
             return false;
+        }
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| live.restacks_to(stack))
+        {
+            // A restack renames the plots a shelf load's edits were put on: a
+            // kept load lands on the stacking it was made for first, and a
+            // preview's is dropped.
+            self.settle_shelf_keep();
+            self.cancel_shelf_load();
         }
         let Some(live) = self.live.as_mut() else {
             return false;
@@ -5466,6 +5949,47 @@ impl ChartDoc {
     /// What every column of the table is, for the grid pane's header band.
     pub fn set_column_facts(&mut self, columns: &[ColumnFacts]) {
         self.column_facts = std::rc::Rc::new(crate::column_header::ColumnBandFacts::new(columns));
+        self.grid_rows_facts = None;
+    }
+
+    /// **What the grid's header band describes**: [`Self::column_facts`]
+    /// while the grid holds no condition, and those facts measured over the rows
+    /// the grid's `where` keeps while one holds, once the window has read
+    /// them. Until the first read under a condition answers, the band keeps
+    /// the whole table's figures; while a newer condition is read, the last
+    /// answer stays, as the grid's row count does.
+    #[must_use]
+    pub fn grid_band_facts(&self) -> std::rc::Rc<crate::column_header::ColumnBandFacts> {
+        match &self.grid_rows_facts {
+            Some((_, facts)) if self.grid_condition().is_some() => std::rc::Rc::clone(facts),
+            _ => self.column_facts(),
+        }
+    }
+
+    /// The condition the grid's band was last measured under, while the band
+    /// describes filtered rows: `None` while it describes the whole table.
+    #[must_use]
+    pub fn grid_band_condition(&self) -> Option<&str> {
+        self.grid_rows_facts
+            .as_ref()
+            .filter(|_| self.grid_condition().is_some())
+            .map(|(condition, _)| condition.as_str())
+    }
+
+    /// Keep `profiles`, the columns of the rows `condition` keeps, as what the
+    /// grid's band describes while that condition holds.
+    pub(crate) fn set_grid_rows_profile(
+        &mut self,
+        condition: String,
+        profiles: &[brightfield_engine::ColumnProfile],
+    ) {
+        let facts = std::rc::Rc::new(self.column_facts.narrowed(profiles));
+        self.grid_rows_facts = Some((condition, facts));
+    }
+
+    /// Let the band describe the whole table again.
+    pub(crate) fn clear_grid_rows_facts(&mut self) {
+        self.grid_rows_facts = None;
     }
 
     /// The band's facts about this document's columns.
@@ -6776,6 +7300,7 @@ vconcat:
                 semantic: brightfield_engine::SemanticType::NotAsked,
                 temporal: None,
                 top: None,
+                example: None,
                 moments: None,
             },
         )];

@@ -2261,12 +2261,15 @@ fn regions_hover(plot: &PlotHandle) -> String {
 /// long title runs the width of the tile, so a switch there was painted over
 /// it. The plot's data area stays free of chrome, as the first screen's map
 /// has always kept it. `row` is that row: its top, below the frame and the
-/// tick labels, and the x title's box when the axis has one. `None` when the
-/// row has no room for the switch clear of the title.
+/// tick labels, and the x title's box when the axis has one. `floor` is the
+/// lowest the switch may reach: the tile's bottom, or the top of the notice
+/// band a sampled plot paints across its foot. `None` when the row has no room
+/// for the switch clear of the title and above the floor.
 fn draw_regions_switch(
     ui: &mut egui::Ui,
     tile: egui::Rect,
     row: (f32, Option<egui::Rect>),
+    floor: f32,
     clip: egui::Rect,
     subject: (usize, String, bool),
     mode: Mode,
@@ -2307,7 +2310,7 @@ fn draw_regions_switch(
         egui::vec2(total, height),
     );
     let clear_of_title = title.is_none_or(|t| outer.left() >= t.right() + gap * 2.0);
-    if outer.left() < tile.left() + inset || outer.bottom() > tile.bottom() || !clear_of_title {
+    if outer.left() < tile.left() + inset || outer.bottom() > floor || !clear_of_title {
         return None;
     }
 
@@ -2438,10 +2441,20 @@ fn draw_regions_switches(
             .map(|r| placed(r).bottom())
             .fold(labels_bottom, f32::max);
         let title = x_axis.and_then(|axis| axis.title).map(placed);
+        // A sampled plot paints its notice band across the tile's foot, below
+        // the tick labels and any x title, so the switch stops at its top.
+        #[allow(clippy::cast_possible_truncation)]
+        let floor = if plot.sample.is_some() {
+            let band = brightfield_render::sample_notice::NOTICE_BAND;
+            tile.bottom()
+                .min(tile.top() + (plot.layout.height - band) as f32)
+        } else {
+            tile.bottom()
+        };
         let active = !crate::regions::regions_switched_off(live.spec(), &plot.path);
         let subject = (i, regions_hover(plot), active);
         let Some((record, picked)) =
-            draw_regions_switch(ui, tile, (below, title), clip, subject, mode)
+            draw_regions_switch(ui, tile, (below, title), floor, clip, subject, mode)
         else {
             continue;
         };

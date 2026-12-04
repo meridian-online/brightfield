@@ -20,7 +20,7 @@ The saved chart's session and the typing session did not copy until this was mea
 
 Measured on an Apple M5 Max, release build, on a 2,676,577-byte CSV of 14,132 rows and 22 columns whose saved chart has 33 marks: the open took between 3.3 and 6.1 seconds before and between 0.7 and 1.2 seconds after, over runs of each taken in turn with other builds running on the machine (load average 25). On the M1 Pro the wait was first seen on, samples of the window's thread showed it busy for about 30 seconds across two opens of that Protocol.
 
-One read is still made per row-level mark before the copy: the count that decides whether a chart is drawn from a sample runs while the session is loaded, ahead of the copy.
+The count that decides whether a chart is drawn from a sample, a statement per row-level mark, waits for the copy too. A session that copies its file is loaded with its sample undecided (`LiveDashboard::load_parsed_unsampled`), and the sample is decided once the copies are made (`UnsampledDashboard::sampled`), so each count reads the copy rather than the file. A table's session, which copies a step's snapshot the same way, does the same.
 
 ## A file inside a Protocol's folder
 
@@ -32,7 +32,20 @@ The window then shows a different dataset from the one asked for, so once the op
 
 An open asked for in a frame, from a door row, the open queue (the picker, a drop, a file the system hands over) or the launch's restore, does its DuckDB work on a worker thread (`MeridianApp::begin_opening`). macOS shows the wait cursor over a window that has not drawn for about two seconds, and an open's length grows with the table and the chart's mark count, so no fixed amount of tuning keeps it under that on every file.
 
-What is decided before the read stays on the window's thread, because it raises panels and banners and changes the window: folder grants, trust, following a move made in the Finder. A Protocol of the analyst's own files (one made by opening data into the Protocols folder) still opens on the window's thread; it runs through arc and was not part of this change.
+What is decided before the read stays on the window's thread, because it raises panels and banners and changes the window: folder grants, trust, following a move made in the Finder.
+
+A Protocol of the analyst's own files (one made by opening data into the Protocols folder) opens on the worker too. Its open runs the Protocol through arc, which reads each source file again, so it is the longest open of all on a larger file. Of one source, the worker also writes the table's grid copy, opens it and draws the saved chart over it, and the window takes the document as it takes a saved Protocol's. Of several tables, the worker runs the Protocol for the model its folder holds, and the window opens the model pane over it.
+
+Opening new data, a file, a folder, a workbook or a database (or several handed over at once), makes its Protocol in the Protocols folder on the worker as well: the Protocol is written and run, its tables profiled, and one table's dashboard drawn or several tables' model found. The window takes the table, or opens the model pane, when it lands. A Protocol made there that lands over unsaved work is asked about by its new folder, so agreeing opens the Protocol already made rather than making another.
+
+Measured on an Apple M5 Max, release build, with two other builds running, over a 300,000-row table of 7 columns (a 16 MB CSV, the same table in a DuckDB file and beside a second small table in a folder, and its first 100,000 rows in a workbook), the window was held on its thread for:
+
+| Open | First open, making the Protocol | Opened again |
+|---|---|---|
+| CSV | 3.4 s | 1.0 s |
+| Folder of two tables | 3.7 s | 1.1 s |
+| DuckDB database | 3.3 s | 1.1 s |
+| Workbook | 1.6 s | 0.7 s |
 
 While the worker reads:
 
@@ -40,8 +53,11 @@ While the worker reads:
 - **The open queue waits.** A request behind the open is taken on the frame the open lands, over the document it brought.
 - **Another document arriving first drops the open.** Any route that replaces the window's documents (`documents_changed`) drops the channel, and the worker's document is discarded when it finishes. A second click on the row that is opening is ignored, and a click on another row replaces the open: the last one asked for wins. A change inside the document the window already holds is not a newer document and keeps the open (`documents_changed_within`): a panel opened from the Protocol's tiles, the way back to them, and a start's run that lands or fails while the open runs. The open lands over it, as it would have had it opened in the frame that asked.
 - **Unsaved work made meanwhile is asked about.** A worker's open begins over no unsaved work: an open the analyst agreed to over a draft, by the close question, runs on the window's thread and replaces the draft in that frame, so no edit falls between the answer and the document. An open that lands over unsaved work made since is taken again as a request made at that moment is: asked about through the close question, or held behind one already up for something else. The document the worker read is dropped, so an open the analyst then agrees to reads the file a second time. That is accepted for a case this narrow, over carrying a read document through the question.
+- **A close waits for a worker that writes.** Making a Protocol and running an own-files one through arc write into the Protocols folder, so a close or quit while either runs waits for it, under the banner a run's wait shows, as it waits for a run (`MeridianApp::work_outstanding`). That holds for a worker whose open was dropped too. A second close or quit closes at once. A saved Protocol's read writes nothing, and a close does not wait for it.
 
 `MeridianApp::poll_opening` takes the document at the head of the next frame, before the queue and before layout, and the rest of the open (adopting the document, remembering it in the layout, the `Opened` toast, telemetry) runs there on the window's thread.
+
+The worker drops its end of the channel before it wakes the window, so a worker that panics is reported, under `Could not open that Protocol`, on the frame its wake-up draws rather than at the next input.
 
 ## Why tests open on the window's thread
 
@@ -50,4 +66,5 @@ While the worker reads:
 ## Not covered
 
 - A rename or move reopens the Protocol on the window's thread, since what follows it reads the reopened document.
-- A Protocol of the analyst's own files, a folder, a workbook and a database open on the window's thread.
+- A Protocol of the analyst's own files dropped for another document while its worker runs arc goes on running to the end. Asked for again before that run ends, its second run can find arc's database still held by the first, and says it could not open.
+- New data whose open is dropped for another document while its worker runs still leaves the Protocol the worker made in the Protocols folder, unopened.

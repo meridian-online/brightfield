@@ -295,3 +295,73 @@ fn a_missing_chart_draws_its_sentence_without_a_mark_fault() {
         doc.composed.mark_faults
     );
 }
+
+/// Whether the dashboard's Clear selection is drawn disabled, read from the
+/// accesskit node at the control's own rect on a fresh frame. The chart pane
+/// also lays its toolbar out once in an invisible sizing pass, which egui
+/// reports as a disabled node of the same name, so the node is picked by
+/// where the control landed.
+fn clear_selection_disabled(app: &mut MeridianApp, ctx: &egui::Context) -> bool {
+    ctx.enable_accesskit();
+    let mut nodes = Vec::new();
+    for _ in 0..2 {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| app.draw(ui));
+        if let Some(update) = out.platform_output.accesskit_update {
+            nodes = update.nodes.into_iter().map(|(_, node)| node).collect();
+        }
+    }
+    let at = app
+        .named_controls()
+        .iter()
+        .find(|c| c.name == "Clear selection")
+        .expect("the dashboard draws Clear selection")
+        .rect;
+    nodes
+        .iter()
+        .find(|node| {
+            node.label() == Some("Clear selection")
+                && node.bounds().is_some_and(|b| {
+                    (b.x0 as f32 - at.left()).abs() < 1.0 && (b.y0 as f32 - at.top()).abs() < 1.0
+                })
+        })
+        .unwrap_or_else(|| panic!("no accesskit node at Clear selection's rect {at:?}"))
+        .is_disabled()
+}
+
+/// A Protocol's dashboard, opened with nothing brushed, draws its Clear
+/// selection greyed, and live once a brush holds a selection.
+#[test]
+fn a_dashboards_clear_selection_is_greyed_until_a_brush_holds_one() {
+    let (mut app, ctx, _keep) = window_over(DASHBOARD);
+    assert!(
+        !app.chart_doc().selection_active(),
+        "nothing is brushed yet"
+    );
+    assert!(
+        clear_selection_disabled(&mut app, &ctx),
+        "Clear selection is drawn live with nothing selected"
+    );
+
+    let brushed = ComponentPath(app.chart_doc().composed.plots[0].path.clone());
+    assert!(app.chart_doc_mut().apply_interaction(Interaction::Select {
+        name: "brush".to_string(),
+        contributor: brushed,
+        predicate: SqlPredicate::Interval {
+            column: "a".to_string(),
+            lo: ScalarValue::Float(10.0),
+            hi: ScalarValue::Float(60.0),
+            meta: None,
+        },
+    }));
+    assert!(
+        !clear_selection_disabled(&mut app, &ctx),
+        "Clear selection stays greyed over a held selection"
+    );
+}
