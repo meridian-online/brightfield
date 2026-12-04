@@ -2345,9 +2345,10 @@ impl LiveDashboard {
 
     /// Draw the overlays again over `composed`, a page this dashboard composed:
     /// its scene becomes its bare scene with the dense regions and committed
-    /// selections inked over it as they stand now. No mark is queried and
-    /// nothing is laid out again, so this is what a region answer that lands
-    /// costs the window's thread, in place of a whole [`Self::present`].
+    /// selections inked over it as they stand now. The page is not composed
+    /// again and no mark is queried (`the_frame_the_regions_land_on_composes_no_page`),
+    /// so this is what a region answer that lands costs the window's thread,
+    /// in place of a whole [`Self::present`].
     ///
     /// The rows each plot was drawn over are left as [`Self::present`] noted
     /// them, since the page is still that page: an answer found over other
