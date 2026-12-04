@@ -1,0 +1,203 @@
+//! **A new chart over a table with a column of countries offers a choropleth.**
+//! The suggestion four-square gives the map a cell of its own, saying what
+//! picking it writes. Picking it adds the world's countries and the join of the
+//! column to them to the Protocol, saving a data file's Protocol first, and
+//! draws the map as the draft. A Save keeps the chart and its join; a draft
+//! closed without saving takes the countries and the join back.
+//!
+//! Driven through the window over a data file of orders whose `country` column
+//! names countries, two spellings of one among them and one that matches none.
+
+#[path = "support/scenes.rs"]
+mod scenes;
+
+use std::path::{Path, PathBuf};
+
+use brightfield_shell::four_square::Cell;
+use brightfield_shell::overlays::CloseAnswer;
+use brightfield_shell::window::{CanvasHolds, UNSAVED_MARK};
+
+/// What the choropleth's cell is headed with in the four-square.
+const MAP_SAYS: &str = "Fills each country by its rows";
+
+/// The folder of the Protocol the window holds.
+fn folder(win: &scenes::Window) -> PathBuf {
+    win.app
+        .protocol_model()
+        .source()
+        .map(|s| s.dir.clone())
+        .expect("the Protocol has a folder")
+}
+
+/// The table the window holds, as the graph labels it.
+fn label(win: &scenes::Window) -> String {
+    win.app
+        .protocol_model()
+        .table_label()
+        .expect("the window holds a table")
+        .to_string()
+}
+
+/// The names of the steps the Protocol's manifest records.
+fn steps(dir: &Path) -> Vec<String> {
+    let manifest = dir.join("arcform.yaml");
+    let Ok(text) = std::fs::read_to_string(manifest) else {
+        return Vec::new();
+    };
+    brightfield_protocol::parse_manifest_str(&text)
+        .expect("the manifest parses")
+        .steps
+        .into_iter()
+        .map(|s| s.name)
+        .collect()
+}
+
+/// A window over the orders with a new chart open over them, and the index of
+/// the four-square's choropleth cell.
+fn drafted(stem: &str) -> (scenes::Window, usize) {
+    let mut win = scenes::data_file_of(stem, "orders_by_country.csv");
+    win.press("cmd-alt-n");
+    assert!(
+        matches!(win.app.canvas_holds(), CanvasHolds::Draft { .. }),
+        "New chart opened no draft: {}",
+        win.said()
+    );
+    let cells = win.app.four_square_cells().expect("the four-square shows");
+    let at = cells
+        .iter()
+        .position(|says| says.starts_with(MAP_SAYS))
+        .unwrap_or_else(|| panic!("no cell offers the choropleth: {cells:?}"));
+    (win, at)
+}
+
+/// Pick the four-square's cell `at`, and let the frames after it settle.
+fn pick(win: &mut scenes::Window, at: usize) {
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.pick_suggestion(&ctx, at),
+        "the choropleth could not be picked: {}",
+        win.said()
+    );
+    win.settle();
+}
+
+#[test]
+fn the_four_square_offers_the_map_and_says_what_picking_it_writes() {
+    let (win, at) = drafted("offer");
+    let note = "Picking it adds the world's countries to the Protocol and joins country to them.";
+    assert!(
+        win.drawn.iter().any(|(_, text)| text == note),
+        "the cell does not say what picking it writes"
+    );
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, text)| text == &win.app.four_square_cells().unwrap()[at]),
+        "the cell's line was not drawn"
+    );
+    assert!(
+        !win.app.title().contains(UNSAVED_MARK),
+        "an offer nothing was picked on reads unsaved"
+    );
+}
+
+#[test]
+fn picking_the_map_joins_the_countries_and_a_save_keeps_the_chart_and_its_join() {
+    let (mut win, at) = drafted("pick");
+    let table = label(&win);
+    pick(&mut win, at);
+    let dir = folder(&win);
+    let join = format!("{table}_countries");
+
+    let recorded = steps(&dir);
+    for step in ["countries", join.as_str()] {
+        assert!(
+            recorded.iter().any(|s| s == step),
+            "{step} was not recorded: {recorded:?}"
+        );
+    }
+    assert!(
+        win.app.chart_doc().composed.plots[0].shapes.is_some(),
+        "the draft drew no country shapes: {}",
+        win.said()
+    );
+    let draft = win.app.draft().expect("the map is a draft");
+    assert!(
+        draft.name.ends_with("_choropleth"),
+        "the draft is not named for the map: {}",
+        draft.name
+    );
+    let name = draft.name.clone();
+    assert!(
+        win.app.title().contains(UNSAVED_MARK),
+        "the picked map reads saved"
+    );
+    assert!(
+        win.app.four_square_cells().is_none(),
+        "the four-square still shows over the map"
+    );
+
+    win.press("cmd-s");
+    win.settle();
+    let file = dir.join("charts").join(format!("{name}.yaml"));
+    let text = std::fs::read_to_string(&file)
+        .unwrap_or_else(|e| panic!("{} was not written ({e}): {}", file.display(), win.said()));
+    assert!(text.contains(&format!("from: {join}")), "{text}");
+    assert!(
+        !text.contains("file:"),
+        "the saved map holds a path to a copy of its rows: {text}"
+    );
+    assert!(
+        steps(&dir).iter().any(|s| s == &join),
+        "the Save took the join back"
+    );
+    let tables = win.app.protocol_model().tables();
+    assert!(
+        tables.iter().any(|(_, label, _)| label == &join),
+        "the graph does not hold the join after the Save: {tables:?}"
+    );
+}
+
+#[test]
+fn a_map_closed_without_saving_takes_its_countries_back() {
+    let (mut win, at) = drafted("discard");
+    let table = label(&win);
+    pick(&mut win, at);
+    let dir = folder(&win);
+    let join = format!("{table}_countries");
+    assert!(steps(&dir).iter().any(|s| s == &join), "nothing was joined");
+
+    win.press("cmd-w");
+    let ctx = win.ctx.clone();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    for _ in 0..3 {
+        win.settle();
+    }
+    assert!(win.app.draft().is_none(), "the draft stayed");
+    let left = steps(&dir);
+    assert!(
+        !left.iter().any(|s| s == &join || s == "countries"),
+        "the unsaved map's steps stayed: {left:?} {}",
+        win.said()
+    );
+}
+
+/// The cells of a table with no column of countries hold no choropleth.
+#[test]
+fn a_table_with_no_column_of_countries_is_offered_no_map() {
+    let mut win = scenes::data_file();
+    win.press("cmd-alt-n");
+    let model = win.app.protocol_model();
+    let source = model.source().expect("a Protocol");
+    let cells = brightfield_shell::four_square::suggestions(
+        &source.profiles,
+        model.table_label().expect("a table"),
+        &source.data,
+        Some(&source.dir),
+    );
+    assert!(
+        !cells.iter().any(|c| matches!(c, Cell::Choropleth { .. })),
+        "{cells:?}"
+    );
+}

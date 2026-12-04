@@ -60,7 +60,7 @@ fn suggested(win: &scenes::Window) -> [Cell; 4] {
         .table_label()
         .expect("the held table has a label")
         .to_string();
-    four_square::suggestions(&source.profiles, &label, &source.data)
+    four_square::suggestions(&source.profiles, &label, &source.data, Some(&source.dir))
 }
 
 /// Move the pointer to `at` and let the frames after it settle.

@@ -325,12 +325,22 @@ impl ModelPane {
         let path = protocol.dir.join(MODEL_FILE);
         let file_text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let model =
+        let mut model =
             brightfield_ossie::read(&file_text).map_err(|e| format!("{}: {e}", path.display()))?;
+        // A join the file holds between tables the model does not, as choosing a choropleth
+        // records one from its join step to the bundled countries, is set aside as the file view
+        // sets one aside: left out of the diagram and the silver steps, and written back with the
+        // model at each Save.
+        let file_base = model.clone();
+        let tables: Vec<String> = model.datasets.iter().map(|d| d.name.clone()).collect();
+        let (acted, set_aside): (Vec<_>, Vec<_>) = std::mem::take(&mut model.relationships)
+            .into_iter()
+            .partition(|r| tables.contains(&r.from) && tables.contains(&r.to));
+        model.relationships = acted;
         let mut pane = Self {
             protocol,
             layout: brightfield_ossie::layout(&model),
-            file_base: model.clone(),
+            file_base,
             model,
             view: ModelView::default(),
             focus: ModelFocus::default(),
@@ -340,7 +350,10 @@ impl ModelPane {
             file_text,
             file_pause: None,
             file_error: None,
-            kept: Kept::default(),
+            kept: Kept {
+                relationships: set_aside,
+                roles: Vec::new(),
+            },
             file_scrolled_for: None,
             file_focused: false,
             draft_refused: false,

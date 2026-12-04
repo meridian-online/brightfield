@@ -841,7 +841,7 @@ pub fn data_file_with_nulls() -> Window {
 
 /// A copy of the fixture `file` under `tests/data/`, named from `stem`, opened
 /// on its dashboard.
-fn data_file_of(stem: &str, file: &str) -> Window {
+pub fn data_file_of(stem: &str, file: &str) -> Window {
     let name = unique(stem);
     let folder = scratch().join("input").join(&name);
     std::fs::create_dir_all(&folder).expect("an input folder");

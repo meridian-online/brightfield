@@ -50,6 +50,10 @@ pub struct ChartDraft {
     /// Whether a cell was picked or a column put on it: an edited draft, which
     /// is unsaved until it is written.
     pub picked: bool,
+    /// What picking the choropleth wrote into the Protocol in the folder
+    /// beside it: the countries and the join the map reads. A Save keeps it
+    /// with the chart; a draft left unsaved takes it back.
+    pub wrote: Option<(std::path::PathBuf, crate::boundaries::Written)>,
 }
 
 /// The suffix a draft is named with before anything is picked on it.

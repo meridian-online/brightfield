@@ -48,7 +48,7 @@ Keep private planning identifiers out of code, commit messages, pull request tex
 
 `docs/grid-columns.md` says what the grid's rows, list, charts and wide side-list layouts draw, the list's example values, how a scroll reads its rows ahead, the header band's range row, the scale, sort, receipt and FineType glyph rules, the ran-step and unrun-step table paths, and the design rulings behind them; read it before changing any grid column view, the header band's range, receipt, scale switch, sort order or type glyph, or how the grid reads its rows as it scrolls.
 
-`docs/maps.md` says where the bundled country boundaries come from, how the point-map backdrop works, how a choropleth joins, lowers, crossfilters and reports unmatched rows, and how `log` and `quantile` colour scales draw; read it before changing `boundaries.rs`, the point-map backdrop, keyed `geo` lowering, choropleth interaction or colour scales.
+`docs/maps.md` says where the bundled country boundaries come from, how the point-map backdrop works, how a choropleth is offered and picked in the four-square, joins, lowers, crossfilters and reports unmatched rows, and how `log` and `quantile` colour scales draw; read it before changing `boundaries.rs`, the point-map backdrop, the choropleth's cell or pick, keyed `geo` lowering, choropleth interaction or colour scales.
 
 `docs/opening-a-protocol.md` says what opening a saved Protocol reads, why a small file is copied into each session first, which part of the open runs on a worker, what the window does while it runs, and what it says when a file opens the Protocol whose folder it sits in; read it before changing `open_protocol_path`, the worker open, how a saved chart's session is loaded, or that banner.
 

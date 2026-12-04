@@ -5687,6 +5687,8 @@ impl MeridianApp {
     /// past this is the same bug again, so the reviewer's question about any
     /// new one is "does it call this".
     pub fn open_chart(&mut self, composed: Composed) {
+        // A map drafted over countries it added goes unsaved with the draft.
+        self.take_back_an_unsaved_choropleth();
         self.charts.doc.open(composed);
         self.charts
             .doc
