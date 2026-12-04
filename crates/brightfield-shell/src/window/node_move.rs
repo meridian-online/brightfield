@@ -473,6 +473,12 @@ impl MeridianApp {
         self.settled_canvas = self.canvas_holds.clone();
     }
 
+    /// Whether the canvas has moved off the table the file opened as onto
+    /// another node, whose rows the grid reads from a copy of its own.
+    pub(super) const fn has_moved(&self) -> bool {
+        self.moved.is_some()
+    }
+
     fn step_profile_key(
         &self,
         node: &AssetId,

@@ -1389,6 +1389,8 @@ fn main() -> Result<(), String> {
                     // A saved Protocol's open reads its data and runs its chart's marks, which
                     // the window does not wait for: it draws while a worker does both.
                     .opening_protocols_on_a_worker()
+                    // A column changed on the shelf loads its page off the window's thread too.
+                    .loading_shelf_pages_on_a_worker()
                     .opening_from(open_queue)
                     .recording_older_protocols_once()
                     // Asked once, and only where macOS can be asked: a build run from the repo
