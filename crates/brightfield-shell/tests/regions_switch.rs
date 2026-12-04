@@ -438,6 +438,87 @@ fn a_row_with_no_room_beside_the_x_title_draws_no_switch() {
     );
 }
 
+/// One dot plot of [`PANEL`]'s two clusters with no x title, declaring
+/// `margin_bottom` when given, opened drawing one row in two so it carries the
+/// sample notice band across its foot.
+fn sampled_untitled(dir: &TempDir, margin_bottom: Option<u32>) -> Live {
+    let margin = margin_bottom.map_or(String::new(), |m| format!("    marginBottom: {m}\n"));
+    let spec = format!(
+        "data:
+  t:
+    query: |
+      SELECT 20 + i % 10 AS x, 20 + (i // 10) % 10 AS y FROM range(100) r(i)
+      UNION ALL SELECT 75 + i % 10, 75 + (i // 10) % 10 FROM range(100) r(i)
+hconcat:
+  - plot:
+      - mark: dot
+        data: {{ from: t }}
+        x: x
+        y: y
+    xLabel: null
+{margin}    xDomain: [0, 100]
+    yDomain: [0, 100]
+    width: 360
+    height: 300
+"
+    );
+    let path = dir.panel(&spec);
+    let rate = brightfield_sql::ir::SampleRate::from_modulus(2).expect("power of two");
+    let boot = Boot::open_sampled(
+        path.to_str().expect("utf-8 path"),
+        Flow::Vertical,
+        None,
+        Some(rate),
+    )
+    .expect("the panel opens sampled");
+    let live = Live::boot(boot);
+    let handle = &live.doc().composed.plots[0];
+    assert!(
+        handle.sample.is_some() && handle.axes.x.and_then(|a| a.title).is_none(),
+        "the plot is sampled and has no x title, so the checks measure something"
+    );
+    live
+}
+
+/// The top of the sample notice band on plot `plot`, in window points.
+fn notice_band_top(live: &Live, plot: usize) -> f32 {
+    let tile = live.app.composed_plot_rects()[plot];
+    let layout = &live.doc().composed.plots[plot].layout;
+    #[allow(clippy::cast_possible_truncation)]
+    let top = tile.top() + (layout.height - brightfield_render::sample_notice::NOTICE_BAND) as f32;
+    top
+}
+
+#[test]
+fn on_a_sampled_plot_the_switch_stays_above_the_notice_band() {
+    let dir = TempDir::new("sampled");
+    let live = sampled_untitled(&dir, None);
+    live.assert_clear(0);
+    let switch = live.switch(0).rect;
+    let band_top = notice_band_top(&live, 0);
+    assert!(
+        switch.bottom() <= band_top,
+        "the switch {switch:?} stays above the notice band, which starts at {band_top}"
+    );
+}
+
+#[test]
+fn a_sampled_plot_with_no_room_above_its_notice_band_draws_no_switch() {
+    // A small declared bottom margin leaves the row under the tick labels
+    // too shallow for the switch before the band begins.
+    let dir = TempDir::new("sampled-tight");
+    let live = sampled_untitled(&dir, Some(4));
+    assert!(
+        live.draws_regions(0),
+        "the plot still has regions, so it would be offered a switch with room"
+    );
+    assert!(
+        live.switches().iter().all(|s| s.plot != 0),
+        "the row above the band has no room, so no switch: {:?}",
+        live.switches()
+    );
+}
+
 #[test]
 fn turning_regions_off_writes_the_attribute_and_hides_them() {
     let dir = TempDir::new("off");
