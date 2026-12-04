@@ -327,9 +327,10 @@ pub(crate) fn declare_legends(spec: &Spec, viewport: Rect, plots: &mut [PlotHand
 /// scales call for one, and whose legend the file does not put under it
 /// ([`below_blocks`] lists those).
 ///
-/// The composition keeps the same plots (`right_legend_paths`), and carves a band
-/// out of each plot listed here and out of no other; [`right_blocks`] pairs each
-/// with its band, and `legend_declared.rs` reads the same list.
+/// The composition keeps the same plots, each with the width of its band
+/// (`right_legend_bands`), and carves a band that wide out of each plot listed
+/// here and out of no other; [`right_blocks`] pairs each with its band, and
+/// `legend_declared.rs` reads the same list.
 #[must_use]
 pub fn blocks(composed: &Composed) -> Vec<(usize, LegendSpec)> {
     composed
