@@ -52,6 +52,15 @@ pub fn showing_examples(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(examples_id()).unwrap_or(false))
 }
 
+/// Whether a list whose heading strip is `heading` shows example values:
+/// the window's choice, where the strip has room for the switch that turns it
+/// off. A narrower list keeps its sparklines, so it never shows examples it
+/// gives no way out of.
+#[must_use]
+pub fn shows_examples_in(ctx: &egui::Context, heading: egui::Rect) -> bool {
+    heading.width() >= EXAMPLE_SWITCH_FROM && showing_examples(ctx)
+}
+
 /// Set whether the column lists show example values in place of sparklines.
 pub fn set_showing_examples(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(examples_id(), on));
@@ -253,7 +262,7 @@ pub struct ListPlan {
     pub scroll_reach: f32,
     /// Whether closed lines show the column's example value in place of its
     /// sparkline, so no sparkline tile is placed in them. Set from
-    /// [`showing_examples`] by the caller; [`plan_list_layout`] leaves it off.
+    /// [`shows_examples_in`] by the caller; [`plan_list_layout`] leaves it off.
     pub examples: bool,
 }
 
@@ -677,7 +686,7 @@ pub fn draw_column_list_at(
     mode: Mode,
 ) -> ListDraw {
     let mut plan = plan_list_layout(rect, columns, order, open, scroll);
-    plan.examples = showing_examples(ui.ctx());
+    plan.examples = shows_examples_in(ui.ctx(), plan.heading_rect);
     draw_column_list_planned(
         ui,
         &plan,
@@ -1328,6 +1337,63 @@ mod tests {
             text_ink::collision_report(&ctx, "column_list narrow 340pt"),
             None
         );
+    }
+
+    #[test]
+    fn a_list_too_narrow_for_the_switch_keeps_its_sparklines() {
+        let mut income = numeric_profile("income", 0.5, 3.5, 15.0);
+        income.example = Some("8.3252".to_owned());
+        let cols = vec![income];
+        let mut tiles = TileIndex::new();
+        tiles.insert(
+            "income",
+            TileEntry {
+                plot_index: Some(1),
+                is_histogram: true,
+                ..Default::default()
+            },
+        );
+        let ctx = egui::Context::default();
+        set_showing_examples(&ctx, true);
+        let draw_at = |width: f32| {
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 240.0));
+            let mut open = BTreeSet::new();
+            let mut last = None;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    last = Some(draw_column_list_at(
+                        ui,
+                        rect,
+                        &cols,
+                        &tiles,
+                        &[0],
+                        &mut open,
+                        GridSort::default(),
+                        GridScale::Auto,
+                        true,
+                        0.0,
+                        Mode::Light,
+                    ));
+                },
+            );
+            last.expect("drawn").drawn
+        };
+
+        let wide = draw_at(340.0);
+        assert!(wide.example_switch.is_some());
+        assert!(wide.examples);
+        assert_eq!(wide.lines[0].example.as_deref(), Some("8.3252"));
+        assert!(wide.tiles_drawn.is_empty());
+
+        let narrow = draw_at(240.0);
+        assert!(narrow.example_switch.is_none());
+        assert!(!narrow.examples, "no switch, so no examples");
+        assert_eq!(narrow.lines[0].example, None);
+        assert_eq!(narrow.tiles_drawn, vec!["income".to_owned()]);
     }
 
     #[test]

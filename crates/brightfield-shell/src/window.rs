@@ -10399,7 +10399,10 @@ impl MeridianApp {
                                     open_columns,
                                     canvas_scroll,
                                 );
-                                plan.examples = crate::column_list::showing_examples(ui.ctx());
+                                plan.examples = crate::column_list::shows_examples_in(
+                                    ui.ctx(),
+                                    plan.heading_rect,
+                                );
                                 let (rehomed, placements) = list_rehomed_and_placements(
                                     &charts.doc,
                                     false,
@@ -27858,7 +27861,7 @@ fn draw_side_list_in_rows_pane(
         open_columns,
         *side_scroll,
     );
-    plan.examples = crate::column_list::showing_examples(ui.ctx());
+    plan.examples = crate::column_list::shows_examples_in(ui.ctx(), plan.heading_rect);
     let (rehomed, placements) =
         list_rehomed_and_placements(&charts.doc, config.has_hero, &columns.tile_indices, &plan);
     charts.doc.set_plot_placements(placements);
@@ -28748,7 +28751,7 @@ fn draw_preview_column_list(
     advance_pane_scroll(ui, scroll_hit_rect, reach, doc, scroll);
     let mut plan =
         crate::column_list::plan_list_layout(list_rect, profiles, &order, open_columns, *scroll);
-    plan.examples = crate::column_list::showing_examples(ui.ctx());
+    plan.examples = crate::column_list::shows_examples_in(ui.ctx(), plan.heading_rect);
     let mut tile_index = crate::column_list::TileIndex::new();
     let mut glyphs = Vec::with_capacity(profiles.len());
     let mut tile_indices = Vec::with_capacity(profiles.len());
@@ -29380,7 +29383,7 @@ fn draw_transposed_pane_group(
             open_columns,
             scroll,
         );
-        plan.examples = crate::column_list::showing_examples(ui.ctx());
+        plan.examples = crate::column_list::shows_examples_in(ui.ctx(), plan.heading_rect);
         let (rehomed, placements) =
             list_rehomed_and_placements(&charts.doc, true, &columns.tile_indices, &plan);
         charts.doc.set_plot_placements(placements);
