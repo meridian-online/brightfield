@@ -271,6 +271,16 @@ impl MeridianApp {
             ));
             return false;
         };
+        // A second writer of a folder a run writes into could fail the run, as
+        // a second run of it would.
+        if self.run_outstanding() {
+            self.toasts.push(Toast::new(
+                Severity::Info,
+                "A run is writing into the Protocol's folder. Pick the map once it finishes."
+                    .to_string(),
+            ));
+            return false;
+        }
         let model = &self.protocol.doc.model;
         let (Some(table), Some(dir)) = (model.table(), model.source().map(|s| s.dir.clone()))
         else {
@@ -338,22 +348,9 @@ impl MeridianApp {
             if let Some(name) = name {
                 draft.name = name;
             }
-            // What earlier unsaved maps of this folder added, waiting for a run
-            // to land before it goes, may be what this map reads: the countries,
-            // or this table's own join. This draft takes all of it over, so it
-            // goes only if this one goes unsaved, and newest first.
-            let mut owned: Vec<crate::boundaries::Written> = Vec::new();
-            self.choropleth_take_backs.retain(|(waiting, written)| {
-                let mine = waiting == &dir;
-                if mine {
-                    owned.push(written.clone());
-                }
-                !mine
-            });
-            if !choice.written.is_empty() {
-                owned.push(choice.written.clone());
-            }
-            draft.wrote = (!owned.is_empty()).then_some((dir, owned));
+            // No take-back waits here: a pick waits for the runs, and what an
+            // earlier unsaved map left waiting goes once they land.
+            draft.wrote = (!choice.written.is_empty()).then(|| (dir, vec![choice.written.clone()]));
         }
         self.mark_draft_edited();
         true

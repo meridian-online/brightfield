@@ -433,22 +433,43 @@ fn a_map_left_during_a_run_takes_its_countries_back_once_the_run_lands() {
     );
 }
 
-/// A map picked again while the last one's countries wait for a run to land
-/// takes them over: they stay once the run lands, under the new map.
+/// A pick while a run writes into the folder is refused and writes nothing;
+/// once the run lands the waiting take-back goes, and the map can be picked.
 #[test]
-fn a_map_picked_again_during_the_run_keeps_the_countries_it_reads() {
+fn a_pick_during_a_run_is_refused_and_writes_nothing() {
     let held = HeldRunner::new("repick");
     let (mut win, dir, join, at) = left_during_a_run(&held, "repick_orders");
     win.press("cmd-alt-n");
-    pick(&mut win, at);
-    land(&mut win, &held);
     assert!(
-        steps(&dir).iter().any(|s| s == &join),
-        "the steps the new map reads were taken back: {}",
+        win.app.four_square_cells().is_some(),
+        "New chart showed no four-square during the run: {}",
         win.said()
     );
+    let ctx = win.ctx.clone();
     assert!(
-        win.app.draft().is_some_and(|d| d.wrote.is_some()),
-        "the new map does not hold what it would take back"
+        !win.app.pick_suggestion(&ctx, at),
+        "the map was picked during a run"
+    );
+    win.settle();
+    assert!(
+        win.drawn
+            .iter()
+            .any(|(_, text)| text.contains("A run is writing into the Protocol's folder")),
+        "the refusal is not said"
+    );
+    assert!(
+        steps(&dir).iter().any(|s| s == &join),
+        "the folder was changed during the run"
+    );
+    land(&mut win, &held);
+    assert!(
+        !steps(&dir).iter().any(|s| s == &join),
+        "the left map's steps stayed once the run landed"
+    );
+    pick(&mut win, at);
+    assert!(
+        steps(&dir).iter().any(|s| s == &join),
+        "the map picked after the run joined nothing: {}",
+        win.said()
     );
 }
