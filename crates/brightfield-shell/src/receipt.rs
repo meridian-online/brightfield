@@ -12,7 +12,7 @@ use meridian_design::{control, semantic, spacing};
 
 use crate::column_header::{format_bound, format_statistic, format_value, thousands};
 use crate::design::Mode;
-use crate::resample::span_micros;
+use crate::resample::{span_between, span_micros};
 use crate::text_ink;
 use crate::type_glyph::Glyph;
 
@@ -82,11 +82,27 @@ enum TemporalResolution {
 }
 
 fn temporal_resolution(profile: &ColumnProfile) -> TemporalResolution {
-    match span_micros(profile) {
+    resolution_for(span_micros(profile))
+}
+
+fn resolution_for(span: Option<i128>) -> TemporalResolution {
+    match span {
         Some(span) if span > TWO_DAYS_US => TemporalResolution::DateOnly,
         Some(span) if span > TWO_HOURS_US => TemporalResolution::DateAndMinutes,
         _ => TemporalResolution::Full,
     }
+}
+
+/// A temporal column's two bounds printed at the resolution their span fits,
+/// the rule the receipt's `min` and `max` follow: dates for a span over two
+/// days, date and minutes for one over two hours, and the engine's whole text
+/// otherwise. The grid header's range row prints its bounds through this, so
+/// a year of timestamps reads `2024-01-01` and `2024-12-30` there rather than
+/// two 26-character stamps fitted into one row.
+#[must_use]
+pub fn fitted_temporal_bounds(min: &str, max: &str) -> (String, String) {
+    let res = resolution_for(span_between(min, max));
+    (format_temporal(min, res), format_temporal(max, res))
 }
 
 fn format_temporal(rendered: &str, resolution: TemporalResolution) -> String {
@@ -226,7 +242,7 @@ fn distinct_text(non_null: u64, distinct: u64) -> String {
     }
 }
 
-fn is_temporal_type(duckdb_type: &str) -> bool {
+pub(crate) fn is_temporal_type(duckdb_type: &str) -> bool {
     let upper = duckdb_type.trim().to_ascii_uppercase();
     let base = upper.split('(').next().unwrap_or(&upper).trim();
     base.starts_with("TIMESTAMP")

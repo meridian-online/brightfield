@@ -243,8 +243,14 @@ pub fn projection(column: &str, derived: &str, step: Step) -> String {
 /// The column's span in microseconds, from the `min` and `max` the profile
 /// carries.
 pub(crate) fn span_micros(column: &ColumnProfile) -> Option<i128> {
-    let lo = micros_since_epoch(column.min.as_deref()?)?;
-    let hi = micros_since_epoch(column.max.as_deref()?)?;
+    span_between(column.min.as_deref()?, column.max.as_deref()?)
+}
+
+/// The span in microseconds between two DuckDB-rendered temporal values, the
+/// lower first. `None` when either is not a date or a timestamp.
+pub(crate) fn span_between(min: &str, max: &str) -> Option<i128> {
+    let lo = micros_since_epoch(min)?;
+    let hi = micros_since_epoch(max)?;
     Some((hi - lo).max(0))
 }
 
