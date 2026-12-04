@@ -47,8 +47,9 @@ const REUSED: &[&str] = &["libduckdb-sys"];
 
 /// The tree's names from `cargo metadata` output with its dependencies: the
 /// packages with no `source`, which are those at a local path, but for those
-/// [`REUSED`] names, and every package whose resolved dependencies reach one,
-/// directly or through others.
+/// [`REUSED`] names, and the packages whose resolved dependencies reach one,
+/// directly or through others
+/// (`the_names_are_the_path_packages_but_libduckdb_sys_and_every_crate_built_on_one`).
 pub fn workspace_from_metadata(metadata_json: &str) -> Result<Workspace, String> {
     let metadata: serde_json::Value = serde_json::from_str(metadata_json)
         .map_err(|e| format!("cargo metadata did not print JSON: {e}"))?;

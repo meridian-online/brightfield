@@ -6,8 +6,8 @@
 //! worktree whose files all carry new ones, so every run compiled DuckDB
 //! again in each step that builds (clippy, check-release, doc and warm-cache).
 //!
-//! So before a run starts, [`settle`] gives every file of the vendored crate
-//! one modification time, and records it in the lane beside the git tree id
+//! So before a run starts, [`settle`] gives the vendored crate's files one
+//! modification time (`a_tree_with_the_recorded_folder_takes_the_recorded_time`), and records it in the lane beside the git tree id
 //! of the crate's folder. When a later run's tree has the same id, its files
 //! get the recorded time back, and cargo finds the lane's DuckDB build newer
 //! than them and reuses it. When the id differs, or nothing is recorded, the
@@ -123,7 +123,7 @@ fn folder_id(tree: &Path) -> Result<String, String> {
     git(&["rev-parse", &format!("HEAD:{VENDORED}")])
 }
 
-/// The record's id and time, or `None` when there is none or it cannot be read.
+/// The record's id and time; `None` when the record is missing or unreadable.
 fn read_record(record: &Path) -> Option<(String, SystemTime)> {
     let text = fs::read_to_string(record).ok()?;
     let (id, nanos) = text.trim().split_once(' ')?;
