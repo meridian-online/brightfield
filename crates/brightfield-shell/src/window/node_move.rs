@@ -46,6 +46,11 @@ pub(super) struct Moved {
     /// draft chart over the node reads.
     rows: std::path::PathBuf,
     profiles: Vec<brightfield_engine::ColumnProfile>,
+    /// The casts the chart document's session reads [`Self::rows`] through,
+    /// each a column and the SQL that casts it: those FineType's cast plan
+    /// made as a sampled copy opened. A ran table's copy is opened as it was
+    /// written, and this is empty.
+    casts: Vec<(String, String)>,
     /// Cache key in [`crate::table_session::TableSessions`] when the node opened via the step-table
     /// session cache rather than a sampled preview.
     session_key: Option<crate::column_profiles::ProfileKey>,
@@ -479,6 +484,25 @@ impl MeridianApp {
         self.moved.is_some()
     }
 
+    /// **The rows the grid of the moved-to node reads, as a preview reads
+    /// them**: the copy of its rows, under the casts the chart document's
+    /// session reads it through, with no step after it. `None` while the
+    /// window holds the table the file opened as, or the copy has no reader.
+    pub(super) fn moved_source(&self) -> Option<crate::typed_sql::TypedSource> {
+        let moved = self.moved.as_ref()?;
+        Some(crate::typed_sql::TypedSource {
+            data: moved.rows.clone(),
+            reader: brightfield_engine::FileReader::for_path(&moved.rows)?,
+            root_table: crate::one_step::table_name(&moved.rows),
+            steps: Vec::new(),
+            order: self.charts.doc.grid_view().order.clone(),
+            runner: self.runner.clone(),
+            shown: self.charts.doc.column_facts().shown().clone(),
+            casts: moved.casts.clone(),
+            file_roots: Vec::new(),
+        })
+    }
+
     fn step_profile_key(
         &self,
         node: &AssetId,
@@ -600,7 +624,9 @@ impl MeridianApp {
             return Ok(false);
         };
         let rows = std::path::absolute(file).unwrap_or_else(|_| file.clone());
-        let (columns, tiles, profiles, session_key, boot, active_selections) = if sample.is_some() {
+        let (columns, tiles, profiles, casts, session_key, boot, active_selections) = if sample
+            .is_some()
+        {
             let (type_source, extension_directory) = self.table_sessions.load_options();
             let options = crate::data_file::OpenOptions {
                 type_source,
@@ -613,11 +639,13 @@ impl MeridianApp {
             let columns = opened.protocol.columns.clone();
             let tiles = opened.protocol.tiles.clone();
             let profiles = opened.protocol.profiles.clone();
+            let casts = opened.protocol.casts.clone();
             self.park_moved_session();
             (
                 columns,
                 tiles,
                 profiles,
+                casts,
                 None,
                 Boot::of_opened_file(opened),
                 Vec::new(),
@@ -642,6 +670,8 @@ impl MeridianApp {
                 checked.columns,
                 checked.tiles,
                 checked.profiles,
+                // A ran table's session reads its copy uncast.
+                Vec::new(),
                 Some(key),
                 boot,
                 checked.active_selections,
@@ -668,6 +698,7 @@ impl MeridianApp {
             sample,
             rows,
             profiles,
+            casts,
             session_key,
         });
         self.wire_chart_columns();

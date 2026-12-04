@@ -1336,6 +1336,83 @@ fn a_step_reading_a_step_of_another_table_reads_from_the_second_tables_grid() {
 }
 
 #[test]
+fn the_spine_beside_a_tables_grid_names_a_saved_joins_table() {
+    use brightfield_render::model_scene::Selection;
+    let mut win = orders_and_stores("cmd_s_join_on_the_spine", "orders");
+
+    // A filter saved on the orders table's grid, and a join of it to stores, recorded through
+    // arc as the join form records it. The join's model selects
+    // `COLUMNS(stores.* EXCLUDE (store_id)) AS 'stores_\0'`, which Brightfield's own lineage
+    // parser cannot read. The spine beside a table's grid is drawn from arc's reading of the
+    // folder, which reads it, so the join's table has its own row rather than an unread
+    // "statement 1".
+    open_in_grid(&mut win, Selection::Dataset("orders".into()));
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("amount > 30".to_owned()),
+            order: None,
+        });
+    win.settle();
+    win.cmd_s();
+    let filter = "orders_filtered_by_amount";
+    assert!(
+        win.manifest().contains(filter),
+        "the filter was saved: {}",
+        win.said()
+    );
+    let join = brightfield_shell::operation::StepRequest {
+        long_name: "join-tables".to_owned(),
+        on: Some(filter.to_owned()),
+        reads: vec![("other".to_owned(), "stores".to_owned())],
+        args: [("using".to_owned(), "store_id".to_owned())]
+            .into_iter()
+            .collect(),
+    };
+    brightfield_shell::operation::record_step(
+        &Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")),
+        &win.dir(),
+        "joined",
+        &join,
+    )
+    .unwrap_or_else(|e| panic!("arc records the join: {e}"));
+
+    // The stores table's grid, with the model's spine beside it.
+    assert!(win.app.back_to_model(), "{}", win.said());
+    win.settle();
+    open_in_grid(&mut win, Selection::Dataset("stores".into()));
+    win.settle();
+    let rows: Vec<(String, String)> = win
+        .app
+        .model_spine_rows()
+        .expect("the model pane holds a spine")
+        .into_iter()
+        .map(|r| (r.label, r.kind))
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|(label, kind)| label == "joined" && kind == "table"),
+        "the spine has a table row named for the join: {rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|(label, _)| label.starts_with("statement ")),
+        "no row stands in for the join's table as an unread statement: {rows:?}"
+    );
+    let drawn: Vec<String> = win
+        .app
+        .spine_rows()
+        .iter()
+        .map(|r| r.label.clone())
+        .collect();
+    assert!(
+        drawn.iter().any(|label| label == "joined"),
+        "the rail beside the grid draws the join's table: {drawn:?}"
+    );
+}
+
+#[test]
 fn a_saved_chart_that_will_not_read_opens_the_rows_on_their_dashboard_and_warns() {
     use brightfield_render::model_scene::Selection;
     let mut win = orders_and_stores("cmd_s_unread_chart", "orders");

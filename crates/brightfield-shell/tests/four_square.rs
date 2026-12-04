@@ -70,7 +70,14 @@ fn point(win: &mut scenes::Window, at: egui::Pos2) {
 }
 
 /// Put `column` on `channel`, by the chip on its row in the Outline.
+///
+/// The window is made taller first: the Outline lists the housing sample's
+/// columns below the spine, and in the scene's 820-point window the later
+/// rows are drawn under the bottom console and the status band, where the
+/// pointer reaches no row and the row draws no chips.
 fn put(win: &mut scenes::Window, column: &str, channel: ShelfChannel) {
+    win.screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1200.0));
+    win.settle();
     let row = win
         .app
         .spine_rows()

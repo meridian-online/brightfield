@@ -186,6 +186,9 @@ pub fn run(pr: u64) -> ExitCode {
     // pull request may add a crate main does not have.
     let workspace = crate::prune::first_workspace(&[&tree, &root]);
     drop(scratch);
+    if let Err(e) = crate::duckdb_times::finish(&lane.dir) {
+        say(&format!("the next run will compile DuckDB again: {e}"));
+    }
     crate::prune::after_run(&lane.target(), workspace, say);
     let posted = match verdict {
         Ok(posted) => posted,

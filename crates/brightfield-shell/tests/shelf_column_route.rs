@@ -923,6 +923,40 @@ fn a_column_put_from_its_row_leaves_the_spec_the_bands_route_leaves() {
     }
 }
 
+/// The Protocol palette opens over the graph, where a split has no chart and
+/// rows to pair, so it greys Split with its sentence; choosing the row keeps
+/// the palette open and leaves the canvas as it was.
+#[test]
+fn the_protocol_palette_greys_split_over_the_graph_with_its_sentence() {
+    let mut win = Window::fixture();
+    win.graph_to_canvas();
+    let before = win.app.canvas_holds().clone();
+    let rows = win.palette_rows();
+    assert!(
+        rows.iter().any(|r| r == "split-canvas"),
+        "the Protocol palette does not list Split: {rows:?}"
+    );
+    let missing = win.palette_missing();
+    assert!(
+        missing
+            .iter()
+            .any(|(v, s)| *v == "split-canvas" && s == brightfield_shell::window::SPLIT_NEEDS),
+        "the Protocol palette lists Split live over the graph, where it splits nothing, \
+         or greys it in other words: {missing:?}"
+    );
+    assert_eq!(
+        win.confirm_leaving("split-canvas"),
+        Some("palette"),
+        "confirming the greyed Split closed the palette"
+    );
+    win.press(egui::Key::Escape);
+    assert_eq!(
+        win.app.canvas_holds(),
+        &before,
+        "Split over the graph changed the canvas"
+    );
+}
+
 /// The Protocol palette opens over the graph, where a column put on a channel
 /// is dropped, so with a column under the Outline's cursor it greys the three
 /// put rows, each with the sentence it declares; choosing one puts no column,
@@ -1192,29 +1226,6 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened the console on the wrong tab"
                 );
             }
-            "split-canvas" => {
-                // This palette lists Split only while the graph holds the
-                // canvas, and a split pairs a chart with the rows it reads, so
-                // here it is refused: the canvas is left as it was, and the
-                // window says why, as the key does over the graph
-                // (`split_over_the_graph_changes_nothing_and_says_why`).
-                let mut at = Window::fixture();
-                at.graph_to_canvas();
-                let before = at.app.canvas_holds().clone();
-                if at.confirm_leaving(verb).is_some() {
-                    at.press(egui::Key::Escape);
-                }
-                assert_eq!(
-                    at.app.canvas_holds(),
-                    &before,
-                    "{verb} over the graph changed the canvas"
-                );
-                assert_eq!(
-                    at.app.menu_said(),
-                    Some(brightfield_shell::window::SPLIT_NEEDS),
-                    "{verb} over the graph did not say why it made no split"
-                );
-            }
             "open-home" => {
                 let mut at = Window::crosswalk();
                 at.confirm(verb);
@@ -1305,6 +1316,23 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     at.confirm_leaving(verb),
                     Some("share-protocol"),
                     "{verb} opened no Share dialog"
+                );
+            }
+            "share" => {
+                // Share opens its menu below the Share button beside Run:
+                // confirming it from the palette swaps the palette for the
+                // menu, which lists the Protocol's own rows over the graph.
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                assert_eq!(
+                    at.confirm_leaving(verb),
+                    Some("share-menu"),
+                    "{verb} opened no Share menu"
+                );
+                at.settle();
+                assert!(
+                    !at.app.share_menu_rows().is_empty(),
+                    "the Share menu drew no rows"
                 );
             }
             verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
