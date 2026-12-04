@@ -3031,7 +3031,13 @@ impl ProtocolModel {
             Some(_) => (NOT_RECORDED, SpineMarker::Unrecorded),
             None if state == SpineState::Stale => (effective.label(), SpineMarker::Hollow),
             None if status == SeamStatus::Ok => (status_word(status), SpineMarker::Filled),
-            None => (status_word(status), SpineMarker::Hollow),
+            None => (
+                step_status_word(
+                    status,
+                    self.steps.get(step).and_then(StepView::skip_reason_kind),
+                ),
+                SpineMarker::Hollow,
+            ),
         };
         // What a step that ran made: how many tables.
         let made = graph
@@ -3726,7 +3732,7 @@ impl ProtocolModel {
         Some(crate::inspector::ColumnTable {
             table: facts.label,
             kind: seam_kind_word(&self.graph_collapsed, &step),
-            state: status_word(facts.status),
+            state: step_status_word(facts.status, facts.skip_reason),
             step,
         })
     }
@@ -3781,15 +3787,16 @@ impl ProtocolModel {
             .find(|id| self.label_of(id).map(str::to_lowercase).as_deref() == Some(&*name))
     }
 
-    /// Whether the run record says the step `name` ran and succeeded: its row
-    /// on the Steps sheet reads ok. A step whose last run failed has no table
-    /// to work from, so it does not count.
+    /// Whether the run record says the step `name` has made its table: its row
+    /// on the Steps sheet reads ok, or up to date for a step the run skipped
+    /// because its table was already current. A step whose last run failed has
+    /// no table to work from, so it does not count.
     #[must_use]
     pub fn step_ran(&self, name: &str) -> bool {
-        self.sheet
-            .rows()
-            .iter()
-            .any(|row| row.name == name && row.status == "ok")
+        self.sheet.rows().iter().any(|row| {
+            row.name == name
+                && (row.status == "ok" || row.status == brightfield_protocol::UP_TO_DATE)
+        })
     }
 
     /// Whether `step` is made from typed SQL and recorded in no file yet.
@@ -7351,8 +7358,8 @@ fn inspector_body(
         ui,
         mode,
         "Status",
-        status_word(facts.status),
-        status_gloss(facts.status),
+        step_status_word(facts.status, facts.skip_reason),
+        step_status_gloss(facts.status, facts.skip_reason),
         false,
     );
 
@@ -7892,6 +7899,35 @@ fn kind_gloss(kind: AssetKind) -> &'static str {
         AssetKind::Opaque => "opaque · a degraded or unreadable step",
         AssetKind::Dashboard => "dashboard · a composed page with a mosaic spec of its own",
         AssetKind::Chart => "chart · one plot with a mosaic spec of its own",
+    }
+}
+
+/// The word for a step's run status, given the skip reason its record carries.
+///
+/// A skip the runner proved current reads [`brightfield_protocol::UP_TO_DATE`]
+/// rather than `skipped`: reopening a Protocol previews its steps, which makes
+/// their tables, and the next run skips them as current. `skipped` beside a
+/// grid showing the table's rows read as "this step did not happen". The Steps
+/// sheet spells the same state the same way.
+fn step_status_word(s: SeamStatus, skip: Option<SkipReason>) -> &'static str {
+    if proven_current(s, skip) {
+        brightfield_protocol::UP_TO_DATE
+    } else {
+        status_word(s)
+    }
+}
+
+/// Whether a step's status is a skip whose reason proves its table current.
+fn proven_current(s: SeamStatus, skip: Option<SkipReason>) -> bool {
+    s == SeamStatus::Skipped && skip.is_some_and(SkipReason::proves_fresh)
+}
+
+/// The inspector's one-line explanation of a step's run status.
+fn step_status_gloss(s: SeamStatus, skip: Option<SkipReason>) -> &'static str {
+    if proven_current(s, skip) {
+        "Not run again: nothing it reads or does changed, so its table is current."
+    } else {
+        status_gloss(s)
     }
 }
 
@@ -9829,6 +9865,31 @@ steps:
             run_state_recorded(facts.step_state, facts.skip_reason),
             RunState::Fresh,
             "data channel: the typed hash-clean skip is proof of freshness"
+        );
+        assert_eq!(
+            step_status_word(facts.status, facts.skip_reason),
+            brightfield_protocol::UP_TO_DATE,
+            "the inspector words a proven skip as current, not as a step that did not happen"
+        );
+    }
+
+    /// Only a skip whose reason proves the table current reads up to date; a
+    /// skip the reader cannot vouch for, and every other status, keep their
+    /// own words.
+    #[test]
+    fn only_a_proven_skip_reads_up_to_date() {
+        assert_eq!(
+            step_status_word(SeamStatus::Skipped, Some(SkipReason::PreconditionFresh)),
+            brightfield_protocol::UP_TO_DATE
+        );
+        assert_eq!(
+            step_status_word(SeamStatus::Skipped, Some(SkipReason::Other)),
+            "skipped"
+        );
+        assert_eq!(step_status_word(SeamStatus::Skipped, None), "skipped");
+        assert_eq!(
+            step_status_word(SeamStatus::Ok, Some(SkipReason::HashClean)),
+            "ok"
         );
     }
 }

@@ -411,9 +411,21 @@ fn the_run_start_draws_the_contract_it_ships() {
             .iter()
             .find(|r| r.name == *name)
             .unwrap_or_else(|| panic!("the steps sheet lost the step {name:?}"));
+        // A skip whose recorded reason proves the table current is listed as
+        // up to date; any other skip as skipped.
+        let proven = contract["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|step| step["name"] == name.as_str())
+            .and_then(|step| step["status"]["skip_reason"].as_str())
+            .is_some_and(|reason| {
+                brightfield_protocol::contract::SkipReason::parse(reason).proves_fresh()
+            });
         let want = match state.as_str() {
             "success" => "ok",
             "failed" => "failed",
+            "skipped" if proven => brightfield_protocol::UP_TO_DATE,
             "skipped" => "skipped",
             other => panic!("the fixture carries a state {other:?} this test does not map"),
         };

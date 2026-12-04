@@ -11,6 +11,7 @@
 //! and drives the cursor from `j`/`k`; the headless tests drive the same
 //! surface. No UI framework, no vello.
 
+use crate::contract::SkipReason;
 use crate::contract_graph::ContractView;
 
 /// One row of the steps sheet — a step flattened to its grid columns.
@@ -27,7 +28,7 @@ pub struct StepRow {
     /// Detail column: the op name, or the SQL model path.
     pub detail: String,
     /// Terminal status from the authoritative `.json`: `ok` / `failed` /
-    /// `skipped` / `?`.
+    /// [`UP_TO_DATE`] / `skipped` / `?`.
     pub status: &'static str,
     /// The latest live state folded from the `.jsonl` stream, when running
     /// (`None` once the row is only the terminal `.json` state).
@@ -73,7 +74,7 @@ impl StepsSheet {
                         .clone()
                         .or_else(|| s.sql_text.as_ref().map(|_| "sql".to_string()))
                         .unwrap_or_default(),
-                    status: step_state_label(s.state),
+                    status: step_state_label(s.state, s.skip_reason_kind()),
                     live_state: s.live_state.clone(),
                     skip_reason: s.skip_reason.clone(),
                     gate: s.gate,
@@ -157,13 +158,26 @@ fn step_kind_label(kind: crate::contract::StepKind) -> &'static str {
     }
 }
 
+/// The word for a step the runner left un-run because its table is already
+/// current: a skip whose typed reason proves the table fresh
+/// ([`SkipReason::proves_fresh`]).
+///
+/// A step opened again is previewed, which makes its table, and the next run
+/// finds the step unchanged and skips it. Calling that `skipped` read as "this
+/// step did not happen" beside a grid showing its rows, so a proven skip says
+/// what it means. It is still not `ok`: the step did not run this time. A skip
+/// whose reason proves nothing keeps the word `skipped`.
+pub const UP_TO_DATE: &str = "up to date";
+
 /// Status label for the grid's `status` column — the honesty stays plain:
-/// `skipped` is never `ok`.
-fn step_state_label(state: crate::contract::StepState) -> &'static str {
+/// a skip is never `ok`, and only a skip the runner proved current reads
+/// [`UP_TO_DATE`].
+fn step_state_label(state: crate::contract::StepState, skip: Option<SkipReason>) -> &'static str {
     use crate::contract::StepState;
     match state {
         StepState::Success => "ok",
         StepState::Failed => "failed",
+        StepState::Skipped if skip.is_some_and(SkipReason::proves_fresh) => UP_TO_DATE,
         StepState::Skipped => "skipped",
         StepState::Unknown => "?",
     }
@@ -210,12 +224,24 @@ mod tests {
 
     #[test]
     fn steps_sheet_surfaces_per_step_status_and_skip_reason() {
-        // The per-step run status finally shows: fetch ok, load skipped (never
-        // shown as ok), with the typed skip reason.
+        // The per-step run status finally shows: fetch ok, load skipped as
+        // current (never shown as ok), with the typed skip reason.
         let sheet = StepsSheet::from_view(&view());
         assert_eq!(sheet.rows()[0].status, "ok");
-        assert_eq!(sheet.rows()[1].status, "skipped");
+        assert_eq!(sheet.rows()[1].status, UP_TO_DATE);
         assert_eq!(sheet.rows()[1].skip_reason.as_deref(), Some("hash_clean"));
+    }
+
+    #[test]
+    fn a_skip_whose_reason_proves_nothing_still_reads_skipped() {
+        let mut view = view();
+        for reason in [Some("gated_off"), None] {
+            if let Some(step) = view.steps.get_mut("load") {
+                step.skip_reason = reason.map(str::to_string);
+            }
+            let sheet = StepsSheet::from_view(&view);
+            assert_eq!(sheet.rows()[1].status, "skipped", "reason {reason:?}");
+        }
     }
 
     #[test]
