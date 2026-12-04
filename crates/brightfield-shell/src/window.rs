@@ -9235,10 +9235,19 @@ impl MeridianApp {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
                         // The door draws no document, so its navigator stub
-                        // has no selection to say — the bare square, as
-                        // before.
-                        door_strip =
-                            Some(chrome::rail_stub(ui, ui.max_rect(), collapse, mode, None));
+                        // has no selection to mark and no dot, but it still
+                        // names the rail it hides, with the word its open
+                        // strip reads.
+                        door_strip = Some(chrome::rail_stub(
+                            ui,
+                            ui.max_rect(),
+                            collapse,
+                            mode,
+                            Some(chrome::StubLabel {
+                                name: NAVIGATOR_DOOR_NAME.to_string(),
+                                selection: None,
+                            }),
+                        ));
                         return;
                     }
                     ui.set_min_width(ui.available_width());
@@ -9344,8 +9353,18 @@ impl MeridianApp {
                 .show(ui, |ui| {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
-                        rail_strip =
-                            Some(chrome::rail_stub(ui, ui.max_rect(), collapse, mode, None));
+                        // Named with the word the open strip reads, as the
+                        // dock's navigator stub is.
+                        rail_strip = Some(chrome::rail_stub(
+                            ui,
+                            ui.max_rect(),
+                            collapse,
+                            mode,
+                            Some(chrome::StubLabel {
+                                name: "Protocol".to_string(),
+                                selection: None,
+                            }),
+                        ));
                         return;
                     }
                     ui.set_min_width(ui.available_width());
@@ -9535,6 +9554,10 @@ impl MeridianApp {
             };
             let ledger_labels = self.pane_titles(ledger_panes);
             let navigator_labels = self.pane_titles(navigator_panes);
+            let navigator_stub_name = navigator_labels
+                .first()
+                .cloned()
+                .unwrap_or_else(|| NAVIGATOR_DOOR_NAME.to_string());
             let inspector_labels = self.pane_titles(inspector_panes);
             // The inspector's sections, chosen from what the window holds and
             // read here, before the borrows below take the documents apart.
@@ -9957,15 +9980,21 @@ impl MeridianApp {
                 .show(ui, |ui| {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
-                        // A side rail collapses along its width, so what is left
-                        // is that measure of *width* — a stub with room for the
-                        // control that reopens it and none for a name. That is
-                        // still true here, and only here: the frames that
-                        // shaped this rail draw it open, so this stub passes no
-                        // label and stays bare. The inspector's own stub below
-                        // takes one.
-                        navigator_strip =
-                            Some(chrome::rail_stub(ui, ui.max_rect(), collapse, mode, None));
+                        // The stub names the rail it hides, with the title its
+                        // open strip reads, so a collapsed navigator does not
+                        // read as empty space. It marks no selection: the
+                        // spine's selected row is the canvas's own, and the
+                        // canvas already shows it.
+                        navigator_strip = Some(chrome::rail_stub(
+                            ui,
+                            ui.max_rect(),
+                            collapse,
+                            mode,
+                            Some(chrome::StubLabel {
+                                name: navigator_stub_name.clone(),
+                                selection: None,
+                            }),
+                        ));
                         return;
                     }
                     ui.set_min_width(ui.available_width());

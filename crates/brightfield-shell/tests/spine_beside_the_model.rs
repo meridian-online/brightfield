@@ -476,6 +476,23 @@ fn a_collapsed_navigator_beside_the_model_records_no_rows() {
         win.app.spine_rows().is_empty(),
         "rows beside a collapsed rail"
     );
+    let stub = win
+        .app
+        .region_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("the collapsed rail drew its stub");
+    let label = win
+        .app
+        .rail_stub_label_rect(arrangement::NAVIGATOR_RAIL)
+        .expect("the stub beside the model names the rail it hides");
+    assert!(
+        stub.contains(label.min),
+        "the stub's label at {label:?} is outside the stub {stub:?}"
+    );
+    assert_eq!(
+        win.app.rail_stub_dot(arrangement::NAVIGATOR_RAIL),
+        None,
+        "the navigator stub marks no selection"
+    );
     assert!(win.app.region_rect(arrangement::CANVAS).is_some());
     let toggle = win
         .app
