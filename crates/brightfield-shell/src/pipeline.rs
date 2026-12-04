@@ -883,6 +883,12 @@ impl IntervalControl {
 pub struct Composed {
     /// The single composited Vello scene (all plots placed on the page plane).
     pub scene: Scene,
+    /// [`Self::scene`] before the overlays a live dashboard draws over it (the
+    /// dense regions and the committed selections), when a live dashboard
+    /// composed it. [`LiveDashboard::reink`] draws the overlays again over a
+    /// copy of it, so a region answer that lands changes the page without the
+    /// marks being queried and composed again.
+    pub(crate) bare: Option<Scene>,
     /// Dashboard width in logical pixels.
     pub width: u32,
     /// Dashboard height in logical pixels.
@@ -1050,6 +1056,7 @@ impl Composed {
     pub fn empty() -> Self {
         Self {
             scene: Scene::new(),
+            bare: None,
             width: 0,
             height: 0,
             title: None,
@@ -1488,6 +1495,9 @@ pub struct LiveDashboard {
     /// has to carry it too, and a parameter the gesture path could forget is a
     /// dashboard that reverts to light on the first brush.
     mode: Mode,
+    /// How many pages [`LiveDashboard::present`] has composed, for
+    /// [`LiveDashboard::composes`].
+    composes: usize,
     /// The region runs of this dashboard's plots, and their answers, which
     /// [`LiveDashboard::present`] draws. Here rather than on the document so
     /// that every re-present draws them, and a dashboard rebuilt from a new
@@ -1633,6 +1643,7 @@ impl LiveDashboard {
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
                 mode: Mode::Light,
+                composes: 0,
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
@@ -1719,6 +1730,7 @@ impl LiveDashboard {
                 viewport: Rect::zero(),
                 sample_is_automatic: false,
                 mode: Mode::Light,
+                composes: 0,
                 regions: RegionsWorker::default(),
                 region_columns: Vec::new(),
                 source_columns: indexmap::IndexMap::new(),
@@ -2274,6 +2286,7 @@ impl LiveDashboard {
     ///
     /// As [`compose_spec`] (returns `Err` when nothing renders).
     pub fn present(&mut self) -> Result<Composed, String> {
+        self.composes += 1;
         let (results, facts) = self.execute_for_present();
         // Same reasoning, same seam: a mark that could not be narrowed to the
         // frame has to keep saying so on every repaint, not only the first.
@@ -2325,9 +2338,38 @@ impl LiveDashboard {
         // rows (before a parameter moved) is not drawn over these.
         self.regions
             .note_shown(self.coordinator.session(), &self.spec, &composed.plots);
-        ink_regions(&mut composed, &self.regions, self.coordinator.session());
-        ink_committed_selections(&mut composed, self.coordinator.session());
+        composed.bare = Some(composed.scene.clone());
+        self.ink_overlays(&mut composed);
         Ok(composed)
+    }
+
+    /// Draw the overlays again over `composed`, a page this dashboard composed:
+    /// its scene becomes its bare scene with the dense regions and committed
+    /// selections inked over it as they stand now. No mark is queried and
+    /// nothing is laid out again, so this is what a region answer that lands
+    /// costs the window's thread, in place of a whole [`Self::present`].
+    ///
+    /// The rows each plot was drawn over are left as [`Self::present`] noted
+    /// them, since the page is still that page: an answer found over other
+    /// rows is still not drawn over it.
+    ///
+    /// False, with `composed` unchanged, when it carries no bare scene (it was
+    /// not composed by a live dashboard), and the caller presents instead.
+    pub fn reink(&self, composed: &mut Composed) -> bool {
+        let Some(bare) = composed.bare.as_ref() else {
+            return false;
+        };
+        composed.scene = bare.clone();
+        self.ink_overlays(composed);
+        true
+    }
+
+    /// The overlays [`Self::present`] and [`Self::reink`] draw over the bare
+    /// page, in the one order both keep: the regions, then the committed
+    /// selections over them.
+    fn ink_overlays(&self, composed: &mut Composed) {
+        ink_regions(composed, &self.regions, self.coordinator.session());
+        ink_committed_selections(composed, self.coordinator.session());
     }
 
     /// Read `name` once into a session-scoped table and point the view at it,
@@ -2776,6 +2818,15 @@ impl LiveDashboard {
     #[must_use]
     pub fn executes(&self) -> usize {
         self.coordinator.session().duckdb_execute_count()
+    }
+
+    /// How many pages [`Self::present`] has composed. A frame that changes
+    /// only an overlay ([`Self::reink`]) composes none, and a test reads this
+    /// around such a frame to hold it to that: [`Self::executes`] cannot tell,
+    /// since a whole compose is served from the session's cache.
+    #[must_use]
+    pub const fn composes(&self) -> usize {
+        self.composes
     }
 
     /// How many distinct SQL strings the session's renderer-side cache holds.
@@ -4513,6 +4564,7 @@ fn compose_from_results_with_layout(
     let title = spec.meta.as_ref().and_then(|m| m.title.clone());
     Ok(Composed {
         scene,
+        bare: None,
         width,
         height,
         title,
