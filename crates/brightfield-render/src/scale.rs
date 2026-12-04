@@ -1195,6 +1195,30 @@ pub struct ScaleSet {
     projection: Option<crate::mark::Projection>,
     geo_extent: Option<crate::mark::GeoExtent>,
     navigated: bool,
+    hex_lattice: Option<HexLattice>,
+}
+
+/// The hexagon lattice a hexbin layer binned its rows on, in DATA units: the
+/// extent the lowerer binned over and the constant hex half-extents it emitted.
+///
+/// Recorded by the hexbin over a navigated frame, where the plot's domains are
+/// the frame the reader chose rather than the hexbin's widened extent, so a
+/// sibling hexgrid cannot recover the lattice from the domains and reads it
+/// from here instead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HexLattice {
+    /// The binned x extent's low end.
+    pub x_min: f64,
+    /// The binned x extent's high end.
+    pub x_max: f64,
+    /// The binned y extent's low end.
+    pub y_min: f64,
+    /// The binned y extent's high end.
+    pub y_max: f64,
+    /// A hex's half-width in x units.
+    pub half_width: f64,
+    /// A hex's half-height in y units.
+    pub half_height: f64,
 }
 
 impl ScaleSet {
@@ -1213,6 +1237,18 @@ impl ScaleSet {
         self.navigated = true;
     }
 
+    /// The lattice a hexbin layer on this plot binned on, when it recorded one
+    /// ([`HexLattice`]).
+    #[must_use]
+    pub fn hex_lattice(&self) -> Option<HexLattice> {
+        self.hex_lattice
+    }
+
+    /// Record the lattice a hexbin layer binned on ([`Self::hex_lattice`]).
+    pub fn set_hex_lattice(&mut self, lattice: HexLattice) {
+        self.hex_lattice = Some(lattice);
+    }
+
     /// Create an empty scale set on the light canvas.
     pub fn new() -> Self {
         Self::default()
@@ -1227,6 +1263,7 @@ impl ScaleSet {
             projection: None,
             geo_extent: None,
             navigated: false,
+            hex_lattice: None,
         }
     }
 
@@ -1324,6 +1361,11 @@ pub fn anchor_scales(launch: &ScaleSet, fresh: ScaleSet) -> ScaleSet {
             projection,
             launch.geo_extent().or_else(|| fresh.geo_extent()),
         );
+    }
+    // The lattice is the current batch's, so the fresh set's: a hexgrid over a
+    // navigated hexbin draws on the lattice the hexbin is drawn on now.
+    if let Some(lattice) = fresh.hex_lattice() {
+        anchored.set_hex_lattice(lattice);
     }
     for &ch in Channel::all() {
         let scale = match (launch.get(ch), fresh.get(ch)) {
