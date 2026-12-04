@@ -454,7 +454,7 @@ fn a_pick_during_a_run_is_refused_and_writes_nothing() {
     assert!(
         win.drawn
             .iter()
-            .any(|(_, text)| text.contains("A run is writing into the Protocol's folder")),
+            .any(|(_, text)| text.contains("A run is still going")),
         "the refusal is not said"
     );
     assert!(

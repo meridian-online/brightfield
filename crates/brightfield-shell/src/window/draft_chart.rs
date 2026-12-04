@@ -276,8 +276,7 @@ impl MeridianApp {
         if self.run_outstanding() {
             self.toasts.push(Toast::new(
                 Severity::Info,
-                "A run is writing into the Protocol's folder. Pick the map once it finishes."
-                    .to_string(),
+                "A run is still going. Pick the map once it finishes.".to_string(),
             ));
             return false;
         }
