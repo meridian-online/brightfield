@@ -18979,13 +18979,16 @@ impl MeridianApp {
 
     /// Raise the one banner a failed open leaves.
     fn say_open_failed(&mut self, ctx: &egui::Context, chosen: &str, reason: String) {
-        self.say_open_failed_titled(ctx, chosen, reason, "Could not open that data file");
+        let kind = crate::telemetry::events::FileOpenFailureKind::classify_message(&reason);
+        self.say_open_failed_titled(ctx, chosen, reason, "Could not open that data file", kind);
     }
 
     /// [`Self::say_open_failed`] for a Protocol of the analyst's own files, headed as a Protocol
     /// rather than a data file. A refusal in the reason is said in one sentence naming the path,
-    /// in place of the engine's output.
+    /// in place of the engine's output. The failure is classed from the engine's own words, which
+    /// that sentence does not carry.
     fn say_protocol_open_failed(&mut self, ctx: &egui::Context, chosen: &str, reason: String) {
+        let kind = crate::telemetry::events::FileOpenFailureKind::classify_message(&reason);
         let reason = match crate::refusal::refusal_in_engine_text(&reason) {
             Some(path) => crate::refusal::Refusal {
                 path,
@@ -18994,7 +18997,7 @@ impl MeridianApp {
             .sentence(),
             None => reason,
         };
-        self.say_open_failed_titled(ctx, chosen, reason, "Could not open that Protocol");
+        self.say_open_failed_titled(ctx, chosen, reason, "Could not open that Protocol", kind);
     }
 
     fn say_open_failed_titled(
@@ -19003,6 +19006,7 @@ impl MeridianApp {
         chosen: &str,
         reason: String,
         title: &str,
+        failure_kind: crate::telemetry::events::FileOpenFailureKind,
     ) {
         self.telemetry_open_how = crate::telemetry::events::OpenHow::Finder;
         self.telemetry
@@ -19010,9 +19014,7 @@ impl MeridianApp {
                 format: crate::telemetry::events::FileFormat::from_path(std::path::Path::new(
                     chosen,
                 )),
-                failure_kind: crate::telemetry::events::FileOpenFailureKind::classify_message(
-                    &reason,
-                ),
+                failure_kind,
             });
         eprintln!("could not open {chosen}: {reason}");
         self.notifications.raise(
