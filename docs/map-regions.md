@@ -134,6 +134,5 @@ Other rough edges:
 
 - The California Housing point map finds two regions, Los Angeles and the Bay Area, and names neither: no text column passes, and no number's interquartile range stands clear of the rest of the view's.
 - A text term held by half of every region's rows would name them all alike; there is no lift test for text as there is for categories. The baselines would show it.
-- On the earthquake panel, the hexbin layer pins the map's frame through a zoom, an existing bug separate from regions. The zoomed baseline therefore takes its map without the hexbin layer, as the overlay tests do; regions follow the drawn extent either way.
 - A genuine cluster under 1% of the view's mass is unmarked until zoomed into.
 - A plot whose brush and regions layer read different columns has regions but no click.

@@ -81,21 +81,6 @@ fn earthquake_spec() -> String {
     format!("data:\n  earthquakes:\n    query: |\n{select}  countries:\n    query: {countries:?}\n{panel}")
 }
 
-/// The panel with the map's hexbin layer taken out, so the map's frame follows
-/// a zoom. (The hexbin layer holds the drawn axes at its lattice's extent, as
-/// `tests/regions_overlay.rs` notes.) The weekly bars are then the third
-/// layer.
-fn earthquake_spec_without_hexbin() -> String {
-    let spec = earthquake_spec();
-    let start = spec
-        .find("      - mark: hexbin\n")
-        .expect("the hexbin layer");
-    let end = start + spec[start..].find("binWidth: 14\n").expect("its last line") + 13;
-    let mut out = spec[..start].to_string();
-    out.push_str(&spec[end..]);
-    out
-}
-
 /// The panel's map alone, its dot layer over the start's Parquet, with the
 /// given gesture lines (empty for none).
 fn earthquake_scatter(select: &str) -> String {
@@ -515,13 +500,10 @@ fn an_axis_row_change_or_its_undo_drops_a_held_region_selection() {
 
 #[test]
 fn a_held_region_keeps_its_cells_after_a_zoom() {
-    let mut live = Live::open("zoom", &earthquake_spec_without_hexbin());
-    // Without the hexbin layer the weekly bars are the third layer, after the
-    // countries and the dots.
-    let bars = 2;
+    let mut live = Live::open("zoom", &earthquake_spec());
     live.click(live.region_point(0, 0));
     let held = live.held().expect("the click selected the region");
-    let selected = live.selected_total(bars);
+    let selected = live.selected_total(WEEKLY_BARS);
     assert!(selected.is_some_and(|n| n > 0.0));
     assert_eq!(live.emphasised(), Some(0));
     let before = live
@@ -552,7 +534,7 @@ fn a_held_region_keeps_its_cells_after_a_zoom() {
         "the selection keeps the cells it was made with"
     );
     assert_eq!(
-        live.selected_total(bars),
+        live.selected_total(WEEKLY_BARS),
         selected,
         "so it keeps the same rows"
     );

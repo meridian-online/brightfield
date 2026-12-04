@@ -77,32 +77,6 @@ fn earthquake_panel() -> String {
     format!("data:\n  earthquakes:\n    query: |\n{select}  countries:\n    query: {countries:?}\n{panel}")
 }
 
-/// The panel's hexbin layer on the map, as the panel writes it.
-const HEXBIN_LAYER: &str = "      - mark: hexbin
-        data: { from: earthquakes, filterBy: $sel }
-        x: longitude
-        y: latitude
-        fill: { count: }
-        binWidth: 14
-";
-
-/// The panel with its map's hexbin layer taken out, for the zoomed table.
-///
-/// A zoom on the whole panel does not move the map's drawn axes: the hexbin
-/// layer holds them at its lattice's full extent, and the regions are found
-/// over the extent the plot is drawn at, so the zoomed table would be the wide
-/// one again. Without the hexbin layer the map's axes follow the zoom, and the
-/// table is of the view a reader zoomed to. The grey dot layer the regions
-/// describe, its axis titles and the rest of the panel are unchanged.
-fn earthquake_panel_without_hexbin() -> String {
-    let panel = earthquake_panel();
-    assert!(
-        panel.contains(HEXBIN_LAYER),
-        "the panel's hexbin layer is not written as this test expects"
-    );
-    panel.replacen(HEXBIN_LAYER, "", 1)
-}
-
 /// Palmer Penguins as a scatter of bill length against bill depth, over the
 /// start's own model step (`models/02_penguins.sql`), which reads the CSV's
 /// `NA` as a missing value so the two columns are numbers.
@@ -159,7 +133,7 @@ fn earthquake_wide_job() -> RegionJob {
 /// Japan's north, reached as a reader reaches it: a navigation that settles
 /// and re-queries.
 fn earthquake_zoomed_job() -> RegionJob {
-    let spec = earthquake_panel_without_hexbin();
+    let spec = earthquake_panel();
     let mut doc = doc_over(&spec);
     let plot = region_plot(&doc, &spec);
     let outcome = NavOutcome {
@@ -552,7 +526,7 @@ fn region_names_match_with_finetype() {
         ),
         (
             "earthquakes_zoomed",
-            earthquake_panel_without_hexbin(),
+            earthquake_panel(),
             earthquake_zoomed_job(),
         ),
         ("penguins_bills", penguins_scatter(), penguins_job()),

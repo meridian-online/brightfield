@@ -3738,9 +3738,15 @@ impl MarkRenderer for HexbinRenderer {
         // clip on the outermost edge hex; bins represent data inside the raw
         // extent, so that is honest. Falls back to the centre-column span only
         // when the raw-extent columns are absent (a non-hexbin batch).
+        //
+        // A navigated plot is the exception: once a pan or zoom has installed
+        // the frame the reader chose, the scene re-runs this pass over that
+        // frame, and widening to the lattice here would union the whole
+        // table's extent back in, so the plot would not move on screen. The
+        // frame is left as navigated; only the fill ramp below is built.
         let first = |c| column_as_f64(batch, c).and_then(|v| v.into_iter().flatten().next());
-        let dx = first(HEX_DX_COL);
-        let dy = first(HEX_DY_COL);
+        let dx = first(HEX_DX_COL).filter(|_| !scales.navigated());
+        let dy = first(HEX_DY_COL).filter(|_| !scales.navigated());
         for (channel, range, half, lo_col, hi_col) in [
             (Channel::X, x_range, dx, HEX_X0_COL, HEX_X1_COL),
             (Channel::Y, y_range, dy, HEX_Y0_COL, HEX_Y1_COL),
@@ -8443,6 +8449,48 @@ mod tests {
             Scale::Sequential { domain_min, .. } => assert!((domain_min - (-5.0)).abs() < 1e-9),
             other => panic!("expected Sequential fill, got {other:?}"),
         }
+    }
+
+    /// Over a navigated frame the hexbin leaves the positional domains as the
+    /// reader zoomed them, rather than widening them back out to its lattice,
+    /// and still builds its fill ramp.
+    #[test]
+    fn augment_scales_keeps_a_navigated_frame() {
+        let batch = hexbin_batch(DENSITY_COUNT_COL, vec![1.0, 100.0]);
+        let cm = hexbin_cm(DENSITY_COUNT_COL);
+        let mut scales = ScaleSet::new();
+        for channel in [Channel::X, Channel::Y] {
+            scales.insert(
+                channel,
+                Scale::Linear {
+                    domain_min: 3.0,
+                    domain_max: 5.0,
+                    range_start: 0.0,
+                    range_end: 100.0,
+                },
+            );
+        }
+        scales.set_navigated();
+        HexbinRenderer::default().augment_scales(
+            &mut scales,
+            &batch,
+            &cm,
+            (0.0, 100.0),
+            (0.0, 100.0),
+        );
+        for channel in [Channel::X, Channel::Y] {
+            let scale = scales.get(channel).unwrap();
+            assert_eq!(
+                (scale.domain_min(), scale.domain_max()),
+                (Some(3.0), Some(5.0)),
+                "{channel:?} kept the navigated frame"
+            );
+        }
+        assert_eq!(
+            scales.get(Channel::Fill).and_then(Scale::domain_max),
+            Some(100.0),
+            "the fill ramp is still built"
+        );
     }
 
     /// augment_scales MERGES the Fill scale — a sibling's categorical
