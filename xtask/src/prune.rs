@@ -5,8 +5,10 @@
 //! once per lane. The tree's own crates gain
 //! nothing from it: each run checks out a new worktree, whose files all carry
 //! new modification times, so cargo rebuilds every path package, and with it
-//! every crate built on one (the vendored packages the tree patches in by
-//! path, and the third-party crates that depend on them). With incremental
+//! every crate built on one. The vendored libduckdb-sys is the exception:
+//! `duckdb_times` gives its files the time of the lane's last build of the
+//! same files, so it and the crates built on it are reused (see [`REUSED`]).
+//! With incremental
 //! compilation on, each such rebuild left the previous build's object files
 //! in `deps`, named by codegen unit, and cargo never removes them; on macOS
 //! they are kept beside each binary for debug info. The incremental directory
@@ -34,9 +36,19 @@ pub struct Workspace {
     crates: BTreeSet<String>,
 }
 
+/// Path packages whose artifacts a later run reuses, so the prune keeps them:
+/// the vendored libduckdb-sys, whose files `duckdb_times::settle` gives back
+/// the time of the lane's last build of the same files. With incremental
+/// compilation off, a rebuild of one writes its artifacts over the last
+/// build's, under the same names, so keeping them adds nothing to the
+/// directory but the one build. The crates built on it (`duckdb`, `arcform`,
+/// `dovetail` and the rest) are kept too, unless they reach another path package.
+const REUSED: &[&str] = &["libduckdb-sys"];
+
 /// The tree's names from `cargo metadata` output with its dependencies: the
-/// packages with no `source`, which are those at a local path, and every
-/// package whose resolved dependencies reach one, directly or through others.
+/// packages with no `source`, which are those at a local path, but for those
+/// [`REUSED`] names, and every package whose resolved dependencies reach one,
+/// directly or through others.
 pub fn workspace_from_metadata(metadata_json: &str) -> Result<Workspace, String> {
     let metadata: serde_json::Value = serde_json::from_str(metadata_json)
         .map_err(|e| format!("cargo metadata did not print JSON: {e}"))?;
@@ -50,6 +62,11 @@ pub fn workspace_from_metadata(metadata_json: &str) -> Result<Workspace, String>
     let mut own: BTreeSet<String> = packages
         .iter()
         .filter(|package| package["source"].is_null())
+        .filter(|package| {
+            !package["name"]
+                .as_str()
+                .is_some_and(|name| REUSED.contains(&name))
+        })
         .filter_map(id)
         .collect();
     loop {
@@ -366,33 +383,17 @@ mod tests {
     }
 
     #[test]
-    fn the_names_are_the_path_packages_and_every_crate_built_on_one() {
+    fn the_names_are_the_path_packages_but_libduckdb_sys_and_every_crate_built_on_one() {
         let workspace = workspace_from_metadata(&metadata()).unwrap();
         assert_eq!(
             workspace.packages,
-            [
-                "arcform",
-                "brightfield-spec",
-                "duckdb",
-                "libduckdb-sys",
-                "xtask"
-            ]
-            .map(String::from)
-            .into()
+            ["brightfield-spec", "xtask"].map(String::from).into()
         );
         assert_eq!(
             workspace.crates,
-            [
-                "arcform",
-                "brightfield_spec",
-                "build_script_build",
-                "duckdb",
-                "gallery_gate",
-                "libduckdb_sys",
-                "xtask"
-            ]
-            .map(String::from)
-            .into()
+            ["brightfield_spec", "gallery_gate", "xtask"]
+                .map(String::from)
+                .into()
         );
         assert!(workspace_from_metadata(r#"{"packages":[],"resolve":{"nodes":[]}}"#).is_err());
         assert!(workspace_from_metadata(r#"{"packages":[]}"#).is_err());
@@ -435,10 +436,6 @@ mod tests {
             format!("debug/deps/gallery_gate-{ours}.dSYM/Contents/Info.plist"),
             format!("debug/.fingerprint/brightfield-spec-{ours}/lib-brightfield_spec"),
             format!("debug/build/brightfield-spec-{ours}/output"),
-            format!("debug/build/libduckdb-sys-{ours}/out/libduckdb.a"),
-            format!("debug/deps/liblibduckdb_sys-{ours}.rlib"),
-            format!("debug/deps/libduckdb-{ours}.rlib"),
-            format!("debug/.fingerprint/arcform-{ours}/lib-arcform"),
             "debug/incremental/brightfield_spec-1abc2def/s-x/dep-graph.bin".to_owned(),
             format!("release/deps/xtask-{ours}"),
             format!("aarch64-apple-darwin/debug/deps/xtask-{ours}"),
@@ -454,6 +451,12 @@ mod tests {
             "debug/xtask".to_owned(),
             "tmp/some-test/scratch".to_owned(),
             format!("doc/brightfield_spec-{ours}"),
+            // The DuckDB build a later run reuses, and the crates built on it.
+            format!("debug/build/libduckdb-sys-{ours}/out/libduckdb.a"),
+            format!("debug/.fingerprint/libduckdb-sys-{ours}/lib-libduckdb_sys"),
+            format!("debug/deps/liblibduckdb_sys-{ours}.rlib"),
+            format!("debug/deps/libduckdb-{ours}.rlib"),
+            format!("debug/.fingerprint/arcform-{ours}/lib-arcform"),
         ];
         for path in removed.iter().chain(&kept) {
             touch(&target.join(path), 10);
@@ -468,10 +471,10 @@ mod tests {
             assert!(target.join(path).exists(), "{path} should be kept");
         }
         assert!(pruned.failed.is_empty(), "{:?}", pruned.failed);
-        // The fourteen files, the .dSYM, fingerprint and build directories
-        // each counted once with their contents, and the incremental entry.
-        assert_eq!(pruned.entries, 14);
-        assert_eq!(pruned.bytes, 140);
+        // The ten files, the .dSYM, fingerprint and build directories each
+        // counted once with their contents, and the incremental entry.
+        assert_eq!(pruned.entries, 10);
+        assert_eq!(pruned.bytes, 100);
         assert_eq!(prune(&target, &workspace), Pruned::default());
         fs::remove_dir_all(&target).unwrap();
     }
