@@ -1743,3 +1743,51 @@ fn a_model_protocol_with_an_unreadable_load_step_file_opens_and_names_the_file()
     );
     assert!(refused.starts_with(&expected), "{refused}");
 }
+
+/// A Protocol made from a file whose source the system refuses still fails to open, but under a
+/// heading for a Protocol, with the refusal said in one sentence rather than the engine's output.
+#[cfg(unix)]
+#[test]
+fn a_protocol_whose_source_is_refused_fails_under_a_protocol_heading() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let csv = input("refused-source").join("refused_source.csv");
+    std::fs::write(&csv, "day,reading\n2026-02-01,1\n2026-02-02,2\n").unwrap();
+    let mut win = Window::new();
+    win.open(&csv);
+    let dir = open_dir(&win).unwrap_or_else(|| panic!("the CSV made a Protocol: {}", win.said()));
+
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    std::fs::set_permissions(&csv, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = Restore(csv.clone());
+    if std::fs::read(&csv).is_ok() {
+        return;
+    }
+
+    let mut again = Window::new();
+    again.open(&dir);
+    assert_eq!(
+        open_dir(&again),
+        None,
+        "the Protocol did not open: {}",
+        again.said()
+    );
+    let failed = again
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "Could not open that Protocol")
+        .and_then(|n| n.body.clone())
+        .unwrap_or_else(|| panic!("the open failed under a Protocol heading: {}", again.said()));
+    assert!(
+        failed.starts_with("The system refused ")
+            && failed.contains("so the Protocol could not open"),
+        "{failed}"
+    );
+    assert!(!failed.contains("os error"), "no engine output: {failed}");
+}

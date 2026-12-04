@@ -19066,7 +19066,12 @@ impl MeridianApp {
                     OneSourceOpenKind::Reload => {}
                 }
             }
-            Err(e) => self.say_open_failed(ctx, &dir, e),
+            Err(e) => match kind {
+                OneSourceOpenKind::New => self.say_open_failed(ctx, &dir, e),
+                OneSourceOpenKind::Reopen | OneSourceOpenKind::Reload => {
+                    self.say_protocol_open_failed(ctx, &dir, e);
+                }
+            },
         }
     }
 
@@ -24472,7 +24477,7 @@ impl MeridianApp {
         if let Some(dir) = crate::own_files::own_protocol_dir(std::path::Path::new(path)) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
                 Some(runner) => self.reopen_model_pane(ctx, &dir, runner, telemetry),
-                None => self.say_open_failed(
+                None => self.say_protocol_open_failed(
                     ctx,
                     path,
                     "no runner to run its Protocol with".to_string(),
@@ -24484,7 +24489,7 @@ impl MeridianApp {
         if let Some(dir) = crate::own_files::one_source_protocol_dir(std::path::Path::new(path)) {
             match self.runner.clone().or_else(crate::run::Runner::this_binary) {
                 Some(runner) => self.reopen_one_source(ctx, &dir, &runner, telemetry),
-                None => self.say_open_failed(
+                None => self.say_protocol_open_failed(
                     ctx,
                     path,
                     "no runner to run its Protocol with".to_string(),
