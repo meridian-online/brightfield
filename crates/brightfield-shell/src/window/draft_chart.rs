@@ -379,8 +379,16 @@ impl MeridianApp {
 
     /// **Take back what unsaved maps added**, once no run or open's worker
     /// may write into the folders, saying on a toast what could not be.
-    pub(super) fn take_back_once_runs_land(&mut self) {
-        if self.choropleth_take_backs.is_empty() || self.work_outstanding() {
+    ///
+    /// A worker's thread can wake the window before it reads as finished, so
+    /// while one is waited for the window draws again shortly, as a close
+    /// waiting for one does.
+    pub(super) fn take_back_once_runs_land(&mut self, ctx: &egui::Context) {
+        if self.choropleth_take_backs.is_empty() {
+            return;
+        }
+        if self.work_outstanding() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
         if let Err(e) = self.take_back_now() {
@@ -395,18 +403,41 @@ impl MeridianApp {
             return Err("Brightfield has no arc to remove the steps with".to_string());
         };
         let mut failed = Vec::new();
+        let open = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .map(|source| source.dir.clone());
+        let mut shown = false;
         // Newest first: a later map's join reads the countries an earlier one
         // added.
         for (dir, written) in waiting.into_iter().rev() {
-            if let Err(e) = crate::boundaries::undo(&runner, &dir, &written) {
-                failed.push(e);
+            match crate::boundaries::undo(&runner, &dir, &written) {
+                Ok(()) => shown |= open.as_ref() == Some(&dir) && self.shows_any(&written.steps),
+                Err(e) => failed.push(e),
             }
+        }
+        // A run that landed since the pick read the steps in from the folder:
+        // the window reads the Protocol again, so it no longer shows them.
+        if shown {
+            self.adopt_saved_protocol();
         }
         if failed.is_empty() {
             Ok(())
         } else {
             Err(failed.join("; "))
         }
+    }
+
+    /// Whether the window's Protocol shows a table one of `steps` makes.
+    fn shows_any(&self, steps: &[String]) -> bool {
+        self.protocol
+            .doc
+            .model
+            .tables()
+            .iter()
+            .any(|(_, label, _)| steps.contains(label))
     }
 
     /// Say on a toast that an unsaved map's countries stayed in the Protocol.

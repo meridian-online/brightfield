@@ -4507,8 +4507,8 @@ pub struct MeridianApp {
     /// does not end under a Protocol half made or a run half done ([`Self::work_outstanding`]).
     open_writers: Vec<std::thread::JoinHandle<()>>,
     /// What unsaved maps added to their Protocols and must give back once the
-    /// runs writing into those folders land: a draft that went while a run
-    /// wrote into its folder leaves the folder alone until then.
+    /// runs and open workers that may write into those folders finish: a draft
+    /// that went while one did leaves the folder alone until then.
     choropleth_take_backs: Vec<(PathBuf, crate::boundaries::Written)>,
     /// Whether the close question for a quit was answered Close without saving after it said the
     /// work could not be kept: the analyst chose to lose it, so a close during that quit's run
@@ -8798,7 +8798,7 @@ impl MeridianApp {
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
         // A close that waited for those runs, now they have landed.
-        self.take_back_once_runs_land();
+        self.take_back_once_runs_land(&ctx);
         self.close_when_runs_land(&ctx);
         // A Protocol's panel tiles, when its newest run is not the one they
         // were drawn from: for the reason a finished run lands here.
@@ -16451,7 +16451,9 @@ impl MeridianApp {
         if !self.choropleth_take_backs.is_empty() {
             eprintln!(
                 "{}",
-                draft_chart::choropleth_kept_sentence("a run was still writing into the folder")
+                draft_chart::choropleth_kept_sentence(
+                    "a run or an open was still writing into the folder"
+                )
             );
         }
         self.allow_close();

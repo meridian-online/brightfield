@@ -431,6 +431,18 @@ fn a_map_left_during_a_run_takes_its_countries_back_once_the_run_lands() {
         "the unsaved map's steps stayed once the run landed: {left:?} {}",
         win.said()
     );
+    let shown: Vec<String> = win
+        .app
+        .protocol_model()
+        .tables()
+        .into_iter()
+        .map(|(_, label, _)| label)
+        .collect();
+    assert!(
+        !shown.iter().any(|t| t == &join || t == "countries"),
+        "the window still shows the taken-back steps: {shown:?} {}",
+        win.said()
+    );
 }
 
 /// A pick while a run writes into the folder is refused and writes nothing;
