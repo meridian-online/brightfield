@@ -618,3 +618,82 @@ fn an_untouched_draft_over_a_moved_node_stays_when_its_rows_are_read_again() {
         Some(BANDS)
     );
 }
+
+/// What the grid's header band says of `column`: its rows and minimum.
+fn band(win: &scenes::Window, column: &str) -> (u64, String) {
+    let facts = win.app.chart_doc().grid_band_facts();
+    let column = facts.get(column).expect("the band describes the column");
+    (column.rows, column.min.clone().expect("a minimum"))
+}
+
+/// Frames until the grid's band has measured the rows its `where` keeps.
+fn await_band(win: &mut scenes::Window) {
+    let started = std::time::Instant::now();
+    while win.app.grid_rows_profile_under_way()
+        || (win.app.chart_doc().grid_view().condition.is_some()
+            && win.app.chart_doc().grid_band_condition().is_none())
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the band's read of the filtered rows did not finish: {}",
+            win.said()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run(vec![Vec::new()]);
+    }
+    win.settle();
+}
+
+/// **After a move, the header band follows the grid's `where` over the
+/// moved-to node's rows**: the condition is measured over the copy of that
+/// node's rows the grid reads, not the file the Protocol opened, and with the
+/// condition gone the band describes the node's whole table again.
+#[test]
+fn the_header_band_follows_a_where_after_a_move() {
+    let mut win = open("band", &[]);
+    click_grid_under(&mut win, "price_bands");
+    win.settle();
+    assert_eq!(
+        win.app.protocol_model().table().map(String::as_str),
+        Some(BANDS),
+        "the window did not move to the second table: {}",
+        win.said()
+    );
+    assert_eq!(band(&win, "total"), (2, "7001".to_string()));
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("total > 7001".to_string()),
+            order: None,
+        });
+    await_band(&mut win);
+    assert_eq!(
+        win.app.chart_doc().grid_band_condition(),
+        Some("total > 7001"),
+        "the band was not measured under the condition after the move: {}",
+        win.said()
+    );
+    assert_eq!(
+        band(&win, "total"),
+        (1, "7002".to_string()),
+        "the band counts the moved-to node's rows the condition keeps"
+    );
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .grid_band_facts()
+            .get("band")
+            .expect("the band column")
+            .rows,
+        1,
+        "a column the condition does not name is measured over the same rows"
+    );
+
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView::default());
+    win.settle();
+    assert_eq!(win.app.chart_doc().grid_band_condition(), None);
+    assert_eq!(band(&win, "total"), (2, "7001".to_string()));
+}

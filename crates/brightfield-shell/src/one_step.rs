@@ -150,6 +150,10 @@ pub struct ColumnFacts {
     pub rows: u64,
     /// How many of them are null.
     pub nulls: u64,
+    /// How many of the non-null values fail the column's FineType type, as
+    /// [`crate::receipt::invalid_values`] counts them. Zero for a column whose
+    /// values nothing checked.
+    pub invalid: u64,
     /// The column's minimum, rendered by DuckDB. `None` for a type it does not
     /// carry one for.
     pub min: Option<String>,
@@ -1137,6 +1141,7 @@ fn build_facts(
         coordinate: is_coordinate(profile, dashboard),
         rows: profile.non_null.saturating_add(profile.nulls),
         nulls: profile.nulls,
+        invalid: crate::receipt::invalid_values(profile),
         min: profile.min.clone(),
         max: profile.max.clone(),
         moments: profile.moments.clone(),
@@ -1167,6 +1172,7 @@ pub fn facts_of_column(profile: &ColumnProfile) -> ColumnFacts {
         coordinate: false,
         rows: profile.non_null.saturating_add(profile.nulls),
         nulls: profile.nulls,
+        invalid: crate::receipt::invalid_values(profile),
         min: profile.min.clone(),
         max: profile.max.clone(),
         moments: profile.moments.clone(),
@@ -1360,6 +1366,7 @@ mod tests {
             semantic: brightfield_engine::SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         }
     }
@@ -1487,6 +1494,7 @@ mod tests {
             moments: None,
             temporal: None,
             top: None,
+            example: None,
         };
         let facts = facts_of_column(&profile);
         assert_eq!(facts.label, None);

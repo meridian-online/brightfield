@@ -81,10 +81,11 @@ fn range_key(column: &ColumnProfile) -> Option<Key> {
     column.top.as_ref().map(|top| Key::Text(top.to_lowercase()))
 }
 
-/// The share of the column's rows that carry a value; `None` for no rows.
+/// The share of the column's rows that hold a value valid for its FineType
+/// type (see [`crate::receipt::valid_values`]); `None` for no rows.
 fn valid_share(column: &ColumnProfile) -> Option<f64> {
     let rows = column.non_null + column.nulls;
-    (rows > 0).then(|| column.non_null as f64 / rows as f64)
+    (rows > 0).then(|| crate::receipt::valid_values(column) as f64 / rows as f64)
 }
 
 /// Orders by an optional key: a column with no key goes last either way, and
@@ -172,6 +173,7 @@ mod tests {
             semantic: brightfield_engine::SemanticType::NotAsked,
             temporal: None,
             top: None,
+            example: None,
             moments: None,
         }
     }

@@ -57,7 +57,7 @@ fn choose(held: Result<Vec<u32>, String>, cores: usize) -> Share {
 
 /// The slots directory: `MERIDIAN_BUILD_SLOTS_DIR`, else
 /// `~/.cache/meridian/build-slots`, as the shim reads it.
-fn slots_dir() -> Option<PathBuf> {
+pub fn slots_dir() -> Option<PathBuf> {
     std::env::var_os("MERIDIAN_BUILD_SLOTS_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)

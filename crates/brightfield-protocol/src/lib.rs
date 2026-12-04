@@ -82,7 +82,7 @@ pub use nav::{Dir, FoldOutcome, ProtocolNav};
 pub use panel::{
     inspector_for, kind_label, outline_order, outline_rows, InspectorFacts, OutlineRow,
 };
-pub use sheet::{StepRow, StepsSheet};
+pub use sheet::{StepRow, StepsSheet, UP_TO_DATE};
 pub use stream::{fold_stream, StreamReader, StreamState};
 
 /// Build a [`ContractView`] from raw Protocol+Run contract bytes — the default

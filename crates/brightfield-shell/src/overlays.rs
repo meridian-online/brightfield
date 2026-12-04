@@ -117,6 +117,41 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
     crate::share_menu::SHARE,
 ];
 
+/// The chart palette verbs that are the window's own and mean the same over a
+/// chart, a draft, a grid and the graph: the rails, the console and each of
+/// its tabs, the open places, the node's activities and New chart, quick
+/// open, and the Protocol's open, new, rename, untrust, Preferences and Quit.
+/// The Protocol palette lists each of them over the graph, and the window's
+/// `apply` takes each before either document sees it, so it acts from
+/// whichever palette chose it. One whose input is missing here is greyed with
+/// its sentence, as over the graph.
+///
+/// They are apart from [`CHART_PALETTE_VERBS`] for the reason
+/// `PROTOCOL_CHART_VERBS` is: the inspector rail reads that list for the pane
+/// entries it may draw, and these are the window's intercepts, not a pane's.
+const WINDOW_CHART_VERBS: &[&str] = &[
+    crate::window::NAVIGATOR_TOGGLE,
+    crate::window::INSPECTOR_TOGGLE,
+    crate::window::TOGGLE_CONSOLE,
+    "open-run-log",
+    "open-run-quality",
+    "open-chart-versions",
+    brightfield_keys::places::NEXT_PLACE,
+    brightfield_keys::places::PREV_PLACE,
+    brightfield_keys::places::CLOSE_PLACE,
+    brightfield_keys::activity::SHOW_GRID,
+    brightfield_keys::activity::SHOW_CHART,
+    brightfield_keys::activity::RELATE,
+    brightfield_keys::activity::NEW_CHART,
+    crate::window::QUICK_OPEN,
+    crate::window::OPEN_VERB,
+    crate::window::NEW_PROTOCOL,
+    crate::window::RENAME_PROTOCOL,
+    crate::window::UNTRUST_PROTOCOL,
+    crate::window::OPEN_PREFERENCES,
+    crate::window::QUIT,
+];
+
 /// **Whether `text` on the chart palette's query line is a statement** rather
 /// than a search: its first word, after leading whitespace, is `select`,
 /// `with` or `from` in any case, and the text ends there or goes on with a
@@ -136,11 +171,11 @@ pub fn is_statement(text: &str) -> bool {
 }
 
 /// The verbs the chart palette lists, in declaration order — what the
-/// restricted palette is built from. The ribbon's verbs, `split-canvas` and
-/// the early-access door verbs come after the operations', and are apart
-/// from [`CHART_PALETTE_VERBS`] for the reason `PROTOCOL_CHART_VERBS` is: the
-/// inspector rail reads that list for pane entries, and those commands are the
-/// window's own intercepts, not a pane's.
+/// restricted palette is built from. The ribbon's verbs, `split-canvas`, the
+/// early-access door verbs and the window's own come after the operations',
+/// and are apart from [`CHART_PALETTE_VERBS`] for the reason
+/// `PROTOCOL_CHART_VERBS` is: the inspector rail reads that list for pane
+/// entries, and those commands are the window's own intercepts, not a pane's.
 #[must_use]
 pub fn chart_palette_verbs() -> Vec<&'static str> {
     let operations: Vec<&'static str> = crate::operation_ui::built().map(|ui| ui.verb).collect();
@@ -151,6 +186,7 @@ pub fn chart_palette_verbs() -> Vec<&'static str> {
         .chain(&[brightfield_keys::activity::SPLIT_CANVAS])
         .chain(&brightfield_keys::ribbon::RIBBON_VERBS)
         .chain(&crate::share_door::VERBS)
+        .chain(WINDOW_CHART_VERBS)
         .copied()
         .collect()
 }

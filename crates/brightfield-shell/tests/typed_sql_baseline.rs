@@ -1,7 +1,7 @@
 //! **Typed SQL as pixels, in both themes.**
 //!
 //! The palette pair is the statement form over the housing file: the card
-//! with no scrim, standing over the map pane, and the grid previewing the
+//! with no scrim, standing where the palette opened, and the grid previewing the
 //! statement's first page under the preview label. The spine pair is the same
 //! statement kept with Cmd+Enter: its step and table at the foot of the
 //! Protocol with the not-recorded dot, and its table in the grid.
@@ -110,7 +110,6 @@ fn settled(app: &MeridianApp) -> bool {
 #[derive(Default)]
 struct Seen {
     card: Option<egui::Rect>,
-    grid: Option<egui::Rect>,
     unrecorded: bool,
     statement: Option<String>,
 }
@@ -139,7 +138,6 @@ fn capture(mode: Mode, name: &str, keep: bool) -> (image::RgbaImage, Seen) {
         |app| {
             seen = Seen {
                 card: app.typed_card_rect(),
-                grid: app.canvas_panes().pane("grid").map(|p| p.rect),
                 unrecorded: app.spine_rows().iter().any(|r| r.kind == NOT_RECORDED),
                 statement: app.typed_statement().map(str::to_owned),
             };
@@ -167,10 +165,9 @@ fn palette_surface(mode: Mode, name: &str, hosted_pixels: usize) {
         "{name}: the statement form does not hold the statement"
     );
     let card = seen.card.expect("the statement form drew its card");
-    let grid = seen.grid.expect("the canvas drew a grid pane");
     assert!(
-        !card.intersects(grid),
-        "{name}: the card {card:?} stands over the grid {grid:?}"
+        (card.center().x - WINDOW.0 / 2.0).abs() <= 1.0,
+        "{name}: the card {card:?} is not centred across the window, where the palette opened"
     );
     let options = gpu_jitter::options(egui_kittest::SnapshotOptions::default(), hosted_pixels);
     egui_kittest::image_snapshot_options(&image, name, &options);

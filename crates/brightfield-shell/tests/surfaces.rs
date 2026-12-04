@@ -1501,6 +1501,25 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          It is shown through ModalLayer on the default rung, so its scrim and width \
          are the layer's; what it has is no baseline of its own",
     ),
+    (
+        "bf-overlay-which-chart",
+        "the Which chart sheet, raised by Chart over a table that several charts \
+         or dashboards read. It opens only over a Protocol folder whose `charts/` \
+         or `dashboards/` hold a reader of that table beside its generated \
+         dashboard, while an OverlayCase presses a key over a booted chart or \
+         contract fixture with no Protocol folder behind it. Its behaviour is \
+         which_chart.rs's. It is shown through ModalLayer, so its scrim and width \
+         are the layer's; what it has is no baseline of its own",
+    ),
+    (
+        "bf-overlay-rename-chart",
+        "the Rename chart name field, opened by ⇧F2. It opens only over a draft \
+         or a saved chart or dashboard file of a Protocol folder, other than the \
+         table's own generated dashboard, while an OverlayCase presses a key over \
+         a booted chart or contract fixture with no Protocol folder behind it. \
+         Its behaviour is rename_chart.rs's. It is shown through ModalLayer, so \
+         its scrim and width are the layer's; what it has is no baseline of its own",
+    ),
 ];
 
 /// [`OVERLAY_CASES`] plus [`UNCHECKED_MODALS`] account for the
@@ -1537,20 +1556,46 @@ fn every_modal_layer_the_shell_shows_is_covered() {
             let source = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
             for (i, m) in source.match_indices("ModalLayer::show(") {
+                // The id salt is the call's second argument: a string literal,
+                // or the name of a `&str` const this file declares.
                 let rest = &source[i + m.len()..];
-                let open = rest.find('"').unwrap_or_else(|| {
-                    panic!(
-                        "{}: a ModalLayer::show with no id-salt literal — \
-                         this scan reads the salt to name the layer",
-                        path.display()
-                    )
-                });
-                let close = open
-                    + 1
-                    + rest[open + 1..]
-                        .find('"')
-                        .expect("an unterminated id-salt literal");
-                shown.insert(rest[open + 1..close].to_owned());
+                let salt = rest
+                    .split_once(',')
+                    .map(|(_, after)| after.trim_start())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: a ModalLayer::show with no second argument — \
+                             this scan reads the id salt to name the layer",
+                            path.display()
+                        )
+                    });
+                let name = if let Some(literal) = salt.strip_prefix('"') {
+                    literal
+                        .split_once('"')
+                        .expect("an unterminated id-salt literal")
+                        .0
+                        .to_owned()
+                } else {
+                    let ident: String = salt
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect();
+                    let declared = format!("const {ident}: &str = \"");
+                    let at = source.find(&declared).unwrap_or_else(|| {
+                        panic!(
+                            "{}: a ModalLayer::show whose id salt `{ident}` is \
+                             neither a string literal nor a `&str` const of the \
+                             same file — this scan reads the salt to name the layer",
+                            path.display()
+                        )
+                    });
+                    source[at + declared.len()..]
+                        .split_once('"')
+                        .expect("an unterminated id-salt const")
+                        .0
+                        .to_owned()
+                };
+                shown.insert(name);
             }
         }
     }

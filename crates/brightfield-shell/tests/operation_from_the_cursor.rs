@@ -2,7 +2,9 @@
 //! end to end**: the cursor on a cell, the key that asks, the condition or
 //! order typed, the view applied, the panel that explains it, Save recording it
 //! through arc, the folder reopened with the new step laid out and previewed,
-//! and a Run that makes the step real. Charts read the load the whole way.
+//! and a Run that makes the step real. Charts read the load the whole way,
+//! until the Run: the step's grid is then open on a ran step, so the chart
+//! beside it reads that run's table, while the saved chart still reads the load.
 //!
 //! The window is handed the `brightfield-shell` binary cargo built for this
 //! suite as its runner, so the panel's sentences are arc's own `operation
@@ -627,8 +629,14 @@ fn filter_from_the_cursor_end_to_end() {
     );
     assert_eq!(win.status_of(FILTER_STEP), "ok");
 
-    // 8. Charts drew from the load throughout.
-    assert_eq!(win.chart_sources(), charts, "the run moved the chart");
+    // 8. The step's grid now shows a ran step, which opens on a copy of its
+    //    run's table, so the chart beside it reads that copy. The chart the
+    //    Save wrote still reads the load.
+    let ran = win.chart_sources();
+    assert!(
+        ran.len() == 1 && ran[0].1.contains(&format!("{FILTER_STEP}.parquet")),
+        "the chart beside the ran step does not read its run's table: {ran:?}"
+    );
     assert_eq!(
         manifest_steps(&folder),
         vec!["load".to_string(), FILTER_STEP.to_string()]

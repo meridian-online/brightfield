@@ -18,7 +18,8 @@
 use brightfield_shell::app::ChartDoc;
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{
-    block_width, blocks, draw_right, right_band_width, right_blocks, LegendSpec,
+    block_width, blocks, draw_right, legend_name, right_band_width, right_band_width_of,
+    right_blocks, LegendSpec,
 };
 use brightfield_shell::pipeline::{compose_spec_str, compose_spec_str_at, Composed, LiveDashboard};
 use brightfield_shell::startup::default_layout;
@@ -187,7 +188,13 @@ fn a_number_fill_draws_its_legend_with_the_item_and_none_without_it() {
         "taking the item out took the colour scale with it"
     );
 
-    let band = right_band_width();
+    // A number legend's band is its own width, narrower than a list's.
+    let legend = LegendSpec::of_plot(&p.with.plots[0]).expect("the plot drew a legend");
+    let band = right_band_width_of(&legend, legend_name(&p.with.plots[0]));
+    assert!(
+        band < right_band_width(),
+        "a ramp took a list's band, {band}"
+    );
     let (r_with, r_without) = (p.with_doc.plot, p.without_doc.plot);
     assert!(
         r_without.width() >= r_with.width() + band - 1.0,

@@ -4,7 +4,8 @@
 //! `nightly-gate` and `nightly-network` commit statuses, and its report on
 //! open-analytics as the `nightly-open-analytics` status.
 //!
-//! The order of a run: wait for a free gate lane until 05:30 local time; find the
+//! The order of a run: wait for a free gate lane until 05:30 local time, ahead
+//! of every gate queued in the cargo wrapper; find the
 //! pinned DuckDB CLI and the open-analytics checkout, going on without the
 //! checkout when it is missing; run the tree's `cargo xtask ci --nightly` with
 //! its output teed to a log; post the statuses; keep the `main-red`, `nightly-network` and `nightly-missing`
@@ -260,10 +261,11 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     });
     let sha7: String = sha.chars().take(7).collect();
     let deadline = SystemTime::now() + wait;
-    let lane = match crate::lanes::take(
+    let tickets = crate::share::slots_dir().map(|slots| crate::lanes::tickets_dir(&slots));
+    let lane = match crate::lanes::take_ahead_of_gates(
         &crate::lanes::lanes_dir(&home),
         crate::lanes::lane_count(),
-        Duration::from_secs(30),
+        tickets.as_deref(),
         Some(deadline),
         &format!("the nightly on {sha7}"),
         say,
@@ -343,6 +345,9 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         }
     };
     drop(scratch);
+    if let Err(e) = crate::duckdb_times::finish(&lane.dir) {
+        say(&format!("the next run will compile DuckDB again: {e}"));
+    }
     crate::prune::after_run(&target, crate::prune::workspace_of(&root), say);
     let (mut gate, network) = statuses_of(verdict.as_ref(), took);
     let report_text = fs::read_to_string(&log).unwrap_or_else(|e| {

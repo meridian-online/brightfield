@@ -2054,15 +2054,16 @@ pub fn registry() -> Vec<VerbEntry> {
         },
         // The console's tabs, each opened on its own key. cmd-j opens the
         // console on the tab it last showed; these open it on theirs. A tab is
-        // a motion, so none is on a menu. They sit at Protocol because each
-        // reports on the Protocol: its run, and the chart file it keeps.
+        // a motion, so none is on a menu. Each reports on the Protocol (its
+        // run, and the chart file it keeps), and the console is the window's,
+        // so they sit wherever cmd-j does: over the graph, a chart and a grid.
         VerbEntry {
             longname: "open-chart-versions",
             label: "Versions",
             needs: &[A_PROTOCOL],
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-shift-y")],
-            scope_applicability: vec![Protocol],
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
@@ -2075,7 +2076,7 @@ pub fn registry() -> Vec<VerbEntry> {
             needs: &[A_PROTOCOL],
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-shift-l")],
-            scope_applicability: vec![Protocol],
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
@@ -2088,7 +2089,7 @@ pub fn registry() -> Vec<VerbEntry> {
             needs: &[A_PROTOCOL],
             tier: CommandTier::View,
             binding_specs: vec![global("cmd-shift-m")],
-            scope_applicability: vec![Protocol],
+            scope_applicability: vec![Dashboard, View, Protocol],
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,

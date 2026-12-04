@@ -1318,6 +1318,23 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} opened no Share dialog"
                 );
             }
+            "share" => {
+                // Share opens its menu below the Share button beside Run:
+                // confirming it from the palette swaps the palette for the
+                // menu, which lists the Protocol's own rows over the graph.
+                let mut at = Window::own_protocol();
+                at.graph_to_canvas();
+                assert_eq!(
+                    at.confirm_leaving(verb),
+                    Some("share-menu"),
+                    "{verb} opened no Share menu"
+                );
+                at.settle();
+                assert!(
+                    !at.app.share_menu_rows().is_empty(),
+                    "the Share menu drew no rows"
+                );
+            }
             verb if brightfield_shell::share_door::Want::from_verb(verb).is_some() => {
                 let want =
                     brightfield_shell::share_door::Want::from_verb(verb).expect("matched above");

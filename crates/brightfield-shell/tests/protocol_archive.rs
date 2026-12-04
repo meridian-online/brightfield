@@ -6,10 +6,10 @@
 //! the analyst trusts it. Trust is a record in the store, never read from the folder.
 //!
 //! Every window is headless, with the `brightfield-shell` binary cargo built as its runner, and
-//! the config folder (which holds the trust store), the Protocols folder and arc's folders point
-//! at a scratch folder of this file's, so nothing is written under the home directory. Archives
-//! are served from a stand-in server on this Mac, so the download runs through the network path
-//! with no network.
+//! the config folder (which holds the trust store and the grant store), the Protocols folder and
+//! arc's folders point at a scratch folder of this file's, so nothing is written under the home
+//! directory. Archives are served from a stand-in server on this Mac, so the download runs through
+//! the network path with no network.
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -51,6 +51,15 @@ fn scratch() -> &'static Path {
         std::env::set_var("ARCFORM_HISTORY_DIR", root.join("history"));
         std::env::set_var("ARCFORM_DB_DIR", root.join("db"));
         std::env::set_var("ARCFORM_FETCH_CACHE", "off");
+        // The managed edition reads only granted folders, and the analyst grants the Protocols
+        // folder when choosing it at first launch, so the folders archives unpack into and inputs
+        // are written in are granted here as that choice would. The full edition reads them
+        // without a grant either way.
+        for granted in ["protocols", "input"] {
+            brightfield_shell::grants::store()
+                .grant(&root.join(granted))
+                .expect("a scratch folder is granted");
+        }
         root
     })
 }

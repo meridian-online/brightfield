@@ -88,6 +88,12 @@ pub struct ColumnProfile {
     /// a column whose values are each different it names an arbitrary one of
     /// them, so a reader should weigh it against [`ColumnProfile::distinct`].
     pub top: Option<String>,
+    /// One value from the column, as text: the first non-null value the
+    /// profile's scan reached (DuckDB's `any_value`), which on a table read in
+    /// one thread is the first row's. The column list shows it in place of a
+    /// sparkline to give the sense of the data a row gives. `None` for nested
+    /// and binary types, and for a column with no non-null row.
+    pub example: Option<String>,
 }
 
 /// Where a date, time or timestamp column's values fall, picked from the values
