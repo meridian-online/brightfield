@@ -460,7 +460,17 @@ fn a_failed_rows_step_skipped_as_current_stays_off_the_spine() {
         .into_iter()
         .find(|row| row.label == "silver_twice_run")
         .expect("the silver step is listed");
-    assert!(silver.kind.contains("skipped"), "{}", silver.kind);
+    // Its table is current, so its row says so rather than reading as a step that did not happen.
+    assert!(
+        silver.kind.contains(brightfield_protocol::UP_TO_DATE),
+        "{}",
+        silver.kind
+    );
+    assert!(
+        again.app.protocol_model().step_ran("silver_twice_run"),
+        "a step skipped as current has made its table: {}",
+        again.said()
+    );
     let labels = spine_labels(&again);
     assert!(
         labels.iter().any(|l| l == "twice_run") && !labels.iter().any(|l| l.contains("failed")),
