@@ -15910,23 +15910,30 @@ impl MeridianApp {
         if !matches!(to, Leaving::Quit) {
             self.unkept_accepted = false;
         }
-        // A map drafted over countries it added, and not saved, takes them back
-        // before a way out that moves, reopens or leaves the Protocol reads its
-        // folder, and while the folder is still where the pick wrote into it.
-        if matches!(
-            to,
-            Leaving::Close
-                | Leaving::Quit
-                | Leaving::Home
-                | Leaving::Open(_)
-                | Leaving::Move(_)
-                | Leaving::MoveAll { .. }
-                | Leaving::Make(_)
-                | Leaving::Reload
-        ) {
-            if let Err(e) = self.take_back_an_unsaved_choropleth() {
-                self.say_choropleth_kept(&e);
-            }
+        // A map drafted over countries it added, and not saved, goes with what
+        // it added before a way out that moves, reopens or leaves the Protocol
+        // reads its folder. The draft goes too, so a way out that is then
+        // refused leaves no map over steps that are gone. While a run writes
+        // into the folder it is left alone, as a move is refused then; a quit
+        // takes it back in `close_window`, once the runs land.
+        if !self.run_outstanding()
+            && self
+                .charts
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.wrote.is_some())
+            && matches!(
+                to,
+                Leaving::Close
+                    | Leaving::Home
+                    | Leaving::Open(_)
+                    | Leaving::Move(_)
+                    | Leaving::MoveAll { .. }
+                    | Leaving::Make(_)
+                    | Leaving::Reload
+            )
+        {
+            self.drop_the_draft();
         }
         match to {
             // The window's close shows the door and leaves the app running, so a run the window

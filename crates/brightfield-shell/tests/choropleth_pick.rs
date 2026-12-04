@@ -265,3 +265,34 @@ fn renaming_without_saving_the_map_takes_its_countries_back_before_the_move() {
         win.said()
     );
 }
+
+/// A rename refused after the close question was answered without saving
+/// leaves no map over steps that are gone: the draft went with them.
+#[test]
+fn a_refused_rename_leaves_no_map_over_steps_that_are_gone() {
+    let (mut win, at) = drafted("refused");
+    let table = label(&win);
+    pick(&mut win, at);
+    let dir = folder(&win);
+    let join = format!("{table}_countries");
+    let taken = format!("{table}_taken");
+    std::fs::create_dir_all(dir.parent().expect("a parent folder").join(&taken))
+        .expect("a folder in the way");
+
+    let ctx = win.ctx.clone();
+    win.app.rename_protocol(&ctx, &taken);
+    win.settle();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    for _ in 0..3 {
+        win.settle();
+    }
+    let joined = steps(&folder(&win)).iter().any(|s| s == &join);
+    let mapped = win.app.draft().is_some_and(|d| d.wrote.is_some());
+    assert_eq!(
+        joined,
+        mapped,
+        "the window holds a map: {mapped}, its join is recorded: {joined} {}",
+        win.said()
+    );
+}
