@@ -537,21 +537,26 @@ impl ChartItem {
             brightfield_render::canvas_host::ButtonState::Down
         );
 
-        // **A press on the tile's scale switch is a press on chrome**, and the
+        // **A press on a tile's overlay control is a press on chrome**, and the
         // canvas under it never hears it: neither the tile selection below nor
         // the brush the press would otherwise start.
         //
-        // The switch is drawn by the caller before this runs, into
-        // [`ChartDoc::scale_switches`], so what is tested here are the rects
-        // this frame's control actually occupies. The gate is needed because
+        // The controls are drawn by the caller before this runs, into
+        // [`ChartDoc::scale_switches`], [`ChartDoc::normalise_switches`], and
+        // [`ChartDoc::regions_switches`], so what is tested here are the rects
+        // this frame's controls actually occupy. The gate is needed because
         // the gesture machine reads the pointer out of the context rather than
-        // through an `egui::Response`, so egui's own paint-order precedence —
-        // which does suppress the widget *under* a widget — does not reach it.
-        // Without it, throwing one tile's switch also moved the window's
-        // selected tile to that tile and renamed what the inspector was
-        // describing — `a_press_on_the_switch_is_not_a_press_on_the_canvas`.
+        // through an `egui::Response`, so egui's own paint-order precedence,
+        // which does suppress the widget *under* a widget, does not reach it.
+        // Without it, throwing one tile's control also moved the window's
+        // selected tile to that tile, renamed what the inspector was
+        // describing, and started a brush under the control:
+        // `a_press_on_the_switch_is_not_a_press_on_the_canvas`,
+        // `a_press_on_the_normalise_control_is_not_a_press_on_the_canvas`, and
+        // `a_press_on_the_regions_switch_is_not_a_press_on_the_canvas`.
         let on_chrome = at.is_some_and(|at| {
             doc.scale_switches.iter().any(|s| s.rect.contains(at))
+                || doc.normalise_switches.iter().any(|s| s.rect.contains(at))
                 || doc.regions_switches.iter().any(|s| s.rect.contains(at))
         });
 
