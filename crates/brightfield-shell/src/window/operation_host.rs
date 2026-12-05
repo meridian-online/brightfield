@@ -1813,7 +1813,10 @@ impl MeridianApp {
             row,
             ready: false,
         });
-        if !self.run_protocol(ctx) {
+        // Run the folder as it stands on disk so filtering or sorting an unrun
+        // recorded step never silently commits unrelated pending edits into the
+        // manifest.
+        if !self.run_as_it_stands(ctx) {
             self.pending_foot_ask = None;
             return false;
         }
@@ -1834,16 +1837,11 @@ impl MeridianApp {
     /// start a run to materialise its table and open that field on it;
     /// otherwise raise the preview's status-band offer.
     pub(super) fn handle_preview_foot_click(&mut self, ctx: &egui::Context, field: FootField) {
-        let recorded = self
-            .charts
-            .doc
-            .grid_preview()
-            .is_some_and(|p| !p.is_typed() && p.recorded());
-        let runnable = recorded
-            && self.runner.is_some()
-            && self.protocol.doc.model.source().is_some()
-            && self.restricted.is_none()
-            && self.held_untrusted().is_none();
+        let runnable = self
+            .operation_context()
+            .in_front
+            .as_ref()
+            .is_some_and(|front| front.runnable_step);
         if runnable {
             self.start_run_for_foot_field(ctx, field, None, None);
         } else {
