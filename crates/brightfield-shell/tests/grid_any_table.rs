@@ -1770,3 +1770,240 @@ fn an_unrun_step_says_to_run_it_to_brush() {
     win.switch_grid_layout(GridLayout::Charts);
     assert!(!win.drew(NOTICE));
 }
+
+fn run_record_count(folder: &Path) -> usize {
+    brightfield_shell::run::records_newest_first(folder, "california_housing").count()
+}
+
+#[test]
+fn reopening_a_ran_protocol_shows_each_steps_table_with_run_time_without_running() {
+    let root = TempDir::new("reopen-ran-time");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), Some(SORT_ORDER));
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.run_to_completion();
+    let runs_before = run_record_count(&folder);
+    assert_eq!(runs_before, 1);
+    drop(win);
+
+    // Reopen the ran Protocol folder: no run starts, and each step's grid reads
+    // its table from arc's working database with the run's time in the header.
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    assert!(
+        !win.app.run_outstanding(),
+        "reopening a ran Protocol started a run"
+    );
+    let expected = housing_filtered_count(None);
+    let expected_when = win
+        .app
+        .last_run()
+        .expect("the reopened Protocol reads its last run")
+        .when;
+
+    for step in [FILTER_STEP, SORT_STEP] {
+        win.click_grid_under(step);
+        assert!(
+            win.app.chart_doc().grid_preview().is_none(),
+            "reopened ran step {step} stayed in preview mode"
+        );
+        assert!(!win.drew(PREVIEW_LABEL));
+        let drawn = win
+            .app
+            .chart_doc()
+            .grid_drawn()
+            .expect("the ran step drew rows");
+        assert_eq!(drawn.rows, expected);
+
+        let header = win.app.pane_header().expect("grid pane drew a header");
+        let table_rect = header
+            .crumbs
+            .iter()
+            .find(|(label, _)| label == step)
+            .map(|(_, rect)| *rect)
+            .expect("pane header carries the step table name");
+        let band_rect = win.app.canvas_panes().panes[0].header;
+        let run_time_drawn = win.texts.iter().any(|(pos, text)| {
+            band_rect.contains(*pos) && pos.x >= table_rect.right() && text.contains(&expected_when)
+        });
+        assert!(
+            run_time_drawn,
+            "pane header beside {step:?} omitted run time {expected_when:?}; band texts: {:?}",
+            win.texts
+                .iter()
+                .filter(|(pos, _)| band_rect.contains(*pos))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    assert_eq!(
+        run_record_count(&folder),
+        runs_before,
+        "reopening and inspecting ran steps wrote a new run record"
+    );
+}
+
+#[test]
+fn filtering_a_ran_step_records_a_new_step_on_that_step() {
+    use brightfield_shell::grid_foot::FootField;
+
+    let root = TempDir::new("filter-ran-step");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.run_to_completion();
+    drop(win);
+
+    // Reopen, open the ran filter step's table, press `w` on a median_income cell,
+    // refine it to `median_income > 5`, press Enter, and Save.
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.click_grid_under(FILTER_STEP);
+    assert!(win.app.chart_doc().grid_preview().is_none());
+
+    let drawn = win
+        .app
+        .chart_doc()
+        .grid_drawn()
+        .expect("ran step drew")
+        .clone();
+    let income_col = housing_columns()
+        .iter()
+        .position(|c| c == "median_income")
+        .expect("median_income column");
+    let (_, head, head_clip) = drawn
+        .header_cells
+        .iter()
+        .find(|(c, ..)| *c == income_col)
+        .expect("median_income header");
+    let (_, row, row_clip) = drawn
+        .row_cells
+        .iter()
+        .find(|(r, ..)| *r == 0)
+        .expect("row 0");
+    let cell = egui::pos2(
+        head.intersect(*head_clip).center().x,
+        row.intersect(*row_clip).center().y,
+    );
+    win.click_at(cell);
+    win.settle();
+
+    win.run(vec![
+        vec![
+            egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("w".to_owned()),
+        ],
+        Vec::new(),
+    ]);
+    win.settle();
+    assert!(
+        !win.app.run_outstanding(),
+        "w on an already-ran step should not start a run"
+    );
+    let (field, asked) = win
+        .app
+        .chart_doc()
+        .foot_asking()
+        .expect("w did not open where on the ran step's table");
+    assert_eq!(field, FootField::Where);
+    assert!(asked.starts_with("median_income = "), "{asked}");
+
+    // Replace the pre-filled condition with `median_income > 5` and press Enter.
+    win.app
+        .chart_doc_mut()
+        .foot_offer(FootField::Where, "median_income > 5".to_owned());
+    win.settle();
+    win.press_key(egui::Key::Enter, egui::Modifiers::NONE);
+
+    let narrowed = housing_filtered_count(Some("median_income > 5"));
+    assert_eq!(
+        win.app.chart_doc().grid_drawn().expect("narrowed").rows,
+        narrowed,
+        "filtering the ran step did not narrow its rows"
+    );
+    assert!(win.app.has_unsaved_work());
+
+    win.app
+        .save_protocol(&win.ctx)
+        .expect("window has a Protocol")
+        .expect("Save over a ran step's grid view should succeed");
+    win.settle();
+    assert!(!win.app.has_unsaved_work());
+
+    let new_step = "california_housing_filtered_by_median_income";
+    let manifest_text = std::fs::read_to_string(manifest(&folder)).expect("manifest reads");
+    assert!(
+        manifest_text.contains(new_step),
+        "manifest did not record {new_step}: {manifest_text}"
+    );
+    let model_text = std::fs::read_dir(folder.join("models"))
+        .expect("models dir")
+        .flatten()
+        .map(|e| e.path())
+        .find_map(|p| {
+            let text = std::fs::read_to_string(&p).ok()?;
+            text.contains(&format!("CREATE OR REPLACE TABLE \"{new_step}\""))
+                .then_some(text)
+        })
+        .expect("recorded model for new step");
+    assert!(
+        model_text.starts_with(&format!("-- generated: filter-rows on {FILTER_STEP}")),
+        "new step did not read the ran step's table: {model_text}"
+    );
+    assert!(model_text.contains("median_income > 5"), "{model_text}");
+}
+
+#[test]
+fn clicking_foot_field_on_unrun_step_runs_protocol_and_opens_field_on_ran_table() {
+    use brightfield_shell::grid_foot::FootField;
+
+    let root = TempDir::new("foot-click-unrun");
+    let folder = saved_housing_folder(&root, Some(FILTER_CONDITION), None);
+    let mut win = reopen(&folder, DEFAULT_SCREEN);
+    win.click_grid_under(FILTER_STEP);
+    assert!(win.app.chart_doc().grid_preview().is_some());
+
+    // Click inside the `order by` box of the read-only preview foot band.
+    let foot_rect = win
+        .app
+        .chart_doc()
+        .foot_drawn()
+        .expect("preview foot band drew")
+        .rect;
+    let order_click = egui::pos2(
+        egui::lerp(foot_rect.left()..=foot_rect.right(), 0.68),
+        foot_rect.center().y,
+    );
+    win.run(vec![
+        vec![egui::Event::PointerMoved(order_click)],
+        vec![button(order_click, true), button(order_click, false)],
+    ]);
+    assert!(
+        win.app.run_outstanding(),
+        "clicking order by on an unrun recorded step did not start a run"
+    );
+    assert_eq!(win.app.chart_doc().foot_asking(), None);
+
+    let deadline = Instant::now() + PATIENCE;
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < deadline, "the run did not land");
+        win.run(vec![Vec::new()]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    win.settle();
+
+    assert!(
+        win.app.chart_doc().grid_preview().is_none(),
+        "step stayed on preview after run landed"
+    );
+    assert_eq!(
+        win.app.chart_doc().grid_drawn().expect("ran table").rows,
+        housing_filtered_count(None)
+    );
+    assert_eq!(
+        win.app.chart_doc().foot_asking(),
+        Some((FootField::OrderBy, ""))
+    );
+}

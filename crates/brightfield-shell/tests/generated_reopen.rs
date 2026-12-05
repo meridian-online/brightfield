@@ -108,10 +108,18 @@ impl Window {
     /// The window's documents read their previews behind a gate of this
     /// test's own, so no test here waits behind another's reads.
     fn over(boot: Boot) -> Self {
+        Self::with_runner(boot, Some(runner()))
+    }
+
+    fn without_runner(boot: Boot) -> Self {
+        Self::with_runner(boot, None)
+    }
+
+    fn with_runner(boot: Boot, runner: Option<Runner>) -> Self {
         use_own_preview_gate_on_this_thread();
         let mut win = Self {
             app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-                .running_with(Some(runner())),
+                .running_with(runner),
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             texts: Vec::new(),
@@ -119,6 +127,16 @@ impl Window {
         };
         win.settle();
         win
+    }
+
+    fn wait_for_run(&mut self) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.app.run_outstanding() {
+            assert!(Instant::now() < deadline, "the run did not land");
+            self.run(Vec::new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.settle();
     }
 
     fn run(&mut self, events: Vec<egui::Event>) {
@@ -566,10 +584,11 @@ fn a_hand_edited_generated_model_is_refused_naming_the_step() {
 }
 
 #[test]
-fn w_on_a_generated_step_offers_run() {
-    let root = TempDir::new("w");
+fn w_on_a_generated_step_without_a_runner_offers_run() {
+    let root = TempDir::new("w-no-runner");
     let folder = saved_folder(&root, Some("house_age > 28"), None);
-    let mut win = reopen(&folder);
+    let boot = Boot::open(&manifest(&folder), Flow::Vertical, None).expect("the folder reopens");
+    let mut win = Window::without_runner(boot);
     win.click_grid_under(FILTER_STEP);
     win.press_cell(0, 1);
 
@@ -579,6 +598,40 @@ fn w_on_a_generated_step_offers_run() {
     let said = win.foot_status().expect("the status band says why");
     assert!(said.contains("Run"), "{said}");
     assert!(said.contains("not been run"), "{said}");
+}
+
+#[test]
+fn w_on_a_generated_step_starts_a_run_and_opens_where_on_the_ran_table() {
+    let root = TempDir::new("w");
+    let folder = saved_folder(&root, Some("house_age > 28"), None);
+    let mut win = reopen(&folder);
+    win.click_grid_under(FILTER_STEP);
+    win.press_cell(0, 1);
+
+    win.run(vec![press(egui::Key::W), egui::Event::Text("w".to_owned())]);
+    assert!(
+        win.app.run_outstanding(),
+        "w on an unrun recorded step did not start a Protocol run"
+    );
+    assert_eq!(
+        win.app.chart_doc().foot_asking(),
+        None,
+        "where opened on the preview before the run landed"
+    );
+
+    win.wait_for_run();
+    assert_eq!(win.status_of(FILTER_STEP), "ok");
+    assert!(
+        win.app.chart_doc().grid_preview().is_none(),
+        "the step stayed on its preview after the run landed"
+    );
+    let (field, text) = win
+        .app
+        .chart_doc()
+        .foot_asking()
+        .expect("where did not open on the ran step's table");
+    assert_eq!(field, brightfield_shell::grid_foot::FootField::Where);
+    assert!(!text.is_empty(), "where opened without the cursor's cell");
 }
 
 #[test]
@@ -798,7 +851,7 @@ fn a_document_opened_over_a_read_still_under_way_waits_for_it() {
 }
 
 #[test]
-fn w_on_a_step_whose_run_failed_offers_run() {
+fn w_on_a_step_whose_run_failed_reruns_and_opens_where_only_when_it_succeeds() {
     let root = TempDir::new("failed");
     let folder = saved_folder(&root, Some("house_age > 28"), None);
     let mut win = reopen(&folder);
@@ -821,14 +874,35 @@ fn w_on_a_step_whose_run_failed_offers_run() {
     .expect("the model is edited");
 
     assert!(win.app.run_protocol(&win.ctx), "the run did not start");
-    let deadline = Instant::now() + PATIENCE;
-    while win.app.run_outstanding() {
-        assert!(Instant::now() < deadline, "the run did not land");
-        win.run(Vec::new());
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    win.settle();
+    win.wait_for_run();
     assert_eq!(win.status_of(FILTER_STEP), "failed");
+
+    // With the broken model still on disk, clicking `where` on the preview foot
+    // band starts a rerun that fails and never opens `where` on a preview.
+    win.click_grid_under(FILTER_STEP);
+    let foot_rect = win
+        .app
+        .chart_doc()
+        .foot_drawn()
+        .expect("preview foot band drew")
+        .rect;
+    let where_click = egui::pos2(
+        egui::lerp(foot_rect.left()..=foot_rect.right(), 0.25),
+        foot_rect.center().y,
+    );
+    win.run(vec![egui::Event::PointerMoved(where_click)]);
+    win.run(vec![button(where_click, true), button(where_click, false)]);
+    assert!(
+        win.app.run_outstanding(),
+        "clicking where on a failed step did not start a rerun"
+    );
+    win.wait_for_run();
+    assert_eq!(win.status_of(FILTER_STEP), "failed");
+    assert_eq!(
+        win.app.chart_doc().foot_asking(),
+        None,
+        "where opened even though the rerun failed"
+    );
 
     // The model is put back and the folder reopened, so the step previews
     // again while its last run's record still says it failed.
@@ -838,12 +912,22 @@ fn w_on_a_step_whose_run_failed_offers_run() {
     win.click_grid_under(FILTER_STEP);
     assert!(win.drew(PREVIEW_LABEL), "the preview label was not drawn");
     win.press_cell(0, 1);
-    win.key(egui::Key::W, "w");
-
+    win.run(vec![press(egui::Key::W), egui::Event::Text("w".to_owned())]);
+    assert!(
+        win.app.run_outstanding(),
+        "w on a step whose last run failed did not start a new run"
+    );
     assert_eq!(win.app.chart_doc().foot_asking(), None);
-    let said = win.foot_status().expect("the status band says why");
-    assert!(said.contains("Run"), "{said}");
-    assert!(said.contains("not been run"), "{said}");
+
+    win.wait_for_run();
+    assert_eq!(win.status_of(FILTER_STEP), "ok");
+    assert!(win.app.chart_doc().grid_preview().is_none());
+    let (field, _) = win
+        .app
+        .chart_doc()
+        .foot_asking()
+        .expect("where did not open once the rerun succeeded");
+    assert_eq!(field, brightfield_shell::grid_foot::FootField::Where);
 }
 
 #[test]

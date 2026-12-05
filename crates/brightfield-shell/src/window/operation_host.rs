@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_workbench::{HideAffordance, StatusEntry, StatusSide, Tone};
 
-use super::{CanvasHolds, MeridianApp, NodeView};
+use super::{AssetId, CanvasHolds, MeridianApp, NodeView};
 use crate::app::Making;
 use crate::grid_foot::FootField;
 use crate::operation::{DescriptionState, Descriptions, OperationDescription};
@@ -43,6 +43,23 @@ use crate::operation_ui::reads::DraftReads;
 use crate::operation_ui::{self, BegunWith, Draft, HeaderPart, Keeps, OperationUi, Start};
 use crate::spine_pick::{CandidateSource, ColumnReads, SpinePick};
 use brightfield_workbench::PaneKey;
+
+/// A filter or sort asked on an unrun recorded step's preview, waiting for the
+/// Protocol run it started to land so the field opens on the run's real table.
+pub(super) struct PendingFootAsk {
+    /// The Protocol folder being run.
+    pub(super) dir: std::path::PathBuf,
+    /// The step table node the analyst asked to filter or sort.
+    pub(super) node: AssetId,
+    /// Which foot field was asked (`where` or `order by`).
+    pub(super) field: FootField,
+    /// The column the cursor or header was on, when started from one.
+    pub(super) column: Option<String>,
+    /// The row the cursor was on, when started from a cell.
+    pub(super) row: Option<u64>,
+    /// Set once the run of `dir` has finished and succeeded.
+    pub(super) ready: bool,
+}
 
 /// The stable id of the status band's line for an operation: the handle a
 /// test reads the line by.
@@ -279,7 +296,14 @@ impl MeridianApp {
                 .map(str::to_string),
             _ => None,
         };
-        let loaded = step_in_front.is_none() && preview.is_none_or(|p| p.is_typed());
+        let step_held = match self.canvas_holds() {
+            CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            } => model.table() == Some(node) && doc.live_dashboard().is_some(),
+            _ => false,
+        };
+        let loaded = (step_in_front.is_none() || step_held) && preview.is_none_or(|p| p.is_typed());
         let table = match &step_in_front {
             Some(label) => model
                 .generated()
@@ -302,10 +326,17 @@ impl MeridianApp {
         let drew = doc.grid_drawn().is_some();
         let rows = drew && self.drawn_grid_layout() == crate::app::GridLayout::Rows;
         let cursor_column = doc.grid_cursor.and_then(|at| columns.get(at.col)).cloned();
+        let runnable_step = !loaded
+            && self.runner.is_some()
+            && source.is_some()
+            && self.restricted.is_none()
+            && self.held_untrusted().is_none()
+            && preview.is_some_and(|p| !p.is_typed() && p.recorded());
         let in_front = ((!table.is_empty() || !columns.is_empty()) && !self.graph_on_canvas())
             .then(|| InFront {
                 table: table.clone(),
                 loaded,
+                runnable_step,
                 rows,
                 cell: rows && cursor_column.is_some(),
                 view_unrecorded: loaded && doc.grid_view_unrecorded(),
@@ -510,16 +541,23 @@ impl MeridianApp {
         // with no description from arc, and in a window with no arc to ask: the operation
         // panel beside it says what arc gave, or that it gave no description.
         if let Start::FootField(field) = start {
+            let on_step_preview = self
+                .charts
+                .doc
+                .grid_preview()
+                .is_some_and(|preview| !preview.is_typed());
             // Started on a column, as the inspector's Column section starts one, the field
             // reads that column's cell in the cursor's row rather than the cursor's column,
             // and opens on no other column when the grid does not show this one.
-            if let Some(column) = &column {
-                if self.charts.doc.grid_cursor.is_some()
-                    && !self.charts.doc.put_grid_cursor_on_column(column)
-                {
-                    let words = operation_ui::title(spec.long_name);
-                    self.say_operation(ctx, operation_ui::header::not_shown(&words, column));
-                    return false;
+            if !on_step_preview {
+                if let Some(column) = &column {
+                    if self.charts.doc.grid_cursor.is_some()
+                        && !self.charts.doc.put_grid_cursor_on_column(column)
+                    {
+                        let words = operation_ui::title(spec.long_name);
+                        self.say_operation(ctx, operation_ui::header::not_shown(&words, column));
+                        return false;
+                    }
                 }
             }
             let cx = self.operation_context();
@@ -537,6 +575,23 @@ impl MeridianApp {
                     self.say_operation(ctx, why);
                     return false;
                 }
+            }
+            // Filtering or sorting an unrun recorded step starts a run of the
+            // Protocol first, so the field opens on the run's real table and
+            // never on a preview.
+            if on_step_preview
+                && cx
+                    .in_front
+                    .as_ref()
+                    .is_some_and(|front| front.runnable_step)
+            {
+                let target_column = column.or_else(|| {
+                    cx.in_front
+                        .as_ref()
+                        .and_then(|front| front.cursor_column.clone())
+                });
+                let row = self.charts.doc.grid_cursor.map(|at| at.row);
+                return self.start_run_for_foot_field(ctx, field, target_column, row);
             }
             let asked = match field {
                 FootField::Where => self.charts.doc.ask_where_at_cursor(),
@@ -1720,6 +1775,172 @@ impl MeridianApp {
             pick_keys_of("take-picked-table"),
             pick_keys_of("back-out-of-pick"),
         ))
+    }
+
+    /// Start a run of the current Protocol so a filter or sort asked on an
+    /// unrun recorded step's preview opens on the run's real table once it
+    /// lands. Answers whether the run started.
+    pub(super) fn start_run_for_foot_field(
+        &mut self,
+        ctx: &egui::Context,
+        field: FootField,
+        column: Option<String>,
+        row: Option<u64>,
+    ) -> bool {
+        let Some(dir) = self.protocol.doc.model.source().map(|s| s.dir.clone()) else {
+            return false;
+        };
+        let CanvasHolds::View {
+            node,
+            view: NodeView::Grid,
+        } = self.canvas_holds().clone()
+        else {
+            return false;
+        };
+        let protocol = self.protocol.doc.model.protocol.clone();
+        let step_label = self
+            .protocol
+            .doc
+            .model
+            .label_of(&node)
+            .unwrap_or(&node)
+            .to_string();
+        self.pending_foot_ask = Some(PendingFootAsk {
+            dir,
+            node,
+            field,
+            column,
+            row,
+            ready: false,
+        });
+        if !self.run_protocol(ctx) {
+            self.pending_foot_ask = None;
+            return false;
+        }
+        let verb = match field {
+            FootField::Where => "filter",
+            FootField::OrderBy => "sort",
+        };
+        self.say_operation(
+            ctx,
+            format!("Running {protocol} to {verb} {step_label}\u{2026}"),
+        );
+        ctx.request_repaint();
+        true
+    }
+
+    /// Handle a pointer click on the read-only `where` or `order by` box of a
+    /// step's preview band: on a recorded unrun step in a runnable Protocol,
+    /// start a run to materialise its table and open that field on it;
+    /// otherwise raise the preview's status-band offer.
+    pub(super) fn handle_preview_foot_click(&mut self, ctx: &egui::Context, field: FootField) {
+        let recorded = self
+            .charts
+            .doc
+            .grid_preview()
+            .is_some_and(|p| !p.is_typed() && p.recorded());
+        let runnable = recorded
+            && self.runner.is_some()
+            && self.protocol.doc.model.source().is_some()
+            && self.restricted.is_none()
+            && self.held_untrusted().is_none();
+        if runnable {
+            self.start_run_for_foot_field(ctx, field, None, None);
+        } else {
+            self.charts.doc.preview_refuses_ask();
+            ctx.request_repaint();
+        }
+    }
+
+    /// Once the run triggered by filtering or sorting an unrun recorded step
+    /// has landed and the window holds that step's real table, open the
+    /// requested foot field on it (never on a preview).
+    pub(super) fn settle_pending_foot_ask(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.pending_foot_ask.as_ref() else {
+            return;
+        };
+        let same_dir = self
+            .protocol
+            .doc
+            .model
+            .source()
+            .is_some_and(|s| s.dir == ask.dir);
+        let same_node = matches!(
+            &self.canvas_holds,
+            CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            } if node == &ask.node
+        );
+        if !same_dir || !same_node {
+            self.pending_foot_ask = None;
+            return;
+        }
+        if !ask.ready {
+            if !self.run_in_progress()
+                && !self.runs_folder(&ask.dir)
+                && !self.node_preview.runs_in(&ask.dir)
+            {
+                self.pending_foot_ask = None;
+            }
+            return;
+        }
+        if self.unreached.as_ref() == Some(&ask.node)
+            || self.move_refused.as_ref() == Some(&ask.node)
+            || self.preview_request().is_some()
+        {
+            self.pending_foot_ask = None;
+            return;
+        }
+        if self.protocol.doc.model.table() != Some(&ask.node)
+            || self.charts.doc.grid_preview().is_some()
+            || self.charts.doc.live_dashboard().is_none()
+            || self.charts.doc.grid_foot().columns.is_empty()
+        {
+            ctx.request_repaint();
+            return;
+        }
+        let Some(ask) = self.pending_foot_ask.take() else {
+            return;
+        };
+        self.operation.said = None;
+        self.operation.said_now = false;
+        let total_rows = self.charts.doc.grid_drawn().map_or(0, |d| d.rows);
+        let col_idx = ask.column.as_deref().and_then(|target| {
+            let cols = &self.charts.doc.grid_foot().columns;
+            cols.iter()
+                .position(|c| c == target)
+                .or_else(|| cols.iter().position(|c| c.eq_ignore_ascii_case(target)))
+        });
+        let asked = if let Some(col) = col_idx {
+            if total_rows > 0 {
+                let row = ask.row.unwrap_or(0).min(total_rows - 1);
+                self.charts.doc.grid_cursor = Some(crate::data_grid::GridCursor { row, col });
+                match ask.field {
+                    FootField::Where => self.charts.doc.ask_where_at_cursor(),
+                    FootField::OrderBy => self.charts.doc.ask_order_at_cursor(),
+                }
+            } else {
+                let initial = match (ask.field, ask.column.as_deref()) {
+                    (FootField::OrderBy, Some(col_name)) => {
+                        self.charts.doc.live_coordinator().map_or_else(
+                            || col_name.to_string(),
+                            |c| crate::grid_foot::column_sql(c.session(), col_name),
+                        )
+                    }
+                    _ => String::new(),
+                };
+                self.charts.doc.foot_offer(ask.field, initial);
+                self.charts.doc.foot_asking().is_some()
+            }
+        } else {
+            self.charts.doc.foot_offer(ask.field, String::new());
+            self.charts.doc.foot_asking().is_some()
+        };
+        if asked {
+            self.open_rail_on_operation();
+        }
+        ctx.request_repaint();
     }
 
     /// Draw frames' worth of the operation's reads until the draft as it

@@ -2351,6 +2351,14 @@ impl ChartDoc {
             || !self.removing.is_empty()
     }
 
+    /// Whether the chart itself has unsaved edits (chart spec edits or an
+    /// edited draft), separate from Protocol manifest work such as a grid view
+    /// or kept step.
+    #[must_use]
+    pub fn has_unsaved_chart_edit(&self) -> bool {
+        self.has_unsaved_edit() || self.draft_edited
+    }
+
     /// Whether this document holds work a Save records into the Protocol's
     /// manifest rather than into a chart's file: a grid view not recorded, a
     /// kept statement, or a step being removed.

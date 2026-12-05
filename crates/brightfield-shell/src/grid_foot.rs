@@ -58,12 +58,12 @@
 //! applies the field's text (`ChartDoc::apply_typed_where`), keeping a
 //! pending order. Every other statement is kept as a SQL step.
 //!
-//! **The row works on the loaded table's grid.** On a generated step's grid the
-//! band shows the step's own argument read-only, and the key puts the reason on
-//! the status band: a step without a run offers Run, and one that has run says
-//! filtering a saved step comes in a later version. Filtering a step starts
-//! from a run of it, never from its preview, and showing a run's table is later
-//! work.
+//! **The row works on the loaded table's grid and on any ran step's table.**
+//! On a step that has not run (showing its first-page preview), the band shows
+//! the step's own argument read-only: asking to filter or sort a recorded
+//! unrun step starts a run of the Protocol and opens the field on the run's
+//! real table once it lands, never on a preview. Without a runner, or on an
+//! unrecorded step, the key puts the reason on the status band.
 //!
 //! [`ChartDoc::ask_where_at_cursor`]: crate::app::ChartDoc::ask_where_at_cursor
 //! [`ChartDoc::ask_order_at_cursor`]: crate::app::ChartDoc::ask_order_at_cursor
@@ -318,6 +318,10 @@ pub struct FootState {
     /// cursor's cell reads its column from.
     pub(crate) columns: Vec<String>,
     pub(crate) drawn: Option<FootDrawn>,
+    /// A click landed on one of the read-only foot fields while showing a
+    /// step's preview, asking the window to run the Protocol and open that
+    /// field on the run's real table.
+    pub(crate) preview_foot_click: Option<FootField>,
 }
 
 impl FootState {
@@ -539,15 +543,21 @@ impl ChartDoc {
         true
     }
 
-    /// Whether the grid's cursor is on a cell of a live table: a cursor, on a
-    /// column the foot row knows, over a document with a session to read the
-    /// cell from. It is what the filter and sort asks need before they open.
+    /// Whether the grid's cursor is on a cell: over a live table, a column the
+    /// foot row knows; over a step's preview, a column of the preview's page.
+    /// It is what the filter and sort asks need before they open (or start a
+    /// run to load an unrun step's table).
     #[must_use]
     pub fn grid_cursor_on_cell(&self) -> bool {
-        self.live_dashboard().is_some()
-            && self
-                .grid_cursor
-                .is_some_and(|at| self.grid_foot.columns.get(at.col).is_some())
+        let Some(at) = self.grid_cursor else {
+            return false;
+        };
+        if let Some(preview) = self.grid_preview().filter(|p| !p.is_typed()) {
+            return preview
+                .page()
+                .is_some_and(|page| page.columns.get(at.col).is_some());
+        }
+        self.live_dashboard().is_some() && self.grid_foot.columns.get(at.col).is_some()
     }
 
     /// **Open `order by` with the cursor's column in it.** Whether it opened,
@@ -763,6 +773,8 @@ impl ChartDoc {
 pub struct FootOutcome {
     /// The band changed what the grid reads, so the next frame should draw.
     pub repaint: bool,
+    /// The reader clicked a field on a read-only preview band.
+    pub clicked_fixed: Option<FootField>,
 }
 
 /// Try the edited field's text against the step, once per text: one DuckDB
@@ -1068,6 +1080,19 @@ pub fn foot_band(
             .response
             .response;
         texts[slot].clone_from(text);
+
+        if fixed.is_some()
+            && ui
+                .interact(
+                    field_rect,
+                    field.id().with("fixed-click"),
+                    egui::Sense::click(),
+                )
+                .clicked()
+        {
+            outcome.clicked_fixed = Some(field);
+            outcome.repaint = true;
+        }
 
         if editing {
             let focused = response.has_focus();

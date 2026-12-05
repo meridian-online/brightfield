@@ -106,6 +106,7 @@ fn full_context() -> OperationContext {
         in_front: Some(InFront {
             table: "housing".to_string(),
             loaded: true,
+            runnable_step: false,
             rows: true,
             cell: true,
             view_unrecorded: false,
