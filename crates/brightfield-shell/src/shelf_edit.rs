@@ -1102,7 +1102,7 @@ pub fn offer_marks(plot: &PlotNode, table: &[ColumnProfile]) -> Vec<ListMark> {
 /// **Change the mark kind of the plot at `plot` to `new_kind`**, editing `spec`
 /// in place, and return the [`ChartEdit`]s applied, in order.
 ///
-/// Every non-backdrop mark on the plot that carries the plot's primary mark
+/// Each non-backdrop mark on the plot that carries the plot's primary mark
 /// kind ([`primary_mark`]) is retyped together, so a two-layer plot such as a
 /// ghost-and-highlighted scatter moves both layers in one edit batch. Asking
 /// for the kind the plot already carries yields no edits and leaves `spec`

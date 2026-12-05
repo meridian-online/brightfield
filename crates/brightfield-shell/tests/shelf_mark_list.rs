@@ -2,10 +2,12 @@
 //! those the shelf's current columns, types or projection cannot draw.**
 //!
 //! Covers:
-//! - `offer_marks` returning all 60 Mosaic marks with available marks first and
-//!   incompatible or unimplemented marks greyed out with truthful reasons;
-//! - real `LiveDashboard` verification that every mark reported available on a
-//!   numeric scatter plot loads and renders cleanly;
+//! - `offer_marks` returning the full Mosaic mark set with available marks
+//!   first and incompatible or unimplemented marks greyed out with truthful
+//!   reasons (`offer_marks_returns_every_mosaic_mark_exactly_once_with_available_first`);
+//! - real `LiveDashboard` verification that the marks reported available on a
+//!   numeric scatter plot load and render cleanly
+//!   (`every_mark_offered_on_the_housing_scatter_loads_and_renders_cleanly`);
 //! - opening the mark list by clicking the mark cell, pressing `e` then `m`, or
 //!   stepping from `x`, in both the Outline (rail open) and the floating card
 //!   (rail shut);
