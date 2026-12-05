@@ -2776,15 +2776,25 @@ impl ColumnList {
 
     /// Hand the list every Mosaic mark judged against the plot on the shelf.
     /// When the list is on the mark cell with nothing typed, the cursor moves
-    /// to the mark the plot holds now.
+    /// to the mark the plot holds now; with a query typed, the cursor stays on
+    /// the same mark kind across reordering.
     pub fn set_marks(&mut self, marks: Vec<ListMark>) {
+        let prev_kind = self
+            .is_marks()
+            .then(|| self.cursor.and_then(|i| self.marks.get(i)).map(|m| m.kind))
+            .flatten();
         self.marks = marks;
         if self.is_marks() {
             if self.query.is_empty() {
                 self.cursor = self.held();
                 self.scroll = true;
             } else {
-                self.cursor = self.cursor.filter(|i| *i < self.marks.len());
+                self.cursor = prev_kind
+                    .and_then(|k| self.marks.iter().position(|m| m.kind == k))
+                    .or_else(|| {
+                        let (order, matched) = self.order();
+                        (matched > 0).then(|| order[0])
+                    });
             }
         }
     }

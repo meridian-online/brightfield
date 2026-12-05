@@ -1103,7 +1103,7 @@ pub fn offer_marks(plot: &PlotNode, table: &[ColumnProfile]) -> Vec<ListMark> {
 /// in place, and return the [`ChartEdit`]s applied, in order.
 ///
 /// Each non-backdrop mark on the plot that carries the plot's primary mark
-/// kind ([`primary_mark`]) is retyped together, so a two-layer plot such as a
+/// kind (`primary_mark`) is retyped together, so a two-layer plot such as a
 /// ghost-and-highlighted scatter moves both layers in one edit batch. Asking
 /// for the kind the plot already carries yields no edits and leaves `spec`
 /// equal.
@@ -1460,12 +1460,14 @@ fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Opti
             let geom_col = brightfield_spec::layout::resolve_geometry_column(primary);
             let has_geom = table
                 .iter()
-                .any(|c| c.name == geom_col || type_base(&c.type_name) == "GEOMETRY")
+                .any(|c| c.name == geom_col && type_base(&c.type_name) == "GEOMETRY")
                 || (table.is_empty() && has_opt("geometry"));
             if has_geom {
                 None
             } else {
-                Some("needs a geometry column".to_string())
+                Some(format!(
+                    "needs a geometry column named {geom_col} or a geometry channel"
+                ))
             }
         }
         _ => Some(UNIMPLEMENTED_MARK_REASON.to_string()),

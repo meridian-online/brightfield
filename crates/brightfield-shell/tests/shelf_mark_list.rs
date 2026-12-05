@@ -347,6 +347,102 @@ plot:
     assert!(find_mark(&marks, MarkKind::Line).available());
     assert!(!find_mark(&marks, MarkKind::BarY).available());
     assert!(!find_mark(&marks, MarkKind::Cell).available());
+
+    // 6. Geo requires the geometry column the retyped mark actually reads.
+    let geo_named_shape = offer_marks(
+        &projected,
+        &[
+            col("lon", "DOUBLE"),
+            col("lat", "DOUBLE"),
+            col("shape", "GEOMETRY"),
+        ],
+    );
+    assert!(
+        !find_mark(&geo_named_shape, MarkKind::Geo).available(),
+        "GEOMETRY column named `shape` without a `geometry:` option must grey out geo"
+    );
+    let geo_varchar_geom = offer_marks(
+        &projected,
+        &[
+            col("lon", "DOUBLE"),
+            col("lat", "DOUBLE"),
+            col("geom", "VARCHAR"),
+        ],
+    );
+    assert!(
+        !find_mark(&geo_varchar_geom, MarkKind::Geo).available(),
+        "VARCHAR column named `geom` must grey out geo"
+    );
+    let geo_real = offer_marks(
+        &projected,
+        &[
+            col("lon", "DOUBLE"),
+            col("lat", "DOUBLE"),
+            col("geom", "GEOMETRY"),
+        ],
+    );
+    assert!(
+        find_mark(&geo_real, MarkKind::Geo).available(),
+        "GEOMETRY column named `geom` enables geo"
+    );
+}
+
+#[test]
+fn set_marks_preserves_cursor_mark_kind_across_reordering_while_searching() {
+    use brightfield_shell::shelf::{ColumnList, ColumnListRequest, ShelfChannels};
+
+    let mut list = ColumnList::new(ColumnListRequest {
+        tile: "hero".to_string(),
+        channel: ShelfChannel::Mark,
+        channels: ShelfChannels {
+            mark: "dot".to_string(),
+            x: Binding::Column("a".to_string()),
+            y: Binding::Column("b".to_string()),
+            colour: Binding::Unset,
+        },
+        columns: Vec::new(),
+    });
+    list.set_marks(vec![
+        ListMark {
+            kind: MarkKind::Dot,
+            reason: None,
+        },
+        ListMark {
+            kind: MarkKind::Hexbin,
+            reason: None,
+        },
+        ListMark {
+            kind: MarkKind::Line,
+            reason: None,
+        },
+    ]);
+    // Search for "hex" so the cursor lands on `hexbin` at index 1.
+    list.feed_events(&[
+        key_down(egui::Key::Slash),
+        egui::Event::Text("hex".to_string()),
+    ]);
+    assert_eq!(list.cursor(), Some("hexbin"));
+
+    // Re-judge marks in a different order (`hexbin` now at index 2).
+    list.set_marks(vec![
+        ListMark {
+            kind: MarkKind::Dot,
+            reason: None,
+        },
+        ListMark {
+            kind: MarkKind::Line,
+            reason: None,
+        },
+        ListMark {
+            kind: MarkKind::Hexbin,
+            reason: Some("cannot draw on a map projection".to_string()),
+        },
+    ]);
+    assert_eq!(
+        list.cursor(),
+        Some("hexbin"),
+        "cursor stays on the same mark kind even when its index moves"
+    );
 }
 
 #[test]
