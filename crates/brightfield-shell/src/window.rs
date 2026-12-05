@@ -4956,6 +4956,10 @@ pub struct MeridianApp {
     untrust_binding: Option<&'static str>,
     /// `reload-data`'s key, off the registry.
     reload_binding: Option<&'static str>,
+    /// A filter or sort asked on an unrun recorded step's preview, waiting for
+    /// the Protocol run it started to land so the field opens on the run's
+    /// real table.
+    pending_foot_ask: Option<operation_host::PendingFootAsk>,
 }
 
 impl MeridianApp {
@@ -5539,6 +5543,7 @@ impl MeridianApp {
                 .iter()
                 .find(|v| v.longname == RELOAD_DATA)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
+            pending_foot_ask: None,
         };
         app.sync_table_sessions_type_source();
         // What the canvas holds, before the first frame and from the same two
@@ -5927,6 +5932,7 @@ impl MeridianApp {
         self.moved = None;
         self.unreached = None;
         self.move_refused = None;
+        self.pending_foot_ask = None;
         self.node_preview.document_changed();
         self.bump_step_values_revision();
         self.table_sessions.drop_all();
@@ -6938,15 +6944,36 @@ impl MeridianApp {
             }
             _ => None,
         };
+        let is_ran_step_grid = matches!(
+            holds,
+            CanvasHolds::View {
+                node,
+                view: NodeView::Grid,
+            } if self.tiles.is_none()
+                && !self.model_behind_grid()
+                && self.charts.doc.grid_preview().is_none()
+                && (self.holds_ran_node(node)
+                    || (model.source().is_some_and(|s| s.through_arc)
+                        && model.table() == Some(node)))
+        );
         let state_note = match holds {
             CanvasHolds::View { node, .. }
             | CanvasHolds::Dashboard { table: node, .. }
             | CanvasHolds::Draft { table: node }
                 if self.tiles.is_none() && !self.model_behind_grid() =>
             {
-                model
-                    .node_stale_state(node)
-                    .map(|state| (state.label().to_string(), state.tone()))
+                let stale = model.node_stale_state(node);
+                let ran_time = is_ran_step_grid.then(|| self.recorded_run_time()).flatten();
+                match (stale, ran_time) {
+                    (Some(state), Some((when, _))) => {
+                        Some((format!("{} \u{b7} {when}", state.label()), state.tone()))
+                    }
+                    (Some(state), None) => Some((state.label().to_string(), state.tone())),
+                    (None, Some((when, age))) => {
+                        Some((format!("{when} \u{b7} {age}"), Tone::Neutral))
+                    }
+                    (None, None) => None,
+                }
             }
             _ => None,
         };
@@ -8932,6 +8959,7 @@ impl MeridianApp {
         self.follow_the_draft(&ctx);
         self.follow_the_canvas(&ctx);
         self.reconcile_canvas_holds();
+        self.settle_pending_foot_ask(&ctx);
         self.protocol.doc.canvas_holds = self.canvas_holds.clone();
         self.protocol.doc.returns_to = self.graph_reached_from.clone();
         // The Outline lists the columns of a step's preview while the grid
@@ -11019,6 +11047,9 @@ impl MeridianApp {
                 crumb_back = true;
             }
             self.pane_header = header_drawn;
+            if let Some(field) = self.charts.doc.grid_foot.preview_foot_click.take() {
+                self.handle_preview_foot_click(&ctx, field);
+            }
             // The pane of a split a press landed in takes focus, and a canvas
             // that has left the chart's page leaves it on the chart, which is
             // where the split opens unless `split-canvas` opened it from the
@@ -15325,8 +15356,10 @@ impl MeridianApp {
             } => model.table() == Some(node),
             _ => true,
         };
-        let root = &model.source()?.name;
-        (on_table && self.charts.doc.where_takes(on, root)).then_some(condition.as_str())
+        let table = model
+            .table_label()
+            .or_else(|| model.source().map(|s| s.name.as_str()))?;
+        (on_table && self.charts.doc.where_takes(on, table)).then_some(condition.as_str())
     }
 
     /// **Hand the grid the rows of the statement on the form**, when a read of
@@ -22378,12 +22411,15 @@ impl MeridianApp {
             return Some(saved);
         }
         let banner = NotificationId::new("save-protocol");
-        // Edits over a node the window moved to would be written as the chart
-        // and steps of the table the Protocol opened as, so they are not
-        // saved. A draft's or a saved chart's edits go into a file of its own,
-        // so they are saved over a moved node too, while nothing else is held.
-        let own_file_alone = self.chart_has_its_own_file() && !self.charts.doc.has_protocol_work();
-        if self.charts.doc.has_unsaved_work() && !own_file_alone {
+        // Chart edits over a node the window moved to have no chart file of
+        // their own yet unless they belong to a draft or saved chart. Protocol
+        // work over a ran step (a grid filter or sort, a kept step, or a
+        // removal) records into the Protocol manifest against the table in
+        // view, while `save_chart_beside_protocol` leaves the opened table's
+        // chart untouched.
+        let unsaved_chart_without_file =
+            self.charts.doc.has_unsaved_chart_edit() && !self.chart_has_its_own_file();
+        if unsaved_chart_without_file {
             if let Some(why) = self.moved_save_refusal() {
                 self.notifications.raise(
                     Notification::new(banner, Severity::Warning, "These edits were not saved")
@@ -24139,6 +24175,27 @@ impl MeridianApp {
         })
     }
 
+    fn describe_run_at(&self, at_rfc3339: &str) -> Option<(String, String)> {
+        match self.run_clock {
+            // Under a fixed clock, a run recorded after it finished at it.
+            Some(clock) => {
+                let at = chrono::DateTime::parse_from_rfc3339(at_rfc3339).ok()?;
+                crate::run::describe_ran(&at.min(clock).to_rfc3339(), clock)
+            }
+            None => crate::run::describe_ran(at_rfc3339, chrono::Local::now()),
+        }
+    }
+
+    /// When the last recorded run finished (falling back to when it started),
+    /// formatted as `(when, age)` for a ran step's header. Reads the run record
+    /// alone, so an unrecorded failed attempt since then does not replace the
+    /// time of the run whose table is in the working database.
+    fn recorded_run_time(&self) -> Option<(String, String)> {
+        let run = self.protocol.doc.model.run()?;
+        let at = run.finished_at.as_deref().or(run.started_at.as_deref())?;
+        self.describe_run_at(at)
+    }
+
     /// When the Protocol this window holds last ran, and how that run went; `None` when it has
     /// no run to report.
     ///
@@ -24148,19 +24205,11 @@ impl MeridianApp {
     /// by [`crate::run::describe_ran`] and its state the one the window draws.
     #[must_use]
     pub fn last_run(&self) -> Option<crate::run::LastRun> {
-        let describe = |finished_at: &str| match self.run_clock {
-            // Under a fixed clock, a run recorded after it finished at it.
-            Some(clock) => {
-                let at = chrono::DateTime::parse_from_rfc3339(finished_at).ok()?;
-                crate::run::describe_ran(&at.min(clock).to_rfc3339(), clock)
-            }
-            None => crate::run::describe_ran(finished_at, chrono::Local::now()),
-        };
         if let Some(at) = self
             .held_protocol_dir()
             .and_then(|dir| self.unrecorded_failures.get(&dir))
         {
-            let (when, age) = describe(&at.to_rfc3339())?;
+            let (when, age) = self.describe_run_at(&at.to_rfc3339())?;
             return Some(crate::run::LastRun {
                 when,
                 age,
@@ -24168,7 +24217,7 @@ impl MeridianApp {
             });
         }
         let finished_at = self.protocol.doc.model.run()?.finished_at.as_deref()?;
-        let (when, age) = describe(finished_at)?;
+        let (when, age) = self.describe_run_at(finished_at)?;
         Some(crate::run::LastRun {
             when,
             age,
@@ -24374,6 +24423,13 @@ impl MeridianApp {
                 self.wire_chart_columns();
             }
             Err(e) => eprintln!("the Protocol could not be rebuilt after its run: {e}"),
+        }
+        if let Some(ask) = self.pending_foot_ask.as_mut().filter(|ask| ask.dir == dir) {
+            if finished.succeeded && finished.record.is_some() {
+                ask.ready = true;
+            } else {
+                self.pending_foot_ask = None;
+            }
         }
         let banner = NotificationId::new("run-protocol");
         if finished.record.is_none() {

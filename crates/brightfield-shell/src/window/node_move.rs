@@ -952,6 +952,14 @@ impl MeridianApp {
         self.moved.is_some()
     }
 
+    /// Whether the window holds `node` as a full table from the Protocol's
+    /// last run (not a sampled preview).
+    pub(super) fn holds_ran_node(&self, node: &AssetId) -> bool {
+        self.moved
+            .as_ref()
+            .is_some_and(|moved| &moved.node == node && moved.sample.is_none())
+    }
+
     /// The sentence that refuses to save or keep the chart document's edits
     /// while the window holds a node it moved to, whose chart has no file of
     /// its own yet. `None` while it holds the table the file opened as.

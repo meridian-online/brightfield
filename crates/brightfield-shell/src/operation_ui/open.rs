@@ -44,8 +44,12 @@ pub struct OperationContext {
 pub struct InFront {
     /// The table's name.
     pub table: String,
-    /// Whether its rows are held: the loaded table, and not a step's preview.
+    /// Whether its rows are held: the loaded table or a ran step's table, and
+    /// not a step's preview.
     pub loaded: bool,
+    /// Whether this is an unrun recorded step whose Protocol can be run to
+    /// materialise its table before opening a filter or sort.
+    pub runnable_step: bool,
     /// Whether its rows are drawn as rows.
     pub rows: bool,
     /// Whether the grid's cursor is on a cell.
@@ -117,7 +121,10 @@ pub fn hold(situation: &mut Situation, cx: &OperationContext, column: Option<&st
         !front.is_some_and(|f| f.view_unrecorded),
         Condition::ViewRecorded,
     );
-    when(front.is_some_and(|f| f.loaded), Condition::LoadedTable);
+    when(
+        front.is_some_and(|f| f.loaded || f.runnable_step),
+        Condition::LoadedTable,
+    );
     when(others(cx).next().is_some(), Condition::AnotherTable);
     let mine: Vec<String> = front
         .map(|f| f.columns.iter().map(|c| c.to_lowercase()).collect())

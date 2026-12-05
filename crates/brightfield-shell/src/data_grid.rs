@@ -2613,6 +2613,13 @@ impl GridPreview {
         self.request.ran
     }
 
+    /// Whether the step is recorded in the Protocol's manifest (rather than a
+    /// kept step that has not been saved yet).
+    #[must_use]
+    pub const fn recorded(&self) -> bool {
+        self.request.recorded
+    }
+
     /// What the band's two fields show.
     pub(crate) const fn fields(&self) -> &[String; 2] {
         &self.request.fields
@@ -2628,8 +2635,9 @@ impl GridPreview {
             "this step is not recorded yet; Save records it".to_string()
         } else if self.request.ran {
             format!(
-                "{} has been run; filtering a saved step comes in a later version",
-                self.request.step
+                "{} has no table from its last run; {} the Protocol to filter or sort its rows",
+                self.request.step,
+                self.request.run_named()
             )
         } else {
             format!(
@@ -2648,7 +2656,7 @@ impl GridPreview {
         let way_on = if !self.request.recorded {
             "It is not recorded yet; Save records it.".to_string()
         } else if self.request.ran {
-            format!("Its run's table is not shown here yet; {run} the Protocol to run it again.")
+            format!("Its table is missing from the last run's database; {run} the Protocol to make it again.")
         } else {
             format!("It has not been run; {run} the Protocol to make its table.")
         };
@@ -3268,6 +3276,9 @@ impl DataGridItem {
             Some(preview.fields()),
             mode,
         );
+        if let Some(field) = outcome.clicked_fixed {
+            foot.preview_foot_click = Some(field);
+        }
         doc.grid_foot = foot;
         if outcome.repaint {
             cx.request_repaint();

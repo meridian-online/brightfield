@@ -28,7 +28,7 @@ use brightfield_shell::protocol::SpineRole;
 use brightfield_shell::run::{self, Runner};
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
-use brightfield_shell::window::{Boot, MeridianApp, GRID_FOOT_STATUS_ID};
+use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_workbench::arrangement::INSPECTOR_RAIL;
 
 /// The table the housing file's load makes.
@@ -282,14 +282,6 @@ impl Window {
             .map(|(field, text)| (field, text.to_owned()))
     }
 
-    /// The status band's line for the band, as the frame drew it.
-    fn foot_status(&self) -> Option<String> {
-        if !self.app.rail().drawn.contains(&GRID_FOOT_STATUS_ID) {
-            return None;
-        }
-        self.app.chart_doc().foot_said()
-    }
-
     /// The text the Inspector rail drew on the last frame.
     fn rail_text(&self) -> Vec<String> {
         let Some(rect) = self.app.region_rect(INSPECTOR_RAIL) else {
@@ -334,15 +326,8 @@ impl Window {
         self.settle();
     }
 
-    /// **Run, through its binding**: cmd-enter, then frames until arc's run
-    /// lands.
-    fn run_protocol(&mut self) {
-        let command = egui::Modifiers {
-            command: true,
-            ..Default::default()
-        };
-        self.run(vec![press(egui::Key::Enter, command)]);
-        assert!(self.app.run_in_progress(), "cmd-enter did not start a run");
+    /// Draw frames until the run under way lands.
+    fn wait_for_run(&mut self) {
         let deadline = Instant::now() + PATIENCE;
         while self.app.run_outstanding() {
             assert!(Instant::now() < deadline, "the run did not land");
@@ -583,8 +568,9 @@ fn filter_from_the_cursor_end_to_end() {
     drop(win);
 
     // 6. Reopened: two steps, the second not run, and its grid a labelled
-    //    first page of rows the condition keeps, with no count. The key there
-    //    offers Run.
+    //    first page of rows the condition keeps, with no count. Pressing `w`
+    //    on an unrun recorded step starts a run of the Protocol so the filter
+    //    works on the run's real table and never on the preview.
     let mut win = Window::reopen(&root, &folder);
     assert_eq!(win.chart_sources(), charts, "the reopened chart moved");
     assert_eq!(
@@ -611,14 +597,23 @@ fn filter_from_the_cursor_end_to_end() {
     );
     assert!(!win.drew("8,831"), "the preview claims the step's count");
     win.press_cell(0, HOUSE_AGE);
-    win.keystroke(egui::Key::W, "w");
-    assert_eq!(win.asking(), None, "the key asked on a generated step");
-    let said = win.foot_status().expect("the status band says why");
-    assert!(said.contains("Run"), "{said}");
-    assert!(said.contains("not been run"), "{said}");
+    win.run(vec![
+        press(egui::Key::W, egui::Modifiers::NONE),
+        egui::Event::Text("w".to_owned()),
+    ]);
+    assert!(
+        win.app.run_outstanding(),
+        "w on an unrun step did not start a run"
+    );
+    assert_eq!(
+        win.asking(),
+        None,
+        "where opened on the preview before the run landed"
+    );
 
-    // 7. Run: the run succeeds, and the step reads as run.
-    win.run_protocol();
+    // 7. Run lands: the run succeeds, the step reads as run, its grid holds
+    //    the run's real table, and `where` opens on that table.
+    win.wait_for_run();
     let record = run::records_newest_first(&folder, ROOT)
         .next()
         .expect("the run wrote a record");
@@ -628,6 +623,12 @@ fn filter_from_the_cursor_end_to_end() {
         "the run did not succeed"
     );
     assert_eq!(win.status_of(FILTER_STEP), "ok");
+    assert!(win.app.chart_doc().grid_preview().is_none());
+    let (field, asked) = win
+        .asking()
+        .expect("where did not open on the ran step's table");
+    assert_eq!(field, FootField::Where);
+    assert!(asked.starts_with("house_age"), "{asked}");
 
     // 8. The step's grid now shows a ran step, which opens on a copy of its
     //    run's table, so the chart beside it reads that copy. The chart the
@@ -742,7 +743,8 @@ fn order_from_the_cursor_end_to_end() {
     drop(win);
 
     // 6. Reopened: the sort not run, and its grid a labelled first page in the
-    //    step's order, with no count. The key there offers Run.
+    //    step's order, with no count. Pressing `o` on the unrun step starts a
+    //    run of the Protocol so sorting works on the run's real table.
     let mut win = Window::reopen(&root, &folder);
     assert_eq!(
         win.sheet_steps(),
@@ -771,14 +773,20 @@ fn order_from_the_cursor_end_to_end() {
         PREVIEW_COUNT
     );
     win.press_cell(0, MEDIAN_INCOME);
-    win.key(egui::Key::O);
-    assert_eq!(win.asking(), None, "the key asked on a generated step");
-    let said = win.foot_status().expect("the status band says why");
-    assert!(said.contains("Run"), "{said}");
-    assert!(said.contains("not been run"), "{said}");
+    win.run(vec![press(egui::Key::O, egui::Modifiers::NONE)]);
+    assert!(
+        win.app.run_outstanding(),
+        "o on an unrun step did not start a run"
+    );
+    assert_eq!(
+        win.asking(),
+        None,
+        "order by opened on the preview before the run landed"
+    );
 
-    // 7. Run: the run succeeds, and the step reads as run.
-    win.run_protocol();
+    // 7. Run lands: the run succeeds, the step reads as run, and `order by`
+    //    opens on the ran step's real table.
+    win.wait_for_run();
     let record = run::records_newest_first(&folder, ROOT)
         .next()
         .expect("the run wrote a record");
@@ -788,6 +796,11 @@ fn order_from_the_cursor_end_to_end() {
         "the run did not succeed"
     );
     assert_eq!(win.status_of(SORT_STEP), "ok");
+    assert!(win.app.chart_doc().grid_preview().is_none());
+    assert_eq!(
+        win.asking(),
+        Some((FootField::OrderBy, "median_income".to_owned()))
+    );
 
     // 8. Charts drew from the load throughout.
     saved_chart_reads_the_load(&folder);
