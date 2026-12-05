@@ -11,8 +11,8 @@
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::{Component, ConcatNode, LegendNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::{
-    apply, apply_for_fresh_load, classify_edit, colour_legend_covers, plot_at_path,
-    plot_path_after, ChartEdit, LegendPlacement, RefuseReason,
+    apply, apply_for_fresh_load, classify_edit, colour_legend_covers, colour_legend_placement,
+    plot_at_path, plot_path_after, ChartEdit, LegendPlacement, RefuseReason,
 };
 use brightfield_spec::layout::collect_legend_nodes;
 use brightfield_spec::vocab::LegendChannel;
@@ -974,4 +974,220 @@ fn each_placement_is_spelled_by_wire_name_and_the_command_log_prints_it() {
             format!("place-colour-legend: {word}")
         );
     }
+}
+
+/// A standalone `legend: color` with no `for:` beside the file's sole coloured
+/// plot, carrying options that a move to below should keep.
+const STANDALONE_NO_FOR: &str = "\
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+        fill: c
+    width: 300
+  - legend: color
+    label: Age
+    columns: 1
+";
+
+/// A standalone `legend: color` with no `for:` ahead of the file's sole
+/// coloured plot and a second plot whose fill is a colour literal (not a colour
+/// scale).
+const STANDALONE_NO_FOR_WITH_LITERAL_SIBLING: &str = "\
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - legend: color
+    label: Age
+  - plot:
+      - mark: barY
+        data: { from: t }
+        x: a
+        y: b
+        fill: \"#aaaaaa\"
+    width: 200
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        y: b
+        fill: c
+    width: 300
+";
+
+/// **A standalone `legend: color` with no `for:` reads as right-placed for the
+/// file's sole colour-encoded plot (ignoring literal-colour siblings), and as
+/// absent when two plots carry colour encodings or the legend is for another
+/// channel.**
+#[test]
+fn a_standalone_legend_with_no_for_reads_as_right_for_the_sole_coloured_plot() {
+    let sole = parse(STANDALONE_NO_FOR);
+    assert_eq!(
+        colour_legend_placement(&sole, "root/hconcat[0]"),
+        LegendPlacement::Right
+    );
+
+    // A sibling plot with a constant colour literal has no colour scale, so the
+    // data-coloured plot is still the file's sole coloured plot.
+    let with_literal = parse(STANDALONE_NO_FOR_WITH_LITERAL_SIBLING);
+    assert_eq!(
+        colour_legend_placement(&with_literal, "root/hconcat[1]"),
+        LegendPlacement::None
+    );
+    assert_eq!(
+        colour_legend_placement(&with_literal, "root/hconcat[2]"),
+        LegendPlacement::Right
+    );
+
+    // Two data-coloured plots: an unnamed standalone legend belongs to neither.
+    let two_coloured = parse(
+        "\
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        fill: b
+  - plot:
+      - mark: dot
+        data: { from: t }
+        x: a
+        fill: c
+  - legend: color
+",
+    );
+    assert_eq!(
+        colour_legend_placement(&two_coloured, "root/hconcat[0]"),
+        LegendPlacement::None
+    );
+    assert_eq!(
+        colour_legend_placement(&two_coloured, "root/hconcat[1]"),
+        LegendPlacement::None
+    );
+
+    // A standalone legend for another channel does not count as a colour legend.
+    let opacity = parse(&STANDALONE_NO_FOR.replace("legend: color", "legend: opacity"));
+    assert_eq!(
+        colour_legend_placement(&opacity, "root/hconcat[0]"),
+        LegendPlacement::None
+    );
+}
+
+/// **Placing a standalone no-`for:` colour legend takes it out or carries it
+/// over without duplicating it.**
+///
+/// - To right: already at the right, so the spec is left equal (no second
+///   legend added).
+/// - To below: the standalone legend leaves its concat (unwrapping a two-entry
+///   concat), and its options (`label`, `columns`) land on the new `for:`
+///   legend under the plot.
+/// - To `LegendPlacement::None`: the standalone legend leaves its concat,
+///   leaving the file without a legend, and a concat holding another plot
+///   stays with shifted indices tracked by `plot_path_after`.
+#[test]
+fn placing_a_standalone_no_for_colour_legend_takes_it_out_or_carries_it_over() {
+    let spec = parse(STANDALONE_NO_FOR);
+
+    // Already at right: no duplicate legend is added.
+    let to_right = place("root/hconcat[0]", LegendPlacement::Right);
+    assert_eq!(placed(&spec, &to_right), spec);
+    assert_eq!(plot_path_after(&spec, &to_right), "root/hconcat[0]");
+    assert_eq!(classify_edit(&spec, &to_right), Ok(()));
+
+    // To below: standalone legend is removed, the single-entry hconcat is
+    // unwrapped, and options carry onto the new below legend.
+    let to_below = place("root/hconcat[0]", LegendPlacement::Below);
+    let below = placed(&spec, &to_below);
+    assert_eq!(plot_path_after(&spec, &to_below), "root/vconcat[0]");
+    assert_eq!(
+        colour_legend_placement(&below, "root/vconcat[0]"),
+        LegendPlacement::Below
+    );
+    let below_legends = collect_legend_nodes(&below);
+    assert_eq!(
+        below_legends.len(),
+        1,
+        "exactly one standalone legend remains, under the plot: {below_legends:?}"
+    );
+    assert_eq!(below_legends[0].0, "root/vconcat[1]");
+    assert_eq!(
+        below_legends[0].1.options.get("for"),
+        Some(&text_value("chart"))
+    );
+    assert_eq!(
+        below_legends[0].1.options.get("label"),
+        Some(&text_value("Age"))
+    );
+    assert_eq!(
+        below_legends[0].1.options.get("columns"),
+        Some(&ValueOrParamRef::Value(SpecValue::Integer(1)))
+    );
+    assert!(
+        legends(&below, "root/vconcat[0]").is_empty(),
+        "no duplicate in-plot legend was added"
+    );
+
+    // To none: standalone legend is removed and the hconcat unwraps to the plot.
+    let to_none = place("root/hconcat[0]", LegendPlacement::None);
+    let none = placed(&spec, &to_none);
+    assert_eq!(plot_path_after(&spec, &to_none), "root");
+    assert_eq!(
+        colour_legend_placement(&none, "root"),
+        LegendPlacement::None
+    );
+    assert!(collect_legend_nodes(&none).is_empty());
+    assert!(matches!(none.root, Some(Component::Plot(_))));
+
+    // Reload gate refuses removing a standalone legend node because it alters
+    // the concat tree.
+    for edit in [&to_below, &to_none] {
+        let mut gated = spec.clone();
+        assert_eq!(
+            apply(&mut gated, edit),
+            Err(RefuseReason::WouldChangeLayout),
+            "{edit:?}"
+        );
+        assert_eq!(gated, spec);
+    }
+
+    // With another plot in the same concat and the standalone legend BEFORE
+    // both plots, removing it keeps the concat and shifts the plot's index.
+    let sibling_spec = parse(STANDALONE_NO_FOR_WITH_LITERAL_SIBLING);
+    let sibling_none = place("root/hconcat[2]", LegendPlacement::None);
+    let after_none = placed(&sibling_spec, &sibling_none);
+    assert_eq!(
+        plot_path_after(&sibling_spec, &sibling_none),
+        "root/hconcat[1]"
+    );
+    assert_eq!(
+        colour_legend_placement(&after_none, "root/hconcat[1]"),
+        LegendPlacement::None
+    );
+    assert!(collect_legend_nodes(&after_none).is_empty());
+    assert!(plot_at_path(&after_none, "root/hconcat[0]").is_some());
+    assert!(plot_at_path(&after_none, "root/hconcat[1]").is_some());
+
+    let sibling_below = place("root/hconcat[2]", LegendPlacement::Below);
+    let after_below = placed(&sibling_spec, &sibling_below);
+    assert_eq!(
+        plot_path_after(&sibling_spec, &sibling_below),
+        "root/hconcat[1]/vconcat[0]"
+    );
+    assert_eq!(
+        colour_legend_placement(&after_below, "root/hconcat[1]/vconcat[0]"),
+        LegendPlacement::Below
+    );
+    let sibling_legends = collect_legend_nodes(&after_below);
+    assert_eq!(sibling_legends.len(), 1);
+    assert_eq!(sibling_legends[0].0, "root/hconcat[1]/vconcat[1]");
+    assert_eq!(
+        sibling_legends[0].1.options.get("label"),
+        Some(&text_value("Age"))
+    );
 }

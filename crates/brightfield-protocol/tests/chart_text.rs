@@ -1863,3 +1863,149 @@ fn a_placement_whose_splice_reads_back_differently_is_refused() {
         "the refusal is {refusal:?}"
     );
 }
+
+/// A chart file with a standalone `legend: color` (no `for:`) beside the sole
+/// coloured plot in an `hconcat`, with comments and a `label:` option on the
+/// legend.
+const STANDALONE_NO_FOR_TEXT: &str = "\
+# Income against value, coloured by age.
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  - plot:
+      # the points
+      - mark: dot
+        data: { from: t }
+        x: a   # income, in tens of thousands
+        y: b
+        fill: c
+    width: 300
+  - legend: color
+    label: Age
+";
+
+/// **Moving a standalone no-`for:` colour legend writes the file without
+/// duplicating the legend and keeps comments and legend options.**
+#[test]
+fn moving_a_standalone_no_for_colour_legend_rewrites_without_duplicating() {
+    let plot = "root/hconcat[0]";
+
+    // Already at right: byte-for-byte unchanged.
+    assert_written(
+        STANDALONE_NO_FOR_TEXT,
+        &place(plot, LegendPlacement::Right),
+        STANDALONE_NO_FOR_TEXT,
+    );
+
+    // To below: standalone legend is deleted, the two-entry hconcat lifts to
+    // the plot, and the plot is wrapped in a vconcat with the carried label.
+    assert_written(
+        STANDALONE_NO_FOR_TEXT,
+        &place(plot, LegendPlacement::Below),
+        PLOT_AT_ROOT_BELOW,
+    );
+
+    // To none: standalone legend is deleted and the two-entry hconcat lifts to
+    // the plot with no legend left.
+    assert_written(
+        STANDALONE_NO_FOR_TEXT,
+        &place(plot, LegendPlacement::None),
+        "\
+# Income against value, coloured by age.
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+plot:
+  # the points
+  - mark: dot
+    data: { from: t }
+    x: a   # income, in tens of thousands
+    y: b
+    fill: c
+width: 300
+",
+    );
+
+    // With another plot in the hconcat, the hconcat stays and only the
+    // standalone legend is removed or moved under the coloured plot.
+    let with_sibling = "\
+# Two views of one table.
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  # the scatter
+  - plot:
+      # the points
+      - mark: dot
+        data: { from: t }
+        x: a   # income
+        y: b
+        fill: c
+    width: 300
+  - plot:
+      - mark: line
+        data: { from: t }
+        x: a
+        y: b
+        fill: \"#aaaaaa\"
+    name: chart
+  - legend: color
+    label: Age
+";
+    assert_written(
+        with_sibling,
+        &place(plot, LegendPlacement::None),
+        "\
+# Two views of one table.
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  # the scatter
+  - plot:
+      # the points
+      - mark: dot
+        data: { from: t }
+        x: a   # income
+        y: b
+        fill: c
+    width: 300
+  - plot:
+      - mark: line
+        data: { from: t }
+        x: a
+        y: b
+        fill: \"#aaaaaa\"
+    name: chart
+",
+    );
+    assert_written(
+        with_sibling,
+        &place(plot, LegendPlacement::Below),
+        "\
+# Two views of one table.
+data:
+  t: SELECT 1 AS a, 2 AS b, 3 AS c
+hconcat:
+  # the scatter
+  - vconcat:
+      - plot:
+          # the points
+          - mark: dot
+            data: { from: t }
+            x: a   # income
+            y: b
+            fill: c
+        width: 300
+        name: chart-2
+      - legend: color
+        for: chart-2
+        label: Age
+  - plot:
+      - mark: line
+        data: { from: t }
+        x: a
+        y: b
+        fill: \"#aaaaaa\"
+    name: chart
+",
+    );
+}

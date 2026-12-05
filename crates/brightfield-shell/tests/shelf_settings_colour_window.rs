@@ -1920,3 +1920,119 @@ fn on_linear_l_on_custom_colours_writes_the_scheme_and_takes_the_range_out() {
     assert!(text.contains("colorScheme: viridis"), "{text}");
     assert!(!text.contains("colorRange"), "{text}");
 }
+
+// ---------------------------------------------------------------------------
+// A standalone `legend: color` with no `for:`.
+// ---------------------------------------------------------------------------
+
+/// A chart whose file puts a standalone `legend: color` with no `for:` beside
+/// its one coloured plot, carrying an option (`label: Value`).
+fn standalone_no_for_hero(data: &str) -> String {
+    format!(
+        "\
+data:
+  opened:
+    file: '{data}'
+hconcat:
+  - plot:
+      - mark: dot
+        data: {{ from: opened }}
+        x: longitude
+        y: latitude
+        fill: {VALUE}
+    width: 400
+    height: 300
+  - legend: color
+    label: Value
+"
+    )
+}
+
+/// **A file with a standalone `legend: color` and no `for:` reads as `right`
+/// (unset) on colour's legend row, and stepping it to `below` and `none`
+/// replaces or removes that standalone legend without duplicating it.**
+#[test]
+fn a_standalone_no_for_colour_legend_reads_as_right_and_moves_without_duplicating() {
+    let mut w = Window::housing("standalone-no-for");
+    w.save();
+    let chart = std::fs::read_dir(w.folder.join("dashboards"))
+        .expect("Save wrote a dashboards folder")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "yaml"))
+        .expect("Save wrote a chart file");
+    let data = w.folder.join(HOUSING_FILE);
+    std::fs::write(
+        &chart,
+        standalone_no_for_hero(data.to_str().expect("utf-8 path")),
+    )
+    .expect("the standalone-legend hero writes");
+
+    let mut w = w.reopen();
+    assert!(
+        w.hero().legend_declared && w.hero().legend_below.is_none(),
+        "the page draws the standalone legend at the right of its sole coloured plot"
+    );
+    assert_eq!(
+        legend::blocks(&w.app.chart_doc().composed).len(),
+        1,
+        "one right-hand legend block is drawn"
+    );
+
+    w.open_colour_settings();
+    w.move_to_row(LEGEND_ROW);
+    let row = w.row(LEGEND_ROW);
+    assert_eq!(
+        (row.value.as_str(), row.set),
+        ("right", false),
+        "the legend row reads the standalone no-for legend as right and unset"
+    );
+
+    // Step right -> below: takes out the standalone legend, carries its label
+    // onto the below legend, and writes no duplicate.
+    w.type_letter(egui::Key::L, "l");
+    assert_eq!(w.row(LEGEND_ROW).value, "below");
+    assert!(w.row(LEGEND_ROW).set);
+    assert!(w.hero().legend_below.is_some());
+    assert!(legend::blocks(&w.app.chart_doc().composed).is_empty());
+    assert_eq!(legend::below_blocks(&w.app.chart_doc().composed).len(), 1);
+
+    w.save();
+    let below_text = w.chart_text();
+    assert_eq!(
+        below_text.matches("legend: color").count(),
+        1,
+        "below keeps one legend node, not two:\n{below_text}"
+    );
+    assert!(below_text.contains("for: chart"), "{below_text}");
+    assert!(below_text.contains("label: Value"), "{below_text}");
+
+    let mut w = w.reopen();
+    assert!(w.hero().legend_below.is_some());
+    assert_eq!(legend::below_blocks(&w.app.chart_doc().composed).len(), 1);
+    w.open_colour_settings();
+    w.move_to_row(LEGEND_ROW);
+    assert_eq!(w.row(LEGEND_ROW).value, "below");
+
+    // Step below -> none: takes the legend out completely.
+    w.type_letter(egui::Key::L, "l");
+    assert_eq!(w.row(LEGEND_ROW).value, "none");
+    assert!(w.row(LEGEND_ROW).set);
+    assert!(!w.hero().legend_declared);
+    assert!(w.hero().legend_below.is_none());
+    assert!(legend::blocks(&w.app.chart_doc().composed).is_empty());
+    assert!(legend::below_blocks(&w.app.chart_doc().composed).is_empty());
+
+    w.save();
+    let none_text = w.chart_text();
+    assert!(
+        !none_text.contains("legend: color"),
+        "none leaves no legend node:\n{none_text}"
+    );
+
+    let mut w = w.reopen();
+    assert!(!w.hero().legend_declared);
+    w.open_colour_settings();
+    w.move_to_row(LEGEND_ROW);
+    assert_eq!(w.row(LEGEND_ROW).value, "none");
+}

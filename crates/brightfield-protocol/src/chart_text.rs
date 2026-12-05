@@ -107,7 +107,8 @@ use std::fmt;
 use arc::spec::{apply_yaml_edits, PathPart, SpecEdit};
 use brightfield_spec::edit::{
     apply_for_fresh_load, colour_legend_item_indices, colour_legends_below, mark_item_index,
-    plot_at_path, plot_path_after, plot_route, ChartEdit, LegendPlacement, RefuseReason,
+    plan_unnamed_colour_legend_removal, plot_at_path, plot_route, unnamed_colour_legends_for,
+    ChartEdit, LegendPlacement, RefuseReason, StandaloneRemovalStep,
 };
 use brightfield_spec::layout::collect_legend_nodes;
 use brightfield_spec::{
@@ -530,26 +531,85 @@ const SPEC_KEYS: &[&str] = &["meta", "data", "params", "config", "plotDefaults"]
 /// The key a below placement nests the plot's lines under.
 const VCONCAT_KEY: &str = "vconcat";
 
+/// Convert a component path (`"root"`, `"root/hconcat[0]/vconcat[1]"`) to its
+/// YAML path steps.
+fn component_route(path: &str) -> Vec<PathPart> {
+    path.strip_prefix("root")
+        .into_iter()
+        .flat_map(|rest| rest.split('/').skip(1))
+        .filter_map(|step| {
+            let (key, rest) = step.split_once('[')?;
+            let index: usize = rest.strip_suffix(']')?.parse().ok()?;
+            Some([PathPart::from(key), PathPart::from(index)])
+        })
+        .flatten()
+        .collect()
+}
+
+/// The length of the YAML sequence at `route`, if `route` resolves to one.
+fn sequence_len(text: &str, route: &[PathPart]) -> Option<usize> {
+    let mut node: serde_yaml::Value = serde_yaml::from_str(text).ok()?;
+    for part in route {
+        node = step_yaml(&node, part)?.clone();
+    }
+    node.as_sequence().map(Vec::len)
+}
+
+/// Apply each delete and lift step that removes a standalone colour legend with
+/// no `for:` from `text`, keeping any comment flush above a deleted entry.
+fn apply_standalone_removals(
+    text: &str,
+    steps: &[StandaloneRemovalStep],
+) -> Result<String, ChartTextRefusal> {
+    let mut current = text.to_string();
+    for step in steps {
+        match step {
+            StandaloneRemovalStep::Delete { parent, key, index } => {
+                let mut path = component_route(parent);
+                path.push(PathPart::from(*key));
+                path.push(PathPart::from(*index));
+                current = apply_keeping_headers(&current, &[SpecEdit::Delete { path }])?;
+            }
+            StandaloneRemovalStep::Lift { parent, key } => {
+                let path = component_route(parent);
+                current = apply_yaml_edits(
+                    &current,
+                    &[SpecEdit::Lift {
+                        path,
+                        key: (*key).to_string(),
+                    }],
+                )
+                .map_err(|e| ChartTextRefusal::Splice {
+                    detail: e.to_string(),
+                })?;
+            }
+        }
+    }
+    Ok(current)
+}
+
 /// [`ChartEdit::PlaceColourLegend`] written into `text`, which parses to
 /// `parsed`; `edited` is the spec the reducer made of `parsed`, and `route` is
 /// the plot's mapping.
 ///
 /// The legend a move writes is the one in `edited`, spelled as the whole-spec
 /// serialiser spells it, so each option the legend carries arrives as the
-/// reducer carried it. A move between right and none is the item edit's
-/// splice.
+/// reducer carried it. A move between right and none without a standalone
+/// legend is the item edit's splice.
 ///
-/// - To below, each colour legend item of the plot's list is deleted, the
-///   plot is given its `name:` when it had none, its keys are nested under a
-///   `vconcat:` at their place with arcform's nest, and the legend is appended
-///   to the `vconcat` after the plot. The nest keeps every moved line's
-///   comment.
+/// - To below, each colour legend item of the plot's list is deleted and any
+///   standalone colour legend with no `for:` belonging to the plot is deleted
+///   (lifting any single-entry concat left behind), the plot is given its
+///   `name:` when it had none, its keys are nested under a `vconcat:` at their
+///   place with arcform's nest, and the legend is appended to the `vconcat`
+///   after the plot. The nest keeps every moved line's comment.
 /// - From below, each colour legend under the plot is deleted from the
 ///   `vconcat`, and when that leaves the plot alone in it, arcform's lift puts
 ///   the plot's lines in the `vconcat`'s place. The lift refuses a sequence of
-///   two items, which is why the deletes come first. To right, the item is then
-///   appended to the plot's list; to none, any colour legend item the plot
-///   still holds is deleted.
+///   two items, which is why the deletes come first. Any standalone colour
+///   legend with no `for:` belonging to the plot is deleted and lifted too. To
+///   right, the item is then appended to the plot's list; to none, any colour
+///   legend item the plot still holds is deleted.
 fn place_colour_legend(
     text: &str,
     parsed: &Spec,
@@ -577,19 +637,38 @@ fn place_colour_legend(
             )?],
         ),
         (None, LegendPlacement::None) => {
-            apply_keeping_headers(text, &delete_legend_items(parsed, plot_path, route))
+            let moved =
+                apply_keeping_headers(text, &delete_legend_items(parsed, plot_path, route))?;
+            let (steps, _) = plan_unnamed_colour_legend_removal(parsed, plot_path);
+            if steps.is_empty() {
+                Ok(moved)
+            } else {
+                apply_standalone_removals(&moved, &steps)
+            }
         }
         (None, LegendPlacement::Below) => {
-            let mut edits = delete_legend_items(parsed, plot_path, route.clone());
-            let wrapped = format!("{plot_path}/vconcat[0]");
+            let item_deletes = delete_legend_items(parsed, plot_path, route.clone());
+            let (steps, after_removal) = plan_unnamed_colour_legend_removal(parsed, plot_path);
+            let (base, route, mut edits) = if steps.is_empty() {
+                (text.to_string(), route, item_deletes)
+            } else {
+                let without_items = if item_deletes.is_empty() {
+                    text.to_string()
+                } else {
+                    splice(text, &item_deletes)?
+                };
+                let moved = apply_standalone_removals(&without_items, &steps)?;
+                (moved, component_route(&after_removal), Vec::new())
+            };
+            let wrapped = format!("{after_removal}/vconcat[0]");
             let name_of = |spec: &Spec, path: &str| {
                 plot_at_path(spec, path).and_then(|p| p.attributes.get("name").cloned())
             };
             let name = name_of(edited, &wrapped);
-            let mut keys = mapping_keys(text, &route);
+            let mut keys = mapping_keys(&base, &route);
             if name != name_of(parsed, plot_path) {
                 let spelled = one_line("name", name.as_ref().unwrap_or(&SpecValue::Null))?;
-                edits.push(set_key(text, route.clone(), "name", spelled));
+                edits.push(set_key(&base, route.clone(), "name", spelled));
                 if !keys.iter().any(|k| k == "name") {
                     keys.push("name".to_string());
                 }
@@ -599,10 +678,10 @@ fn place_colour_legend(
                 keys,
                 under: VCONCAT_KEY.to_string(),
             });
-            let nested = splice(text, &edits)?;
+            let nested = splice(&base, &edits)?;
             let legend = collect_legend_nodes(edited)
                 .into_iter()
-                .find(|(path, _)| *path == format!("{plot_path}/vconcat[1]"))
+                .find(|(path, _)| *path == format!("{after_removal}/vconcat[1]"))
                 .map(|(_, legend)| Component::Legend(legend.clone()))
                 .ok_or_else(|| ChartTextRefusal::Splice {
                     detail: "the edit made no legend under the plot".to_string(),
@@ -632,10 +711,10 @@ fn place_colour_legend(
                 })
                 .collect();
             let mut moved = apply_keeping_headers(text, &deletes)?;
-            let after = plot_path_after(parsed, edit);
-            let route = if after == plot_path {
-                route
-            } else {
+            let parent_path = plot_path
+                .rsplit_once('/')
+                .map_or("root", |(parent_path, _)| parent_path);
+            let (mut after, mut route) = if sequence_len(&moved, &concat) == Some(1) {
                 moved = splice(
                     &moved,
                     &[SpecEdit::Lift {
@@ -643,8 +722,23 @@ fn place_colour_legend(
                         key: VCONCAT_KEY.to_string(),
                     }],
                 )?;
-                parent
+                (parent_path.to_string(), parent)
+            } else {
+                (plot_path.to_string(), route)
             };
+            if !unnamed_colour_legends_for(parsed, plot_path).is_empty() {
+                let post_below = parse_spec(&moved, Format::Yaml)
+                    .map_err(|e| ChartTextRefusal::Unparsed {
+                        detail: e.to_string(),
+                    })?
+                    .spec;
+                let (steps, final_after) = plan_unnamed_colour_legend_removal(&post_below, &after);
+                if !steps.is_empty() {
+                    moved = apply_standalone_removals(&moved, &steps)?;
+                    route = component_route(&final_after);
+                    after = final_after;
+                }
+            }
             if at == LegendPlacement::None {
                 return apply_keeping_headers(
                     &moved,
