@@ -13,8 +13,9 @@
 //!
 //! Covered: which plots offer the control and which do not, where it sits
 //! relative to the scale switch's own place, what it says on hover, what a
-//! click writes into the spec, what the page then draws, and that a brush swept
-//! on a sibling plot afterwards leaves the choice standing.
+//! click writes into the spec, what the page then draws, that a brush swept
+//! on a sibling plot afterwards leaves the choice standing, and that a press
+//! on the control leaves the selected tile and brush state alone.
 //!
 //! Not covered here: the heights. `tests/grouped_histogram_shares.rs` is that
 //! half — it reads the stack tops off the raster.
@@ -502,5 +503,245 @@ fn the_choice_survives_a_brush_on_a_sibling_plot() {
         live.control().active,
         StackOffset::None,
         "and the control still reads what was chosen"
+    );
+}
+
+/// Minimal `ColumnFacts` for a plot tile so `ChartDoc::select_tile` has a
+/// column to select on each plot of a two-plot spec.
+fn tile_facts(column: &str) -> brightfield_shell::one_step::ColumnFacts {
+    brightfield_shell::one_step::ColumnFacts {
+        column: column.to_string(),
+        label: None,
+        leaf: "INTEGER".to_string(),
+        storage: "INTEGER".to_string(),
+        tile: None,
+        because: String::new(),
+        paired: None,
+        coordinate: false,
+        rows: 29,
+        nulls: 0,
+        invalid: 0,
+        min: None,
+        max: None,
+        moments: None,
+        title: None,
+        icon: None,
+        representation: brightfield_shell::representation::Representation::default(),
+    }
+}
+
+/// A two-plot spec whose grouped histogram carries both a normalise control
+/// and an `intervalX` brush binding, so a press on the control would start a
+/// brush and move the selected tile if `on_chrome` in `chart_item.rs` omitted
+/// `doc.normalise_switches`.
+fn brushable_grouped_boot() -> (tempfile::TempDir, Boot) {
+    let dir = tempfile::tempdir().expect("tempdir for brushable grouped spec");
+    let path = dir.path().join("grouped_brushable.yaml");
+    let yaml = r#"params:
+  brush: { select: crossfilter }
+data:
+  readings:
+    - { hour: 1,  depth: 2,  site: harbour }
+    - { hour: 2,  depth: 4,  site: harbour }
+    - { hour: 3,  depth: 6,  site: harbour }
+    - { hour: 4,  depth: 8,  site: harbour }
+    - { hour: 5,  depth: 3,  site: quarry }
+    - { hour: 6,  depth: 7,  site: quarry }
+    - { hour: 7,  depth: 5,  site: ridge }
+    - { hour: 8,  depth: 12, site: harbour }
+    - { hour: 9,  depth: 11, site: quarry }
+    - { hour: 10, depth: 13, site: quarry }
+    - { hour: 11, depth: 15, site: quarry }
+    - { hour: 12, depth: 17, site: quarry }
+    - { hour: 13, depth: 19, site: quarry }
+    - { hour: 14, depth: 14, site: ridge }
+    - { hour: 15, depth: 16, site: ridge }
+    - { hour: 16, depth: 22, site: harbour }
+    - { hour: 17, depth: 24, site: harbour }
+    - { hour: 18, depth: 26, site: quarry }
+    - { hour: 19, depth: 21, site: ridge }
+    - { hour: 20, depth: 23, site: ridge }
+    - { hour: 21, depth: 25, site: ridge }
+    - { hour: 22, depth: 32, site: harbour }
+    - { hour: 23, depth: 34, site: quarry }
+    - { hour: 24, depth: 36, site: ridge }
+    - { hour: 25, depth: 42, site: harbour }
+    - { hour: 26, depth: 44, site: harbour }
+    - { hour: 27, depth: 46, site: harbour }
+    - { hour: 28, depth: 52, site: ridge }
+    - { hour: 29, depth: 54, site: ridge }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: readings, filterBy: $brush }
+        x: hour
+        y: depth
+    width: 320
+    height: 320
+  - plot:
+      - mark: rectY
+        data: { from: readings }
+        x: { bin: depth }
+        y: { count: }
+        fill: site
+      - mark: rectY
+        data: { from: readings, filterBy: $brush }
+        x: { bin: depth }
+        y: { count: }
+        fill: site
+      - select: intervalX
+        as: $brush
+      - legend: color
+    stackOffset: normalize
+    width: 320
+    height: 320
+"#;
+    std::fs::write(&path, yaml).expect("write brushable grouped spec");
+    let spec = path.to_str().expect("utf-8 spec path");
+    let boot = Boot::open(spec, Flow::Vertical, None).expect("brushable grouped spec opens");
+    (dir, boot)
+}
+
+/// **A press that lands on the normalise control is not a press on the canvas.**
+///
+/// The sibling of `a_press_on_the_switch_is_not_a_press_on_the_canvas` in
+/// `tests/tile_scale_switch.rs`. Without `doc.normalise_switches` in the
+/// `on_chrome` gate of `drive_gestures`, pressing the control on a brushable
+/// grouped tile both moves the window's selected tile to that plot and starts
+/// a brush drag under the control.
+#[test]
+fn a_press_on_the_normalise_control_is_not_a_press_on_the_canvas() {
+    let (_hold, boot) = brushable_grouped_boot();
+    let mut live = Live::open(boot);
+    live.app
+        .chart_doc_mut()
+        .set_tile_columns(vec![tile_facts("hour"), tile_facts("depth")]);
+    live.settle();
+
+    let control = live.control();
+    assert_eq!(control.plot, 1, "the grouped histogram is plot 1");
+    assert_eq!(control.active, StackOffset::Normalize);
+    assert!(
+        live.doc().composed.plots[control.plot].gesture.is_some(),
+        "fixture check: the grouped plot carries a live brush binding"
+    );
+
+    // Select the sibling tile first so a missing gate cannot hide behind an
+    // empty selection.
+    live.click(live.at(0, 0.5));
+    assert_eq!(
+        live.doc().selected_column().map(|c| c.column.as_str()),
+        Some("hour"),
+        "the press on the sibling tile body did not select it, so the gate below measures nothing"
+    );
+
+    // Press the `count` segment of plot 1's normalise control and inspect the
+    // press frame before releasing: neither the selected tile nor the brush
+    // state may move.
+    let count_pos = control
+        .states
+        .iter()
+        .find(|(s, _)| *s == StackOffset::None)
+        .expect("the control offers count")
+        .1
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: count_pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    live.run(vec![
+        vec![egui::Event::PointerMoved(count_pos)],
+        vec![egui::Event::PointerMoved(count_pos), button(true)],
+    ]);
+    assert_eq!(
+        live.doc().selected_column().map(|c| c.column.as_str()),
+        Some("hour"),
+        "the press on the normalise control moved the window's selected tile"
+    );
+    assert!(
+        live.doc().gesture_ink.is_none(),
+        "the press on the normalise control started a brush: {:?}",
+        live.doc().gesture_ink
+    );
+    assert!(
+        !live.doc().gesture_latched,
+        "the press on the normalise control latched a canvas gesture"
+    );
+
+    // Release and settle: the control threw to counts, while the selected tile
+    // and brush state remain unchanged.
+    live.run(vec![
+        vec![egui::Event::PointerMoved(count_pos), button(false)],
+        Vec::new(),
+        Vec::new(),
+    ]);
+    assert_eq!(
+        live.control().active,
+        StackOffset::None,
+        "the click still threw the normalise control"
+    );
+    assert_eq!(
+        live.doc().selected_column().map(|c| c.column.as_str()),
+        Some("hour"),
+        "throwing the normalise control moved the window's selected tile"
+    );
+    assert!(
+        live.doc().selection_sql().is_none(),
+        "throwing the normalise control committed {:?}",
+        live.doc().selection_sql()
+    );
+    assert!(
+        live.doc().composed.plots[control.plot]
+            .committed_rect
+            .is_none(),
+        "throwing the normalise control committed a brush rectangle"
+    );
+
+    // With a brush already committed on the grouped plot, a press on the
+    // normalise control must neither select the tile nor clear the committed
+    // brush.
+    live.brush(control.plot, 0.2, 0.6);
+    let committed_sql = live.doc().selection_sql();
+    assert!(
+        committed_sql.is_some(),
+        "fixture check: the sweep on the grouped plot committed a brush"
+    );
+    assert!(
+        live.doc().composed.plots[control.plot]
+            .committed_rect
+            .is_some(),
+        "fixture check: the grouped plot holds a committed brush rectangle"
+    );
+
+    // Re-select plot 0 (which has no brush binding, so plot 1's brush stands).
+    live.click(live.at(0, 0.5));
+    assert_eq!(
+        live.doc().selected_column().map(|c| c.column.as_str()),
+        Some("hour")
+    );
+    assert_eq!(live.doc().selection_sql(), committed_sql);
+
+    // Click the control's centre (between the two segments, inside `rect`),
+    // which does not throw the switch and therefore would clear plot 1's brush
+    // through `resolve_gesture` if `on_chrome` missed `normalise_switches`.
+    let mid = live.control().rect.center();
+    live.click(mid);
+    assert_eq!(
+        live.doc().selected_column().map(|c| c.column.as_str()),
+        Some("hour"),
+        "a press on the normalise control moved the window's selected tile"
+    );
+    assert_eq!(
+        live.doc().selection_sql(),
+        committed_sql,
+        "a press on the normalise control changed the committed brush"
+    );
+    assert!(
+        live.doc().composed.plots[control.plot]
+            .committed_rect
+            .is_some(),
+        "a press on the normalise control cleared the committed brush rectangle"
     );
 }
