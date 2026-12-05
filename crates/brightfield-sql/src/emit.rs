@@ -13,16 +13,19 @@ use brightfield_spec::vocab::{ImplStatus, InteractorKind, SelectionResolution};
 
 use crate::binding::{Binding, EmittedQuery, ParamValues};
 use crate::error::EmitError;
-use crate::ir::{AggregateExpr, Predicate, QueryPlan, SampleRate, SelectionPredicate};
+use crate::ir::{
+    AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SampleRate,
+    SelectionPredicate,
+};
 use crate::lower::{compile_selection, default_lowerers, find_lowerer, GeometryKey, LowerCtx};
 use crate::passes::apply_passes;
 use crate::render::render_query;
 use crate::source;
 
-/// Reserved column carrying the per-GROUP count of selected rows — the
-/// aggregating counterpart of
-/// [`SELECTED_COLUMN`], which is a per-ROW boolean and cannot exist once the
-/// rows are groups.
+/// Reserved column carrying the per-GROUP selected part in the mark's own
+/// additive measure (selected row count for `count`, conditional sum for `sum`),
+/// the aggregating counterpart of [`SELECTED_COLUMN`], which is a per-ROW
+/// boolean and cannot exist once the rows are groups.
 ///
 /// Shared across the SQL/render boundary by name, the way `__bf_count` already
 /// is: `brightfield-render`'s `SELECTED_COUNT_COLUMN` holds the same literal and
@@ -1145,18 +1148,19 @@ pub fn plan_for_mark_keyed(
     // there stays. The reason it was written is still true: the rows of an
     // aggregating plan are GROUPS, so there is no row for a per-row membership
     // boolean to be about, and a `(<pred>)` in the select list of a `GROUP BY`
-    // is neither grouped nor aggregated — DuckDB rejects it whenever the
+    // is neither grouped nor aggregated: DuckDB rejects it whenever the
     // brushed column is not one of the mark's own grouping dimensions, which is
-    // exactly the cross-filter case. What changes is that the branch no longer
-    // ends in silence: a group gets a COUNT of its selected rows instead
-    // (`selected_count_aggregate`), which is a number the renderer can draw a
-    // part of a bar from.
+    // exactly the cross-filter case. What changes is that an additive group
+    // (`count` or `sum`) gets its matching conditional selected part
+    // (`selected_part_aggregate`), which is in the same units as the drawn bar,
+    // while non-additive aggregates (`avg`, `min`, `max`) get no column because
+    // a subset's mean or extremum is not a part of the whole bar.
     //
-    // That second branch is narrowed to the families
-    // `mark_honours_highlight` names, which is where the render side reads a
-    // highlight at all. A column no renderer looks at is SQL a chart pays for
-    // and nobody sees, and the aggregating families outside that list — the
-    // heatmaps, rasters, hexbins and contours — have no bar to draw a part of.
+    // That second branch is narrowed to marks `mark_can_honour_highlight`
+    // accepts, which is where the render side reads a highlight at all. A
+    // column no renderer looks at is SQL a chart pays for and nobody sees, and
+    // the aggregating families outside that list (heatmaps, rasters, hexbins
+    // and contours) have no bar to draw a part of.
     //
     // Two departures from the filterBy path above:
     //   FIX A — the `by:` selection may be created ONLY by an `as:` binding and
@@ -1191,7 +1195,7 @@ pub fn plan_for_mark_keyed(
             let predicate = compile_selection(sel_node, HIGHLIGHT_NO_SELF_EXCLUDE, contributors);
             if predicate != Predicate::True {
                 plan = if plan_aggregates(&plan) {
-                    if brightfield_spec::analysis::mark_honours_highlight(mark.kind) {
+                    if brightfield_spec::analysis::mark_can_honour_highlight(mark) {
                         project_selected_count(plan, &predicate)
                     } else {
                         plan
@@ -1212,21 +1216,25 @@ pub fn plan_for_mark_keyed(
     Ok(plan)
 }
 
-/// Add the per-group count of SELECTED rows to an aggregating plan, as a second
-/// aggregate beside the ones the mark already asked for.
+/// Add the per-group selected part to an aggregating plan, as a second
+/// aggregate beside the additive measure the mark already asked for.
 ///
-/// The predicate is summed as a boolean rather than applied as a `WHERE`:
-/// `SUM(CAST((<pred>) AS INT))`. Two things follow, and both are the reason
-/// this shape was chosen over filtering.
+/// The predicate sits inside the aggregate rather than in a `WHERE` (a summed
+/// boolean for `COUNT(*)`, or a `FILTER (WHERE ...)` conditional `sum` for
+/// `sum(col)`). Two things follow, and both are the reason this shape was
+/// chosen over filtering.
 ///
-/// * **The group keeps its full count.** The mark stays unfiltered, so its bar
-///   is still the whole total and the selected count is a part OF it. A `WHERE`
-///   would give the subset and lose the denominator, which is the failure being
-///   fixed.
+/// * **The group keeps its full measure.** The mark stays unfiltered, so its
+///   bar is still the whole total and the selected part is in the same units as
+///   that total. A `WHERE` would give the subset and lose the denominator.
 /// * **The brushed column need not be a grouping dimension.** The expression is
 ///   inside an aggregate, so it is legal over any column of the aggregation's
-///   input — which is what makes the genuine cross-filter case (brush one
-///   column, group by another) expressible at all.
+///   input, which is what makes the cross-filter case (brush one column, group
+///   by another) expressible at all.
+///
+/// Non-additive aggregates (`avg`, `min`, `max`) or unrecognised expressions
+/// are left untouched (`selected_part_aggregate` returns `None`) so a bar never
+/// receives a row count against an incompatible measure.
 ///
 /// One query, not two: the total and the selected part come back in the same
 /// grouped result.
@@ -1234,10 +1242,7 @@ pub fn plan_for_mark_keyed(
 /// Walks the row-preserving wrappers a lowerer puts above its aggregation
 /// (`Order`, `Limit`) to reach it. `Projection` is NOT walked through: a
 /// projection above an aggregation names its output columns, and an aggregate
-/// added underneath one would be projected away. Anything else is returned
-/// untouched — the caller has already established that the plan aggregates, so
-/// the only way to arrive here without finding one is a plan shape no lowerer
-/// currently emits.
+/// added underneath one would be projected away.
 fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
     match plan {
         QueryPlan::Order { input, keys } => QueryPlan::Order {
@@ -1258,7 +1263,9 @@ fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
             group_by,
             mut aggregates,
         } => {
-            aggregates.push(selected_count_aggregate(predicate));
+            if let Some(selected) = selected_part_aggregate(&aggregates, predicate) {
+                aggregates.push(selected);
+            }
             QueryPlan::Aggregation {
                 input,
                 group_by,
@@ -1269,24 +1276,56 @@ fn project_selected_count(plan: QueryPlan, predicate: &Predicate) -> QueryPlan {
             input,
             mut aggregates,
         } => {
-            aggregates.push(selected_count_aggregate(predicate));
+            if let Some(selected) = selected_part_aggregate(&aggregates, predicate) {
+                aggregates.push(selected);
+            }
             QueryPlan::AggregateScalar { input, aggregates }
         }
         other => other,
     }
 }
 
-/// `CAST(SUM(CAST((<pred>) AS INT)) AS DOUBLE) AS __bf_selected_count`.
+/// Build the conditional selected-part aggregate matching the plan's primary
+/// value aggregate, or `None` when the aggregate is non-additive.
+///
+/// * `COUNT(*)` emits `CAST(SUM(CAST((<pred>) AS INT)) AS DOUBLE) AS __bf_selected_count`.
+/// * `sum(col)` emits `CAST(COALESCE(sum(col) FILTER (WHERE <pred>), 0) AS DOUBLE) AS __bf_selected_count`.
+///   `COALESCE(..., 0)` matches `COUNT`'s zero for groups with no selected rows,
+///   so an unselected group's label reads `0 / total` rather than dropping the
+///   selected half.
+/// * Any other aggregate (`avg`, `min`, `max`, or opaque `Raw`) returns `None`.
 ///
 /// [`AggregateExpr::Raw`] rather than a typed call, deliberately: the
 /// pre-aggregation layer treats `Raw` as opaque and bails to the direct query,
 /// which is the right answer here. The predicate is rewritten on every gesture,
 /// so a cube keyed on the plan that carried it would be stale the moment the
 /// brush moved.
-fn selected_count_aggregate(predicate: &Predicate) -> AggregateExpr {
-    AggregateExpr::Raw(format!(
-        "CAST(SUM(CAST(({predicate}) AS INT)) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
-    ))
+fn selected_part_aggregate(
+    aggregates: &[AggregateExpr],
+    predicate: &Predicate,
+) -> Option<AggregateExpr> {
+    match aggregates.first()? {
+        AggregateExpr::Call(AggregateCall {
+            func: AggregateFunction::Count,
+            args,
+            filter: None,
+            ..
+        }) if args.as_slice() == ["*"] => Some(AggregateExpr::Raw(format!(
+            "CAST(SUM(CAST(({predicate}) AS INT)) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+        ))),
+        AggregateExpr::Call(AggregateCall {
+            func: AggregateFunction::Sum,
+            args,
+            filter: None,
+            ..
+        }) if args.len() == 1 => {
+            let col = &args[0];
+            Some(AggregateExpr::Raw(format!(
+                "CAST(COALESCE(sum({col}) FILTER (WHERE {predicate}), 0) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+            )))
+        }
+        _ => None,
+    }
 }
 
 /// **Whose contribution a step-rows query is allowed to drop.**
@@ -2461,6 +2500,76 @@ plot:
             emit_query(&b, 0, None, None).expect("emit").sql,
             "at rest, highlight is invisible in an aggregating mark's SQL too"
         );
+    }
+
+    /// A bar aggregating with `sum` projects a conditional `sum` over the same
+    /// column beside the whole sum, rather than a row count.
+    #[test]
+    fn sum_aggregated_bar_projects_conditional_sum_not_row_count() {
+        for (mark, x, y) in [
+            ("barX", "{ sum: amount }", "region"),
+            ("barY", "region", "{ sum: amount }"),
+        ] {
+            let yaml = format!(
+                "params:\n  brush: {{ select: crossfilter }}\nplot:\n  - mark: {mark}\n    \
+                 data: {{ from: t }}\n    x: {x}\n    y: {y}\n  - select: highlight\n    \
+                 by: $brush\n"
+            );
+            let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("region = 'north'".to_string()),
+                )],
+            )];
+            let emitted = emit_query(&spec, 0, None, Some(&selections)).expect("emit");
+            let want = format!(
+                "CAST(COALESCE(sum(\"amount\") FILTER (WHERE (region = 'north')), 0) AS DOUBLE) AS {SELECTED_COUNT_COLUMN}"
+            );
+            assert!(
+                emitted.sql.contains(&want),
+                "{mark} sum must project conditional sum `{want}`, got: {}",
+                emitted.sql
+            );
+            assert!(
+                !emitted.sql.contains("AS INT"),
+                "{mark} sum must not project a boolean row count: {}",
+                emitted.sql
+            );
+        }
+    }
+
+    /// Non-additive bar aggregates (`avg`/`mean`, `min`, `max`) withhold the
+    /// selected-part column altogether rather than projecting a row count.
+    #[test]
+    fn non_additive_bar_aggregates_project_no_selected_column() {
+        for agg in ["mean", "avg", "min", "max"] {
+            let yaml = format!(
+                "params:\n  brush: {{ select: crossfilter }}\nplot:\n  - mark: barX\n    \
+                 data: {{ from: t }}\n    x: {{ {agg}: amount }}\n    y: region\n  \
+                 - select: highlight\n    by: $brush\n"
+            );
+            let spec = parse_spec(&yaml, Format::Yaml).unwrap().spec;
+            let selections = vec![(
+                "brush".to_string(),
+                vec![(
+                    "root/other".to_string(),
+                    Predicate::Expr("region = 'north'".to_string()),
+                )],
+            )];
+            let emitted = emit_query(&spec, 0, None, Some(&selections)).expect("emit");
+            assert!(
+                !emitted.sql.contains(SELECTED_COUNT_COLUMN),
+                "{agg} bar must not project {SELECTED_COUNT_COLUMN}: {}",
+                emitted.sql
+            );
+            assert!(
+                !emitted.sql.contains(SELECTED_COLUMN),
+                "{agg} bar must not project {SELECTED_COLUMN}: {}",
+                emitted.sql
+            );
+        }
     }
 
     /// FIX A: a `by:` selection created ONLY by an `as:` binding and

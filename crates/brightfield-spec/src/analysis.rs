@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use indexmap::IndexMap;
 
 use crate::ast::{
-    BinOperand, Component, Input, Interactor, Mark, ParamNode, ParamRef, Spec, SpecValue,
-    ValueOrParamRef,
+    AggregateFunc, BinOperand, Component, Input, Interactor, Mark, ParamNode, ParamRef, Spec,
+    SpecValue, ValueOrParamRef,
 };
 use crate::error::ParseError;
 use crate::parse::ParseWarning;
@@ -2182,6 +2182,45 @@ pub fn mark_honours_highlight(kind: MarkKind) -> bool {
     )
 }
 
+/// The non-additive positional aggregate (`avg`, `min`, `max`) carried by a
+/// band-aggregating bar mark, if any.
+///
+/// Matches the `BarLowerer` condition (value axis holds a lifted
+/// [`SpecValue::Aggregate`] and the band axis names a plain column). A
+/// part-of-whole bar requires an additive measure (`count` or `sum`) so the
+/// selected rows' aggregate is a fraction of the group's whole bar; `avg`,
+/// `min` and `max` are not additive, so highlight is withheld on them.
+#[must_use]
+pub fn non_additive_bar_aggregate(mark: &Mark) -> Option<AggregateFunc> {
+    let (value_key, band_key) = mark.kind.band_aggregate_axes()?;
+    if !matches!(
+        mark.options.get(band_key),
+        Some(ValueOrParamRef::Value(SpecValue::String(_)))
+    ) {
+        return None;
+    }
+    match mark.options.get(value_key)? {
+        ValueOrParamRef::Value(SpecValue::Aggregate { func, .. })
+            if matches!(
+                func,
+                AggregateFunc::Avg | AggregateFunc::Min | AggregateFunc::Max
+            ) =>
+        {
+            Some(*func)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `mark` can honour a plot's `select: highlight`.
+///
+/// True when the mark's kind is in [`mark_honours_highlight`] and the mark does
+/// not aggregate by a non-additive function ([`non_additive_bar_aggregate`]).
+#[must_use]
+pub fn mark_can_honour_highlight(mark: &Mark) -> bool {
+    mark_honours_highlight(mark.kind) && non_additive_bar_aggregate(mark).is_none()
+}
+
 /// Mark kinds whose lowering AGGREGATES in SQL (GROUP BY / scalar aggregate),
 /// so a `SELECT *, (<pred>) AS __bf_selected` wrapper would evaluate the
 /// predicate against the grouped output — a non-group-key column reference would
@@ -2331,12 +2370,12 @@ fn collect_highlight_bindings(
                         // per-plan `plan_aggregates` guard. An aggregating mark
                         // (density/cell/hexbin/…) can't carry the membership
                         // projection (it evaluates against grouped output), so it
-                        // is warned about and never dims. But it must NOT veto a
-                        // sibling honouring mark's highlight: warn per aggregate
-                        // mark, then form the binding IFF the plot has at least one
-                        // honouring (dimmable) mark. A honouring family never
-                        // aggregates (the two sets are disjoint), so the binding's
-                        // style only ever reaches a dimmable mark.
+                        // is warned about and never dims. A band-aggregating bar
+                        // with a non-additive aggregate (`avg`/`min`/`max`) has no
+                        // part-of-whole reading, so it is warned about and
+                        // withheld too. Neither vetoes a sibling honouring mark's
+                        // highlight: warn per rejected mark, then form the binding
+                        // IFF the plot has at least one mark that can honour it.
                         for it in &p.items {
                             if let Component::Mark(m) = it {
                                 if mark_kind_aggregates(m.kind) {
@@ -2344,11 +2383,17 @@ fn collect_highlight_bindings(
                                         selection: pr.0.clone(),
                                         mark: m.kind.wire_name().to_string(),
                                     });
+                                } else if let Some(agg) = non_additive_bar_aggregate(m) {
+                                    warnings.push(ParseWarning::HighlightOnNonAdditiveAggregate {
+                                        selection: pr.0.clone(),
+                                        mark: m.kind.wire_name().to_string(),
+                                        aggregate: agg.wire_name().to_string(),
+                                    });
                                 }
                             }
                         }
                         let has_honouring = p.items.iter().any(
-                            |it| matches!(it, Component::Mark(m) if mark_honours_highlight(m.kind)),
+                            |it| matches!(it, Component::Mark(m) if mark_can_honour_highlight(m)),
                         );
                         if !has_honouring {
                             // Nothing in this plot can dim → no binding (a bare
@@ -2434,7 +2479,7 @@ fn collect_highlight_subscribers(
             for (i, item) in p.items.iter().enumerate() {
                 let item_path = format!("{path}/plot[{i}]");
                 match item {
-                    Component::Mark(m) if by.is_some() && mark_honours_highlight(m.kind) => {
+                    Component::Mark(m) if by.is_some() && mark_can_honour_highlight(m) => {
                         let sel = by.clone().expect("guarded by is_some");
                         graph.entry(sel).or_default().push(ComponentPath(format!(
                             "{item_path}/mark[{}]",
@@ -4685,5 +4730,118 @@ plot:
             !subs.iter().any(|p| p.0.contains("heatmap")),
             "the aggregate heatmap is NOT a highlight subscriber"
         );
+    }
+
+    #[test]
+    fn sum_aggregated_bar_binds_highlight_without_warning() {
+        for (mark, x, y, toggle) in [
+            ("barX", "{ sum: amount }", "region", "toggleY"),
+            ("barY", "region", "{ sum: amount }", "toggleX"),
+        ] {
+            let yaml = format!(
+                "params:\n  brush: {{ select: crossfilter }}\nplot:\n  - mark: {mark}\n    \
+                 data: {{ from: t }}\n    x: {x}\n    y: {y}\n  - select: {toggle}\n    \
+                 as: $brush\n  - select: highlight\n    by: $brush\n"
+            );
+            let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+            let analysis = analyse_spec(&out.spec).expect("analysis ok");
+            assert_eq!(
+                analysis.highlight_bindings.len(),
+                1,
+                "{mark} aggregating with sum must bind highlight"
+            );
+            assert!(
+                analysis.warnings.is_empty(),
+                "{mark} with sum should not warn, got {:?}",
+                analysis.warnings
+            );
+            let subs = analysis.selection_subscribers.get("brush").expect("subs");
+            assert!(
+                subs.iter().any(|p| p.0.contains(mark)),
+                "{mark} with sum must subscribe to highlight"
+            );
+        }
+    }
+
+    #[test]
+    fn non_additive_bar_aggregate_withholds_highlight_and_warns() {
+        for (wire, expected) in [
+            ("mean", "avg"),
+            ("avg", "avg"),
+            ("min", "min"),
+            ("max", "max"),
+        ] {
+            for (mark, x, y) in [
+                (
+                    "barX",
+                    format!("{{ {wire}: amount }}"),
+                    "region".to_string(),
+                ),
+                (
+                    "barY",
+                    "region".to_string(),
+                    format!("{{ {wire}: amount }}"),
+                ),
+            ] {
+                let yaml = format!(
+                    "params:\n  brush: {{ select: crossfilter }}\nplot:\n  - mark: {mark}\n    \
+                     data: {{ from: t }}\n    x: {x}\n    y: {y}\n  - select: highlight\n    \
+                     by: $brush\n"
+                );
+                let out = parse_spec(&yaml, Format::Yaml).expect("parses");
+                let analysis = analyse_spec(&out.spec).expect("analysis ok");
+                assert!(
+                    analysis.highlight_bindings.is_empty(),
+                    "{mark} with {wire} must not form a highlight binding"
+                );
+                assert!(
+                    analysis.warnings.iter().any(|w| matches!(
+                        w,
+                        ParseWarning::HighlightOnNonAdditiveAggregate {
+                            selection,
+                            mark: m,
+                            aggregate,
+                        } if selection == "brush" && m == mark && aggregate == expected
+                    )),
+                    "expected HighlightOnNonAdditiveAggregate for {mark} {wire}, got {:?}",
+                    analysis.warnings
+                );
+                let subs = analysis.selection_subscribers.get("brush");
+                assert!(
+                    subs.is_none_or(|s| s.iter().all(|p| !p.0.contains(mark))),
+                    "{mark} with {wire} must not subscribe to highlight"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_plot_keeps_sibling_highlight_while_withholding_mean_bar() {
+        let yaml = r#"
+params:
+  brush: { select: single }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+  - mark: barX
+    data: { from: t }
+    x: { mean: amount }
+    y: region
+  - select: highlight
+    by: $brush
+"#;
+        let out = parse_spec(yaml, Format::Yaml).expect("parses");
+        let analysis = analyse_spec(&out.spec).expect("analysis ok");
+        assert_eq!(analysis.highlight_bindings.len(), 1);
+        assert!(analysis.warnings.iter().any(|w| matches!(
+            w,
+            ParseWarning::HighlightOnNonAdditiveAggregate { mark, aggregate, .. }
+                if mark == "barX" && aggregate == "avg"
+        )));
+        let subs = analysis.selection_subscribers.get("brush").expect("subs");
+        assert!(subs.iter().any(|p| p.0 == "root/plot[0]/mark[dot]"));
+        assert!(!subs.iter().any(|p| p.0.contains("barX")));
     }
 }

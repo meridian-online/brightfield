@@ -415,6 +415,20 @@ pub enum ParseWarning {
         mark: String,
     },
 
+    /// A `highlight` interactor sits on a plot with a bar mark aggregating by a
+    /// non-additive function (`avg`, `min`, `max`). A part-of-whole bar needs
+    /// an additive measure (`count` or `sum`) so the selected rows' value is a
+    /// fraction of the whole bar; for non-additive aggregates the highlight is
+    /// withheld rather than drawn against a row count.
+    HighlightOnNonAdditiveAggregate {
+        /// The `by:` selection name.
+        selection: String,
+        /// The bar mark kind's wire name (`barX` or `barY`).
+        mark: String,
+        /// The aggregate's canonical wire name (`avg`, `min`, or `max`).
+        aggregate: String,
+    },
+
     /// A plot-level axis-title / plot-title attribute (`xLabel`, `yLabel`,
     /// `title`) carried a value that is neither a string nor `null`/`$param`.
     /// The label degrades — the axis falls back to its derived field-name title,
@@ -1038,6 +1052,14 @@ impl fmt::Display for ParseWarning {
             Self::HighlightOnAggregate { selection, mark } => write!(
                 f,
                 "highlight on `{selection}` sits over aggregating mark `{mark}` — highlight is guarded off"
+            ),
+            Self::HighlightOnNonAdditiveAggregate {
+                selection,
+                mark,
+                aggregate,
+            } => write!(
+                f,
+                "highlight on `{selection}` is withheld on `{mark}` aggregating with `{aggregate}`: part-of-whole bars require `count` or `sum`"
             ),
             Self::NonStringLabel { attribute } => write!(
                 f,

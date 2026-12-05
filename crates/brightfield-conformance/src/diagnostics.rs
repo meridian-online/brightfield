@@ -286,7 +286,8 @@ fn warning_wire_name(warning: &ParseWarning) -> String {
         | ParseWarning::HighlightBindingMissing { name }
         | ParseWarning::HighlightBindingNonSelection { name } => name.clone(),
         ParseWarning::ParamTypeMismatch { param, .. } => param.clone(),
-        ParseWarning::HighlightOnAggregate { mark, .. } => mark.clone(),
+        ParseWarning::HighlightOnAggregate { mark, .. }
+        | ParseWarning::HighlightOnNonAdditiveAggregate { mark, .. } => mark.clone(),
         ParseWarning::UnknownOption { key, .. } => key.clone(),
         ParseWarning::UnknownAggregate { name, .. } => name.clone(),
         // The transform, not the channel. A banner headlined `x` names
@@ -340,7 +341,8 @@ fn warning_surface(warning: &ParseWarning) -> &'static str {
         | ParseWarning::MarkCannotProject { .. }
         | ParseWarning::MarkDrewNothing { .. }
         | ParseWarning::UnevenDays { .. }
-        | ParseWarning::HighlightOnAggregate { .. } => "mark",
+        | ParseWarning::HighlightOnAggregate { .. }
+        | ParseWarning::HighlightOnNonAdditiveAggregate { .. } => "mark",
         ParseWarning::InteractorBindingMissing { .. }
         | ParseWarning::InteractorBindingNonSelection { .. }
         | ParseWarning::IntervalBrushUnderCurvedProjection { .. }
@@ -864,5 +866,26 @@ mod tests {
                 d.lines()
             );
         }
+    }
+
+    #[test]
+    fn dfconf_highlight_on_non_additive_bar_aggregate_is_an_advisory_diagnostic() {
+        let d = diagnose(
+            "params:\n  sel: { select: crossfilter }\ndata:\n  t: { file: t.parquet }\n\
+             plot:\n  - mark: barX\n    data: { from: t }\n    x: { mean: amount }\n    \
+             y: region\n  - select: highlight\n    by: $sel\n",
+        );
+        assert!(d.blocking().is_empty(), "{:?}", d.lines());
+        let found: Vec<_> = d
+            .advisory()
+            .into_iter()
+            .filter(|diag| diag.surface == "mark" && diag.wire_name == "barX")
+            .collect();
+        assert_eq!(found.len(), 1, "{:?}", d.lines());
+        assert!(
+            found[0].message.contains("`avg`") && found[0].message.contains("`count` or `sum`"),
+            "unexpected diagnostic message: {}",
+            found[0].message
+        );
     }
 }
