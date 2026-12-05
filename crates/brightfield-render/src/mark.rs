@@ -2121,9 +2121,9 @@ impl MarkRenderer for RectRenderer {
         // Under `stackOffset: normalize` those edges are per-bin shares in
         // `[0, 1]`, while `__bf_selected_count` stays a raw selected row count.
         // Using `__bf_count` as the denominator keeps both sides in count units
-        // under every stack offset; when `__bf_count` is absent (unstacked rects
-        // or synthetic stacked batches without it), the edge span `ybv - yav` /
-        // `xbv - xav` remains the denominator.
+        // under both count-stacked and normalised stacks; when `__bf_count` is
+        // absent (unstacked rects or synthetic stacked batches without it), the
+        // edge span `ybv - yav` / `xbv - xav` remains the denominator.
         let stacked = match self.kind {
             RectKind::Y => channel_map.get(Channel::Y1) == Some(crate::channel::STACK_LO_Y_COL),
             RectKind::X => channel_map.get(Channel::X1) == Some(crate::channel::STACK_LO_X_COL),
@@ -11284,7 +11284,7 @@ mod tests {
     /// On a normalised stacked rect (`__bf_stack_*` edges in `[0, 1]`),
     /// `RectRenderer` reads the segment's raw total from `__bf_count` so
     /// `__bf_selected_count` divides by the segment count rather than the
-    /// normalised share (which would clamp every non-empty selection to 1.0).
+    /// normalised share (which would clamp a non-empty selection to 1.0).
     #[test]
     fn rect_stacked_normalised_highlight_uses_segment_count_not_share_span() {
         // RectKind::Y: two segments in one bin, each spanning 0.5 of [0, 1]
