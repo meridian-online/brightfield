@@ -4211,25 +4211,19 @@ impl Session {
     /// numeric column carrying a NULL row beside a numeric column that does
     /// not, both counted by the one statement, with each column's exact
     /// distribution asserted.
-    fn distribution_entries(asks: &[DistributionAsk]) -> Vec<String> {
-        let bins = profile::BIN_RESOLUTION;
-        let last = bins - 1;
-        asks.iter()
-            .enumerate()
-            .map(|(slot, ask)| {
-                let q = escape_ident(&ask.column);
-                let key = if ask.distinct <= profile::VALUE_BAR_LIMIT {
-                    format!("CAST(\"{q}\" AS DOUBLE)")
-                } else {
-                    let (lo, hi) = Self::extent_literals(ask.min, ask.max);
-                    format!(
-                        "coalesce(least(floor((CAST(\"{q}\" AS DOUBLE) - {lo}) \
-                         / nullif({hi} - {lo}, 0) * {bins}), {last}), 0)"
-                    )
-                };
-                format!("CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}, 'k': {key}}} END")
-            })
-            .collect()
+    fn distribution_key(ask: &DistributionAsk) -> String {
+        let q = escape_ident(&ask.column);
+        if ask.distinct <= profile::VALUE_BAR_LIMIT {
+            format!("CAST(\"{q}\" AS DOUBLE)")
+        } else {
+            let bins = profile::BIN_RESOLUTION;
+            let last = bins - 1;
+            let (lo, hi) = Self::extent_literals(ask.min, ask.max);
+            format!(
+                "coalesce(least(floor((CAST(\"{q}\" AS DOUBLE) - {lo}) \
+                 / nullif({hi} - {lo}, 0) * {bins}), {last}), 0)"
+            )
+        }
     }
 
     fn distributions_sql(source: &str, asks: &[DistributionAsk]) -> Option<String> {
@@ -4237,7 +4231,15 @@ impl Session {
             return None;
         }
         let src = escape_ident(source);
-        let entries = Self::distribution_entries(asks);
+        let entries: Vec<String> = asks
+            .iter()
+            .enumerate()
+            .map(|(slot, ask)| {
+                let q = escape_ident(&ask.column);
+                let key = Self::distribution_key(ask);
+                format!("CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}, 'k': {key}}} END")
+            })
+            .collect();
         Some(format!(
             "SELECT CAST(u.c AS BIGINT) AS c, CAST(u.k AS DOUBLE) AS k, \
              CAST(count(*) AS BIGINT) AS n \
@@ -4247,75 +4249,54 @@ impl Session {
         ))
     }
 
-    /// Exact `count(DISTINCT)` for a batch of low-cardinality non-numeric
-    /// columns when no numeric distributions share the pass.
-    fn exact_distinct_sql(source: &str, rechecks: &[ExactDistinctAsk]) -> Option<String> {
-        if rechecks.is_empty() {
-            return None;
-        }
-        let src = escape_ident(source);
-        let selects: Vec<String> = rechecks
-            .iter()
-            .map(|ask| {
-                let q = escape_ident(&ask.column);
-                format!("CAST(count(DISTINCT \"{q}\") AS BIGINT)")
-            })
-            .collect();
-        Some(format!("SELECT {} FROM \"{src}\"", selects.join(", ")))
-    }
-
-    /// Combined follow-up pass when both numeric distributions and exact
-    /// distinct re-checks are needed: materialises the needed columns once in a
-    /// CTE so the source file is read a single time, keeping total scans within
-    /// [`profile::SCANS_PER_SOURCE`].
+    /// Streaming follow-up pass when exact distinct re-checks are needed,
+    /// either alone or alongside numeric distributions.
     ///
-    /// Positive `c` slots carry numeric distributions (`0..asks.len()`);
-    /// negative `c` slots (`-1`, `-2`, ...) carry exact distinct counts for
-    /// `rechecks[0]`, `rechecks[1]`, ... with `k = 0.0`.
+    /// Folds both numeric distribution buckets (`c >= 0`, `s = NULL`) and
+    /// low-cardinality non-numeric keys (`c < 0`, `k = 0.0`, `s = key text`)
+    /// into one streaming `unnest([...]) ... GROUP BY 1, 2, 3` over the source
+    /// with no CTE materialisation: grouped state stays bounded by
+    /// `BIN_RESOLUTION` per numeric column and about `EXACT_DISTINCT_CEILING`
+    /// per re-checked column. The outer `GROUP BY 1, 2` counts distinct groups
+    /// for negative slots and sums bucket counts for non-negative slots.
     fn distributions_and_distinct_sql(
         source: &str,
         asks: &[DistributionAsk],
         rechecks: &[ExactDistinctAsk],
     ) -> Option<String> {
-        if asks.is_empty() || rechecks.is_empty() {
+        if rechecks.is_empty() {
             return None;
         }
         let src = escape_ident(source);
-        let cte = if source == "__bf_profile_src" {
-            "__bf_profile_src_2"
-        } else {
-            "__bf_profile_src"
-        };
-        let mut projected: Vec<String> = Vec::with_capacity(asks.len() + rechecks.len());
-        for ask in asks {
-            projected.push(format!("\"{}\"", escape_ident(&ask.column)));
+        let mut entries: Vec<String> = Vec::with_capacity(asks.len() + rechecks.len());
+        for (slot, ask) in asks.iter().enumerate() {
+            let q = escape_ident(&ask.column);
+            let key = Self::distribution_key(ask);
+            entries.push(format!(
+                "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': {key}, 's': NULL::VARCHAR}} END"
+            ));
         }
-        for ask in rechecks {
-            projected.push(format!("\"{}\"", escape_ident(&ask.column)));
+        for (idx, ask) in rechecks.iter().enumerate() {
+            let q = escape_ident(&ask.column);
+            let slot = -(idx as i64) - 1;
+            let text = if ask.is_blob {
+                format!("hex(\"{q}\")")
+            } else {
+                format!("CAST(\"{q}\" AS VARCHAR)")
+            };
+            entries.push(format!(
+                "CASE WHEN \"{q}\" IS NULL THEN NULL ELSE {{'c': {slot}::BIGINT, 'k': 0.0::DOUBLE, 's': {text}}} END"
+            ));
         }
-        let dist_entries = Self::distribution_entries(asks);
-        let distinct_entries: Vec<String> = rechecks
-            .iter()
-            .enumerate()
-            .map(|(idx, ask)| {
-                let q = escape_ident(&ask.column);
-                let slot = -(idx as i64) - 1;
-                format!("{{'c': {slot}::BIGINT, 'n': CAST(count(DISTINCT \"{q}\") AS BIGINT)}}")
-            })
-            .collect();
         Some(format!(
-            "WITH \"{cte}\" AS MATERIALIZED (SELECT {} FROM \"{src}\") \
-             SELECT CAST(u.c AS BIGINT) AS c, CAST(u.k AS DOUBLE) AS k, \
-             CAST(count(*) AS BIGINT) AS n \
-             FROM (SELECT unnest([{}]) AS u FROM \"{cte}\") \
-             WHERE u IS NOT NULL GROUP BY 1, 2 \
-             UNION ALL \
-             SELECT CAST(u.c AS BIGINT) AS c, 0.0::DOUBLE AS k, CAST(u.n AS BIGINT) AS n \
-             FROM (SELECT unnest([{}]) AS u FROM \"{cte}\") \
-             ORDER BY 1, 2",
-            projected.join(", "),
-            dist_entries.join(", "),
-            distinct_entries.join(", "),
+            "SELECT c, k, CAST(CASE WHEN c < 0 THEN count(*) ELSE sum(n) END AS BIGINT) AS n \
+             FROM (\
+                 SELECT CAST(u.c AS BIGINT) AS c, CAST(u.k AS DOUBLE) AS k, u.s AS s, count(*) AS n \
+                 FROM (SELECT unnest([{}]) AS u FROM \"{src}\") \
+                 WHERE u IS NOT NULL GROUP BY 1, 2, 3\
+             ) \
+             GROUP BY 1, 2 ORDER BY 1, 2",
+            entries.join(", "),
         ))
     }
 
@@ -4609,50 +4590,34 @@ impl<'a> Profiler<'a> {
                 ask_pos = ask_end;
                 recheck_pos = recheck_end;
 
-                match (ask_chunk.is_empty(), recheck_chunk.is_empty()) {
-                    (false, true) => {
-                        if let Some(sql) = Session::distributions_sql(name, ask_chunk) {
-                            let batches = self.query(&sql).map_err(|e| e.to_string())?;
-                            for (ask, counted) in ask_chunk
-                                .iter()
-                                .zip(read_distributions(&batches, ask_chunk))
-                            {
-                                if let Some(moments) = columns[ask.at].moments.as_mut() {
-                                    moments.distribution = counted;
-                                }
-                            }
-                        }
-                    }
-                    (true, false) => {
-                        if let Some(sql) = Session::exact_distinct_sql(name, recheck_chunk) {
-                            let batches = self.query(&sql).map_err(|e| e.to_string())?;
-                            if let Some(batch) = batches.into_iter().find(|b| b.num_rows() > 0) {
-                                for (i, ask) in recheck_chunk.iter().enumerate() {
-                                    columns[ask.at].distinct = profile::read_count(&batch, i);
-                                }
-                            }
-                        }
-                    }
-                    (false, false) => {
-                        if let Some(sql) =
-                            Session::distributions_and_distinct_sql(name, ask_chunk, recheck_chunk)
+                if recheck_chunk.is_empty() {
+                    if let Some(sql) = Session::distributions_sql(name, ask_chunk) {
+                        let batches = self.query(&sql).map_err(|e| e.to_string())?;
+                        for (ask, counted) in ask_chunk
+                            .iter()
+                            .zip(read_distributions(&batches, ask_chunk))
                         {
-                            let batches = self.query(&sql).map_err(|e| e.to_string())?;
-                            let (distributions, exact_counts) =
-                                read_distributions_and_distinct(&batches, ask_chunk, recheck_chunk);
-                            for (ask, counted) in ask_chunk.iter().zip(distributions) {
-                                if let Some(moments) = columns[ask.at].moments.as_mut() {
-                                    moments.distribution = counted;
-                                }
-                            }
-                            for (ask, exact) in recheck_chunk.iter().zip(exact_counts) {
-                                if let Some(count) = exact {
-                                    columns[ask.at].distinct = count;
-                                }
+                            if let Some(moments) = columns[ask.at].moments.as_mut() {
+                                moments.distribution = counted;
                             }
                         }
                     }
-                    (true, true) => {}
+                } else if let Some(sql) =
+                    Session::distributions_and_distinct_sql(name, ask_chunk, recheck_chunk)
+                {
+                    let batches = self.query(&sql).map_err(|e| e.to_string())?;
+                    let (distributions, exact_counts) =
+                        read_distributions_and_distinct(&batches, ask_chunk, recheck_chunk);
+                    for (ask, counted) in ask_chunk.iter().zip(distributions) {
+                        if let Some(moments) = columns[ask.at].moments.as_mut() {
+                            moments.distribution = counted;
+                        }
+                    }
+                    for (ask, exact) in recheck_chunk.iter().zip(exact_counts) {
+                        if let Some(count) = exact {
+                            columns[ask.at].distinct = count;
+                        }
+                    }
                 }
             }
         }
@@ -5013,13 +4978,15 @@ fn distribution_asks(columns: &[ColumnProfile]) -> Vec<DistributionAsk> {
 }
 
 /// One non-numeric column whose approximate distinct count fell at or below
-/// [`profile::EXACT_DISTINCT_CEILING`] and is re-checked with exact
-/// `count(DISTINCT)` in the follow-up pass.
+/// [`profile::EXACT_DISTINCT_CEILING`] and is re-checked with an exact distinct
+/// count in the follow-up pass.
 struct ExactDistinctAsk {
     /// Where the column sits in [`ProfileOutcome::Profiled`]'s `columns`.
     at: usize,
     /// The column's name, unquoted.
     column: String,
+    /// Binary columns encode via `hex(...)` so non-UTF-8 bytes stay lossless.
+    is_blob: bool,
 }
 
 /// Non-numeric columns with more than one non-null row whose initial
@@ -5034,9 +5001,14 @@ fn exact_distinct_asks(columns: &[ColumnProfile]) -> Vec<ExactDistinctAsk> {
                 && column.non_null > 1
                 && column.distinct <= profile::EXACT_DISTINCT_CEILING
         })
-        .map(|(at, column)| ExactDistinctAsk {
-            at,
-            column: column.name.clone(),
+        .map(|(at, column)| {
+            let upper = column.type_name.trim().to_ascii_uppercase();
+            let base = upper.split('(').next().unwrap_or(&upper).trim();
+            ExactDistinctAsk {
+                at,
+                column: column.name.clone(),
+                is_blob: matches!(base, "BLOB" | "BYTEA"),
+            }
         })
         .collect()
 }
@@ -7093,6 +7065,14 @@ plot:
             tally.file_reads(),
             Some(crate::profile::SCANS_PER_SOURCE),
             "mixed table file reads stay within SCANS_PER_SOURCE: {:#?}",
+            tally.statements
+        );
+        assert!(
+            tally
+                .statements
+                .iter()
+                .all(|s| !s.sql.contains("MATERIALIZED")),
+            "follow-up pass must stream without CTE materialisation: {:#?}",
             tally.statements
         );
 

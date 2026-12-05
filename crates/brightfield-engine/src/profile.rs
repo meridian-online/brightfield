@@ -52,7 +52,7 @@ pub struct ColumnProfile {
     pub non_null: u64,
     /// Rows where the column is null (`row_count - non_null`).
     pub nulls: u64,
-    /// Distinct count: exact (`count(DISTINCT)`) for numeric columns, columns
+    /// Distinct count: exact for numeric columns (`count(DISTINCT)`), columns
     /// with at most one non-null row, and non-numeric columns whose initial
     /// estimate is at or below [`EXACT_DISTINCT_CEILING`]; `approx_count_distinct`
     /// for wider non-numeric columns.
@@ -160,7 +160,7 @@ pub const VALUE_BAR_LIMIT: u64 = 64;
 
 /// Non-numeric columns with more than one non-null row whose initial
 /// `approx_count_distinct` estimate is at or below this ceiling are re-checked
-/// with an exact `count(DISTINCT)` in the profile's follow-up pass.
+/// for an exact distinct count in the profile's streaming follow-up pass.
 ///
 /// Set to twice [`VALUE_BAR_LIMIT`] so columns near the `> 1` non-constant
 /// floor, the 60-value category ceiling, or [`VALUE_BAR_LIMIT`] itself carry
@@ -170,9 +170,8 @@ pub const EXACT_DISTINCT_CEILING: u64 = VALUE_BAR_LIMIT * 2;
 
 /// The counted shape of one numeric column's values.
 ///
-/// Which variant a column gets is decided by its EXACT distinct count, not by
-/// [`ColumnProfile::distinct`], which is an estimate — see
-/// [`ColumnMoments::distinct`].
+/// Which variant a column gets is decided by its exact distinct count
+/// ([`ColumnMoments::distinct`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Distribution {
     /// One entry per distinct value, ascending by value: the value, and how
