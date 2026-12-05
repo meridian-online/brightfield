@@ -1087,9 +1087,9 @@ hconcat:
 /// - To below: the standalone legend leaves its concat (unwrapping a two-entry
 ///   concat), and its options (`label`, `columns`) land on the new `for:`
 ///   legend under the plot.
-/// - To none: the standalone legend leaves its concat, leaving no legend
-///   anywhere in the file, and a concat holding another plot stays with shifted
-///   indices tracked by `plot_path_after`.
+/// - To `LegendPlacement::None`: the standalone legend leaves its concat,
+///   leaving the file without a legend, and a concat holding another plot
+///   stays with shifted indices tracked by `plot_path_after`.
 #[test]
 fn placing_a_standalone_no_for_colour_legend_takes_it_out_or_carries_it_over() {
     let spec = parse(STANDALONE_NO_FOR);

@@ -918,9 +918,9 @@ pub fn colour_legends_below(spec: &Spec, plot_path: &str) -> Option<Vec<usize>> 
     legends_below(spec, plot_path).map(|(_, legends)| legends)
 }
 
-/// The component paths of every standalone `legend: color` with no `for:` in
-/// `spec`, in tree order, when `plot_path` is the file's sole colour-encoded
-/// plot; empty otherwise.
+/// The component paths of the standalone `legend: color` nodes with no `for:`
+/// in `spec`, in tree order, when `plot_path` is the file's sole
+/// colour-encoded plot; empty otherwise.
 #[must_use]
 pub fn unnamed_colour_legends_for(spec: &Spec, plot_path: &str) -> Vec<String> {
     if sole_colour_encoded_plot(spec).as_deref() != Some(plot_path) {
@@ -960,7 +960,7 @@ pub enum StandaloneRemovalStep {
     },
 }
 
-/// The steps that remove every standalone `legend: color` with no `for:`
+/// The steps that remove the standalone `legend: color` nodes with no `for:`
 /// belonging to `plot_path`, together with the plot's path once those steps
 /// have run. Empty steps and `plot_path` unchanged when no such legend belongs
 /// to the plot.
@@ -1112,7 +1112,7 @@ fn first_unnamed_colour_legend_options(
     }
 }
 
-/// Remove every standalone `legend: color` with no `for:` belonging to
+/// Remove the standalone `legend: color` nodes with no `for:` belonging to
 /// `plot_path`, returning the steps taken and the plot's updated path.
 fn remove_unnamed_colour_legends(
     spec: &mut Spec,
@@ -1327,8 +1327,8 @@ fn concat_step(step: &str) -> Option<(&str, usize)> {
     Some((key, rest.strip_suffix(']')?.parse().ok()?))
 }
 
-/// The path of the file's sole colour-encoded plot, or `None` when the file has
-/// none or more than one.
+/// The path of the file's sole colour-encoded plot, or `None` when the count
+/// of colour-encoded plots is zero or greater than one.
 fn sole_colour_encoded_plot(spec: &Spec) -> Option<String> {
     let mut coloured = collect_plot_nodes(spec)
         .into_iter()
