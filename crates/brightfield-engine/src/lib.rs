@@ -3635,7 +3635,7 @@ impl Session {
     /// distinct count (exact `count(DISTINCT)` for numeric columns;
     /// `approx_count_distinct` for non-numeric columns, re-checked exactly in the
     /// follow-up pass at or below [`profile::EXACT_DISTINCT_CEILING`]), and
-    /// min/max for numeric/temporal types only - and the source row count once. Attached-database sources
+    /// min/max for numeric and temporal types - plus the source row count once. Attached-database sources
     /// (`.duckdb`/`.db` ATTACH, and `ducklake:` catalog attaches) return
     /// [`ProfileOutcome::Unsupported`] without
     /// querying; a source whose DESCRIBE or aggregate fails returns

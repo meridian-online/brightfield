@@ -162,8 +162,8 @@ pub const VALUE_BAR_LIMIT: u64 = 64;
 /// `approx_count_distinct` estimate is at or below this ceiling are re-checked
 /// with an exact `count(DISTINCT)` in the profile's follow-up pass.
 ///
-/// Set to twice [`VALUE_BAR_LIMIT`] so every column near the `> 1` non-constant
-/// floor, the 60-value category ceiling, or [`VALUE_BAR_LIMIT`] itself carries
+/// Set to twice [`VALUE_BAR_LIMIT`] so columns near the `> 1` non-constant
+/// floor, the 60-value category ceiling, or [`VALUE_BAR_LIMIT`] itself carry
 /// an exact distinct count while high-cardinality text columns keep fixed-size
 /// approximate state.
 pub const EXACT_DISTINCT_CEILING: u64 = VALUE_BAR_LIMIT * 2;

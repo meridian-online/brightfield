@@ -681,8 +681,8 @@ fn a_chart_kinds_picture_carries_its_kind_and_a_written_spec_carries_none() {
 /// Two categorical columns and nothing to bin: both columns earn ranked
 /// category bar tiles in a generated dashboard, and together they fill
 /// `count-grid`. Low-cardinality columns carry exact distinct counts from
-/// `Session::profile_sources`, so a two-valued column is never dropped as a
-/// constant.
+/// `Session::profile_sources`, pinned at the 1/2 and 60/61 boundaries by
+/// [`a_two_valued_category_column_earns_its_tile_and_boundary_categories_are_exact`].
 const CROSSED_CSV: &str = "tier,method\n\
                            authoritative,sec-registration\n\
                            authoritative,sec-ncen\n\
