@@ -2116,6 +2116,22 @@ impl MarkRenderer for RectRenderer {
         };
 
         let counts = selected_counts(batch);
+        // A stacked binned rect carries its segment's raw count in `__bf_count`
+        // beside its stack edges (`__bf_stack_y1`/`__bf_stack_y2` or `_x1`/`_x2`).
+        // Under `stackOffset: normalize` those edges are per-bin shares in
+        // `[0, 1]`, while `__bf_selected_count` stays a raw selected row count.
+        // Using `__bf_count` as the denominator keeps both sides in count units
+        // under every stack offset; when `__bf_count` is absent (unstacked rects
+        // or synthetic stacked batches without it), the edge span `ybv - yav` /
+        // `xbv - xav` remains the denominator.
+        let stacked = match self.kind {
+            RectKind::Y => channel_map.get(Channel::Y1) == Some(crate::channel::STACK_LO_Y_COL),
+            RectKind::X => channel_map.get(Channel::X1) == Some(crate::channel::STACK_LO_X_COL),
+            RectKind::Xy => false,
+        };
+        let segment_totals = stacked
+            .then(|| column_as_f64(batch, DENSITY_COUNT_COL))
+            .flatten();
 
         for i in 0..batch.num_rows() {
             let (xav, xbv, yav, ybv) = match (xa[i], xb[i], ya[i], yb[i]) {
@@ -2166,22 +2182,39 @@ impl MarkRenderer for RectRenderer {
             //
             // Only a value form has a baseline to grow that part from; the
             // fully-ranged `rect` has none, so it keeps the deemphasised whole.
-            // The fraction is of the SEGMENT's own value, which is the span
-            // between its two edges. On an unstacked value axis the near edge is
-            // the zero baseline, so `ybv - yav` is `ybv` and this is the number
-            // it always was; on a stacked one it is the segment's count rather
-            // than the running total the slab's top carries.
+            // The fraction is of the SEGMENT's own total: on a stacked rect
+            // carrying `__bf_count`, that raw segment count matches
+            // `__bf_selected_count` even when `stackOffset: normalize` scales
+            // the drawn edges into `[0, 1]`; otherwise the edge span `ybv - yav`
+            // (or `xbv - xav`) gives the bar's value on unstacked rects and the
+            // segment height on un-normalised stacked batches without `__bf_count`.
             let part = match self.kind {
-                RectKind::Y => selected_fraction_of(counts.as_ref(), i, ybv - yav).map(|f| {
-                    let base = y_scale.map_f64(yav);
-                    let edge = selected_tip(base, y_scale.map_f64(ybv), f);
-                    Rect::new(left, base.min(edge), right, base.max(edge))
-                }),
-                RectKind::X => selected_fraction_of(counts.as_ref(), i, xbv - xav).map(|f| {
-                    let base = x_scale.map_f64(xav);
-                    let edge = selected_tip(base, x_scale.map_f64(xbv), f);
-                    Rect::new(base.min(edge), top, base.max(edge), bottom)
-                }),
+                RectKind::Y => {
+                    let total = match &segment_totals {
+                        Some(totals) => totals[i],
+                        None => Some(ybv - yav),
+                    };
+                    total
+                        .and_then(|t| selected_fraction_of(counts.as_ref(), i, t))
+                        .map(|f| {
+                            let base = y_scale.map_f64(yav);
+                            let edge = selected_tip(base, y_scale.map_f64(ybv), f);
+                            Rect::new(left, base.min(edge), right, base.max(edge))
+                        })
+                }
+                RectKind::X => {
+                    let total = match &segment_totals {
+                        Some(totals) => totals[i],
+                        None => Some(xbv - xav),
+                    };
+                    total
+                        .and_then(|t| selected_fraction_of(counts.as_ref(), i, t))
+                        .map(|f| {
+                            let base = x_scale.map_f64(xav);
+                            let edge = selected_tip(base, x_scale.map_f64(xbv), f);
+                            Rect::new(base.min(edge), top, base.max(edge), bottom)
+                        })
+                }
                 RectKind::Xy => None,
             };
             if let Some(part) = part {
@@ -11245,6 +11278,218 @@ mod tests {
             count_scene_paths(&scene),
             2,
             "the NaN-edged row is dropped; the two finite bins draw"
+        );
+    }
+
+    /// On a normalised stacked rect (`__bf_stack_*` edges in `[0, 1]`),
+    /// `RectRenderer` reads the segment's raw total from `__bf_count` so
+    /// `__bf_selected_count` divides by the segment count rather than the
+    /// normalised share (which would clamp every non-empty selection to 1.0).
+    #[test]
+    fn rect_stacked_normalised_highlight_uses_segment_count_not_share_span() {
+        // RectKind::Y: two segments in one bin, each spanning 0.5 of [0, 1]
+        // (mapped to pixel y [200.0, 0.0], so each segment is 100px tall).
+        // Row 0 (`y=[0.0, 0.5]`, pixel `[200, 100]`): count=4, selected=1 (25% -> edge at y=175).
+        // Row 1 (`y=[0.5, 1.0]`, pixel `[100, 0]`): count=4, selected=3 (75% -> edge at y=25).
+        let schema_y = Arc::new(Schema::new(vec![
+            Field::new("x1", DataType::Float64, false),
+            Field::new("x2", DataType::Float64, false),
+            Field::new(crate::channel::STACK_LO_Y_COL, DataType::Float64, false),
+            Field::new(crate::channel::STACK_HI_Y_COL, DataType::Float64, false),
+            Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
+            Field::new(SELECTED_COUNT_COLUMN, DataType::Float64, true),
+        ]));
+        let batch_y = RecordBatch::try_new(
+            schema_y,
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 0.0])),
+                Arc::new(Float64Array::from(vec![1.0, 1.0])),
+                Arc::new(Float64Array::from(vec![0.0, 0.5])),
+                Arc::new(Float64Array::from(vec![0.5, 1.0])),
+                Arc::new(Float64Array::from(vec![4.0, 4.0])),
+                Arc::new(Float64Array::from(vec![Some(1.0), Some(3.0)])),
+            ],
+        )
+        .unwrap();
+        let mut cm_y = ChannelMap::new();
+        cm_y.insert(Channel::X1, "x1".to_string());
+        cm_y.insert(Channel::X2, "x2".to_string());
+        cm_y.insert(Channel::Y1, crate::channel::STACK_LO_Y_COL.to_string());
+        cm_y.insert(Channel::Y2, crate::channel::STACK_HI_Y_COL.to_string());
+        cm_y.insert(Channel::Y, crate::channel::STACK_HI_Y_COL.to_string());
+
+        let mut scales_y = ScaleSet::new();
+        scales_y.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales_y.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: 200.0,
+                range_end: 0.0,
+            },
+        );
+        let mut scene_y = Scene::new();
+        RectRenderer { kind: RectKind::Y }.render(&mut scene_y, &batch_y, &cm_y, &scales_y, None);
+        assert_eq!(
+            count_scene_paths(&scene_y),
+            4,
+            "two whole segments + two selected overdraws"
+        );
+        let coords_y: Vec<f32> = scene_y
+            .encoding()
+            .path_data
+            .iter()
+            .map(|w| f32::from_bits(*w))
+            .collect();
+        assert!(
+            coords_y.iter().any(|&v| (v - 175.0).abs() < 0.01),
+            "row 0 overdraw (1/4 of 100px from y=200) must stop at y=175, got {coords_y:?}"
+        );
+        assert!(
+            coords_y.iter().any(|&v| (v - 25.0).abs() < 0.01),
+            "row 1 overdraw (3/4 of 100px from y=100) must stop at y=25, got {coords_y:?}"
+        );
+
+        // RectKind::X: horizontal mirror on pixel x [0.0, 200.0].
+        // Row 0 (`x=[0.0, 0.5]`, pixel `[0, 100]`): count=4, selected=1 (25% -> edge at x=25).
+        // Row 1 (`x=[0.5, 1.0]`, pixel `[100, 200]`): count=4, selected=3 (75% -> edge at x=175).
+        let schema_x = Arc::new(Schema::new(vec![
+            Field::new("y1", DataType::Float64, false),
+            Field::new("y2", DataType::Float64, false),
+            Field::new(crate::channel::STACK_LO_X_COL, DataType::Float64, false),
+            Field::new(crate::channel::STACK_HI_X_COL, DataType::Float64, false),
+            Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
+            Field::new(SELECTED_COUNT_COLUMN, DataType::Float64, true),
+        ]));
+        let batch_x = RecordBatch::try_new(
+            schema_x,
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 0.0])),
+                Arc::new(Float64Array::from(vec![1.0, 1.0])),
+                Arc::new(Float64Array::from(vec![0.0, 0.5])),
+                Arc::new(Float64Array::from(vec![0.5, 1.0])),
+                Arc::new(Float64Array::from(vec![4.0, 4.0])),
+                Arc::new(Float64Array::from(vec![Some(1.0), Some(3.0)])),
+            ],
+        )
+        .unwrap();
+        let mut cm_x = ChannelMap::new();
+        cm_x.insert(Channel::Y1, "y1".to_string());
+        cm_x.insert(Channel::Y2, "y2".to_string());
+        cm_x.insert(Channel::X1, crate::channel::STACK_LO_X_COL.to_string());
+        cm_x.insert(Channel::X2, crate::channel::STACK_HI_X_COL.to_string());
+        cm_x.insert(Channel::X, crate::channel::STACK_HI_X_COL.to_string());
+
+        let mut scales_x = ScaleSet::new();
+        scales_x.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: 0.0,
+                range_end: 200.0,
+            },
+        );
+        scales_x.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: 100.0,
+                range_end: 0.0,
+            },
+        );
+        let mut scene_x = Scene::new();
+        RectRenderer { kind: RectKind::X }.render(&mut scene_x, &batch_x, &cm_x, &scales_x, None);
+        assert_eq!(count_scene_paths(&scene_x), 4);
+        let coords_x: Vec<f32> = scene_x
+            .encoding()
+            .path_data
+            .iter()
+            .map(|w| f32::from_bits(*w))
+            .collect();
+        assert!(
+            coords_x.iter().any(|&v| (v - 25.0).abs() < 0.01),
+            "rectX row 0 overdraw (1/4 of 100px from x=0) must stop at x=25, got {coords_x:?}"
+        );
+        assert!(
+            coords_x.iter().any(|&v| (v - 175.0).abs() < 0.01),
+            "rectX row 1 overdraw (3/4 of 100px from x=100) must stop at x=175, got {coords_x:?}"
+        );
+    }
+
+    /// When a stacked rect batch carries no `__bf_count` column, `RectRenderer`
+    /// falls back to the segment edge span `ybv - yav` (not the stack top `ybv`).
+    #[test]
+    fn rect_stacked_highlight_without_count_column_uses_segment_edge_span() {
+        // Upper segment spans y=[4.0, 8.0] (height 4, pixel [100, 0]) with
+        // selected=3 -> 3/4 = 75% -> edge at y=25 (dividing by ybv=8 would put
+        // the edge at y=62.5).
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x1", DataType::Float64, false),
+            Field::new("x2", DataType::Float64, false),
+            Field::new(crate::channel::STACK_LO_Y_COL, DataType::Float64, false),
+            Field::new(crate::channel::STACK_HI_Y_COL, DataType::Float64, false),
+            Field::new(SELECTED_COUNT_COLUMN, DataType::Float64, true),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![0.0])),
+                Arc::new(Float64Array::from(vec![1.0])),
+                Arc::new(Float64Array::from(vec![4.0])),
+                Arc::new(Float64Array::from(vec![8.0])),
+                Arc::new(Float64Array::from(vec![Some(3.0)])),
+            ],
+        )
+        .unwrap();
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X1, "x1".to_string());
+        cm.insert(Channel::X2, "x2".to_string());
+        cm.insert(Channel::Y1, crate::channel::STACK_LO_Y_COL.to_string());
+        cm.insert(Channel::Y2, crate::channel::STACK_HI_Y_COL.to_string());
+        cm.insert(Channel::Y, crate::channel::STACK_HI_Y_COL.to_string());
+
+        let mut scales = ScaleSet::new();
+        scales.insert(
+            Channel::X,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 1.0,
+                range_start: 0.0,
+                range_end: 100.0,
+            },
+        );
+        scales.insert(
+            Channel::Y,
+            Scale::Linear {
+                domain_min: 0.0,
+                domain_max: 8.0,
+                range_start: 200.0,
+                range_end: 0.0,
+            },
+        );
+        let mut scene = Scene::new();
+        RectRenderer { kind: RectKind::Y }.render(&mut scene, &batch, &cm, &scales, None);
+        assert_eq!(count_scene_paths(&scene), 2);
+        let coords: Vec<f32> = scene
+            .encoding()
+            .path_data
+            .iter()
+            .map(|w| f32::from_bits(*w))
+            .collect();
+        assert!(
+            coords.iter().any(|&v| (v - 25.0).abs() < 0.01),
+            "fallback edge span ybv-yav=4 with selected=3 must reach y=25, got {coords:?}"
         );
     }
 
