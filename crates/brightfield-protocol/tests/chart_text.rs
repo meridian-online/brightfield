@@ -316,37 +316,52 @@ fn a_plot_two_levels_down_is_changed_in_place() {
 
 // ------------------------------------------------------------------ AC5
 
-/// Change mark type and add mark are each refused with a reason
-/// that names the kind, and no text comes back. A set channel is not among
-/// them: `a_set_channel_is_not_refused_by_kind` holds that.
+/// Add mark is refused with a reason that names the kind, and no text comes
+/// back. Set channel and change mark type each have writers of their own.
 #[test]
 fn a_mark_edit_is_refused_by_kind() {
-    let plot = || ComponentPath("root/vconcat[0]".to_string());
-    let edits = [
-        (
-            ChartEdit::ChangeMarkType {
-                plot: plot(),
-                mark_ordinal: 0,
-                new_kind: MarkKind::Line,
-            },
-            "change-mark-type",
-        ),
-        (
-            ChartEdit::AddMark {
-                plot: plot(),
-                kind: MarkKind::Line,
-            },
-            "add-mark",
-        ),
-    ];
-    for (edit, kind) in edits {
-        let refusal = write_chart_edit(WITH_SCALE, &edit).expect_err("a mark edit is refused");
-        assert_eq!(refusal, ChartTextRefusal::UnwrittenKind { kind });
-        assert!(
-            refusal.to_string().contains(kind),
-            "the reason names {kind}: {refusal}"
-        );
-    }
+    let plot = ComponentPath("root/vconcat[0]".to_string());
+    let edit = ChartEdit::AddMark {
+        plot,
+        kind: MarkKind::Line,
+    };
+    let refusal = write_chart_edit(WITH_SCALE, &edit).expect_err("add-mark is refused");
+    assert_eq!(
+        refusal,
+        ChartTextRefusal::UnwrittenKind { kind: "add-mark" }
+    );
+    assert!(
+        refusal.to_string().contains("add-mark"),
+        "the reason names add-mark: {refusal}"
+    );
+}
+
+/// Changing a mark's type rewrites its `mark:` line in place and leaves every
+/// surrounding comment and line untouched.
+#[test]
+fn change_mark_type_rewrites_the_mark_line_and_keeps_comments() {
+    let edit = ChartEdit::ChangeMarkType {
+        plot: ComponentPath("root/vconcat[0]".to_string()),
+        mark_ordinal: 1,
+        new_kind: MarkKind::Hexbin,
+    };
+    let written = write_chart_edit(TWO_MARKS, &edit).expect("change-mark-type writes");
+    assert_eq!(
+        written,
+        TWO_MARKS.replacen("- mark: dot", "- mark: hexbin", 1),
+        "only the second mark's kind moved"
+    );
+
+    // Writing the kind the mark already carries leaves the text untouched.
+    let same = ChartEdit::ChangeMarkType {
+        plot: ComponentPath("root/vconcat[0]".to_string()),
+        mark_ordinal: 1,
+        new_kind: MarkKind::Dot,
+    };
+    assert_eq!(
+        write_chart_edit(TWO_MARKS, &same).expect("no-op succeeds"),
+        TWO_MARKS
+    );
 }
 
 /// A plot of two marks, a comment above each and one after the second.

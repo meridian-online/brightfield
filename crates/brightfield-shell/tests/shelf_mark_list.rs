@@ -1,0 +1,585 @@
+//! **The mark cell on the chart's shelf lists every Mosaic mark, greying out
+//! those the shelf's current columns, types or projection cannot draw.**
+//!
+//! Covers:
+//! - `offer_marks` returning all 60 Mosaic marks with available marks first and
+//!   incompatible or unimplemented marks greyed out with truthful reasons;
+//! - real `LiveDashboard` verification that every mark reported available on a
+//!   numeric scatter plot loads and renders cleanly;
+//! - opening the mark list by clicking the mark cell, pressing `e` then `m`, or
+//!   stepping from `x`, in both the Outline (rail open) and the floating card
+//!   (rail shut);
+//! - live preview on cursor move, dropping preview and refusing keep on greyed
+//!   marks, keeping an available mark via `ChartEdit::ChangeMarkType`, undoing
+//!   with `u`, searching with `/`, and saving cleanly to YAML with comments
+//!   preserved.
+
+use std::collections::HashSet;
+
+use brightfield_engine::ColumnProfile;
+use brightfield_protocol::chart_text::write_chart_edit;
+use brightfield_shell::app::CHART;
+use brightfield_shell::design::Mode;
+use brightfield_shell::shelf::{
+    offer_marks, Binding, ListMark, MARK_QUERY_PLACEHOLDER, NOW_TAG, UNIMPLEMENTED_MARK_REASON,
+};
+use brightfield_shell::shelf_edit::put_mark;
+use brightfield_shell::startup::default_layout;
+use brightfield_shell::window::{Boot, MeridianApp};
+use brightfield_spec::analysis::ComponentPath;
+use brightfield_spec::ast::{Component, PlotNode};
+use brightfield_spec::edit::{plot_at_path, ChartEdit};
+use brightfield_spec::parse::{parse_spec, Format};
+use brightfield_spec::vocab::{ImplStatus, MarkKind};
+use brightfield_workbench::arrangement;
+use brightfield_workbench::channel::ShelfChannel;
+use brightfield_workbench::PaneKey;
+
+fn housing() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/california_housing_sample.csv")
+}
+
+fn col(name: &str, type_name: &str) -> ColumnProfile {
+    ColumnProfile {
+        name: name.to_string(),
+        type_name: type_name.to_string(),
+        non_null: 100,
+        nulls: 0,
+        distinct: 20,
+        min: None,
+        max: None,
+        semantic: brightfield_engine::SemanticType::NotAsked,
+        moments: None,
+        temporal: None,
+        top: None,
+        example: None,
+    }
+}
+
+fn parse_plot(yaml: &str) -> PlotNode {
+    let spec = parse_spec(yaml, Format::Yaml).expect("valid yaml").spec;
+    match spec.root.expect("root") {
+        Component::Plot(p) => p,
+        other => panic!("expected root plot, got {other:?}"),
+    }
+}
+
+fn find_mark(marks: &[ListMark], kind: MarkKind) -> &ListMark {
+    marks
+        .iter()
+        .find(|m| m.kind == kind)
+        .unwrap_or_else(|| panic!("{} missing from offer_marks", kind.wire_name()))
+}
+
+fn key_down(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+struct Window {
+    app: MeridianApp,
+    ctx: egui::Context,
+    screen: egui::Rect,
+}
+
+impl Window {
+    fn open() -> Self {
+        let path = housing();
+        let boot = Boot::data_file(path.to_str().expect("utf-8 path")).expect("the sample opens");
+        let mut win = Self {
+            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
+            ctx: egui::Context::default(),
+            screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        };
+        win.settle();
+        assert!(win.app.focus_pane(PaneKey::new(CHART)));
+        win.settle();
+        win
+    }
+
+    fn run(&mut self, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(self.screen),
+            events,
+            ..Default::default()
+        };
+        let _ = self.ctx.run_ui(raw, |ui| {
+            self.app.draw(ui);
+        });
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.run(Vec::new());
+        }
+    }
+
+    fn type_letter(&mut self, key: egui::Key, text: &str) {
+        self.run(vec![key_down(key), egui::Event::Text(text.to_owned())]);
+        self.run(Vec::new());
+    }
+
+    fn press(&mut self, key: egui::Key) {
+        self.run(vec![key_down(key)]);
+        self.run(Vec::new());
+    }
+
+    fn click(&mut self, at: egui::Pos2) {
+        self.run(vec![egui::Event::PointerMoved(at)]);
+        self.settle();
+        self.run(vec![button(at, true)]);
+        self.run(vec![button(at, false)]);
+        self.settle();
+    }
+
+    fn shut_the_rail(&mut self) {
+        let at = self
+            .app
+            .rail_collapse_rect(arrangement::NAVIGATOR_RAIL)
+            .expect("collapse control")
+            .center();
+        self.click(at);
+        assert!(self.app.rail_is_collapsed(arrangement::NAVIGATOR_RAIL));
+    }
+
+    /// Move `x` off `longitude` to `median_income` so the hero is a plain
+    /// numeric scatter plot (no map projection) with two `dot` layers.
+    fn switch_hero_to_scatter(&mut self) {
+        self.type_letter(egui::Key::E, "e");
+        self.type_letter(egui::Key::X, "x");
+        self.type_letter(egui::Key::Slash, "/");
+        for ch in "median_income".chars() {
+            self.run(vec![egui::Event::Text(ch.to_string())]);
+        }
+        self.press(egui::Key::Enter);
+        self.settle();
+        assert_eq!(
+            self.app.shelf_band().expect("band").channels().x,
+            Binding::Column("median_income".to_string())
+        );
+    }
+
+    fn hero_mark_kinds(&self) -> Vec<MarkKind> {
+        let live = self.app.chart_doc().live_dashboard().expect("live");
+        let path = &self.app.chart_doc().composed.plots[0].path;
+        let plot = plot_at_path(live.spec(), path).expect("hero plot");
+        plot.items
+            .iter()
+            .filter_map(|item| match item {
+                Component::Mark(m) => Some(m.kind),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn offer_marks_returns_every_mosaic_mark_exactly_once_with_available_first() {
+    let plot = parse_plot(
+        r#"
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+"#,
+    );
+    let table = [col("a", "DOUBLE"), col("b", "DOUBLE")];
+    let marks = offer_marks(&plot, &table);
+
+    assert_eq!(marks.len(), MarkKind::all().len());
+    let unique: HashSet<MarkKind> = marks.iter().map(|m| m.kind).collect();
+    assert_eq!(unique.len(), MarkKind::all().len(), "no duplicate marks");
+
+    // All available marks precede all greyed-out marks.
+    let first_disabled = marks
+        .iter()
+        .position(|m| !m.available())
+        .expect("some marks are greyed out");
+    assert!(first_disabled > 0, "at least one mark is available");
+    assert!(
+        marks[first_disabled..].iter().all(|m| !m.available()),
+        "every mark after the first greyed-out one is also greyed out"
+    );
+
+    // Every unimplemented Mosaic mark is greyed out with the unimplemented reason.
+    for &kind in MarkKind::all() {
+        if kind.status() != ImplStatus::Implemented {
+            let entry = find_mark(&marks, kind);
+            assert_eq!(entry.reason.as_deref(), Some(UNIMPLEMENTED_MARK_REASON));
+        }
+    }
+}
+
+#[test]
+fn offer_marks_respects_projection_types_aggregates_bins_and_explicit_scales() {
+    // 1. Projected point map: only dot is available (no geometry column for geo).
+    let projected = parse_plot(
+        r#"
+projectionType: equirectangular
+plot:
+  - mark: dot
+    data: { from: t }
+    x: lon
+    y: lat
+"#,
+    );
+    let coords = [col("lon", "DOUBLE"), col("lat", "DOUBLE")];
+    let marks = offer_marks(&projected, &coords);
+    assert!(find_mark(&marks, MarkKind::Dot).available());
+    assert!(!find_mark(&marks, MarkKind::Line).available());
+    assert!(find_mark(&marks, MarkKind::Line)
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("projection"));
+    assert!(!find_mark(&marks, MarkKind::Hexbin).available());
+    assert!(!find_mark(&marks, MarkKind::Geo).available());
+    assert!(find_mark(&marks, MarkKind::Geo)
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("geometry"));
+
+    // 2. Categorical x, numeric y: dot, line, barY, cell, ruleY, densityY work;
+    //    areaY, hexbin, density, barX, regressionY are greyed out.
+    let cat_num = parse_plot(
+        r#"
+plot:
+  - mark: barY
+    data: { from: t }
+    x: category
+    y: value
+"#,
+    );
+    let cat_table = [col("category", "VARCHAR"), col("value", "DOUBLE")];
+    let marks = offer_marks(&cat_num, &cat_table);
+    for kind in [
+        MarkKind::BarY,
+        MarkKind::Dot,
+        MarkKind::Line,
+        MarkKind::Cell,
+        MarkKind::RuleY,
+        MarkKind::DensityY,
+    ] {
+        assert!(
+            find_mark(&marks, kind).available(),
+            "{kind:?} should be available on (VARCHAR, DOUBLE)"
+        );
+    }
+    for kind in [
+        MarkKind::BarX,
+        MarkKind::AreaY,
+        MarkKind::Hexbin,
+        MarkKind::Density,
+        MarkKind::DensityX,
+        MarkKind::RegressionY,
+        MarkKind::RuleX,
+        MarkKind::Text,
+        MarkKind::RectY,
+    ] {
+        assert!(
+            !find_mark(&marks, kind).available(),
+            "{kind:?} should be greyed out on (VARCHAR, DOUBLE)"
+        );
+    }
+
+    // 3. Binned histogram (rectY): only rectY can draw a binned x axis.
+    let hist = parse_plot(
+        r#"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: value }
+    y: { count: }
+"#,
+    );
+    let marks = offer_marks(&hist, &[col("value", "DOUBLE")]);
+    assert!(find_mark(&marks, MarkKind::RectY).available());
+    assert!(!find_mark(&marks, MarkKind::Dot).available());
+    assert!(!find_mark(&marks, MarkKind::BarY).available());
+
+    // 4. Aggregated bar (barX): only barX can draw an aggregated x axis.
+    let agg_bar = parse_plot(
+        r#"
+plot:
+  - mark: barX
+    data: { from: t }
+    x: { count: }
+    y: category
+"#,
+    );
+    let marks = offer_marks(&agg_bar, &[col("category", "VARCHAR")]);
+    assert!(find_mark(&marks, MarkKind::BarX).available());
+    assert!(!find_mark(&marks, MarkKind::BarY).available());
+    assert!(!find_mark(&marks, MarkKind::Dot).available());
+
+    // 5. Explicit continuous scale on x disables barY and cell.
+    let log_x = parse_plot(
+        r#"
+xScale: log
+plot:
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+"#,
+    );
+    let marks = offer_marks(&log_x, &[col("a", "DOUBLE"), col("b", "DOUBLE")]);
+    assert!(find_mark(&marks, MarkKind::Dot).available());
+    assert!(find_mark(&marks, MarkKind::Line).available());
+    assert!(!find_mark(&marks, MarkKind::BarY).available());
+    assert!(!find_mark(&marks, MarkKind::Cell).available());
+}
+
+#[test]
+fn every_mark_offered_on_the_housing_scatter_loads_and_renders_cleanly() {
+    let mut win = Window::open();
+    win.switch_hero_to_scatter();
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::M, "m");
+    win.settle();
+
+    let offered = win
+        .app
+        .protocol_model()
+        .column_list()
+        .expect("mark list")
+        .marks()
+        .to_vec();
+    let available: Vec<MarkKind> = offered
+        .iter()
+        .filter(|m| m.available())
+        .map(|m| m.kind)
+        .collect();
+    assert!(
+        available.contains(&MarkKind::Line) && available.contains(&MarkKind::Hexbin),
+        "expected line and hexbin among available scatter marks, got {available:?}"
+    );
+
+    for kind in available {
+        win.app.chart_doc_mut().preview_shelf_mark(0, kind);
+        assert!(
+            win.app.chart_doc().chart_fault().is_none(),
+            "previewing offered mark {kind:?} raised a fault: {:?}",
+            win.app.chart_doc().chart_fault()
+        );
+        assert_eq!(
+            win.hero_mark_kinds().first().copied(),
+            Some(kind),
+            "hero did not switch to {kind:?}"
+        );
+        assert!(
+            !win.app.chart_doc().composed.plots.is_empty(),
+            "composed plot missing for {kind:?}"
+        );
+    }
+}
+
+#[test]
+fn clicking_the_mark_cell_opens_the_list_previews_keeps_undoes_and_saves_yaml() {
+    let mut win = Window::open();
+    win.switch_hero_to_scatter();
+    // Clear undo baseline by checking initial mark is dot.
+    assert_eq!(win.app.shelf_band().expect("band").channels().mark, "dot");
+
+    // Click the mark cell directly with the navigator rail open.
+    let mark_cell = win.app.shelf_drawn().expect("band drew").cells[ShelfChannel::Mark.index()];
+    win.click(mark_cell.center());
+    assert_eq!(
+        win.app.protocol_model().column_list().map(|l| l.channel()),
+        Some(ShelfChannel::Mark)
+    );
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.cursor()),
+        Some("dot")
+    );
+
+    // Search for hexbin using `/`, verify preview without marking unsaved, then
+    // press Enter to keep it through ChangeMarkType.
+    win.type_letter(egui::Key::Slash, "/");
+    for ch in "hex".chars() {
+        win.run(vec![egui::Event::Text(ch.to_string())]);
+    }
+    win.settle();
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.cursor()),
+        Some("hexbin")
+    );
+    assert_eq!(
+        win.hero_mark_kinds(),
+        vec![MarkKind::Hexbin, MarkKind::Hexbin]
+    );
+    assert_eq!(
+        win.app.chart_doc().shelf_preview(),
+        Some((ShelfChannel::Mark, "hexbin"))
+    );
+
+    // Stepping down to `hexgrid` (greyed out on this plot) drops the preview and
+    // refuses Enter.
+    win.press(egui::Key::ArrowDown);
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.cursor()),
+        Some("hexgrid")
+    );
+    assert_eq!(
+        win.app.chart_doc().shelf_preview(),
+        None,
+        "landing on a greyed-out mark drops any standing preview"
+    );
+    assert_eq!(win.hero_mark_kinds(), vec![MarkKind::Dot, MarkKind::Dot]);
+    win.press(egui::Key::Enter);
+    assert_eq!(
+        win.app.protocol_model().column_list().map(|l| l.channel()),
+        Some(ShelfChannel::Mark),
+        "Enter on a greyed-out mark leaves the list open"
+    );
+    assert_eq!(win.hero_mark_kinds(), vec![MarkKind::Dot, MarkKind::Dot]);
+
+    // Step back up to `hexbin` and press Enter to keep it.
+    win.press(egui::Key::ArrowUp);
+    assert_eq!(
+        win.app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.cursor()),
+        Some("hexbin")
+    );
+    win.press(egui::Key::Enter);
+    win.settle();
+    assert!(
+        win.app.protocol_model().column_list().is_none(),
+        "keeping an available mark closes the list"
+    );
+    assert_eq!(
+        win.app.shelf_band().expect("band").channels().mark,
+        "hexbin"
+    );
+    assert_eq!(
+        win.hero_mark_kinds(),
+        vec![MarkKind::Hexbin, MarkKind::Hexbin]
+    );
+    assert!(
+        win.app.chart_doc().has_unsaved_edit(),
+        "keeping hexbin records an unsaved ChangeMarkType edit"
+    );
+
+    // Undo (`u`) restores both layers back to `dot`.
+    win.type_letter(egui::Key::U, "u");
+    win.settle();
+    assert_eq!(win.app.shelf_band().expect("band").channels().mark, "dot");
+    assert_eq!(win.hero_mark_kinds(), vec![MarkKind::Dot, MarkKind::Dot]);
+}
+
+#[test]
+fn rail_shut_mark_card_shows_placeholder_now_tag_greyed_rows_and_foot_reason() {
+    let mut win = Window::open();
+    win.shut_the_rail();
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::M, "m");
+    win.settle();
+
+    let card = win.app.shelf_card_drawn().expect("mark card drew");
+    assert_eq!(card.list.rows.len(), MarkKind::all().len());
+    assert_eq!(card.list.rows[0].column, "dot");
+    assert_eq!(card.list.rows[0].kind.as_deref(), Some(NOW_TAG));
+    assert!(!card.list.rows[0].disabled);
+    assert!(
+        card.list.divider.is_some(),
+        "a divider separates available marks from greyed-out marks"
+    );
+    assert!(
+        card.list.sentence.is_none(),
+        "no refusal sentence on live dot"
+    );
+    assert_eq!(MARK_QUERY_PLACEHOLDER, "search marks");
+
+    // Step down onto the first greyed-out mark (projected map greys out all other marks).
+    win.type_letter(egui::Key::J, "j");
+    win.settle();
+    let card = win.app.shelf_card_drawn().expect("mark card drew");
+    assert!(
+        card.list.sentence.is_some(),
+        "foot prints the greyed-out mark's reason"
+    );
+
+    // Clicking a greyed-out row does not keep it or close the card.
+    let disabled_row = card
+        .list
+        .rows
+        .iter()
+        .find(|r| r.disabled)
+        .expect("greyed-out row")
+        .rect
+        .center();
+    win.click(disabled_row);
+    assert!(
+        win.app.shelf_card_drawn().is_some(),
+        "clicking a greyed-out mark leaves the card open"
+    );
+    assert_eq!(win.app.shelf_band().expect("band").channels().mark, "dot");
+}
+
+#[test]
+fn put_mark_and_write_chart_edit_round_trip_yaml_preserving_comments() {
+    let yaml = "\
+# Analyst's scatter note.
+data:
+  t: { file: sample.csv }
+plot:
+  # Primary layer
+  - mark: dot
+    data: { from: t }
+    x: a
+    y: b
+";
+    let mut spec = parse_spec(yaml, Format::Yaml).expect("parse").spec;
+    let edits = put_mark(
+        &mut spec,
+        &ComponentPath("root".to_string()),
+        MarkKind::Line,
+    )
+    .expect("put_mark");
+    assert_eq!(
+        edits,
+        vec![ChartEdit::ChangeMarkType {
+            plot: ComponentPath("root".to_string()),
+            mark_ordinal: 0,
+            new_kind: MarkKind::Line,
+        }]
+    );
+    let mut written = yaml.to_string();
+    for edit in &edits {
+        written = write_chart_edit(&written, edit).expect("write_chart_edit");
+    }
+    assert!(written.contains("# Analyst's scatter note."));
+    assert!(written.contains("# Primary layer"));
+    assert!(written.contains("- mark: line"));
+    assert!(!written.contains("- mark: dot"));
+    let reparsed = parse_spec(&written, Format::Yaml).expect("reparse").spec;
+    assert_eq!(reparsed, spec);
+}

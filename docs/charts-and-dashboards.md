@@ -89,6 +89,13 @@ A column put on a channel from the shelf (the cursor moved onto it in a cell's l
 - **A column kept while its page loads is kept when it lands.** A load carrying a keep is an edit made, not a preview, so backing out of a preview (which the window does on every frame the hero's pane is not focused) leaves it. The window reads as unsaved from the keep. Save, `u`, the close question's keep, and anything that edits the kept page (another column, a tile switch, a settings row) wait for that page first. A request for the column already loading returns at once, so a chip still under the pointer after its click does not wait.
 - `tests/shelf_page_worker.rs` holds it on a 14,132-row point map: frames go by while the colour's page loads, the longest of them is under the whole change, and a keep or a Save while it loads keeps and writes the column.
 
+## The mark cell's list
+
+Clicking the shelf's mark cell, pressing `m` while the shelf holds the keys, stepping left from `x` with `h`, or clicking the Mark row in the Inspector opens the list of Mosaic marks in the Outline (or as a floating card under the mark cell when the navigator rail is shut).
+
+- **Every Mosaic mark is listed.** Marks the shelf's current columns, types and projection can draw lead the list, with the plot's current mark tagged `now`. Marks that cannot draw on the plot as it stands (because of a map projection, binned or aggregated axes, missing channels, incompatible column types, an explicit continuous scale on a band axis, or because Brightfield does not draw that Mosaic mark yet) follow below a subtle divider in muted ink with a plain reason.
+- **Preview, keep, undo and save.** Moving the cursor onto an available mark previews it through `ChartDoc::preview_shelf_mark` without marking the window unsaved; moving onto a greyed-out mark drops any standing preview and prints its reason in the foot, and `Enter` or a click on a greyed-out mark does nothing. Keeping an available mark applies `ChartEdit::ChangeMarkType` across every non-backdrop layer carrying the plot's primary mark kind (`shelf_edit::put_mark`), records the change for `u` undo, and rewrites the `mark:` line in place on Save (`brightfield_protocol::chart_text::write_chart_edit`) while preserving surrounding comments.
+
 ## Rename chart
 
 Rename chart (`rename-chart`, ⇧F2, File menu) renames a draft, or a saved chart or dashboard file other than the opened table's own. It needs `Condition::ChartToRename`: *Rename chart needs a new or saved chart on the canvas.*

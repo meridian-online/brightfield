@@ -615,11 +615,11 @@ fn from_the_x_settings_y_opens_the_y_settings_and_c_opens_the_colour_settings() 
     }
 }
 
-/// **`Tab` on the mark's cell leaves the list on its columns**, and draws no
+/// **`Tab` on the mark's cell leaves the list on its marks**, and draws no
 /// strip, as there is no second tab for a strip to name. Colour's turns to its
 /// settings, which `shelf_settings_colour.rs` reads.
 #[test]
-fn tab_on_the_marks_list_leaves_it_on_its_columns() {
+fn tab_on_the_marks_list_leaves_it_on_its_marks() {
     let stage = Stage::new(Mode::Light);
     let mut list = list(ShelfChannel::Mark);
     let reports = list.feed_events(&tab());
@@ -628,8 +628,9 @@ fn tab_on_the_marks_list_leaves_it_on_its_columns() {
     let frame = stage.draw(&mut list);
     assert!(frame.drawn.tabs.is_none(), "no strip is drawn");
     assert!(
-        frame.drawn.settings.is_empty() && !frame.drawn.rows.is_empty(),
-        "the columns are still listed"
+        frame.drawn.settings.is_empty()
+            && frame.drawn.rows.len() == brightfield_spec::vocab::MarkKind::all().len(),
+        "every Mosaic mark is still listed"
     );
 }
 

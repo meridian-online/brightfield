@@ -78,7 +78,7 @@ use crate::column_header::RugDrawn;
 use crate::design::Mode;
 use crate::one_step::{ColumnFacts, OneStepProtocol};
 use crate::shelf::{
-    CardDrawn, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListReport,
+    CardDrawn, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListMark, ListReport,
     ShelfChannels,
 };
 use crate::spine::{Lanes, SpineFold, SpineState, StepTimes, Timing};
@@ -4101,6 +4101,14 @@ impl ProtocolModel {
     pub fn set_column_list_settings(&mut self, settings: ChannelSettings) {
         if let Some(list) = self.column_list.as_mut() {
             list.set_settings(settings);
+        }
+    }
+
+    /// Hand the open list every Mosaic mark judged against the plot the list
+    /// belongs to ([`ColumnList::set_marks`]). Nothing when no list is open.
+    pub fn set_column_list_marks(&mut self, marks: Vec<ListMark>) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.set_marks(marks);
         }
     }
 

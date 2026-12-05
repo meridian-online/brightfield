@@ -598,17 +598,12 @@ fn a_cell_says_the_channels_word_over_the_columns_name_with_a_chevron_on_a_colum
             "{channel:?}: the word and the name do not share a left edge"
         );
 
-        // A column cell has one chevron, at its trailing edge, vertically on
-        // the word's line and clear of the word. The mark's cell opens no list
-        // yet and has none.
+        // Every cell has one chevron, at its trailing edge, vertically on
+        // the word's line and clear of the word.
         let here: Vec<&egui::Rect> = chevrons
             .iter()
             .filter(|r| cell.contains(r.center()))
             .collect();
-        if channel == ShelfChannel::Mark {
-            assert!(here.is_empty(), "the mark's cell drew a chevron: {here:?}");
-            continue;
-        }
         assert_eq!(here.len(), 1, "{channel:?}: chevrons in the cell: {here:?}");
         let chevron = here[0];
         assert!(
@@ -622,8 +617,8 @@ fn a_cell_says_the_channels_word_over_the_columns_name_with_a_chevron_on_a_colum
     }
     assert_eq!(
         chevrons.len(),
-        3,
-        "three column cells, three chevrons: {chevrons:?}"
+        4,
+        "four shelf cells, four chevrons: {chevrons:?}"
     );
 }
 

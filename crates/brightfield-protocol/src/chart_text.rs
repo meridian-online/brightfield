@@ -75,8 +75,12 @@
 //!   by the same rule heads it: a value set again lands after the mapping's
 //!   last key, not back under the comment.
 //!
-//! Change mark type, add mark and remove mark are refused by kind until each
-//! has a writer of its own.
+//! - A [`ChartEdit::ChangeMarkType`], the edit the shelf's mark cell makes on
+//!   each layer it retypes. The mark's `mark:` value is rewritten in place,
+//!   keeping its quotes and any comment beside it, with the whole-spec
+//!   serialiser's spelling as fallback.
+//!
+//! Add mark is refused by kind until it has a writer of its own.
 //!
 //! The splices are arcform's, so a placement move nests and lifts lines rather
 //! than writing them: `SpecEdit::Nest` and `SpecEdit::Lift`, at the arcform
@@ -210,13 +214,14 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
         ChartEdit::SetPlotAttribute { plot, key, .. }
         | ChartEdit::RemovePlotAttribute { plot, key } => (plot, key.as_str()),
         ChartEdit::SetChannel { plot, channel, .. } => (plot, channel.as_str()),
+        ChartEdit::ChangeMarkType { plot, .. } => (plot, "mark"),
         ChartEdit::AddColourLegend { plot }
         | ChartEdit::RemoveColourLegend { plot }
         | ChartEdit::PlaceColourLegend { plot, .. } => (plot, LEGEND_KEY),
         ChartEdit::RemoveMark { plot, .. } | ChartEdit::InsertMark { plot, .. } => {
             (plot, PLOT_LIST_KEY)
         }
-        ChartEdit::ChangeMarkType { .. } | ChartEdit::AddMark { .. } => {
+        ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
                 kind: edit.kind_name(),
             })
@@ -343,7 +348,34 @@ pub fn write_chart_edit(text: &str, edit: &ChartEdit) -> Result<String, ChartTex
                 text, &parsed, &edited, &plot.0, route,
             )?]]
         }
-        ChartEdit::ChangeMarkType { .. } | ChartEdit::AddMark { .. } => {
+        ChartEdit::ChangeMarkType {
+            mark_ordinal,
+            new_kind,
+            ..
+        } => {
+            let index = plot_at_path(&parsed, &plot.0)
+                .and_then(|p| mark_item_index(p, *mark_ordinal))
+                .ok_or(ChartTextRefusal::Refused {
+                    reason: RefuseReason::NoSuchMark,
+                })?;
+            let mut mark = route;
+            mark.extend([PathPart::from("plot"), PathPart::from(index)]);
+            let wire = new_kind.wire_name().to_string();
+            let spelled = one_line("mark", &SpecValue::String(wire.clone()))?;
+            let mut splices = Vec::with_capacity(2);
+            if let Some(serde_yaml::Value::String(from)) = current_value(text, &mark, "mark") {
+                let mut path = mark.clone();
+                path.push(PathPart::from("mark"));
+                splices.push(vec![SpecEdit::RewriteFragment {
+                    path,
+                    from,
+                    to: wire,
+                }]);
+            }
+            splices.push(vec![set_key(text, mark, "mark", spelled)]);
+            splices
+        }
+        ChartEdit::AddMark { .. } => {
             return Err(ChartTextRefusal::UnwrittenKind {
                 kind: edit.kind_name(),
             })

@@ -66,9 +66,9 @@ use brightfield_spec::edit::{self, plot_at_path, ChartEdit, RefuseReason};
 use brightfield_spec::layout::{
     literal_attribute, resolve_colour_scale_diverging, DomainReading, PlotAxis,
 };
-use brightfield_spec::vocab::MarkKind;
+use brightfield_spec::vocab::{ImplStatus, MarkKind};
 
-use crate::chart_kinds::{type_base, POINT_MAP_PROJECTION};
+use crate::chart_kinds::{is_binnable_type, type_base, POINT_MAP_PROJECTION};
 use crate::dashboard::coordinate_pair;
 use crate::shelf::{auto_pivot, own_colour_range, ColourScaleWrite};
 
@@ -966,6 +966,510 @@ pub(crate) fn marks_of(plot: &PlotNode) -> Vec<&Mark> {
             _ => None,
         })
         .collect()
+}
+
+/// The plot's primary mark: the first mark that binds `x` or `y`, or else the
+/// first non-backdrop mark, or the first mark when every mark is a backdrop.
+///
+/// Shared by [`crate::shelf::ShelfChannels::of_plot`], [`put_mark`] and
+/// [`offer_marks`] so the mark cell, its list and the edit agree on which mark
+/// is being edited.
+pub(crate) fn primary_mark(plot: &PlotNode) -> Option<&Mark> {
+    let marks = marks_of(plot);
+    let first = *marks.first()?;
+    marks
+        .iter()
+        .copied()
+        .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
+        .or_else(|| marks.iter().copied().find(|m| !is_backdrop(m)))
+        .or(Some(first))
+}
+
+/// One Mosaic mark, as the mark cell's list offers it for a plot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListMark {
+    /// The mark kind.
+    pub kind: MarkKind,
+    /// Why the shelf's current columns, types or projection cannot draw this
+    /// mark, or `None` when the chart can switch to it now.
+    pub reason: Option<String>,
+}
+
+impl ListMark {
+    /// Whether the chart can switch to this mark as the shelf stands.
+    #[must_use]
+    pub fn available(&self) -> bool {
+        self.reason.is_none()
+    }
+}
+
+/// Implemented Mosaic marks in the order the mark list presents them, most
+/// commonly chosen first.
+const IMPLEMENTED_MARK_ORDER: [MarkKind; 26] = [
+    MarkKind::Dot,
+    MarkKind::Line,
+    MarkKind::LineY,
+    MarkKind::LineX,
+    MarkKind::AreaY,
+    MarkKind::AreaX,
+    MarkKind::BarY,
+    MarkKind::BarX,
+    MarkKind::Hexbin,
+    MarkKind::Density,
+    MarkKind::DensityX,
+    MarkKind::DensityY,
+    MarkKind::Heatmap,
+    MarkKind::Contour,
+    MarkKind::Raster,
+    MarkKind::Cell,
+    MarkKind::RectY,
+    MarkKind::RectX,
+    MarkKind::Rect,
+    MarkKind::RegressionY,
+    MarkKind::RegressionX,
+    MarkKind::RuleX,
+    MarkKind::RuleY,
+    MarkKind::Text,
+    MarkKind::Geo,
+    MarkKind::Hexgrid,
+];
+
+/// Reason shown on Mosaic marks Brightfield does not render yet.
+pub const UNIMPLEMENTED_MARK_REASON: &str = "not yet drawn by Brightfield";
+
+/// Fallback list of every Mosaic mark when a list is built without a plot to
+/// judge channels against: implemented marks live, unimplemented marks greyed.
+#[must_use]
+pub fn default_marks() -> Vec<ListMark> {
+    let mut out = Vec::with_capacity(MarkKind::all().len());
+    for kind in IMPLEMENTED_MARK_ORDER {
+        out.push(ListMark { kind, reason: None });
+    }
+    for &kind in MarkKind::all() {
+        if kind.status() != ImplStatus::Implemented {
+            out.push(ListMark {
+                kind,
+                reason: Some(UNIMPLEMENTED_MARK_REASON.to_string()),
+            });
+        }
+    }
+    out
+}
+
+/// Every Mosaic mark, judged against `plot`'s current channels, column types
+/// (`table`) and projection.
+///
+/// Marks the chart can switch to right now lead the list; marks the shelf's
+/// current columns, types or projection cannot draw follow greyed out with
+/// their reasons, ahead of Mosaic marks Brightfield does not draw yet.
+#[must_use]
+pub fn offer_marks(plot: &PlotNode, table: &[ColumnProfile]) -> Vec<ListMark> {
+    let mut available = Vec::new();
+    let mut unavailable_implemented = Vec::new();
+    let mut unimplemented = Vec::new();
+
+    for kind in IMPLEMENTED_MARK_ORDER {
+        match mark_reason(kind, plot, table) {
+            None => available.push(ListMark { kind, reason: None }),
+            Some(reason) => unavailable_implemented.push(ListMark {
+                kind,
+                reason: Some(reason),
+            }),
+        }
+    }
+    for &kind in MarkKind::all() {
+        if kind.status() != ImplStatus::Implemented {
+            unimplemented.push(ListMark {
+                kind,
+                reason: Some(UNIMPLEMENTED_MARK_REASON.to_string()),
+            });
+        } else if !IMPLEMENTED_MARK_ORDER.contains(&kind) {
+            match mark_reason(kind, plot, table) {
+                None => available.push(ListMark { kind, reason: None }),
+                Some(reason) => unavailable_implemented.push(ListMark {
+                    kind,
+                    reason: Some(reason),
+                }),
+            }
+        }
+    }
+
+    available.extend(unavailable_implemented);
+    available.extend(unimplemented);
+    available
+}
+
+/// **Change the mark kind of the plot at `plot` to `new_kind`**, editing `spec`
+/// in place, and return the [`ChartEdit`]s applied, in order.
+///
+/// Every non-backdrop mark on the plot that carries the plot's primary mark
+/// kind ([`primary_mark`]) is retyped together, so a two-layer plot such as a
+/// ghost-and-highlighted scatter moves both layers in one edit batch. Asking
+/// for the kind the plot already carries yields no edits and leaves `spec`
+/// equal.
+///
+/// # Errors
+///
+/// [`ShelfRefusal::Edit`] when `plot` names no plot or the plot has no mark.
+/// Either way `spec` is left as it was.
+pub fn put_mark(
+    spec: &mut Spec,
+    plot: &ComponentPath,
+    new_kind: MarkKind,
+) -> Result<Vec<ChartEdit>, ShelfRefusal> {
+    let target =
+        plot_at_path(spec, &plot.0).ok_or(ShelfRefusal::Edit(RefuseReason::PlotNotFound))?;
+    let marks = marks_of(target);
+    if marks.is_empty() {
+        return Err(ShelfRefusal::Edit(RefuseReason::NoSuchMark));
+    }
+    let current = primary_mark(target)
+        .map(|m| m.kind)
+        .unwrap_or(marks[0].kind);
+    if current == new_kind {
+        return Ok(Vec::new());
+    }
+    let mut ordinals: Vec<usize> = marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| !is_backdrop(m) && m.kind == current)
+        .map(|(i, _)| i)
+        .collect();
+    if ordinals.is_empty() {
+        ordinals.push(0);
+    }
+    let edits: Vec<ChartEdit> = ordinals
+        .into_iter()
+        .map(|mark_ordinal| ChartEdit::ChangeMarkType {
+            plot: plot.clone(),
+            mark_ordinal,
+            new_kind,
+        })
+        .collect();
+    let mut edited = spec.clone();
+    for e in &edits {
+        edit::apply_for_fresh_load(&mut edited, e).map_err(ShelfRefusal::Edit)?;
+    }
+    *spec = edited;
+    Ok(edits)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColClass {
+    Numeric,
+    Timestamp,
+    Date,
+    Categorical,
+    Geometry,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChannelState {
+    Unset,
+    Column(ColClass),
+    Literal,
+    Bin,
+    Aggregate,
+    Param,
+    Other,
+}
+
+impl ChannelState {
+    fn is_positionable(self) -> bool {
+        matches!(
+            self,
+            Self::Column(
+                ColClass::Numeric
+                    | ColClass::Timestamp
+                    | ColClass::Date
+                    | ColClass::Categorical
+                    | ColClass::Unknown
+            ) | Self::Param
+        )
+    }
+
+    fn is_plain_column(self) -> bool {
+        matches!(
+            self,
+            Self::Column(
+                ColClass::Numeric
+                    | ColClass::Timestamp
+                    | ColClass::Date
+                    | ColClass::Categorical
+                    | ColClass::Unknown
+            )
+        )
+    }
+
+    fn is_f64(self) -> bool {
+        matches!(
+            self,
+            Self::Column(ColClass::Numeric | ColClass::Timestamp | ColClass::Unknown)
+        )
+    }
+
+    fn is_f64_or_literal(self) -> bool {
+        self.is_f64() || matches!(self, Self::Literal)
+    }
+
+    fn is_sql_numeric(self) -> bool {
+        matches!(self, Self::Column(ColClass::Numeric | ColClass::Unknown))
+    }
+}
+
+fn classify_column(name: &str, table: &[ColumnProfile]) -> ColClass {
+    let Some(profile) = table.iter().find(|c| c.name == name) else {
+        return ColClass::Unknown;
+    };
+    if is_binnable_type(&profile.type_name) {
+        return ColClass::Numeric;
+    }
+    match type_base(&profile.type_name).as_str() {
+        "DATE" => ColClass::Date,
+        "DATETIME" | "TIMESTAMP" | "TIMESTAMPTZ" | "TIMESTAMP_S" | "TIMESTAMP_MS"
+        | "TIMESTAMP_NS" => ColClass::Timestamp,
+        "GEOMETRY" => ColClass::Geometry,
+        "VARCHAR" | "CHAR" | "BPCHAR" | "TEXT" | "STRING" | "BOOLEAN" | "BOOL" | "ENUM"
+        | "UUID" => ColClass::Categorical,
+        _ => ColClass::Unsupported,
+    }
+}
+
+fn channel_state(mark: &Mark, key: &str, table: &[ColumnProfile]) -> ChannelState {
+    match mark.options.get(key) {
+        None | Some(ValueOrParamRef::Value(SpecValue::Null)) => ChannelState::Unset,
+        Some(ValueOrParamRef::Value(SpecValue::String(name))) => {
+            ChannelState::Column(classify_column(name, table))
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Integer(_) | SpecValue::Float(_))) => {
+            ChannelState::Literal
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Bin { .. })) => ChannelState::Bin,
+        Some(ValueOrParamRef::Value(SpecValue::Aggregate { .. })) => ChannelState::Aggregate,
+        Some(ValueOrParamRef::Param(_)) => ChannelState::Param,
+        Some(_) => ChannelState::Other,
+    }
+}
+
+fn is_explicit_continuous_scale(plot: &PlotNode, key: &str) -> bool {
+    matches!(
+        plot.attributes.get(key),
+        Some(SpecValue::String(s))
+            if matches!(
+                s.as_str(),
+                "linear" | "log" | "symlog" | "sqrt" | "pow" | "time" | "utc"
+            )
+    )
+}
+
+/// Why `kind` cannot draw on `plot` as its channels, column types and
+/// projection stand, or `None` when switching to `kind` draws cleanly.
+fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Option<String> {
+    if kind.status() != ImplStatus::Implemented {
+        return Some(UNIMPLEMENTED_MARK_REASON.to_string());
+    }
+    let Some(primary) = primary_mark(plot) else {
+        return Some("plot has no mark".to_string());
+    };
+    if kind == primary.kind {
+        return None;
+    }
+    if plot.attributes.contains_key(PROJECTION_KEY) && !kind.draws_through_a_projection() {
+        return Some("cannot draw on a map projection".to_string());
+    }
+    let x = channel_state(primary, "x", table);
+    let y = channel_state(primary, "y", table);
+
+    if x == ChannelState::Bin {
+        return (kind != MarkKind::RectY).then(|| "cannot draw a binned x axis".to_string());
+    }
+    if y == ChannelState::Bin {
+        return (kind != MarkKind::RectX).then(|| "cannot draw a binned y axis".to_string());
+    }
+    if y == ChannelState::Aggregate {
+        if kind == MarkKind::BarY && x.is_plain_column() {
+            if is_explicit_continuous_scale(plot, "xScale") {
+                return Some("x uses a continuous scale; barY needs a band x".to_string());
+            }
+            return None;
+        }
+        return Some("cannot draw an aggregated y axis".to_string());
+    }
+    if x == ChannelState::Aggregate {
+        if kind == MarkKind::BarX && y.is_plain_column() {
+            if is_explicit_continuous_scale(plot, "yScale") {
+                return Some("y uses a continuous scale; barX needs a band y".to_string());
+            }
+            return None;
+        }
+        return Some("cannot draw an aggregated x axis".to_string());
+    }
+
+    let has_data_from = matches!(primary.data, Some(MarkData::From { .. }));
+    if !has_data_from && kind != MarkKind::Hexgrid {
+        return Some("needs a table data source".to_string());
+    }
+
+    let marks = marks_of(plot);
+    let non_backdrop = marks.iter().filter(|m| !is_backdrop(m)).count();
+    let retyped = marks
+        .iter()
+        .filter(|m| !is_backdrop(m) && m.kind == primary.kind)
+        .count();
+    let has_sibling_data_mark = non_backdrop > retyped;
+    let has_opt = |k: &str| {
+        matches!(
+            primary.options.get(k),
+            Some(v) if !matches!(v, ValueOrParamRef::Value(SpecValue::Null))
+        )
+    };
+    let x_cont = is_explicit_continuous_scale(plot, "xScale");
+    let y_cont = is_explicit_continuous_scale(plot, "yScale");
+
+    match kind {
+        MarkKind::Dot | MarkKind::Line | MarkKind::LineX | MarkKind::LineY => {
+            if !x.is_positionable() || !y.is_positionable() {
+                return Some("needs x and y columns".to_string());
+            }
+            None
+        }
+        MarkKind::AreaY | MarkKind::AreaX => {
+            if !x.is_positionable() || !y.is_positionable() {
+                return Some("needs numeric x and y columns".to_string());
+            }
+            if !x.is_f64() || !y.is_f64() {
+                return Some("needs numeric or timestamp x and y".to_string());
+            }
+            None
+        }
+        MarkKind::BarY => {
+            if x_cont {
+                return Some("x uses a continuous scale; barY needs a band x".to_string());
+            }
+            if !x.is_plain_column() && x != ChannelState::Param {
+                return Some("needs x and numeric y columns".to_string());
+            }
+            if !y.is_f64() {
+                return Some("needs a numeric y column".to_string());
+            }
+            None
+        }
+        MarkKind::BarX => {
+            if y_cont {
+                return Some("y uses a continuous scale; barX needs a band y".to_string());
+            }
+            if !y.is_plain_column() && y != ChannelState::Param {
+                return Some("needs numeric x and y columns".to_string());
+            }
+            if !x.is_f64() {
+                return Some("needs a numeric x column".to_string());
+            }
+            None
+        }
+        MarkKind::Cell => {
+            if x_cont || y_cont {
+                return Some("needs band scales on x and y".to_string());
+            }
+            if !x.is_plain_column() || !y.is_plain_column() {
+                return Some("needs x and y columns".to_string());
+            }
+            None
+        }
+        MarkKind::Rect => {
+            if has_opt("x1") && has_opt("x2") && has_opt("y1") && has_opt("y2") {
+                None
+            } else {
+                Some("needs x1, x2, y1 and y2 channels".to_string())
+            }
+        }
+        MarkKind::RectY => {
+            if has_opt("x1") && has_opt("x2") && (y.is_f64() || (has_opt("y1") && has_opt("y2"))) {
+                None
+            } else {
+                Some("needs binned x or x1/x2 intervals".to_string())
+            }
+        }
+        MarkKind::RectX => {
+            if has_opt("y1") && has_opt("y2") && (x.is_f64() || (has_opt("x1") && has_opt("x2"))) {
+                None
+            } else {
+                Some("needs binned y or y1/y2 intervals".to_string())
+            }
+        }
+        MarkKind::RuleX => {
+            if !x.is_f64_or_literal() {
+                return Some("needs a numeric x column".to_string());
+            }
+            if !y.is_positionable() && !has_sibling_data_mark {
+                return Some("needs a y axis to span".to_string());
+            }
+            None
+        }
+        MarkKind::RuleY => {
+            if !y.is_f64_or_literal() {
+                return Some("needs a numeric y column".to_string());
+            }
+            if !x.is_positionable() && !has_sibling_data_mark {
+                return Some("needs an x axis to span".to_string());
+            }
+            None
+        }
+        MarkKind::Text => {
+            if !has_opt("text") {
+                return Some("needs a text channel".to_string());
+            }
+            if !x.is_positionable() || !y.is_positionable() {
+                return Some("needs x and y columns".to_string());
+            }
+            None
+        }
+        MarkKind::DensityX => {
+            if !x.is_sql_numeric() {
+                return Some("needs a numeric x column".to_string());
+            }
+            None
+        }
+        MarkKind::DensityY => {
+            if !y.is_sql_numeric() {
+                return Some("needs a numeric y column".to_string());
+            }
+            None
+        }
+        MarkKind::Density
+        | MarkKind::Heatmap
+        | MarkKind::Contour
+        | MarkKind::Raster
+        | MarkKind::Hexbin
+        | MarkKind::RegressionY
+        | MarkKind::RegressionX => {
+            if !x.is_sql_numeric() || !y.is_sql_numeric() {
+                return Some("needs numeric x and y columns".to_string());
+            }
+            None
+        }
+        MarkKind::Hexgrid => {
+            if has_sibling_data_mark {
+                None
+            } else {
+                Some("needs a data mark for x and y scales".to_string())
+            }
+        }
+        MarkKind::Geo => {
+            let geom_col = brightfield_spec::layout::resolve_geometry_column(primary);
+            let has_geom = table
+                .iter()
+                .any(|c| c.name == geom_col || type_base(&c.type_name) == "GEOMETRY")
+                || (table.is_empty() && has_opt("geometry"));
+            if has_geom {
+                None
+            } else {
+                Some("needs a geometry column".to_string())
+            }
+        }
+        _ => Some(UNIMPLEMENTED_MARK_REASON.to_string()),
+    }
 }
 
 /// Whether the mark's data reads through a selection: the highlighted layer of

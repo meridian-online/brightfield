@@ -3676,6 +3676,59 @@ impl ChartDoc {
         self.install_shelf_preview(spec, channel, column.to_string(), None, edits, stacked)
     }
 
+    /// **Preview `kind` as the mark of `plot`**, without marking the window
+    /// unsaved or writing into Save's pending edits.
+    ///
+    /// Applies [`crate::shelf_edit::put_mark`] onto the kept spec (so moving
+    /// across marks previews each mark against the kept chart alone). Asking
+    /// for the kind the kept plot already holds drops the preview and restores
+    /// the kept page.
+    pub fn preview_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
+        let wire = kind.wire_name();
+        if self
+            .shelf_load
+            .as_ref()
+            .is_some_and(|l| l.row.is_none() && l.channel == ShelfChannel::Mark && l.column == wire)
+        {
+            return false;
+        }
+        self.settle_shelf_keep();
+        self.return_to_now();
+        if self
+            .shelf_preview
+            .as_ref()
+            .is_some_and(|p| p.row.is_none() && p.channel == ShelfChannel::Mark && p.column == wire)
+        {
+            self.cancel_shelf_load();
+            return false;
+        }
+        let Some((path, mut spec, stacked)) = self.shelf_kept_target(plot) else {
+            return false;
+        };
+        let edits = match crate::shelf_edit::put_mark(&mut spec, &path, kind) {
+            Ok(edits) => edits,
+            Err(refusal) => {
+                self.drop_shelf_preview();
+                self.interaction_fault = Some(ChartFault {
+                    title: SHELF_REFUSED.to_string(),
+                    detail: refusal.to_string(),
+                });
+                return false;
+            }
+        };
+        if edits.is_empty() {
+            return self.drop_shelf_preview();
+        }
+        self.install_shelf_preview(
+            spec,
+            ShelfChannel::Mark,
+            wire.to_string(),
+            None,
+            edits,
+            stacked,
+        )
+    }
+
     /// Plot path, kept spec, and column-stack state for the page a shelf
     /// preview edits: `preview.kept` when a preview is already up, or
     /// `self.live` otherwise.
@@ -3981,6 +4034,27 @@ impl ChartDoc {
             return true;
         }
         self.keep_standing_preview(plot, channel, column)
+    }
+
+    /// **Keep `kind` as the mark of `plot`**: the page is drawn with it, as
+    /// [`Self::preview_shelf_mark`] draws it, and its [`ChartEdit::ChangeMarkType`]
+    /// edits join the edits Save writes, marking the window
+    /// [`Self::has_unsaved_edit`].
+    pub fn keep_shelf_mark(&mut self, plot: usize, kind: MarkKind) -> bool {
+        if self.refuse_edit_on_named_charts() {
+            return false;
+        }
+        let wire = kind.wire_name();
+        self.preview_shelf_mark(plot, kind);
+        if let Some(load) = self
+            .shelf_load
+            .as_mut()
+            .filter(|l| l.row.is_none() && l.channel == ShelfChannel::Mark && l.column == wire)
+        {
+            load.keep = Some(plot);
+            return true;
+        }
+        self.keep_standing_preview(plot, ShelfChannel::Mark, wire)
     }
 
     /// Keep the shelf's preview of `column` on `channel` standing on the plot at
@@ -4533,6 +4607,16 @@ impl ChartDoc {
         before: &brightfield_spec::ast::Spec,
         column: &str,
     ) -> String {
+        if channel == ShelfChannel::Mark {
+            let was = composed
+                .plots
+                .get(plot)
+                .and_then(|h| edit::plot_at_path(before, &h.path))
+                .and_then(ShelfChannels::of_plot)
+                .map(|c| c.mark)
+                .unwrap_or_else(|| "none".to_string());
+            return format!("{}: {was} \u{2192} {column}", channel.word());
+        }
         let held = composed
             .plots
             .get(plot)
