@@ -29,6 +29,7 @@ use brightfield_shell::dashboard;
 use brightfield_shell::data_file;
 use brightfield_shell::design::Mode;
 use brightfield_shell::editor::{EditorPane, SaveReport};
+use brightfield_shell::ranked_bars;
 use brightfield_shell::resample::Step;
 use brightfield_shell::starts;
 use brightfield_shell::startup::default_layout;
@@ -677,14 +678,11 @@ fn a_chart_kinds_picture_carries_its_kind_and_a_written_spec_carries_none() {
     }
 }
 
-/// Two categorical columns and nothing to bin — the shape `count-grid` takes.
-///
-/// A column's `distinct` comes back from `approx_count_distinct` (see
-/// `Session::profile_sources`), so which kind a fixture reaches is decided by an
-/// estimate rather than by counting its rows: a two-valued column in a
-/// five-row file was estimated at one and dropped the fixture to a single
-/// field. Which kind each file below actually reaches is left to the coverage
-/// assertion at the foot of the test rather than asserted per fixture here.
+/// Two categorical columns and nothing to bin: both columns earn ranked
+/// category bar tiles in a generated dashboard, and together they fill
+/// `count-grid`. Low-cardinality columns carry exact distinct counts from
+/// `Session::profile_sources`, so a two-valued column is never dropped as a
+/// constant.
 const CROSSED_CSV: &str = "tier,method\n\
                            authoritative,sec-registration\n\
                            authoritative,sec-ncen\n\
@@ -995,15 +993,23 @@ fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
     let mut through_a_module: Vec<ChartKindId> = Vec::new();
     let ninety_days = ninety_days_csv();
 
-    for (name, contents) in [
+    for (name, contents, expected_kind) in [
         // One tile each: the document IS that kind's picture, so the pane hosts
         // it through the kind's module.
-        ("one-measure.csv", ONE_MEASURE_CSV),
-        ("names.csv", ONE_CATEGORY_CSV),
-        ("ninety-days.csv", ninety_days.as_str()),
+        (
+            "one-measure.csv",
+            ONE_MEASURE_CSV,
+            Some(chart_kinds::BINNED_HISTOGRAM),
+        ),
+        ("names.csv", ONE_CATEGORY_CSV, Some(ranked_bars::KIND_ID)),
+        (
+            "ninety-days.csv",
+            ninety_days.as_str(),
+            Some(chart_kinds::COUNTS_OVER_TIME),
+        ),
         // Several tiles: one picture no single kind built, presented directly.
-        ("readings.csv", READINGS_CSV),
-        ("crossed.csv", CROSSED_CSV),
+        ("readings.csv", READINGS_CSV, None),
+        ("crossed.csv", CROSSED_CSV, None),
     ] {
         let path = dir.write(name, contents);
         let mut win = Window::open();
@@ -1022,6 +1028,11 @@ fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
             raster.width() > 0.0 && raster.height() > 0.0,
             "{name}: the raster was reserved at {raster:?}, which has no room \
              for a picture in it"
+        );
+        assert_eq!(
+            win.app.chart_doc().authored().map(|a| a.kind),
+            expected_kind,
+            "{name}: expected authored kind {expected_kind:?}"
         );
         if let Some(authored) = win.app.chart_doc().authored() {
             assert!(
@@ -1067,6 +1078,102 @@ fn every_kind_a_column_can_fill_draws_its_picture_from_the_open_a_file_route() {
             kind.id
         );
     }
+}
+
+/// A two-valued VARCHAR column in a five-row CSV whose values collide under
+/// `approx_count_distinct` still earns its tile and keeps `count-grid`
+/// eligible, and categories at the 60/61 ceiling are decided by exact counts.
+#[test]
+fn a_two_valued_category_column_earns_its_tile_and_boundary_categories_are_exact() {
+    let dir = TempDir::new("exact-distinct-boundaries");
+
+    // Five-row CSV with a two-valued VARCHAR column (`v288`/`v289`) that
+    // `approx_count_distinct` estimates at 1, beside a second category.
+    let crossed_path = dir.write(
+        "five_rows.csv",
+        "tier,method\n\
+         v288,sec-registration\n\
+         v289,sec-ncen\n\
+         v288,jaro_winkler\n\
+         v289,exact_name\n\
+         v288,sec-registration\n",
+    );
+    let opened = data_file::open(&crossed_path.to_string_lossy()).expect("five-row CSV opens");
+    assert!(
+        opened.dashboard.omitted().is_empty(),
+        "two-valued column must not be dropped as constant: {:?}",
+        opened.dashboard.omitted()
+    );
+    let tile_kinds: Vec<(&str, ChartKindId)> = opened
+        .dashboard
+        .tiles()
+        .iter()
+        .map(|t| (t.column(), t.kind()))
+        .collect();
+    assert_eq!(
+        tile_kinds,
+        vec![
+            ("tier", ranked_bars::KIND_ID),
+            ("method", ranked_bars::KIND_ID),
+        ],
+        "both categorical columns earn ranked-category-bars tiles"
+    );
+    let fields = chart_kinds::fields_of(&opened.protocol.profiles);
+    assert_eq!(
+        fields.len(),
+        2,
+        "both columns survive fields_of: {fields:?}"
+    );
+    let count_grid = chart_kinds::find(chart_kinds::COUNT_GRID).expect("count-grid in registry");
+    assert!(
+        count_grid.accepts(&fields),
+        "count-grid must accept a two-category table whose first column has 2 values"
+    );
+
+    // Lone two-valued VARCHAR column: opens as a sole ranked-category-bars tile
+    // rather than failing with "only one value".
+    let lone_path = dir.write("lone_pair.csv", "tier\nv288\nv289\nv288\nv289\nv288\n");
+    let lone = data_file::open(&lone_path.to_string_lossy()).expect("lone two-valued CSV opens");
+    let sole = lone
+        .dashboard
+        .sole_tile()
+        .expect("lone two-valued column opens as one tile");
+    assert_eq!(sole.column(), "tier");
+    assert_eq!(sole.kind(), ranked_bars::KIND_ID);
+
+    // Category ceiling (60 vs 61): `cat_0_0..59` (exact 60, estimated > 60 by
+    // HLL) stays eligible while `cat_2_0..60` (exact 61, estimated <= 60 by
+    // HLL) is excluded.
+    let mut ceiling_csv = String::from("at_60,at_61\n");
+    for i in 0..61 {
+        ceiling_csv.push_str(&format!("cat_0_{},cat_2_{i}\n", i % 60));
+    }
+    let ceiling_path = dir.write("ceiling.csv", &ceiling_csv);
+    let ceiling = data_file::open(&ceiling_path.to_string_lossy()).expect("ceiling CSV opens");
+    let sole = ceiling
+        .dashboard
+        .sole_tile()
+        .expect("exactly the 60-valued column earns a tile");
+    assert_eq!(sole.column(), "at_60");
+    assert_eq!(sole.kind(), ranked_bars::KIND_ID);
+    assert_eq!(
+        ceiling
+            .dashboard
+            .omitted()
+            .iter()
+            .map(|o| o.column.as_str())
+            .collect::<Vec<_>>(),
+        vec!["at_61"],
+        "the 61-valued category column must be omitted past the 60-value ceiling"
+    );
+    let ceiling_fields = chart_kinds::fields_of(&ceiling.protocol.profiles);
+    assert_eq!(
+        ceiling_fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["at_60"]
+    );
 }
 
 // ---------------------------------------------------------------------------

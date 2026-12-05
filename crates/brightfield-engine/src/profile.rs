@@ -52,7 +52,10 @@ pub struct ColumnProfile {
     pub non_null: u64,
     /// Rows where the column is null (`row_count - non_null`).
     pub nulls: u64,
-    /// Approximate distinct count (`approx_count_distinct`).
+    /// Distinct count: exact (`count(DISTINCT)`) for numeric columns, columns
+    /// with at most one non-null row, and non-numeric columns whose initial
+    /// estimate is at or below [`EXACT_DISTINCT_CEILING`]; `approx_count_distinct`
+    /// for wider non-numeric columns.
     pub distinct: u64,
     /// Minimum, rendered by DuckDB via `CAST(min(...) AS VARCHAR)`. Present
     /// only for numeric/temporal columns; `None` for non-gated types or an
@@ -132,7 +135,8 @@ pub const DISPLAY_BINS: usize = 24;
 ///
 /// Three, and each one is a statement: the DESCRIBE that names the columns,
 /// the one aggregate SELECT that counts and measures every one of them, and
-/// the one `GROUP BY` that counts every numeric column's distribution
+/// the one follow-up pass that counts every numeric column's distribution and
+/// re-checks exact distinct counts for low-cardinality non-numeric columns
 /// together. The third used to be one statement per numeric column — a read
 /// apiece, so a table's distributions cost whatever its numeric column count
 /// happened to be — and this number is what keeps it from becoming that
@@ -153,6 +157,16 @@ pub const SCANS_PER_SOURCE: u32 = 3;
 /// At or below this many distinct values a column's distribution is one bar
 /// per value; above it, [`DISPLAY_BINS`] equal-width bins.
 pub const VALUE_BAR_LIMIT: u64 = 64;
+
+/// Non-numeric columns with more than one non-null row whose initial
+/// `approx_count_distinct` estimate is at or below this ceiling are re-checked
+/// with an exact `count(DISTINCT)` in the profile's follow-up pass.
+///
+/// Set to twice [`VALUE_BAR_LIMIT`] so every column near the `> 1` non-constant
+/// floor, the 60-value category ceiling, or [`VALUE_BAR_LIMIT`] itself carries
+/// an exact distinct count while high-cardinality text columns keep fixed-size
+/// approximate state.
+pub const EXACT_DISTINCT_CEILING: u64 = VALUE_BAR_LIMIT * 2;
 
 /// The counted shape of one numeric column's values.
 ///
@@ -242,9 +256,8 @@ pub struct ColumnMoments {
     /// `stddev_samp("col")`. `None` where the sample deviation is undefined,
     /// which is a column with one non-null row.
     pub sd: Option<f64>,
-    /// `count(DISTINCT "col")` — the EXACT count, unlike
-    /// [`ColumnProfile::distinct`], which stays the estimate the tile choice
-    /// reads.
+    /// `count(DISTINCT "col")` - the exact distinct count, matching
+    /// [`ColumnProfile::distinct`] for numeric columns.
     pub distinct: u64,
     /// The minimum as a number, for placing a value across the range.
     pub min: f64,
