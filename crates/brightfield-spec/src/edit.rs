@@ -30,7 +30,7 @@ use crate::ast::{
 use crate::layout::{
     below_legends, collect_legend_nodes, collect_plot_nodes, resolve_axis_titles, AxisTitle, Rect,
 };
-use crate::vocab::{LegendChannel, MarkKind};
+use crate::vocab::{is_colour_literal, LegendChannel, MarkKind};
 
 /// Positional channel keys inherited by an added mark from the plot's primary
 /// mark so the new mark actually renders against the same frame (data source +
@@ -212,6 +212,13 @@ pub enum ChartEdit {
     /// standalone legend's options but its `for:`. The name the plot was given
     /// stays, so right to below and back is the spec as it was but for that
     /// name, when the item was the plot's last.
+    ///
+    /// A standalone `legend: color` with no `for:` in a file where this plot is
+    /// the sole colour-encoded plot already places the legend at the right. A
+    /// move to below or to none takes every such standalone legend out of its
+    /// concat (unwrapping any single-entry concat left behind), and a move to
+    /// below carries the first one's options onto the new legend when the plot
+    /// holds no colour legend item of its own.
     ///
     /// A plot already at `at` is left equal.
     PlaceColourLegend {
@@ -602,12 +609,17 @@ fn apply_unchecked(spec: &mut Spec, edit: &ChartEdit) {
 pub fn classify_edit(spec: &Spec, edit: &ChartEdit) -> Result<(), RefuseReason> {
     let plot = check_target(spec, edit)?;
 
-    // A move into or out of the band under the plot is a change of layout,
-    // and it moves the plot, so the clone below would not find it at the
-    // edit's path. Between right and none the plot stays where it is and the
-    // comparison below holds, as it does for the item edits.
+    // A move into or out of the band under the plot, or one that takes out a
+    // standalone colour legend with no `for:`, changes the concat tree and can
+    // move the plot, so the clone below would not find it at the edit's path.
+    // Between right and none without a standalone legend the plot stays where
+    // it is and the comparison below holds, as it does for the item edits.
     if let ChartEdit::PlaceColourLegend { plot, at } = edit {
-        if legends_below(spec, &plot.0).is_some() != (*at == LegendPlacement::Below) {
+        let moving_below =
+            legends_below(spec, &plot.0).is_some() != (*at == LegendPlacement::Below);
+        let removing_standalone =
+            *at == LegendPlacement::None && !unnamed_colour_legends_for(spec, &plot.0).is_empty();
+        if moving_below || removing_standalone {
             return Err(RefuseReason::WouldChangeLayout);
         }
     }
@@ -906,15 +918,73 @@ pub fn colour_legends_below(spec: &Spec, plot_path: &str) -> Option<Vec<usize>> 
     legends_below(spec, plot_path).map(|(_, legends)| legends)
 }
 
+/// The component paths of every standalone `legend: color` with no `for:` in
+/// `spec`, in tree order, when `plot_path` is the file's sole colour-encoded
+/// plot; empty otherwise.
+#[must_use]
+pub fn unnamed_colour_legends_for(spec: &Spec, plot_path: &str) -> Vec<String> {
+    if sole_colour_encoded_plot(spec).as_deref() != Some(plot_path) {
+        return Vec::new();
+    }
+    collect_legend_nodes(spec)
+        .into_iter()
+        .filter(|(_, legend)| {
+            legend.channel == LegendChannel::Color && !legend.options.contains_key("for")
+        })
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// One structural step that removes a standalone colour legend with no `for:`
+/// from the concat tree: deleting the legend (or its now-empty wrapper concat)
+/// and lifting any single-entry concat left behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StandaloneRemovalStep {
+    /// Remove the item at `index` from the concat (`"hconcat"` or `"vconcat"`)
+    /// at component path `parent`.
+    Delete {
+        /// Component path of the concat holding the item (`"root"`, ...).
+        parent: String,
+        /// `"hconcat"` or `"vconcat"`.
+        key: &'static str,
+        /// Index of the item in that concat.
+        index: usize,
+    },
+    /// Unwrap a single-entry concat (`"hconcat"` or `"vconcat"`) at component
+    /// path `parent`, putting its sole child in its place.
+    Lift {
+        /// Component path of the concat to unwrap.
+        parent: String,
+        /// `"hconcat"` or `"vconcat"`.
+        key: &'static str,
+    },
+}
+
+/// The steps that remove every standalone `legend: color` with no `for:`
+/// belonging to `plot_path`, together with the plot's path once those steps
+/// have run. Empty steps and `plot_path` unchanged when no such legend belongs
+/// to the plot.
+#[must_use]
+pub fn plan_unnamed_colour_legend_removal(
+    spec: &Spec,
+    plot_path: &str,
+) -> (Vec<StandaloneRemovalStep>, String) {
+    let mut clone = spec.clone();
+    remove_unnamed_colour_legends(&mut clone, plot_path)
+}
+
 /// Where the plot at `plot_path` has its colour legend, as the file places it.
 /// A `legend: color` whose `for:` names the plot and sits under it is below. A
-/// legend among the plot's items, or beside it and for it, is at the right.
-/// Otherwise the legend is absent.
+/// legend among the plot's items, a standalone one whose `for:` names it beside
+/// it, or a standalone one with no `for:` when this plot is the file's sole
+/// colour-encoded plot, is at the right. Otherwise the legend is absent.
 #[must_use]
 pub fn colour_legend_placement(spec: &Spec, plot_path: &str) -> LegendPlacement {
     if colour_legends_below(spec, plot_path).is_some() {
         LegendPlacement::Below
-    } else if colour_legend_covers(spec, plot_path) {
+    } else if colour_legend_covers(spec, plot_path)
+        || !unnamed_colour_legends_for(spec, plot_path).is_empty()
+    {
         LegendPlacement::Right
     } else {
         LegendPlacement::None
@@ -956,25 +1026,21 @@ pub fn fresh_plot_name(spec: &Spec) -> String {
 /// path the edit names, but for a [`ChartEdit::PlaceColourLegend`] that moves
 /// the plot. A move to below puts the plot first in a new `vconcat` at its
 /// place, `root` becoming `root/vconcat[0]`; a move from below that leaves the
-/// `vconcat` the plot alone puts the plot in the `vconcat`'s place, and the
-/// reverse holds. An edit the reducer would refuse names the path it names.
+/// `vconcat` the plot alone puts the plot in the `vconcat`'s place, and taking
+/// out a standalone colour legend with no `for:` updates the plot's path across
+/// any shifted index or unwrapped concat. An edit the reducer would refuse
+/// names the path it names.
 #[must_use]
 pub fn plot_path_after(spec: &Spec, edit: &ChartEdit) -> String {
     let path = edit.plot_path();
     let ChartEdit::PlaceColourLegend { at, .. } = edit else {
         return path.to_string();
     };
-    match (legends_below(spec, path), at) {
-        (None, LegendPlacement::Below) if plot_at_path(spec, path).is_some() => {
-            format!("{path}/vconcat[0]")
-        }
-        (Some((parent, legends)), LegendPlacement::Right | LegendPlacement::None)
-            if concat_len(spec, &parent) == Some(legends.len() + 1) =>
-        {
-            parent
-        }
-        _ => path.to_string(),
+    if plot_at_path(spec, path).is_none() {
+        return path.to_string();
     }
+    let mut clone = spec.clone();
+    place_colour_legend_tracked(&mut clone, path, *at)
 }
 
 /// The number of entries of the concat at component path `path`.
@@ -985,14 +1051,138 @@ fn concat_len(spec: &Spec, path: &str) -> Option<usize> {
     }
 }
 
+/// Split a non-root component path (`"root/hconcat[0]/vconcat[1]"`) into its
+/// parent path (`"root/hconcat[0]"`), its concat key (`"vconcat"`), and its
+/// index (`1`).
+fn split_last_step(path: &str) -> Option<(&str, &'static str, usize)> {
+    let (parent, step) = path.rsplit_once('/')?;
+    let (key, index) = concat_step(step)?;
+    let key = match key {
+        "hconcat" => "hconcat",
+        "vconcat" => "vconcat",
+        _ => return None,
+    };
+    Some((parent, key, index))
+}
+
+/// Update `path` after deleting `parent/key[deleted]` from its concat.
+fn shift_path_after_delete(path: &str, parent: &str, key: &str, deleted: usize) -> String {
+    let prefix = format!("{parent}/{key}[");
+    let Some(rest) = path.strip_prefix(&prefix) else {
+        return path.to_string();
+    };
+    let Some((num, tail)) = rest.split_once(']') else {
+        return path.to_string();
+    };
+    let Ok(index) = num.parse::<usize>() else {
+        return path.to_string();
+    };
+    if index > deleted {
+        format!("{prefix}{}]{tail}", index - 1)
+    } else {
+        path.to_string()
+    }
+}
+
+/// Update `path` after lifting the single-entry concat `parent/key[0]` into
+/// `parent`.
+fn shift_path_after_lift(path: &str, parent: &str, key: &str) -> String {
+    let lifted = format!("{parent}/{key}[0]");
+    if path == lifted {
+        return parent.to_string();
+    }
+    if let Some(tail) = path.strip_prefix(&format!("{lifted}/")) {
+        return format!("{parent}/{tail}");
+    }
+    path.to_string()
+}
+
+/// The options of the first standalone `legend: color` with no `for:` belonging
+/// to `plot_path`, if any.
+fn first_unnamed_colour_legend_options(
+    spec: &Spec,
+    plot_path: &str,
+) -> Option<IndexMap<String, ValueOrParamRef<SpecValue>>> {
+    let first = unnamed_colour_legends_for(spec, plot_path)
+        .into_iter()
+        .next()?;
+    match component_at(spec, &first) {
+        Some(Component::Legend(legend)) => Some(legend.options.clone()),
+        _ => None,
+    }
+}
+
+/// Remove every standalone `legend: color` with no `for:` belonging to
+/// `plot_path`, returning the steps taken and the plot's updated path.
+fn remove_unnamed_colour_legends(
+    spec: &mut Spec,
+    plot_path: &str,
+) -> (Vec<StandaloneRemovalStep>, String) {
+    let mut current_plot = plot_path.to_string();
+    let mut steps = Vec::new();
+    while let Some(legend_path) = unnamed_colour_legends_for(spec, &current_plot).pop() {
+        // Walk up through any single-entry wrapper concats that hold only this
+        // legend, so the delete removes the whole empty branch in one step.
+        let mut target = legend_path;
+        while let Some((parent, _, _)) = split_last_step(&target) {
+            if concat_len(spec, parent) == Some(1) {
+                target = parent.to_string();
+            } else {
+                break;
+            }
+        }
+        let Some((parent, key, index)) = split_last_step(&target) else {
+            break;
+        };
+        let parent = parent.to_string();
+        let remaining = match component_at_mut(spec, &parent) {
+            Some(Component::HConcat(c)) if key == "hconcat" => {
+                c.items.remove(index);
+                c.items.len()
+            }
+            Some(Component::VConcat(c)) if key == "vconcat" => {
+                c.items.remove(index);
+                c.items.len()
+            }
+            _ => break,
+        };
+        steps.push(StandaloneRemovalStep::Delete {
+            parent: parent.clone(),
+            key,
+            index,
+        });
+        current_plot = shift_path_after_delete(&current_plot, &parent, key, index);
+        if remaining == 1 {
+            let sole = match component_at_mut(spec, &parent) {
+                Some(Component::HConcat(c) | Component::VConcat(c)) => c.items.remove(0),
+                _ => break,
+            };
+            if let Some(slot) = component_at_mut(spec, &parent) {
+                *slot = sole;
+            }
+            steps.push(StandaloneRemovalStep::Lift {
+                parent: parent.clone(),
+                key,
+            });
+            current_plot = shift_path_after_lift(&current_plot, &parent, key);
+        }
+    }
+    (steps, current_plot)
+}
+
 /// [`ChartEdit::PlaceColourLegend`]'s mutation; its doc says what each move
 /// leaves.
 fn place_colour_legend(spec: &mut Spec, plot_path: &str, at: LegendPlacement) {
+    let _ = place_colour_legend_tracked(spec, plot_path, at);
+}
+
+/// [`place_colour_legend`], returning the plot's path after the move.
+fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlacement) -> String {
     match (legends_below(spec, plot_path), at) {
-        (Some(_), LegendPlacement::Below) => {}
+        (Some(_), LegendPlacement::Below) => plot_path.to_string(),
         (Some((parent, legends)), LegendPlacement::Right | LegendPlacement::None) => {
             let Some(Component::VConcat(concat)) = component_at_mut(spec, &parent) else {
-                return;
+                return plot_path.to_string();
             };
             let options = match &concat.items[legends[0]] {
                 Component::Legend(legend) => legend.options.clone(),
@@ -1010,8 +1200,9 @@ fn place_colour_legend(spec: &mut Spec, plot_path: &str, at: LegendPlacement) {
             } else {
                 plot_path.to_string()
             };
+            let (_, plot_path) = remove_unnamed_colour_legends(spec, &plot_path);
             let Some(p) = plot_at_path_mut(spec, &plot_path) else {
-                return;
+                return plot_path;
             };
             if at == LegendPlacement::Right {
                 if !holds_colour_legend(p) {
@@ -1022,21 +1213,27 @@ fn place_colour_legend(spec: &mut Spec, plot_path: &str, at: LegendPlacement) {
             } else {
                 p.items.retain(|c| !is_colour_legend(c));
             }
+            plot_path
         }
         (None, LegendPlacement::Below) => {
+            let carried = plot_at_path(spec, plot_path)
+                .and_then(|p| {
+                    p.items.iter().find_map(|c| match c {
+                        Component::Legend(l) if l.channel == LegendChannel::Color => {
+                            Some(l.options.clone())
+                        }
+                        _ => None,
+                    })
+                })
+                .or_else(|| first_unnamed_colour_legend_options(spec, plot_path));
+            let (_, plot_path) = remove_unnamed_colour_legends(spec, plot_path);
             let fresh = fresh_plot_name(spec);
-            let Some(slot) = component_at_mut(spec, plot_path) else {
-                return;
+            let Some(slot) = component_at_mut(spec, &plot_path) else {
+                return plot_path;
             };
             let Component::Plot(p) = slot else {
-                return;
+                return plot_path;
             };
-            let carried = p.items.iter().find_map(|c| match c {
-                Component::Legend(l) if l.channel == LegendChannel::Color => {
-                    Some(l.options.clone())
-                }
-                _ => None,
-            });
             p.items.retain(|c| !is_colour_legend(c));
             let name = match plot_name(p) {
                 Some(name) => name.to_string(),
@@ -1061,18 +1258,24 @@ fn place_colour_legend(spec: &mut Spec, plot_path: &str, at: LegendPlacement) {
             *slot = Component::VConcat(ConcatNode {
                 items: vec![plot, colour_legend(options)],
             });
+            format!("{plot_path}/vconcat[0]")
         }
         (None, LegendPlacement::Right) => {
-            if let Some(p) = plot_at_path_mut(spec, plot_path) {
-                if !holds_colour_legend(p) {
-                    p.items.push(colour_legend(IndexMap::new()));
+            if colour_legend_placement(spec, plot_path) != LegendPlacement::Right {
+                if let Some(p) = plot_at_path_mut(spec, plot_path) {
+                    if !holds_colour_legend(p) {
+                        p.items.push(colour_legend(IndexMap::new()));
+                    }
                 }
             }
+            plot_path.to_string()
         }
         (None, LegendPlacement::None) => {
             if let Some(p) = plot_at_path_mut(spec, plot_path) {
                 p.items.retain(|c| !is_colour_legend(c));
             }
+            let (_, plot_path) = remove_unnamed_colour_legends(spec, plot_path);
+            plot_path
         }
     }
 }
@@ -1124,6 +1327,19 @@ fn concat_step(step: &str) -> Option<(&str, usize)> {
     Some((key, rest.strip_suffix(']')?.parse().ok()?))
 }
 
+/// The path of the file's sole colour-encoded plot, or `None` when the file has
+/// none or more than one.
+fn sole_colour_encoded_plot(spec: &Spec) -> Option<String> {
+    let mut coloured = collect_plot_nodes(spec)
+        .into_iter()
+        .filter(|(_, plot)| plot_is_colour_encoded(plot))
+        .map(|(path, _)| path);
+    match (coloured.next(), coloured.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
+}
+
 /// The number of colour-encoded plots in a spec — the count `resolve_legends`
 /// keys a no-`for:` colour legend's placement on (exactly one → placed).
 fn count_colour_encoded_plots(spec: &Spec) -> usize {
@@ -1152,12 +1368,28 @@ fn for_each_legend(component: Option<&Component>, f: &mut impl FnMut(&LegendNode
     }
 }
 
+/// Whether a mark option binds a colour channel to data (rather than a constant
+/// colour literal or non-column scalar), producing a colour scale.
+fn option_encodes_colour(key: &str, value: &ValueOrParamRef<SpecValue>) -> bool {
+    if !is_colour_channel(key) {
+        return false;
+    }
+    match value {
+        ValueOrParamRef::Value(SpecValue::String(s)) => !is_colour_literal(s),
+        ValueOrParamRef::Value(
+            SpecValue::Null | SpecValue::Bool(_) | SpecValue::Integer(_) | SpecValue::Float(_),
+        ) => false,
+        _ => true,
+    }
+}
+
 /// Whether a plot carries a colour encoding: any mark binds a colour
-/// channel, or any mark's renderer carries a sequential colour scale.
+/// channel to data, or any mark's renderer carries a sequential colour scale.
 fn plot_is_colour_encoded(plot: &PlotNode) -> bool {
     plot.items.iter().any(|c| match c {
         Component::Mark(m) => {
-            kind_carries_colour_scale(m.kind) || m.options.keys().any(|k| is_colour_channel(k))
+            kind_carries_colour_scale(m.kind)
+                || m.options.iter().any(|(k, v)| option_encodes_colour(k, v))
         }
         _ => false,
     })
