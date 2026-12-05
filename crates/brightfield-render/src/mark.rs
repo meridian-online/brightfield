@@ -76,10 +76,12 @@ pub struct HighlightState {
     pub otherwise: HighlightStyle,
 }
 
-/// Reserved column carrying the per-GROUP count of selected rows, as emitted by
-/// `brightfield-sql`'s `SELECTED_COUNT_COLUMN`. The two literals must agree; the
-/// same duplication `__bf_count` already carries across this boundary, and for
-/// the same reason — this crate does not depend on `brightfield-sql`.
+/// Reserved column carrying the per-GROUP selected part in the mark's own
+/// additive measure (row count for `count`, conditional sum for `sum`), as
+/// emitted by `brightfield-sql`'s `SELECTED_COUNT_COLUMN`. The two literals
+/// must agree; the same duplication `__bf_count` already carries across this
+/// boundary, and for the same reason: this crate does not depend on
+/// `brightfield-sql`.
 const SELECTED_COUNT_COLUMN: &str = "__bf_selected_count";
 
 /// Build a per-row [`HighlightState`] from a re-queried batch's reserved
@@ -128,9 +130,10 @@ pub fn build_highlight_state(
     })
 }
 
-/// The per-group selected counts a batch carries, read once. `None` for a batch
-/// without the column, which is every mark whose rows are rows and every mark at
-/// rest.
+/// The per-group selected part a batch carries (row count for `count`,
+/// conditional sum for `sum`), read once. Returns `None` when the column is
+/// absent (row-level marks, marks at rest, and non-additive aggregates whose
+/// highlight is withheld).
 ///
 /// Read off the BATCH rather than off a [`HighlightState`], the way `__bf_count`
 /// and the hexbin geometry columns are: the column is projected only under a
@@ -155,15 +158,18 @@ fn remainder_ink(ink: Color, row: usize, highlight: Option<&HighlightState>) -> 
 }
 
 /// The fraction of row `row`'s group the selection accounts for, given the
-/// group's own drawn value — `None` when the mark carries no per-group counts,
-/// when this group has none, or when the total is not a positive number to take
-/// a fraction of.
+/// group's own drawn value: returns `None` when the selected-part column is
+/// absent, this group's entry is missing, either value is non-finite or zero,
+/// or the selected part has the opposite sign to the drawn bar.
 ///
-/// Clamped to `[0, 1]`: the selected rows of a group are a subset of it, so a
-/// ratio above one would be a fraction of something the bar is not drawn from.
+/// Handles both positive and negative additive bars (e.g. a negative `sum`
+/// whose selected subset is also negative). Clamped to `[0, 1]` so an overdraw
+/// never runs past the bar's tip (including when mixed-sign rows make a
+/// selected subset sum exceed the group's net total).
 fn selected_fraction_of(counts: Option<&Vec<Option<f64>>>, row: usize, total: f64) -> Option<f64> {
     let selected = (*counts?.get(row)?)?;
-    (total > 0.0 && selected > 0.0).then(|| (selected / total).min(1.0))
+    let same_sign = (total > 0.0 && selected > 0.0) || (total < 0.0 && selected < 0.0);
+    (same_sign && total.is_finite() && selected.is_finite()).then(|| (selected / total).min(1.0))
 }
 
 /// Floor on the pixel extent of a part-of-whole overdraw that stands for a
@@ -1333,12 +1339,13 @@ pub enum BarAxis {
 ///
 /// # The part-of-whole reading, and why the axis holds still
 ///
-/// A band-aggregating bar under a live `highlight` gets its per-group count of
-/// selected rows projected beside its own aggregate — one grouped query, the
-/// predicate inside a conditional `SUM` rather than in a `WHERE`. The bar then
-/// draws twice: **the whole**, deemphasised, standing for the unfiltered total,
-/// and **the selected part** overdrawn on it at full ink from the same
-/// baseline.
+/// A band-aggregating bar under a live `highlight` gets its per-group selected
+/// part projected beside its own additive aggregate (`count` or `sum`): one
+/// grouped query, with the predicate inside the aggregate rather than in a
+/// `WHERE`. The bar then draws twice: **the whole**, deemphasised, standing for
+/// the unfiltered total, and **the selected part** overdrawn on it at full ink
+/// from the same baseline. Non-additive aggregates (`avg`, `min`, `max`) carry
+/// no selected-part column and draw at rest.
 ///
 /// The consequence worth naming is about the CATEGORY AXIS, not about the ink.
 /// Because the selection never reaches the `GROUP BY`, the rows, the grouping,
@@ -7785,6 +7792,102 @@ mod tests {
         assert_eq!(selected_fraction_of(Some(&counts), 3, 4.0), Some(1.0));
         assert_eq!(selected_fraction_of(None, 0, 12.0), None);
         assert_eq!(selected_fraction_of(Some(&counts), 9, 12.0), None);
+
+        // Negative additive bars (e.g. a negative sum whose selected rows are
+        // also negative) compute the same proportion; opposite signs and
+        // non-finite values yield no overdraw.
+        let signed = vec![
+            Some(-40.0),
+            Some(-100.0),
+            Some(-10.0),
+            Some(10.0),
+            Some(f64::NAN),
+        ];
+        assert_eq!(selected_fraction_of(Some(&signed), 0, -100.0), Some(0.4));
+        assert_eq!(selected_fraction_of(Some(&signed), 1, -100.0), Some(1.0));
+        assert_eq!(selected_fraction_of(Some(&signed), 2, 100.0), None);
+        assert_eq!(selected_fraction_of(Some(&signed), 3, -100.0), None);
+        assert_eq!(selected_fraction_of(Some(&signed), 4, 100.0), None);
+    }
+
+    /// Both `BarRenderer` and `RectRenderer` draw the selected part over the
+    /// whole for negative sums too (through the shared `selected_fraction_of`
+    /// and `selected_tip` helpers).
+    #[test]
+    fn bar_and_rect_renderers_draw_selected_parts_for_negative_sums() {
+        let bar_schema = Arc::new(Schema::new(vec![
+            Field::new("category", DataType::Utf8, false),
+            Field::new("amount", DataType::Float64, false),
+            Field::new(SELECTED_COUNT_COLUMN, DataType::Float64, true),
+        ]));
+        let bar_rows = |selected: Vec<Option<f64>>| {
+            RecordBatch::try_new(
+                bar_schema.clone(),
+                vec![
+                    Arc::new(StringArray::from(vec!["a", "b"])),
+                    Arc::new(Float64Array::from(vec![-100.0, -200.0])),
+                    Arc::new(Float64Array::from(selected)),
+                ],
+            )
+            .unwrap()
+        };
+        let mut bar_cm = ChannelMap::new();
+        bar_cm.insert(Channel::Y, "category".to_string());
+        bar_cm.insert(Channel::X, "amount".to_string());
+        let bar_renderer = BarRenderer { axis: BarAxis::X };
+        let bar_tags = |batch: &RecordBatch| {
+            let scales = infer_scales(batch, &bar_cm, (40.0, 600.0), (450.0, 20.0));
+            let mut scene = Scene::new();
+            bar_renderer.render(&mut scene, batch, &bar_cm, &scales, None);
+            scene.encoding().path_tags.len()
+        };
+        assert!(
+            bar_tags(&bar_rows(vec![Some(-100.0), Some(-50.0)]))
+                > bar_tags(&bar_rows(vec![Some(0.0), Some(0.0)])),
+            "BarRenderer must overdraw negative selected sums"
+        );
+
+        let rect_schema = Arc::new(Schema::new(vec![
+            Field::new("x1", DataType::Float64, false),
+            Field::new("x2", DataType::Float64, false),
+            Field::new("amount", DataType::Float64, false),
+            Field::new(SELECTED_COUNT_COLUMN, DataType::Float64, true),
+        ]));
+        let rect_rows = |selected: Vec<Option<f64>>| {
+            RecordBatch::try_new(
+                rect_schema.clone(),
+                vec![
+                    Arc::new(Float64Array::from(vec![0.0, 10.0])),
+                    Arc::new(Float64Array::from(vec![10.0, 20.0])),
+                    Arc::new(Float64Array::from(vec![-100.0, -200.0])),
+                    Arc::new(Float64Array::from(selected)),
+                ],
+            )
+            .unwrap()
+        };
+        let mut rect_cm = ChannelMap::new();
+        rect_cm.insert(Channel::X1, "x1".to_string());
+        rect_cm.insert(Channel::X2, "x2".to_string());
+        rect_cm.insert(Channel::Y, "amount".to_string());
+        let rect_renderer = RectRenderer { kind: RectKind::Y };
+        let rect_tags = |batch: &RecordBatch| {
+            let mut scales = infer_scales(batch, &rect_cm, (40.0, 600.0), (450.0, 20.0));
+            rect_renderer.augment_scales(
+                &mut scales,
+                batch,
+                &rect_cm,
+                (40.0, 600.0),
+                (450.0, 20.0),
+            );
+            let mut scene = Scene::new();
+            rect_renderer.render(&mut scene, batch, &rect_cm, &scales, None);
+            scene.encoding().path_tags.len()
+        };
+        assert!(
+            rect_tags(&rect_rows(vec![Some(-100.0), Some(-50.0)]))
+                > rect_tags(&rect_rows(vec![Some(0.0), Some(0.0)])),
+            "RectRenderer must overdraw negative selected sums"
+        );
     }
 
     /// a matching row (predicate true) is returned unchanged.

@@ -40,7 +40,8 @@ use brightfield_render::scene::{
 };
 use brightfield_render::title::ResolvedTitles;
 use brightfield_spec::analysis::{
-    mark_honours_highlight, ComponentPath, HighlightBinding, LegendBinding, SpecAnalysis,
+    mark_can_honour_highlight, mark_honours_highlight, ComponentPath, HighlightBinding,
+    LegendBinding, SpecAnalysis,
 };
 use brightfield_spec::ast::{Component, Mark, PlotNode, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::ChartEdit;
@@ -1466,8 +1467,9 @@ fn build_fresh_mark_input(
         .filter(|t| *t >= 1.0)
         .map(|t| t as usize);
     let bin_width = mark_attr_f64(mark, "binWidth");
-    // Only the honouring families dim, so a non-honouring mark stays `None`.
-    let highlight_style = mark_honours_highlight(mark.kind)
+    // Only marks that honour highlight dim (excluding non-honouring families
+    // and bars with non-additive aggregates such as avg/min/max).
+    let highlight_style = mark_can_honour_highlight(mark)
         .then(|| plot_highlight.cloned())
         .flatten();
     MarkInput {
