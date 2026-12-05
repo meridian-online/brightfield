@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""Pin the latency figures in docs/interaction-speed.md to the record they came from.
+"""Pin the latency figures in docs/interaction-speed.md and README.md to the record they came from.
 
 WHY THIS EXISTS
-    That document is what the README and the coordinator rustdoc send a reader
-    to for the size of the gap between an aggregating mark and a row-level one.
-    It carried a table of millisecond figures and nothing kept them in step with
-    `benchmarks/results/`.
+    docs/interaction-speed.md is what the README and the coordinator rustdoc send
+    a reader to for the size of the gap between an aggregating mark and a
+    row-level one, and README.md's `Query optimisation` bullet summarises those
+    same aggregating-mark ranges on the front page. Nothing kept either of them
+    in step with `benchmarks/results/`.
 
     Read on 2026-08-26 against `2026-07-27-apple-m1-pro.json`, the run it was
-    quoting, that table disagreed with it: a cubed cell printing a 95th
-    percentile no run measured, direct cells with no 95th percentile at all, and
-    a raw-scatter cell holding that scenario's CUBED figure in the `without`
-    column. It was also a whole run behind — quoting 2026-07-27 after 2026-08-07
-    had shipped. Both of those documents are must-fail cases in `--self-test`, in
-    the digits they shipped with, the second read against that very record.
+    quoting, docs/interaction-speed.md's table disagreed with it: a cubed cell
+    printing a 95th percentile no run measured, direct cells with no 95th
+    percentile at all, and a raw-scatter cell holding that scenario's CUBED
+    figure in the `without` column. It was also a whole run behind — quoting
+    2026-07-27 after 2026-08-07 had shipped. Even after the table moved to
+    2026-08-07, README.md kept quoting the 2026-07-27 ranges (`0.5–3.6 ms`
+    against `65–80 ms`). Those shipped documents are must-fail cases in
+    `--self-test`, in the digits they shipped with, read against the records
+    they quoted or linked.
 
     `scripts/check-borrowed-benchmarks.sh` already stops UPSTREAM figures being
     restated as ours. This is the other half: our own figures, restated in prose
@@ -83,6 +87,20 @@ WHAT IS CHECKED
        scenarios (`slider-drag`) and timed fields (`live_apply`) this page does
        not publish, and the cross product names a `raw scatter, two views |
        brush` row the page has never carried.
+    7. README.md's latency claims are held to the same record and row count as
+       docs/interaction-speed.md:
+         - Any paired aggregating-mark comparison (`<cubed> ms ... at <N> rows
+           ... against <direct> ms`) must quote the exact row count from
+           docs/interaction-speed.md and the exact min-p50 to max-p95 ranges
+           across the published aggregating rows (those in PUBLISHED_ROWS with
+           `cube_hits > 0`), to one decimal place.
+         - Any millisecond figure or range in README.md outside such a paired
+           comparison is rejected as unpinned, so dropping the `without` half
+           or adding a stray millisecond claim cannot slip past unchecked.
+           Linking to docs/interaction-speed.md without restating figures
+           passes cleanly.
+         - Any `benchmarks/results/<name>.md` or `.json` path written in
+           README.md must exist and share its stem with that record.
 
 WHAT IS *NOT* CHECKED (stated so nobody reads this as more than it is)
     - It does not check that the named record is the NEWEST one. Figures stay
@@ -90,12 +108,12 @@ WHAT IS *NOT* CHECKED (stated so nobody reads this as more than it is)
       not automatically the one this document should quote. Choosing which run
       to publish is a judgement; keeping the digits equal to it is not, which
       is why only the second half is a gate.
-    - Of the prose it checks one sentence, the `<N> rows, on an <cpu>` opener at
-      item 3. Every other sentence is unchecked: "the cube is usually thousands
-      of rows" is a claim about typical data, and no gate can judge it.
-    - It reads only this one document. A latency figure written into any other
-      file is out of scope and unpinned — including README.md's `Query
-      optimisation` bullet, which quotes a millisecond range of its own.
+    - Of docs/interaction-speed.md's prose it checks one sentence, the
+      `<N> rows, on an <cpu>` opener at item 3. Every other sentence is
+      unchecked: "the cube is usually thousands of rows" is a claim about
+      typical data, and no gate can judge it.
+    - It reads only docs/interaction-speed.md and README.md. A latency figure
+      written into any other file is out of scope and unpinned.
     - It does not decide WHICH rows the page should publish. PUBLISHED_ROWS is a
       judgement written down, and item 6 only stops the document and that list
       moving apart. A row taken out of both is taken out of both.
@@ -127,6 +145,7 @@ import tempfile
 from pathlib import Path
 
 DOC = Path("docs/interaction-speed.md")
+README = Path("README.md")
 
 # Which record field each table row reads. The document's own columns are
 # `chart | gesture | with a cube | without`; a row names a benchmark scenario
@@ -185,6 +204,28 @@ RESULTS_REF = re.compile(r"benchmarks/results/([A-Za-z0-9._/-]+\.(?:md|json))")
 # table below is a measurement OF.
 HEADLINE = re.compile(
     r"(?P<rows>[A-Za-z0-9][A-Za-z0-9,\- ]*?)\s+rows,\s+on\s+an?\s+(?P<cpu>[^,.]+?)\s*,"
+)
+# Any millisecond figure or range in README.md (`0.6 to 5.8 ms`, `65–80 ms`,
+# `1.2 ms`, `10 milliseconds`). Everything matched here must sit inside one of
+# the checked ranges of README_PAIR, or the gate reports it as unpinned.
+MS_FIGURE = re.compile(
+    r"\b\d+(?:\.\d+)?(?:\s*(?:to|[–-])\s*\d+(?:\.\d+)?)?\s*(?:ms|milliseconds?)\b"
+)
+# A paired cubed-vs-direct range in README.md:
+# `0.6 to 5.8 ms per gesture at ten million rows on an aggregating mark,
+#  against 65.7 to 91.2 ms without one`
+# Stays within one sentence and one bullet (a period followed by whitespace,
+# a blank line, or a new bullet/heading ends the match). The first gap is
+# greedy within that sentence so an earlier `at`/`on` (e.g. `on an aggregating
+# mark at ten million rows`) does not swallow prose into `rows`.
+README_PAIR = re.compile(
+    r"(?P<cubed_range>(?P<cubed_lo>\d+(?:\.\d+)?)\s*(?:to|[–-])\s*(?P<cubed_hi>\d+(?:\.\d+)?)\s*ms)\b"
+    r"(?:(?![.?!]\s|\n\s*\n|\n\s*[-*#]).)*"
+    r"\b(?:at|over|on)\s+(?P<rows>[A-Za-z0-9][A-Za-z0-9,\- ]*?)\s+rows\b"
+    r"(?:(?![.?!]\s|\n\s*\n|\n\s*[-*#]).)*?"
+    r"\b(?:against|vs\.?|versus)\s+"
+    r"(?P<direct_range>(?P<direct_lo>\d+(?:\.\d+)?)\s*(?:to|[–-])\s*(?P<direct_hi>\d+(?:\.\d+)?)\s*ms)\b",
+    re.DOTALL,
 )
 
 NUMBER_WORD = {
@@ -309,8 +350,10 @@ def source_record(section: str, text: str, root: Path) -> tuple[Path, list[str]]
     return path, referenced_records(text, path, root)
 
 
-def referenced_records(text: str, record: Path, root: Path) -> list[str]:
-    """Findings about every benchmarks/results path the document names.
+def referenced_records(
+    text: str, record: Path, root: Path, source: Path = DOC
+) -> list[str]:
+    """Findings about every benchmarks/results path a document names.
 
     The record itself is one of them and passes trivially. Everything else has
     to exist and name the same run, whatever markdown syntax it is written in.
@@ -322,10 +365,12 @@ def referenced_records(text: str, record: Path, root: Path) -> list[str]:
         # the stem comparison was caught by this branch instead and the stem
         # comparison went untested — a mutation sweep is how that surfaced.
         if not named.is_file():
-            findings.append(f"{DOC} names benchmarks/results/{name}, which is not a file")
+            findings.append(
+                f"{source} names benchmarks/results/{name}, which is not a file"
+            )
         elif named.stem != record.stem:
             findings.append(
-                f"{DOC} names benchmarks/results/{name} and reads its figures from "
+                f"{source} names benchmarks/results/{name} and reads its figures from "
                 f"{record.name}. Those are different runs; name the summary of the "
                 "run the table is read from."
             )
@@ -422,6 +467,114 @@ def cube_claim(
     return None
 
 
+def aggregating_ranges(
+    known: dict[tuple[str, str, str], tuple[str, str]],
+    preaggs: dict[tuple[str, str], dict],
+    required: list[tuple[str, str]],
+) -> tuple[tuple[str, str], tuple[str, str]] | None:
+    """Expected (cubed_range, direct_range) as (min_p50, max_p95) across the
+    published aggregating rows (those with cube_hits > 0).
+    """
+    cubed_p50: list[decimal.Decimal] = []
+    cubed_p95: list[decimal.Decimal] = []
+    direct_p50: list[decimal.Decimal] = []
+    direct_p95: list[decimal.Decimal] = []
+    for chart, gesture in required:
+        scenario = SCENARIO.get(chart)
+        field = FIELD.get(gesture)
+        if scenario is None or field is None:
+            continue
+        preagg = preaggs.get((scenario, "engine"))
+        if not preagg or not preagg.get("cube_hits"):
+            continue
+        cubed = known.get((scenario, field, "engine"))
+        direct = known.get((scenario, field, "engine_direct"))
+        if cubed is None or direct is None:
+            return None
+        cubed_p50.append(decimal.Decimal(cubed[0]))
+        cubed_p95.append(decimal.Decimal(cubed[1]))
+        direct_p50.append(decimal.Decimal(direct[0]))
+        direct_p95.append(decimal.Decimal(direct[1]))
+    if not cubed_p50:
+        return None
+    return (
+        (str(min(cubed_p50)), str(max(cubed_p95))),
+        (str(min(direct_p50)), str(max(direct_p95))),
+    )
+
+
+def check_readme(
+    root: Path,
+    record_path: Path,
+    rows: int,
+    known: dict[tuple[str, str, str], tuple[str, str]],
+    preaggs: dict[tuple[str, str], dict],
+    required: list[tuple[str, str]],
+) -> list[str]:
+    """Pin any latency figures or record paths in README.md to the same record."""
+    readme = root / README
+    if not readme.is_file():
+        raise Fail(f"{README} is missing")
+    text = readme.read_text()
+    findings = referenced_records(text, record_path, root, source=README)
+
+    expected = aggregating_ranges(known, preaggs, required)
+    covered: list[tuple[int, int]] = []
+    for match in README_PAIR.finditer(text):
+        covered.append(match.span("cubed_range"))
+        covered.append(match.span("direct_range"))
+
+        rows_phrase = match.group("rows")
+        readme_rows = parse_rows(rows_phrase)
+        if readme_rows is None:
+            findings.append(
+                f"{README} says {rows_phrase!r} rows, which this gate cannot read "
+                "as a number. Write it in digits (10,000,000) or in plain number "
+                "words (ten million), so it can be compared to the record."
+            )
+        elif readme_rows != rows:
+            findings.append(
+                f"{README} quotes latency at {readme_rows} rows; "
+                f"{DOC} and {record_path.name} are read at {rows} rows"
+            )
+
+        if expected is None:
+            findings.append(
+                f"{README} quotes aggregating-mark ranges, but {record_path.name} "
+                f"has no cubed published rows at {rows} rows to check them against"
+            )
+            continue
+
+        want_cubed, want_direct = expected
+        got_cubed = (match.group("cubed_lo"), match.group("cubed_hi"))
+        if got_cubed != want_cubed:
+            findings.append(
+                f"{README}: aggregating-mark range (with a cube) says "
+                f"{got_cubed[0]} to {got_cubed[1]} ms; {record_path.name} measured "
+                f"{want_cubed[0]} to {want_cubed[1]} ms"
+            )
+        got_direct = (match.group("direct_lo"), match.group("direct_hi"))
+        if got_direct != want_direct:
+            findings.append(
+                f"{README}: aggregating-mark range (without) says "
+                f"{got_direct[0]} to {got_direct[1]} ms; {record_path.name} measured "
+                f"{want_direct[0]} to {want_direct[1]} ms"
+            )
+
+    for match in MS_FIGURE.finditer(text):
+        start, end = match.span()
+        if any(lo <= start and end <= hi for lo, hi in covered):
+            continue
+        findings.append(
+            f"{README} quotes {match.group(0)!r} outside a paired aggregating-mark "
+            f"comparison this gate can check against {record_path.name}. Quote the "
+            "paired '<cubed> ms ... at <N> rows ... against <direct> ms' ranges, "
+            f"or link to {DOC} instead of restating a figure."
+        )
+
+    return findings
+
+
 def check(root: Path, required: list[tuple[str, str]] | None = None) -> list[str]:
     doc = root / DOC
     if not doc.is_file():
@@ -505,7 +658,9 @@ def check(root: Path, required: list[tuple[str, str]] | None = None) -> list[str
                     f"{got[0]} ms ({got[1]}); {record_path.name} measured "
                     f"{want[0]} ms ({want[1]})"
                 )
-    findings.extend(row_set(seen, PUBLISHED_ROWS if required is None else required))
+    required_rows = PUBLISHED_ROWS if required is None else required
+    findings.extend(row_set(seen, required_rows))
+    findings.extend(check_readme(root, record_path, rows, known, preaggs, required_rows))
     return findings
 
 
@@ -607,6 +762,42 @@ Every cell below is read from
 Prose below the table.
 """
 
+README_FIXTURE = """# Brightfield
+
+## Features
+
+- **Query optimisation** - automatic pre-aggregation. Interaction cost stops tracking row count *where a summary can be pre-computed*: 2.6 to 5.8 ms per gesture at ten million rows on an aggregating mark, against 80.6 to 91.2 ms without one (p50 to p95). [What makes an interaction fast](docs/interaction-speed.md) sets out when you get that and when you do not
+"""
+
+# The Query optimisation bullet as README.md shipped it while
+# docs/interaction-speed.md already cited 2026-08-07-apple-m1-pro.json.
+SHIPPED_README = """# Brightfield
+
+## Features
+
+- **Query optimisation** — automatic pre-aggregation at pixel resolution, M4 downsampling for line/area marks, result caching, priority queuing. Interaction cost stops tracking row count *where a summary can be pre-computed*: 0.5–3.6 ms per gesture at ten million rows on an aggregating mark, against 65–80 ms without one. [What makes an interaction fast](docs/interaction-speed.md) sets out when you get that and when you do not
+"""
+
+# Self-contained docs/interaction-speed.md citing 2026-08-07-apple-m1-pro.json
+# so `_shipped_readme_against_current_record` stays pinned to that run even if
+# the live docs/interaction-speed.md later moves on to a newer record.
+DOC_2026_08_07 = """# What makes an interaction fast
+
+## Measured
+
+Ten million rows, on an Apple M1 Pro, median with the 95th percentile beside it.
+Every cell below is read from
+[`benchmarks/results/2026-08-07-apple-m1-pro.json`](../benchmarks/results/2026-08-07-apple-m1-pro.json).
+
+| chart | gesture | with a cube | without |
+|---|---|---|---|
+| binned density | zoom | **0.6 ms** (0.7) | 65.7 ms (76.9) |
+| density | zoom | **2.6 ms** (3.4) | 80.6 ms (88.8) |
+| density | brush | **5.1 ms** (5.8) | 82.0 ms (91.2) |
+| binned density | brush | **0.7 ms** (0.8) | 74.2 ms (87.3) |
+| raw scatter, two views | zoom | *no cube possible* | 167.0 ms (238.9) |
+"""
+
 # docs/interaction-speed.md's `## Measured` section as it shipped before this
 # gate existed, in its own digits. Two cases below run it: as written, and with
 # its citation pointed at 2026-07-27-apple-m1-pro.json — the run it was quoting.
@@ -645,11 +836,19 @@ def _cited_through(markup: str) -> str:
     return DOC_FIXTURE.replace("## Measured", f"{markup}\n\n## Measured", 1)
 
 
-def _stage(tmp: Path, doc: str, record: dict | str, name: str = "fixture") -> Path:
+def _stage(
+    tmp: Path,
+    doc: str,
+    record: dict | str | Path,
+    name: str = "fixture",
+    readme: str | None = README_FIXTURE,
+) -> Path:
     root = tmp / "repo"
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "benchmarks" / "results").mkdir(parents=True, exist_ok=True)
     (root / DOC).write_text(doc)
+    if readme is not None:
+        (root / README).write_text(readme)
     results = root / "benchmarks" / "results"
     if isinstance(record, Path):
         shutil.copyfile(record, results / f"{name}.json")
@@ -664,8 +863,9 @@ def _stage(tmp: Path, doc: str, record: dict | str, name: str = "fixture") -> Pa
 
 
 def self_test() -> int:
-    # (name, document, record, should_pass[, substring the finding must contain]
-    #  [, the record's stem][, the row set the document is read against])
+    # (name, document, record, should_pass[, substring(s) the finding must contain]
+    #  [, the record's stem][, the row set the document is read against]
+    #  [, README.md contents, or None to omit README.md])
     cases: list[tuple] = [
         ("the fixture as published", DOC_FIXTURE, RECORD_FIXTURE, True),
         (
@@ -964,6 +1164,191 @@ def self_test() -> int:
                 ],
             },
             True,
+            None,
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("2.6 to 5.8 ms", "2.7 to 5.8 ms"),
+        ),
+        # README.md checks: range punctuation, wrapping, linking without figures,
+        # stale bounds, wrong row count, unpinned millisecond claims, and run paths.
+        (
+            "README ranges written with en dashes and hyphens",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            True,
+            None,
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("2.6 to 5.8 ms", "2.6–5.8 ms").replace(
+                "80.6 to 91.2 ms", "80.6-91.2 ms"
+            ),
+        ),
+        (
+            "README row count written in digits",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            True,
+            None,
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("ten million rows", "10,000,000 rows"),
+        ),
+        (
+            "README latency sentence wrapped across lines",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            True,
+            None,
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace(
+                "at ten million rows on an aggregating mark, against",
+                "at ten million rows\non an aggregating mark,\nagainst",
+            ),
+        ),
+        (
+            "README links to docs/interaction-speed.md without restating figures",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            True,
+            None,
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            "# Brightfield\n\nSee [What makes an interaction fast](docs/interaction-speed.md).\n",
+        ),
+        (
+            "README cubed range low end wrong by one tenth",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md: aggregating-mark range (with a cube) says 2.5 to 5.8 ms; fixture.json measured 2.6 to 5.8 ms",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("2.6 to 5.8 ms", "2.5 to 5.8 ms"),
+        ),
+        (
+            "README cubed range high end wrong by one tenth",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md: aggregating-mark range (with a cube) says 2.6 to 5.7 ms; fixture.json measured 2.6 to 5.8 ms",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("2.6 to 5.8 ms", "2.6 to 5.7 ms"),
+        ),
+        (
+            "README direct range rounded to whole numbers",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md: aggregating-mark range (without) says 80 to 91 ms; fixture.json measured 80.6 to 91.2 ms",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("80.6 to 91.2 ms", "80 to 91 ms"),
+        ),
+        (
+            "README direct range high end wrong by one tenth",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md: aggregating-mark range (without) says 80.6 to 91.1 ms; fixture.json measured 80.6 to 91.2 ms",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("80.6 to 91.2 ms", "80.6 to 91.1 ms"),
+        ),
+        (
+            "README row count disagrees with docs/interaction-speed.md",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md quotes latency at 1000000 rows; docs/interaction-speed.md and fixture.json are read at 10000000 rows",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("ten million rows", "one million rows"),
+        ),
+        (
+            "README row count cannot be read as a number",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md says 'umpteen zillion' rows, which this gate cannot read as a number",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("ten million rows", "umpteen zillion rows"),
+        ),
+        (
+            "README drops the without-cube half of the comparison",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md quotes '2.6 to 5.8 ms' outside a paired aggregating-mark comparison",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace(", against 80.6 to 91.2 ms without one (p50 to p95)", ""),
+        ),
+        (
+            "README adds an unpinned millisecond claim beside the paired range",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md quotes '1.2 ms' outside a paired aggregating-mark comparison",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE + "\nFrames render in 1.2 ms.\n",
+        ),
+        (
+            "README hides an unpinned millisecond figure inside the paired sentence",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md quotes '1.2 ms' outside a paired aggregating-mark comparison",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE.replace("per gesture", "(1.2 ms cached) per gesture"),
+        ),
+        (
+            "README cites a different run file under benchmarks/results",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md names benchmarks/results/other.md and reads its figures from fixture.json",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE + "\nSee [`other`](benchmarks/results/other.md).\n",
+        ),
+        (
+            "README cites a missing run file under benchmarks/results",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "README.md names benchmarks/results/gone.md, which is not a file",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            README_FIXTURE + "\nSee [`gone`](benchmarks/results/gone.md).\n",
+        ),
+        (
+            "README quotes aggregating ranges when no published row is cubed",
+            DOC_FIXTURE.replace(
+                "| density | zoom | **2.6 ms** (3.4) | 80.6 ms (88.8) |\n"
+                "| density | brush | **5.1 ms** (5.8) | 82.0 ms (91.2) |\n",
+                "",
+            ),
+            RECORD_FIXTURE,
+            False,
+            "README.md quotes aggregating-mark ranges, but fixture.json has no cubed published rows at 10000000 rows",
+            "fixture",
+            [("raw scatter, two views", "zoom")],
+            README_FIXTURE,
+        ),
+        (
+            "README is missing",
+            DOC_FIXTURE,
+            RECORD_FIXTURE,
+            False,
+            "COULD NOT RUN: README.md is missing",
+            "fixture",
+            FIXTURE_PUBLISHED_ROWS,
+            None,
         ),
         # The state this gate was written for. It shipped citing a directory
         # rather than a run, so it stops at the citation...
@@ -980,6 +1365,9 @@ def self_test() -> int:
         # case built from a committed record; it sits in this list rather than
         # beside it so `len(cases)` counts what the loop runs.
         _shipped_against_the_run_it_quoted(),
+        # ...and README.md's shipped 2026-07-27 ranges read against the
+        # 2026-08-07 record that docs/interaction-speed.md already cited.
+        _shipped_readme_against_current_record(),
     ]
 
     failures = 0
@@ -988,6 +1376,7 @@ def self_test() -> int:
         expect = case[4] if len(case) > 4 else None
         record_name = case[5] if len(case) > 5 else "fixture"
         required = case[6] if len(case) > 6 else FIXTURE_PUBLISHED_ROWS
+        readme = case[7] if len(case) > 7 else README_FIXTURE
         if not should_pass and not expect:
             # Without this a must-fail case can be added with no expectation and
             # go on passing while the check it was written for has stopped
@@ -1003,7 +1392,7 @@ def self_test() -> int:
                 # Staging is inside the try because one case copies a committed
                 # record rather than writing a fixture, and a missing file there
                 # must be reported against that case rather than abort the run.
-                root = _stage(Path(tmp), doc, record, name=record_name)
+                root = _stage(Path(tmp), doc, record, name=record_name, readme=readme)
                 findings = check(root, required)
                 passed = not findings
                 detail = "; ".join(findings)
@@ -1016,17 +1405,23 @@ def self_test() -> int:
                 # traceback out of here reports nothing about the rest.
                 passed = False
                 detail = f"CRASHED: {type(exc).__name__}: {exc}"
+        expected_parts = (
+            ()
+            if expect is None
+            else (expect,) if isinstance(expect, str) else tuple(expect)
+        )
+        missing_parts = [part for part in expected_parts if part not in detail]
         if passed != should_pass:
             failures += 1
             if should_pass:
                 print(f"SELF-TEST FAILED: cried wolf on {name}: {detail}", file=sys.stderr)
             else:
                 print(f"SELF-TEST FAILED: stayed silent on {name}", file=sys.stderr)
-        elif expect and expect not in detail:
+        elif missing_parts:
             failures += 1
             print(
                 f"SELF-TEST FAILED: caught {name}, but not for the reason the case "
-                f"was written for.\n  expected a finding containing: {expect}\n"
+                f"was written for.\n  expected finding(s) containing: {missing_parts!r}\n"
                 f"  got: {detail}",
                 file=sys.stderr,
             )
@@ -1051,18 +1446,26 @@ def _end_to_end_self_test() -> int:
     script = Path(__file__).resolve()
     root = repo_root()
     doc = (root / DOC).read_text()
+    readme = (root / README).read_text()
     cases = [
-        ("this checkout, unmodified", doc, 0),
-        ("one median off by a tenth", doc.replace("**5.1 ms**", "**5.2 ms**"), 1),
-        ("the Measured heading renamed", doc.replace("## Measured", "## Timings"), 2),
+        ("this checkout, unmodified", doc, readme, 0),
+        ("one median off by a tenth", doc.replace("**5.1 ms**", "**5.2 ms**"), readme, 1),
+        ("the Measured heading renamed", doc.replace("## Measured", "## Timings"), readme, 2),
+        (
+            "README cubed range off by a tenth",
+            doc,
+            readme.replace("0.6 to 5.8 ms", "0.5 to 5.8 ms"),
+            1,
+        ),
+        ("README missing", doc, None, 2),
     ]
     failures = 0
-    for name, text, expected in cases:
-        if expected and text == doc:
+    for name, doc_text, readme_text, expected in cases:
+        if expected and doc_text == doc and readme_text == readme:
             failures += 1
             print(
                 f"SELF-TEST FAILED: end to end, {name}: the mutation changed nothing, "
-                "so this case is reading an unmodified document",
+                "so this case is reading an unmodified checkout",
                 file=sys.stderr,
             )
             continue
@@ -1072,7 +1475,9 @@ def _end_to_end_self_test() -> int:
             shutil.copytree(
                 root / "benchmarks" / "results", staged / "benchmarks" / "results"
             )
-            (staged / DOC).write_text(text)
+            (staged / DOC).write_text(doc_text)
+            if readme_text is not None:
+                (staged / README).write_text(readme_text)
             subprocess.run(["git", "init", "-q", str(staged)], capture_output=True, check=True)
             got = subprocess.run(
                 [sys.executable, str(script)], cwd=staged, capture_output=True
@@ -1116,6 +1521,26 @@ def _shipped_against_the_run_it_quoted() -> tuple:
     )
 
 
+def _shipped_readme_against_current_record() -> tuple:
+    """README.md's shipped 2026-07-27 ranges read against the 2026-08-07 record."""
+    record = "2026-08-07-apple-m1-pro"
+    return (
+        "the README as it shipped, read against the 2026-08-07 record it linked",
+        DOC_2026_08_07,
+        repo_root() / "benchmarks" / "results" / f"{record}.json",
+        False,
+        (
+            "README.md: aggregating-mark range (with a cube) says 0.5 to 3.6 ms; "
+            f"{record}.json measured 0.6 to 5.8 ms",
+            "README.md: aggregating-mark range (without) says 65 to 80 ms; "
+            f"{record}.json measured 65.7 to 91.2 ms",
+        ),
+        record,
+        SHIPPED_PUBLISHED_ROWS,
+        SHIPPED_README,
+    )
+
+
 def main(argv: list[str]) -> int:
     if "--self-test" in argv:
         return self_test()
@@ -1127,9 +1552,9 @@ def main(argv: list[str]) -> int:
     if findings:
         print(
             "Measured figures disagree with the record they are read from.\n"
-            "This document is where the README and the coordinator rustdoc send a\n"
-            "reader for the size of the gap, so a stale digit here is a public\n"
-            "claim nobody measured.\n",
+            "docs/interaction-speed.md and README.md are where a reader looks\n"
+            "for the size of the gap, so a stale digit there is a public claim\n"
+            "nobody measured.\n",
             file=sys.stderr,
         )
         for finding in findings:
