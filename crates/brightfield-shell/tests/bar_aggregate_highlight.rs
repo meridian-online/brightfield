@@ -123,10 +123,10 @@ fn vertical_bar_ink_height(img: &RgbaImage, frame: &Frame, band: (u32, u32)) -> 
         .count() as u32
 }
 
-/// A `barX` aggregating with `sum` draws a category whose rows are all selected
-/// at full bar length (1000 / 1000, not a 2 / 1000 sliver), a partially
-/// selected category at its selected sum share (250 / 1000 = 25%), and an
-/// unselected category with no full-ink overdraw.
+/// A `barX` aggregating with `sum` draws a fully selected category at full bar
+/// length (1000 / 1000, not a 2 / 1000 sliver), a partially selected category
+/// at its selected sum share (250 / 1000 = 25%), and an unselected category
+/// with no full-ink overdraw.
 #[test]
 fn sum_aggregated_bar_x_draws_selected_sum_not_row_count() {
     let dir = TempDir::new("barx-sum");
@@ -254,8 +254,8 @@ height: 240
 }
 
 /// The vertical counterpart: a `barY` aggregating with `sum` fills the full bar
-/// height when every row of one category is selected, and 25% when a quarter of
-/// the sum is selected.
+/// height when a category is fully selected, and 25% when a quarter of its sum
+/// is selected.
 #[test]
 fn sum_aggregated_bar_y_draws_selected_sum_not_row_count() {
     let dir = TempDir::new("bary-sum");

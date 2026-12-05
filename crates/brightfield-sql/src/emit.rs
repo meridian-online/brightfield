@@ -1157,10 +1157,10 @@ pub fn plan_for_mark_keyed(
     // a subset's mean or extremum is not a part of the whole bar.
     //
     // That second branch is narrowed to marks `mark_can_honour_highlight`
-    // accepts, which is where the render side reads a highlight at all. A
-    // column no renderer looks at is SQL a chart pays for and nobody sees, and
-    // the aggregating families outside that list (heatmaps, rasters, hexbins
-    // and contours) have no bar to draw a part of.
+    // accepts, which is where the render side reads a highlight. A column no
+    // renderer looks at is SQL a chart pays for and nobody sees, and the
+    // aggregating families outside that list (heatmaps, rasters, hexbins and
+    // contours) have no bar to draw a part of.
     //
     // Two departures from the filterBy path above:
     //   FIX A — the `by:` selection may be created ONLY by an `as:` binding and
@@ -1233,8 +1233,9 @@ pub fn plan_for_mark_keyed(
 ///   by another) expressible at all.
 ///
 /// Non-additive aggregates (`avg`, `min`, `max`) or unrecognised expressions
-/// are left untouched (`selected_part_aggregate` returns `None`) so a bar never
-/// receives a row count against an incompatible measure.
+/// are left untouched (`selected_part_aggregate` returns `None`, verified by
+/// `non_additive_bar_aggregates_project_no_selected_column`) so a bar receives
+/// no row count against an incompatible measure.
 ///
 /// One query, not two: the total and the selected part come back in the same
 /// grouped result.

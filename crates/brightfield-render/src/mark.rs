@@ -131,9 +131,9 @@ pub fn build_highlight_state(
 }
 
 /// The per-group selected part a batch carries (row count for `count`,
-/// conditional sum for `sum`), read once. `None` for a batch without the
-/// column, which is every mark whose rows are rows, every mark at rest, and
-/// every non-additive aggregate whose highlight is withheld.
+/// conditional sum for `sum`), read once. Returns `None` when the column is
+/// absent (row-level marks, marks at rest, and non-additive aggregates whose
+/// highlight is withheld).
 ///
 /// Read off the BATCH rather than off a [`HighlightState`], the way `__bf_count`
 /// and the hexbin geometry columns are: the column is projected only under a
@@ -158,9 +158,9 @@ fn remainder_ink(ink: Color, row: usize, highlight: Option<&HighlightState>) -> 
 }
 
 /// The fraction of row `row`'s group the selection accounts for, given the
-/// group's own drawn value: `None` when the mark carries no per-group selected
-/// part, when this group has none, when either value is non-finite or zero, or
-/// when the selected part has the opposite sign to the drawn bar.
+/// group's own drawn value: returns `None` when the selected-part column is
+/// absent, this group's entry is missing, either value is non-finite or zero,
+/// or the selected part has the opposite sign to the drawn bar.
 ///
 /// Handles both positive and negative additive bars (e.g. a negative `sum`
 /// whose selected subset is also negative). Clamped to `[0, 1]` so an overdraw
