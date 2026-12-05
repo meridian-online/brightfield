@@ -616,10 +616,35 @@ pub enum Listing {
     },
 }
 
+/// The chart file as it stood on disk when the unsaved row was last read: its
+/// path, last-modified time and byte length.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        path: path.to_path_buf(),
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
 /// What the row for the change not yet saved was read from, and what it reads:
-/// the version stepped back to, the edits held, the removals in words, and the
-/// row's words.
-type UnsavedRead = (Option<String>, Vec<ChartEdit>, Vec<String>, String);
+/// the version stepped back to, the edits held, the removals in words, the
+/// chart file's disk stamp, and the row's words.
+#[derive(Debug)]
+struct UnsavedRead {
+    stepped: Option<String>,
+    edits: Vec<ChartEdit>,
+    removed: Vec<String>,
+    file: Option<FileStamp>,
+    words: String,
+}
 
 /// The ledger's Versions panel's state: what it lists and when it last listed.
 #[derive(Debug)]
@@ -631,8 +656,9 @@ pub struct Versions {
     stale: bool,
     listing: Listing,
     /// What the change not yet saved reads, and what it was read from: the
-    /// version the chart was stepped back to, by its id, the edits held, and
-    /// the steps removed and not yet saved, in words.
+    /// version the chart was stepped back to, by its id, the edits held, the
+    /// steps removed and not yet saved, in words, and the chart file's disk
+    /// stamp.
     unsaved: Option<UnsavedRead>,
     /// The steps removed from the spine and not yet saved, in words, as the
     /// window last handed them over ([`Self::set_removed`]).
@@ -709,7 +735,7 @@ impl Versions {
     /// the chart is saved.
     #[must_use]
     pub fn unsaved_words(&self) -> Option<&str> {
-        self.unsaved.as_ref().map(|(_, _, _, words)| words.as_str())
+        self.unsaved.as_ref().map(|read| read.words.as_str())
     }
 
     /// The version the cursor is on, by its id: `None` with the chart drawn as
@@ -825,16 +851,19 @@ impl Versions {
     ///
     /// `held` is the edits not yet saved, `stepped` the version the chart was
     /// stepped back to, and `unsaved` reads the two as changes; it is asked
-    /// where they are not what was last read, so a frame that changed nothing
-    /// reads no file.
+    /// where they or the chart file on disk are not what was last read, so a
+    /// frame that changed nothing reads no file while an outside rewrite of the
+    /// chart file refreshes the row's from-value.
     ///
-    /// The reading is keyed on the edits and not on how many there are. A put
-    /// on x and a put on y add the same number of edits, so a count cannot tell
-    /// a reading of one from a reading of the other, and a panel that was not
-    /// shown while one was taken back and the other made would return naming
-    /// the edit the chart no longer holds. A frame in which the panel is not
-    /// shown reads no edits, so on the next shown frame `held` is compared with
-    /// what the panel last drew, whenever that was.
+    /// The reading is keyed on the edits, the stepped-back version, the
+    /// removals and the chart file's metadata stamp (path, modified time and
+    /// byte length), not on edit count. A put on x and a put on y add the same
+    /// number of edits, so a count cannot tell a reading of one from a reading
+    /// of the other, and a panel that was not shown while one was taken back
+    /// and the other made would return naming the edit the chart no longer
+    /// holds. A frame in which the panel is not shown reads no edits, so on the
+    /// next shown frame `held` and the file's stamp are compared with what the
+    /// panel last drew, whenever that was.
     pub fn sync(
         &mut self,
         source: Option<Source>,
@@ -850,42 +879,54 @@ impl Versions {
             self.step_back_drawn = None;
             return;
         }
-        if rising || self.stale || self.source != source {
+        let source_moved = self.source != source;
+        if rising || self.stale || source_moved {
             self.source = source;
             self.listing = self.list(tile_of);
             self.stale = false;
+            if source_moved {
+                self.unsaved = None;
+            }
             // A cursor on a version the store no longer lists is on no row.
             if self.cursor_row().is_none() {
                 self.cursor = None;
             }
         }
-        let read = self
-            .unsaved
-            .as_ref()
-            .map(|(was, edits, removed, _)| (was.as_deref(), edits.as_slice(), removed.as_slice()));
         let removed = self.removed.as_slice();
         if held.is_empty() && stepped.is_none() && removed.is_empty() {
             self.unsaved = None;
-        } else if read != Some((stepped, held, removed)) {
-            // A removal is a change to the Protocol rather than to the chart,
-            // so it is named after the chart's changes, as a close keeps it.
-            let words = if held.is_empty() && stepped.is_none() {
-                removed.join("; ")
-            } else if removed.is_empty() {
-                change_words(&unsaved(), tile_of)
-            } else {
-                format!(
-                    "{}; {}",
-                    change_words(&unsaved(), tile_of),
+        } else {
+            let file = (!held.is_empty() || stepped.is_some())
+                .then(|| self.source.as_ref().and_then(|s| file_stamp(&s.file)))
+                .flatten();
+            let unchanged = self.unsaved.as_ref().is_some_and(|read| {
+                read.stepped.as_deref() == stepped
+                    && read.edits.as_slice() == held
+                    && read.removed.as_slice() == removed
+                    && read.file == file
+            });
+            if !unchanged {
+                // A removal is a change to the Protocol rather than to the chart,
+                // so it is named after the chart's changes, as a close keeps it.
+                let words = if held.is_empty() && stepped.is_none() {
                     removed.join("; ")
-                )
-            };
-            self.unsaved = Some((
-                stepped.map(str::to_string),
-                held.to_vec(),
-                removed.to_vec(),
-                words,
-            ));
+                } else if removed.is_empty() {
+                    change_words(&unsaved(), tile_of)
+                } else {
+                    format!(
+                        "{}; {}",
+                        change_words(&unsaved(), tile_of),
+                        removed.join("; ")
+                    )
+                };
+                self.unsaved = Some(UnsavedRead {
+                    stepped: stepped.map(str::to_string),
+                    edits: held.to_vec(),
+                    removed: removed.to_vec(),
+                    file,
+                    words,
+                });
+            }
         }
     }
 
@@ -1615,5 +1656,82 @@ mod tests {
             version_words(&VersionChange::Changes(Vec::new()), &tile),
             NOTHING_CHANGED
         );
+    }
+
+    #[test]
+    fn unsaved_row_rereads_only_when_the_chart_file_on_disk_changes() {
+        let dir = std::env::temp_dir().join(format!("bf-versions-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let chart = dir.join("chart.yaml");
+        std::fs::write(&chart, "x: longitude\n").expect("write initial chart");
+
+        let source = Source {
+            store: HistoryStore::At(dir.join("history")),
+            file: chart.clone(),
+            older: None,
+            dir: dir.clone(),
+        };
+        let edits = [ChartEdit::RemovePlotAttribute {
+            plot: brightfield_spec::analysis::ComponentPath("root/hconcat[0]".to_string()),
+            key: "projectionType".to_string(),
+        }];
+
+        let mut versions = Versions::default();
+        let mut calls = 0usize;
+        let sync_once = |versions: &mut Versions, calls: &mut usize, from: &str| {
+            versions.sync(Some(source.clone()), true, &tile, &edits, None, || {
+                *calls += 1;
+                vec![channel(
+                    "root/hconcat[0]",
+                    0,
+                    "x",
+                    Some(from),
+                    Some("median_income"),
+                )]
+            });
+        };
+
+        sync_once(&mut versions, &mut calls, "longitude");
+        assert_eq!(calls, 1);
+        assert_eq!(
+            versions.unsaved_words(),
+            Some("Map \u{b7} x axis: longitude \u{2192} median_income")
+        );
+
+        // An unchanged file on disk does not re-read on the next frame.
+        sync_once(&mut versions, &mut calls, "should_not_be_asked");
+        assert_eq!(calls, 1);
+        assert_eq!(
+            versions.unsaved_words(),
+            Some("Map \u{b7} x axis: longitude \u{2192} median_income")
+        );
+
+        // Rewriting with a different byte length refreshes the reading.
+        std::fs::write(&chart, "x: total_rooms\n").expect("rewrite chart");
+        sync_once(&mut versions, &mut calls, "total_rooms");
+        assert_eq!(calls, 2);
+        assert_eq!(
+            versions.unsaved_words(),
+            Some("Map \u{b7} x axis: total_rooms \u{2192} median_income")
+        );
+
+        // Rewriting with the same byte length and a new mtime refreshes too.
+        std::fs::write(&chart, "x: households_\n").expect("same-length rewrite");
+        let bumped = SystemTime::now() + Duration::from_secs(10);
+        std::fs::File::options()
+            .write(true)
+            .open(&chart)
+            .expect("open for touch")
+            .set_modified(bumped)
+            .expect("bump mtime");
+        sync_once(&mut versions, &mut calls, "households_");
+        assert_eq!(calls, 3);
+        assert_eq!(
+            versions.unsaved_words(),
+            Some("Map \u{b7} x axis: households_ \u{2192} median_income")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

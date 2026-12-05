@@ -1132,6 +1132,89 @@ fn the_unsaved_row_after_the_rail_was_collapsed_names_the_edit_held_now() {
     );
 }
 
+/// With an edit held, rewriting the chart file outside the window refreshes
+/// the unsaved row so its from-value names what the file on disk now holds,
+/// including on a second rewrite and a same-length rewrite with a newer mtime.
+#[test]
+fn the_unsaved_row_updates_its_from_value_when_the_chart_file_is_rewritten_outside() {
+    let mut s = Session::open("unsaved-outside");
+    s.save();
+    s.show_versions();
+
+    s.put("median_income", ShelfChannel::X);
+    s.settle();
+    assert_eq!(
+        s.cells()[0],
+        [
+            "now",
+            "unsaved",
+            "Map \u{b7} projection type: equirectangular removed \u{b7} \
+             x axis: longitude \u{2192} median_income"
+        ],
+        "the unsaved row does not name the initial from-value before the outside rewrite"
+    );
+
+    // First outside rewrite: different length (`longitude` -> `population`).
+    let original = s.chart_text();
+    let rewritten = original.replace("x: 'longitude'", "x: 'population'");
+    assert_ne!(
+        rewritten, original,
+        "the saved chart file did not contain `x: 'longitude'` to rewrite"
+    );
+    std::fs::write(s.chart_file(), &rewritten).expect("rewrite the chart file outside");
+    s.settle();
+    assert_eq!(
+        s.cells()[0],
+        [
+            "now",
+            "unsaved",
+            "Map \u{b7} projection type: equirectangular removed \u{b7} \
+             x axis: population \u{2192} median_income"
+        ],
+        "rewriting the chart file outside did not refresh the unsaved row's from-value"
+    );
+
+    // Second outside rewrite: another change after the first.
+    let second = rewritten.replace("x: 'population'", "x: 'house_age'");
+    assert_ne!(second, rewritten);
+    std::fs::write(s.chart_file(), &second).expect("second outside rewrite");
+    s.settle();
+    assert_eq!(
+        s.cells()[0],
+        [
+            "now",
+            "unsaved",
+            "Map \u{b7} projection type: equirectangular removed \u{b7} \
+             x axis: house_age \u{2192} median_income"
+        ],
+        "a second outside rewrite did not refresh the unsaved row's from-value"
+    );
+
+    // Third outside rewrite: same byte length (`house_age` -> `avg_rooms`),
+    // with mtime explicitly bumped so coarse-clock filesystems observe it too.
+    let third = second.replace("x: 'house_age'", "x: 'avg_rooms'");
+    assert_eq!(third.len(), second.len());
+    std::fs::write(s.chart_file(), &third).expect("same-length outside rewrite");
+    let bumped = std::time::SystemTime::now() + Duration::from_secs(10);
+    std::fs::File::options()
+        .write(true)
+        .open(s.chart_file())
+        .expect("open chart file to bump mtime")
+        .set_modified(bumped)
+        .expect("bump chart file mtime");
+    s.settle();
+    assert_eq!(
+        s.cells()[0],
+        [
+            "now",
+            "unsaved",
+            "Map \u{b7} projection type: equirectangular removed \u{b7} \
+             x axis: avg_rooms \u{2192} median_income"
+        ],
+        "a same-length outside rewrite with a newer mtime did not refresh the unsaved row"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // AC6 — the head line
 // ---------------------------------------------------------------------------
