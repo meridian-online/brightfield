@@ -434,11 +434,16 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
 ///   `2.0` beside `2.5` reads `£2.0 bn–£2.5 bn`, not `£2 bn–£2.5 bn`.
 /// - On an unscaled column (or a custom written axis format), edges follow the
 ///   same axis rules as [`format_on_axis`], refined to the bin step's precision.
+/// - When `nonlinear_bin` is true (`Log` or `Symlog` scales, where bin edges
+///   sit on fractional powers of 10 rather than round linear steps), edge
+///   precision is bounded to the step's leading decimal order instead of
+///   printing 10+ digits of a non-terminating step.
 #[must_use]
 pub fn format_bin_range(
     rep: Option<&Representation>,
     axis: Option<&NumberFormat>,
     scaled_bin: bool,
+    nonlinear_bin: bool,
     low: f64,
     high: f64,
     step: f64,
@@ -453,7 +458,14 @@ pub fn format_bin_range(
     };
     let low = clean(low);
     let high = clean(high);
-    let clean_step = clean_bin_step(step);
+    let step_decimals = |s: f64| {
+        if nonlinear_bin {
+            decimals_for_nonlinear_step(s)
+        } else {
+            decimals_for_step(s)
+        }
+    };
+    let clean_step = clean_bin_step(step, nonlinear_bin);
     let rep = rep.filter(|r| **r != Representation::default());
 
     let format_edge = |edge: f64| -> String {
@@ -461,7 +473,7 @@ pub fn format_bin_range(
             return match axis {
                 Some(format) => format_edge_with_axis(*format, low, high, clean_step, edge),
                 None => {
-                    let d = decimals_for_step(clean_step);
+                    let d = step_decimals(clean_step);
                     let spec = format!(",.{d}f");
                     NumberFormat::parse(&spec)
                         .expect("a fixed-point specifier")
@@ -494,7 +506,7 @@ pub fn format_bin_range(
                         .unwrap_or(",f");
                     let parts = Parts::of(base);
                     let comma = if parts.rest.contains(',') { "," } else { "" };
-                    let d = decimals_for_step(clean_step);
+                    let d = step_decimals(clean_step);
                     let spec = Parts {
                         rest: &format!("{comma}.{d}f"),
                         ..parts
@@ -520,7 +532,7 @@ pub fn format_bin_range(
             if let Some(rule_spec) = rep.tick_format.as_deref() {
                 if rule_spec.ends_with('%') {
                     let parts = Parts::of(rule_spec);
-                    let d = decimals_for_step(clean_step * 100.0);
+                    let d = step_decimals(clean_step * 100.0);
                     let spec = Parts {
                         rest: &format!(".{d}%"),
                         ..parts
@@ -531,7 +543,7 @@ pub fn format_bin_range(
                 if rule_spec.ends_with('f') || rule_spec.ends_with('d') {
                     let parts = Parts::of(rule_spec);
                     let comma = if parts.rest.contains(',') { "," } else { "" };
-                    let d = decimals_for_step(clean_step);
+                    let d = step_decimals(clean_step);
                     let spec = Parts {
                         rest: &format!("{comma}.{d}f"),
                         ..parts
@@ -548,7 +560,7 @@ pub fn format_bin_range(
         match axis {
             Some(format) => decorate(format_edge_with_axis(*format, low, high, clean_step, edge)),
             None if stored_fraction => {
-                let d = decimals_for_step(clean_step * 100.0);
+                let d = step_decimals(clean_step * 100.0);
                 let spec = format!(",.{d}f");
                 let text = NumberFormat::parse(&spec)
                     .expect("a fixed-point specifier")
@@ -564,7 +576,7 @@ pub fn format_bin_range(
                     rest: "",
                 });
                 let comma = if ungrouped { "" } else { "," };
-                let d = decimals_for_step(clean_step);
+                let d = step_decimals(clean_step);
                 let spec = Parts {
                     rest: &format!("{comma}.{d}f"),
                     ..parts
@@ -636,14 +648,31 @@ fn decimals_for_step(step: f64) -> usize {
     12
 }
 
-/// `step` rounded to [`decimals_for_step`], removing IEEE 754 subtraction dust
-/// before passing it to `NumberFormat::tick_format`.
-fn clean_bin_step(step: f64) -> f64 {
+/// Decimal places for a non-linear (`Log` / `Symlog`) bin width: the leading
+/// decimal order of `step` (`(-floor(log10(step))).clamp(0, 6)`), keeping both
+/// edges distinct without printing 10+ digits of a non-terminating power of 10.
+fn decimals_for_nonlinear_step(step: f64) -> usize {
+    let step = step.abs();
+    if !step.is_finite() || step == 0.0 {
+        return 0;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let d = (-step.log10().floor()).clamp(0.0, 6.0) as usize;
+    d
+}
+
+/// `step` rounded to its precision, removing IEEE 754 subtraction dust before
+/// passing it to `NumberFormat::tick_format`.
+fn clean_bin_step(step: f64, nonlinear_bin: bool) -> f64 {
     let step = step.abs();
     if !step.is_finite() || step == 0.0 {
         return 0.0;
     }
-    let d = decimals_for_step(step);
+    let d = if nonlinear_bin {
+        decimals_for_nonlinear_step(step)
+    } else {
+        decimals_for_step(step)
+    };
     let factor = 10f64.powi(i32::try_from(d).unwrap_or(0));
     (step * factor).round() / factor
 }
@@ -1521,11 +1550,11 @@ mod tests {
         );
         let axis = NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap();
         assert_eq!(
-            format_bin_range(Some(&rep), Some(&axis), true, 2.0, 2.5, 0.5),
+            format_bin_range(Some(&rep), Some(&axis), true, false, 2.0, 2.5, 0.5),
             "£2.0\u{a0}bn\u{2013}£2.5\u{a0}bn"
         );
         assert_eq!(
-            format_bin_range(Some(&rep), Some(&axis), true, -0.2, -1e-17, 0.2),
+            format_bin_range(Some(&rep), Some(&axis), true, false, -0.2, -1e-17, 0.2),
             "(£0.2\u{a0}bn)\u{2013}£0.0\u{a0}bn"
         );
         // Same column binned WITHOUT the / 1e9 scale reads in raw units, never `bn`.
@@ -1533,6 +1562,7 @@ mod tests {
             format_bin_range(
                 Some(&rep),
                 Some(&axis),
+                false,
                 false,
                 2_000_000_000.0,
                 2_500_000_000.0,
@@ -1556,6 +1586,7 @@ mod tests {
                 Some(&dollars),
                 Some(&dollar_axis),
                 false,
+                false,
                 200.0,
                 250.0,
                 50.0
@@ -1563,7 +1594,15 @@ mod tests {
             "$200\u{2013}$250"
         );
         assert_eq!(
-            format_bin_range(Some(&dollars), Some(&dollar_axis), false, 10.0, 10.5, 0.5),
+            format_bin_range(
+                Some(&dollars),
+                Some(&dollar_axis),
+                false,
+                false,
+                10.0,
+                10.5,
+                0.5
+            ),
             "$10.0\u{2013}$10.5"
         );
 
@@ -1575,11 +1614,19 @@ mod tests {
         );
         let pct_axis = NumberFormat::parse(pct.tick_format.as_deref().unwrap()).unwrap();
         assert_eq!(
-            format_bin_range(Some(&pct), Some(&pct_axis), false, 0.20, 0.25, 0.05),
+            format_bin_range(Some(&pct), Some(&pct_axis), false, false, 0.20, 0.25, 0.05),
             "20%\u{2013}25%"
         );
         assert_eq!(
-            format_bin_range(Some(&pct), Some(&pct_axis), false, 0.040, 0.045, 0.005),
+            format_bin_range(
+                Some(&pct),
+                Some(&pct_axis),
+                false,
+                false,
+                0.040,
+                0.045,
+                0.005
+            ),
             "4.0%\u{2013}4.5%"
         );
 
@@ -1591,7 +1638,15 @@ mod tests {
         );
         let points_axis = NumberFormat::parse(points.tick_format.as_deref().unwrap()).unwrap();
         assert_eq!(
-            format_bin_range(Some(&points), Some(&points_axis), false, 20.0, 25.0, 5.0),
+            format_bin_range(
+                Some(&points),
+                Some(&points_axis),
+                false,
+                false,
+                20.0,
+                25.0,
+                5.0
+            ),
             "20%\u{2013}25%"
         );
 
@@ -1606,6 +1661,7 @@ mod tests {
             format_bin_range(
                 Some(&downloads),
                 Some(&dl_axis),
+                false,
                 false,
                 1_000_000.0,
                 1_200_000.0,
@@ -1622,18 +1678,39 @@ mod tests {
         );
         let bytes_axis = NumberFormat::parse(bytes.tick_format.as_deref().unwrap()).unwrap();
         assert_eq!(
-            format_bin_range(Some(&bytes), Some(&bytes_axis), true, 1.0, 1.5, 0.5),
+            format_bin_range(Some(&bytes), Some(&bytes_axis), true, false, 1.0, 1.5, 0.5),
             "1.0\u{a0}GiB\u{2013}1.5\u{a0}GiB"
         );
 
         // Unlabelled column with float subtraction dust (0.6 - 0.5 = 0.09999999999999998).
         assert_eq!(
-            format_bin_range(None, None, false, 0.5, 0.6, 0.6_f64 - 0.5_f64),
+            format_bin_range(None, None, false, false, 0.5, 0.6, 0.6_f64 - 0.5_f64),
             "0.5\u{2013}0.6"
         );
         assert_eq!(
-            format_bin_range(None, None, false, 200_000.0, 220_000.0, 20_000.0),
+            format_bin_range(None, None, false, false, 200_000.0, 220_000.0, 20_000.0),
             "200,000\u{2013}220,000"
+        );
+
+        // Non-linear (log/symlog) bins with fractional-decade edges stay concise.
+        let log_hi = 10f64.powf(0.1); // 1.2589254117941673
+        assert_eq!(
+            format_bin_range(None, None, false, true, 1.0, log_hi, log_hi - 1.0),
+            "1.0\u{2013}1.3"
+        );
+        let big_lo = 1_000_000.0;
+        let big_hi = big_lo * log_hi;
+        assert_eq!(
+            format_bin_range(
+                Some(&downloads),
+                Some(&dl_axis),
+                false,
+                true,
+                big_lo,
+                big_hi,
+                big_hi - big_lo
+            ),
+            "1,000,000\u{2013}1,258,925"
         );
 
         // Count formatting groups thousands by default, honours plain/SI

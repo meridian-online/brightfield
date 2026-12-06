@@ -2737,22 +2737,9 @@ impl Session {
         else {
             return Ok(None);
         };
-        let params = if self.param_state.is_empty() {
-            None
-        } else {
-            Some(&self.param_state)
-        };
-        let selections = self.selection_predicates_for_emit();
-        let selections_ref: Option<&[SelectionPredicate]> = if selections.is_empty() {
-            None
-        } else {
-            Some(selections.as_slice())
-        };
-        let emitted = self
-            .emit_for_mark(index, params, selections_ref)
-            .map_err(|e| EngineError::EmitFailed { cause: e })?;
+        let bins_sql = self.emitted_sql_for_mark(index)?;
         let Some(sql) =
-            nearest::bin_at_sql(&emitted.sql, axis, operand.name(), group.as_deref(), probe)
+            nearest::bin_at_sql(&bins_sql, axis, operand.name(), group.as_deref(), probe)
         else {
             return Ok(None);
         };

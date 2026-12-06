@@ -942,6 +942,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         Bin {
             axis: Channel,
             expression: Option<String>,
+            nonlinear_bin: bool,
             normalised_stack: bool,
             probe: BinProbe,
         },
@@ -963,9 +964,14 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             HoverKind::Rows => HoverTarget::Rows(hover_probe(plot, &layer, p)?),
             HoverKind::Bin { axis, expression } => {
                 let probe = bin_hover_probe(plot, *axis, p)?;
+                let nonlinear_bin = matches!(
+                    plot.scales.get(*axis),
+                    Some(Scale::Log { .. } | Scale::Symlog { .. })
+                );
                 HoverTarget::Bin {
                     axis: *axis,
                     expression: expression.clone(),
+                    nonlinear_bin,
                     normalised_stack: plot.stack_offset == StackOffset::Normalize,
                     probe,
                 }
@@ -992,6 +998,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         HoverTarget::Bin {
             axis,
             expression,
+            nonlinear_bin,
             normalised_stack,
             probe,
         } => {
@@ -1004,6 +1011,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                     &layer.tick_formats,
                     axis,
                     expression.as_deref(),
+                    nonlinear_bin,
                     normalised_stack,
                     &read,
                 ),
@@ -1038,6 +1046,7 @@ fn bin_hover_lines(
     tick_formats: &brightfield_spec::layout::TickFormats,
     axis: Channel,
     expression: Option<&str>,
+    nonlinear_bin: bool,
     normalised_stack: bool,
     read: &brightfield_engine::nearest::BinRead,
 ) -> Vec<String> {
@@ -1081,6 +1090,7 @@ fn bin_hover_lines(
         rep,
         bin_axis_fmt.as_ref(),
         scaled_bin,
+        nonlinear_bin,
         read.low,
         read.high,
         read.step,
