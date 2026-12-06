@@ -230,7 +230,7 @@ fn a_tick_count_on_an_axis_that_takes_none_is_named_and_the_plot_draws_without_i
         assert_named(x, y, axes, key, axis);
     }
 
-    // A bar over a DATE column keeps a band of days, so `xTicks` changes nothing
+    // A bar over a DATE column keeps a band of days, so `xTicks` is inert
     // there and names a date axis.
     let bar_spec = TEMPLATE
         .replace("  - mark: dot\n", "  - mark: barY\n")
