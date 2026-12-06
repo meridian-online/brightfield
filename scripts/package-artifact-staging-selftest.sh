@@ -173,8 +173,9 @@ C
 cat >"$STUB/cargo" <<SH
 #!/bin/sh
 [ "\$1" = "build" ] || { echo "stub cargo: unexpected \$*" >&2; exit 64; }
-mkdir -p target/release
-exec cc -o target/release/brightfield-shell "$TMP/stub-main.c"
+tdir="\${CARGO_TARGET_DIR:-target}"
+mkdir -p "\$tdir/release"
+exec cc -o "\$tdir/release/brightfield-shell" "$TMP/stub-main.c"
 SH
 chmod +x "$STUB/cargo"
 
@@ -191,9 +192,17 @@ copy_checkout() {
 	rsync -a --exclude .git --exclude target --exclude dist "$ROOT/" "$COPY/"
 }
 
+SELFTEST_TARGET_DIR=""
 run_packaging() { # run_packaging -> exit status, log in $out
 	(
 		cd "$COPY" || exit 1
+		# Isolate from any outer CARGO_TARGET_DIR (such as the local PR gate's
+		# shared lane target directory) so the stub cargo never writes into it.
+		if [ -n "$SELFTEST_TARGET_DIR" ]; then
+			export CARGO_TARGET_DIR="$SELFTEST_TARGET_DIR"
+		else
+			unset CARGO_TARGET_DIR
+		fi
 		PATH="$STUB:$PATH" BRIGHTFIELD_FINETYPE_BUNDLE="$BUNDLE" \
 			BRIGHTFIELD_DUCKDB_CLI="$ENGINE_ARG" \
 			./scripts/package.sh "v${CRATE_VERSION}" "$TARGET"
@@ -526,6 +535,35 @@ else
 	echo "  ok   an engine that is not the pinned CLI is refused before the build"
 fi
 ENGINE_ARG="$ENGINE"
+
+echo "== packaging with an isolated CARGO_TARGET_DIR"
+copy_checkout
+ISO_TARGET="$TMP/isolated-target"
+rm -rf "$ISO_TARGET"
+SELFTEST_TARGET_DIR="$ISO_TARGET"
+if ! run_packaging; then
+	echo "  FAIL packaging with CARGO_TARGET_DIR set did not succeed:"
+	sed 's/^/       /' "$out"
+	failures=$((failures + 1))
+elif [ -e "$COPY/target/release/brightfield-shell" ]; then
+	echo "  FAIL packaging wrote to ./target instead of CARGO_TARGET_DIR"
+	failures=$((failures + 1))
+elif [ ! -f "$ISO_TARGET/release/brightfield-shell" ]; then
+	echo "  FAIL stub build did not write to CARGO_TARGET_DIR"
+	failures=$((failures + 1))
+else
+	iso_ok=1
+	for kind in tar.gz dmg; do
+		if ! read_back "$kind" || ! engine_in "$kind"; then
+			echo "  FAIL isolated-target ${kind} did not pass read-back:"
+			sed 's/^/       /' "$out"
+			failures=$((failures + 1))
+			iso_ok=0
+		fi
+	done
+	[ "$iso_ok" -eq 1 ] && echo "  ok   packaging honours CARGO_TARGET_DIR for both artifacts"
+fi
+SELFTEST_TARGET_DIR=""
 
 echo
 if [ "$failures" -ne 0 ]; then

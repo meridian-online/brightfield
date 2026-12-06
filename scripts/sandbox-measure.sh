@@ -119,7 +119,7 @@ baseline() {
         shift 2
     fi
     # brightfield-shot boots the real shell and renders offscreen: no window opens.
-    local default="$root/target/release/brightfield-shot"
+    local default="${CARGO_TARGET_DIR:-$root/target}/release/brightfield-shot"
     # The package's own renderer, which package-store.sh leaves beside it.
     [ -n "$package" ] && default="$(dirname "$package")/brightfield-shot"
     local bin="${1:-$default}"

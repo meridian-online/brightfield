@@ -1,0 +1,20 @@
+# Brightfield repository-local roborev review guidelines.
+#
+# roborev uses REVIEW.md only as a fallback while review_guidelines is unset,
+# so the block below directs reviewers to read REVIEW.md first and then apply
+# Brightfield's repo-specific checks.
+
+review_guidelines = """
+Read and apply `REVIEW.md` at the repository root first. Because setting `review_guidelines` in `.roborev.toml` disables automatic `REVIEW.md` fallback, every rule in `REVIEW.md` remains mandatory alongside the Brightfield-specific rules below.
+
+## Brightfield-specific checks
+
+- **UI availability, visibility, and target alignment:** Derive command availability, shortcut routing, hit-test controls, and disabled state from the same visibility and target predicates used to render the UI. Refuse or grey commands when their target (place list, column, or table) is hidden or absent; never act on a hidden widget or a mismatched cursor column, and never wrap a clickable dimmed control in a disabled UI container (`add_enabled_ui(false)`).
+- **State lifecycle, cache keys, and frame resets:** When adding window state, caches, or per-frame UI records, verify that every transition clears or invalidates them (document swaps such as `documents_changed`, session rebuilds, async worker updates, and top-of-frame `draw` resets). Cache and job keys must include every input affecting output (file path, mtime, length, and parameter-interpolated SQL). Transient refusal notices must not be cleared immediately by repaint loops.
+- **Bounded layouts at narrow viewports:** Dynamic lists and collapsible sections must scroll within an explicit height budget rather than pushing sibling controls off screen. Right-aligned header notes must be bounded against adjacent controls. Clipped controls must not register off-screen hit or anchor rects. Default rail widths (such as 240 pt) must preserve state cues that distinguish selected, added, and cursor rows.
+- **Non-vacuous tests and non-silent verification scripts:** Flag tests that never execute the code path under test, match a substring satisfied by an unrelated statement, or assert on a value that is always empty at the test viewport. Flag verification scripts that print PASS or exit 0 after skipping a core check due to a missing binary or tool.
+- **Trace callers in deferred and nightly test suites:** When changing drawn test-hook records (such as `spine_drawn`), command registries, or palette/menu scopes, check that `brightfield-shell` end-to-end and sweep tests deferred to nightly are updated in the same change.
+- **Doc-comment attachment and truthfulness:** Verify that new constants or helpers are not inserted between a `///` doc block and its target item, that counts and behaviours in edited comments match the code, and that any test cited by a comment actually asserts the claimed invariant.
+- **Packaging and build-script cold-build and provenance hygiene:** Packaging and build scripts must honour `CARGO_TARGET_DIR`, work on cold builds with empty caches and uncompacted package databases (such as `vcpkg/updates/`), keep cache/stamp input lists in sync with policy files (such as `deny.toml`), avoid uncached network downloads in gated runs, and pin vendored path-dependency notices to their repository commit.
+- **Verify external CLI syntax before failing a review:** Before raising a High or Medium finding about third-party CLI flag placement or version-specific behaviour (such as `cargo-deny`), verify it against the pinned binary or source in the workspace. If it cannot be verified, report it as a Low verification note rather than a failing blocker.
+"""

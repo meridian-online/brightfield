@@ -62,6 +62,12 @@ WHAT IS CHECKED (changed comment lines only, `origin/main...HEAD`, read at HEAD)
        deliberately different sizes and STATEMENT_END records why: a claim is
        read from a `;`-split clause, a citation from the whole sentence the
        clause sits in.
+    E  DOC-ATTACHMENT — a diff that inserts a new item (`const`, helper `fn`,
+       `type`, `struct`, `enum`, `static`, `trait`, `union`, `mod`, or
+       `macro_rules!`) between an existing `///` outer doc-comment block and
+       its previous target item, leaving the previous target item below without
+       a `///` doc block of its own. Rust compiles such edits silently because
+       the `///` block re-attaches to the newly inserted item. Diff mode only.
 
 WHAT IS *NOT* CHECKED (scope, stated so nobody reads this as more than it is)
     - Findings land on ADDED comment lines in the diff. Rule D reads the
@@ -1200,6 +1206,16 @@ def units(path: Path, source: Source, scope: set[int] | None = None) -> list[Uni
     return out
 
 
+def diff_units_for(repo: Path, base: str, head: str) -> list[Unit]:
+    """The comment blocks between `base` and `head`, read at `head`."""
+    source = Source(repo, head)
+    return [
+        u
+        for f in changed_files(repo, base, head)
+        for u in units(f, source, {n for n, _ in added_comment_lines(f, repo, base, head)})
+    ]
+
+
 def diff_units(repo: Path) -> list[Unit]:
     """The comment blocks this branch's diff touched, read at the tip it diffs to.
 
@@ -1207,12 +1223,293 @@ def diff_units(repo: Path) -> list[Unit]:
     `diff_revisions`, so neither can be taken from somewhere the other was not.
     """
     base, head = diff_revisions(repo)
-    source = Source(repo, head)
-    return [
-        u
-        for f in changed_files(repo, base, head)
-        for u in units(f, source, {n for n, _ in added_comment_lines(f, repo, base, head)})
-    ]
+    return diff_units_for(repo, base, head)
+
+
+# Outer doc comment (`///`, NOT `////` which Rust treats as a plain line comment).
+OUTER_DOC = re.compile(r"^(\s*)///(?!/).*$")
+
+# Named Rust item declaration that an outer `///` doc block can attach to.
+RUST_ITEM = re.compile(
+    r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:default\s+)?(?:const\s+|async\s+|unsafe\s+)*"
+    r"(?:extern\s+(?:\"[^\"]*\"\s+)?)?"
+    r"(?:(fn|const|struct|enum|trait|type|union|mod)\s+|(static)(?:\s+mut)?\s+)"
+    r"([A-Za-z_][A-Za-z0-9_]*)\b"
+    r"|^\s*(macro_rules!)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+
+ITEM_PREFIX_ONLY = re.compile(
+    r"^\s*(?:pub(?:\s*\([^)]*\))?|default|const|async|unsafe|extern(?:\s+\"[^\"]*\")?)\s*$"
+)
+
+
+def parse_rust_item(line: str, next_line: str = "") -> tuple[str, str] | None:
+    """Return `(kind, name)` when `line` opens a named Rust item, else None."""
+    m = RUST_ITEM.match(line)
+    if not m and next_line and ITEM_PREFIX_ONLY.match(line):
+        m = RUST_ITEM.match(f"{line.strip()} {next_line.strip()}")
+    if not m:
+        return None
+    if m.group(4):
+        return m.group(4), m.group(5)
+    kind = m.group(1) or m.group(2)
+    return kind, m.group(3)
+
+
+def _attr_bracket_delta(line: str) -> int:
+    """Net `[` minus `]` count on `line`, ignoring quoted strings and `//` tails."""
+    delta = 0
+    in_str = False
+    escaped = False
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch == '"':
+            in_str = True
+        elif ch == "[":
+            delta += 1
+        elif ch == "]":
+            delta -= 1
+        i += 1
+    return delta
+
+
+def outer_doc_blocks(lines: list[str]) -> list[tuple[int, int]]:
+    """1-indexed `(start, end)` spans of contiguous `///` outer doc-comment blocks."""
+    blocks: list[tuple[int, int]] = []
+    start: int | None = None
+    for idx, line in enumerate(lines, 1):
+        if OUTER_DOC.match(line):
+            if start is None:
+                start = idx
+        else:
+            if start is not None:
+                blocks.append((start, idx - 1))
+                start = None
+    if start is not None:
+        blocks.append((start, len(lines)))
+    return blocks
+
+
+def attached_item(lines: list[str], doc_end: int) -> tuple[int, str, str] | None:
+    """The named Rust item immediately attached to a `///` block ending at `doc_end`."""
+    i = doc_end + 1
+    n = len(lines)
+    attr_depth = 0
+    while i <= n:
+        raw = lines[i - 1]
+        stripped = raw.strip()
+        if attr_depth > 0:
+            attr_depth = max(0, attr_depth + _attr_bracket_delta(raw))
+            i += 1
+            continue
+        if not stripped or stripped.startswith("//"):
+            i += 1
+            continue
+        if stripped.startswith("#["):
+            attr_depth = max(0, _attr_bracket_delta(raw))
+            i += 1
+            continue
+        next_raw = lines[i] if i < n else ""
+        item = parse_rust_item(raw, next_raw)
+        if item is None:
+            return None
+        return i, item[0], item[1]
+    return None
+
+
+def has_outer_doc_above(lines: list[str], item_line: int) -> bool:
+    """True when `item_line` (1-indexed) has a `///` doc block attached above it."""
+    i = item_line - 1
+    attr_depth = 0
+    while i >= 1:
+        raw = lines[i - 1]
+        stripped = raw.strip()
+        if attr_depth > 0:
+            attr_depth = max(0, attr_depth - _attr_bracket_delta(raw))
+            i -= 1
+            continue
+        if not stripped:
+            i -= 1
+            continue
+        if OUTER_DOC.match(raw):
+            return True
+        if stripped.startswith("//"):
+            i -= 1
+            continue
+        if stripped.startswith("#["):
+            i -= 1
+            continue
+        if stripped.endswith("]") and not stripped.startswith("#!["):
+            delta = _attr_bracket_delta(raw)
+            if delta < 0:
+                attr_depth = -delta
+                i -= 1
+                continue
+        return False
+    return False
+
+
+def unchanged_line_maps(
+    repo: Path, rel: str, base: str, head: str, n_old: int, n_new: int
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Exact 1-indexed `(base_to_head, head_to_base)` maps for unchanged lines."""
+    out = subprocess.run(
+        ["git", "-C", str(repo), "diff", "-U0", "--no-color", base, head, "--", rel],
+        capture_output=True,
+        text=True,
+    )
+    hunks: list[tuple[int, int, int, int]] = []
+    for line in (out.stdout or "").splitlines():
+        m = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
+        if m:
+            o_s = int(m.group(1))
+            o_c = 1 if m.group(2) is None else int(m.group(2))
+            n_s = int(m.group(3))
+            n_c = 1 if m.group(4) is None else int(m.group(4))
+            hunks.append((o_s, o_c, n_s, n_c))
+
+    base_to_head: dict[int, int] = {}
+    head_to_base: dict[int, int] = {}
+    o, n = 1, 1
+    for o_s, o_c, n_s, n_c in hunks:
+        o_end = o_s if o_c == 0 else o_s - 1
+        n_end = n_s if n_c == 0 else n_s - 1
+        count = min(o_end - o + 1, n_end - n + 1)
+        for k in range(max(0, count)):
+            base_to_head[o + k] = n + k
+            head_to_base[n + k] = o + k
+        o = o_end + 1 + o_c
+        n = n_end + 1 + n_c
+
+    tail = min(n_old - o + 1, n_new - n + 1)
+    for k in range(max(0, tail)):
+        base_to_head[o + k] = n + k
+        head_to_base[n + k] = o + k
+    return base_to_head, head_to_base
+
+
+def doc_attachment_failures_for_file(
+    rel: str,
+    base_text: str,
+    head_text: str,
+    base_to_head: dict[int, int],
+    head_to_base: dict[int, int],
+) -> list[str]:
+    """Flag items inserted between an existing `///` block and its target item."""
+    if not base_text or not head_text:
+        return []
+    base_lines = base_text.splitlines()
+    head_lines = head_text.splitlines()
+
+    base_doc_target: dict[int, tuple[int, str, str]] = {}
+    for b_start, b_end in outer_doc_blocks(base_lines):
+        target = attached_item(base_lines, b_end)
+        if target is None:
+            continue
+        for ln in range(b_start, b_end + 1):
+            base_doc_target[ln] = target
+
+    failures: list[str] = []
+    for doc_start, doc_end in outer_doc_blocks(head_lines):
+        # Require at least one non-empty unchanged `///` line so a bare `///`
+        # separator cannot pair unrelated doc blocks.
+        mapped_base = [
+            head_to_base[ln]
+            for ln in range(doc_start, doc_end + 1)
+            if ln in head_to_base and head_lines[ln - 1].strip() != "///"
+        ]
+        if not mapped_base:
+            continue
+        head_attached = attached_item(head_lines, doc_end)
+        if head_attached is None:
+            continue
+        head_item_line, head_kind, head_name = head_attached
+
+        # Check the previous target of the bottom-most unchanged `///` line in
+        # this block.
+        base_attached = None
+        for b_ln in reversed(mapped_base):
+            if b_ln in base_doc_target:
+                base_attached = base_doc_target[b_ln]
+                break
+        if base_attached is None:
+            continue
+        base_item_line, base_kind, base_name = base_attached
+
+        if head_item_line in head_to_base and head_to_base[head_item_line] == base_item_line:
+            continue
+        if (head_kind, head_name) == (base_kind, base_name):
+            continue
+
+        # Confirm the previous target still exists below `head_item_line` and
+        # no longer has a `///` doc block of its own (ruling out deletions,
+        # renames, and diff alignment onto a boilerplate `///` line).
+        displaced: int | None = None
+        mapped_target = base_to_head.get(base_item_line)
+        if mapped_target is not None and mapped_target > head_item_line:
+            if not has_outer_doc_above(head_lines, mapped_target):
+                displaced = mapped_target
+        else:
+            want_indent = len(head_lines[head_item_line - 1]) - len(
+                head_lines[head_item_line - 1].lstrip()
+            )
+            for k in range(head_item_line + 1, len(head_lines) + 1):
+                raw = head_lines[k - 1]
+                if len(raw) - len(raw.lstrip()) != want_indent:
+                    continue
+                next_raw = head_lines[k] if k < len(head_lines) else ""
+                if parse_rust_item(raw, next_raw) == (base_kind, base_name):
+                    # If unchanged lines from the old item's body sit between
+                    # `head_item_line` and `k`, `head_item_line` renamed or
+                    # generalised the old item in place and `k` is a new
+                    # wrapper below it rather than a displaced original.
+                    took_over_body = any(
+                        ln in head_to_base and head_to_base[ln] > base_item_line
+                        for ln in range(head_item_line + 1, k)
+                    )
+                    if not took_over_body and not has_outer_doc_above(head_lines, k):
+                        displaced = k
+                    break
+
+        if displaced is not None:
+            failures.append(
+                f"{rel}:{head_item_line} inserts `{head_kind} {head_name}` between "
+                f"`///` doc comment (line {doc_start}) and its previous target "
+                f"`{base_kind} {base_name}` (now line {displaced})"
+            )
+    return failures
+
+
+def doc_attachment_failures(repo: Path, base: str, head: str) -> list[str]:
+    """Rule E over every `.rs` file changed between `base` and `head`."""
+    base_src = Source(repo, base)
+    head_src = Source(repo, head)
+    failures: list[str] = []
+    for path in changed_files(repo, base, head):
+        rel = path.relative_to(repo).as_posix()
+        base_text = base_src.text(path)
+        head_text = head_src.text(path)
+        if not base_text or not head_text:
+            continue
+        b2h, h2b = unchanged_line_maps(
+            repo, rel, base, head, len(base_text.splitlines()), len(head_text.splitlines())
+        )
+        failures.extend(doc_attachment_failures_for_file(rel, base_text, head_text, b2h, h2b))
+    return failures
 
 
 def check(units: list[Unit]) -> list[str]:
@@ -1259,6 +1556,234 @@ def check(units: list[Unit]) -> list[str]:
                 f"or drop the quantifier"
             )
     return failures
+
+
+def doc_attachment_guards() -> list[tuple[bool, str]]:
+    """Prove rule E catches items inserted under an existing `///` block and stays quiet on valid edits."""
+    results: list[tuple[bool, str]] = []
+
+    def run_case(
+        base_lines: list[str],
+        head_lines: list[str],
+        disk_lines: list[str] | None = None,
+    ) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    [
+                        "git", "-C", str(repo),
+                        "-c", "user.name=citation gate",
+                        "-c", "user.email=gate@invalid",
+                        "-c", "commit.gpgsign=false",
+                        "-c", f"core.hooksPath={repo / 'absent-hooks'}",
+                        *args,
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+
+            rel = "src/doc_attach.rs"
+            rs = repo / rel
+            rs.parent.mkdir(parents=True)
+            git("init", "-q")
+            rs.write_text("\n".join(base_lines) + "\n")
+            git("add", rel)
+            git("commit", "-qm", "base")
+            base_sha = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+            ).stdout.strip()
+            git("update-ref", "refs/remotes/origin/main", base_sha)
+            rs.write_text("\n".join(head_lines) + "\n")
+            git("add", rel)
+            git("commit", "--allow-empty", "-qm", "head")
+            head_sha = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+            ).stdout.strip()
+            if disk_lines is not None:
+                rs.write_text("\n".join(disk_lines) + "\n")
+            return doc_attachment_failures(repo, base_sha, head_sha)
+
+    # 1. Constant inserted between `///` and target `fn`
+    found = run_case(
+        ["/// Opens the front door cleanly.", "fn open_front_door() {}"],
+        [
+            "/// Opens the front door cleanly.",
+            "const MAX_RETRIES: usize = 3;",
+            "",
+            "fn open_front_door() {}",
+        ],
+    )
+    results.append((
+        len(found) == 1
+        and "src/doc_attach.rs:2 " in found[0]
+        and "`const MAX_RETRIES`" in found[0]
+        and "`fn open_front_door`" in found[0]
+        and "(now line 4)" in found[0],
+        "rule E flags a `const` inserted between a `///` doc block and its target `fn`",
+    ))
+
+    # 2. Helper `fn` inserted between `///` and a `#[test]` target `fn`
+    found = run_case(
+        ["/// Verifies the column menu.", "#[test]", "fn column_menu_works() {}"],
+        [
+            "/// Verifies the column menu.",
+            "fn helper_setup() {}",
+            "",
+            "#[test]",
+            "fn column_menu_works() {}",
+        ],
+    )
+    results.append((
+        len(found) == 1
+        and "src/doc_attach.rs:2 " in found[0]
+        and "`fn helper_setup`" in found[0]
+        and "`fn column_menu_works`" in found[0],
+        "rule E flags a helper `fn` inserted between a `///` doc block and a `#[test]` target",
+    ))
+
+    # 3. Attribute + `const` inserted between `///` and target `fn`, with target signature edited
+    found = run_case(
+        ["/// Starts the inspector operation.", "fn start_op(x: usize) {}"],
+        [
+            "/// Starts the inspector operation.",
+            "#[allow(dead_code)]",
+            "const LIMIT: usize = 8;",
+            "",
+            "fn start_op(x: usize, y: bool) {}",
+        ],
+    )
+    results.append((
+        len(found) == 1
+        and "src/doc_attach.rs:3 " in found[0]
+        and "`const LIMIT`" in found[0]
+        and "`fn start_op`" in found[0],
+        "rule E flags an attributed `const` inserted above a slightly edited target `fn`",
+    ))
+
+    # 4. Control: inserting `const` ABOVE the `///` block stays green
+    found = run_case(
+        ["/// Opens the front door cleanly.", "fn open_front_door() {}"],
+        [
+            "const MAX_RETRIES: usize = 3;",
+            "",
+            "/// Opens the front door cleanly.",
+            "fn open_front_door() {}",
+        ],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: inserting a `const` above the `///` block keeps the doc attached",
+    ))
+
+    # 5. Control: adding an attribute and extending `///` on the same target stays green
+    found = run_case(
+        ["/// Opens the front door cleanly.", "fn open_front_door() {}"],
+        [
+            "/// Opens the front door cleanly.",
+            "/// Extra detail.",
+            "#[allow(dead_code)]",
+            "fn open_front_door() {}",
+        ],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: extending `///` or adding attributes above the same target stays green",
+    ))
+
+    # 6. Control: replacing a deleted function under the `///` block stays green
+    found = run_case(
+        ["/// Runs the check.", "fn old_check() {}"],
+        ["/// Runs the check.", "fn new_check() {}"],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: replacing a deleted target item under a `///` block does not fire",
+    ))
+
+    # 7. Control: adding a brand-new `///` + `const` above an undocumented `fn` stays green
+    found = run_case(
+        ["fn undocumented() {}"],
+        ["/// Maximum items.", "const MAX_ITEMS: usize = 4;", "", "fn undocumented() {}"],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: adding a new `///` block for a new `const` above an undocumented `fn`",
+    ))
+
+    # 8. Control: four-slash `////` comment is not an outer doc comment
+    found = run_case(
+        ["//// Section banner.", "fn open_front_door() {}"],
+        ["//// Section banner.", "const MAX_RETRIES: usize = 3;", "", "fn open_front_door() {}"],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: a four-slash `////` comment is not treated as an outer doc comment",
+    ))
+
+    # 9. Control: inserting a new documented item sharing a boilerplate `///` line above an old item
+    found = run_case(
+        ["/// Helper.", "/// Does foo.", "fn foo() {}"],
+        [
+            "/// Helper.",
+            "/// Does bar.",
+            "fn bar() {}",
+            "",
+            "/// Helper.",
+            "/// Does foo.",
+            "fn foo() {}",
+        ],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: adding a documented sibling sharing a boilerplate `///` line stays green",
+    ))
+
+    # 10. Control: renaming/generalising a function in place and adding a wrapper below stays green
+    found = run_case(
+        [
+            "/// Sets the declared width.",
+            "fn set_declared_width(x: f64) -> bool {",
+            "    let kept = x > 0.0;",
+            "    kept",
+            "}",
+        ],
+        [
+            "/// Sets the declared dimension.",
+            "/// Sets the declared width.",
+            "fn set_declared_dimension(key: &str, x: f64) -> bool {",
+            "    let kept = x > 0.0;",
+            "    let _ = key;",
+            "    kept",
+            "}",
+            "",
+            "fn set_declared_width(x: f64) -> bool {",
+            "    set_declared_dimension(\"width\", x)",
+            "}",
+        ],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: generalising a function in place with a wrapper below does not fire",
+    ))
+
+    # 11. Revision guard: uncommitted working-tree edit does not affect HEAD attachment check
+    found = run_case(
+        ["/// Opens the front door cleanly.", "fn open_front_door() {}"],
+        ["/// Opens the front door cleanly.", "fn open_front_door() {}"],
+        disk_lines=[
+            "/// Opens the front door cleanly.",
+            "const UNCOMMITTED: usize = 1;",
+            "fn open_front_door() {}",
+        ],
+    )
+    results.append((
+        not found,
+        "STAYS GREEN: uncommitted working-tree drift does not skew rule E's committed diff check",
+    ))
+
+    return results
 
 
 def revision_guards() -> list[tuple[bool, str]]:
@@ -2085,7 +2610,7 @@ def self_test() -> int:
          "DEFN does not read `type` inside `retype` as a definition of `only`"),
         (bool(re.search(DEFN.format(sym="only"), "pub type only = u8;")),
          "DEFN still reads a real `type only` as a definition"),
-    ] + resolver_verdicts + revision_guards() + resolver_stub_guard() + acknowledged_kind_guard()
+    ] + resolver_verdicts + revision_guards() + doc_attachment_guards() + resolver_stub_guard() + acknowledged_kind_guard()
 
     # A finding has to say WHERE, or a reader cannot act on it. Asserted on
     # every case that is meant to be reported, not on a sample of them.
@@ -2142,12 +2667,15 @@ def main() -> int:
     args = sys.argv[1:]
     if "--self-test" in args:
         return self_test()
+    attachment_failures: list[str] = []
     if "--all" in args:
         work = [u for f in sorted(ROOT.glob("crates/**/*.rs")) for u in units(f, WORKTREE)]
     else:
-        work = diff_units(ROOT)
+        base, head = diff_revisions(ROOT)
+        work = diff_units_for(ROOT, base, head)
+        attachment_failures = doc_attachment_failures(ROOT, base, head)
 
-    failures = check(work)
+    failures = check(work) + attachment_failures
     if failures:
         print("Comment claims that do not check out:\n")
         for f in failures:
@@ -2157,7 +2685,9 @@ def main() -> int:
             "says it is: fix the comment, or — if it is about code outside this repo —\n"
             "register it in ACKNOWLEDGED with the reason. A completeness claim asserts\n"
             "something about all of a thing with no test named: cite the test, or say\n"
-            "the narrower thing you can hold."
+            "the narrower thing you can hold. A doc-attachment finding means a new item\n"
+            "was inserted between an existing `///` doc block and its target item: move\n"
+            "the new item above the `///` block or give each item its own doc comment."
         )
         return 1
     checked = len({(u.path, n) for u in work for n in u.scope})
