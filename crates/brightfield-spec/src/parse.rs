@@ -2494,7 +2494,8 @@ impl Walker {
             // `mark` is the discriminator and `data` is lifted into MarkData;
             // neither is an option. A map transform on `dot`'s `r:` (such as
             // `{sql: ...}` or `{count:}`) is not computed by `SimpleLowerer`,
-            // so only a scalar or `{param: ...}` counts as consumed there.
+            // so a scalar or `{param: ...}` counts as consumed there
+            // (`dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent`).
             let uncomputed_dot_r_map = mark_name == "dot"
                 && key == "r"
                 && matches!(
