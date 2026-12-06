@@ -28,10 +28,12 @@
 //! drawn again when a panel file or the manifest changes, so a chart an agent
 //! adds or rewrites shows without a run
 //! (`a_panel_added_or_rewritten_reloads_the_open_tiles`). Reloading copies the
-//! tables each panel reads into Parquet and composes every tile on a worker
+//! tables each panel reads into Parquet and composes the tiles on a worker
 //! thread ([`PanelTiles::begin_reload`], [`PanelTiles::poll_reload`]), leaving
 //! the window drawing its existing tiles while the copy runs so a panel over a
-//! large raw table does not freeze the window.
+//! large raw table does not freeze the window
+//! (`a_panel_edit_over_a_large_table_reloads_off_the_ui_thread`,
+//! `a_run_over_a_large_table_reloads_tiles_off_the_ui_thread_and_keeps_the_run_log`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
