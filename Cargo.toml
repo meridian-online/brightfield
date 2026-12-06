@@ -87,8 +87,8 @@ indexmap = "2"
 # resolvers, since the schema refers only to itself.
 jsonschema = { version = "0.30", default-features = false }
 kurbo = "0.13"
-meridian-design = { git = "https://github.com/meridian-online/design", rev = "371ef22b66749331cc4f7fca25ce9acce4d90ef0" }
-meridian-egui = { git = "https://github.com/meridian-online/design", rev = "371ef22b66749331cc4f7fca25ce9acce4d90ef0" }
+meridian-design = { git = "https://github.com/meridian-online/design", rev = "ca2249d5d59976226fde1384e51f0a691dc5484e" }
+meridian-egui = { git = "https://github.com/meridian-online/design", rev = "ca2249d5d59976226fde1384e51f0a691dc5484e" }
 peniko = "0.6"
 pollster = "0.4"
 serde = { version = "1", features = ["derive"] }
