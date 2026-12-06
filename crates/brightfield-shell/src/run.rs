@@ -619,6 +619,10 @@ impl Run {
         let program = runner.program.clone();
         let worker_dir = dir.to_path_buf();
         std::thread::spawn(move || {
+            // Wait off the UI thread for any cancelled panel-reload worker to
+            // finish releasing this Protocol's database before `arc run` opens
+            // it for writing.
+            crate::protocol_panels::wait_for_db_reads(&worker_dir);
             // A failed send is a window that dropped this `Run` — it went home
             // or opened something else. The child has already finished and its
             // record is on disk for whichever window opens this Protocol next.

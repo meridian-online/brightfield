@@ -945,6 +945,11 @@ fn a_reload_waits_for_the_way_back_from_an_open_tile() {
     assert_eq!(win.app.panel_tiles().unwrap().selected(), Some(at));
 
     assert!(win.app.back_to_panel_tiles());
+    frames_until(
+        &mut win,
+        "the tiles never reloaded after going back",
+        &|w| !w.app.panel_tiles_reloading(),
+    );
     win.settle();
     assert_ne!(win.panels().run_id, first_run);
     assert_eq!(bar_categories(win.panels()).len(), 3);
@@ -1376,5 +1381,342 @@ fn a_failed_run_of_a_users_protocol_keeps_its_database_after_the_window_moves_on
     assert!(
         db.is_file(),
         "a failed run of the reader's own Protocol removed its database"
+    );
+}
+
+/// Build a Protocol whose one SQL step materialises a large raw table so that
+/// copying it out of DuckDB to Parquet takes long enough for multiple UI
+/// frames to draw while the reload worker runs.
+fn large_table_protocol(rows: usize) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().expect("a temp directory");
+    let dir = tmp.path().join("large_raw");
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::create_dir_all(dir.join("panels")).unwrap();
+    std::fs::write(
+        dir.join("arcform.yaml"),
+        "name: large_raw\nengine: duckdb\nsteps:\n  - name: build\n    sql: models/build.sql\n    \
+         produces:\n      - big_raw\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("models/build.sql"),
+        format!(
+            "CREATE OR REPLACE TABLE big_raw AS \
+             SELECT i, 'group_' || (i % 10) AS grp, \
+             'row_payload_padding_' || CAST(i AS VARCHAR) AS label, \
+             (i % 1000) * 1.25 AS val \
+             FROM range({rows}) t(i);\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("panels/summary.yaml"),
+        concat!(
+            "title: Raw table summary\n",
+            "data:\n",
+            "  by_grp: \"SELECT grp, avg(val) AS avg_val FROM big_raw GROUP BY grp\"\n",
+            "plot:\n",
+            "  - mark: barX\n",
+            "    data: { from: by_grp }\n",
+            "    x: avg_val\n",
+            "    y: grp\n",
+        ),
+    )
+    .unwrap();
+    (tmp, dir)
+}
+
+/// **A panel edit over a large raw table reloads on a worker without freezing
+/// the UI thread**: frames continue to draw the existing tile while the table
+/// snapshot is written to Parquet and composed, and the edited panel lands once
+/// the worker finishes.
+#[test]
+fn a_panel_edit_over_a_large_table_reloads_off_the_ui_thread() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    assert_eq!(win.panels().tiles.len(), 1);
+    assert_eq!(win.app.panel_tiles().unwrap().drawn().len(), 1);
+
+    let updated = "Raw table summary, edited";
+    edit(
+        &dir.join("panels/summary.yaml"),
+        "title: Raw table summary",
+        &format!("title: {updated}"),
+    );
+
+    // Wait past the folder check cadence until the background reload starts.
+    let start_deadline = Instant::now() + Duration::from_secs(30);
+    let mut first_frame = Duration::ZERO;
+    while !win.app.panel_tiles_reloading()
+        && win.panels().tiles[0].title.as_deref() != Some(updated)
+    {
+        assert!(
+            Instant::now() < start_deadline,
+            "the panel edit never triggered a reload"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        let t = Instant::now();
+        win.run(Vec::new());
+        first_frame = t.elapsed();
+    }
+
+    let reload_started = Instant::now();
+    let mut reloading_frames = 0usize;
+    let mut longest_frame = first_frame;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < deadline,
+            "the background reload never finished"
+        );
+        assert_eq!(
+            win.app.panel_tiles().unwrap().drawn().len(),
+            1,
+            "existing tiles must remain drawn while reloading"
+        );
+        reloading_frames += 1;
+        std::thread::sleep(Duration::from_millis(5));
+        let t = Instant::now();
+        win.run(Vec::new());
+        longest_frame = longest_frame.max(t.elapsed());
+    }
+    let reload_total = reload_started.elapsed();
+    win.settle();
+
+    assert!(
+        reloading_frames >= 1,
+        "expected frames to draw while reloading on a worker, saw {reloading_frames}"
+    );
+    assert!(
+        longest_frame < reload_total,
+        "longest UI frame ({longest_frame:?}) was not shorter than the reload ({reload_total:?})"
+    );
+    assert_eq!(win.panels().tiles[0].title.as_deref(), Some(updated));
+    assert!(win.panels().tiles[0].outcome.is_ok());
+    assert_eq!(win.app.panel_tiles().unwrap().drawn().len(), 1);
+}
+
+/// **A run over a large raw table reloads its tiles off the UI thread**: while
+/// an unrun Protocol's post-run reload runs on the worker, frames keep drawing
+/// the loading state rather than flashing "has not run", and the run log
+/// settled when the run finished survives the reload landing.
+#[test]
+fn a_run_over_a_large_table_reloads_tiles_off_the_ui_thread_and_keeps_the_run_log() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    let mut win = Window::over(open(&dir));
+    assert!(win.drew("has not run"), "{:?}", win.texts);
+
+    assert!(win.app.run_protocol(&win.ctx), "the run started");
+    let run_deadline = Instant::now() + Duration::from_secs(180);
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < run_deadline, "the run never finished");
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+    assert!(
+        win.app.protocol_model().run_log().is_some(),
+        "the run settled with a log"
+    );
+
+    let reload_started = Instant::now();
+    let mut reloading_frames = 0usize;
+    let mut saw_loading_title = false;
+    let mut longest_frame = Duration::ZERO;
+    let reload_deadline = Instant::now() + Duration::from_secs(60);
+    while win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < reload_deadline,
+            "the post-run reload never finished"
+        );
+        reloading_frames += 1;
+        if win.drew(brightfield_shell::panel_tiles::LOADING_TITLE) {
+            saw_loading_title = true;
+        }
+        assert!(
+            !win.drew("has not run"),
+            "unopened tiles flashed 'has not run' while loading: {:?}",
+            win.texts
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        let t = Instant::now();
+        win.run(Vec::new());
+        longest_frame = longest_frame.max(t.elapsed());
+    }
+    let reload_total = reload_started.elapsed();
+    win.settle();
+
+    assert!(
+        reloading_frames >= 1,
+        "expected frames to draw while the post-run reload ran on a worker"
+    );
+    assert!(
+        saw_loading_title,
+        "unopened tiles did not show the loading state while reloading"
+    );
+    assert!(
+        longest_frame < reload_total,
+        "longest UI frame ({longest_frame:?}) was not shorter than the reload ({reload_total:?})"
+    );
+    assert_eq!(win.panels().tiles.len(), 1);
+    assert!(win.panels().tiles[0].outcome.is_ok());
+    assert_eq!(win.app.panel_tiles().unwrap().drawn().len(), 1);
+    assert!(
+        win.app.protocol_model().run_log().is_some(),
+        "the post-run panel reload wiped the settled run log"
+    );
+}
+
+/// **Opening a tile while a reload is in flight cancels the reload** so its
+/// completion cannot drop the Parquet snapshot the open chart reads; going back
+/// to all panels then reloads the pending edit on a worker.
+#[test]
+fn opening_a_tile_while_a_reload_is_in_flight_cancels_the_reload_and_keeps_the_snapshot() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    let snapshot_dir = win.panels().tables_dir().to_path_buf();
+
+    let updated = "Raw table summary, after return";
+    edit(
+        &dir.join("panels/summary.yaml"),
+        "title: Raw table summary",
+        &format!("title: {updated}"),
+    );
+
+    let start_deadline = Instant::now() + Duration::from_secs(30);
+    while !win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < start_deadline,
+            "the panel edit never triggered a reload"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+
+    assert!(win.app.open_panel_with_grid(0), "the tile opens");
+    assert!(
+        !win.app.panel_tiles_reloading(),
+        "opening a tile must cancel the in-flight reload"
+    );
+    win.settle();
+    assert!(
+        snapshot_dir.is_dir(),
+        "the open tile's snapshot folder was removed"
+    );
+    assert_eq!(grid_drew(&win).0, 10, "the open panel's grid still draws");
+
+    assert!(win.app.back_to_panel_tiles());
+    frames_until(
+        &mut win,
+        "the tiles never reloaded after returning from the open tile",
+        &|w| !w.app.panel_tiles_reloading(),
+    );
+    win.settle();
+    assert_eq!(win.panels().tiles[0].title.as_deref(), Some(updated));
+}
+
+/// **Starting a run while a panel reload is in flight waits off the UI thread
+/// for the cancelled reload to release the database**, so `arc run` does not
+/// hit a POSIX lock conflict on its SQL step.
+#[test]
+fn starting_a_run_while_a_panel_reload_is_in_flight_succeeds_without_a_lock_conflict() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    let first_run = win.panels().run_id.clone();
+
+    // Change the SQL step so the run actually executes and opens the DB for writing.
+    edit(&dir.join("models/build.sql"), "1.25 AS val", "1.50 AS val");
+    // Trigger a panel reload over the 500k-row table.
+    edit(
+        &dir.join("panels/summary.yaml"),
+        "title: Raw table summary",
+        "title: Raw table summary, rerun",
+    );
+    let start_deadline = Instant::now() + Duration::from_secs(30);
+    while !win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < start_deadline,
+            "the panel edit never triggered a reload"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+
+    // Start Run immediately while the reload worker is reading the database.
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run started");
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < deadline,
+            "the run and reload never finished"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+    win.settle();
+
+    assert!(
+        win.app.notifications().is_empty(),
+        "starting a run during a reload raised an error banner: {:?}",
+        win.app
+            .notifications()
+            .iter()
+            .map(|n| (&n.title, &n.body))
+            .collect::<Vec<_>>()
+    );
+    assert_ne!(win.panels().run_id, first_run);
+    assert!(win.panels().tiles[0].outcome.is_ok());
+}
+
+/// **Cancelling a post-run reload by opening a tile preserves the settled run
+/// log when returning to the panel tiles**: `refresh_agent_protocol` carries
+/// the settled log over when the refreshed model still reads the same run id.
+#[test]
+fn cancelling_a_post_run_reload_by_opening_a_tile_preserves_the_run_log_on_back() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    let first_run = win.panels().run_id.clone();
+
+    edit(&dir.join("models/build.sql"), "1.25 AS val", "1.75 AS val");
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run started");
+    let run_deadline = Instant::now() + Duration::from_secs(180);
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < run_deadline, "the run never finished");
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+    assert!(
+        win.app.panel_tiles_reloading(),
+        "expected the post-run reload to be running on a worker"
+    );
+    assert!(
+        win.app.protocol_model().run_log().is_some(),
+        "the run settled with a log"
+    );
+
+    // Opening a tile cancels the post-run reload before the new run_id lands on tiles.
+    assert!(win.app.open_panel_with_grid(0), "the tile opens");
+    assert!(!win.app.panel_tiles_reloading());
+    win.settle();
+
+    // Returning starts a normal reload whose run_id now advances; the settled run log stays.
+    assert!(win.app.back_to_panel_tiles());
+    frames_until(
+        &mut win,
+        "the tiles never reloaded after returning from the open tile",
+        &|w| !w.app.panel_tiles_reloading(),
+    );
+    win.settle();
+
+    assert_ne!(win.panels().run_id, first_run);
+    assert!(win.panels().tiles[0].outcome.is_ok());
+    assert!(
+        win.app.protocol_model().run_log().is_some(),
+        "the reload after returning from an open tile wiped the settled run log"
     );
 }

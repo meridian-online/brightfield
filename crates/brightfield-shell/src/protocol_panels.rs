@@ -18,8 +18,10 @@
 //! files ([`with_protocol_tables`]), so no chart's session touches the
 //! `.duckdb` file either.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use arc::spec::{ChartFinding, MANIFEST_FILENAME};
 use brightfield_model::panel_capture::panel_file;
@@ -351,6 +353,123 @@ pub fn panel_count(dir: &Path) -> usize {
     panel_paths(dir).len()
 }
 
+/// Cancellation token shared between the UI thread and a panel-reload worker.
+///
+/// Setting it stops the worker between steps and interrupts any in-flight
+/// DuckDB query (table copy or Parquet export) so the worker detaches and
+/// exits promptly when the user navigates away, opens a tile, starts a run, or
+/// triggers a newer reload.
+#[derive(Clone, Default)]
+pub(crate) struct ReloadCancel {
+    cancelled: Arc<AtomicBool>,
+    interrupt: Arc<Mutex<Option<Arc<duckdb::InterruptHandle>>>>,
+}
+
+impl ReloadCancel {
+    /// Request cancellation and interrupt any DuckDB query currently running.
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Some(handle) = self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            handle.interrupt();
+        }
+    }
+
+    /// Whether cancellation has been requested.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Register `handle` to be interrupted if cancellation is requested while
+    /// the returned guard lives. If already cancelled, interrupts immediately.
+    fn attach(&self, handle: Arc<duckdb::InterruptHandle>) -> ClearInterrupt<'_> {
+        *self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&handle));
+        if self.is_cancelled() {
+            handle.interrupt();
+        }
+        ClearInterrupt(self)
+    }
+
+    fn clear(&self) {
+        *self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+struct ClearInterrupt<'a>(&'a ReloadCancel);
+
+impl Drop for ClearInterrupt<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
+fn cancelled_error() -> OpenProblem {
+    OpenProblem::Arc("panel reload was cancelled".to_string())
+}
+
+/// Process-wide tracker of active panel-load database reads, keyed by canonical
+/// Protocol directory. `Run::begin` waits on its worker thread for any active
+/// read of the same directory to finish releasing the database before spawning
+/// `arc run`, preventing POSIX lock conflicts after a reload is cancelled
+/// (`starting_a_run_while_a_panel_reload_is_in_flight_succeeds_without_a_lock_conflict`).
+fn active_db_reads() -> &'static (Mutex<HashMap<PathBuf, usize>>, Condvar) {
+    static ACTIVE: OnceLock<(Mutex<HashMap<PathBuf, usize>>, Condvar)> = OnceLock::new();
+    ACTIVE.get_or_init(|| (Mutex::new(HashMap::new()), Condvar::new()))
+}
+
+fn canonical_dir(dir: &Path) -> PathBuf {
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
+struct DbReadGuard {
+    dir: PathBuf,
+}
+
+impl DbReadGuard {
+    fn enter(dir: &Path) -> Self {
+        let dir = canonical_dir(dir);
+        let (lock, _) = active_db_reads();
+        let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *counts.entry(dir.clone()).or_insert(0) += 1;
+        Self { dir }
+    }
+}
+
+impl Drop for DbReadGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = active_db_reads();
+        let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.dir) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.dir);
+            }
+        }
+        cvar.notify_all();
+    }
+}
+
+/// Block the calling worker thread until no panel load in this process holds
+/// `dir`'s database open for reading.
+pub(crate) fn wait_for_db_reads(dir: &Path) {
+    let key = canonical_dir(dir);
+    let (lock, cvar) = active_db_reads();
+    let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while counts.get(&key).copied().unwrap_or(0) > 0 {
+        counts = cvar.wait(counts).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
 /// Open the Protocol in `dir` and compose each of its panels into `viewport`.
 ///
 /// A panel that cannot draw is a tile holding its problem; the others draw.
@@ -359,6 +478,20 @@ pub fn panel_count(dir: &Path) -> usize {
 ///
 /// An [`OpenProblem`] when the folder does not open for its panels.
 pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
+    load_in(dir, viewport, Mode::Light, &ReloadCancel::default())
+}
+
+/// [`load`], composing tiles directly in `mode` and stopping early when
+/// `cancel` is triggered.
+pub(crate) fn load_in(
+    dir: &Path,
+    viewport: Rect,
+    mode: Mode,
+    cancel: &ReloadCancel,
+) -> Result<ProtocolPanels, OpenProblem> {
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
     if !dir.join(MANIFEST_FILENAME).is_file() {
         return Err(OpenProblem::NotAProtocol(dir.to_path_buf()));
     }
@@ -390,13 +523,6 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
             wanted.extend(database_tables(&panel));
         }
     }
-    // arc's check opens the database read-only and closes it, and it goes
-    // first: a POSIX record lock is the process's, so closing any handle on the
-    // file releases every lock this process holds on it, and a check after the
-    // snapshot would hide a snapshot that failed to let go
-    // (`arc_can_run_while_the_protocol_is_open`).
-    let (_, checked) =
-        arc::spec::check_charts(dir).map_err(|e| check_problem(dir, &db, &e.to_string()))?;
     let tables = tempfile::Builder::new()
         .prefix("brightfield-protocol-tables-")
         .tempdir()
@@ -405,43 +531,66 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
                 "could not make a folder for the panels' tables: {e}"
             ))
         })?;
-    let skipped = snapshot_tables(&db, &wanted, tables.path(), false)?;
+    let (checked, skipped) = {
+        let _db_read = DbReadGuard::enter(dir);
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        // arc's check opens the database read-only and closes it, and it goes
+        // first: a POSIX record lock is the process's, so closing any handle on the
+        // file releases every lock this process holds on it, and a check after the
+        // snapshot would hide a snapshot that failed to let go
+        // (`arc_can_run_while_the_protocol_is_open`).
+        let (_, checked) =
+            arc::spec::check_charts(dir).map_err(|e| check_problem(dir, &db, &e.to_string()))?;
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let skipped = snapshot_tables_cancellable(&db, &wanted, tables.path(), false, cancel)?;
+        (checked, skipped)
+    };
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
     let run_id = arc::spec::run_tables(dir, None).ok().map(|run| run.run_id);
 
-    let tiles = checked
+    let mut tiles = Vec::new();
+    for (file, mut findings) in checked
         .into_iter()
         .filter(|(file, _)| file.starts_with(PANELS_DIR))
-        .map(|(file, mut findings)| {
-            findings.retain(|finding| !is_css_variable_colour(finding));
-            let source = std::fs::read_to_string(dir.join(&file)).unwrap_or_default();
-            let title = serde_yaml::from_str::<Value>(&source)
-                .ok()
-                .and_then(|panel| panel.get("title")?.as_str().map(str::to_string));
-            let (outcome, notes) = if findings.is_empty() {
-                split(compose_tile(
-                    &source,
-                    dir,
-                    tables.path(),
-                    &skipped,
-                    viewport,
-                    Mode::Light,
-                    false,
-                ))
-            } else {
-                (
-                    Err(findings.iter().map(PanelProblem::from_finding).collect()),
-                    NoteBand::default(),
-                )
-            };
-            PanelTile {
-                file,
-                title,
-                source,
-                outcome,
-                notes,
-            }
-        })
-        .collect();
+    {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        findings.retain(|finding| !is_css_variable_colour(finding));
+        let source = std::fs::read_to_string(dir.join(&file)).unwrap_or_default();
+        let title = serde_yaml::from_str::<Value>(&source)
+            .ok()
+            .and_then(|panel| panel.get("title")?.as_str().map(str::to_string));
+        let (outcome, notes) = if findings.is_empty() {
+            split(compose_tile(
+                &source,
+                dir,
+                tables.path(),
+                &skipped,
+                viewport,
+                mode,
+                false,
+            ))
+        } else {
+            (
+                Err(findings.iter().map(PanelProblem::from_finding).collect()),
+                NoteBand::default(),
+            )
+        };
+        tiles.push(PanelTile {
+            file,
+            title,
+            source,
+            outcome,
+            notes,
+        });
+    }
 
     Ok(ProtocolPanels {
         dir: dir.to_path_buf(),
@@ -473,6 +622,20 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
 /// [`OpenProblem::NotRun`] for one that carries neither a database nor `.results/` Parquet files
 /// inside its folder.
 pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
+    load_shipped_in(dir, viewport, Mode::Light, &ReloadCancel::default())
+}
+
+/// [`load_shipped`], composing tiles directly in `mode` and stopping early when
+/// `cancel` is triggered.
+pub(crate) fn load_shipped_in(
+    dir: &Path,
+    viewport: Rect,
+    mode: Mode,
+    cancel: &ReloadCancel,
+) -> Result<ProtocolPanels, OpenProblem> {
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
     if !dir.join(MANIFEST_FILENAME).is_file() {
         return Err(OpenProblem::NotAProtocol(dir.to_path_buf()));
     }
@@ -493,6 +656,9 @@ pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenPr
             wanted.extend(database_tables(&panel));
         }
     }
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
     let tables = tempfile::Builder::new()
         .prefix("brightfield-protocol-tables-")
         .tempdir()
@@ -502,10 +668,11 @@ pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenPr
             ))
         })?;
     let (db, skipped) = if let Some(db) = shipped_database(dir, &manifest) {
-        let skipped = snapshot_tables(&db, &wanted, tables.path(), true)?;
+        let _db_read = DbReadGuard::enter(dir);
+        let skipped = snapshot_tables_cancellable(&db, &wanted, tables.path(), true, cancel)?;
         (db, skipped)
     } else if let Some(results_dir) = shipped_results_dir(dir) {
-        let skipped = copy_shipped_results(dir, &results_dir, &wanted, tables.path())?;
+        let skipped = copy_shipped_results(dir, &results_dir, &wanted, tables.path(), cancel)?;
         let db = arc::spec::protocol_db_path(dir).unwrap_or(results_dir);
         (db, skipped)
     } else {
@@ -513,33 +680,37 @@ pub fn load_shipped(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenPr
             dir: dir.to_path_buf(),
         });
     };
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
     let run_id = arc::spec::run_tables(dir, None).ok().map(|run| run.run_id);
-    let tiles = paths
-        .iter()
-        .map(|path| {
-            let file = path.strip_prefix(dir).unwrap_or(path).to_path_buf();
-            let source = std::fs::read_to_string(path).unwrap_or_default();
-            let title = serde_yaml::from_str::<Value>(&source)
-                .ok()
-                .and_then(|panel| panel.get("title")?.as_str().map(str::to_string));
-            let (outcome, notes) = split(compose_tile(
-                &source,
-                dir,
-                tables.path(),
-                &skipped,
-                viewport,
-                Mode::Light,
-                true,
-            ));
-            PanelTile {
-                file,
-                title,
-                source,
-                outcome,
-                notes,
-            }
-        })
-        .collect();
+    let mut tiles = Vec::with_capacity(paths.len());
+    for path in &paths {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let file = path.strip_prefix(dir).unwrap_or(path).to_path_buf();
+        let source = std::fs::read_to_string(path).unwrap_or_default();
+        let title = serde_yaml::from_str::<Value>(&source)
+            .ok()
+            .and_then(|panel| panel.get("title")?.as_str().map(str::to_string));
+        let (outcome, notes) = split(compose_tile(
+            &source,
+            dir,
+            tables.path(),
+            &skipped,
+            viewport,
+            mode,
+            true,
+        ));
+        tiles.push(PanelTile {
+            file,
+            title,
+            source,
+            outcome,
+            notes,
+        });
+    }
     Ok(ProtocolPanels {
         dir: dir.to_path_buf(),
         name: manifest.name,
@@ -593,6 +764,7 @@ fn copy_shipped_results(
     results_dir: &Path,
     wanted: &BTreeSet<String>,
     out: &Path,
+    cancel: &ReloadCancel,
 ) -> Result<BTreeMap<String, String>, OpenProblem> {
     let root = dir.canonicalize().map_err(|e| {
         OpenProblem::Arc(format!(
@@ -603,6 +775,9 @@ fn copy_shipped_results(
     let mut skipped = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for name in wanted {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
         let lowered = name.to_lowercase();
         if !seen.insert(lowered.clone()) {
             continue;
@@ -1181,6 +1356,19 @@ pub(crate) fn snapshot_tables(
     out: &Path,
     confined: bool,
 ) -> Result<BTreeMap<String, String>, OpenProblem> {
+    snapshot_tables_cancellable(db, wanted, out, confined, &ReloadCancel::default())
+}
+
+fn snapshot_tables_cancellable(
+    db: &Path,
+    wanted: &BTreeSet<String>,
+    out: &Path,
+    confined: bool,
+    cancel: &ReloadCancel,
+) -> Result<BTreeMap<String, String>, OpenProblem> {
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
     let failed = |what: &str, e: duckdb::Error| {
         OpenProblem::Arc(format!(
             "could not read the Protocol's database {}: {what}: {e}",
@@ -1190,6 +1378,7 @@ pub(crate) fn snapshot_tables(
     let out = &out.canonicalize().unwrap_or_else(|_| out.to_path_buf());
     let conn =
         duckdb::Connection::open_in_memory().map_err(|e| failed("an in-memory database", e))?;
+    let _clear_interrupt = cancel.attach(conn.interrupt_handle());
     if confined {
         let wal = {
             let mut name = db.as_os_str().to_os_string();
@@ -1218,15 +1407,29 @@ pub(crate) fn snapshot_tables(
         ))
         .map_err(|e| failed("confining DuckDB to it", e))?;
     }
+    if cancel.is_cancelled() {
+        return Err(cancelled_error());
+    }
     conn.execute_batch(&format!(
         "ATTACH {} AS {} (READ_ONLY)",
         sql_string(&db.to_string_lossy()),
         quote(ATTACHED)
     ))
-    .map_err(|e| database_problem(db, &e.to_string()))?;
+    .map_err(|e| {
+        if cancel.is_cancelled() {
+            cancelled_error()
+        } else {
+            database_problem(db, &e.to_string())
+        }
+    })?;
 
     // Copy while attached, then let go of the file before anything is written.
-    let copied = copy_attached(&conn, wanted).map_err(|e| failed("copying its tables", e));
+    let copied = copy_attached(&conn, wanted, cancel).map_err(|e| failed("copying its tables", e));
+    if cancel.is_cancelled() {
+        // Dropping `conn` closes the attached file without issuing another statement
+        // against an interrupted connection.
+        return Err(cancelled_error());
+    }
     let detached = conn
         .execute_batch(&format!("DETACH {}", quote(ATTACHED)))
         .map_err(|e| failed("detaching it", e));
@@ -1234,6 +1437,9 @@ pub(crate) fn snapshot_tables(
     detached?;
 
     for table in copied {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
         let file = out.join(parquet_name(&table));
         if let Err(e) = conn.execute_batch(&format!(
             "COPY {} TO {} (FORMAT parquet)",
@@ -1242,6 +1448,9 @@ pub(crate) fn snapshot_tables(
         )) {
             // A write that failed part way leaves no file a panel could half read.
             let _ = std::fs::remove_file(&file);
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
             skipped.insert(
                 table,
                 format!("writing it to Parquet: {}", first_line(&e.to_string())),
@@ -1262,6 +1471,7 @@ pub(crate) fn snapshot_tables(
 fn copy_attached(
     conn: &duckdb::Connection,
     wanted: &BTreeSet<String>,
+    cancel: &ReloadCancel,
 ) -> Result<(Vec<String>, BTreeMap<String, String>), duckdb::Error> {
     let mut stmt = conn.prepare(
         "SELECT table_schema, table_name FROM information_schema.tables \
@@ -1273,6 +1483,9 @@ fn copy_attached(
     let mut copied: Vec<String> = Vec::new();
     let mut skipped = BTreeMap::new();
     for name in wanted {
+        if cancel.is_cancelled() {
+            break;
+        }
         let lowered = name.to_lowercase();
         if copied.contains(&lowered) || skipped.contains_key(&lowered) {
             continue;
@@ -1298,6 +1511,9 @@ fn copy_attached(
         )) {
             Ok(()) => copied.push(lowered),
             Err(e) => {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 skipped.insert(
                     lowered,
                     format!("copying it: {}", first_line(&e.to_string())),
