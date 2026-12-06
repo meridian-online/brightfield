@@ -478,6 +478,11 @@ vocab_enum! {
 ///   [`ParseWarning::UnconsumedSort`](crate::parse::ParseWarning::UnconsumedSort)
 ///   rather than by this list, for the same reason `x` is listed here while
 ///   the transforms sitting on it are reported separately.
+/// - `opacity` — read by `brightfield_render::channel::ChannelMap::from_mark`
+///   into `ChannelMap::opacity` (a constant multiplier in `[0, 1]`) or
+///   `ChannelMap::opacity_column` (a numeric data column), and applied to mark
+///   paint alpha in `brightfield_render::mark`
+///   (`opacity_scales_alpha_across_marks_and_composes_with_highlight`).
 /// - `aspectRatio` — read by `brightfield_render::channel::ChannelMap::from_mark`
 ///   into `ChannelMap::equal_aspect`, and honoured by
 ///   `brightfield_render::mark::DotRenderer::augment_scales`, which widens the
@@ -518,6 +523,7 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
     "geometry",
     "sort",
     "label",
+    "opacity",
     "aspectRatio",
 ];
 
@@ -534,8 +540,30 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `geo`: `tip` — read by `brightfield_shell::pipeline`'s shape layer, and
 ///   shown by the window as the hovered shape's name and value. No other mark
 ///   draws a tip, so on them the key is still reported.
-pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] =
-    &[("geo", &["strokeWidth", "tip"])];
+/// - `text`: `dx`, `dy`, `fontSize` — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` into
+///   `ChannelMap::dx`, `ChannelMap::dy` and `ChannelMap::font_size`, and drawn
+///   by `brightfield_render::mark::TextRenderer`.
+/// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`: `inset` — read by
+///   `brightfield_render::channel::ChannelMap::from_mark` into
+///   `ChannelMap::inset`, and applied by `BarRenderer`, `RectRenderer` and
+///   `CellRenderer` to shrink each rectangle on four sides
+///   (`bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects`).
+/// - `dot`: `r` — read by `brightfield_render::channel::ChannelMap::from_mark`
+///   as `Channel::R` (a constant pixel radius or a data column mapped through a
+///   square-root scale in `brightfield_render::scale`), and drawn by
+///   `brightfield_render::mark::DotRenderer`.
+pub const CONSUMED_MARK_OPTION_KEYS_BY_KIND: &[(&str, &[&str])] = &[
+    ("geo", &["strokeWidth", "tip"]),
+    ("text", &["dx", "dy", "fontSize"]),
+    ("barX", &["inset"]),
+    ("barY", &["inset"]),
+    ("rect", &["inset"]),
+    ("rectX", &["inset"]),
+    ("rectY", &["inset"]),
+    ("cell", &["inset"]),
+    ("dot", &["r"]),
+];
 
 /// Whether a mark option key reaches a lowerer or a renderer.
 ///
@@ -959,23 +987,46 @@ mod tests {
             "`sort` has a reader and must be listed, or its authors are told a \
              working instruction has no effect"
         );
-        // And the keys the corpus proved unconsumed stay unconsumed.
-        for ignored in ["limit", "curve", "fillOpacity", "r"] {
+        // And the keys the corpus proved unconsumed stay unconsumed globally.
+        for ignored in [
+            "limit",
+            "curve",
+            "fillOpacity",
+            "r",
+            "dx",
+            "dy",
+            "fontSize",
+            "inset",
+        ] {
             assert!(
                 !mark_option_is_consumed(ignored),
-                "{ignored} has no reader; listing it as consumed would hide a real diagnostic"
+                "{ignored} is not consumed by every mark; listing it globally would hide a real diagnostic"
             );
         }
+        assert!(
+            mark_option_is_consumed("opacity"),
+            "`opacity` is drawn by every mark renderer"
+        );
     }
 
-    /// `strokeWidth` is read for a `geo` mark and for no other, so a `dot` that
-    /// writes it is still told it has no effect.
+    /// Per-kind consumed options are read only on the marks that draw them, so
+    /// other mark kinds still report them honestly.
     #[test]
     fn stroke_width_is_read_on_geo_alone() {
         assert!(mark_option_is_consumed_by("geo", "strokeWidth"));
         assert!(!mark_option_is_consumed_by("dot", "strokeWidth"));
         assert!(!mark_option_is_consumed("strokeWidth"));
         assert!(mark_option_is_consumed_by("dot", "fill"));
+        assert!(mark_option_is_consumed_by("dot", "r"));
+        assert!(!mark_option_is_consumed_by("line", "r"));
+        for key in ["dx", "dy", "fontSize"] {
+            assert!(mark_option_is_consumed_by("text", key));
+            assert!(!mark_option_is_consumed_by("dot", key));
+        }
+        for mark in ["barX", "barY", "rect", "rectX", "rectY", "cell"] {
+            assert!(mark_option_is_consumed_by(mark, "inset"));
+        }
+        assert!(!mark_option_is_consumed_by("dot", "inset"));
     }
 
     /// verification: every variant of every Kind enum exposes an

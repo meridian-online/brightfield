@@ -774,7 +774,8 @@ fn resolve_position(scale: &Scale, value_f64: Option<f64>, value_str: Option<&st
         | Scale::Diverging { .. }
         | Scale::Quantized { .. }
         | Scale::LogSequential { .. }
-        | Scale::Quantile { .. } => None,
+        | Scale::Quantile { .. }
+        | Scale::Sqrt { .. } => None,
     }
 }
 
@@ -894,6 +895,155 @@ fn deemphasise(colour: Color, style: &HighlightStyle) -> Color {
         alpha *= DEFAULT_DIMMED_ALPHA;
     }
     Color::new([r, g, b, alpha])
+}
+
+/// Multiply a colour's alpha channel by `factor` (clamped to `[0, 1]`).
+fn scale_alpha(colour: Color, factor: f32) -> Color {
+    let [r, g, b, a] = colour.components;
+    Color::new([r, g, b, a * factor.clamp(0.0, 1.0)])
+}
+
+/// Resolved mark-level `opacity` option: absent, constant in `[0, 1]`, or a
+/// per-row numeric data column mapped to `[0, 1]`.
+enum MarkOpacity {
+    None,
+    Constant(f32),
+    Column(Vec<Option<f32>>),
+}
+
+impl MarkOpacity {
+    fn of(channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+        if let Some(op) = channel_map.opacity() {
+            return Self::Constant(op.clamp(0.0, 1.0) as f32);
+        }
+        let Some(col) = channel_map.opacity_column() else {
+            return Self::None;
+        };
+        let Some(raw) = column_as_f64(batch, col) else {
+            return Self::None;
+        };
+        let finite: Vec<f64> = raw
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        if finite.is_empty() {
+            return Self::Column(vec![None; raw.len()]);
+        }
+        // Observable Plot: when every channel value lies in [0, 1], interpret
+        // them literally rather than rescaling to the data's max.
+        if finite.iter().all(|&v| (0.0..=1.0).contains(&v)) {
+            return Self::Column(
+                raw.into_iter()
+                    .map(|v| v.filter(|x| x.is_finite()).map(|x| x as f32))
+                    .collect(),
+            );
+        }
+        let min_v = finite.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_v = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (lo, hi) = if min_v >= 0.0 {
+            (0.0, max_v)
+        } else {
+            (min_v, max_v)
+        };
+        let span = hi - lo;
+        Self::Column(
+            raw.into_iter()
+                .map(|v| {
+                    v.filter(|x| x.is_finite()).map(|x| {
+                        if span.abs() < f64::EPSILON {
+                            1.0_f32
+                        } else {
+                            ((x - lo) / span).clamp(0.0, 1.0) as f32
+                        }
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn apply(&self, colour: Color, row: usize) -> Color {
+        match self {
+            Self::None => colour,
+            Self::Constant(op) => scale_alpha(colour, *op),
+            Self::Column(vals) => {
+                let op = vals.get(row).copied().flatten().unwrap_or(0.0);
+                scale_alpha(colour, op)
+            }
+        }
+    }
+
+    fn apply_uniform(&self, colour: Color) -> Color {
+        match self {
+            Self::None => colour,
+            Self::Constant(op) => scale_alpha(colour, *op),
+            Self::Column(vals) => {
+                let op = vals.first().copied().flatten().unwrap_or(1.0);
+                scale_alpha(colour, op)
+            }
+        }
+    }
+}
+
+/// Order a rectangle's edges and apply `inset` pixels on every side (shrinking
+/// for positive inset, expanding for negative). Returns `None` when either
+/// dimension collapses to non-positive extent.
+#[allow(clippy::float_equality_without_abs)]
+fn inset_rect(x0: f64, y0: f64, x1: f64, y1: f64, inset: f64) -> Option<Rect> {
+    let (left, right) = (x0.min(x1) + inset, x0.max(x1) - inset);
+    let (top, bottom) = (y0.min(y1) + inset, y0.max(y1) - inset);
+    if (right - left) < f64::EPSILON || (bottom - top) < f64::EPSILON {
+        return None;
+    }
+    Some(Rect::new(left, top, right, bottom))
+}
+
+/// Resolved radius source for a `dot` mark: constant pixel radius or a numeric
+/// column mapped through [`Scale::Sqrt`]. When a column-valued `r` cannot be
+/// read as numbers or has no `Channel::R` scale (for example a text column, a
+/// missing column, or an unaggregated `{count:}`), falls back to `DOT_RADIUS`
+/// so the layer still draws instead of disappearing.
+enum DotRadius<'a> {
+    Constant(f64),
+    Scaled {
+        values: Vec<Option<f64>>,
+        scale: &'a Scale,
+    },
+}
+
+impl<'a> DotRadius<'a> {
+    fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
+        if let Some(col) = channel_map.get(Channel::R) {
+            if let (Some(values), Some(scale)) = (column_as_f64(batch, col), scales.get(Channel::R))
+            {
+                return Self::Scaled { values, scale };
+            }
+            return Self::Constant(DOT_RADIUS);
+        }
+        if let Some(r) = channel_map.literal(Channel::R) {
+            return Self::Constant(r);
+        }
+        Self::Constant(DOT_RADIUS)
+    }
+
+    fn radius(&self, row: usize) -> Option<f64> {
+        let r = match self {
+            Self::Constant(r) => *r,
+            Self::Scaled { values, scale } => {
+                let v = values.get(row).copied().flatten()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                scale.map_f64(v)
+            }
+        };
+        (r.is_finite() && r > 0.0).then_some(r)
+    }
+
+    fn is_channel(&self) -> bool {
+        matches!(self, Self::Scaled { .. })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,8 +1377,18 @@ impl MarkRenderer for DotRenderer {
         let y_str = position_keys(batch, y_col, y_scale);
 
         let fill = NumberFill::of(scales, channel_map, batch);
+        let radius = DotRadius::of(scales, channel_map, batch);
+        let opacity = MarkOpacity::of(channel_map, batch);
         let n = batch.num_rows();
-        for i in 0..n {
+        let mut draw_order: Vec<(usize, f64)> = (0..n)
+            .filter_map(|i| Some((i, radius.radius(i)?)))
+            .collect();
+        if radius.is_channel() {
+            // Observable Plot sorts data-driven bubbles by descending radius so
+            // smaller circles are drawn on top and not occluded by larger ones.
+            draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        for (i, r) in draw_order {
             let xf = x_f64.as_ref().and_then(|v| v[i]);
             let xs = x_str.as_ref().and_then(|v| v[i].as_deref());
             let yf = y_f64.as_ref().and_then(|v| v[i]);
@@ -1242,8 +1402,8 @@ impl MarkRenderer for DotRenderer {
                 Some(fill) => fill.colour(i),
                 None => resolve_colour(scales, channel_map, batch, i),
             };
-            let colour = apply_highlight(colour, i, highlight);
-            let circle = Circle::new((px, py), DOT_RADIUS);
+            let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
+            let circle = Circle::new((px, py), r);
             scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
         }
     }
@@ -1295,8 +1455,16 @@ impl MarkRenderer for DotRenderer {
         let y_str = position_keys(batch, y_col, y_scale);
 
         let fill = NumberFill::of(scales, channel_map, batch);
+        let radius = DotRadius::of(scales, channel_map, batch);
+        let opacity = MarkOpacity::of(channel_map, batch);
         let n = batch.num_rows();
-        for i in 0..n {
+        let mut draw_order: Vec<(usize, f64)> = (0..n)
+            .filter_map(|i| Some((i, radius.radius(i)?)))
+            .collect();
+        if radius.is_channel() {
+            draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        for (i, r) in draw_order {
             let xf = x_f64.as_ref().and_then(|v| v[i]);
             let xs = x_str.as_ref().and_then(|v| v[i].as_deref());
             let yf = y_f64.as_ref().and_then(|v| v[i]);
@@ -1321,8 +1489,8 @@ impl MarkRenderer for DotRenderer {
                 Some(fill) => fill.colour(i),
                 None => resolve_colour(scales, channel_map, batch, i),
             };
-            let colour = apply_highlight(colour, i, highlight);
-            let circle = Circle::new((px, py), DOT_RADIUS);
+            let colour = opacity.apply(apply_highlight(colour, i, highlight), i);
+            let circle = Circle::new((px, py), r);
             scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
         }
     }
@@ -1594,6 +1762,8 @@ impl MarkRenderer for BarRenderer {
         let label_form = channel_map.label();
         let drawn_total = (label_form == Some(LabelForm::Percent))
             .then(|| value_f64.iter().filter_map(|v| *v).sum::<f64>());
+        let inset = channel_map.inset().unwrap_or(0.0);
+        let opacity = MarkOpacity::of(channel_map, batch);
 
         let n = batch.num_rows();
         for i in 0..n {
@@ -1612,18 +1782,10 @@ impl MarkRenderer for BarRenderer {
             };
             let tip = value_scale.map_f64(value);
 
-            // The BAND span is NOT normalised, and for `BarAxis::X` it is
-            // genuinely inverted: a y Band's pixel range runs downward
-            // (`layout.rs` `y_range()` is `(bottom, top)`), so `band_width()` is
-            // negative and `band_hi < band_lo`. That is fine here —
-            // `Fill::NonZero` does not care about winding, and `CellRenderer`
-            // already emits the same shape — but it means `Rect::height()` and
-            // `Rect::contains()` would be wrong on this rect, so do not hand it
-            // to a consumer that reads either without normalising first.
             let band_lo = centre - band_width / 2.0;
             let band_hi = band_lo + band_width;
-            // The VALUE span, by contrast, IS ordered low-to-high, so a negative
-            // bar draws from its tip back to the baseline rather than inside out.
+            // Order the value span low-to-high so negative bars draw cleanly
+            // from tip to baseline (`inset_rect` orders both axes).
             let (val_lo, val_hi) = if tip < baseline {
                 (tip, baseline)
             } else {
@@ -1635,16 +1797,21 @@ impl MarkRenderer for BarRenderer {
             // selected counts — it is about to become the denominator behind a
             // part — and otherwise exactly as before. Identical to
             // `RectRenderer`'s choice, through the same two helpers.
-            let colour = if counts.is_some() {
-                remainder_ink(ink, i, highlight)
-            } else {
-                apply_highlight(ink, i, highlight)
+            let colour = opacity.apply(
+                if counts.is_some() {
+                    remainder_ink(ink, i, highlight)
+                } else {
+                    apply_highlight(ink, i, highlight)
+                },
+                i,
+            );
+            let whole = match self.axis {
+                BarAxis::Y => inset_rect(band_lo, val_lo, band_hi, val_hi, inset),
+                BarAxis::X => inset_rect(val_lo, band_lo, val_hi, band_hi, inset),
             };
-            let rect = match self.axis {
-                BarAxis::Y => Rect::new(band_lo, val_lo, band_hi, val_hi),
-                BarAxis::X => Rect::new(val_lo, band_lo, val_hi, band_hi),
-            };
-            scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &rect);
+            if let Some(rect) = whole {
+                scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &rect);
+            }
 
             // The selected part, overdrawn on the whole from the same baseline.
             // The bar itself did not move, so the part reads as a fraction of a
@@ -1652,12 +1819,32 @@ impl MarkRenderer for BarRenderer {
             let selected = counts.as_ref().and_then(|c| *c.get(i)?);
             let selected_edge = selected_fraction_of(counts.as_ref(), i, value).map(|fraction| {
                 let edge = selected_tip(baseline, tip, fraction);
-                let (lo, hi) = (baseline.min(edge), baseline.max(edge));
-                let part = match self.axis {
-                    BarAxis::Y => Rect::new(band_lo, lo, band_hi, hi),
-                    BarAxis::X => Rect::new(lo, band_lo, hi, band_hi),
-                };
-                scene.fill(Fill::NonZero, Affine::IDENTITY, ink, None, &part);
+                if let Some(whole_rect) = whole {
+                    let (lo, hi) = (baseline.min(edge), baseline.max(edge));
+                    let part = match self.axis {
+                        BarAxis::Y => {
+                            let y0 = lo.clamp(whole_rect.y0, whole_rect.y1);
+                            let y1 = hi.clamp(whole_rect.y0, whole_rect.y1);
+                            (y1 - y0 >= f64::EPSILON)
+                                .then(|| Rect::new(whole_rect.x0, y0, whole_rect.x1, y1))
+                        }
+                        BarAxis::X => {
+                            let x0 = lo.clamp(whole_rect.x0, whole_rect.x1);
+                            let x1 = hi.clamp(whole_rect.x0, whole_rect.x1);
+                            (x1 - x0 >= f64::EPSILON)
+                                .then(|| Rect::new(x0, whole_rect.y0, x1, whole_rect.y1))
+                        }
+                    };
+                    if let Some(part) = part {
+                        scene.fill(
+                            Fill::NonZero,
+                            Affine::IDENTITY,
+                            opacity.apply(ink, i),
+                            None,
+                            &part,
+                        );
+                    }
+                }
                 edge
             });
 
@@ -1697,7 +1884,7 @@ impl MarkRenderer for BarRenderer {
                     x,
                     y,
                     BAR_LABEL_SIZE,
-                    placed.colour,
+                    opacity.apply(placed.colour, i),
                     match self.axis {
                         // A vertical bar's label is centred across the band and
                         // sits at the tip; the anchor that runs along the value
@@ -1879,6 +2066,7 @@ impl MarkRenderer for LineRenderer {
             }
         }
 
+        let opacity = MarkOpacity::of(channel_map, batch);
         let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
         for (first_row, mut points) in series {
             // Sort along the position axis (pixel order matches data order
@@ -1920,6 +2108,7 @@ impl MarkRenderer for LineRenderer {
             } else {
                 constant_ink(channel_map, scales.ink())
             };
+            let colour = opacity.apply(colour, first_row);
             for window in points.windows(2) {
                 let line = Line::new(
                     kurbo::Point::new(window[0].0, window[0].1),
@@ -2037,8 +2226,9 @@ impl MarkRenderer for AreaRenderer {
         }
         path.close_path();
 
+        let opacity = MarkOpacity::of(channel_map, batch);
         let [r, g, b, a] = resolve_colour(scales, channel_map, batch, 0).components;
-        let colour = Color::new([r, g, b, a * AREA_FILL_ALPHA]);
+        let colour = opacity.apply_uniform(Color::new([r, g, b, a * AREA_FILL_ALPHA]));
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
     }
 
@@ -2200,6 +2390,8 @@ impl MarkRenderer for RectRenderer {
         let segment_totals = stacked
             .then(|| column_as_f64(batch, DENSITY_COUNT_COL))
             .flatten();
+        let inset = channel_map.inset().unwrap_or(0.0);
+        let opacity = MarkOpacity::of(channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let (xav, xbv, yav, ybv) = match (xa[i], xb[i], ya[i], yb[i]) {
@@ -2225,20 +2417,22 @@ impl MarkRenderer for RectRenderer {
                 continue;
             }
             // Skip degenerate (zero-area) rects — an empty bin or collapsed edge.
-            if (right - left) < f64::EPSILON || (bottom - top) < f64::EPSILON {
+            let Some(rect) = inset_rect(left, top, right, bottom, inset) else {
                 continue;
-            }
+            };
 
             let ink = resolve_colour(scales, channel_map, batch, i);
             // The whole bar. Deemphasised when this mark carries per-group
             // selected counts — it is about to become the denominator behind a
             // part — and otherwise exactly as before.
-            let colour = if counts.is_some() {
-                remainder_ink(ink, i, highlight)
-            } else {
-                apply_highlight(ink, i, highlight)
-            };
-            let rect = Rect::new(left, top, right, bottom);
+            let colour = opacity.apply(
+                if counts.is_some() {
+                    remainder_ink(ink, i, highlight)
+                } else {
+                    apply_highlight(ink, i, highlight)
+                },
+                i,
+            );
             scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &rect);
 
             // THE PART-OF-WHOLE READING. When the batch carries a per-group
@@ -2264,10 +2458,12 @@ impl MarkRenderer for RectRenderer {
                     };
                     total
                         .and_then(|t| selected_fraction_of(counts.as_ref(), i, t))
-                        .map(|f| {
+                        .and_then(|f| {
                             let base = y_scale.map_f64(yav);
                             let edge = selected_tip(base, y_scale.map_f64(ybv), f);
-                            Rect::new(left, base.min(edge), right, base.max(edge))
+                            let y0 = base.min(edge).clamp(rect.y0, rect.y1);
+                            let y1 = base.max(edge).clamp(rect.y0, rect.y1);
+                            (y1 - y0 >= f64::EPSILON).then(|| Rect::new(rect.x0, y0, rect.x1, y1))
                         })
                 }
                 RectKind::X => {
@@ -2277,16 +2473,24 @@ impl MarkRenderer for RectRenderer {
                     };
                     total
                         .and_then(|t| selected_fraction_of(counts.as_ref(), i, t))
-                        .map(|f| {
+                        .and_then(|f| {
                             let base = x_scale.map_f64(xav);
                             let edge = selected_tip(base, x_scale.map_f64(xbv), f);
-                            Rect::new(base.min(edge), top, base.max(edge), bottom)
+                            let x0 = base.min(edge).clamp(rect.x0, rect.x1);
+                            let x1 = base.max(edge).clamp(rect.x0, rect.x1);
+                            (x1 - x0 >= f64::EPSILON).then(|| Rect::new(x0, rect.y0, x1, rect.y1))
                         })
                 }
                 RectKind::Xy => None,
             };
             if let Some(part) = part {
-                scene.fill(Fill::NonZero, Affine::IDENTITY, ink, None, &part);
+                scene.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    opacity.apply(ink, i),
+                    None,
+                    &part,
+                );
             }
         }
     }
@@ -2409,7 +2613,8 @@ impl MarkRenderer for RuleRenderer {
         };
 
         let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
-        let colour = constant_ink(channel_map, scales.ink());
+        let opacity = MarkOpacity::of(channel_map, batch);
+        let colour = opacity.apply_uniform(constant_ink(channel_map, scales.ink()));
         for p in positions {
             let line = match self.axis {
                 RuleAxis::X => Line::new((p, span0), (p, span1)),
@@ -2472,6 +2677,10 @@ impl MarkRenderer for TextRenderer {
             Some(v) => v,
             None => return,
         };
+        let dx = channel_map.dx().unwrap_or(0.0);
+        let dy = channel_map.dy().unwrap_or(0.0);
+        let font_size = channel_map.font_size().unwrap_or(TEXT_MARK_SIZE);
+        let opacity = MarkOpacity::of(channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let label = match labels.get(i).and_then(|o| o.as_deref()) {
@@ -2494,14 +2703,16 @@ impl MarkRenderer for TextRenderer {
                 Some(p) => p,
                 None => continue,
             };
-            let colour =
-                apply_highlight(resolve_colour(scales, channel_map, batch, i), i, highlight);
+            let colour = opacity.apply(
+                apply_highlight(resolve_colour(scales, channel_map, batch, i), i, highlight),
+                i,
+            );
             draw_text(
                 scene,
                 label,
-                px,
-                py,
-                TEXT_MARK_SIZE,
+                px + dx,
+                py + dy,
+                font_size,
                 colour,
                 TextAnchor::Middle,
             );
@@ -2762,7 +2973,8 @@ impl MarkRenderer for Density1DRenderer {
         }
         path.close_path();
 
-        let colour = constant_ink(channel_map, scales.ink());
+        let opacity = MarkOpacity::of(channel_map, batch);
+        let colour = opacity.apply_uniform(constant_ink(channel_map, scales.ink()));
         scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
     }
 
@@ -3016,6 +3228,7 @@ impl MarkRenderer for Density2DRenderer {
         };
 
         let (rows, cols) = (grid.rows(), grid.cols());
+        let opacity = MarkOpacity::of(channel_map, batch);
         let radius = DOT_RADIUS.max(2.0);
         for r in 0..rows {
             for c in 0..cols {
@@ -3026,7 +3239,7 @@ impl MarkRenderer for Density2DRenderer {
                 let px = x_scale.map_f64(grid.x_centres[c]);
                 let py = y_scale.map_f64(grid.y_centres[r]);
                 let [cr, cg, cb, _ca] = scales.ink().mark_default.components;
-                let colour = Color::new([cr, cg, cb, normalised as f32]);
+                let colour = opacity.apply_uniform(Color::new([cr, cg, cb, normalised as f32]));
                 let circle = Circle::new((px, py), radius);
                 scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &circle);
             }
@@ -3157,6 +3370,7 @@ impl MarkRenderer for RasterRenderer {
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
+        let opacity = MarkOpacity::of(channel_map, batch);
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(count)) = (x_vals[i], y_vals[i], count_vals[i]) else {
                 continue;
@@ -3193,6 +3407,7 @@ impl MarkRenderer for RasterRenderer {
                     Color::new([cr, cg, cb, t])
                 }
             };
+            let colour = opacity.apply(colour, i);
             let cell = kurbo::Rect::new(left, top, right, bottom);
             scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &cell);
         }
@@ -3330,6 +3545,7 @@ impl MarkRenderer for HeatmapRenderer {
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
+        let opacity = MarkOpacity::of(channel_map, batch);
         let (rows, cols) = (grid.rows(), grid.cols());
         for r in 0..rows {
             for c in 0..cols {
@@ -3358,6 +3574,7 @@ impl MarkRenderer for HeatmapRenderer {
                         Color::new([cr, cg, cb, t])
                     }
                 };
+                let colour = opacity.apply_uniform(colour);
                 let cell = kurbo::Rect::new(left, top, right, bottom);
                 scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &cell);
             }
@@ -3499,6 +3716,9 @@ impl MarkRenderer for CellRenderer {
             _ => None,
         };
 
+        let inset = channel_map.inset().unwrap_or(0.0);
+        let opacity = MarkOpacity::of(channel_map, batch);
+
         for i in 0..batch.num_rows() {
             let (Some(xc), Some(yc)) = (x_strs[i].as_deref(), y_strs[i].as_deref()) else {
                 continue;
@@ -3514,7 +3734,16 @@ impl MarkRenderer for CellRenderer {
                 (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                 _ => resolve_colour(scales, channel_map, batch, i),
             };
-            let cell = kurbo::Rect::new(cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0);
+            let colour = opacity.apply(colour, i);
+            let Some(cell) = inset_rect(
+                cx - bw / 2.0,
+                cy - bh / 2.0,
+                cx + bw / 2.0,
+                cy + bh / 2.0,
+                inset,
+            ) else {
+                continue;
+            };
             scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &cell);
         }
     }
@@ -3630,7 +3859,8 @@ impl MarkRenderer for ContourRenderer {
             self.thresholds.unwrap_or(DEFAULT_CONTOUR_LEVELS),
         );
         let stroke = kurbo::Stroke::new(LINE_STROKE_WIDTH);
-        let colour = constant_ink(channel_map, scales.ink());
+        let opacity = MarkOpacity::of(channel_map, batch);
+        let colour = opacity.apply_uniform(constant_ink(channel_map, scales.ink()));
         for level in levels {
             let lines = crate::contour::contour_polylines(
                 &grid.density,
@@ -3751,6 +3981,7 @@ impl MarkRenderer for HexbinRenderer {
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
+        let opacity = MarkOpacity::of(channel_map, batch);
 
         for i in 0..batch.num_rows() {
             let (Some(cx), Some(cy), Some(dx), Some(dy)) =
@@ -3809,6 +4040,7 @@ impl MarkRenderer for HexbinRenderer {
                 (_, None) if fill_vals.is_some() => scales.ink().null,
                 _ => scales.ink().mark_default,
             };
+            let colour = opacity.apply(colour, i);
             scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
         }
     }
@@ -4250,8 +4482,8 @@ impl MarkRenderer for HexgridRenderer {
     fn render(
         &self,
         scene: &mut Scene,
-        _batch: &RecordBatch,
-        _channel_map: &ChannelMap,
+        batch: &RecordBatch,
+        channel_map: &ChannelMap,
         scales: &ScaleSet,
         _highlight: Option<&HighlightState>,
     ) {
@@ -4260,7 +4492,8 @@ impl MarkRenderer for HexgridRenderer {
             return;
         };
         let stroke = kurbo::Stroke::new(HEXGRID_STROKE_WIDTH);
-        let colour = scales.ink().hexgrid_stroke;
+        let opacity = MarkOpacity::of(channel_map, batch);
+        let colour = opacity.apply_uniform(scales.ink().hexgrid_stroke);
 
         if let Some(lat) = self.sibling_lattice(x_scale, y_scale, scales.hex_lattice()) {
             // Sibling hexbin: draw the mesh in DATA units and map through the
@@ -4536,6 +4769,7 @@ impl RegressionRenderer {
         };
 
         const SAMPLES: usize = 32;
+        let opacity = MarkOpacity::of(channel_map, batch);
 
         // Stroke colour resolution: one row per group (if any), else default.
         for row in 0..batch.num_rows() {
@@ -4570,7 +4804,8 @@ impl RegressionRenderer {
             };
             let s = s_sq.max(0.0).sqrt();
 
-            let colour = resolve_stroke_colour(scales, channel_map, batch, row);
+            let base_colour = resolve_stroke_colour(scales, channel_map, batch, row);
+            let colour = opacity.apply(base_colour, row);
 
             // Sample CI band points.
             let mut upper: Vec<(f64, f64)> = Vec::with_capacity(SAMPLES);
@@ -4609,8 +4844,8 @@ impl RegressionRenderer {
                 }
                 band.close_path();
 
-                let [cr, cg, cb, _] = colour.components;
-                let band_colour = Color::new([cr, cg, cb, BAND_ALPHA]);
+                let [cr, cg, cb, _] = base_colour.components;
+                let band_colour = opacity.apply(Color::new([cr, cg, cb, BAND_ALPHA]), row);
                 scene.fill(Fill::NonZero, Affine::IDENTITY, band_colour, None, &band);
 
                 // …and, when the interval it draws was computed from rows the
@@ -5846,6 +6081,7 @@ impl MarkRenderer for GeoRenderer {
             _ => None,
         };
         let stroke = kurbo::Stroke::new(channel_map.stroke_width().unwrap_or(GEO_STROKE_WIDTH));
+        let opacity = MarkOpacity::of(channel_map, batch);
 
         for (row, geom) in geoms.iter().enumerate() {
             let Some(path) = geom
@@ -5863,15 +6099,22 @@ impl MarkRenderer for GeoRenderer {
                     (Some(_), None) if fill_vals.is_some() => scales.ink().null,
                     _ => resolve_colour(scales, channel_map, batch, row),
                 };
+                let colour = opacity.apply(colour, row);
                 scene.fill(Fill::NonZero, Affine::IDENTITY, colour, None, &path);
                 if let Some(outline) = outline {
-                    scene.stroke(&stroke, Affine::IDENTITY, outline, None, &path);
+                    scene.stroke(
+                        &stroke,
+                        Affine::IDENTITY,
+                        opacity.apply(outline, row),
+                        None,
+                        &path,
+                    );
                 }
             } else {
                 scene.stroke(
                     &stroke,
                     Affine::IDENTITY,
-                    outline.unwrap_or(scales.ink().geo_stroke),
+                    opacity.apply(outline.unwrap_or(scales.ink().geo_stroke), row),
                     None,
                     &path,
                 );
