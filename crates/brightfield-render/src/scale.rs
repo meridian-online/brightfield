@@ -62,16 +62,25 @@ pub(crate) fn date32_to_micros(days: i32) -> Option<i64> {
     i64::from(days).checked_mul(brightfield_spec::date_format::DAY_US)
 }
 
-/// The ISO spellings of a set of day numbers, in time order.
-///
-/// The order a `DATE` band lays its days out in: by day number, so it holds for
-/// negative years too (`a_date_band_sorts_by_day_not_by_spelling`), whatever
-/// order the rows arrive in. A day with no calendar date behind it is skipped.
-fn sorted_day_categories(days: std::collections::BTreeSet<i32>) -> Vec<String> {
-    let days = arrow::array::Date32Array::from(days.into_iter().collect::<Vec<_>>());
+/// The ISO spellings of `days` in first-seen order, one per distinct day.
+/// A day with no calendar date behind it is skipped.
+fn distinct_day_categories(days: Vec<i32>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let unique: Vec<i32> = days.into_iter().filter(|d| seen.insert(*d)).collect();
+    let days = arrow::array::Date32Array::from(unique);
     (0..days.len())
         .filter_map(|i| days.value_as_date(i).map(|d| d.to_string()))
         .collect()
+}
+
+/// The ISO spellings of a set of day numbers, in time order.
+///
+/// The order a `DATE` band lays its days out in when no lifted `sort:` orders
+/// it: by day number, so it holds for negative years too
+/// (`a_date_band_sorts_by_day_not_by_spelling`), whatever order the rows arrive
+/// in. A day with no calendar date behind it is skipped.
+fn sorted_day_categories(days: std::collections::BTreeSet<i32>) -> Vec<String> {
+    distinct_day_categories(days.into_iter().collect())
 }
 
 /// A single scale mapping a data domain to a pixel range.
@@ -2709,6 +2718,7 @@ pub fn infer_scales_in(
             *channel,
             ink,
             channel_map.wants_band(*channel),
+            channel_map.keeps_band_order(*channel),
         );
         if let Some(s) = scale {
             set.insert(
@@ -2729,8 +2739,11 @@ pub fn infer_scales_in(
 /// all batches and produces a single scale spanning the combined range:
 /// - Linear: min(all_mins), max(all_maxes)
 /// - Band: set union of categories, preserving insertion order, then days in
-///   time order and numbers in ascending order ahead of the rest. A number
-///   column takes a band when any mark on the plot draws that channel as bands
+///   time order and numbers in ascending order ahead of the rest, unless a
+///   layer carries a lifted `sort:` on that channel
+///   ([`ChannelMap::keeps_band_order`]), in which case its row order comes
+///   first ahead of any unsorted layers' values. A number column takes a band
+///   when any mark on the plot draws that channel as bands
 ///   ([`ChannelMap::wants_band`]), and the line beside a bar shares it
 ///   (`layers_on_one_number_band_merge_in_ascending_order_and_a_line_joins_the_band`).
 /// - Colour: set union of categories, then [`order_categories`]
@@ -2785,9 +2798,15 @@ pub fn infer_scales_multi_in(
                     Err(_) => continue,
                 };
                 let col = batch.column(col_idx);
-                if let Some(s) =
-                    infer_channel_scale(col.as_ref(), range_start, range_end, *channel, ink, band)
-                {
+                if let Some(s) = infer_channel_scale(
+                    col.as_ref(),
+                    range_start,
+                    range_end,
+                    *channel,
+                    ink,
+                    band,
+                    cm.keeps_band_order(*channel),
+                ) {
                     scales_for_channel.push(s);
                 }
             }
@@ -2795,11 +2814,13 @@ pub fn infer_scales_multi_in(
 
         if let Some(mut merged) = union_scales(&scales_for_channel, range_start, range_end) {
             // Layers on one `DATE` axis each bring their own days, and the
-            // union appends the unseen ones; the merged band is re-laid in time
-            // order, the days of any other column following in the order the
-            // union found them.
+            // union appends the unseen ones; layers carrying a lifted `sort:`
+            // keep their query row order ahead of any unsorted layers' days
+            // (which stay in time order), and any other column's categories
+            // follow in the order the union found them.
             if let Scale::Band { categories, .. } = &mut merged {
-                let mut days = std::collections::BTreeSet::new();
+                let mut ordered_days: Vec<i32> = Vec::new();
+                let mut unsorted_days = std::collections::BTreeSet::new();
                 for (batch, cm) in entries {
                     let Some(name) = cm.get(*channel) else {
                         continue;
@@ -2812,11 +2833,16 @@ pub fn infer_scales_multi_in(
                         .as_any()
                         .downcast_ref::<arrow::array::Date32Array>()
                     {
-                        days.extend(arr.iter().flatten());
+                        if cm.keeps_band_order(*channel) {
+                            ordered_days.extend(arr.iter().flatten());
+                        } else {
+                            unsorted_days.extend(arr.iter().flatten());
+                        }
                     }
                 }
-                if !days.is_empty() {
-                    let dated = sorted_day_categories(days);
+                if !ordered_days.is_empty() || !unsorted_days.is_empty() {
+                    ordered_days.extend(unsorted_days);
+                    let dated = distinct_day_categories(ordered_days);
                     let rest: Vec<String> = categories
                         .iter()
                         .filter(|c| !dated.contains(c))
@@ -2824,10 +2850,11 @@ pub fn infer_scales_multi_in(
                         .collect();
                     *categories = dated.into_iter().chain(rest).collect();
                 }
-                // Layers on one band over numbers each bring their own, and
-                // the union appends the unseen ones; the merged band is re-laid
-                // in ascending order the same way.
-                let mut numbers: Vec<(f64, String)> = Vec::new();
+                // Layers on one band over numbers follow the same rule: layers
+                // carrying a lifted `sort:` keep their query row order first,
+                // and unsorted layers' numbers follow in ascending value order.
+                let mut ordered_numbers: Vec<(f64, String)> = Vec::new();
+                let mut unsorted_numbers: Vec<(f64, String)> = Vec::new();
                 for (batch, cm) in entries.iter().filter(|_| band) {
                     let Some(name) = cm.get(*channel) else {
                         continue;
@@ -2835,15 +2862,22 @@ pub fn infer_scales_multi_in(
                     let Ok(idx) = batch.schema().index_of(name) else {
                         continue;
                     };
-                    numbers.extend(number_categories(batch.column(idx).as_ref()));
+                    let nums = number_categories(batch.column(idx).as_ref());
+                    if cm.keeps_band_order(*channel) {
+                        ordered_numbers.extend(nums);
+                    } else {
+                        unsorted_numbers.extend(nums);
+                    }
                 }
-                if !numbers.is_empty() {
+                if !ordered_numbers.is_empty() || !unsorted_numbers.is_empty() {
+                    unsorted_numbers.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    ordered_numbers.extend(unsorted_numbers);
                     // Every label a number was written with, the ones a
                     // second spelling of an earlier value lost included: none
                     // of them is a category of another kind.
                     let numbered: std::collections::HashSet<String> =
-                        numbers.iter().map(|(_, l)| l.clone()).collect();
-                    let ordered = sorted_number_categories(numbers);
+                        ordered_numbers.iter().map(|(_, l)| l.clone()).collect();
+                    let ordered = row_order_number_categories(ordered_numbers);
                     let seen: std::collections::HashSet<&String> = numbered.iter().collect();
                     let rest: Vec<String> = categories
                         .iter()
@@ -3378,15 +3412,17 @@ pub(crate) fn decimal_twin_batch() -> RecordBatch {
 }
 
 /// [`infer_column_scale`], or, when `band` is set and the column holds dates
-/// or numbers, a band over its distinct values in ascending order.
+/// or numbers, a band over its distinct values: in ascending order unless
+/// `keep_band_order` is set (a lifted `sort:`), which keeps the column's
+/// first-seen row order.
 ///
 /// `band` is [`ChannelMap::wants_band`]: a bar's band axis or a cell's axes,
 /// where Observable Plot takes a date or number column's values as ordinal
-/// categories rather than as positions on a continuous axis. A date band is
-/// sorted by day number and named by its ISO spelling; each number category is
-/// named as `crate::mark::column_as_labels` writes the number, so `3` and not
-/// `3.0`, and the marks look their rows up by the same spelling. A timestamp
-/// keeps its time scale.
+/// categories rather than as positions on a continuous axis. An unsorted date
+/// band is sorted by day number and named by its ISO spelling; each number
+/// category is named as `crate::mark::column_as_labels` writes the number, so
+/// `3` and not `3.0`, and the marks look their rows up by the same spelling. A
+/// timestamp keeps its time scale.
 fn infer_channel_scale(
     col: &dyn Array,
     range_start: f64,
@@ -3394,13 +3430,18 @@ fn infer_channel_scale(
     channel: Channel,
     ink: ChartInk,
     band: bool,
+    keep_band_order: bool,
 ) -> Option<Scale> {
     if band && !matches!(col.data_type(), DataType::Timestamp(..)) {
         if let DataType::Date32 = col.data_type() {
             let arr = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
-            // Sorted by day number rather than by spelling: an ISO string
-            // sorts in time order only for years 0000 to 9999.
-            let categories = sorted_day_categories(arr.iter().flatten().collect());
+            // Unsorted date bands sort by day number rather than by spelling:
+            // an ISO string sorts in time order only for years 0000 to 9999.
+            let categories = if keep_band_order {
+                distinct_day_categories(arr.iter().flatten().collect())
+            } else {
+                sorted_day_categories(arr.iter().flatten().collect())
+            };
             return Some(Scale::Band {
                 categories,
                 range_start,
@@ -3410,8 +3451,13 @@ fn infer_channel_scale(
         }
         let numbers = number_categories(col);
         if !numbers.is_empty() {
+            let categories = if keep_band_order {
+                row_order_number_categories(numbers)
+            } else {
+                sorted_number_categories(numbers)
+            };
             return Some(Scale::Band {
-                categories: sorted_number_categories(numbers),
+                categories,
                 range_start,
                 range_end,
                 padding: 0.1,
@@ -3440,6 +3486,27 @@ fn number_categories(col: &dyn Array) -> Vec<(f64, String)> {
         .collect()
 }
 
+/// The labels of `numbers` in first-seen row order, one per distinct numeric
+/// value: where two labels name one value (an `INTEGER` 3 and a `DECIMAL` 3.0,
+/// `-0.0` and `0.0`), the first met names its band, and the marks find that
+/// band by value (`crate::mark` reads a number band through
+/// `band_categories_by_value`), so two layers land in the one slot.
+fn row_order_number_categories(numbers: Vec<(f64, String)>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for (value, label) in numbers {
+        let key = if value == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            value.to_bits()
+        };
+        if seen.insert(key) {
+            out.push(label);
+        }
+    }
+    out
+}
+
 /// The labels of `numbers` in ascending order of value, one per value: where
 /// two labels name one value (an `INTEGER` 3 and a `DECIMAL` 3.0, a `3.50` and
 /// a `3.5`), the first met names its band, and the marks find that band by the
@@ -3448,16 +3515,7 @@ fn number_categories(col: &dyn Array) -> Vec<(f64, String)> {
 /// (`layers_at_two_number_types_share_one_band_per_value`).
 fn sorted_number_categories(mut numbers: Vec<(f64, String)>) -> Vec<String> {
     numbers.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out: Vec<String> = Vec::new();
-    let mut last: Option<f64> = None;
-    for (value, label) in numbers {
-        if last == Some(value) {
-            continue;
-        }
-        last = Some(value);
-        out.push(label);
-    }
-    out
+    row_order_number_categories(numbers)
 }
 
 fn infer_column_scale(
@@ -4093,6 +4151,169 @@ mod tests {
         );
         assert_eq!(categories[3], "2022-01-08");
         assert_eq!(categories[4], "+10000-01-01", "{categories:?}");
+    }
+
+    #[test]
+    fn ranked_bars_over_bigint_category_keep_query_row_order() {
+        use brightfield_spec::ast::{AggregateFunc, Mark, SpecValue, ValueOrParamRef};
+        use brightfield_spec::vocab::{ImplStatus, MarkKind};
+
+        // Rows in descending count order: 1000 (count 4), 500 (count 3),
+        // 999 (count 2), 2024 (count 1). Value order would be 500, 999, 1000, 2024.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("code", DataType::Int64, false),
+            Field::new("__bf_count", DataType::Int64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(arrow::array::Int64Array::from(vec![
+                    1000_i64, 500, 999, 2024,
+                ])),
+                Arc::new(arrow::array::Int64Array::from(vec![4_i64, 3, 2, 1])),
+            ],
+        )
+        .unwrap();
+
+        let mut options = indexmap::IndexMap::new();
+        options.insert(
+            "x".to_string(),
+            ValueOrParamRef::Value(SpecValue::Aggregate {
+                func: AggregateFunc::Count,
+                column: None,
+            }),
+        );
+        options.insert(
+            "y".to_string(),
+            ValueOrParamRef::Value(SpecValue::String("code".to_string())),
+        );
+        let unsorted_mark = Mark {
+            kind: MarkKind::BarX,
+            status: ImplStatus::Implemented,
+            data: None,
+            options: options.clone(),
+        };
+        let unsorted_cm = ChannelMap::from_mark(&unsorted_mark);
+
+        options.insert(
+            "sort".to_string(),
+            ValueOrParamRef::Value(SpecValue::Sort {
+                channel: "y".to_string(),
+                by: "x".to_string(),
+                descending: true,
+                limit: None,
+            }),
+        );
+        let sorted_mark = Mark {
+            kind: MarkKind::BarX,
+            status: ImplStatus::Implemented,
+            data: None,
+            options,
+        };
+        let sorted_cm = ChannelMap::from_mark(&sorted_mark);
+
+        // Unsorted control draws in ascending numeric value order.
+        let unsorted_single = infer_scales(&batch, &unsorted_cm, (0.0, 200.0), (200.0, 0.0));
+        let Some(Scale::Band { categories, .. }) = unsorted_single.get(Channel::Y) else {
+            panic!("unsorted barX y is a band");
+        };
+        assert_eq!(categories, &["500", "999", "1000", "2024"]);
+
+        let unsorted_multi =
+            infer_scales_multi(&[(&batch, &unsorted_cm)], (0.0, 200.0), (200.0, 0.0));
+        let Some(Scale::Band { categories, .. }) = unsorted_multi.get(Channel::Y) else {
+            panic!("unsorted multi barX y is a band");
+        };
+        assert_eq!(categories, &["500", "999", "1000", "2024"]);
+
+        // With lifted `sort: { y: -x }`, both single and multi inference keep row order.
+        let sorted_single = infer_scales(&batch, &sorted_cm, (0.0, 200.0), (200.0, 0.0));
+        let Some(Scale::Band { categories, .. }) = sorted_single.get(Channel::Y) else {
+            panic!("sorted barX y is a band");
+        };
+        assert_eq!(categories, &["1000", "500", "999", "2024"]);
+
+        let sorted_multi = infer_scales_multi(&[(&batch, &sorted_cm)], (0.0, 200.0), (200.0, 0.0));
+        let Some(Scale::Band { categories, .. }) = sorted_multi.get(Channel::Y) else {
+            panic!("sorted multi barX y is a band");
+        };
+        assert_eq!(categories, &["1000", "500", "999", "2024"]);
+    }
+
+    #[test]
+    fn sorted_number_and_date_bands_keep_row_order_and_deduplicate_across_layers() {
+        // Double band with duplicate values (including -0.0 and 0.0) keeps first-seen row order.
+        let floats = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new("m", DataType::Float64, false)])),
+            vec![Arc::new(Float64Array::from(vec![
+                10.0, -0.0, 2.5, 0.0, 10.0, -1.0,
+            ]))],
+        )
+        .unwrap();
+        let mut sorted_cm = ChannelMap::new();
+        sorted_cm.insert(Channel::X, "m".to_string());
+        sorted_cm.set_keeps_band_order(Channel::X);
+        let scales = infer_scales(&floats, &sorted_cm, (0.0, 100.0), (0.0, 100.0));
+        let Some(Scale::Band { categories, .. }) = scales.get(Channel::X) else {
+            panic!("sorted double band");
+        };
+        assert_eq!(categories, &["10", "0", "2.5", "-1"]);
+
+        // Multi-layer merge: sorted bar over Int64 + unsorted layer over Decimal128.
+        // Regardless of layer order, the sorted bar's row order comes first, equal
+        // values (`3` and `3.0`) share one slot, and unseen values follow ascending.
+        let bars = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new("m", DataType::Int64, false)])),
+            vec![Arc::new(arrow::array::Int64Array::from(vec![30_i64, 3]))],
+        )
+        .unwrap();
+        let overlay = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![Field::new(
+                "m",
+                DataType::Decimal128(4, 1),
+                false,
+            )])),
+            vec![Arc::new(
+                arrow::array::Decimal128Array::from(vec![200_i128, 30, 50])
+                    .with_precision_and_scale(4, 1)
+                    .unwrap(),
+            )],
+        )
+        .unwrap();
+        let mut bar_cm = ChannelMap::new();
+        bar_cm.insert(Channel::X, "m".to_string());
+        bar_cm.set_keeps_band_order(Channel::X);
+        let mut overlay_cm = ChannelMap::new();
+        overlay_cm.insert(Channel::X, "m".to_string());
+
+        for entries in [
+            [(&bars, &bar_cm), (&overlay, &overlay_cm)],
+            [(&overlay, &overlay_cm), (&bars, &bar_cm)],
+        ] {
+            let merged = infer_scales_multi(&entries, (0.0, 100.0), (0.0, 100.0));
+            let Some(Scale::Band { categories, .. }) = merged.get(Channel::X) else {
+                panic!("merged sorted band");
+            };
+            assert_eq!(categories, &["30", "3", "5.0", "20.0"]);
+        }
+
+        // Date band with lifted sort keeps row order instead of re-sorting by day.
+        let days = date_batch(vec![19060, 19000, 19031, 19000]);
+        let mut date_cm = ChannelMap::new();
+        date_cm.insert(Channel::X, "d".to_string());
+        date_cm.insert(Channel::Y, "v".to_string());
+        date_cm.set_keeps_band_order(Channel::X);
+        let single_dates = infer_scales(&days, &date_cm, (0.0, 100.0), (0.0, 100.0));
+        let Some(Scale::Band { categories, .. }) = single_dates.get(Channel::X) else {
+            panic!("sorted date band");
+        };
+        assert_eq!(categories, &["2022-03-09", "2022-01-08", "2022-02-08"]);
+
+        let multi_dates = infer_scales_multi(&[(&days, &date_cm)], (0.0, 100.0), (0.0, 100.0));
+        let Some(Scale::Band { categories, .. }) = multi_dates.get(Channel::X) else {
+            panic!("sorted multi date band");
+        };
+        assert_eq!(categories, &["2022-03-09", "2022-01-08", "2022-02-08"]);
     }
 
     #[test]
