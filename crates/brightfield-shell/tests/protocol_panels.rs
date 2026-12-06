@@ -457,11 +457,19 @@ fn only_yaml_files_in_panels_are_tiles() {
     std::fs::write(panels_dir.join(".hidden.yaml"), &extra).unwrap();
     std::fs::create_dir_all(panels_dir.join("sub")).unwrap();
     std::fs::write(panels_dir.join("sub/y.yaml"), &extra).unwrap();
+    std::fs::create_dir_all(fixture.dir.join("charts")).unwrap();
+    std::fs::write(fixture.dir.join("charts/saved.yaml"), &extra).unwrap();
+    std::fs::create_dir_all(fixture.dir.join("dashboards")).unwrap();
+    std::fs::write(fixture.dir.join("dashboards/saved.yaml"), &extra).unwrap();
     let panels = loaded(&fixture.dir);
 
     let files: Vec<PathBuf> = panels.tiles.iter().map(|t| t.file.clone()).collect();
     let (_, checked) = arc::spec::check_charts(&fixture.dir).unwrap();
-    let named: Vec<PathBuf> = checked.into_iter().map(|(path, _)| path).collect();
+    let named: Vec<PathBuf> = checked
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("panels"))
+        .map(|(path, _)| path)
+        .collect();
     assert_eq!(files, named);
     // arc's check reads a dotfile with a `.yaml` extension as a panel, and its
     // report lists it, so it is a tile here too; the `.yml` file and the one in

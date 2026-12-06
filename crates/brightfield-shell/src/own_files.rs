@@ -129,7 +129,7 @@ fn write_of(parent: &Path, named: &Path, sources: SourceSet) -> Result<OwnProtoc
     let written = (|| -> Result<(), String> {
         let models = dir.join("models");
         std::fs::create_dir(&models).map_err(|e| format!("{}: {e}", models.display()))?;
-        let proto_name = protocol_name(&name);
+        let proto_name = crate::one_step::protocol_name(&name);
         let mut manifest = format!("name: {proto_name}\nengine: duckdb\nsteps:\n");
         for table in &sources.tables {
             let step = load_step(&table.name);
@@ -211,7 +211,7 @@ pub fn create_empty(parent: &Path) -> Result<OwnProtocol, String> {
         let models = dir.join("models");
         std::fs::create_dir(&models).map_err(|e| format!("{}: {e}", models.display()))?;
         let path = dir.join("arcform.yaml");
-        let proto_name = protocol_name(&name);
+        let proto_name = crate::one_step::protocol_name(&name);
         std::fs::write(
             &path,
             format!("name: {proto_name}\nengine: duckdb\nsteps: []\n"),
@@ -1999,24 +1999,6 @@ fn reader_named(name: &str) -> Option<Reader> {
     ]
     .into_iter()
     .find(|r| reader_name(*r) == name)
-}
-
-/// Normalise a folder or stem name to an arcform Protocol name (`[a-z][a-z0-9_]*`).
-fn protocol_name(name: &str) -> String {
-    let mut out: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if !out.starts_with(|c: char| c.is_ascii_lowercase()) {
-        out.insert_str(0, "p_");
-    }
-    out
 }
 
 /// The opened path's stem, kept to characters a folder name and an arc Protocol name are safe

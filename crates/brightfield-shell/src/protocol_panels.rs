@@ -410,6 +410,7 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
 
     let tiles = checked
         .into_iter()
+        .filter(|(file, _)| file.starts_with(PANELS_DIR))
         .map(|(file, mut findings)| {
             findings.retain(|finding| !is_css_variable_colour(finding));
             let source = std::fs::read_to_string(dir.join(&file)).unwrap_or_default();
