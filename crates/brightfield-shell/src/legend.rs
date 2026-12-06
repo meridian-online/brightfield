@@ -45,7 +45,9 @@ use brightfield_render::channel::Channel;
 use brightfield_render::scale::{ramp_at, Scale, ScaleSet};
 use brightfield_spec::ast::{Component, LegendNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::{colour_legend_covers, plot_at_path};
-use brightfield_spec::layout::{below_legends_with, collect_legend_nodes, AxisTitle, Rect};
+use brightfield_spec::layout::{
+    below_legends_with, collect_legend_nodes, resolve_colour_label, AxisTitle, Rect,
+};
 use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::Spec;
 use meridian_design::{control, semantic, spacing, typography};
@@ -386,7 +388,7 @@ pub(crate) fn declare_legends(
         plot.legend_declared =
             colour_legend_covers(spec, &plot.path) || (unnamed_standalone && is_sole);
         plot.legend_below = below_entry.map(|b| b.rect);
-        plot.legend_label = governing_colour_legend(
+        let from_legend = governing_colour_legend(
             spec,
             &plot.path,
             below_entry.map(|b| b.legend_path.as_str()),
@@ -394,6 +396,12 @@ pub(crate) fn declare_legends(
             is_sole,
         )
         .map_or(AxisTitle::Derive, legend_label_of);
+        plot.legend_label = match from_legend {
+            AxisTitle::Derive => {
+                plot_at_path(spec, &plot.path).map_or(AxisTitle::Derive, resolve_colour_label)
+            }
+            explicit => explicit,
+        };
     }
 }
 
@@ -641,15 +649,16 @@ const DENSITY_NAME: &str = "density";
 /// The name the legend over `plot`'s fill carries over its ramp or its swatches.
 ///
 /// An explicit `label:` on the plot's `legend: color` takes precedence (and
-/// `label: null` or `label: ""` suppresses the name). Otherwise a fill that is
-/// a column is named for the column, and a fill the transform produced has no
-/// column of the author's to name, so it is named for the transform: `density`
-/// for a heatmap, and `count` for a hexbin coloured by `fill: { count: }`, a
-/// raster, or any other mark whose fill is the count. A raster and a heatmap
-/// set no fill channel and colour by their bins all the same, so a plot with
-/// none is named for them. The first such mark in draw order gives the word.
-/// `None` when the label is suppressed or neither a column nor a transform
-/// names it.
+/// `label: null` or `label: ""` suppresses the name); otherwise the plot's own
+/// `colorLabel` attribute applies (`colorLabel: null` or `colorLabel: ""`
+/// suppresses the name). Otherwise a fill that is a column is named for the
+/// column, and a fill the transform produced has no column of the author's to
+/// name, so it is named for the transform: `density` for a heatmap, and `count`
+/// for a hexbin coloured by `fill: { count: }`, a raster, or any other mark
+/// whose fill is the count. A raster and a heatmap set no fill channel and
+/// colour by their bins all the same, so a plot with none is named for them.
+/// The first such mark in draw order gives the word. `None` when the label is
+/// suppressed or neither a column nor a transform names it.
 #[must_use]
 pub fn legend_name(plot: &PlotHandle) -> Option<&str> {
     match &plot.legend_label {

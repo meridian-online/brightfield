@@ -363,3 +363,176 @@ height: 300
         );
     }
 }
+
+#[test]
+fn color_label_draws_on_right_and_below_legends_and_respects_precedence() {
+    // 1. Plot-level `colorLabel` overrides a hexbin count legend's derived
+    //    `count` heading and sizes the right band for it.
+    let hex_right = "\
+data:
+  t:
+    - { x: 0, y: 0 }
+    - { x: 25, y: 25 }
+    - { x: 25, y: 25 }
+plot:
+  - mark: hexbin
+    data: { from: t }
+    x: x
+    y: y
+    fill: { count: }
+    binWidth: 14
+  - legend: color
+colorLabel: quakes / hex
+width: 500
+height: 300
+";
+    let composed = compose_spec_str(hex_right, None).expect("compose hexbin colorLabel");
+    assert_eq!(legend_name(&composed.plots[0]), Some("quakes / hex"));
+    let texts = paint_right_legend_texts(&composed);
+    assert_eq!(
+        texts[0].0, "quakes / hex",
+        "right legend draws plot colorLabel instead of derived `count`"
+    );
+    let legend = LegendSpec::of_plot(&composed.plots[0]).expect("legend");
+    let expected_band = f64::from(right_band_width_of(&legend, Some("quakes / hex")));
+    assert!(
+        (composed.plots[0].rect.width + expected_band - 500.0).abs() < 1e-3,
+        "right band sized for colorLabel: plot width = {}, expected band = {expected_band}",
+        composed.plots[0].rect.width
+    );
+
+    // 2. Plot-level `colorLabel` flows to a standalone legend placed below the
+    //    plot via `for:`.
+    let below = "\
+data:
+  t:
+    - { x: 1, y: 1, v: 10.0 }
+    - { x: 2, y: 2, v: 90.0 }
+vconcat:
+  - name: chart
+    plot:
+      - mark: dot
+        data: { from: t }
+        x: x
+        y: y
+        fill: v
+    colorLabel: shot value
+    width: 500
+    height: 300
+  - legend: color
+    for: chart
+";
+    let composed = compose_spec_str(below, None).expect("compose below colorLabel");
+    assert_eq!(legend_name(&composed.plots[0]), Some("shot value"));
+    let texts = paint_below_legend_texts(&composed);
+    assert_eq!(
+        texts[0].0, "shot value",
+        "below legend draws plot colorLabel"
+    );
+
+    // 3. `colorLabel: null` and `colorLabel: ""` suppress the legend heading.
+    for suppressed in ["colorLabel: null", "colorLabel: \"\""] {
+        let spec = format!(
+            "\
+data:
+  t:
+    - {{ x: 1, y: 1, v: 10.0 }}
+    - {{ x: 2, y: 2, v: 90.0 }}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: x
+    y: y
+    fill: v
+  - legend: color
+{suppressed}
+width: 500
+height: 300
+"
+        );
+        let composed = compose_spec_str(&spec, None).expect("compose suppressed colorLabel");
+        assert_eq!(
+            legend_name(&composed.plots[0]),
+            None,
+            "{suppressed} suppresses legend heading"
+        );
+        let texts = paint_right_legend_texts(&composed);
+        assert!(
+            texts.iter().all(|(text, _)| text != "v"),
+            "{suppressed} must not draw derived column name: {texts:?}"
+        );
+    }
+
+    // 4. Explicit `label:` on `legend: color` takes precedence over
+    //    plot-level `colorLabel` — both string override and `null` suppression.
+    let override_precedence = "\
+data:
+  t:
+    - { x: 1, y: 1, v: 10.0 }
+    - { x: 2, y: 2, v: 90.0 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: x
+    y: y
+    fill: v
+  - legend: color
+    label: from legend
+colorLabel: from plot
+width: 500
+height: 300
+";
+    let composed = compose_spec_str(override_precedence, None).expect("compose precedence");
+    assert_eq!(legend_name(&composed.plots[0]), Some("from legend"));
+    assert_eq!(paint_right_legend_texts(&composed)[0].0, "from legend");
+
+    let suppress_precedence = "\
+data:
+  t:
+    - { x: 1, y: 1, v: 10.0 }
+    - { x: 2, y: 2, v: 90.0 }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: x
+    y: y
+    fill: v
+  - legend: color
+    label: null
+colorLabel: from plot
+width: 500
+height: 300
+";
+    let composed =
+        compose_spec_str(suppress_precedence, None).expect("compose suppress precedence");
+    assert_eq!(legend_name(&composed.plots[0]), None);
+    let texts = paint_right_legend_texts(&composed);
+    assert!(
+        texts
+            .iter()
+            .all(|(text, _)| text != "from plot" && text != "v"),
+        "legend label: null suppresses plot colorLabel: {texts:?}"
+    );
+
+    // 5. `plotDefaults.colorLabel` reaches plots that omit `colorLabel`.
+    let defaults = "\
+data:
+  t:
+    - { x: 1, y: 1, v: 10.0 }
+    - { x: 2, y: 2, v: 90.0 }
+plotDefaults:
+  colorLabel: shared cap
+plot:
+  - mark: dot
+    data: { from: t }
+    x: x
+    y: y
+    fill: v
+  - legend: color
+width: 500
+height: 300
+";
+    let composed = compose_spec_str(defaults, None).expect("compose plotDefaults colorLabel");
+    assert_eq!(legend_name(&composed.plots[0]), Some("shared cap"));
+    assert_eq!(paint_right_legend_texts(&composed)[0].0, "shared cap");
+}

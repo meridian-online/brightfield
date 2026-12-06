@@ -9,13 +9,13 @@
 //!
 //! Scope for the loop-first phase: projection / highlight are NOT ported (the
 //! golden `dashboard.yaml` and the simple examples do not exercise them). A
-//! plot's `colorDomain` and `colorRange` are ported for its dot marks: the ends
-//! of a number ramp, the order of a string column's categories and the colours
-//! both draw in. A line, an area, a bar, a rectangle, a cell or text takes the
-//! categories and colours they write for a categorical colour scale and leaves
-//! a fill ramp alone; a line split by a number `stroke` column takes them all
-//! on its stroke ramp. Mosaic's `colorDomain: Fixed` is not read. A plot's
-//! `colorScale: quantize` with `colorN` cuts a dot's number ramp into steps.
+//! plot's `colorDomain` and `colorRange` are ported for its dot and hexbin
+//! marks: the ends of a number ramp, the order of a string column's categories
+//! and the colours both draw in. A line, an area, a bar, a rectangle, a cell or
+//! text takes the categories and colours they write for a categorical colour
+//! scale and leaves a fill ramp alone; a line split by a number `stroke` column
+//! takes them all on its stroke ramp. A plot's `colorScale: quantize` with
+//! `colorN` cuts a dot's or hexbin's number ramp into steps.
 //! Standalone-legend relocation is ported for one placement: a colour
 //! legend under the plot it is for in a `vconcat` is drawn in the band the layout
 //! reserved for it ([`PlotHandle::legend_below`]). A standalone legend placed
@@ -243,9 +243,10 @@ pub struct PlotHandle {
     /// because the no-`for:` case counts the plots beside this one; `false`
     /// until then.
     pub legend_declared: bool,
-    /// **What the plot's `legend: color` declared for `label:`**, when it
-    /// declared one: `Override` uses that text as the legend heading,
-    /// `Suppress` (`label: null` or `label: ""`) omits the heading, and
+    /// **What the plot's `legend: color` `label:` or plot-level `colorLabel`
+    /// declared**, when either declared one (an explicit `legend: color`
+    /// `label:` wins over `colorLabel`): `Override` uses that text as the
+    /// legend heading, `Suppress` (`null` or `""`) omits the heading, and
     /// `Derive` falls back to the encoded column or transform name. Set by
     /// `legend::declare_legends`; `Derive` until then.
     pub legend_label: brightfield_spec::layout::AxisTitle,
@@ -4384,8 +4385,8 @@ fn compose_from_results_with_layout(
             // `colorDomain` and `colorRange` — and the steps it cuts the ramp into,
             // `colorScale: quantize` with `colorN`, read from the spec this
             // composition draws so a param that holds any of them is read as it
-            // stands now. The dots take all of them, as they do `colorReverse`: a
-            // plot with no dot among its marks keeps the ramp it draws today
+            // stands now. Dots and hexbins take all of them; a plot with neither
+            // keeps the ramp it draws today
             // (`a_cell_a_heatmap_and_a_raster_keep_their_ramp`). A line, an area, a
             // bar, a rectangle, a cell or text takes the categories and colours the
             // plot writes for a categorical colour scale and leaves a fill ramp

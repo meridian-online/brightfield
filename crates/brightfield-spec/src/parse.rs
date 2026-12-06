@@ -429,11 +429,12 @@ pub enum ParseWarning {
         aggregate: String,
     },
 
-    /// A plot-level axis-title / plot-title attribute (`xLabel`, `yLabel`,
-    /// `title`) carried a value that is neither a string nor `null`/`$param`.
-    /// The label degrades — the axis falls back to its derived field-name title,
-    /// or the plot title is dropped — and this names it so an author sees the
-    /// typo rather than silently losing the label (axis + plot titles).
+    /// A plot-level axis-title, colour-legend-label, or plot-title attribute
+    /// (`xLabel`, `yLabel`, `colorLabel`, `title`) carried a value that is
+    /// neither a string nor `null`/`$param`. The label degrades — the axis or
+    /// legend falls back to its derived name, or the plot title is dropped —
+    /// and this names it so an author sees the typo rather than silently losing
+    /// the label.
     NonStringLabel {
         /// The offending attribute key.
         attribute: String,
@@ -1403,9 +1404,21 @@ impl Walker {
                 "plotDefaults" => {
                     let defaults = PlotDefaults(self.walk_open_map(val, "plotDefaults")?);
                     // A default is merged into each plot AFTER `walk_plot`'s own
-                    // per-attribute checks, so a malformed tick count written
+                    // per-attribute checks, so a malformed attribute written
                     // here would reach the plots that inherit it and be dropped
                     // without a word. Name it once, where it is declared.
+                    for key in PLOT_LABEL_KEYS {
+                        if defaults.get(key).is_some_and(|v| {
+                            !matches!(
+                                v,
+                                SpecValue::String(_) | SpecValue::Null | SpecValue::Param(_)
+                            )
+                        }) {
+                            self.warnings.push(ParseWarning::NonStringLabel {
+                                attribute: key.to_string(),
+                            });
+                        }
+                    }
                     for key in PLOT_TICK_COUNT_KEYS {
                         if defaults
                             .get(key)
@@ -1874,12 +1887,11 @@ impl Walker {
                     attribute: key.clone(),
                 });
             }
-            // A plot-level axis / plot title attribute. A valid
+            // A plot-level axis, colour-legend, or plot title attribute. A valid
             // label is a string (override), or `null` / `""` (suppress); a
             // lifted `$param` is a recorded deferral. Anything else (number,
             // boolean, …) degrades to the derived title — name it so the author
             // sees the typo rather than silently losing the label.
-            const PLOT_LABEL_KEYS: [&str; 3] = ["xLabel", "yLabel", "title"];
             if PLOT_LABEL_KEYS.contains(&key.as_str())
                 && !matches!(
                     value,
@@ -3081,6 +3093,9 @@ fn is_count_transform(m: &serde_yaml::Mapping) -> bool {
     entries.next().is_none() && k.as_str() == Some("count") && v.is_null()
 }
 
+/// The plot attributes that set an axis, colour-legend, or plot label.
+const PLOT_LABEL_KEYS: [&str; 4] = ["xLabel", "yLabel", "colorLabel", "title"];
+
 /// The plot attributes that set an axis's target tick count.
 const PLOT_TICK_COUNT_KEYS: [&str; 2] = ["xTicks", "yTicks"];
 
@@ -4192,6 +4207,54 @@ plot:
             ),
             "a boolean title warns naming `title`; got {:?}",
             obt.warnings
+        );
+
+        // `colorLabel` follows the same rule: non-string warns, while string,
+        // `null`, empty string and `$param` pass without warning, and a
+        // malformed `plotDefaults` entry warns once across multiple plots.
+        let bad_cl = "data:\n  t:\n    - { x: 1, y: 2 }\nplot:\n  - { mark: dot, data: { from: t }, x: x, y: y }\ncolorLabel: 42\n";
+        let obcl = parse_spec(bad_cl, Format::Yaml).expect("parses");
+        assert_eq!(
+            obcl.warnings
+                .iter()
+                .filter(
+                    |w| matches!(w, ParseWarning::NonStringLabel { attribute } if attribute == "colorLabel")
+                )
+                .count(),
+            1,
+            "one NonStringLabel naming `colorLabel`; got {:?}",
+            obcl.warnings
+        );
+        for ok in [
+            "colorLabel: quakes (capped at 110)",
+            "colorLabel: null",
+            "colorLabel: \"\"",
+            "colorLabel: $p",
+        ] {
+            let src = format!(
+                "params:\n  p: 1\ndata:\n  t:\n    - {{ x: 1, y: 2 }}\nplot:\n  - {{ mark: dot, data: {{ from: t }}, x: x, y: y }}\n{ok}\n"
+            );
+            let o = parse_spec(&src, Format::Yaml).expect("parses");
+            assert!(
+                !o.warnings
+                    .iter()
+                    .any(|w| matches!(w, ParseWarning::NonStringLabel { .. })),
+                "`{ok}` must not warn; got {:?}",
+                o.warnings
+            );
+        }
+        let bad_defaults = "data:\n  t:\n    - { x: 1, y: 2 }\nplotDefaults:\n  colorLabel: 42\nvconcat:\n  - plot:\n      - { mark: dot, data: { from: t }, x: x, y: y }\n  - plot:\n      - { mark: dot, data: { from: t }, x: x, y: y }\n";
+        let obd = parse_spec(bad_defaults, Format::Yaml).expect("parses");
+        assert_eq!(
+            obd.warnings
+                .iter()
+                .filter(
+                    |w| matches!(w, ParseWarning::NonStringLabel { attribute } if attribute == "colorLabel")
+                )
+                .count(),
+            1,
+            "a malformed plotDefaults colorLabel warns once; got {:?}",
+            obd.warnings
         );
     }
 
