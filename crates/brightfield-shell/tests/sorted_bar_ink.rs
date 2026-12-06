@@ -237,3 +237,52 @@ fn a_limit_leaves_only_the_top_bars_on_the_page() {
     let one = bar_ratios(&raster(&bar_spec(Some("{ y: -x, limit: 1 }"))), want);
     assert_eq!(one.len(), 1, "`limit: 1` draws one bar: {one:?}");
 }
+
+/// Ranked bars over a BIGINT category with `sort: { y: -x }` draw in count
+/// order, not ascending value order.
+#[test]
+fn a_sorted_bar_chart_over_a_bigint_category_draws_in_count_order() {
+    let want = default_mark_ink();
+    let numeric_spec = |sort: Option<&str>| {
+        let line = sort.map_or(String::new(), |s| format!("  sort: {s}\n"));
+        // Value order: 500 (3), 999 (2), 1000 (4), 2024 (1) -> lengths bottom-up 3, 2, 4, 1
+        // -> top-to-bottom 0.25, 1.0, 0.5, 0.75 (non-monotone).
+        // Descending count order (`sort: { y: -x }`): 1000 (4), 500 (3), 999 (2), 2024 (1)
+        // -> top-to-bottom 0.25, 0.5, 0.75, 1.0 (monotone).
+        format!(
+            "data:\n  t:\n\
+             \x20   - {{ code: 2024 }}\n\
+             \x20   - {{ code: 500 }}\n\
+             \x20   - {{ code: 999 }}\n\
+             \x20   - {{ code: 1000 }}\n\
+             \x20   - {{ code: 500 }}\n\
+             \x20   - {{ code: 1000 }}\n\
+             \x20   - {{ code: 999 }}\n\
+             \x20   - {{ code: 1000 }}\n\
+             \x20   - {{ code: 500 }}\n\
+             \x20   - {{ code: 1000 }}\n\
+             plot:\n\
+             - mark: barX\n\
+             \x20 data: {{ from: t }}\n\
+             \x20 x: {{ count: }}\n\
+             \x20 y: code\n\
+             {line}width: 640\nheight: 480\n"
+        )
+    };
+
+    assert_ratios(
+        &bar_ratios(&raster(&numeric_spec(None)), want),
+        &[0.25, 1.0, 0.5, 0.75],
+        "unsorted BIGINT band draws in ascending value order (500, 999, 1000, 2024)",
+    );
+    assert_ratios(
+        &bar_ratios(&raster(&numeric_spec(Some("{ y: -x }"))), want),
+        &[0.25, 0.5, 0.75, 1.0],
+        "`sort: { y: -x }` over BIGINT draws in descending count order (1000, 500, 999, 2024)",
+    );
+    assert_ratios(
+        &bar_ratios(&raster(&numeric_spec(Some("{ y: x }"))), want),
+        &[1.0, 0.75, 0.5, 0.25],
+        "`sort: { y: x }` over BIGINT draws in ascending count order (2024, 999, 500, 1000)",
+    );
+}

@@ -411,3 +411,55 @@ fn unsorted_integer_band_is_in_value_order() {
         strs(&["999", "1000", "2024"])
     );
 }
+
+/// Four BIGINT categories whose value order (`500, 999, 1000, 2024`),
+/// descending count order (`1000, 500, 999, 2024`), ascending count order
+/// (`2024, 999, 500, 1000`), text order (`1000, 2024, 500, 999`) and input row
+/// order (`2024, 500, 999, 1000`) are all distinct.
+const RANKED_YEARS_ON_Y: &str = r#"
+data:
+  t:
+    - { year: 2024 }
+    - { year: 500 }
+    - { year: 999 }
+    - { year: 1000 }
+    - { year: 500 }
+    - { year: 1000 }
+    - { year: 999 }
+    - { year: 1000 }
+    - { year: 500 }
+    - { year: 1000 }
+plot:
+  - mark: barX
+    data: { from: t }
+    x: { count: }
+    y: year
+    sort: { y: -x }
+name: probe
+width: 600
+height: 300
+ATTRS
+"#;
+
+/// **Ranked bars over a BIGINT category with `sort: { y: -x }` draw in count
+/// order** rather than ascending value order, both plain and with a tick format.
+#[test]
+fn ranked_integer_band_keeps_sort_order() {
+    // Y band runs bottom-to-top, so descending count order (`1000, 500, 999, 2024`)
+    // paints top-to-bottom as `2024, 999, 500, 1000`.
+    assert_eq!(
+        painted_y(&compose(RANKED_YEARS_ON_Y, "")),
+        strs(&["2024", "999", "500", "1000"])
+    );
+    assert_eq!(
+        painted_y(&compose(RANKED_YEARS_ON_Y, "yTickFormat: d")),
+        strs(&["2024", "999", "500", "1000"])
+    );
+    // Without `sort:`, the same BIGINT band stays in ascending value order
+    // (`500, 999, 1000, 2024` bottom-up -> `2024, 1000, 999, 500` top-down).
+    let unsorted = RANKED_YEARS_ON_Y.replace("    sort: { y: -x }\n", "");
+    assert_eq!(
+        painted_y(&compose(&unsorted, "")),
+        strs(&["2024", "1000", "999", "500"])
+    );
+}

@@ -202,6 +202,7 @@ pub struct ChannelMap {
     beside_cartesian_layers: bool,
     scale_types: PlotScales,
     bands: Vec<Channel>,
+    ordered_bands: Vec<Channel>,
 }
 
 /// The channels a mark kind draws as bands of categories: a bar's band axis and
@@ -779,6 +780,18 @@ impl ChannelMap {
                 }
             }
         }
+        // A lifted `sort:` (`sort: { y: -x }`) orders the band axis in SQL
+        // (`BarLowerer`), so scale inference keeps the query's row order
+        // instead of re-sorting a numeric or date band by value.
+        if let Some(ValueOrParamRef::Value(SpecValue::Sort { channel, .. })) =
+            mark.options.get("sort")
+        {
+            if let Some(ch) = Channel::from_wire(channel) {
+                if cm.wants_band(ch) && !cm.ordered_bands.contains(&ch) {
+                    cm.ordered_bands.push(ch);
+                }
+            }
+        }
         cm
     }
 
@@ -799,6 +812,26 @@ impl ChannelMap {
     pub fn set_wants_band(&mut self, channel: Channel) {
         if !self.bands.contains(&channel) {
             self.bands.push(channel);
+        }
+    }
+
+    /// Whether this mark carries a lifted `sort:` on `channel`'s band, so
+    /// scale inference must keep the query's row order rather than sorting a
+    /// numeric or date band by value. Set by [`ChannelMap::from_mark`] from a
+    /// lifted [`SpecValue::Sort`], and cleared by [`ChannelMap::from_mark_in`]
+    /// when the plot writes a continuous scale on that axis.
+    #[must_use]
+    pub fn keeps_band_order(&self, channel: Channel) -> bool {
+        self.bands.contains(&channel) && self.ordered_bands.contains(&channel)
+    }
+
+    /// Mark `channel`'s band as keeping the batch's row order; see
+    /// [`ChannelMap::keeps_band_order`]. Also marks `channel` as wanting a
+    /// band. For a map built without a mark behind it.
+    pub fn set_keeps_band_order(&mut self, channel: Channel) {
+        self.set_wants_band(channel);
+        if !self.ordered_bands.contains(&channel) {
+            self.ordered_bands.push(channel);
         }
     }
 
@@ -911,10 +944,12 @@ impl ChannelMap {
         if let Some(plot) = plot {
             for axis in [PlotAxis::X, PlotAxis::Y] {
                 if written_continuous(plot, axis, params) {
-                    cm.bands.retain(|ch| match axis {
-                        PlotAxis::X => *ch != Channel::X,
-                        PlotAxis::Y => *ch != Channel::Y,
-                    });
+                    let drop = match axis {
+                        PlotAxis::X => Channel::X,
+                        PlotAxis::Y => Channel::Y,
+                    };
+                    cm.bands.retain(|ch| *ch != drop);
+                    cm.ordered_bands.retain(|ch| *ch != drop);
                 }
             }
         }
@@ -1021,6 +1056,59 @@ mod tests {
             let cm = ChannelMap::from_mark_in(&mark, Some(&plot));
             assert!(cm.wants_band(Channel::X), "`xScale: {word}` keeps the band");
         }
+    }
+
+    #[test]
+    fn a_lifted_sort_keeps_band_order_unless_plot_writes_a_continuous_scale() {
+        let mut bar_x = mark_of(MarkKind::BarX, &[("x", "v"), ("y", "code")]);
+        assert!(!ChannelMap::from_mark(&bar_x).keeps_band_order(Channel::Y));
+
+        // An unlifted sort map leaves the band unsorted.
+        bar_x.options.insert(
+            "sort".to_string(),
+            ValueOrParamRef::Value(SpecValue::Object(IndexMap::new())),
+        );
+        assert!(!ChannelMap::from_mark(&bar_x).keeps_band_order(Channel::Y));
+
+        // A lifted `sort: { y: -x }` keeps y's row order and never x's.
+        bar_x.options.insert(
+            "sort".to_string(),
+            ValueOrParamRef::Value(SpecValue::Sort {
+                channel: "y".to_string(),
+                by: "x".to_string(),
+                descending: true,
+                limit: Some(10),
+            }),
+        );
+        let cm = ChannelMap::from_mark(&bar_x);
+        assert!(cm.keeps_band_order(Channel::Y));
+        assert!(!cm.keeps_band_order(Channel::X));
+
+        // A continuous scale written on the plot drops both the band and its row order.
+        let linear_plot = PlotNode {
+            items: Vec::new(),
+            attributes: [("yScale".to_string(), SpecValue::String("linear".into()))]
+                .into_iter()
+                .collect(),
+        };
+        let cm_linear = ChannelMap::from_mark_in(&bar_x, Some(&linear_plot));
+        assert!(!cm_linear.wants_band(Channel::Y));
+        assert!(!cm_linear.keeps_band_order(Channel::Y));
+
+        // Symmetric check for `barY` with `sort: { x: -y }`.
+        let mut bar_y = mark_of(MarkKind::BarY, &[("x", "code"), ("y", "v")]);
+        bar_y.options.insert(
+            "sort".to_string(),
+            ValueOrParamRef::Value(SpecValue::Sort {
+                channel: "x".to_string(),
+                by: "y".to_string(),
+                descending: true,
+                limit: None,
+            }),
+        );
+        let cm_y = ChannelMap::from_mark(&bar_y);
+        assert!(cm_y.keeps_band_order(Channel::X));
+        assert!(!cm_y.keeps_band_order(Channel::Y));
     }
 
     /// a POSITIONAL channel bound to a `$param` maps to
