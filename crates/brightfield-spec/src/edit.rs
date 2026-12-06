@@ -1051,6 +1051,15 @@ fn concat_len(spec: &Spec, path: &str) -> Option<usize> {
     }
 }
 
+/// Whether the `hconcat` or `vconcat` at component path `path` declares a `title:`.
+#[must_use]
+pub fn concat_has_title(spec: &Spec, path: &str) -> bool {
+    matches!(
+        component_at(spec, path),
+        Some(Component::HConcat(c) | Component::VConcat(c)) if c.title.is_some()
+    )
+}
+
 /// Split a non-root component path (`"root/hconcat[0]/vconcat[1]"`) into its
 /// parent path (`"root/hconcat[0]"`), its concat key (`"vconcat"`), and its
 /// index (`1`).
@@ -1152,7 +1161,7 @@ fn remove_unnamed_colour_legends(
             index,
         });
         current_plot = shift_path_after_delete(&current_plot, &parent, key, index);
-        if remaining == 1 {
+        if remaining == 1 && !concat_has_title(spec, &parent) {
             let sole = match component_at_mut(spec, &parent) {
                 Some(Component::HConcat(c) | Component::VConcat(c)) => c.items.remove(0),
                 _ => break,
@@ -1191,7 +1200,7 @@ fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlace
             for &index in legends.iter().rev() {
                 concat.items.remove(index);
             }
-            let plot_path = if concat.items.len() == 1 {
+            let plot_path = if concat.items.len() == 1 && concat.title.is_none() {
                 let plot = concat.items.remove(0);
                 if let Some(slot) = component_at_mut(spec, &parent) {
                     *slot = plot;
@@ -1253,10 +1262,16 @@ fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlace
                     options.insert(key, value);
                 }
             }
-            let plot =
-                std::mem::replace(slot, Component::VConcat(ConcatNode { items: Vec::new() }));
+            let plot = std::mem::replace(
+                slot,
+                Component::VConcat(ConcatNode {
+                    items: Vec::new(),
+                    title: None,
+                }),
+            );
             *slot = Component::VConcat(ConcatNode {
                 items: vec![plot, colour_legend(options)],
+                title: None,
             });
             format!("{plot_path}/vconcat[0]")
         }

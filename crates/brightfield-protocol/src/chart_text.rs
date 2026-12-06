@@ -110,9 +110,9 @@ use std::fmt;
 
 use arc::spec::{apply_yaml_edits, PathPart, SpecEdit};
 use brightfield_spec::edit::{
-    apply_for_fresh_load, colour_legend_item_indices, colour_legends_below, mark_item_index,
-    plan_unnamed_colour_legend_removal, plot_at_path, plot_route, unnamed_colour_legends_for,
-    ChartEdit, LegendPlacement, RefuseReason, StandaloneRemovalStep,
+    apply_for_fresh_load, colour_legend_item_indices, colour_legends_below, concat_has_title,
+    mark_item_index, plan_unnamed_colour_legend_removal, plot_at_path, plot_route,
+    unnamed_colour_legends_for, ChartEdit, LegendPlacement, RefuseReason, StandaloneRemovalStep,
 };
 use brightfield_spec::layout::collect_legend_nodes;
 use brightfield_spec::{
@@ -746,7 +746,9 @@ fn place_colour_legend(
             let parent_path = plot_path
                 .rsplit_once('/')
                 .map_or("root", |(parent_path, _)| parent_path);
-            let (mut after, mut route) = if sequence_len(&moved, &concat) == Some(1) {
+            let (mut after, mut route) = if sequence_len(&moved, &concat) == Some(1)
+                && !concat_has_title(parsed, parent_path)
+            {
                 moved = splice(
                     &moved,
                     &[SpecEdit::Lift {
@@ -1037,5 +1039,23 @@ vconcat:
         );
         assert!(step_yaml(steps, &PathPart::Named("missing".to_string())).is_none());
         assert!(step_yaml(steps, &PathPart::Named("dup".to_string())).is_none());
+    }
+
+    #[test]
+    fn moving_below_legend_from_titled_vconcat_keeps_the_concat_and_its_title() {
+        let titled_below = format!("title: Panel heading\n{BELOW}");
+        let edit = ChartEdit::PlaceColourLegend {
+            plot: ComponentPath("root/vconcat[0]".to_string()),
+            at: LegendPlacement::Right,
+        };
+        let written = write_chart_edit(&titled_below, &edit)
+            .expect("moving legend to right on a titled vconcat succeeds");
+        assert!(written.contains("title: Panel heading"), "{written}");
+        assert!(written.contains("vconcat:"), "{written}");
+        let reparsed = parse_spec(&written, Format::Yaml).expect("reparses").spec;
+        assert!(
+            concat_has_title(&reparsed, "root"),
+            "titled vconcat keeps its title after moving its legend"
+        );
     }
 }
