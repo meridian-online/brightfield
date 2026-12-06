@@ -560,8 +560,8 @@ fn hexbin_clusters() -> String {
 }
 
 /// A hexbin filled by count or column average under `colorScale: quantize` with
-/// `colorN` paints every hexagon in the exact colour of its legend step, both
-/// on its own and layered over grey background dots, including low counts under
+/// `colorN` paints each hexagon in the exact colour of its legend step, both on
+/// its own and layered over grey background dots, including low counts under
 /// ten steps and counts exceeding a capped `colorDomain`.
 #[test]
 fn a_quantized_hexbin_fill_matches_its_stepped_legend() {

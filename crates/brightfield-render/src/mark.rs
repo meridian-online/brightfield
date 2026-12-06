@@ -3690,8 +3690,10 @@ const HEX_Y1_COL: &str = "__bf_hex_y1";
 /// (with the private `RASTER_MIN_T` visibility floor so the sparsest hex stays
 /// visible); an avg fill follows the cell anchoring rule. A stepped
 /// (`Quantized`, `Quantile`), `Diverging` or `LogSequential` fill scale maps
-/// each value directly through `map_continuous` so every hex matches its legend
-/// without the count floor shifting values across step edges. The scheme rides
+/// each value directly through `map_continuous` so each hex matches its legend
+/// without the count floor shifting values across step edges
+/// (`count_and_avg_fills_under_quantized_scale_paint_exact_step_colours`). The
+/// scheme rides
 /// `MarkInput::renderer_override` (live-rebuild parity). A missing or
 /// non-continuous Fill scale falls back to alpha-on-default-blue.
 #[derive(Debug, Clone, Copy, Default)]
