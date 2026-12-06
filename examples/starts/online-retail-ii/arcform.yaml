@@ -1,4 +1,4 @@
-name: online-retail-ii
+name: online_retail_ii
 engine: duckdb
 engine_version: '>=1.0'
 params: {}

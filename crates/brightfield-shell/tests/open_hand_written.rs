@@ -521,7 +521,7 @@ fn a_non_arcform_yaml_manifest_is_refused_without_reading_a_sibling() {
     let other = dir.path().join("other.yaml");
     std::fs::write(
         &other,
-        "name: other-protocol\nengine: duckdb\nsteps:\n  - name: s\n    command: \"true\"\n",
+        "name: other_protocol\nengine: duckdb\nsteps:\n  - name: s\n    command: \"true\"\n",
     )
     .expect("write sibling manifest");
 
@@ -568,7 +568,7 @@ fn step_only_spine_row_does_not_claim_following_external_file() {
     std::fs::write(
         dir.join("arcform.yaml"),
         "\
-name: upsert-then-load
+name: upsert_then_load
 engine: duckdb
 steps:
   - name: create_t
@@ -1130,4 +1130,72 @@ fn a_protocol_beyond_the_edition_does_not_ask_for_trust() {
         }
         other => panic!("filter must be greyed: {other:?}"),
     }
+}
+
+#[test]
+fn opendal_fetch_and_uv_open_through_arc_with_their_edges_and_no_chip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("arcform.yaml"),
+        r#"name: opendal_and_uv
+engine: duckdb
+steps:
+  - name: fetch_breweries
+    op: opendal_fetch@1
+    with:
+      from: s3://example-bucket/raw/breweries.csv
+      to: raw/breweries.csv
+  - name: summarise
+    op: uv@1
+    with:
+      script: scripts/summarise.py
+      sha256: 9f2c4e8b1a7d3f6e0c5b8a2d4f1e7c9b3a6d0f8e2c5b7a1d4f9e3c6b0a8d2f5e
+      reads: [raw/breweries.csv]
+      produces: [build/summary.parquet]
+"#,
+    )
+    .expect("write manifest");
+
+    let inputs =
+        brightfield_shell::protocol::load_protocol_through_arc(dir.path(), None).expect("opens");
+    let g = &inputs.graph_full;
+    assert!(
+        g.nodes
+            .values()
+            .all(|n| n.kind != brightfield_protocol::AssetKind::Opaque),
+        "neither opendal_fetch nor uv may draw an opaque chip: {:?}",
+        g.nodes
+    );
+    assert!(
+        g.nodes.values().all(|n| n.issue.is_none()),
+        "neither step should carry an unknown-operator mark: {:?}",
+        g.nodes
+    );
+    assert_eq!(
+        g.nodes["source.opendal_and_uv.s3://example-bucket/raw/breweries.csv"].label,
+        "example-bucket"
+    );
+    assert!(g.edges.iter().any(|e| {
+        e.from == "source.opendal_and_uv.s3://example-bucket/raw/breweries.csv"
+            && e.to == "file.opendal_and_uv.raw/breweries.csv"
+            && e.via.as_deref() == Some("fetch_breweries")
+    }));
+    assert!(g.edges.iter().any(|e| {
+        e.from == "file.opendal_and_uv.raw/breweries.csv"
+            && e.to == "file.opendal_and_uv.build/summary.parquet"
+            && e.via.as_deref() == Some("summarise")
+    }));
+
+    // The build still lacks the opendal runtime feature, so Run remains refused.
+    let manifest = brightfield_shell::unknown_operator::load_manifest(dir.path()).expect("loads");
+    let beyond = brightfield_shell::beyond_edition::beyond_edition(
+        dir.path(),
+        &manifest,
+        brightfield_shell::edition::Edition::Full,
+    )
+    .expect("opendal_fetch is beyond a build without the opendal feature");
+    assert_eq!(
+        beyond.reason,
+        brightfield_shell::beyond_edition::Reason::UnknownOperator("opendal_fetch@1".to_string())
+    );
 }

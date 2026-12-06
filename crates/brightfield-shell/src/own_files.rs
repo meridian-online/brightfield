@@ -129,7 +129,8 @@ fn write_of(parent: &Path, named: &Path, sources: SourceSet) -> Result<OwnProtoc
     let written = (|| -> Result<(), String> {
         let models = dir.join("models");
         std::fs::create_dir(&models).map_err(|e| format!("{}: {e}", models.display()))?;
-        let mut manifest = format!("name: {name}\nengine: duckdb\nsteps:\n");
+        let proto_name = protocol_name(&name);
+        let mut manifest = format!("name: {proto_name}\nengine: duckdb\nsteps:\n");
         for table in &sources.tables {
             let step = load_step(&table.name);
             let file = format!("models/01_{step}.sql");
@@ -210,8 +211,12 @@ pub fn create_empty(parent: &Path) -> Result<OwnProtocol, String> {
         let models = dir.join("models");
         std::fs::create_dir(&models).map_err(|e| format!("{}: {e}", models.display()))?;
         let path = dir.join("arcform.yaml");
-        std::fs::write(&path, format!("name: {name}\nengine: duckdb\nsteps: []\n"))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let proto_name = protocol_name(&name);
+        std::fs::write(
+            &path,
+            format!("name: {proto_name}\nengine: duckdb\nsteps: []\n"),
+        )
+        .map_err(|e| format!("{}: {e}", path.display()))?;
         write_sources(&dir, &SourceSet::default())?;
         let marker = dir.join(UNTITLED_FILE);
         std::fs::write(&marker, format!("{name}\n"))
@@ -1996,6 +2001,24 @@ fn reader_named(name: &str) -> Option<Reader> {
     .find(|r| reader_name(*r) == name)
 }
 
+/// Normalise a folder or stem name to an arcform Protocol name (`[a-z][a-z0-9_]*`).
+fn protocol_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !out.starts_with(|c: char| c.is_ascii_lowercase()) {
+        out.insert_str(0, "p_");
+    }
+    out
+}
+
 /// The opened path's stem, kept to characters a folder name and an arc Protocol name are safe
 /// with.
 fn slug_of(opened: &Path) -> String {
@@ -2140,7 +2163,7 @@ mod tests {
         let p = create_empty(parent.path()).expect("an empty Protocol");
         let text = std::fs::read_to_string(p.dir.join("arcform.yaml")).expect("the manifest");
         let manifest = arc::spec::Manifest::from_yaml_str(&text).expect("arc reads it");
-        assert_eq!(manifest.name, "Untitled");
+        assert_eq!(manifest.name, "untitled");
         assert!(still_untitled(&p.dir));
         assert_eq!(empty_protocol_dir(&p.dir), Some(p.dir.clone()));
     }

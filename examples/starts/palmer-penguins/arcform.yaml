@@ -1,4 +1,4 @@
-name: palmer-penguins
+name: palmer_penguins
 engine: duckdb
 engine_version: '>=1.0'
 params: {}

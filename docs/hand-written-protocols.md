@@ -23,6 +23,7 @@ What the reading gives the window:
 
 - **Each SQL statement is its own node**, joined to others by the data it reads, creates and changes. `COPY … TO` and a declared `produces:` file are file nodes. A statement arc could not read is drawn as its own chip carrying arc's words, and the statements arc did read are still drawn.
 - **A change is an edge into the asset, not a second node.** `INSERT`, `MERGE`, `UPDATE` and `DELETE` wire their inputs into the asset they change.
+- **A web-sourced file shows its remote origin ahead of the local file**, even when a cached copy sits on disk. arc reports remote origins on `StepReading::sources` and `arc::spec::operator_roles`, so fetch operators (`http_fetch`, `opendal_fetch`, `html_link_discover`, `dlt`, and remote `lake_descriptor` catalogues) draw a `Source` node wired into the downloaded file on both the folder-reading route and the offline graph route. An operator arc describes whose runtime is compiled out of this build (such as `opendal_fetch`) still draws its reads, writes and web sources from `arc::spec::operator_roles` with no chip, while remaining refused to run.
 - **The spine lists every step in the manifest's run order**, including a step that owns no asset node of its own, such as an upsert or an earlier creator of a shared asset.
 
 Three things hold on this route:

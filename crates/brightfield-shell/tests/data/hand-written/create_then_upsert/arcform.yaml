@@ -1,4 +1,4 @@
-name: create-then-upsert
+name: create_then_upsert
 engine: duckdb
 engine_version: '>=1.0'
 steps:

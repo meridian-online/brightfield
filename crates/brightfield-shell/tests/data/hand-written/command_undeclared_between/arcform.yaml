@@ -1,4 +1,4 @@
-name: command-undeclared-between
+name: command_undeclared_between
 engine: duckdb
 engine_version: '>=1.0'
 steps:

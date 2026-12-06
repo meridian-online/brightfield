@@ -1,4 +1,4 @@
-name: nyc-yellow-taxi
+name: nyc_yellow_taxi
 engine: duckdb
 engine_version: '>=1.0'
 params: {}

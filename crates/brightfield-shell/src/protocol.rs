@@ -651,6 +651,7 @@ fn add_kept_step(reading: &mut arc::spec::ProtocolReading, step: &crate::typed_s
             reads,
             creates: vec![table.clone()],
             changes: Vec::new(),
+            sources: Vec::new(),
             depends_on: Declared::Absent,
             produces: Declared::Absent,
         },
@@ -9240,7 +9241,7 @@ mod tests {
 
         let after = node_ids(&m);
         let gone: BTreeSet<&AssetId> = before.difference(&after).collect();
-        assert_eq!(gone.len(), 8, "eight nodes absorbed: {gone:?}");
+        assert_eq!(gone.len(), 9, "nine nodes absorbed: {gone:?}");
         assert!(
             after.difference(&before).next().is_none(),
             "the contraction invents no node"

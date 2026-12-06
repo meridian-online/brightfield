@@ -927,6 +927,24 @@ pub(crate) fn table_name(path: &Path) -> String {
     out
 }
 
+/// Normalise `name` to an arcform Protocol name (`[a-z][a-z0-9_]*`).
+fn protocol_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !out.starts_with(|c: char| c.is_ascii_lowercase()) {
+        out.insert_str(0, "p_");
+    }
+    out
+}
+
 /// The `arcform.yaml` a data file opens as.
 ///
 /// Single-quoted scalars for the path, for the reason
@@ -937,7 +955,7 @@ pub(crate) fn table_name(path: &Path) -> String {
 /// carry — YAML folds a line break inside a quoted scalar to a space.
 fn manifest_yaml(name: &str, spelled: &str) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "name: {name}");
+    let _ = writeln!(out, "name: {}", protocol_name(name));
     let _ = writeln!(out, "engine: duckdb");
     let _ = writeln!(out, "steps:");
     let _ = writeln!(out, "  - name: {STEP_NAME}");

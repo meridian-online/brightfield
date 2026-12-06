@@ -101,7 +101,7 @@ fn the_co2_protocol_draws_both_panels() {
         unreachable!()
     };
     assert_eq!(line.plots.len(), 1);
-    assert_eq!(panels.name, "co2-per-capita");
+    assert_eq!(panels.name, "co2_per_capita");
     assert!(panels.run_id.is_some(), "the newest run's id is read");
     assert_eq!(
         tile(&panels, CHANGE).source,
@@ -266,7 +266,7 @@ fn agent_panels_are_panels_brightfield_did_not_write() {
     assert!(!agent_panels_in(dir), "no panels/ folder");
 
     std::fs::create_dir_all(&panels_dir).unwrap();
-    let own = panel_file(dir, "co2-per-capita");
+    let own = panel_file(dir, "co2_per_capita");
     std::fs::write(&own, "plot:\n  - mark: dot\n").unwrap();
     assert!(!agent_panels_in(dir), "only {} is there", own.display());
 
@@ -460,7 +460,7 @@ fn only_yaml_files_in_panels_are_tiles() {
     let panels = loaded(&fixture.dir);
 
     let files: Vec<PathBuf> = panels.tiles.iter().map(|t| t.file.clone()).collect();
-    let (_, checked) = arc::spec::check_panels(&fixture.dir).unwrap();
+    let (_, checked) = arc::spec::check_charts(&fixture.dir).unwrap();
     let named: Vec<PathBuf> = checked.into_iter().map(|(path, _)| path).collect();
     assert_eq!(files, named);
     // arc's check reads a dotfile with a `.yaml` extension as a panel, and its

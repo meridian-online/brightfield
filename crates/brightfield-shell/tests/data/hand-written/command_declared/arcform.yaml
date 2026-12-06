@@ -1,4 +1,4 @@
-name: command-declared
+name: command_declared
 engine: duckdb
 engine_version: '>=1.0'
 steps:

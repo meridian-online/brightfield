@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use arc::spec::{PanelFinding, MANIFEST_FILENAME};
+use arc::spec::{ChartFinding, MANIFEST_FILENAME};
 use brightfield_model::panel_capture::panel_file;
 use brightfield_spec::layout::Rect;
 use serde_yaml::{Mapping, Value};
@@ -229,14 +229,14 @@ impl PanelProblem {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
-            Self::Unreadable(reason) => PanelFinding::Unreadable {
+            Self::Unreadable(reason) => ChartFinding::Unreadable {
                 reason: reason.clone(),
             }
             .to_string(),
             Self::MissingTable { from } => {
-                PanelFinding::MissingTable { from: from.clone() }.to_string()
+                ChartFinding::MissingTable { from: from.clone() }.to_string()
             }
-            Self::MissingColumn { from, column } => PanelFinding::MissingColumn {
+            Self::MissingColumn { from, column } => ChartFinding::MissingColumn {
                 from: from.clone(),
                 column: column.clone(),
             }
@@ -251,14 +251,15 @@ impl PanelProblem {
         }
     }
 
-    fn from_finding(finding: &PanelFinding) -> Self {
+    fn from_finding(finding: &ChartFinding) -> Self {
         match finding {
-            PanelFinding::MissingTable { from } => Self::MissingTable { from: from.clone() },
-            PanelFinding::MissingColumn { from, column } => Self::MissingColumn {
+            ChartFinding::MissingTable { from } => Self::MissingTable { from: from.clone() },
+            ChartFinding::MissingColumn { from, column } => Self::MissingColumn {
                 from: from.clone(),
                 column: column.clone(),
             },
-            PanelFinding::Unreadable { reason } => Self::Unreadable(reason.clone()),
+            ChartFinding::Unreadable { reason } => Self::Unreadable(reason.clone()),
+            ChartFinding::MissingChart { .. } => Self::Failed(finding.to_string()),
         }
     }
 }
@@ -395,7 +396,7 @@ pub fn load(dir: &Path, viewport: Rect) -> Result<ProtocolPanels, OpenProblem> {
     // snapshot would hide a snapshot that failed to let go
     // (`arc_can_run_while_the_protocol_is_open`).
     let (_, checked) =
-        arc::spec::check_panels(dir).map_err(|e| check_problem(dir, &db, &e.to_string()))?;
+        arc::spec::check_charts(dir).map_err(|e| check_problem(dir, &db, &e.to_string()))?;
     let tables = tempfile::Builder::new()
         .prefix("brightfield-protocol-tables-")
         .tempdir()
@@ -880,9 +881,9 @@ fn compose_tile(
 /// Brightfield's renderer, take such a value as a colour; arc's check knows hex, functional and
 /// named colours only, and reads it as a column the table lacks
 /// (`a_colour_written_as_a_css_variable_is_not_a_missing_column`).
-fn is_css_variable_colour(finding: &PanelFinding) -> bool {
+fn is_css_variable_colour(finding: &ChartFinding) -> bool {
     match finding {
-        PanelFinding::MissingColumn { column, .. } => {
+        ChartFinding::MissingColumn { column, .. } => {
             let value = column.trim();
             value.starts_with("var(--") && value.ends_with(')')
         }

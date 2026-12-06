@@ -1,4 +1,4 @@
-name: two-creators
+name: two_creators
 engine: duckdb
 engine_version: '>=1.0'
 steps:

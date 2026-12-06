@@ -1,4 +1,4 @@
-name: epoch-ai-models
+name: epoch_ai_models
 engine: duckdb
 engine_version: '>=1.0'
 params: {}

@@ -1,4 +1,4 @@
-name: op-fetch-and-export
+name: op_fetch_and_export
 engine: duckdb
 engine_version: '>=1.0'
 steps:
