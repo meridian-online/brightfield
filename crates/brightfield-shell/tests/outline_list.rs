@@ -993,13 +993,14 @@ fn the_channel_letters_name_their_channel_and_the_one_the_list_is_on_names_nothi
     );
     assert_eq!(list.channel(), ShelfChannel::Colour);
     assert_eq!(list.cursor(), Some("median_income"));
-    // The mark has a list of marks and no columns, which is not this list's:
-    // the report asks for it and the list stays where it is.
+    // `m` switches the list onto the mark cell, with its cursor on the plot's
+    // current mark.
     assert_eq!(
         list.feed_events(&typed(egui::Key::M, "m")),
         [ListReport::GoTo(ShelfChannel::Mark)]
     );
-    assert_eq!(list.channel(), ShelfChannel::Colour);
+    assert_eq!(list.channel(), ShelfChannel::Mark);
+    assert_eq!(list.cursor(), Some("dot"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1071,13 +1072,17 @@ fn h_and_l_report_the_channel_beside_with_the_list_kept_open() {
 }
 
 #[test]
-fn h_from_x_names_the_mark_beside_and_the_list_stays_on_x() {
+fn h_from_x_moves_the_list_onto_the_mark_cell_beside() {
     let mut list = list(ShelfChannel::X);
     assert_eq!(
         list.feed_events(&typed(egui::Key::H, "h")),
         [ListReport::Beside(ShelfChannel::Mark)]
     );
-    assert_eq!(list.channel(), ShelfChannel::X);
+    assert_eq!(list.channel(), ShelfChannel::Mark);
+    assert_eq!(list.cursor(), Some("dot"));
+    // Stopping at the leftmost cell: another `h` leaves the list on Mark.
+    assert_eq!(list.feed_events(&typed(egui::Key::H, "h")), []);
+    assert_eq!(list.channel(), ShelfChannel::Mark);
 }
 
 #[test]

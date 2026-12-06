@@ -17,10 +17,10 @@
 //!
 //! # What a cell says
 //!
-//! Its key as a keycap, the channel's name as a word over the column's name,
-//! and, on a cell that opens a list of columns, a chevron on the word's line (the
-//! mark's cell opens no list yet and has none). The word *preview* stands beside
-//! the word while the column is a preview, and a channel with no column reads
+//! Its key as a keycap, the channel's name as a word over the column's name
+//! (or the mark's name on the mark cell), and a chevron on the word's line
+//! promising the list that opens under the cell. The word *preview* stands beside
+//! the word while the column or mark is a preview, and a channel with no column reads
 //! *add a column*. A column's name longer than the room it has ends in an ellipsis,
 //! and the cell keeps its width, which [`channel::cell_widths`] takes from the
 //! band's width alone.
@@ -126,7 +126,8 @@ use brightfield_engine::ColumnMoments;
 use crate::column_header::{column_header_frame, draw_rug_in, GridDensity, RugDrawn};
 use crate::design::Mode;
 use crate::protocol::{caption, caption_font, ui_font};
-use crate::shelf_edit::{column_of, marks_of, reads_selection};
+use crate::shelf_edit::{column_of, marks_of, primary_mark, reads_selection};
+pub use crate::shelf_edit::{default_marks, offer_marks, ListMark, UNIMPLEMENTED_MARK_REASON};
 use crate::text_ink::{self, TwoEndedRow};
 
 /// What a channel with no column reads.
@@ -211,10 +212,7 @@ impl ShelfChannels {
         } else {
             &highlighted
         };
-        let positioned = marks
-            .iter()
-            .find(|m| m.options.contains_key("x") || m.options.contains_key("y"))
-            .unwrap_or(first);
+        let positioned = primary_mark(plot).unwrap_or(first);
         Some(Self {
             mark: positioned.kind.wire_name().to_string(),
             x: bound("x", &marks),
@@ -587,14 +585,8 @@ struct CellWords {
     scale: Option<String>,
 }
 
-/// Whether a cell opens a list, which its chevron promises: the column cells do,
-/// and the mark's does not until the list of marks is drawn.
-fn opens_list(channel: ShelfChannel) -> bool {
-    channel != ShelfChannel::Mark
-}
-
 /// Paint one cell's contents: the keycap, the channel's word over the column's
-/// name, the chevron on the word's line of a cell that opens a list and, where it fits, *preview*. The word
+/// or mark's name, the chevron on the word's line and, where it fits, *preview*. The word
 /// reads `x · log` while the scale is not linear, and a dot follows it while a
 /// value of the channel is set.
 fn paint_words(
@@ -640,19 +632,13 @@ fn paint_words(
     let block_top = cell.center().y - (label_h + LINE_GAP + value_h) / 2.0;
     let label_cy = block_top + label_h / 2.0;
 
-    // The chevron, on the word's line at the cell's trailing edge, for the cells
-    // that open a list of columns. The mark's cell opens no list yet, so it
-    // carries no chevron to promise one.
-    let label_right = if opens_list(channel) {
-        let chevron = egui::Rect::from_center_size(
-            egui::pos2(cell.right() - PAD - control::ICON_SM / 2.0, label_cy),
-            egui::vec2(control::ICON_SM, control::ICON_SM),
-        );
-        icons::CHEVRON_DOWN.paint(painter, chevron, muted);
-        chevron.left() - spacing::SPACE_2
-    } else {
-        cell.right() - PAD
-    };
+    // The chevron, on the word's line at the cell's trailing edge.
+    let chevron = egui::Rect::from_center_size(
+        egui::pos2(cell.right() - PAD - control::ICON_SM / 2.0, label_cy),
+        egui::vec2(control::ICON_SM, control::ICON_SM),
+    );
+    icons::CHEVRON_DOWN.paint(painter, chevron, muted);
+    let label_right = chevron.left() - spacing::SPACE_2;
 
     // The channel's word, in a text ink and not in the channel's hue, and the
     // scale's name after it where the scale is not linear.
@@ -2639,11 +2625,9 @@ pub enum ListReport {
     Kept(String),
     /// `Esc` with the query empty: the reader backs out of the list.
     BackedOut,
-    /// A channel's letter named this channel. The list is on it when it lists
-    /// columns, which the mark's cell does not.
+    /// A channel's letter named this channel, and the list moved onto it.
     GoTo(ShelfChannel),
-    /// `h` or `l` named the channel beside, and the list stays open. The list is
-    /// on it when it lists columns.
+    /// `h` or `l` named the channel beside, and the list stays open on it.
     Beside(ShelfChannel),
     /// `u`, or `⌘Z` from the query: take back the last kept column, which is
     /// the window's to do, as the kept columns are the window's.
@@ -2743,9 +2727,14 @@ pub struct ColumnList {
     channel: ShelfChannel,
     channels: ShelfChannels,
     columns: Vec<ListColumn>,
+    /// Every Mosaic mark, with why a greyed-out one cannot draw on the current
+    /// plot. Populated with [`default_marks`] until [`Self::set_marks`] hands
+    /// in the plot's own assessment.
+    marks: Vec<ListMark>,
     query: String,
     querying: bool,
-    /// The row under the cursor, as an index into `columns`.
+    /// The row under the cursor, as an index into `columns` (or `marks` when
+    /// `channel == ShelfChannel::Mark`).
     cursor: Option<usize>,
     /// The cursor moved, so the next frame scrolls its row into view.
     scroll: bool,
@@ -2771,6 +2760,7 @@ impl ColumnList {
             channel: request.channel,
             channels: request.channels,
             columns: request.columns,
+            marks: default_marks(),
             query: String::new(),
             querying: false,
             cursor: None,
@@ -2782,6 +2772,42 @@ impl ColumnList {
         };
         list.cursor = list.held();
         list
+    }
+
+    /// Hand the list every Mosaic mark judged against the plot on the shelf.
+    /// When the list is on the mark cell with nothing typed, the cursor moves
+    /// to the mark the plot holds now; with a query typed, the cursor stays on
+    /// the same mark kind across reordering.
+    pub fn set_marks(&mut self, marks: Vec<ListMark>) {
+        let prev_kind = self
+            .is_marks()
+            .then(|| self.cursor.and_then(|i| self.marks.get(i)).map(|m| m.kind))
+            .flatten();
+        self.marks = marks;
+        if self.is_marks() {
+            if self.query.is_empty() {
+                self.cursor = self.held();
+                self.scroll = true;
+            } else {
+                self.cursor = prev_kind
+                    .and_then(|k| self.marks.iter().position(|m| m.kind == k))
+                    .or_else(|| {
+                        let (order, matched) = self.order();
+                        (matched > 0).then(|| order[0])
+                    });
+            }
+        }
+    }
+
+    /// The marks offered on the mark cell's list, in their default order.
+    #[must_use]
+    pub fn marks(&self) -> &[ListMark] {
+        &self.marks
+    }
+
+    /// Whether the list is open on the mark cell rather than a column channel.
+    fn is_marks(&self) -> bool {
+        self.channel == ShelfChannel::Mark
     }
 
     /// Hand the list what the settings of x, y and colour read. The cursor's row stays where
@@ -2917,42 +2943,77 @@ impl ColumnList {
         }
     }
 
-    /// The column under the cursor.
+    /// The column (or mark, on the mark cell) under the cursor.
     #[must_use]
     pub fn cursor(&self) -> Option<&str> {
-        self.cursor.map(|i| self.columns[i].name.as_str())
+        if self.is_marks() {
+            self.cursor
+                .and_then(|i| self.marks.get(i))
+                .map(|m| m.kind.wire_name())
+        } else {
+            self.cursor
+                .and_then(|i| self.columns.get(i))
+                .map(|c| c.name.as_str())
+        }
     }
 
-    /// The columns in the order the list draws them: those the query matches,
-    /// then the rest. With no query it is the table's order.
+    /// The columns (or marks, on the mark cell) in the order the list draws
+    /// them: those the query matches, then the rest. With no query it is the
+    /// table's order (or, for marks, available marks ahead of greyed-out ones).
     #[must_use]
     pub fn display(&self) -> Vec<&str> {
-        self.order()
-            .0
-            .into_iter()
-            .map(|i| self.columns[i].name.as_str())
-            .collect()
+        if self.is_marks() {
+            self.order()
+                .0
+                .into_iter()
+                .map(|i| self.marks[i].kind.wire_name())
+                .collect()
+        } else {
+            self.order()
+                .0
+                .into_iter()
+                .map(|i| self.columns[i].name.as_str())
+                .collect()
+        }
     }
 
-    /// The index of the column the list's channel holds.
+    /// The index of the column (or mark) the list's channel holds.
     fn held(&self) -> Option<usize> {
+        if self.is_marks() {
+            return self
+                .marks
+                .iter()
+                .position(|m| m.kind.wire_name() == self.channels.mark);
+        }
         let Some(Binding::Column(name)) = self.channels.binding(self.channel) else {
             return None;
         };
         self.columns.iter().position(|c| &c.name == name)
     }
 
-    /// The columns in drawing order, and how many of them the query matched.
+    /// The columns (or marks) in drawing order, and how many of them the query
+    /// matched.
     ///
     /// A name that begins with the letters leads one that only contains them,
-    /// and every column is listed: a column the query does not match is below
-    /// the divider, not gone.
+    /// and every item is listed: one the query does not match is below the
+    /// divider, not gone.
     fn order(&self) -> (Vec<usize>, usize) {
+        let len = if self.is_marks() {
+            self.marks.len()
+        } else {
+            self.columns.len()
+        };
         if self.query.is_empty() {
-            return ((0..self.columns.len()).collect(), 0);
+            return ((0..len).collect(), 0);
         }
-        let named = |i: &usize| self.columns[*i].name.to_lowercase();
-        let all: Vec<usize> = (0..self.columns.len()).collect();
+        let named = |i: &usize| -> String {
+            if self.is_marks() {
+                self.marks[*i].kind.wire_name().to_lowercase()
+            } else {
+                self.columns[*i].name.to_lowercase()
+            }
+        };
+        let all: Vec<usize> = (0..len).collect();
         let mut order: Vec<usize> = all
             .iter()
             .copied()
@@ -2972,7 +3033,11 @@ impl ColumnList {
         (order, matched)
     }
 
-    /// Put the cursor on `to`, and report the column when it is a new one.
+    /// Put the cursor on `to`, and report the choice when it is a new one.
+    ///
+    /// On the mark cell, landing on an available mark previews it; landing on a
+    /// greyed-out mark drops any standing preview so the chart stays drawn as
+    /// kept while the reader inspects why the mark cannot draw.
     fn land(&mut self, to: Option<usize>, out: &mut Vec<ListReport>) {
         if self.cursor == to {
             return;
@@ -2980,7 +3045,17 @@ impl ColumnList {
         self.cursor = to;
         self.scroll = true;
         if let Some(i) = to {
-            out.push(ListReport::Moved(self.columns[i].name.clone()));
+            if self.is_marks() {
+                if let Some(mark) = self.marks.get(i) {
+                    if mark.available() {
+                        out.push(ListReport::Moved(mark.kind.wire_name().to_string()));
+                    } else {
+                        out.push(ListReport::Preview(None));
+                    }
+                }
+            } else {
+                out.push(ListReport::Moved(self.columns[i].name.clone()));
+            }
         }
     }
 
@@ -3068,7 +3143,8 @@ impl ColumnList {
         self.land(to, out);
     }
 
-    /// `Enter`, or a click on a row: keep the row under the cursor.
+    /// `Enter`, or a click on a row: keep the row under the cursor. A greyed-out
+    /// mark on the mark cell cannot be kept and reports nothing.
     fn keep(&mut self, out: &mut Vec<ListReport>) {
         // On a settings row `Enter` sets no value of its own, since a step is
         // kept as it is made; it ends the query's typing and leaves the rows it
@@ -3077,6 +3153,15 @@ impl ColumnList {
         if self.tab == ListTab::Settings {
             if !std::mem::take(&mut self.querying) {
                 self.open_field();
+            }
+            return;
+        }
+        if self.is_marks() {
+            if let Some(mark) = self.cursor.and_then(|i| self.marks.get(i)) {
+                if mark.available() {
+                    out.push(ListReport::Kept(mark.kind.wire_name().to_string()));
+                    self.querying = false;
+                }
             }
             return;
         }
@@ -3482,25 +3567,24 @@ impl ColumnList {
         }
     }
 
-    /// Name `to`, and move the list onto it when it lists columns.
+    /// Name `to`, and move the list onto it.
     fn go_to(&mut self, to: ShelfChannel, beside: bool, out: &mut Vec<ListReport>) {
         if to == self.channel {
             return;
         }
-        if to != ShelfChannel::Mark {
-            self.channel = to;
-            self.query.clear();
-            self.querying = false;
-            self.cursor = self.held();
-            self.scroll = true;
-            // The tab is kept where the channel has it: x's settings to y's, and to
-            // colour's; a channel the list holds no rows for is left on its columns.
-            if self.tab == ListTab::Settings {
-                if self.has_settings() {
-                    self.row = self.setting_order().first().copied();
-                } else {
-                    self.tab = ListTab::Columns;
-                }
+        self.channel = to;
+        self.query.clear();
+        self.querying = false;
+        self.cursor = self.held();
+        self.scroll = true;
+        // The tab is kept where the channel has it: x's settings to y's, and to
+        // colour's; a channel the list holds no rows for (the mark's) is left on
+        // its items.
+        if self.tab == ListTab::Settings {
+            if self.has_settings() {
+                self.row = self.setting_order().first().copied();
+            } else {
+                self.tab = ListTab::Columns;
             }
         }
         out.push(if beside {
@@ -3702,6 +3786,9 @@ pub struct ListRowDrawn {
     pub rug: Option<RugDrawn>,
     /// The bar down the row's leading edge, on the row under the cursor.
     pub bar: Option<egui::Rect>,
+    /// Whether the row is greyed out and cannot be kept (a mark the current
+    /// shelf's columns, types or projection cannot draw).
+    pub disabled: bool,
 }
 
 /// What the list drew in one frame.
@@ -3967,8 +4054,14 @@ fn layout_strip(
 /// fitted to.
 const LIST_RUG_WIDTH: f32 = 64.0;
 
-/// What the query line says before anything is typed.
+/// What the query line says before anything is typed on a column list.
 pub const QUERY_PLACEHOLDER: &str = "search columns";
+
+/// What the query line says before anything is typed on the mark list.
+pub const MARK_QUERY_PLACEHOLDER: &str = "search marks";
+
+/// What the mark list prints beside the mark the plot currently holds.
+pub const NOW_TAG: &str = "now";
 
 /// The keys the foot prints while the rows have the keys.
 const ROW_HINTS: [(&str, &str); 5] = [
@@ -4075,7 +4168,12 @@ impl ColumnList {
         let text_left = field.left() + spacing::SPACE_3;
         let room = field.right() - spacing::SPACE_3 - text_left;
         if self.query.is_empty() && !self.querying {
-            let hint = text_ink::fit(&painter, QUERY_PLACEHOLDER, caption_font(), room, muted);
+            let placeholder = if self.is_marks() {
+                MARK_QUERY_PLACEHOLDER
+            } else {
+                QUERY_PLACEHOLDER
+            };
+            let hint = text_ink::fit(&painter, placeholder, caption_font(), room, muted);
             let at = egui::pos2(text_left, field.center().y - hint.size().y / 2.0);
             painter.galley(at, hint, muted);
         } else {
@@ -4096,6 +4194,20 @@ impl ColumnList {
 
         if self.tab == ListTab::Settings {
             return self.show_settings(
+                ui,
+                mode,
+                SettingsHead {
+                    heading,
+                    heading_text,
+                    heading_name,
+                    tabs,
+                    query: line,
+                },
+            );
+        }
+
+        if self.is_marks() {
+            return self.show_marks(
                 ui,
                 mode,
                 SettingsHead {
@@ -4240,6 +4352,7 @@ impl ColumnList {
                 kind_rect,
                 rug,
                 bar,
+                disabled: false,
             });
         }
         self.scroll = false;
@@ -4276,6 +4389,194 @@ impl ColumnList {
             settings: Vec::new(),
             rule: None,
             sentence: None,
+        }
+    }
+
+    /// The mark list: every Mosaic mark, available marks ahead of greyed-out
+    /// ones with a subtle divider between them, and the cursor's greyed-out
+    /// reason printed in the foot.
+    fn show_marks(&mut self, ui: &mut egui::Ui, mode: Mode, head: SettingsHead) -> ListDrawn {
+        let sem = semantic(mode.is_dark());
+        let b = control::binding(spacing::ROW_DENSE);
+        let painter = ui.painter().clone();
+        let width = ui.available_width();
+        let muted = chrome::colour(sem.text.muted);
+        let primary = chrome::colour(sem.text.primary);
+
+        let (order, matched) = self.order();
+        let searching = !self.query.is_empty();
+        if searching && matched == 0 {
+            let (note, _) = ui.allocate_exact_size(egui::vec2(width, b.row), egui::Sense::hover());
+            let text = format!("no mark's name holds \"{}\"", self.query);
+            let galley = text_ink::fit(
+                &painter,
+                &text,
+                caption_font(),
+                width - 2.0 * spacing::SPACE_4,
+                muted,
+            );
+            let at = egui::pos2(
+                note.left() + spacing::SPACE_4,
+                note.center().y - galley.size().y / 2.0,
+            );
+            painter.galley(at, galley, muted);
+        }
+        let hue = chrome::colour(channel::hue(self.channel, mode));
+        let mut rows = Vec::with_capacity(order.len());
+        let mut divider = None;
+        let mut clicked = None;
+        let mut pointed = None;
+        let moving = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        let first_unavailable = (!searching)
+            .then(|| {
+                order
+                    .iter()
+                    .position(|&i| !self.marks[i].available())
+                    .filter(|&n| n > 0)
+            })
+            .flatten();
+
+        for (n, &i) in order.iter().enumerate() {
+            let draw_divider = (searching && n == matched) || first_unavailable == Some(n);
+            if draw_divider {
+                let gap = 2.0 * spacing::SPACE_2 + 1.0;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, gap), egui::Sense::hover());
+                painter.line_segment(
+                    [
+                        egui::pos2(rect.left() + spacing::SPACE_4, rect.center().y),
+                        egui::pos2(rect.right() - spacing::SPACE_4, rect.center().y),
+                    ],
+                    egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+                );
+                divider = Some(rect);
+            }
+            let mark = &self.marks[i];
+            let wire = mark.kind.wire_name();
+            let available = mark.available();
+            let is_current = wire == self.channels.mark;
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, b.row), egui::Sense::click());
+            let on = self.cursor == Some(i);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::SelectableLabel,
+                    available,
+                    on,
+                    wire.to_string(),
+                )
+            });
+            let mut bar = None;
+            if on {
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.cursor_background));
+                let strip = egui::Rect::from_min_max(
+                    rect.left_top(),
+                    egui::pos2(rect.left() + control::ROW_BAR_WIDTH, rect.bottom()),
+                );
+                painter.rect_filled(strip, 0.0, hue);
+                bar = Some(strip);
+                if self.scroll {
+                    ui.scroll_to_rect(rect, None);
+                }
+            } else if response.hovered() {
+                painter.rect_filled(rect, 0.0, chrome::colour(sem.rows.hover_background));
+            }
+            if self.field.is_none() {
+                if response.clicked() {
+                    clicked = Some(i);
+                } else if moving && response.hovered() {
+                    pointed = Some(i);
+                }
+            }
+            let content = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + b.pad_x + spacing::SPACE_4, rect.top()),
+                egui::pos2(rect.right() - b.pad_x, rect.bottom()),
+            );
+            let leading_ink = if available { primary } else { muted };
+            let trailing = if is_current {
+                Some(NOW_TAG)
+            } else {
+                mark.reason.as_deref()
+            };
+            let (name_rect, kind, kind_rect) = if let Some(trailing) = trailing {
+                let ends = text_ink::row_ends(
+                    &painter,
+                    content,
+                    &TwoEndedRow {
+                        leading: wire,
+                        trailing,
+                        font: ui_font(),
+                        gap: spacing::SPACE_3,
+                        leading_ink,
+                        trailing_ink: muted,
+                    },
+                );
+                (
+                    ends.leading,
+                    Some(trailing.to_string()),
+                    Some(ends.trailing),
+                )
+            } else {
+                let galley = text_ink::fit(&painter, wire, ui_font(), content.width(), leading_ink);
+                let at = egui::Rect::from_min_size(
+                    egui::pos2(content.left(), content.center().y - galley.size().y / 2.0),
+                    galley.size(),
+                );
+                painter.galley(at.min, galley, leading_ink);
+                (at, None, None)
+            };
+            rows.push(ListRowDrawn {
+                column: wire.to_string(),
+                kind,
+                rect,
+                name_rect,
+                kind_rect,
+                rug: None,
+                bar,
+                disabled: !available,
+            });
+        }
+        self.scroll = false;
+
+        let cursor_sentence = self
+            .cursor
+            .and_then(|i| self.marks.get(i))
+            .and_then(|m| m.reason.as_deref())
+            .map(sentence_case);
+        let (foot, said) = self.show_foot(ui, mode, cursor_sentence.as_deref());
+        let rect = egui::Rect::from_min_max(
+            head.heading.min,
+            egui::pos2(head.heading.right(), foot.bottom()),
+        );
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, chrome::colour(sem.borders.focus)),
+            egui::StrokeKind::Inside,
+        );
+
+        let mut reports = Vec::new();
+        if let Some(i) = clicked {
+            self.land(Some(i), &mut reports);
+            self.keep(&mut reports);
+        } else if pointed.is_some() {
+            self.land(pointed, &mut reports);
+        }
+        ListDrawn {
+            rect,
+            heading: head.heading,
+            heading_text: head.heading_text,
+            heading_name: head.heading_name,
+            query: head.query,
+            rows,
+            divider,
+            foot,
+            reports,
+            tab: ListTab::Columns,
+            tabs: head.tabs,
+            settings: Vec::new(),
+            rule: None,
+            sentence: said,
         }
     }
 
@@ -5015,15 +5316,20 @@ impl ColumnList {
     }
 }
 
+/// Capitalise `reason` and end it with a full stop for the foot's sentence.
+fn sentence_case(reason: &str) -> String {
+    let mut chars = reason.chars();
+    let first = chars.next().map(|c| c.to_uppercase().to_string());
+    format!("{}{}.", first.unwrap_or_default(), chars.as_str())
+}
+
 /// What the foot reads under the cursor's row: the reason the row does not
 /// apply where it carries one, else what the row does, with the key it is read
 /// from where that is not the axis's own.
 #[must_use]
 pub fn foot_sentence(row: &SettingRow) -> String {
     if let Some(reason) = &row.reason {
-        let mut chars = reason.chars();
-        let first = chars.next().map(|c| c.to_uppercase().to_string());
-        return format!("{}{}.", first.unwrap_or_default(), chars.as_str());
+        return sentence_case(reason);
     }
     if let Some(facts) = &row.format {
         return format_foot(row, facts);

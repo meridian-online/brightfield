@@ -608,14 +608,34 @@ fn the_pointer_moves_the_cards_cursor_and_a_click_on_a_row_keeps_the_column() {
     );
 }
 
-/// **A cell that lists no columns hangs no card.** The mark's cell lists
-/// marks, which the list does not draw.
+/// **With the navigator rail shut, the mark cell hangs its card of Mosaic
+/// marks from itself**, with the current mark live and incompatible marks
+/// greyed out below it.
 #[test]
-fn the_marks_cell_hangs_no_card() {
+fn the_marks_cell_hangs_a_card_of_marks() {
     let mut win = Window::rail_shut(Mode::Light);
     win.open_cell(egui::Key::M, "m");
     assert_eq!(win.active(), Some(ShelfChannel::Mark));
-    assert!(win.app.shelf_card_drawn().is_none());
+    let card = win.card();
+    assert!(
+        card.list.heading_text.starts_with("OUTLINE   ·   mark of "),
+        "unexpected mark card heading: {}",
+        card.list.heading_text
+    );
+    assert_eq!(
+        card.list.rows.len(),
+        brightfield_spec::vocab::MarkKind::all().len(),
+        "the mark card lists every Mosaic mark"
+    );
+    assert_eq!(card.list.rows[0].column, "dot");
+    assert!(!card.list.rows[0].disabled, "the current dot mark is live");
+    assert!(
+        card.list
+            .rows
+            .iter()
+            .any(|r| r.column == "line" && r.disabled),
+        "line is greyed out on the projected point map"
+    );
 }
 
 /// Every stroked path `shapes` paint, the nested ones included.
@@ -634,11 +654,10 @@ fn paths(shapes: &[ClippedShape]) -> Vec<egui::epaint::PathShape> {
     out
 }
 
-/// **Only a cell that opens a list draws the chevron that promises one.** The
-/// column cells open a list of columns and draw a chevron at their trailing
-/// edge; the mark's cell opens nothing yet and draws none.
+/// **Every shelf cell opens a list and draws the chevron that promises one**,
+/// in both light and dark modes.
 #[test]
-fn the_marks_cell_draws_no_chevron_and_the_column_cells_do() {
+fn every_shelf_cell_draws_its_chevron() {
     for mode in [Mode::Light, Mode::Dark] {
         let win = Window::rail_shut(mode);
         let cells = win.app.shelf_drawn().expect("the band drew").cells;
@@ -653,10 +672,9 @@ fn the_marks_cell_draws_no_chevron_and_the_column_cells_do() {
                     cell.contains_rect(bounds) && bounds.left() > cell.right() - 20.0
                 })
                 .count();
-            let want = usize::from(channel != ShelfChannel::Mark);
             assert_eq!(
-                drawn, want,
-                "{channel:?} in {mode:?} drew {drawn} trailing glyphs, wanted {want}"
+                drawn, 1,
+                "{channel:?} in {mode:?} drew {drawn} trailing glyphs, wanted 1"
             );
         }
     }

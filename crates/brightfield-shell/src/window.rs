@@ -13064,9 +13064,18 @@ impl MeridianApp {
             if let Some(band) = self.charts.shelf.band.as_mut() {
                 band.set_channels(channels.clone());
             }
-            let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-            if let Some(settings) = hero_axis_settings(&self.charts.doc, &channels, table) {
+            let (settings, marks) = {
+                let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+                (
+                    hero_axis_settings(&self.charts.doc, &channels, table),
+                    hero_offered_marks(&self.charts.doc, table),
+                )
+            };
+            if let Some(settings) = settings {
                 self.protocol.doc.model.set_column_list_settings(settings);
+            }
+            if let Some(marks) = marks {
+                self.protocol.doc.model.set_column_list_marks(marks);
             }
             self.protocol.doc.model.rebind_column_list(channels);
         }
@@ -13307,32 +13316,54 @@ impl MeridianApp {
         self.shelf_sync_list();
     }
 
-    /// Open the Outline's list on the band's open cell, or close it where the
-    /// band has none that lists columns. The mark's cell lists marks, which
-    /// the list does not draw yet, so it has no list.
+    /// Open the Outline's list on the band's open cell, or close it where no
+    /// cell is open. Switching onto a different cell drops any standing shelf
+    /// preview first so settings and mark availability are always judged
+    /// against the kept plot rather than another cell's preview.
     fn shelf_sync_list(&mut self) {
-        let Some(band) = self.charts.shelf.band.as_ref() else {
+        let Some(active) = self.charts.shelf.band.as_ref().map(|b| b.active()) else {
             return;
         };
-        match band.active() {
-            Some(channel) if channel != ShelfChannel::Mark => {
+        match active {
+            Some(channel) => {
                 let open = self.protocol.doc.model.column_list().map(|l| l.channel());
                 if open != Some(channel) {
+                    self.charts.doc.drop_shelf_preview();
+                    if let Some(channels) = hero_shelf_channels(&self.charts.doc) {
+                        if let Some(band) = self.charts.shelf.band.as_mut() {
+                            band.set_channels(channels);
+                        }
+                    }
+                    let channels = self
+                        .charts
+                        .shelf
+                        .band
+                        .as_ref()
+                        .expect("band checked above")
+                        .channels()
+                        .clone();
                     self.protocol.doc.model.open_column_list(
                         &self.charts.shelf.tile,
                         channel,
-                        band.channels().clone(),
+                        channels.clone(),
                     );
-                    let table =
-                        node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-                    if let Some(settings) =
-                        hero_axis_settings(&self.charts.doc, band.channels(), table)
-                    {
+                    let (settings, marks) = {
+                        let table =
+                            node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+                        (
+                            hero_axis_settings(&self.charts.doc, &channels, table),
+                            hero_offered_marks(&self.charts.doc, table),
+                        )
+                    };
+                    if let Some(settings) = settings {
                         self.protocol.doc.model.set_column_list_settings(settings);
+                    }
+                    if let Some(marks) = marks {
+                        self.protocol.doc.model.set_column_list_marks(marks);
                     }
                 }
             }
-            _ => self.protocol.doc.model.close_column_list(),
+            None => self.protocol.doc.model.close_column_list(),
         }
     }
 
@@ -13388,14 +13419,23 @@ impl MeridianApp {
         for report in reports {
             match report {
                 ListReport::Moved(column) => {
+                    previewed = None;
                     moved = band.active().map(|channel| (channel, column));
                 }
                 ListReport::Kept(column) => {
                     moved = None;
                     if let Some(channel) = band.active() {
-                        self.charts
-                            .doc
-                            .keep_shelf_column(HERO_PLOT, channel, &column, table);
+                        if channel == ShelfChannel::Mark {
+                            if let Some(kind) =
+                                brightfield_spec::vocab::MarkKind::from_wire(&column)
+                            {
+                                self.charts.doc.keep_shelf_mark(HERO_PLOT, kind);
+                            }
+                        } else {
+                            self.charts
+                                .doc
+                                .keep_shelf_column(HERO_PLOT, channel, &column, table);
+                        }
                     }
                     band.leave();
                     close = true;
@@ -13410,7 +13450,7 @@ impl MeridianApp {
                     moved = None;
                     self.charts.doc.drop_shelf_preview();
                     band.activate(channel);
-                    close = channel == ShelfChannel::Mark;
+                    close = false;
                 }
                 ListReport::Undo => {
                     moved = None;
@@ -13457,9 +13497,15 @@ impl MeridianApp {
             None => {}
         }
         if let Some((channel, column)) = moved {
-            self.charts
-                .doc
-                .preview_shelf_column(HERO_PLOT, channel, &column, table);
+            if channel == ShelfChannel::Mark {
+                if let Some(kind) = brightfield_spec::vocab::MarkKind::from_wire(&column) {
+                    self.charts.doc.preview_shelf_mark(HERO_PLOT, kind);
+                }
+            } else {
+                self.charts
+                    .doc
+                    .preview_shelf_column(HERO_PLOT, channel, &column, table);
+            }
         }
         if undo {
             self.shelf_undo();
@@ -30101,6 +30147,18 @@ fn hero_axis_settings(
         )
         .with_rule_formats(x.as_deref(), y.as_deref()),
     )
+}
+
+/// Every Mosaic mark judged against the hero plot's current channels, column
+/// types and projection, for the mark cell's list.
+fn hero_offered_marks(
+    doc: &ChartDoc,
+    table: &[brightfield_engine::ColumnProfile],
+) -> Option<Vec<crate::shelf::ListMark>> {
+    let hero = doc.composed.plots.get(HERO_PLOT)?;
+    let spec = doc.live_dashboard()?.spec();
+    let plot = brightfield_spec::edit::plot_at_path(spec, &hero.path)?;
+    Some(crate::shelf::offer_marks(plot, table))
 }
 
 /// Draw the grid pane's layout switch on `band`, record it on the document and

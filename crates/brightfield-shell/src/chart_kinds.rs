@@ -1194,7 +1194,7 @@ pub(crate) fn nameable(name: &str) -> bool {
 /// rather than cautious: the bin scheme is arithmetic (`max - min`, then a
 /// logarithm of the span), and subtracting two DuckDB `DATE`s yields an
 /// `INTERVAL`, which has no logarithm.
-fn is_binnable_type(duckdb_type: &str) -> bool {
+pub(crate) fn is_binnable_type(duckdb_type: &str) -> bool {
     let base = type_base(duckdb_type);
     matches!(
         base.as_str(),
