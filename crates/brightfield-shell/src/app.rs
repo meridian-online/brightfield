@@ -57,7 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use brightfield_engine::coordinator::{Coordinator, Interaction};
-use brightfield_engine::nearest::{NearestProbe, NearestRead};
+use brightfield_engine::nearest::{BinProbe, BinRead, NearestProbe, NearestRead};
 use brightfield_engine::{AxisExtent, ColumnProfile, NavigationExtent};
 use brightfield_keys::BindingContext;
 use brightfield_protocol::{write_chart_edit, ChartVersions, HistoryStore, NotRecorded};
@@ -5074,6 +5074,21 @@ impl ChartDoc {
             Ok(read) => Some(read),
             Err(e) => {
                 eprintln!("warning: hover read on mark {mark}: {e}");
+                None
+            }
+        }
+    }
+
+    /// **The histogram bin under the pointer**, through [`LiveDashboard::bin_at`].
+    ///
+    /// `None` on a document with no live session, when no bar covers the
+    /// pointer, or when the engine refused the read (which is logged to stderr
+    /// on the same terms as [`Self::nearest_row`]).
+    pub fn bin_at(&mut self, mark: usize, probe: &BinProbe) -> Option<BinRead> {
+        match self.live.as_mut()?.bin_at(mark, probe) {
+            Ok(read) => read,
+            Err(e) => {
+                eprintln!("warning: hover bin read on mark {mark}: {e}");
                 None
             }
         }

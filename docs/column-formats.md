@@ -8,7 +8,7 @@ The principle behind it: make the most of the frameworks Brightfield has chosen,
 
 ## What it does
 
-- A file opens with its numbers and dates formatted from each column's type, on tile axes, in the grid, and in the tooltip of a dot chart. On a generated tile the axis and the grid come from one decision per column and agree, and the tooltip follows the format the axis actually drew, so it never contradicts the axis beside it.
+- A file opens with its numbers and dates formatted from each column's type, on tile axes, in the grid, and in the hover tooltip of dot charts and histograms. On a generated tile the axis and the grid come from one decision per column and agree, and the tooltip follows the format the axis actually drew, so it never contradicts the axis beside it.
 - The formats are written into the chart file as `xTickFormat` / `yTickFormat`, axis titles, domains and grid settings, so another Mosaic tool draws a generated chart the way Brightfield does.
 - A lone CSV, TSV or Parquet file is cast on open, as a workbook sheet already was, so a currency or percentage column written as text becomes a number with a number axis.
 - A column's type is remembered. Its label is kept in the source's `datapackage.json` and read back, so a cast column keeps the label that says what it was.
@@ -157,14 +157,14 @@ The grid (`crates/brightfield-shell/src/data_grid.rs`) formats only columns whos
 
 ## The tooltip
 
-The hover tooltip formats the dot readout (`hover_line` in `crates/brightfield-shell/src/chart_item.rs`). It names the column, never the bin's SQL: a line over an expression bin is named for the one column the expression reads. It follows the axis the chart drew, so it never contradicts the axis beside it:
+The hover tooltip formats the dot readout (`hover_line` in `crates/brightfield-shell/src/chart_item.rs`) and the histogram bin readout (`bin_hover_lines` in `crates/brightfield-shell/src/chart_item.rs`). It names the column, never the bin's SQL: a line over an expression bin is named for the one column the expression reads. It follows the axis the chart drew, so it never contradicts the axis beside it:
 
 - **The rule's own tick format on an unscaled column** prints as the column's compact format does, matching the axis, with the symbol and a percent sign attached (`45%`).
-- **The rule's own tick format on a scaled column** is drawn over the raw values on a dot chart (only a generated bin is divided by the scale, and bars and histograms have no hover), so it is read like any other written format: `revenue: £2,412,345,000`, beside ticks that read `2,500,000,000`. The compact reading, `£2.4 bn` with a no-break space (U+00A0) before the unit word, belongs to the scaled bin; its small values keep at least two significant digits (`£0.04 bn`, not `£0.0 bn`).
+- **The rule's own tick format on a scaled column** is drawn over the raw values on a dot chart (only a generated bin is divided by the scale), so a dot readout is read like any other written format: `revenue: £2,412,345,000`, beside ticks that read `2,500,000,000`. On a scaled histogram bin (`"revenue" / 1e9`), both edges print at the bin step's precision with the currency symbol and a no-break space (U+00A0) before the unit word (`revenue: £2.0 bn–£2.5 bn`), followed by `count: <n>`.
 - **Any other written format** (a chart the explorer wrote, or a format they typed) prints as written, with the currency symbol added where the format prints none. A stored fraction under a format with no `%` reads as that format reads it, with nothing appended.
 - **An axis with no format** prints the grouped default, unscaled, with the symbol. A stored fraction is multiplied by 100 and given its `%`; a column of percentage points has `%` appended. A column whose own tick format is ungrouped (a year's `d`) prints by that format.
 
-Bars and histograms have no hover yet: hover reads rows, not bins. Their tooltip, including a bar's range line in the column's units, is future work, and will follow the same rule.
+Hovering a binned rect (`rectY` / `rectX` / `rect` with `{ bin: ... }`) reads the bin under the pointer from the engine (`Session::bin_at` in `crates/brightfield-engine`) over the top narrowed layer, returning the bin's low and high edges, step, count, source column, and (for stacked histograms) group category. Non-binned category bars still have no hover.
 
 ## The inspector
 

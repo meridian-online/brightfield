@@ -49,7 +49,7 @@
 //! machine-readable downstream.
 
 use brightfield_engine::coordinator::Interaction;
-use brightfield_engine::nearest::{NearestAxis, NearestProbe};
+use brightfield_engine::nearest::{BinProbe, NearestAxis, NearestProbe};
 use brightfield_engine::SqlPredicate;
 use brightfield_keys::BindingContext;
 use brightfield_render::canvas_host::{Color, OverlayPainter, SurfaceCursor};
@@ -78,7 +78,7 @@ use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
 use crate::legend;
 use crate::navigation::{self, verb::RESET_EXTENT};
-use crate::pipeline::{GestureBinding, HoverLayer, PlotHandle, ShapeLayer};
+use crate::pipeline::{GestureBinding, HoverKind, HoverLayer, PlotHandle, ShapeLayer};
 use crate::starts;
 use crate::window::HERO_PLOT;
 
@@ -918,27 +918,37 @@ fn mark_under(doc: &mut ChartDoc, plot: usize, p: kurbo::Point) -> bool {
     hover_read(doc, p, egui::Pos2::ZERO).is_some()
 }
 
-/// **What the mark under `p` is**, as one engine query returning one row.
+/// **What the mark under `p` is**, as one engine query returning one row or
+/// one histogram bin.
 ///
 /// `p` is page-local logical pixels, `at` is the same point in window space —
 /// the readout is drawn beside the pointer, and the panel is chrome, so it is
 /// placed in the window's coordinates and not the page's.
 ///
-/// `None` is the answer whenever there is no row to name, and the reasons are
+/// `None` is the answer whenever there is no datum to name, and the reasons are
 /// deliberately not distinguished: the pointer is on no plot, the plot's top
-/// layer summarises rather than draws rows, an axis is not continuous, or no
-/// mark is inside [`HOVER_RADIUS`]. A readout that appeared saying "no row
-/// here" would be chrome following the pointer around an empty plot.
+/// layer has no hover layer, an axis cannot be inverted, or no mark covers the
+/// pointer. A readout that appeared saying "no row here" would be chrome
+/// following the pointer around an empty plot.
 ///
 /// **No row set crosses into this function.** It hands the engine a probe and
-/// receives named cells; the batch the query produced is assembled, read and
-/// dropped inside [`brightfield_engine::Session::nearest_row`]. See
-/// [`HoverReadout`].
+/// receives one row's named cells or one bin's edges and count; the batch the
+/// query produced is assembled, read and dropped inside
+/// [`brightfield_engine::Session::nearest_row`] or
+/// [`brightfield_engine::Session::bin_at`]. See [`HoverReadout`].
 fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<HoverReadout> {
+    enum HoverTarget {
+        Rows(NearestProbe),
+        Bin {
+            axis: Channel,
+            expression: Option<String>,
+            probe: BinProbe,
+        },
+    }
     // The plot's own facts are taken first and the borrow released, because
     // the read that follows needs the document mutably. Both are cheap: a
-    // handful of column names and four floats.
-    let (layer, probe) = {
+    // handful of column names and floats.
+    let (layer, target) = {
         let plot = doc.composed.plots.get(plot_at(&doc.composed.plots, p)?)?;
         if let Some(lines) = plot
             .shapes
@@ -948,22 +958,135 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
             return Some(HoverReadout { at, lines });
         }
         let layer = plot.hover.clone()?;
-        let probe = hover_probe(plot, &layer, p)?;
-        (layer, probe)
+        let target = match &layer.kind {
+            HoverKind::Rows => HoverTarget::Rows(hover_probe(plot, &layer, p)?),
+            HoverKind::Bin { axis, expression } => {
+                let probe = bin_hover_probe(plot, *axis, p)?;
+                HoverTarget::Bin {
+                    axis: *axis,
+                    expression: expression.clone(),
+                    probe,
+                }
+            }
+        };
+        (layer, target)
     };
-    let read = doc.nearest_row(layer.mark, &probe)?;
-    if read.cells.is_empty() {
-        return None;
+    match target {
+        HoverTarget::Rows(probe) => {
+            let read = doc.nearest_row(layer.mark, &probe)?;
+            if read.cells.is_empty() {
+                return None;
+            }
+            let facts = doc.column_facts();
+            Some(HoverReadout {
+                at,
+                lines: read
+                    .cells
+                    .iter()
+                    .map(|cell| hover_line(facts.shown(), &layer, &cell.column, &cell.value))
+                    .collect(),
+            })
+        }
+        HoverTarget::Bin {
+            axis,
+            expression,
+            probe,
+        } => {
+            let read = doc.bin_at(layer.mark, &probe)?;
+            let facts = doc.column_facts();
+            Some(HoverReadout {
+                at,
+                lines: bin_hover_lines(
+                    facts.shown(),
+                    &layer.tick_formats,
+                    axis,
+                    expression.as_deref(),
+                    &read,
+                ),
+            })
+        }
     }
-    let facts = doc.column_facts();
-    Some(HoverReadout {
-        at,
-        lines: read
-            .cells
-            .iter()
-            .map(|cell| hover_line(facts.shown(), &layer, &cell.column, &cell.value))
-            .collect(),
-    })
+}
+
+/// The [`BinProbe`] a rest at `p` (page-local logical pixels) on a binned rect
+/// plot means: the pointer inverted through the plot's displayed x and y scales.
+fn bin_hover_probe(plot: &PlotHandle, axis: Channel, p: kurbo::Point) -> Option<BinProbe> {
+    let x = plot
+        .scales
+        .get(Channel::X)?
+        .inverse_f64(p.x - plot.rect.x)?;
+    let y = plot
+        .scales
+        .get(Channel::Y)?
+        .inverse_f64(p.y - plot.rect.y)?;
+    let (bin_at, value_at) = match axis {
+        Channel::X => (x, y),
+        _ => (y, x),
+    };
+    Some(BinProbe { bin_at, value_at })
+}
+
+/// The readout lines for a hovered histogram bin: the column's bin range at the
+/// bin step's precision, its count, and (for a stacked histogram) its group
+/// category.
+fn bin_hover_lines(
+    shown: &crate::data_grid::Shown,
+    tick_formats: &brightfield_spec::layout::TickFormats,
+    axis: Channel,
+    expression: Option<&str>,
+    read: &brightfield_engine::nearest::BinRead,
+) -> Vec<String> {
+    let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
+        Some(brightfield_spec::layout::AxisFormat::Number(format)) => Some(*format),
+        _ => None,
+    };
+    let (bin_axis_fmt, count_axis_fmt) = match axis {
+        Channel::X => (
+            number_format(tick_formats.x.as_ref()),
+            number_format(tick_formats.y.as_ref()),
+        ),
+        _ => (
+            number_format(tick_formats.y.as_ref()),
+            number_format(tick_formats.x.as_ref()),
+        ),
+    };
+    let raw_rep = shown.get(&read.source_column);
+    let (rep, scaled_bin) = match expression {
+        None => (raw_rep, false),
+        Some(expr) => {
+            let matches_scale = raw_rep.and_then(|r| r.scale).is_some_and(|scale| {
+                crate::representation::matches_scale_expression(
+                    expr,
+                    &read.source_column,
+                    scale.divisor,
+                )
+            });
+            if matches_scale {
+                (raw_rep, true)
+            } else {
+                (None, false)
+            }
+        }
+    };
+    let range = crate::representation::format_bin_range(
+        rep,
+        bin_axis_fmt.as_ref(),
+        scaled_bin,
+        read.low,
+        read.high,
+        read.step,
+    );
+    let mut lines = vec![
+        format!("{}: {range}", read.source_column),
+        format!(
+            "count: {}",
+            crate::representation::format_count(count_axis_fmt.as_ref(), read.count)
+        ),
+    ];
+    if let Some((col, val)) = &read.group {
+        lines.push(format!("{col}: {val}"));
+    }
+    lines
 }
 
 /// **What the tip of the shape under `p` says**: its name, and the value its
@@ -2977,6 +3100,7 @@ mod tests {
             mark: 0,
             channels: Vec::new(),
             tick_formats: brightfield_spec::layout::TickFormats::default(),
+            kind: HoverKind::Rows,
         };
         assert_eq!(
             hover_line(&shown, &layer, "\"revenue\" / 1e9", "2.4"),
@@ -3028,6 +3152,7 @@ mod tests {
                 mark: 0,
                 channels: vec![(Channel::X, "x".to_string()), (Channel::Y, "y".to_string())],
                 tick_formats: brightfield_spec::layout::TickFormats::default(),
+                kind: HoverKind::Rows,
             }),
             shapes: None,
             navigated_empty: false,

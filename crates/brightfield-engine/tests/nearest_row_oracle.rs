@@ -618,3 +618,235 @@ fn a_hover_reads_what_its_own_brushed_plot_still_draws() {
         dx.hypot(dy),
     );
 }
+
+// ---------------------------------------------------------------------------
+// Binned rect hover (`Session::bin_at`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bin_at_reads_scaled_expression_bin_edges_count_and_source_column() {
+    let source = r#"
+data:
+  sales:
+    - { revenue: 100000000, region: north }
+    - { revenue: 2100000000, region: north }
+    - { revenue: 2200000000, region: south }
+    - { revenue: 2400000000, region: south }
+    - { revenue: 3000000000, region: north }
+plot:
+  - mark: rectY
+    data: { from: sales }
+    x: { bin: { sql: '"revenue" / 1e9' }, steps: 6 }
+    y: { count: }
+"#;
+    let spec = parse_spec(source, Format::Yaml).expect("parses").spec;
+    let analysis = analyse_spec(&spec).expect("analyses");
+    let mut s = session(spec, analysis);
+
+    let executes_before = s.duckdb_execute_count();
+    let cached_before = s.sql_cache_len();
+
+    let hit = s
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 2.25,
+                value_at: 2.0,
+            },
+        )
+        .expect("bin_at runs")
+        .expect("a bar covers (2.25, 2.0)");
+    assert!((hit.low - 2.0).abs() < 1e-9, "low={}", hit.low);
+    assert!((hit.high - 2.5).abs() < 1e-9, "high={}", hit.high);
+    assert!((hit.step - 0.5).abs() < 1e-9, "step={}", hit.step);
+    assert_eq!(hit.count, 3);
+    assert_eq!(hit.source_column, "revenue");
+    assert_eq!(hit.group, None);
+    assert_eq!(s.duckdb_execute_count(), executes_before + 1);
+    assert_eq!(
+        s.sql_cache_len(),
+        cached_before,
+        "bin_at must run uncached without polluting sql_cache"
+    );
+
+    // Above the bar's height (count = 3) returns None.
+    let above = s
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 2.25,
+                value_at: 4.0,
+            },
+        )
+        .expect("bin_at runs");
+    assert!(above.is_none(), "sky above bar must not hit: {above:?}");
+
+    // An empty gap bin [1.0, 1.5) returns None.
+    let gap = s
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 1.25,
+                value_at: 0.5,
+            },
+        )
+        .expect("bin_at runs");
+    assert!(gap.is_none(), "empty bin gap must not hit: {gap:?}");
+}
+
+#[test]
+fn bin_at_reads_stacked_segment_and_respects_crossfilter_selection() {
+    let source = r#"
+params:
+  sel: { select: crossfilter }
+data:
+  sales:
+    - { revenue: 100000000, region: north }
+    - { revenue: 2100000000, region: north }
+    - { revenue: 2200000000, region: south }
+    - { revenue: 2400000000, region: south }
+    - { revenue: 3000000000, region: south }
+plot:
+  - mark: rectY
+    data: { from: sales, filterBy: $sel }
+    x: { bin: { sql: '"revenue" / 1e9' }, steps: 6 }
+    y: { count: }
+    fill: region
+"#;
+    let spec = parse_spec(source, Format::Yaml).expect("parses").spec;
+    let analysis = analyse_spec(&spec).expect("analyses");
+    let mut c = Coordinator::from_session(session(spec, analysis));
+
+    // In [2.0, 2.5), north has 1 row at [0, 1] and south has 2 rows at [1, 3].
+    let bottom = c
+        .session_mut()
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 2.25,
+                value_at: 0.5,
+            },
+        )
+        .expect("bin_at runs")
+        .expect("bottom segment");
+    assert_eq!(bottom.count, 1);
+    assert_eq!(
+        bottom.group,
+        Some(("region".to_string(), "north".to_string()))
+    );
+
+    let top = c
+        .session_mut()
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 2.25,
+                value_at: 2.0,
+            },
+        )
+        .expect("bin_at runs")
+        .expect("top segment");
+    assert_eq!(top.count, 2);
+    assert_eq!(top.group, Some(("region".to_string(), "south".to_string())));
+
+    // A selection from another contributor filters to north only: count drops to 1 and y = 2.0 misses.
+    c.apply(Interaction::Select {
+        name: "sel".to_string(),
+        contributor: ComponentPath("other_plot".to_string()),
+        predicate: SqlPredicate::Expr("\"region\" = 'north'".to_string()),
+    });
+    let filtered_miss = c
+        .session_mut()
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 2.25,
+                value_at: 2.0,
+            },
+        )
+        .expect("bin_at runs");
+    assert!(
+        filtered_miss.is_none(),
+        "south segment was filtered out by selection: {filtered_miss:?}"
+    );
+    let filtered_hit = c
+        .session_mut()
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 2.25,
+                value_at: 0.5,
+            },
+        )
+        .expect("bin_at runs")
+        .expect("north segment survives");
+    assert_eq!(filtered_hit.count, 1);
+    assert_eq!(
+        filtered_hit.group,
+        Some(("region".to_string(), "north".to_string()))
+    );
+}
+
+#[test]
+fn bin_at_supports_horizontal_rect_x_and_log_scale_bins() {
+    let rect_x_spec = r#"
+data:
+  d:
+    - { v: 1.0 }
+    - { v: 2.2 }
+    - { v: 2.4 }
+    - { v: 3.0 }
+plot:
+  - mark: rectX
+    data: { from: d }
+    y: { bin: v, steps: 4 }
+    x: { count: }
+"#;
+    let spec = parse_spec(rect_x_spec, Format::Yaml).expect("parses").spec;
+    let analysis = analyse_spec(&spec).expect("analyses");
+    let mut s = session(spec, analysis);
+    let hit = s
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 2.25,
+                value_at: 1.0,
+            },
+        )
+        .expect("bin_at runs")
+        .expect("horizontal bar covers (2.25, 1.0)");
+    assert_eq!(hit.source_column, "v");
+    assert!(hit.low <= 2.25 && 2.25 < hit.high);
+    assert_eq!(hit.count, 2);
+
+    let log_spec = r#"
+data:
+  d:
+    - { v: 1.0 }
+    - { v: 20.0 }
+    - { v: 50.0 }
+    - { v: 1000.0 }
+plot:
+  - mark: rectY
+    data: { from: d }
+    x: { bin: v, steps: 3 }
+    y: { count: }
+xScale: log
+"#;
+    let spec = parse_spec(log_spec, Format::Yaml).expect("parses").spec;
+    let analysis = analyse_spec(&spec).expect("analyses");
+    let mut s = session(spec, analysis);
+    let log_hit = s
+        .bin_at(
+            0,
+            &brightfield_engine::nearest::BinProbe {
+                bin_at: 30.0,
+                value_at: 1.0,
+            },
+        )
+        .expect("bin_at runs")
+        .expect("log-scale bar covers (30.0, 1.0)");
+    assert_eq!(log_hit.source_column, "v");
+    assert!(log_hit.low <= 30.0 && 30.0 < log_hit.high);
+    assert_eq!(log_hit.count, 2);
+}

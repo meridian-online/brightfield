@@ -25,7 +25,10 @@
 //! is why [`NearestAxis::per_pixel`] is a number and not a scale: a band axis
 //! has no pixels-per-unit and a caller holding one cannot build a probe.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
+
+use brightfield_spec::ast::BinOperand;
 
 /// The alias the distance is computed under, inside the wrapped query.
 ///
@@ -39,6 +42,258 @@ const ROWS_ALIAS: &str = "bf_hover_rows";
 
 /// The subquery alias the distance is computed in.
 const DISTANCE_ALIAS: &str = "bf_hover";
+
+/// The subquery alias a binned rect's emitted bins are read through.
+const BINS_ALIAS: &str = "bf_hover_bins";
+
+/// Output column names of [`bin_at_sql`], read back by `Session::bin_at`.
+pub(crate) const BIN_HOVER_LO_COL: &str = "__bf_hover_lo";
+pub(crate) const BIN_HOVER_HI_COL: &str = "__bf_hover_hi";
+pub(crate) const BIN_HOVER_COUNT_COL: &str = "__bf_hover_count";
+pub(crate) const BIN_HOVER_GROUP_COL: &str = "__bf_hover_group";
+
+/// Reserved columns emitted by `brightfield_sql`'s `RectLowerer` for binned
+/// rects. Must match `BIN_HI_X_COL`, `BIN_HI_Y_COL`, `DENSITY_COUNT_COL`, and
+/// `STACK_*_COL` in `brightfield-sql`.
+const BIN_HI_X_COL: &str = "__bf_bin_x2";
+const BIN_HI_Y_COL: &str = "__bf_bin_y2";
+const DENSITY_COUNT_COL: &str = "__bf_count";
+const STACK_LO_X_COL: &str = "__bf_stack_x1";
+const STACK_HI_X_COL: &str = "__bf_stack_x2";
+const STACK_LO_Y_COL: &str = "__bf_stack_y1";
+const STACK_HI_Y_COL: &str = "__bf_stack_y2";
+
+/// Which positional axis a binned rect cuts its bins along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinAxis {
+    /// `rectY` with `x: { bin: ... }` and `y: { count: }` (vertical bars).
+    X,
+    /// `rectX` with `y: { bin: ... }` and `x: { count: }` (horizontal bars).
+    Y,
+}
+
+/// **Where the pointer rests on a binned rect**, in data units on both axes.
+///
+/// Unlike [`NearestProbe`], a bin hit test checks containment inside the bin's
+/// drawn interval and bar height directly in data units, so it needs no
+/// pixels-per-unit conversion and works across linear, log and symlog scales.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BinProbe {
+    /// The pointer's position along the binned axis, inverted through the
+    /// plot's displayed scale on that axis.
+    pub bin_at: f64,
+    /// The pointer's position along the count (or stack) axis, inverted
+    /// through the plot's displayed scale on that axis.
+    pub value_at: f64,
+}
+
+/// **The outcome of one bin read**: the bin under the pointer, read out of
+/// DuckDB from the mark's own emitted aggregation query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BinRead {
+    /// The bin's low edge, in the binned axis's own data units.
+    pub low: f64,
+    /// The bin's high edge, in the binned axis's own data units.
+    pub high: f64,
+    /// The bin's width (`high - low`), in the binned axis's own data units.
+    pub step: f64,
+    /// The number of rows in this bin (or in this segment of a stacked bin).
+    pub count: u64,
+    /// The column the bin reads: the column's own name for a column bin or a
+    /// single-column expression bin (never the bin's SQL), or the expression
+    /// text when an expression names several or no columns.
+    pub source_column: String,
+    /// For a grouped/stacked histogram (`fill: <column>`), the segment's
+    /// `(column, category)` pair.
+    pub group: Option<(String, String)>,
+}
+
+/// **The bin-under-pointer query**, wrapped around a binned rect mark's own
+/// emitted aggregation SQL.
+///
+/// `bins_sql` is the query `Session::emit_for_mark` compiled for the binned
+/// rect, carrying its static `data.filter`, live crossfilter selection,
+/// parameters and navigation extents. Wrapping it here keeps the hit test
+/// aligned with the exact bars on screen without retaining batches in the
+/// shell.
+///
+/// Returns `None` when the probe is not expressible (non-finite coordinate, or
+/// a negative count-axis coordinate where no histogram bar can sit).
+#[must_use]
+pub fn bin_at_sql(
+    bins_sql: &str,
+    axis: BinAxis,
+    low_column: &str,
+    group_column: Option<&str>,
+    probe: &BinProbe,
+) -> Option<String> {
+    if !probe.bin_at.is_finite() || !probe.value_at.is_finite() || probe.value_at < 0.0 {
+        return None;
+    }
+    let q_low = quote(low_column);
+    let hi_col = match axis {
+        BinAxis::X => BIN_HI_X_COL,
+        BinAxis::Y => BIN_HI_Y_COL,
+    };
+    let bin_at = literal(probe.bin_at);
+    let value_at = literal(probe.value_at);
+    let mut sql = String::new();
+    match group_column {
+        None => {
+            let _ = write!(
+                sql,
+                "SELECT CAST({q_low} AS DOUBLE) AS {BIN_HOVER_LO_COL}, \
+                 CAST(\"{hi_col}\" AS DOUBLE) AS {BIN_HOVER_HI_COL}, \
+                 CAST(\"{DENSITY_COUNT_COL}\" AS BIGINT) AS {BIN_HOVER_COUNT_COL} \
+                 FROM ({bins_sql}) AS {BINS_ALIAS} \
+                 WHERE CAST({q_low} AS DOUBLE) <= {bin_at} \
+                 AND {bin_at} < CAST(\"{hi_col}\" AS DOUBLE) \
+                 AND CAST(\"{DENSITY_COUNT_COL}\" AS DOUBLE) >= {value_at} \
+                 AND CAST(\"{DENSITY_COUNT_COL}\" AS DOUBLE) > 0 \
+                 LIMIT 1"
+            );
+        }
+        Some(group) => {
+            let q_group = quote(group);
+            let (stack_lo, stack_hi) = match axis {
+                BinAxis::X => (STACK_LO_Y_COL, STACK_HI_Y_COL),
+                BinAxis::Y => (STACK_LO_X_COL, STACK_HI_X_COL),
+            };
+            let _ = write!(
+                sql,
+                "SELECT CAST({q_low} AS DOUBLE) AS {BIN_HOVER_LO_COL}, \
+                 CAST(\"{hi_col}\" AS DOUBLE) AS {BIN_HOVER_HI_COL}, \
+                 CAST(\"{DENSITY_COUNT_COL}\" AS BIGINT) AS {BIN_HOVER_COUNT_COL}, \
+                 CAST({q_group} AS VARCHAR) AS {BIN_HOVER_GROUP_COL} \
+                 FROM ({bins_sql}) AS {BINS_ALIAS} \
+                 WHERE CAST({q_low} AS DOUBLE) <= {bin_at} \
+                 AND {bin_at} < CAST(\"{hi_col}\" AS DOUBLE) \
+                 AND CAST(\"{stack_lo}\" AS DOUBLE) <= {value_at} \
+                 AND {value_at} <= CAST(\"{stack_hi}\" AS DOUBLE) \
+                 AND CAST(\"{DENSITY_COUNT_COL}\" AS DOUBLE) > 0 \
+                 ORDER BY CAST(\"{stack_lo}\" AS DOUBLE) DESC \
+                 LIMIT 1"
+            );
+        }
+    }
+    Some(sql)
+}
+
+/// The source column name a [`BinOperand`] reads: the bare column name for a
+/// column bin, the one column an expression references (never the expression's
+/// SQL), or the expression text itself when it references several or no columns.
+#[must_use]
+pub fn bin_source_column(operand: &BinOperand) -> String {
+    match operand {
+        BinOperand::Column(name) => name.clone(),
+        BinOperand::Expression(sql) => {
+            let mut cols = BTreeSet::new();
+            sql_columns(sql, &mut cols);
+            if cols.len() == 1 {
+                cols.into_iter().next().unwrap_or_else(|| sql.clone())
+            } else {
+                sql.clone()
+            }
+        }
+    }
+}
+
+/// The column names a SQL expression reads, skipping string literals, numeric
+/// literals (including scientific notation such as `1e9`), function names,
+/// table prefixes, type names after `::` or `AS`, and common SQL keywords.
+fn sql_columns(sql: &str, out: &mut BTreeSet<String>) {
+    const WORDS: [&str; 34] = [
+        "and", "or", "not", "null", "case", "when", "then", "else", "end", "as", "cast", "is",
+        "true", "false", "like", "ilike", "in", "between", "distinct", "interval", "exists",
+        "similar", "glob", "escape", "double", "float", "real", "integer", "bigint", "smallint",
+        "tinyint", "hugeint", "decimal", "varchar",
+    ];
+    let chars: Vec<char> = sql.chars().collect();
+    let next_is = |from: usize, want: char| {
+        chars[from.min(chars.len())..]
+            .iter()
+            .find(|c| !c.is_whitespace())
+            == Some(&want)
+    };
+    let mut at = 0;
+    let mut typed = false;
+    while at < chars.len() {
+        match chars[at] {
+            quote @ ('"' | '\'') => {
+                let mut text = String::new();
+                at += 1;
+                while at < chars.len() {
+                    if chars[at] == quote {
+                        if chars.get(at + 1) == Some(&quote) {
+                            text.push(quote);
+                            at += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    text.push(chars[at]);
+                    at += 1;
+                }
+                at += 1;
+                if quote == '"' && !next_is(at, '.') {
+                    out.insert(text);
+                }
+                typed = false;
+            }
+            ':' if chars.get(at + 1) == Some(&':') => {
+                typed = true;
+                at += 2;
+            }
+            c if c.is_ascii_digit() => {
+                while at < chars.len() && (chars[at].is_ascii_digit() || chars[at] == '_') {
+                    at += 1;
+                }
+                if chars.get(at) == Some(&'.') {
+                    at += 1;
+                    while at < chars.len() && (chars[at].is_ascii_digit() || chars[at] == '_') {
+                        at += 1;
+                    }
+                }
+                if matches!(chars.get(at), Some('e' | 'E')) {
+                    at += 1;
+                    if matches!(chars.get(at), Some('+' | '-')) {
+                        at += 1;
+                    }
+                    while at < chars.len() && chars[at].is_ascii_digit() {
+                        at += 1;
+                    }
+                }
+                typed = false;
+            }
+            c if c.is_alphabetic() || c == '_' => {
+                let start = at;
+                while at < chars.len() && (chars[at].is_alphanumeric() || chars[at] == '_') {
+                    at += 1;
+                }
+                let word: String = chars[start..at].iter().collect();
+                let lower = word.to_ascii_lowercase();
+                if lower == "as" {
+                    typed = true;
+                } else if !typed
+                    && !WORDS.contains(&lower.as_str())
+                    && !next_is(at, '(')
+                    && !next_is(at, '.')
+                {
+                    out.insert(word);
+                } else {
+                    typed = false;
+                }
+            }
+            c if c.is_whitespace() => {
+                at += 1;
+            }
+            _ => {
+                typed = false;
+                at += 1;
+            }
+        }
+    }
+}
 
 /// One axis of a [`NearestProbe`]: the column, where the pointer is on it, and
 /// the scale that turns the two into pixels.
@@ -294,5 +549,89 @@ mod tests {
         p.read = vec!["od\"d".to_string()];
         let sql = nearest_row_sql("SELECT * FROM t", &p).expect("a query");
         assert!(sql.contains("\"od\"\"d\""), "{sql}");
+    }
+
+    #[test]
+    fn bin_source_column_names_the_column_not_the_bins_sql() {
+        assert_eq!(
+            bin_source_column(&BinOperand::Column("revenue".to_string())),
+            "revenue"
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression("\"revenue\" / 1e9".to_string())),
+            "revenue"
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression("revenue / 1e9".to_string())),
+            "revenue"
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression(
+                "coalesce(\"net \"\"rev\"\"\", 0) / 1e6".to_string()
+            )),
+            "net \"rev\""
+        );
+        assert_eq!(
+            bin_source_column(&BinOperand::Expression(
+                "\"revenue\" / \"price\"".to_string()
+            )),
+            "\"revenue\" / \"price\""
+        );
+    }
+
+    #[test]
+    fn bin_at_sql_refuses_negative_value_or_non_finite_coordinates() {
+        for bad in [
+            BinProbe {
+                bin_at: f64::NAN,
+                value_at: 1.0,
+            },
+            BinProbe {
+                bin_at: 1.0,
+                value_at: f64::INFINITY,
+            },
+            BinProbe {
+                bin_at: 1.0,
+                value_at: -0.1,
+            },
+        ] {
+            assert!(
+                bin_at_sql("SELECT * FROM bins", BinAxis::X, "revenue", None, &bad).is_none(),
+                "expected no query for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bin_at_sql_quotes_expression_low_column_and_picks_axis_columns() {
+        let probe = BinProbe {
+            bin_at: 2.25,
+            value_at: 5.0,
+        };
+        let x_sql = bin_at_sql(
+            "SELECT * FROM bins",
+            BinAxis::X,
+            "\"revenue\" / 1e9",
+            None,
+            &probe,
+        )
+        .expect("a query");
+        assert!(x_sql.contains("\"\"\"revenue\"\" / 1e9\""), "{x_sql}");
+        assert!(x_sql.contains("\"__bf_bin_x2\""), "{x_sql}");
+        assert!(x_sql.contains("\"__bf_count\""), "{x_sql}");
+        assert!(x_sql.contains("LIMIT 1"), "{x_sql}");
+
+        let y_stacked = bin_at_sql(
+            "SELECT * FROM bins",
+            BinAxis::Y,
+            "delay",
+            Some("carrier"),
+            &probe,
+        )
+        .expect("a stacked query");
+        assert!(y_stacked.contains("\"__bf_bin_y2\""), "{y_stacked}");
+        assert!(y_stacked.contains("\"__bf_stack_x1\""), "{y_stacked}");
+        assert!(y_stacked.contains("\"__bf_stack_x2\""), "{y_stacked}");
+        assert!(y_stacked.contains("\"carrier\""), "{y_stacked}");
     }
 }
