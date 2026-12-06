@@ -204,7 +204,7 @@ impl Window {
         let ctx = self.ctx.clone();
         self.app.open_shipped_protocol(&ctx, ID, protocol);
         let deadline = Instant::now() + PATIENCE;
-        while self.app.run_outstanding() {
+        while self.app.run_outstanding() || self.app.panel_tiles_reloading() {
             assert!(Instant::now() < deadline, "the start's run never landed");
             std::thread::sleep(Duration::from_millis(50));
             self.frame();
@@ -250,7 +250,7 @@ fn a_shipped_protocol_start_runs_and_lands_on_its_panel_beside_its_grid() {
     );
 
     let deadline = Instant::now() + PATIENCE;
-    while win.app.run_outstanding() {
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
         assert!(Instant::now() < deadline, "the run never landed");
         std::thread::sleep(Duration::from_millis(50));
         win.frame();
@@ -577,7 +577,7 @@ fn a_second_click_while_the_run_is_going_lands_on_the_panel() {
         "the second click removed the database the run is writing"
     );
     let deadline = Instant::now() + PATIENCE;
-    while win.app.run_outstanding() {
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
         assert!(Instant::now() < deadline, "the run never landed");
         std::thread::sleep(Duration::from_millis(50));
         win.frame();
@@ -610,7 +610,7 @@ fn a_landing_over_unsaved_edits_keeps_them_and_says_so() {
         });
     assert!(win.app.chart_doc().has_unsaved_work());
     let deadline = Instant::now() + PATIENCE;
-    while win.app.run_outstanding() {
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
         assert!(Instant::now() < deadline, "the run never landed");
         std::thread::sleep(Duration::from_millis(50));
         win.frame();
@@ -734,7 +734,7 @@ fn a_click_while_the_tiles_own_run_is_going_lands_on_the_panel() {
         "the click removed the database the tiles' run is writing"
     );
     let deadline = Instant::now() + PATIENCE;
-    while win.app.run_outstanding() {
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
         assert!(Instant::now() < deadline, "the run never landed");
         std::thread::sleep(Duration::from_millis(50));
         win.frame();
@@ -807,7 +807,7 @@ fn a_running_start_says_what_it_fetches_and_offers_no_run() {
 
     drop(release);
     let deadline = Instant::now() + PATIENCE;
-    while win.app.run_outstanding() {
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
         assert!(Instant::now() < deadline, "the run never landed");
         std::thread::sleep(Duration::from_millis(50));
         win.frame();
@@ -928,7 +928,7 @@ fn coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run() {
     );
 
     let deadline = Instant::now() + PATIENCE;
-    while win.app.run_outstanding() {
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
         assert!(Instant::now() < deadline, "the runs never landed");
         std::thread::sleep(Duration::from_millis(50));
         win.frame();

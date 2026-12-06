@@ -4425,6 +4425,9 @@ pub struct MeridianApp {
     /// screen waits: a run whose start the reader left is settled when it
     /// finishes, and lands on nothing.
     landing: Option<PendingLanding>,
+    /// The shipped Protocol start whose run has settled and whose panel tiles
+    /// are now reloading on a worker before opening panel 0.
+    landing_reload: Option<PendingLanding>,
     /// The program a run is handed to. `None` until [`MeridianApp::running_with`]
     /// gives one — see [`crate::run::Runner`] for why a window does not assume
     /// the process it is in.
@@ -5290,6 +5293,7 @@ impl MeridianApp {
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
             landing: None,
+            landing_reload: None,
             runner: None,
             descriptions: None,
             step_descriptions: None,
@@ -11136,7 +11140,7 @@ impl MeridianApp {
                     self.back_to_model();
                 }
             } else if tile_back || crumb_back {
-                self.back_to_panel_tiles();
+                self.back_to_panel_tiles_with(Some(&ctx));
             }
             for id in picks.collapse {
                 if !self.collapsed.remove(&id) {
@@ -18391,6 +18395,7 @@ impl MeridianApp {
         }
         self.restricted = None;
         self.tiles = None;
+        self.landing_reload = None;
         self.model = None;
         self.empty_protocol = None;
         // The door holds no Protocol, so a rename of a door row or a move of the Protocols
@@ -18688,6 +18693,7 @@ impl MeridianApp {
         self.tiles = None;
         self.model = None;
         self.landing = None;
+        self.landing_reload = None;
         match opened {
             // A new chart document is a new set of things to say, and a
             // reason to stop saying the last one's.
@@ -18849,6 +18855,7 @@ impl MeridianApp {
         self.tiles = None;
         self.model = None;
         self.landing = None;
+        self.landing_reload = None;
         self.reset_grid_view();
         self.open_chart(Composed::empty());
         self.protocol.doc.open(ProtocolInputs::empty());
@@ -18988,6 +18995,7 @@ impl MeridianApp {
     /// has to be put back **after** it rather than before.
     fn adopt_boot(&mut self, mut boot: Boot) {
         self.landing = None;
+        self.landing_reload = None;
         // What arrives is not the restricted Protocol; `open_restricted` marks it again after.
         self.restricted = None;
         if let Some(id) = boot.opened_id.clone() {
@@ -23633,7 +23641,7 @@ impl MeridianApp {
             if in_grid {
                 self.back_to_model();
             } else {
-                self.back_to_panel_tiles();
+                self.back_to_panel_tiles_with(Some(ctx));
             }
             ctx.request_repaint();
         }
@@ -23676,6 +23684,12 @@ impl MeridianApp {
     #[must_use]
     pub fn panel_tiles(&self) -> Option<&PanelTiles> {
         self.tiles.as_ref()
+    }
+
+    /// Whether the open Protocol's panel tiles are reloading on a worker thread.
+    #[must_use]
+    pub fn panel_tiles_reloading(&self) -> bool {
+        self.tiles.as_ref().is_some_and(PanelTiles::reloading)
     }
 
     /// **Open the tile at `index` as the chart document, beside its grid**:
@@ -23739,11 +23753,16 @@ impl MeridianApp {
         }
     }
 
-    /// **Go back from a tile open as the chart to every tile**, drawn again
-    /// from the Protocol's newest run so a panel saved meanwhile shows as
-    /// saved. Held while the open panel has edits no file holds, with a banner
-    /// saying so: going back would drop them unsaid.
+    /// **Go back from a tile open as the chart to every tile**, starting a
+    /// background reload from the Protocol's newest run so a panel saved
+    /// meanwhile shows as saved without freezing the window. Held while the
+    /// open panel has edits no file holds, with a banner saying so: going back
+    /// would drop them unsaid.
     pub fn back_to_panel_tiles(&mut self) -> bool {
+        self.back_to_panel_tiles_with(None)
+    }
+
+    fn back_to_panel_tiles_with(&mut self, ctx: Option<&egui::Context>) -> bool {
         if self.tiles.as_ref().and_then(PanelTiles::selected).is_none() {
             return false;
         }
@@ -23759,22 +23778,28 @@ impl MeridianApp {
         // The open panel's session reads the snapshot; it goes before the
         // snapshot is made again.
         self.open_chart(Composed::empty());
-        let moved = self.tiles.as_mut().is_some_and(PanelTiles::reload);
-        if moved {
-            self.refresh_agent_protocol();
+        let mode = self.mode;
+        if let Some(tiles) = self.tiles.as_mut() {
+            tiles.select(None);
+            let wake = ctx.cloned();
+            tiles.begin_reload(mode, move || {
+                if let Some(ctx) = wake.as_ref() {
+                    ctx.request_repaint();
+                }
+            });
         }
         self.documents_changed_within();
         true
     }
 
-    /// Reload the panel tiles when the Protocol's newest run is not the one
-    /// they were drawn from, looked at on [`crate::panel_tiles::RUN_CHECK_EVERY`]'s
-    /// cadence. Not while a tile is open as the chart: its session reads the
-    /// snapshot a reload would replace, so the reload waits for the way back.
-    /// Not while this window's own run of the Protocol is going either: a
-    /// reload opens the database the run is writing, and a lock it holds
-    /// between two of the run's steps fails the next one. `poll_run` reloads
-    /// the tiles when the run lands.
+    /// Poll a background panel-tile reload and start one when the Protocol's
+    /// newest run or panel files have moved, looked at on
+    /// [`crate::panel_tiles::RUN_CHECK_EVERY`]'s cadence. Not while a tile is
+    /// open as the chart: its session reads the snapshot a reload would
+    /// replace, so the reload waits for the way back. Not while this window's
+    /// own run of the Protocol is going either: a reload opens the database
+    /// the run is writing, and a lock it holds between two of the run's steps
+    /// fails the next one. `poll_run` starts the reload when the run lands.
     fn poll_panel_tiles(&mut self, ctx: &egui::Context) {
         if self.run_in_progress() {
             return;
@@ -23783,16 +23808,35 @@ impl MeridianApp {
         let Some(tiles) = self.tiles.as_mut().filter(|t| t.selected().is_none()) else {
             return;
         };
-        ctx.request_repaint_after(crate::panel_tiles::RUN_CHECK_EVERY);
-        if tiles.reload_due() {
-            // The rails are read again when `PanelTiles::reload` says what
+        let mode = self.mode;
+        let wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        if let Some(rails_moved) = tiles.poll_reload(wake.clone()) {
+            // The rails are read again when `PanelTiles::poll_reload` says what
             // they read may have moved
             // (`panels_added_to_a_protocol_without_any_open_as_tiles`), and
             // not on every reload, since reading them resets the rail's
             // cursor and what it expanded.
-            if tiles.reload() {
+            if rails_moved {
                 self.refresh_agent_protocol();
             }
+            if let Some(landing) = self.landing_reload.take() {
+                if self.tiles.as_ref().is_some_and(|t| t.dir() == landing.dir) {
+                    self.finish_shipped_landing(ctx, landing);
+                }
+            }
+            ctx.request_repaint();
+            return;
+        }
+        if tiles.reloading() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return;
+        }
+        ctx.request_repaint_after(crate::panel_tiles::RUN_CHECK_EVERY);
+        if tiles.reload_due() {
+            tiles.begin_reload(mode, wake);
             ctx.request_repaint();
         }
     }
@@ -23840,6 +23884,10 @@ impl MeridianApp {
             return false;
         };
         self.notifications.dismiss(banner);
+        if let Some(tiles) = self.tiles.as_mut() {
+            tiles.cancel_reload();
+        }
+        self.landing_reload = None;
         self.protocol.doc.model.begin_run_log();
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
@@ -24421,11 +24469,15 @@ impl MeridianApp {
             ctx.request_repaint();
             return;
         }
+        let mode = self.mode;
         if let Some(tiles) = self.tiles.as_mut() {
             // A Protocol drawn as panel tiles: the run's tables are what they
-            // draw, so they are drawn again from it.
+            // draw, so they reload on a worker from it. The rails are refreshed
+            // and the run log settled right below, so the worker landing does
+            // not overwrite them.
             if tiles.selected().is_none() {
-                tiles.reload();
+                let wake = ctx.clone();
+                tiles.begin_reload_for(mode, false, move || wake.request_repaint());
             }
             // A run landed, so the run records the rails read have moved.
             self.refresh_agent_protocol();
@@ -24559,12 +24611,20 @@ impl MeridianApp {
             return;
         }
         self.dismiss_start_banner(landing.id);
-        if let Some(tiles) = self.tiles.as_mut() {
-            if tiles.selected().is_none() {
-                tiles.reload();
-            }
-        }
         self.refresh_agent_protocol();
+        let mode = self.mode;
+        if let Some(tiles) = self.tiles.as_mut().filter(|t| t.selected().is_none()) {
+            let wake = ctx.clone();
+            tiles.begin_reload_for(mode, false, move || wake.request_repaint());
+            self.landing_reload = Some(landing);
+            return;
+        }
+        self.finish_shipped_landing(ctx, landing);
+    }
+
+    /// Open a shipped start's first panel and record it as landed once its
+    /// post-run panel reload finishes.
+    fn finish_shipped_landing(&mut self, ctx: &egui::Context, landing: PendingLanding) {
         // Not recorded as landed: the start did not open what it opens, and
         // the next launch restoring it would claim it had.
         if self.charts.doc.has_unsaved_work() {

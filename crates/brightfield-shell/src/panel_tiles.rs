@@ -17,19 +17,24 @@
 //! window's own run of it is under way, it says that instead, naming what
 //! the run fetches and from where ([`running_body`]), with no Run.
 //!
-//! **A new run reloads the tiles.** [`PanelTiles::reload_due`] looks at the
-//! Protocol's run records at most once per [`RUN_CHECK_EVERY`]: a listing of one
-//! folder, and arc's own read of the newest record when that listing has
-//! changed (`a_new_run_reloads_the_tiles`), so a quiet frame reads a directory.
-//! The manifest and the `panels/*.yaml` files are watched too: tiles that did
-//! not open are opened again when any of the three changes, since any can be
-//! what kept them shut (`panels_added_to_a_protocol_without_any_open_as_tiles`),
-//! and open tiles are drawn again when a panel file or the manifest changes,
-//! so a chart an agent adds or rewrites shows without a run
-//! (`a_panel_added_or_rewritten_reloads_the_open_tiles`).
+//! **A new run reloads the tiles off the UI thread.** [`PanelTiles::reload_due`]
+//! looks at the Protocol's run records at most once per [`RUN_CHECK_EVERY`]: a
+//! listing of one folder, and arc's own read of the newest record when that
+//! listing has changed (`a_new_run_reloads_the_tiles`), so a quiet frame reads
+//! a directory. The manifest and the `panels/*.yaml` files are watched too:
+//! tiles that did not open are opened again when any of the three changes,
+//! since any can be what kept them shut
+//! (`panels_added_to_a_protocol_without_any_open_as_tiles`), and open tiles are
+//! drawn again when a panel file or the manifest changes, so a chart an agent
+//! adds or rewrites shows without a run
+//! (`a_panel_added_or_rewritten_reloads_the_open_tiles`). Reloading copies the
+//! tables each panel reads into Parquet and composes every tile on a worker
+//! thread ([`PanelTiles::begin_reload`], [`PanelTiles::poll_reload`]), leaving
+//! the window drawing its existing tiles while the copy runs so a panel over a
+//! large raw table does not freeze the window.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use brightfield_keys::BindingContext;
@@ -43,7 +48,8 @@ use crate::canvas::EguiCanvasHost;
 use crate::design::Mode;
 use crate::protocol::ui_font;
 use crate::protocol_panels::{
-    load, load_shipped, panel_paths, OpenProblem, PanelProblem, ProtocolPanels, NOTE_HEIGHT,
+    load_in, load_shipped_in, panel_paths, OpenProblem, PanelProblem, ProtocolPanels, ReloadCancel,
+    NOTE_HEIGHT,
 };
 
 /// The narrowest a tile is laid out: room for a bar chart's category labels,
@@ -110,20 +116,25 @@ struct Raster {
 /// entries, and the newest modification time among them.
 type RunMark = Option<(usize, Option<SystemTime>)>;
 
+/// Modification time and byte length of one watched file, when it can be read.
+type FileStat = Option<(Option<SystemTime>, u64)>;
+
 /// What the Protocol's folder held when it was last looked at: its run
 /// records, as [`RunMark`] has them, and its manifest and each of its
-/// `panels/*.yaml` with their modification times.
+/// `panels/*.yaml` with their modification times and byte lengths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FolderMark {
     runs: RunMark,
-    sources: Vec<(PathBuf, Option<SystemTime>)>,
+    sources: Vec<(PathBuf, FileStat)>,
 }
 
 impl FolderMark {
     fn of(dir: &Path) -> Self {
         let modified = |path: PathBuf| {
-            let at = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            (path, at)
+            let stat = std::fs::metadata(&path)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()));
+            (path, stat)
         };
         let manifest = dir.join(arc::spec::MANIFEST_FILENAME);
         Self {
@@ -133,6 +144,62 @@ impl FolderMark {
                 .map(modified)
                 .collect(),
         }
+    }
+}
+
+/// Everything a panel-reload worker needs to read the Protocol's database and
+/// compose its tiles off the UI thread.
+#[derive(Clone)]
+struct ReloadJob {
+    dir: PathBuf,
+    body: egui::Vec2,
+    mode: Mode,
+    confined: bool,
+    mark: FolderMark,
+    manifest_moved: bool,
+}
+
+/// The completed work handed back from a panel-reload worker to the UI thread.
+struct Reloaded {
+    loaded: Result<ProtocolPanels, OpenProblem>,
+    body: egui::Vec2,
+    mode: Mode,
+    mark: FolderMark,
+    manifest_moved: bool,
+}
+
+/// A background reload of [`PanelTiles`] running on a worker thread.
+///
+/// At most one reload runs at a time, so two workers never copy the same
+/// database into memory at once. When another reload is requested while one is
+/// running, `cancel` interrupts the in-flight DuckDB query and `again` queues
+/// the fresh reload to begin as soon as the worker yields. Dropping this
+/// cancels the worker immediately.
+struct PendingReload {
+    answer: mpsc::Receiver<Reloaded>,
+    cancel: ReloadCancel,
+    refresh_rails: bool,
+    again: Option<(Mode, bool)>,
+}
+
+impl Drop for PendingReload {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+fn run_reload(job: ReloadJob, cancel: &ReloadCancel) -> Reloaded {
+    let loaded = if job.confined {
+        load_shipped_in(&job.dir, viewport(job.body), job.mode, cancel)
+    } else {
+        load_in(&job.dir, viewport(job.body), job.mode, cancel)
+    };
+    Reloaded {
+        loaded,
+        body: job.body,
+        mode: job.mode,
+        mark: job.mark,
+        manifest_moved: job.manifest_moved,
     }
 }
 
@@ -164,8 +231,10 @@ pub struct PanelTiles {
     /// [`LOCKED_RETRY_EVERY`] unless a test shortened it.
     locked_retry_every: Duration,
     /// Whether the Protocol is restricted, so each reload opens it from the results it carries,
-    /// confined as [`load_shipped`] confines it.
+    /// confined as [`crate::protocol_panels::load_shipped`] confines it.
     confined: bool,
+    /// The reload running on a worker thread, when one is.
+    reloading: Option<PendingReload>,
 }
 
 impl PanelTiles {
@@ -225,6 +294,7 @@ impl PanelTiles {
             locked_retry: false,
             locked_retry_every: LOCKED_RETRY_EVERY,
             confined: false,
+            reloading: None,
         }
     }
 
@@ -259,8 +329,25 @@ impl PanelTiles {
     }
 
     /// Mark the tile at `index` as the one open as the chart document, or none.
+    ///
+    /// Opening a tile cancels any background reload so the snapshot the open
+    /// chart reads is not replaced under it.
     pub fn select(&mut self, index: Option<usize>) {
+        if index.is_some() {
+            self.reloading = None;
+        }
         self.selected = index;
+    }
+
+    /// Whether a reload is currently running on a worker thread.
+    #[must_use]
+    pub fn reloading(&self) -> bool {
+        self.reloading.is_some()
+    }
+
+    /// Cancel any in-flight background reload without blocking the caller.
+    pub fn cancel_reload(&mut self) {
+        self.reloading = None;
     }
 
     /// The tiles the last frame drew, in file-name order. Empty while a tile is
@@ -335,36 +422,161 @@ impl PanelTiles {
         newest.is_some() && newest != drawn
     }
 
-    /// Open the Protocol again, from its newest run, composing the tiles at the
-    /// size and mode they were last composed at. Answers whether the rails
-    /// should read the Protocol again: the run the tiles are drawn from, or
-    /// whether they opened at all, changed; the manifest the rails read its
-    /// steps from was written; or they still did not open, for a reason other
-    /// than a run holding the database, and [`Self::reload_due`] opened them
-    /// again because the folder changed, whose run records or manifest the
-    /// rails read. A panel file alone leaves the rails as they are.
+    /// Open the Protocol again synchronously, from its newest run, composing
+    /// the tiles at the size and mode they were last composed at. Answers
+    /// whether the rails should read the Protocol again: the run the tiles are
+    /// drawn from, or whether they opened at all, changed; the manifest the
+    /// rails read its steps from was written; or they still did not open, for a
+    /// reason other than a run holding the database, and [`Self::reload_due`]
+    /// opened them again because the folder changed, whose run records or
+    /// manifest the rails read. A panel file alone leaves the rails as they
+    /// are.
     ///
     /// Open tiles whose reload finds the database held by a run keep what they
     /// draw, answer `false`, and stay due, so the change is read once the run
     /// is done (`a_reload_under_a_runs_lock_keeps_the_tiles_and_tries_again`).
     pub fn reload(&mut self) -> bool {
-        let before = (
-            self.state.is_ok(),
-            self.panels().and_then(|p| p.run_id.clone()),
-        );
+        self.reloading = None;
+        let mode = self.composed_at.map_or(Mode::Light, |(_, mode)| mode);
+        let job = self.prepare_reload(mode);
+        let reloaded = run_reload(job, &ReloadCancel::default());
+        self.apply_reload(reloaded)
+    }
+
+    /// Start reloading the Protocol on a worker thread in `mode`, waking the
+    /// window via `wake` when the load finishes.
+    ///
+    /// If a reload is already running, it is interrupted and a fresh reload is
+    /// queued to start as soon as it yields, so at most one worker reads the
+    /// database at a time.
+    pub fn begin_reload(&mut self, mode: Mode, wake: impl Fn() + Send + Sync + 'static) {
+        self.begin_reload_for(mode, true, wake);
+    }
+
+    /// [`Self::begin_reload`], controlling whether the landed reload asks the
+    /// window to refresh its Protocol rails (`false` when the caller already
+    /// refreshed the rails and settled the run log).
+    pub(crate) fn begin_reload_for(
+        &mut self,
+        mode: Mode,
+        refresh_rails: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        if let Some(pending) = self.reloading.as_mut() {
+            pending.again = Some((mode, refresh_rails));
+            pending.cancel.cancel();
+            return;
+        }
+        let job = self.prepare_reload(mode);
+        let fallback = job.clone();
+        let cancel = ReloadCancel::default();
+        let worker_cancel = cancel.clone();
+        let (send, answer) = mpsc::channel();
+        let worker_send = send.clone();
+        let wake = Arc::new(wake);
+        let worker_wake = Arc::clone(&wake);
+        let spawned = std::thread::Builder::new()
+            .name("panel-tiles".to_string())
+            .spawn(move || {
+                // Wake the window however the reload ends (including a panic),
+                // after dropping `send` so the next frame sees the closed channel.
+                struct Wake(Arc<dyn Fn() + Send + Sync>);
+                impl Drop for Wake {
+                    fn drop(&mut self) {
+                        (self.0)();
+                    }
+                }
+                let _wake = Wake(worker_wake);
+                let send = worker_send;
+                let reloaded = run_reload(job, &worker_cancel);
+                let _ = send.send(reloaded);
+            });
+        if let Err(e) = spawned {
+            eprintln!(
+                "warning: {}: reloading panels on the window's thread: {e}",
+                self.dir.display()
+            );
+            let reloaded = run_reload(fallback, &ReloadCancel::default());
+            let _ = send.send(reloaded);
+            wake();
+        }
+        // Drop the local sender so `answer` disconnects if the worker panics.
+        drop(send);
+        self.reloading = Some(PendingReload {
+            answer,
+            cancel,
+            refresh_rails,
+            again: None,
+        });
+    }
+
+    /// Take the completed background reload if it has finished.
+    ///
+    /// Returns `None` while no reload is running, while the reload is still in
+    /// flight, or when a superseded reload yielded and its queued follow-up
+    /// reload was started. Returns `Some(refresh_rails)` once the reload lands.
+    pub fn poll_reload(&mut self, wake: impl Fn() + Send + Sync + 'static) -> Option<bool> {
+        let result = {
+            let pending = self.reloading.as_ref()?;
+            match pending.answer.try_recv() {
+                Ok(reloaded) => Ok(reloaded),
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Err(()),
+            }
+        };
+        let pending = self.reloading.take()?;
+        if let Some((next_mode, next_refresh)) = pending.again {
+            self.begin_reload_for(next_mode, next_refresh, wake);
+            return None;
+        }
+        match result {
+            Ok(reloaded) => {
+                let rails_moved = self.apply_reload(reloaded);
+                Some(pending.refresh_rails && rails_moved)
+            }
+            Err(()) => {
+                self.last_load = Instant::now();
+                if self.state.is_err() {
+                    self.state = Err(OpenProblem::Arc(
+                        "loading the Protocol's panels stopped before it finished".to_string(),
+                    ));
+                }
+                Some(false)
+            }
+        }
+    }
+
+    fn prepare_reload(&self, mode: Mode) -> ReloadJob {
         // Marked before the load rather than after it: a file the agent writes
         // while `load` reads the folder then differs from the mark, and the
         // next check reloads for it rather than taking it as seen.
         let mark = FolderMark::of(&self.dir);
         let manifest_moved = mark.sources.first() != self.mark.sources.first();
-        let (body, mode) = self
+        let body = self
             .composed_at
-            .unwrap_or((egui::vec2(MIN_TILE_WIDTH, MIN_TILE_HEIGHT), Mode::Light));
-        let loaded = if self.confined {
-            load_shipped(&self.dir, viewport(body))
-        } else {
-            load(&self.dir, viewport(body))
-        };
+            .map_or(egui::vec2(MIN_TILE_WIDTH, MIN_TILE_HEIGHT), |(b, _)| b);
+        ReloadJob {
+            dir: self.dir.clone(),
+            body,
+            mode,
+            confined: self.confined,
+            mark,
+            manifest_moved,
+        }
+    }
+
+    fn apply_reload(&mut self, reloaded: Reloaded) -> bool {
+        let Reloaded {
+            loaded,
+            body,
+            mode,
+            mark,
+            manifest_moved,
+        } = reloaded;
+        let before = (
+            self.state.is_ok(),
+            self.panels().and_then(|p| p.run_id.clone()),
+        );
         self.last_load = Instant::now();
         // Open tiles that meet a run holding the database keep drawing what
         // they drew, and the mark is left where it was. The listing-only check
@@ -379,11 +591,8 @@ impl PanelTiles {
         self.state = loaded;
         // The rasters were of the tiles that were; the sweep frees their slots.
         self.rasters.clear();
-        if let Ok(panels) = &mut self.state {
+        if let Ok(panels) = &self.state {
             self.name = panels.name.clone();
-            if mode != Mode::Light {
-                panels.compose_tiles_at(viewport(body), mode);
-            }
             self.composed_at = Some((body, mode));
         }
         self.mark = mark;
@@ -662,6 +871,14 @@ impl PanelTiles {
             );
             return None;
         }
+        if self.reloading() {
+            chrome::empty_state(
+                ui,
+                &EmptyState::new(Icon("chart-bar"), LOADING_TITLE, LOADING_BODY),
+                mode,
+            );
+            return None;
+        }
         let not_run = matches!(problem, OpenProblem::NotRun { .. });
         let mut empty = EmptyState::new(
             Icon("chart-bar"),
@@ -686,6 +903,13 @@ impl PanelTiles {
 /// What the tiles of a Protocol say while the window's run of it is under
 /// way and it has no tables yet.
 pub const RUNNING_TITLE: &str = "Running this Protocol\u{2026}";
+
+/// What unopened tiles say while a worker reads the Protocol's tables and
+/// composes its panels after a run or folder change.
+pub const LOADING_TITLE: &str = "Loading panels\u{2026}";
+
+/// The line under [`LOADING_TITLE`].
+pub const LOADING_BODY: &str = "Reading the tables this Protocol's panels draw\u{2026}";
 
 /// The line under [`RUNNING_TITLE`]: what the run fetches and from where, or,
 /// for a Protocol with no `http_fetch` step, what it is making.
