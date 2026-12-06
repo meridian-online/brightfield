@@ -1672,8 +1672,8 @@ fn starting_a_run_while_a_panel_reload_is_in_flight_succeeds_without_a_lock_conf
 }
 
 /// **Cancelling a post-run reload by opening a tile preserves the settled run
-/// log when returning to all panels**: `refresh_agent_protocol` carries the
-/// settled log over when the refreshed model still reads the same run id.
+/// log when returning to the panel tiles**: `refresh_agent_protocol` carries
+/// the settled log over when the refreshed model still reads the same run id.
 #[test]
 fn cancelling_a_post_run_reload_by_opening_a_tile_preserves_the_run_log_on_back() {
     let (_tmp, dir) = large_table_protocol(500_000);
