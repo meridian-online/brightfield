@@ -1736,8 +1736,8 @@ impl MarkRenderer for BarRenderer {
 
             let band_lo = centre - band_width / 2.0;
             let band_hi = band_lo + band_width;
-            // The VALUE span, by contrast, IS ordered low-to-high, so a negative
-            // bar draws from its tip back to the baseline rather than inside out.
+            // Order the value span low-to-high so negative bars draw cleanly
+            // from tip to baseline (`inset_rect` orders both axes).
             let (val_lo, val_hi) = if tip < baseline {
                 (tip, baseline)
             } else {

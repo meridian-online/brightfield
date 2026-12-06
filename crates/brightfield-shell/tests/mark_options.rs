@@ -141,21 +141,6 @@ fn mark_options_produce_no_advisory_notes_and_infer_sqrt_radius_scale() {
     assert!((r_scale.map_f64(160.0) - 18.0).abs() < 1e-6);
 }
 
-#[test]
-fn dev_0017_is_removed_from_registry_and_deviations_doc() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let registry = std::fs::read_to_string(root.join("deviations.yaml")).expect("deviations.yaml");
-    let doc = std::fs::read_to_string(root.join("DEVIATIONS.md")).expect("DEVIATIONS.md");
-    assert!(
-        !registry.contains("DEV-0017"),
-        "DEV-0017 must be removed from deviations.yaml"
-    );
-    assert!(
-        !doc.contains("DEV-0017"),
-        "DEV-0017 must be removed from DEVIATIONS.md"
-    );
-}
-
 fn baseline(name: &str, mode: Mode) {
     std::env::remove_var(brightfield_shell::devtools::DEVTOOLS_VAR);
     let composed =

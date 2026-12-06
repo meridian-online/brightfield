@@ -2788,18 +2788,40 @@ pub fn infer_scales_in(
     set
 }
 
-/// Default output radius range `[0, 3]` px for an unspecified `r` scale,
-/// matching Observable Plot (zero maps to 0 px; the first quartile maps to 3 px).
-const DEFAULT_RADIUS_RANGE: (f64, f64) = (0.0, 3.0);
+/// Default radius in pixels assigned to the positive first quartile (`h25`) on
+/// an unspecified `r` scale, matching Observable Plot.
+const DEFAULT_RADIUS_Q25: f64 = 3.0;
+
+/// Maximum default radius in pixels when neither `rRange` nor a radius limit is
+/// written, matching Observable Plot's `inferRadialRange` cap.
+const DEFAULT_RADIUS_MAX: f64 = 30.0;
+
+/// Derive Observable Plot's default radial output range for `(d0, d1)` given
+/// the positive-only first quartile `h25`: map each domain endpoint through
+/// `3 * signed_sqrt(d / h25)` and, if the largest magnitude exceeds 30 px,
+/// scale both endpoints down by `30 / max`. Falls back to `(0.0, 3.0)` when no
+/// positive sample exists.
+fn infer_radial_range(domain: (f64, f64), h25: Option<f64>) -> (f64, f64) {
+    let Some(h25) = h25.filter(|v| *v > 0.0) else {
+        return (0.0, DEFAULT_RADIUS_Q25);
+    };
+    let mut r0 = DEFAULT_RADIUS_Q25 * signed_sqrt(domain.0 / h25);
+    let mut r1 = DEFAULT_RADIUS_Q25 * signed_sqrt(domain.1 / h25);
+    let peak = r0.abs().max(r1.abs());
+    if peak > DEFAULT_RADIUS_MAX {
+        let scale = DEFAULT_RADIUS_MAX / peak;
+        r0 *= scale;
+        r1 *= scale;
+    }
+    (r0, r1)
+}
 
 /// Infer the square-root radius scale for `Channel::R` across the layers on a
-/// plot, matching Observable Plot's default `r` scale:
-/// - With neither `rDomain` nor `rRange`: domain `[0, q25]` and range `[0, 3]`
-///   so `0 -> 0 px` and the first quartile maps to `3 px` with circle area
-///   proportional to data value. When `q25 <= 0`, falls back to the first
-///   quartile of positive values so skewed zero-heavy columns stay visible.
-/// - With `rRange` and no `rDomain`: domain `[0, max]` (zero-anchored) and range `rRange`.
-/// - With `rDomain`: explicit domain and `rRange` (or default `[0, 3]`).
+/// plot, matching Observable Plot's `r` scale:
+/// - Domain defaults to `[0, max]` (zero-anchored) unless `rDomain` is set.
+/// - Range defaults via `infer_radial_range` (`3 * sqrt(d / h25)` using the
+///   0.25 quantile of positive values, scaled down so the peak is at most
+///   30 px) unless `rRange` is set.
 fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> {
     let mut values: Vec<f64> = Vec::new();
     let mut r_domain: Option<(f64, f64)> = None;
@@ -2826,49 +2848,31 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
         return None;
     }
 
-    if let Some((d0, d1)) = r_domain {
-        let (r0, r1) = r_range.unwrap_or(DEFAULT_RADIUS_RANGE);
-        return Some(Scale::Sqrt {
-            domain_min: d0,
-            domain_max: d1,
-            range_start: r0,
-            range_end: r1,
-        });
-    }
+    let mut positives: Vec<f64> = values.iter().copied().filter(|&v| v > 0.0).collect();
+    positives.sort_by(f64::total_cmp);
+    let h25 = quantile_sorted(&positives, 0.25);
 
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_by(f64::total_cmp);
-    let max_val = *values.last().expect("non-empty values");
-
-    if let Some((r0, r1)) = r_range {
-        let (d0, d1) = if max_val > 0.0 {
+    let (d0, d1) = if let Some(explicit) = r_domain {
+        explicit
+    } else {
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_by(f64::total_cmp);
+        let max_val = *values.last().expect("non-empty values");
+        if max_val > 0.0 {
             (0.0, max_val)
         } else {
             (values[0], 0.0)
-        };
-        return Some(Scale::Sqrt {
-            domain_min: d0,
-            domain_max: d1,
-            range_start: r0,
-            range_end: r1,
-        });
-    }
-
-    // Default Observable Plot `r` scale: [0, q25] -> [0, 3].
-    let q25 = quantile_sorted(&values, 0.25).unwrap_or(0.0);
-    let anchor = if q25 > 0.0 {
-        q25
-    } else {
-        let positives: Vec<f64> = values.iter().copied().filter(|&v| v > 0.0).collect();
-        quantile_sorted(&positives, 0.25).unwrap_or(0.0)
+        }
     };
+
+    let (r0, r1) = r_range.unwrap_or_else(|| infer_radial_range((d0, d1), h25));
     Some(Scale::Sqrt {
-        domain_min: 0.0,
-        domain_max: anchor,
-        range_start: DEFAULT_RADIUS_RANGE.0,
-        range_end: DEFAULT_RADIUS_RANGE.1,
+        domain_min: d0,
+        domain_max: d1,
+        range_start: r0,
+        range_end: r1,
     })
 }
 

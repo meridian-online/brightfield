@@ -671,4 +671,63 @@ fn dot_column_r_uses_sqrt_scale_skips_null_or_nonpositive_and_sorts_largest_firs
     let dr = dom_scales.get(Channel::R).expect("domained r scale");
     assert!((dr.map_f64(25.0) - 10.0).abs() < 1e-6);
     assert!((dr.map_f64(100.0) - 20.0).abs() < 1e-6);
+
+    // Explicit rDomain without rRange derives range from positive-only h25 (25.0 -> 3 px),
+    // so 100 maps to 3 * sqrt(100 / 25) = 6 px rather than clamping to 3 px.
+    let cm_domain_only = parse_first_mark_cm(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: pop\n\
+         rDomain: [0, 100]\n",
+    );
+    let dom_only_scales = infer_scales(&batch, &cm_domain_only, X_RANGE, Y_RANGE);
+    let dor = dom_only_scales
+        .get(Channel::R)
+        .expect("domain-only r scale");
+    assert!(
+        (dor.map_f64(25.0) - 3.0).abs() < 1e-6,
+        "h25=25 maps to 3px: {}",
+        dor.map_f64(25.0)
+    );
+    assert!(
+        (dor.map_f64(100.0) - 6.0).abs() < 1e-6,
+        "100 maps to 6px: {}",
+        dor.map_f64(100.0)
+    );
+}
+
+#[test]
+fn dot_column_r_caps_skewed_default_radius_at_30px_and_uses_positive_q25() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("pop", DataType::Float64, false),
+    ]));
+    // Include zeros/negatives beside skewed positives (h25 = 1, max = 10_000).
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])),
+            Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0])),
+            Arc::new(Float64Array::from(vec![
+                -10.0, 0.0, 1.0, 1.0, 1.0, 2500.0, 10_000.0,
+            ])),
+        ],
+    )
+    .unwrap();
+
+    let cm = parse_first_mark_cm(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: pop\n",
+    );
+    let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+    let r_scale = scales.get(Channel::R).expect("Channel::R scale inferred");
+    // Uncapped 3 * sqrt(10_000 / 1) = 300 > 30, so Plot scales the range down to [0, 30].
+    assert!(
+        (r_scale.map_f64(10_000.0) - 30.0).abs() < 1e-6,
+        "largest skewed bubble must cap at 30px, got {}",
+        r_scale.map_f64(10_000.0)
+    );
+    assert!(
+        (r_scale.map_f64(2_500.0) - 15.0).abs() < 1e-6,
+        "quarter of max value must have half the radius (15px), got {}",
+        r_scale.map_f64(2_500.0)
+    );
 }
