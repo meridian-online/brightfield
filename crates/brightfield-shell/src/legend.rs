@@ -43,8 +43,9 @@
 
 use brightfield_render::channel::Channel;
 use brightfield_render::scale::{ramp_at, Scale, ScaleSet};
-use brightfield_spec::edit::colour_legend_covers;
-use brightfield_spec::layout::{below_legends, collect_legend_nodes, Rect};
+use brightfield_spec::ast::{Component, LegendNode, SpecValue, ValueOrParamRef};
+use brightfield_spec::edit::{colour_legend_covers, plot_at_path};
+use brightfield_spec::layout::{below_legends, collect_legend_nodes, AxisTitle, Rect};
 use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::Spec;
 use meridian_design::{control, semantic, spacing, typography};
@@ -298,11 +299,73 @@ pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
 ///
 /// Called once by the composition, after the plots are placed: the no-`for:`
 /// case counts the plots beside the one it marks.
+/// Resolve a colour legend node's optional `label:` option into an override,
+/// explicit suppression (`null` or empty string), or derivation from the plot's
+/// encoded column or transform.
+fn legend_label_of(legend: &LegendNode) -> AxisTitle {
+    match legend.options.get("label") {
+        Some(ValueOrParamRef::Value(SpecValue::String(s))) if !s.is_empty() => {
+            AxisTitle::Override(s.clone())
+        }
+        Some(ValueOrParamRef::Value(SpecValue::String(_) | SpecValue::Null)) => AxisTitle::Suppress,
+        _ => AxisTitle::Derive,
+    }
+}
+
+/// Find the colour legend node governing `plot_path` (matching the placement
+/// order of [`declare_legends`]): a below legend targeting it, an inline
+/// `legend: color` item inside the plot, a standalone `legend: color` whose
+/// `for:` names the plot, or an unnamed standalone `legend: color` when this
+/// plot is the sole coloured plot.
+fn governing_colour_legend<'a>(
+    spec: &'a Spec,
+    plot_path: &str,
+    below_path: Option<&str>,
+    standalone: &[&(String, &'a LegendNode)],
+    is_sole_coloured: bool,
+) -> Option<&'a LegendNode> {
+    if let Some(legend_path) = below_path {
+        if let Some((_, legend)) = standalone.iter().find(|(path, _)| path == legend_path) {
+            return Some(*legend);
+        }
+    }
+    if let Some(plot) = plot_at_path(spec, plot_path) {
+        if let Some(legend) = plot.items.iter().find_map(|item| match item {
+            Component::Legend(legend) if legend.channel == LegendChannel::Color => Some(legend),
+            _ => None,
+        }) {
+            return Some(legend);
+        }
+        if let Some(SpecValue::String(name)) = plot.attributes.get("name") {
+            if let Some((_, legend)) = standalone.iter().find(|(_, legend)| {
+                matches!(
+                    legend.options.get("for"),
+                    Some(ValueOrParamRef::Value(SpecValue::String(named))) if named == name
+                )
+            }) {
+                return Some(*legend);
+            }
+        }
+    }
+    if is_sole_coloured {
+        return standalone
+            .iter()
+            .find(|(_, legend)| !legend.options.contains_key("for"))
+            .map(|(_, legend)| *legend);
+    }
+    None
+}
+
 pub(crate) fn declare_legends(spec: &Spec, viewport: Rect, plots: &mut [PlotHandle]) {
     let below = below_legends(spec, viewport);
-    let unnamed_standalone = collect_legend_nodes(spec).iter().any(|(_, legend)| {
-        legend.channel == LegendChannel::Color && !legend.options.contains_key("for")
-    });
+    let all_standalone = collect_legend_nodes(spec);
+    let colour_standalone: Vec<&(String, &LegendNode)> = all_standalone
+        .iter()
+        .filter(|(_, legend)| legend.channel == LegendChannel::Color)
+        .collect();
+    let unnamed_standalone = colour_standalone
+        .iter()
+        .any(|(_, legend)| !legend.options.contains_key("for"));
     let mut coloured = plots
         .iter()
         .enumerate()
@@ -313,12 +376,19 @@ pub(crate) fn declare_legends(spec: &Spec, viewport: Rect, plots: &mut [PlotHand
         _ => None,
     };
     for (i, plot) in plots.iter_mut().enumerate() {
+        let is_sole = sole == Some(i);
+        let below_entry = below.iter().find(|b| b.plot_path == plot.path);
         plot.legend_declared =
-            colour_legend_covers(spec, &plot.path) || (unnamed_standalone && sole == Some(i));
-        plot.legend_below = below
-            .iter()
-            .find(|b| b.plot_path == plot.path)
-            .map(|b| b.rect);
+            colour_legend_covers(spec, &plot.path) || (unnamed_standalone && is_sole);
+        plot.legend_below = below_entry.map(|b| b.rect);
+        plot.legend_label = governing_colour_legend(
+            spec,
+            &plot.path,
+            below_entry.map(|b| b.legend_path.as_str()),
+            &colour_standalone,
+            is_sole,
+        )
+        .map_or(AxisTitle::Derive, legend_label_of);
     }
 }
 
@@ -558,16 +628,23 @@ const DENSITY_NAME: &str = "density";
 
 /// The name the legend over `plot`'s fill carries over its ramp or its swatches.
 ///
-/// A fill that is a column is named for the column. A fill the transform
-/// produced has no column of the author's to name, so it is named for the
-/// transform: `density` for a heatmap, and `count` for a hexbin coloured by
-/// `fill: { count: }`, a raster, or any other mark whose fill is the count.
-/// A raster and a heatmap set no fill channel and colour by their bins all the
-/// same, so a plot with none is named for them. The first such mark in draw order
-/// gives the word. `None` when neither a column nor a transform names it, which
-/// is a plot whose scales call for no legend.
+/// An explicit `label:` on the plot's `legend: color` takes precedence (and
+/// `label: null` or `label: ""` suppresses the name). Otherwise a fill that is
+/// a column is named for the column, and a fill the transform produced has no
+/// column of the author's to name, so it is named for the transform: `density`
+/// for a heatmap, and `count` for a hexbin coloured by `fill: { count: }`, a
+/// raster, or any other mark whose fill is the count. A raster and a heatmap
+/// set no fill channel and colour by their bins all the same, so a plot with
+/// none is named for them. The first such mark in draw order gives the word.
+/// `None` when the label is suppressed or neither a column nor a transform
+/// names it.
 #[must_use]
 pub fn legend_name(plot: &PlotHandle) -> Option<&str> {
+    match &plot.legend_label {
+        AxisTitle::Override(label) => return Some(label.as_str()),
+        AxisTitle::Suppress => return None,
+        AxisTitle::Derive => {}
+    }
     let column = plot.fill_column.as_deref();
     if let Some(column) = column.filter(|column| *column != COUNT_COLUMN) {
         return Some(column);
@@ -1047,23 +1124,34 @@ fn draw_block(
     }
     match legend {
         LegendSpec::Categorical { entries } => {
-            for (i, entry) in entries.iter().enumerate() {
-                let top = origin.y + i as f32 * row;
+            let mut top = origin.y;
+            for entry in entries {
+                let galley = painter.layout(entry.label.clone(), font.clone(), ink, LABEL_COLUMN);
+                let label_height = galley.size().y;
+                let wrapped = galley.rows.len() > 1;
+                let (swatch_top, label_top) = if wrapped {
+                    let first_line = galley.rows.first().map_or(label_height, |r| r.height());
+                    (top + ((first_line - swatch) / 2.0).max(0.0), top)
+                } else {
+                    (top, top + swatch / 2.0 - label_height / 2.0)
+                };
                 let rect = egui::Rect::from_min_size(
-                    egui::pos2(origin.x, top),
+                    egui::pos2(origin.x, swatch_top),
                     egui::vec2(swatch, swatch),
                 );
                 painter.rect_filled(rect, 0.0, chart_ink(entry.colour));
-                let galley = painter.layout(entry.label.clone(), font.clone(), ink, LABEL_COLUMN);
-                let label_top = rect.center().y - galley.size().y / 2.0;
-                used_bottom = used_bottom
-                    .max(rect.bottom())
-                    .max(label_top + galley.size().y);
+                let entry_bottom = rect.bottom().max(label_top + label_height);
+                used_bottom = used_bottom.max(entry_bottom);
                 painter.galley(
                     egui::pos2(rect.right() + spacing::ICON_LABEL_GAP, label_top),
                     galley,
                     ink,
                 );
+                top = if wrapped {
+                    entry_bottom + spacing::SPACE_2
+                } else {
+                    top + row
+                };
             }
         }
         LegendSpec::Sequential { min, max, stops } => {
@@ -2112,5 +2200,95 @@ mod tests {
             "the rows overflow, so the rect ends at the room's foot, {bottom}, not {}",
             drawn.bottom()
         );
+    }
+
+    /// Wrapped categorical legend entries advance by their laid-out height so
+    /// multi-line labels never overlap the previous or next entry, and each
+    /// swatch aligns beside its own label's first line.
+    #[test]
+    fn wrapped_categorical_legend_entries_do_not_overlap() {
+        let entries = vec![
+            LegendEntry {
+                label: "Shallow (under 70 km)".into(),
+                colour: [0.1, 0.4, 0.7, 1.0],
+            },
+            LegendEntry {
+                label: "Intermediate (70 to 300 km)".into(),
+                colour: [0.8, 0.6, 0.1, 1.0],
+            },
+            LegendEntry {
+                label: "Deep (300 km and below)".into(),
+                colour: [0.2, 0.7, 0.5, 1.0],
+            },
+            LegendEntry {
+                label: "Short".into(),
+                colour: [0.7, 0.2, 0.3, 1.0],
+            },
+            LegendEntry {
+                label: "2007 Great Recession recovery".into(),
+                colour: [0.4, 0.3, 0.7, 1.0],
+            },
+        ];
+        let spec = LegendSpec::Categorical {
+            entries: entries.clone(),
+        };
+        let ctx = egui::Context::default();
+        crate::design::install_fonts(&ctx);
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                draw_block(
+                    ui.painter(),
+                    egui::pos2(10.0, 10.0),
+                    400.0,
+                    &spec,
+                    Some("depth_band"),
+                    Mode::Light,
+                );
+            },
+        );
+        let mut texts: Vec<(String, egui::Rect, usize)> = Vec::new();
+        let mut swatches: Vec<egui::Rect> = Vec::new();
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                egui::Shape::Text(t) => {
+                    texts.push((
+                        t.galley.text().to_string(),
+                        t.visual_bounding_rect(),
+                        t.galley.rows.len(),
+                    ));
+                }
+                egui::Shape::Rect(r) => swatches.push(r.rect),
+                _ => {}
+            }
+        }
+        // First text shape is the legend name; the rest are the five entries.
+        assert_eq!(texts.len(), entries.len() + 1, "{texts:?}");
+        assert_eq!(swatches.len(), entries.len(), "{swatches:?}");
+        assert!(
+            texts[1..].iter().any(|(_, _, rows)| *rows > 1),
+            "at least one fixture label must wrap inside LABEL_COLUMN: {texts:?}"
+        );
+        for pair in texts.windows(2) {
+            let (prev_label, prev_rect, _) = &pair[0];
+            let (next_label, next_rect, _) = &pair[1];
+            assert!(
+                prev_rect.bottom() < next_rect.top(),
+                "{prev_label:?} ({prev_rect:?}) overlaps {next_label:?} ({next_rect:?})"
+            );
+        }
+        for (swatch, (label, text_rect, _)) in swatches.iter().zip(&texts[1..]) {
+            assert!(
+                swatch.top() >= text_rect.top() - 4.0
+                    && swatch.bottom() <= text_rect.bottom() + 4.0,
+                "swatch {swatch:?} drifted off label {label:?} ({text_rect:?})"
+            );
+        }
     }
 }

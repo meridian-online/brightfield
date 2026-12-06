@@ -3033,6 +3033,7 @@ mod tests {
             navigated_empty: false,
             committed_rect: None,
             legend_declared: false,
+            legend_label: brightfield_spec::layout::AxisTitle::Derive,
             legend_below: None,
             legend_right: None,
             axes: brightfield_render::axis::PlotAxes::default(),

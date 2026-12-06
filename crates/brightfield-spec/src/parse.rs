@@ -1796,10 +1796,10 @@ impl Walker {
             return Ok(Component::Plot(self.walk_plot(items, map)?));
         }
         if let Some(items) = has("vconcat") {
-            return Ok(Component::VConcat(self.walk_concat(items, "vconcat")?));
+            return Ok(Component::VConcat(self.walk_concat(items, map, "vconcat")?));
         }
         if let Some(items) = has("hconcat") {
-            return Ok(Component::HConcat(self.walk_concat(items, "hconcat")?));
+            return Ok(Component::HConcat(self.walk_concat(items, map, "hconcat")?));
         }
         if let Some(val) = has("hspace") {
             return Ok(Component::HSpace(SpaceNode {
@@ -2121,6 +2121,7 @@ impl Walker {
     fn walk_concat(
         &mut self,
         items: &serde_yaml::Value,
+        parent: &serde_yaml::Mapping,
         kind: &str,
     ) -> Result<ConcatNode, ParseError> {
         let seq = match items {
@@ -2133,13 +2134,26 @@ impl Walker {
                 })
             }
         };
+        let title = match parent.get(serde_yaml::Value::String("title".into())) {
+            None => None,
+            Some(val) => match self.spec_value(val) {
+                SpecValue::String(s) if !s.is_empty() => Some(s),
+                SpecValue::String(_) | SpecValue::Null | SpecValue::Param(_) => None,
+                _ => {
+                    self.warnings.push(ParseWarning::NonStringLabel {
+                        attribute: "title".to_string(),
+                    });
+                    None
+                }
+            },
+        };
         let mut out = Vec::with_capacity(seq.len());
         for (i, item) in seq.iter().enumerate() {
             self.component_path.push(format!("{kind}[{i}]"));
             out.push(self.walk_component(item)?);
             self.component_path.pop();
         }
-        Ok(ConcatNode { items: out })
+        Ok(ConcatNode { items: out, title })
     }
 
     fn walk_legend(
@@ -3705,10 +3719,16 @@ where
             }
         }
         Component::HConcat(c) => {
+            if let Some(title) = &c.title {
+                map.serialize_entry("title", title)?;
+            }
             let items: Vec<SerComponent> = c.items.iter().map(SerComponent).collect();
             map.serialize_entry("hconcat", &items)?;
         }
         Component::VConcat(c) => {
+            if let Some(title) = &c.title {
+                map.serialize_entry("title", title)?;
+            }
             let items: Vec<SerComponent> = c.items.iter().map(SerComponent).collect();
             map.serialize_entry("vconcat", &items)?;
         }

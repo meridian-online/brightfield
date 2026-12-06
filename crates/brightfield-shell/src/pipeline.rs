@@ -82,8 +82,8 @@ use brightfield_spec::edit::{
 };
 use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
-    param_held_colour_warnings, placed_plots, plot_label, read_domains_in, resolve_axis_ends_in,
-    resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_reverse,
+    param_held_colour_warnings, placed_concat_titles, placed_plots, plot_label, read_domains_in,
+    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_reverse,
     resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
     resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in,
     resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
@@ -242,6 +242,12 @@ pub struct PlotHandle {
     /// because the no-`for:` case counts the plots beside this one; `false`
     /// until then.
     pub legend_declared: bool,
+    /// **What the plot's `legend: color` declared for `label:`**, when it
+    /// declared one: `Override` uses that text as the legend heading,
+    /// `Suppress` (`label: null` or `label: ""`) omits the heading, and
+    /// `Derive` falls back to the encoded column or transform name. Set by
+    /// `legend::declare_legends`; `Derive` until then.
+    pub legend_label: brightfield_spec::layout::AxisTitle,
     /// **The band under this plot that its legend is drawn in**, on the same
     /// plane as [`Self::rect`], when the file puts the legend there: a `vconcat`
     /// holding this plot and a standalone colour legend `for` it
@@ -3216,6 +3222,7 @@ fn resize_column_item(item: &Component, width: u32, height: u32) -> Component {
                 .iter()
                 .map(|child| resize_column_item(child, width, height))
                 .collect(),
+            title: concat.title.clone(),
         }),
         other => other.clone(),
     }
@@ -3253,7 +3260,10 @@ fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component>
                 crate::dashboard::COLUMN_TILE_HEIGHT,
             ));
         }
-        Some(Component::VConcat(ConcatNode { items: stacked }))
+        Some(Component::VConcat(ConcatNode {
+            items: stacked,
+            title: row.title.clone(),
+        }))
     } else {
         let Component::VConcat(col) = root else {
             return None;
@@ -3285,12 +3295,17 @@ fn reshape_column_stack_root(root: &Component, stack: bool) -> Option<Component>
                             value: SpecValue::Float(f64::from(crate::dashboard::HERO_BOUND)),
                         }),
                     ],
+                    title: None,
                 }),
                 Component::HSpace(SpaceNode {
                     value: SpecValue::Float(f64::from(crate::dashboard::HERO_GUTTER)),
                 }),
-                Component::VConcat(ConcatNode { items: rest }),
+                Component::VConcat(ConcatNode {
+                    items: rest,
+                    title: None,
+                }),
             ],
+            title: col.title.clone(),
         }))
     }
 }
@@ -3702,6 +3717,7 @@ fn skipped_plot_handle(
         navigated_empty: false,
         fill_column: None,
         legend_declared: false,
+        legend_label: brightfield_spec::layout::AxisTitle::Derive,
         legend_below: None,
         legend_right: None,
         axes: PlotAxes::default(),
@@ -3831,7 +3847,47 @@ fn compose_from_results_with_layout(
     // staying placed, empty, keeps `plots`/`groups` at one index apiece.
     let any_real_batch = batches.iter().any(Option::is_some);
 
-    let placed = placed_plots(layout_spec.unwrap_or(spec), viewport);
+    let active_layout_spec = layout_spec.unwrap_or(spec);
+    let mut placed = placed_plots(active_layout_spec, viewport);
+    let mut concat_titles = if plot_placements.is_none() {
+        placed_concat_titles(active_layout_spec, viewport)
+    } else {
+        Vec::new()
+    };
+    let mut plot_y_shifts = vec![0.0_f64; placed.len()];
+    for i in 0..concat_titles.len() {
+        let lines = brightfield_render::axis::heading_lines(
+            &concat_titles[i].title,
+            concat_titles[i].rect.width,
+        )
+        .lines
+        .len();
+        let extra =
+            brightfield_render::axis::HEADING_LINE_HEIGHT * (lines.saturating_sub(1) as f64);
+        if extra > 0.0 {
+            let left = concat_titles[i].rect.x;
+            let right = left + concat_titles[i].rect.width;
+            let cutoff = concat_titles[i].rect.y + concat_titles[i].rect.height - 1e-6;
+            concat_titles[i].rect.height += extra;
+            for (plot, shift) in placed.iter_mut().zip(&mut plot_y_shifts) {
+                if plot.rect.y >= cutoff
+                    && plot.rect.x + plot.rect.width > left + 1e-6
+                    && plot.rect.x < right - 1e-6
+                {
+                    plot.rect.y += extra;
+                    *shift += extra;
+                }
+            }
+            for later in &mut concat_titles[(i + 1)..] {
+                if later.rect.y >= cutoff
+                    && later.rect.x + later.rect.width > left + 1e-6
+                    && later.rect.x < right - 1e-6
+                {
+                    later.rect.y += extra;
+                }
+            }
+        }
+    }
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let brushable = build_brushable_bindings(spec);
@@ -4570,12 +4626,20 @@ fn compose_from_results_with_layout(
                 // call it, so it stays `None` here.
                 committed_rect: None,
                 legend_declared: false,
+                legend_label: brightfield_spec::layout::AxisTitle::Derive,
                 legend_below: None,
                 legend_right,
                 axes,
             });
         }
         crate::legend::declare_legends(spec, viewport, &mut plots);
+        for plot in &mut plots {
+            if let Some(band) = &mut plot.legend_below {
+                if let Some(idx) = placed.iter().position(|p| p.path == plot.path) {
+                    band.y += plot_y_shifts[idx];
+                }
+            }
+        }
         let drawn = crate::legend::right_legend_bands(&plots, &carved);
         if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
@@ -4623,18 +4687,30 @@ fn compose_from_results_with_layout(
         let w = placed
             .iter()
             .map(|p| p.rect.x + p.rect.width)
+            .chain(concat_titles.iter().map(|ct| ct.rect.x + ct.rect.width))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
         let h = placed
             .iter()
             .map(|p| p.rect.y + p.rect.height)
+            .chain(concat_titles.iter().map(|ct| ct.rect.y + ct.rect.height))
             .fold(0.0_f64, f64::max)
             .ceil() as u32;
         (w, h)
     };
 
     let refs2: Vec<(f64, f64, &Scene)> = placements.iter().map(|(x, y, s)| (*x, *y, s)).collect();
-    let scene = compose_dashboard(f64::from(width), f64::from(height), &refs2, ink);
+    let mut scene = compose_dashboard(f64::from(width), f64::from(height), &refs2, ink);
+    for ct in &concat_titles {
+        brightfield_render::axis::render_heading_at(
+            &mut scene,
+            ct.rect.x,
+            ct.rect.y,
+            ct.rect.width,
+            &ct.title,
+            ink,
+        );
+    }
 
     let title = spec.meta.as_ref().and_then(|m| m.title.clone());
     Ok(Composed {

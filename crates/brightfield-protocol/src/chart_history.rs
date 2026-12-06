@@ -932,6 +932,7 @@ fn strip(component: &mut Component) {
             }
         }
         Component::HConcat(concat) | Component::VConcat(concat) => {
+            concat.title = None;
             concat.items.iter_mut().for_each(strip);
         }
         _ => {}

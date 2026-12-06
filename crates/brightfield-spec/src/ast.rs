@@ -270,6 +270,8 @@ pub struct PlotNode {
 pub struct ConcatNode {
     /// Sub-components in source order.
     pub items: Vec<Component>,
+    /// Optional title declared alongside `hconcat:` / `vconcat:`.
+    pub title: Option<String>,
 }
 
 /// An `hspace:` / `vspace:` component.

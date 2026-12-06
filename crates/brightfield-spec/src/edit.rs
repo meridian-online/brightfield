@@ -1253,10 +1253,16 @@ fn place_colour_legend_tracked(spec: &mut Spec, plot_path: &str, at: LegendPlace
                     options.insert(key, value);
                 }
             }
-            let plot =
-                std::mem::replace(slot, Component::VConcat(ConcatNode { items: Vec::new() }));
+            let plot = std::mem::replace(
+                slot,
+                Component::VConcat(ConcatNode {
+                    items: Vec::new(),
+                    title: None,
+                }),
+            );
             *slot = Component::VConcat(ConcatNode {
                 items: vec![plot, colour_legend(options)],
+                title: None,
             });
             format!("{plot_path}/vconcat[0]")
         }

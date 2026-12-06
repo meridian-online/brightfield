@@ -110,6 +110,28 @@ pub(crate) fn plot_title_baseline() -> f64 {
     f64::from(HEADING_SIZE) + 2.0
 }
 
+/// Render a chart heading at `(x, y)` inside a box `width` wide: the heading
+/// size, in the semibold face, left-aligned at `x`.
+///
+/// A heading wider than `width` wraps onto a second line at the same size
+/// ([`heading_lines`]), so headings side by side are the one size; only one
+/// that two lines cannot hold is set smaller.
+pub fn render_heading_at(
+    scene: &mut Scene,
+    x: f64,
+    y: f64,
+    width: f64,
+    title: &str,
+    ink: ChartInk,
+) {
+    let heading = heading_lines(title, width);
+    let mut baseline = y + plot_title_baseline();
+    for line in &heading.lines {
+        draw_heading(scene, line, x, baseline, heading.size, ink.title);
+        baseline += HEADING_LINE_HEIGHT;
+    }
+}
+
 /// Render a per-plot title as the chart's heading: the heading size, in the
 /// semibold face, left-aligned with the chart's outer left edge, which the
 /// y-axis title and tick labels stand in from, rather than with the frame.
@@ -120,12 +142,7 @@ pub(crate) fn plot_title_baseline() -> f64 {
 /// ([`heading_lines`]), so headings side by side are the one size; only one
 /// that two lines cannot hold is set smaller.
 pub fn render_plot_title(scene: &mut Scene, layout: &ChartLayout, title: &str, ink: ChartInk) {
-    let heading = heading_lines(title, layout.width);
-    let mut baseline = plot_title_baseline();
-    for line in &heading.lines {
-        draw_heading(scene, line, 0.0, baseline, heading.size, ink.title);
-        baseline += HEADING_LINE_HEIGHT;
-    }
+    render_heading_at(scene, 0.0, 0.0, layout.width, title, ink);
 }
 
 /// The distance between the baselines of a heading's two lines.
@@ -412,11 +429,12 @@ pub fn compute_ticks_formatted(
             domain_min,
             domain_max,
             ..
-        } => positioned(
-            scale,
-            &log_tick_values(*domain_min, *domain_max),
-            number.map(NumberFormat::decade_format),
-        ),
+        } => {
+            let text = number
+                .unwrap_or_else(|| NumberFormat::parse(",").expect("a grouping specifier parses"))
+                .decade_format();
+            positioned(scale, &log_tick_values(*domain_min, *domain_max), &text)
+        }
         // Symlog's ticks are SIGNED decades with zero among them — the choice
         // recorded for this build. Zero is the value the transform exists to
         // keep, so an axis that could not label it would be hiding the reason
@@ -425,11 +443,12 @@ pub fn compute_ticks_formatted(
             domain_min,
             domain_max,
             ..
-        } => positioned(
-            scale,
-            &symlog_tick_values(*domain_min, *domain_max),
-            number.map(NumberFormat::decade_format),
-        ),
+        } => {
+            let text = number
+                .unwrap_or_else(|| NumberFormat::parse(",").expect("a grouping specifier parses"))
+                .decade_format();
+            positioned(scale, &symlog_tick_values(*domain_min, *domain_max), &text)
+        }
         // Colour ramps (categorical, sequential or stepped) have no positional axis ticks.
         Scale::Colour { .. }
         | Scale::Sequential { .. }
@@ -468,22 +487,16 @@ pub fn top_tick_text(
 
 /// Turn tick VALUES into ticks, placing each one through the scale itself so
 /// the label and the bar it stands under cannot be positioned by two different
-/// rules. `text` is the format the plot asked for, if it asked.
-fn positioned(scale: &Scale, values: &[f64], text: Option<TickFormat>) -> Vec<Tick> {
+/// rules. `text` is the axis's resolved tick format.
+fn positioned(scale: &Scale, values: &[f64], text: &TickFormat) -> Vec<Tick> {
     values
         .iter()
         .map(|value| Tick {
             value: *value,
-            label: tick_text(text.as_ref(), *value),
+            label: text.format(*value),
             position: scale.map_f64(*value),
         })
         .collect()
-}
-
-/// The text of the tick at `value`: the plot's format when it asked for one,
-/// and the axis's own text when it did not.
-fn tick_text(text: Option<&TickFormat>, value: f64) -> String {
-    text.map_or_else(|| format_number(value), |format| format.format(value))
 }
 
 /// The powers of ten inside `[lo, hi]`.
@@ -553,7 +566,12 @@ fn compute_linear_ticks(
     let step = nice_step(span, target_count);
     // The precision follows the step these ticks are DRAWN at, so the text can
     // never carry a digit the ticks do not differ by, nor lose one they do.
-    let text = format.map(|f| f.tick_format(domain_min, domain_max, step));
+    // With no explicit format, fixed-point grouping with trailing zeros trimmed
+    // (`,~f`) carries as many decimals as `step` needs so fine steps below 0.1
+    // do not round adjacent ticks to the same label.
+    let text = format
+        .unwrap_or_else(|| NumberFormat::parse(",~f").expect("a grouping specifier parses"))
+        .tick_format(domain_min, domain_max, step);
     let first = (domain_min / step).ceil() * step;
 
     let mut ticks = Vec::new();
@@ -561,7 +579,7 @@ fn compute_linear_ticks(
     while value <= domain_max + step * 0.001 {
         let t = (value - domain_min) / span;
         let position = range_start + t * (range_end - range_start);
-        let label = tick_text(text.as_ref(), value);
+        let label = text.format(value);
         ticks.push(Tick {
             value,
             label,
@@ -1478,8 +1496,10 @@ mod tests {
         );
     }
 
-    /// With no format a tick reads as `format_number` prints it: thousands
-    /// grouped, other values to one decimal place.
+    /// With no format a tick groups thousands and carries as many decimals as
+    /// the step needs, trimming trailing zeros: for coarse steps (`>= 0.1`) that
+    /// agrees with `format_number`, and for fine steps below `0.1` adjacent
+    /// ticks keep distinct labels instead of rounding to one decimal place.
     #[test]
     fn no_format_draws_the_text_format_number_prints() {
         for scale in [linear(0.0, 2000.0), linear(0.0, 1.0), linear(-3.0, 4.0)] {
@@ -1487,7 +1507,7 @@ mod tests {
                 assert_eq!(
                     tick.label,
                     format_number(tick.value),
-                    "with no format a tick reads as `format_number` prints it"
+                    "for steps >= 0.1 an unformatted tick agrees with `format_number`"
                 );
             }
         }
@@ -1495,6 +1515,43 @@ mod tests {
             labels_under(&linear(0.0, 1.0), None),
             ["0", "0.2", "0.4", "0.6", "0.8", "1"]
         );
+    }
+
+    /// Fine linear steps below `0.1` keep enough decimals that no two ticks
+    /// share a label, trimming trailing zeros so multiples of `0.1` stay short.
+    #[test]
+    fn fine_steps_below_a_tenth_keep_distinct_tick_labels() {
+        assert_eq!(
+            labels_under(&linear(0.0, 0.25), None),
+            ["0", "0.05", "0.1", "0.15", "0.2", "0.25"]
+        );
+        assert_eq!(
+            labels_under(&linear(0.0, 0.08), None),
+            ["0", "0.02", "0.04", "0.06", "0.08"]
+        );
+        assert_eq!(
+            labels_under(&linear(0.0, 0.005), None),
+            ["0", "0.001", "0.002", "0.003", "0.004", "0.005"]
+        );
+        assert_eq!(
+            labels_under(&linear(-0.06, 0.06), None),
+            [
+                "\u{2212}0.06",
+                "\u{2212}0.04",
+                "\u{2212}0.02",
+                "0",
+                "0.02",
+                "0.04",
+                "0.06"
+            ]
+        );
+        let fine_log = Scale::Log {
+            domain_min: 0.001,
+            domain_max: 1.0,
+            range_start: 40.0,
+            range_end: 600.0,
+        };
+        assert_eq!(labels_under(&fine_log, None), ["0.001", "0.01", "0.1", "1"]);
     }
 
     /// A log or symlog axis sits on decades, not on a step, so each decade

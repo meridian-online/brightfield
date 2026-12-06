@@ -603,6 +603,7 @@ fn wrapped(spec: &Spec, name: &str, options: IndexMap<String, ValueOrParamRef<Sp
     legend.extend(options);
     out.root = Some(Component::VConcat(ConcatNode {
         items: vec![Component::Plot(plot), colour_legend(legend)],
+        title: None,
     }));
     out
 }
@@ -770,6 +771,7 @@ fn a_move_right_from_below_beside_another_entry_leaves_the_vconcat() {
     let mut expected = spec.clone();
     expected.root = Some(Component::VConcat(ConcatNode {
         items: vec![Component::Plot(plot), before.items[2].clone()],
+        title: before.title.clone(),
     }));
     assert_eq!(right, expected);
     assert_eq!(plot_path_after(&spec, &to_right), "root/vconcat[0]");
