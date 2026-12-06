@@ -3688,9 +3688,14 @@ const HEX_Y1_COL: &str = "__bf_hex_y1";
 ///
 /// A count fill ramps the configured Sequential scheme zero-anchored `[0,max]`
 /// (with the private `RASTER_MIN_T` visibility floor so the sparsest hex stays
-/// visible); an avg fill follows the cell anchoring rule. The scheme rides
-/// `MarkInput::renderer_override` (live-rebuild parity — the cfr seam). A
-/// missing / non-Sequential Fill scale falls back to alpha-on-default-blue.
+/// visible); an avg fill follows the cell anchoring rule. A stepped
+/// (`Quantized`, `Quantile`), `Diverging` or `LogSequential` fill scale maps
+/// each value directly through `map_continuous` so each hex matches its legend
+/// without the count floor shifting values across step edges
+/// (`count_and_avg_fills_under_quantized_scale_paint_exact_step_colours`). The
+/// scheme rides
+/// `MarkInput::renderer_override` (live-rebuild parity). A missing or
+/// non-continuous Fill scale falls back to alpha-on-default-blue.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HexbinRenderer {
     /// The continuous colour scheme (default viridis).
@@ -3747,7 +3752,13 @@ impl MarkRenderer for HexbinRenderer {
             .map(|v| v.iter().flatten().cloned().fold(0.0_f64, f64::max))
             .unwrap_or(0.0);
         let fill_ramp = match scales.get(Channel::Fill) {
-            Some(scale @ Scale::Sequential { .. }) => Some(scale),
+            Some(
+                scale @ (Scale::Sequential { .. }
+                | Scale::Diverging { .. }
+                | Scale::Quantized { .. }
+                | Scale::LogSequential { .. }
+                | Scale::Quantile { .. }),
+            ) => Some(scale),
             _ => None,
         };
         let [cr, cg, cb, _] = scales.ink().mark_default.components;
@@ -3783,20 +3794,17 @@ impl MarkRenderer for HexbinRenderer {
 
             let value = fill_vals.as_ref().and_then(|v| v[i]);
             let colour = match (fill_ramp, value) {
-                (Some(ramp), Some(v)) => {
+                (Some(ramp @ Scale::Sequential { .. }), Some(v)) if is_count => {
+                    // Zero-anchored count ramp, floored so the sparsest hex
+                    // stays visible (raster's RASTER_MIN_T precedent).
                     let dmax = ramp
                         .domain_max()
                         .filter(|d| *d > 0.0)
                         .unwrap_or(max_fill.max(1.0));
-                    if is_count {
-                        // Zero-anchored count ramp, floored so the sparsest hex
-                        // stays visible (raster's RASTER_MIN_T precedent).
-                        let pos = (v / dmax).clamp(0.0, 1.0).max(RASTER_MIN_T);
-                        Color::new(ramp.map_continuous(pos * dmax))
-                    } else {
-                        Color::new(ramp.map_continuous(v))
-                    }
+                    let pos = (v / dmax).clamp(0.0, 1.0).max(RASTER_MIN_T);
+                    Color::new(ramp.map_continuous(pos * dmax))
                 }
+                (Some(ramp), Some(v)) => Color::new(ramp.map_continuous(v)),
                 // Fallback: single-hue with fill-proportional alpha.
                 (None, Some(v)) if max_fill > 0.0 => {
                     let t = (v / max_fill).clamp(0.0, 1.0).max(RASTER_MIN_T) as f32;
@@ -9122,6 +9130,128 @@ mod tests {
                 packed(ramp.map_continuous(100.0)),
             ]),
         );
+    }
+
+    /// A hexbin count fill under [`Scale::Quantized`] paints each hex with the
+    /// exact colour of its quantized step rather than falling back to
+    /// single-hue alpha or shifting low counts out of step 0 via
+    /// `RASTER_MIN_T`.
+    #[test]
+    fn count_and_avg_fills_under_quantized_scale_paint_exact_step_colours() {
+        // Ten steps over [0, 100]: step 0 is [0, 10), narrower than
+        // RASTER_MIN_T (0.15), so count 1.0 must stay in step 0.
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("x", DataType::Float64, false),
+            Field::new("y", DataType::Float64, false),
+            Field::new(DENSITY_COUNT_COL, DataType::Float64, false),
+            Field::new(HEX_DX_COL, DataType::Float64, false),
+            Field::new(HEX_DY_COL, DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Float64Array::from(vec![0.0, 4.0, 8.0, 12.0])),
+                Arc::new(Float64Array::from(vec![0.0, 4.0, 8.0, 12.0])),
+                Arc::new(Float64Array::from(vec![1.0, 10.0, 50.0, 100.0])),
+                Arc::new(Float64Array::from(vec![1.0; 4])),
+                Arc::new(Float64Array::from(vec![1.0; 4])),
+            ],
+        )
+        .unwrap();
+        let cm = hexbin_cm(DENSITY_COUNT_COL);
+        let mut scales = infer_scales(&batch, &cm, (40.0, 600.0), (450.0, 20.0));
+        HexbinRenderer::default().augment_scales(
+            &mut scales,
+            &batch,
+            &cm,
+            (40.0, 600.0),
+            (450.0, 20.0),
+        );
+        let quant = Scale::quantized(0.0, 100.0, &SequentialScheme::Viridis.stops(), 10);
+        let Scale::Quantized { ref colours, .. } = quant else {
+            unreachable!();
+        };
+        let expected_words = std::collections::HashSet::from([
+            packed(colours[0]),
+            packed(colours[1]),
+            packed(colours[5]),
+            packed(colours[9]),
+        ]);
+        scales.insert(Channel::Fill, quant);
+
+        let mut scene = Scene::new();
+        HexbinRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+        assert_eq!(count_scene_paths(&scene), 4, "one hexagon fill per row");
+        let drawn: std::collections::HashSet<u32> =
+            scene.encoding().draw_data.iter().copied().collect();
+        assert_eq!(
+            drawn, expected_words,
+            "every hex paints the exact quantized step colour, including step 0 for count 1"
+        );
+
+        // Capped domain [1, 50] with 5 steps: values above 50 clamp to step 4.
+        let capped_batch = hexbin_batch(DENSITY_COUNT_COL, vec![1.0, 200.0]);
+        let mut capped_scales = infer_scales(&capped_batch, &cm, (40.0, 600.0), (450.0, 20.0));
+        HexbinRenderer::default().augment_scales(
+            &mut capped_scales,
+            &capped_batch,
+            &cm,
+            (40.0, 600.0),
+            (450.0, 20.0),
+        );
+        let capped_quant = Scale::quantized(1.0, 50.0, &SequentialScheme::Viridis.stops(), 5);
+        let Scale::Quantized {
+            colours: ref capped_colours,
+            ..
+        } = capped_quant
+        else {
+            unreachable!();
+        };
+        let capped_expected =
+            std::collections::HashSet::from([packed(capped_colours[0]), packed(capped_colours[4])]);
+        capped_scales.insert(Channel::Fill, capped_quant);
+        let mut capped_scene = Scene::new();
+        HexbinRenderer::default().render(
+            &mut capped_scene,
+            &capped_batch,
+            &cm,
+            &capped_scales,
+            None,
+        );
+        let capped_drawn: std::collections::HashSet<u32> =
+            capped_scene.encoding().draw_data.iter().copied().collect();
+        assert_eq!(
+            capped_drawn, capped_expected,
+            "low count paints step 0 and count above cap paints top step"
+        );
+
+        // Avg (non-count) fill under Scale::Quantized paints exact step colours.
+        let avg_batch = hexbin_batch("v", vec![5.0, 95.0]);
+        let avg_cm = hexbin_cm("v");
+        let mut avg_scales = infer_scales(&avg_batch, &avg_cm, (40.0, 600.0), (450.0, 20.0));
+        HexbinRenderer::default().augment_scales(
+            &mut avg_scales,
+            &avg_batch,
+            &avg_cm,
+            (40.0, 600.0),
+            (450.0, 20.0),
+        );
+        let avg_quant = Scale::quantized(0.0, 100.0, &SequentialScheme::Viridis.stops(), 5);
+        let Scale::Quantized {
+            colours: ref avg_colours,
+            ..
+        } = avg_quant
+        else {
+            unreachable!();
+        };
+        let avg_expected =
+            std::collections::HashSet::from([packed(avg_colours[0]), packed(avg_colours[4])]);
+        avg_scales.insert(Channel::Fill, avg_quant);
+        let mut avg_scene = Scene::new();
+        HexbinRenderer::default().render(&mut avg_scene, &avg_batch, &avg_cm, &avg_scales, None);
+        let avg_drawn: std::collections::HashSet<u32> =
+            avg_scene.encoding().draw_data.iter().copied().collect();
+        assert_eq!(avg_drawn, avg_expected);
     }
 
     /// augment_scales widens x/y by half a hex (the constant in-band

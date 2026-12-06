@@ -812,6 +812,17 @@ pub fn resolve_axis_titles(plot: &PlotNode) -> AxisTitles {
     }
 }
 
+/// Resolve a plot's colour legend label from its `colorLabel` attribute,
+/// mirroring [`resolve_axis_titles`]:
+/// - a non-empty string -> [`AxisTitle::Override`];
+/// - an explicit `null` or empty string -> [`AxisTitle::Suppress`];
+/// - absent, a lifted `$param`, or any other non-string value ->
+///   [`AxisTitle::Derive`].
+#[must_use]
+pub fn resolve_colour_label(plot: &PlotNode) -> AxisTitle {
+    resolve_axis_label(plot, "colorLabel")
+}
+
 /// Which of a plot's positional axes are pinned by a `Domain: Fixed`
 /// attribute — the request that an axis hold its frame of reference while the
 /// dashboard is filtered around it.
@@ -4311,6 +4322,40 @@ hconcat:
                 SpecValue::Param(crate::ast::ParamRef::new("p"))
             )]))
             .x,
+            AxisTitle::Derive,
+        );
+    }
+
+    #[test]
+    fn resolve_colour_label_override_suppress_derive() {
+        assert_eq!(
+            resolve_colour_label(&plot_with(&[(
+                "colorLabel",
+                SpecValue::String("quakes (capped at 110)".into()),
+            )])),
+            AxisTitle::Override("quakes (capped at 110)".into()),
+        );
+        assert_eq!(
+            resolve_colour_label(&plot_with(&[("colorLabel", SpecValue::Null)])),
+            AxisTitle::Suppress,
+        );
+        assert_eq!(
+            resolve_colour_label(&plot_with(&[(
+                "colorLabel",
+                SpecValue::String(String::new()),
+            )])),
+            AxisTitle::Suppress,
+        );
+        assert_eq!(resolve_colour_label(&plot_with(&[])), AxisTitle::Derive);
+        assert_eq!(
+            resolve_colour_label(&plot_with(&[("colorLabel", SpecValue::Integer(42))])),
+            AxisTitle::Derive,
+        );
+        assert_eq!(
+            resolve_colour_label(&plot_with(&[(
+                "colorLabel",
+                SpecValue::Param(crate::ast::ParamRef::new("p")),
+            )])),
             AxisTitle::Derive,
         );
     }

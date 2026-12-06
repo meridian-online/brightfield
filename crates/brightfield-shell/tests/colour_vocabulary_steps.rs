@@ -539,3 +539,139 @@ fn the_legend_is_the_scale_the_marks_were_painted_with() {
         "colours and edges, verbatim"
     );
 }
+
+/// Five well-separated clusters whose counts (1, 3, 6, 9, 20) and `z` values
+/// (5, 30, 60, 90, 95) each occupy one hexagon at `binWidth: 14`.
+fn hexbin_clusters() -> String {
+    let clusters = [
+        (0.0, 0.0, 1usize, 5.0),
+        (25.0, 25.0, 3, 30.0),
+        (50.0, 50.0, 6, 60.0),
+        (75.0, 75.0, 9, 90.0),
+        (100.0, 100.0, 20, 95.0),
+    ];
+    let mut rows = String::new();
+    for (x, y, n, z) in clusters {
+        for _ in 0..n {
+            rows.push_str(&format!("    - {{ x: {x}, y: {y}, z: {z} }}\n"));
+        }
+    }
+    format!("data:\n  t:\n{rows}")
+}
+
+/// A hexbin filled by count or column average under `colorScale: quantize` with
+/// `colorN` paints each hexagon in the exact colour of its legend step, both on
+/// its own and layered over grey background dots, including low counts under
+/// ten steps and counts exceeding a capped `colorDomain`.
+#[test]
+fn a_quantized_hexbin_fill_matches_its_stepped_legend() {
+    let data = hexbin_clusters();
+
+    // 1. Standalone hexbin with capped domain [1, 10] and 5 steps:
+    // edges [1.0, 2.8, 4.6, 6.4, 8.2, 10.0] -> counts 1, 3, 6, 9, 20 fall in
+    // steps 0, 1, 2, 4, 4.
+    let standalone = compose(&format!(
+        "{data}plot:\n\
+         \x20 - mark: hexbin\n\
+         \x20   data: {{ from: t }}\n\
+         \x20   x: x\n\
+         \x20   y: y\n\
+         \x20   fill: {{ count: }}\n\
+         \x20   binWidth: 14\n\
+         \x20 - legend: color\n\
+         colorScheme: viridis\n\
+         colorScale: quantize\n\
+         colorN: 5\n\
+         colorDomain: [1, 10]\n\
+         width: 420\n\
+         height: 300\n"
+    ));
+    let Some(LegendSpec::Steps { colours, edges }) = LegendSpec::of_plot(&standalone.plots[0])
+    else {
+        panic!(
+            "expected a stepped legend on standalone hexbin, got {:?}",
+            LegendSpec::of_plot(&standalone.plots[0])
+        );
+    };
+    assert_eq!(colours.len(), 5);
+    assert_edges(
+        &edges,
+        &[1.0, 2.8, 4.6, 6.4, 8.2, 10.0],
+        "standalone hexbin",
+    );
+    assert_eq!(
+        counts(&standalone, &colours),
+        [1, 1, 1, 0, 2],
+        "every standalone hexagon wears the exact colour of its legend step"
+    );
+
+    // 2. Hexbin layered over a literal-grey dot layer with 10 steps over
+    // [0, 20]: step 0 is [0, 2) (10% of the domain, below the 15% sequential
+    // visibility floor), so count 1 must still wear step 0's colour.
+    let layered = compose(&format!(
+        "{data}plot:\n\
+         \x20 - mark: dot\n\
+         \x20   data: {{ from: t }}\n\
+         \x20   x: x\n\
+         \x20   y: y\n\
+         \x20   fill: \"#b7b3ae\"\n\
+         \x20 - mark: hexbin\n\
+         \x20   data: {{ from: t }}\n\
+         \x20   x: x\n\
+         \x20   y: y\n\
+         \x20   fill: {{ count: }}\n\
+         \x20   binWidth: 14\n\
+         \x20 - legend: color\n\
+         colorScheme: viridis\n\
+         colorScale: quantize\n\
+         colorN: 10\n\
+         colorDomain: [0, 20]\n\
+         width: 420\n\
+         height: 300\n"
+    ));
+    let Some(LegendSpec::Steps {
+        colours: layered_colours,
+        ..
+    }) = LegendSpec::of_plot(&layered.plots[0])
+    else {
+        panic!("expected a stepped legend on layered hexbin");
+    };
+    assert_eq!(layered_colours.len(), 10);
+    assert_eq!(
+        counts(&layered, &layered_colours),
+        [1, 1, 0, 1, 1, 0, 0, 0, 0, 1],
+        "layered hexbin counts 1, 3, 6, 9, 20 match steps 0, 1, 3, 4, 9 of its legend"
+    );
+
+    // 3. Hexbin filled by column average (`avg: z`) under 4 steps over [0, 100]:
+    // values 5, 30, 60, 90, 95 fall in steps 0, 1, 2, 3, 3.
+    let avg = compose(&format!(
+        "{data}plot:\n\
+         \x20 - mark: hexbin\n\
+         \x20   data: {{ from: t }}\n\
+         \x20   x: x\n\
+         \x20   y: y\n\
+         \x20   fill: {{ avg: z }}\n\
+         \x20   binWidth: 14\n\
+         \x20 - legend: color\n\
+         colorScheme: viridis\n\
+         colorScale: quantize\n\
+         colorN: 4\n\
+         colorDomain: [0, 100]\n\
+         width: 420\n\
+         height: 300\n"
+    ));
+    let Some(LegendSpec::Steps {
+        colours: avg_colours,
+        ..
+    }) = LegendSpec::of_plot(&avg.plots[0])
+    else {
+        panic!("expected a stepped legend on avg hexbin");
+    };
+    assert_eq!(avg_colours.len(), 4);
+    assert_eq!(
+        counts(&avg, &avg_colours),
+        [1, 1, 1, 2],
+        "avg-filled hexagons wear the exact colours of their legend steps"
+    );
+}

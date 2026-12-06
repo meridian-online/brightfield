@@ -790,23 +790,25 @@ pub fn axis_reverse_applies(scales: &ScaleSet) -> bool {
 }
 
 /// Whether a plot's `colorDomain`, `colorRange` and `colorScale: quantize` with
-/// `colorN` set its colour scale: when a dot is among the marks the plot drew.
+/// `colorN` set its colour scale: when a dot or a hexbin is among the marks the
+/// plot drew.
 ///
-/// A dot builds its fill ramp and its categories, and the keys set the ends and
-/// the colours of what it built, and cut the ramp into steps. A raster, a heatmap,
-/// a cell and a hexbin keep the ramp they draw today under these keys, so a plot with none of the dot kinds
-/// draws as a file without them. A plot that mixes a dot with one of those shares
-/// one colour scale between them, and the dot's request sets the shared scale,
-/// as [`colour_reverse_applies`] says of `colorReverse`.
+/// A dot and a hexbin build their fill ramps, and the keys set the ends and
+/// the colours of what they built, and cut the ramp into steps. A raster, a
+/// heatmap and a cell keep the ramp they draw today under these keys, so a plot
+/// with none of those kinds draws as a file without them. A plot that mixes a
+/// dot or a hexbin with one of those shares one colour scale between them, and
+/// their request sets the shared scale, as [`colour_reverse_applies`] says of
+/// `colorReverse`.
 ///
-/// A plot with no dot can still have `colorDomain` and `colorRange` set the
+/// A plot with neither can still have `colorDomain` and `colorRange` set the
 /// categories and colours of a categorical colour scale, which
 /// [`colour_categories_apply`] judges; this judges the whole set of keys.
 ///
 /// It is the judge the composition asks before it reads the keys from the plot.
 #[must_use]
 pub fn colour_override_applies(marks: &[MarkKind]) -> bool {
-    colour_reverse_applies(marks)
+    colour_reverse_applies(marks) || marks.contains(&MarkKind::Hexbin)
 }
 
 /// Whether a plot's `colorDomain` and `colorRange` set its **categorical** colour
