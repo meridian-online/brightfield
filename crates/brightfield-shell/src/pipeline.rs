@@ -4519,13 +4519,24 @@ fn compose_from_results_with_layout(
             // in it.
             if plot_sample.is_some() {
                 let unrestorable = unrestorable_under_sampling(&scales, &plot_domains);
-                if !unrestorable.is_empty() {
-                    let names: Vec<&str> =
+                let has_opacity_column = drawn
+                    .iter()
+                    .any(|&mi| channel_maps[mi].opacity_column().is_some());
+                if !unrestorable.is_empty() || has_opacity_column {
+                    let mut names: Vec<&str> =
                         unrestorable.iter().map(|(c, _)| c.wire_name()).collect();
-                    let faults: Vec<String> = unrestorable
+                    let mut faults: Vec<String> = unrestorable
                         .iter()
                         .map(|(c, why)| format!("{} is {}", c.wire_name(), why.reason()))
                         .collect();
+                    if has_opacity_column {
+                        names.push("opacity");
+                        faults.push(
+                            "opacity is an opacity column anchored to the drawn rows, which a \
+                             sample would rescale"
+                                .to_string(),
+                        );
+                    }
                     let names = names.join(", ");
                     return Err(format!(
                         "refusing to sample plot {}: {}. The sampled render would place or colour \

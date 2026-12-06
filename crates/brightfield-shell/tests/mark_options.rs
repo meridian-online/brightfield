@@ -13,9 +13,10 @@ use brightfield_render::channel::Channel;
 use brightfield_render::scale::Scale;
 use brightfield_shell::capture::capture_png;
 use brightfield_shell::design::Mode;
-use brightfield_shell::pipeline::{compose_spec_str, compose_spec_str_in};
+use brightfield_shell::pipeline::{compose_spec_sampled, compose_spec_str, compose_spec_str_in};
 use brightfield_shell::window::Boot;
 use brightfield_spec::layout::Rect;
+use brightfield_sql::ir::SampleRate;
 
 const SCALE: f32 = 1.0;
 
@@ -139,6 +140,48 @@ fn mark_options_produce_no_advisory_notes_and_infer_sqrt_radius_scale() {
     assert!((r_scale.map_f64(0.0) - 4.0).abs() < 1e-6);
     assert!((r_scale.map_f64(40.0) - 11.0).abs() < 1e-6);
     assert!((r_scale.map_f64(160.0) - 18.0).abs() < 1e-6);
+}
+
+#[test]
+fn sampling_an_opacity_column_is_refused_while_constant_opacity_is_allowed() {
+    let dir = std::env::temp_dir().join(format!("bf-mark-opts-sample-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let rate = SampleRate::from_modulus(2).expect("power of two");
+
+    let rows: String = (1..=16)
+        .map(|i| format!("    - {{ x: {i}, y: {}, w: {} }}\n", i * 2, i * 10))
+        .collect();
+
+    let col_spec = dir.join("opacity_column.yaml");
+    std::fs::write(
+        &col_spec,
+        format!(
+            "data:\n  t:\n{rows}\
+             plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    opacity: w\n"
+        ),
+    )
+    .expect("write spec");
+    let err = compose_spec_sampled(col_spec.to_str().unwrap(), Some(rate))
+        .err()
+        .expect("sampling a plot with an opacity column must be refused");
+    assert!(
+        err.contains("refusing to sample") && err.contains("opacity"),
+        "expected opacity sampling refusal, got: {err}"
+    );
+
+    let const_spec = dir.join("opacity_const.yaml");
+    std::fs::write(
+        &const_spec,
+        format!(
+            "data:\n  t:\n{rows}\
+             plot:\n  - mark: dot\n    data: {{ from: t }}\n    x: x\n    y: y\n    opacity: 0.5\n"
+        ),
+    )
+    .expect("write spec");
+    compose_spec_sampled(const_spec.to_str().unwrap(), Some(rate))
+        .expect("constant opacity does not depend on the sample and stays allowed");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn baseline(name: &str, mode: Mode) {

@@ -209,4 +209,17 @@ fn dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent() {
         plain.is_empty(),
         "constant, column, and param r on dot must stay silent: {plain:?}"
     );
+    // Unreadable shapes for dx, dy, inset, fontSize, and opacity still warn.
+    let bad = unconsumed(
+        "plot:\n\
+         \x20 - mark: text\n    data: { from: t }\n    x: a\n    y: b\n    text: c\n    \
+         dx: '5'\n    fontSize: large\n    opacity: '50%'\n\
+         \x20 - mark: barY\n    data: { from: t }\n    x: a\n    y: b\n    inset: '2'\n",
+    );
+    for expected in ["text:dx", "text:fontSize", "text:opacity", "barY:inset"] {
+        assert!(
+            bad.contains(expected),
+            "unreadable option shape must still warn on {expected}: {bad:?}"
+        );
+    }
 }
