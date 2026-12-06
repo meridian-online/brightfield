@@ -480,8 +480,9 @@ vocab_enum! {
 ///   the transforms sitting on it are reported separately.
 /// - `opacity` — read by `brightfield_render::channel::ChannelMap::from_mark`
 ///   into `ChannelMap::opacity` (a constant multiplier in `[0, 1]`) or
-///   `ChannelMap::opacity_column` (a numeric data column), and applied to every
-///   mark renderer's paint alpha in `brightfield_render::mark`.
+///   `ChannelMap::opacity_column` (a numeric data column), and applied to mark
+///   paint alpha in `brightfield_render::mark`
+///   (`opacity_scales_alpha_across_marks_and_composes_with_highlight`).
 /// - `aspectRatio` — read by `brightfield_render::channel::ChannelMap::from_mark`
 ///   into `ChannelMap::equal_aspect`, and honoured by
 ///   `brightfield_render::mark::DotRenderer::augment_scales`, which widens the
@@ -546,7 +547,8 @@ pub const CONSUMED_MARK_OPTION_KEYS: &[&str] = &[
 /// - `barX`, `barY`, `rect`, `rectX`, `rectY`, `cell`: `inset` — read by
 ///   `brightfield_render::channel::ChannelMap::from_mark` into
 ///   `ChannelMap::inset`, and applied by `BarRenderer`, `RectRenderer` and
-///   `CellRenderer` to shrink each rectangle on every side.
+///   `CellRenderer` to shrink each rectangle on four sides
+///   (`bar_rect_and_cell_inset_shrinks_every_side_and_drops_collapsed_rects`).
 /// - `dot`: `r` — read by `brightfield_render::channel::ChannelMap::from_mark`
 ///   as `Channel::R` (a constant pixel radius or a data column mapped through a
 ///   square-root scale in `brightfield_render::scale`), and drawn by

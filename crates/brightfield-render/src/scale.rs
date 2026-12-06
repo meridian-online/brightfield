@@ -2792,13 +2792,13 @@ pub fn infer_scales_in(
 /// matching Observable Plot (zero maps to 0 px; the first quartile maps to 3 px).
 const DEFAULT_RADIUS_RANGE: (f64, f64) = (0.0, 3.0);
 
-/// Infer the square-root radius scale for `Channel::R` across all layers on a
+/// Infer the square-root radius scale for `Channel::R` across the layers on a
 /// plot, matching Observable Plot's default `r` scale:
 /// - With neither `rDomain` nor `rRange`: domain `[0, q25]` and range `[0, 3]`
 ///   so `0 -> 0 px` and the first quartile maps to `3 px` with circle area
 ///   proportional to data value. When `q25 <= 0`, falls back to the first
 ///   quartile of positive values so skewed zero-heavy columns stay visible.
-/// - With `rRange` only: domain `[0, max]` (zero-anchored) and range `rRange`.
+/// - With `rRange` and no `rDomain`: domain `[0, max]` (zero-anchored) and range `rRange`.
 /// - With `rDomain`: explicit domain and `rRange` (or default `[0, 3]`).
 fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> {
     let mut values: Vec<f64> = Vec::new();
