@@ -2504,10 +2504,14 @@ impl Walker {
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
             // `mark` is the discriminator and `data` is lifted into MarkData;
-            // neither is an option.
+            // neither is an option. A consumed option written in a shape the
+            // renderer drops (for example `dot` `r: {sql: ...}`, `fontSize: large`,
+            // `dx: '5'`, or `opacity: '50%'`) still emits `UnconsumedMarkOption`
+            // (`dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent`).
             if key == "mark"
                 || key == "data"
-                || crate::vocab::mark_option_is_consumed_by(mark_name, key)
+                || (crate::vocab::mark_option_is_consumed_by(mark_name, key)
+                    && consumed_option_shape_is_readable(mark_name, key, val))
             {
                 continue;
             }
@@ -3322,6 +3326,46 @@ fn binned_grouping_is_unsupported(parent: &serde_yaml::Mapping) -> bool {
 
 /// If `v` is a lift-shaped form, return the lifted ParamRef.
 /// Accepts: bare `"$name"`; `{param: name}`; `{selection: name}`.
+/// Whether a mark option value is written in a shape the renderer actually
+/// reads, for keys whose consumption depends on value shape (`dx`, `dy`,
+/// `inset`, `fontSize`, `opacity`, and `r` on `dot`). Shapes the renderer
+/// drops still emit `ParseWarning::UnconsumedMarkOption`.
+fn consumed_option_shape_is_readable(mark_name: &str, key: &str, val: &serde_yaml::Value) -> bool {
+    if maybe_lift(val).is_some() {
+        return true;
+    }
+    let is_finite_number = |v: &serde_yaml::Value| match v {
+        serde_yaml::Value::Number(n) => {
+            n.as_i64().is_some() || n.as_u64().is_some() || n.as_f64().is_some_and(f64::is_finite)
+        }
+        _ => false,
+    };
+    match (mark_name, key) {
+        ("dot", "r") => is_finite_number(val) || matches!(val, serde_yaml::Value::String(_)),
+        ("text", "dx" | "dy")
+        | ("barX" | "barY" | "rect" | "rectX" | "rectY" | "cell", "inset") => is_finite_number(val),
+        ("text", "fontSize") => match val {
+            serde_yaml::Value::Number(n) => n.as_f64().is_some_and(|v| v.is_finite() && v > 0.0),
+            serde_yaml::Value::String(s) => {
+                let trimmed = s.trim();
+                let num = trimmed
+                    .strip_suffix("px")
+                    .or_else(|| trimmed.strip_suffix("pt"))
+                    .or_else(|| trimmed.strip_suffix("em"))
+                    .unwrap_or(trimmed)
+                    .trim();
+                num.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
+            }
+            _ => false,
+        },
+        (_, "opacity") => {
+            is_finite_number(val)
+                || matches!(val, serde_yaml::Value::String(s) if !s.trim().ends_with('%'))
+        }
+        _ => true,
+    }
+}
+
 fn maybe_lift(v: &serde_yaml::Value) -> Option<ParamRef> {
     match v {
         serde_yaml::Value::String(s) => dollar_ident(s).map(|n| ParamRef::new(n.to_string())),

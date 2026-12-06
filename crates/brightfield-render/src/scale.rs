@@ -210,6 +210,21 @@ pub enum Scale {
         /// of that many rows or fewer keeps each at weight one.
         values: Vec<(f64, f64)>,
     },
+    /// Square-root scale for radial encodings (`r` on `dot`), so a circle's
+    /// visual area is proportional to its data value (Observable Plot default).
+    ///
+    /// Maps values through `sign(v) * sqrt(|v|)` linearly from
+    /// `[domain_min, domain_max]` onto `[range_start, range_end]`, unclamped so
+    /// the default `[0, q25] -> [0, 3]` scale extends above 3 px cleanly.
+    Sqrt {
+        domain_min: f64,
+        domain_max: f64,
+        range_start: f64,
+        range_end: f64,
+        /// Whether the domain or output range was inferred from the drawn rows
+        /// (true unless both `rDomain` and `rRange` were written explicitly).
+        anchored_to_data: bool,
+    },
 }
 
 /// How many sorted values a [`Scale::Quantile`] keeps to be cut again over
@@ -247,6 +262,32 @@ fn symlog_of(value: f64) -> f64 {
 fn symlog_inverse(t: f64) -> f64 {
     let sign = if t < 0.0 { -1.0 } else { 1.0 };
     sign * SYMLOG_CONSTANT * (t.abs().exp() - 1.0)
+}
+
+/// Signed square root: `sign(v) * sqrt(|v|)`, matching `d3.scaleSqrt`.
+fn signed_sqrt(v: f64) -> f64 {
+    if v < 0.0 {
+        -(-v).sqrt()
+    } else {
+        v.sqrt()
+    }
+}
+
+/// Linearly interpolated quantile `p ∈ [0, 1]` of a non-empty ascending slice,
+/// matching `d3.quantileSorted`.
+fn quantile_sorted(sorted: &[f64], p: f64) -> Option<f64> {
+    let n = sorted.len();
+    if n == 0 {
+        return None;
+    }
+    if n == 1 {
+        return Some(sorted[0]);
+    }
+    let idx = p.clamp(0.0, 1.0) * (n - 1) as f64;
+    let lo = idx.floor() as usize;
+    let hi = idx.ceil() as usize;
+    let frac = idx - lo as f64;
+    Some(sorted[lo] + (sorted[hi] - sorted[lo]) * frac)
 }
 
 /// Place `t` in `[lo, hi]` onto `[range_start, range_end]`, answering the
@@ -353,6 +394,25 @@ impl Scale {
                 }
                 let t = (value - *domain_min_us as f64) / span;
                 range_start + t * (range_end - range_start)
+            }
+            Self::Sqrt {
+                domain_min,
+                domain_max,
+                range_start,
+                range_end,
+                ..
+            } => {
+                let lo = signed_sqrt(*domain_min);
+                let hi = signed_sqrt(*domain_max);
+                if (hi - lo).abs() < f64::EPSILON {
+                    if *domain_max <= 0.0 && *range_start == 0.0 {
+                        0.0
+                    } else {
+                        *range_end
+                    }
+                } else {
+                    range_start + (signed_sqrt(value) - lo) / (hi - lo) * (range_end - range_start)
+                }
             }
             _ => value, // Band/Colour scales don't use f64 mapping.
         }
@@ -811,7 +871,8 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
-            | Self::Quantile { .. } => None,
+            | Self::Quantile { .. }
+            | Self::Sqrt { .. } => None,
         }
     }
 
@@ -932,7 +993,8 @@ impl Scale {
         match self {
             Self::Linear { domain_min, .. }
             | Self::Log { domain_min, .. }
-            | Self::Symlog { domain_min, .. } => Some(*domain_min),
+            | Self::Symlog { domain_min, .. }
+            | Self::Sqrt { domain_min, .. } => Some(*domain_min),
             Self::Time { domain_min_us, .. } => Some(*domain_min_us as f64),
             Self::Sequential { domain_min, .. }
             | Self::Diverging { domain_min, .. }
@@ -949,7 +1011,8 @@ impl Scale {
         match self {
             Self::Linear { domain_max, .. }
             | Self::Log { domain_max, .. }
-            | Self::Symlog { domain_max, .. } => Some(*domain_max),
+            | Self::Symlog { domain_max, .. }
+            | Self::Sqrt { domain_max, .. } => Some(*domain_max),
             Self::Time { domain_max_us, .. } => Some(*domain_max_us as f64),
             Self::Sequential { domain_max, .. }
             | Self::Diverging { domain_max, .. }
@@ -966,6 +1029,7 @@ impl Scale {
             Self::Linear { range_start, .. }
             | Self::Log { range_start, .. }
             | Self::Symlog { range_start, .. }
+            | Self::Sqrt { range_start, .. }
             | Self::Band { range_start, .. }
             | Self::Time { range_start, .. } => *range_start,
             // Colour ramps carry no positional pixel range.
@@ -984,6 +1048,7 @@ impl Scale {
             Self::Linear { range_end, .. }
             | Self::Log { range_end, .. }
             | Self::Symlog { range_end, .. }
+            | Self::Sqrt { range_end, .. }
             | Self::Band { range_end, .. }
             | Self::Time { range_end, .. } => *range_end,
             // Colour ramps carry no positional pixel range.
@@ -1074,7 +1139,8 @@ impl Scale {
             | Self::Diverging { .. }
             | Self::Quantized { .. }
             | Self::LogSequential { .. }
-            | Self::Quantile { .. }) => other,
+            | Self::Quantile { .. }
+            | Self::Sqrt { .. }) => other,
         }
     }
 
@@ -1170,7 +1236,8 @@ impl Scale {
             | Self::Log { .. }
             | Self::Symlog { .. }
             | Self::Band { .. }
-            | Self::Time { .. }) => other,
+            | Self::Time { .. }
+            | Self::Sqrt { .. }) => other,
         }
     }
 }
@@ -1577,7 +1644,8 @@ impl PinnedDomain {
             | Scale::Diverging { .. }
             | Scale::Quantized { .. }
             | Scale::LogSequential { .. }
-            | Scale::Quantile { .. } => None,
+            | Scale::Quantile { .. }
+            | Scale::Sqrt { .. } => None,
         }
     }
 
@@ -2700,6 +2768,9 @@ pub fn infer_scales_in(
     let mut set = ScaleSet::in_ink(ink);
 
     for (channel, col_name) in channel_map.iter() {
+        if *channel == Channel::R {
+            continue;
+        }
         let col_idx = match batch.schema().index_of(col_name) {
             Ok(idx) => idx,
             Err(_) => continue,
@@ -2728,9 +2799,103 @@ pub fn infer_scales_in(
         }
     }
 
+    if let Some(r_scale) = infer_radius_scale(&[(batch, channel_map)]) {
+        set.insert(Channel::R, r_scale);
+    }
+
     extend_scales_with_literals(&mut set, channel_map.literals_iter(), x_range, y_range);
     project_positional_domains(&mut set, &[(batch, channel_map)], x_range, y_range);
     set
+}
+
+/// Default radius in pixels assigned to the positive first quartile (`h25`) on
+/// an unspecified `r` scale, matching Observable Plot.
+const DEFAULT_RADIUS_Q25: f64 = 3.0;
+
+/// Maximum default radius in pixels when neither `rRange` nor a radius limit is
+/// written, matching Observable Plot's `inferRadialRange` cap.
+const DEFAULT_RADIUS_MAX: f64 = 30.0;
+
+/// Derive Observable Plot's default radial output range for `(d0, d1)` given
+/// the positive-only first quartile `h25`: map each domain endpoint through
+/// `3 * signed_sqrt(d / h25)` and, if the largest magnitude exceeds 30 px,
+/// scale both endpoints down by `30 / max`. Falls back to `(0.0, 3.0)` when no
+/// positive sample exists.
+fn infer_radial_range(domain: (f64, f64), h25: Option<f64>) -> (f64, f64) {
+    let Some(h25) = h25.filter(|v| *v > 0.0) else {
+        return (0.0, DEFAULT_RADIUS_Q25);
+    };
+    let mut r0 = DEFAULT_RADIUS_Q25 * signed_sqrt(domain.0 / h25);
+    let mut r1 = DEFAULT_RADIUS_Q25 * signed_sqrt(domain.1 / h25);
+    let peak = r0.abs().max(r1.abs());
+    if peak > DEFAULT_RADIUS_MAX {
+        let scale = DEFAULT_RADIUS_MAX / peak;
+        r0 *= scale;
+        r1 *= scale;
+    }
+    (r0, r1)
+}
+
+/// Infer the square-root radius scale for `Channel::R` across the layers on a
+/// plot, matching Observable Plot's `r` scale:
+/// - Domain defaults to `[0, max]` (zero-anchored) unless `rDomain` is set.
+/// - Range defaults via `infer_radial_range` (`3 * sqrt(d / h25)` using the
+///   0.25 quantile of positive values, scaled down so the peak is at most
+///   30 px) unless `rRange` is set.
+fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> {
+    let mut values: Vec<f64> = Vec::new();
+    let mut r_domain: Option<(f64, f64)> = None;
+    let mut r_range: Option<(f64, f64)> = None;
+    let mut has_r_channel = false;
+
+    for (batch, cm) in entries {
+        if r_domain.is_none() {
+            r_domain = cm.r_domain();
+        }
+        if r_range.is_none() {
+            r_range = cm.r_range();
+        }
+        let Some(col_name) = cm.get(Channel::R) else {
+            continue;
+        };
+        has_r_channel = true;
+        if let Some(col_vals) = crate::mark::column_as_f64(batch, col_name) {
+            values.extend(col_vals.into_iter().flatten().filter(|v| v.is_finite()));
+        }
+    }
+
+    if !has_r_channel {
+        return None;
+    }
+
+    let mut positives: Vec<f64> = values.iter().copied().filter(|&v| v > 0.0).collect();
+    positives.sort_by(f64::total_cmp);
+    let h25 = quantile_sorted(&positives, 0.25);
+
+    let (d0, d1) = if let Some(explicit) = r_domain {
+        explicit
+    } else {
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_by(f64::total_cmp);
+        let max_val = *values.last().expect("non-empty values");
+        if max_val > 0.0 {
+            (0.0, max_val)
+        } else {
+            (values[0], 0.0)
+        }
+    };
+
+    let anchored_to_data = !(r_domain.is_some() && r_range.is_some());
+    let (r0, r1) = r_range.unwrap_or_else(|| infer_radial_range((d0, d1), h25));
+    Some(Scale::Sqrt {
+        domain_min: d0,
+        domain_max: d1,
+        range_start: r0,
+        range_end: r1,
+        anchored_to_data,
+    })
 }
 
 /// Infer scales from multiple (RecordBatch, ChannelMap) pairs with unioned domains.
@@ -2779,6 +2944,9 @@ pub fn infer_scales_multi_in(
     let mut set = ScaleSet::in_ink(ink);
 
     for channel in &all_channels {
+        if *channel == Channel::R {
+            continue;
+        }
         let (range_start, range_end) = match channel {
             Channel::X | Channel::X1 | Channel::X2 => x_range,
             Channel::Y | Channel::Y1 | Channel::Y2 => y_range,
@@ -2896,6 +3064,10 @@ pub fn infer_scales_multi_in(
                 .map_or(ScaleType::Linear, |(_, cm)| cm.scale_type_for(*channel));
             set.insert(*channel, as_scale_type(merged, kind));
         }
+    }
+
+    if let Some(r_scale) = infer_radius_scale(entries) {
+        set.insert(Channel::R, r_scale);
     }
 
     for (_, cm) in entries {
@@ -3248,9 +3420,10 @@ fn union_scales(scales: &[Scale], range_start: f64, range_end: f64) -> Option<Sc
         // were one there, the first stands. A log or quantile ramp is built by
         // the marks themselves ([`Scale::log_widened_over`],
         // [`Scale::quantile_over`]), so the list does not hold one either.
-        Scale::Quantized { .. } | Scale::Quantile { .. } | Scale::LogSequential { .. } => {
-            Some(scales[0].clone())
-        }
+        Scale::Quantized { .. }
+        | Scale::Quantile { .. }
+        | Scale::LogSequential { .. }
+        | Scale::Sqrt { .. } => Some(scales[0].clone()),
     }
 }
 
