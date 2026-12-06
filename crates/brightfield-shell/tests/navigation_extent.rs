@@ -1726,3 +1726,82 @@ fn a_zoomed_sampled_plot_keeps_the_readers_interval_on_the_navigated_axis() {
         fact.of
     );
 }
+
+// ---------------------------------------------------------------------------
+// 9. Binned histograms (column and `{sql:}` expression) under zoom
+// ---------------------------------------------------------------------------
+
+/// Zooming a binned histogram through the shell's `ChartDoc` navigation path
+/// (where `pump_navigation` reads the plot's channel column name and dispatches
+/// `Interaction::Navigate`) recounts the rows inside the zoomed range,
+/// both when binning a plain column and when binning a `{sql:}` expression.
+#[test]
+fn zooming_a_binned_histogram_drops_count_to_the_visible_subset() {
+    use brightfield_render::channel::Channel;
+
+    const COLUMN_BIN: &str = r#"
+data:
+  t:
+    query: "SELECT CAST(i AS DOUBLE) AS v FROM range(1, 7) t(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: v }
+    y: { count: }
+width: 400
+height: 300
+"#;
+
+    const EXPR_BIN: &str = r#"
+data:
+  t:
+    query: "SELECT CAST(i AS DOUBLE) * 1e9 AS revenue FROM range(1, 7) t(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: "\"revenue\" / 1e9" } }
+    y: { count: }
+width: 400
+height: 300
+"#;
+
+    for (label, yaml) in [("column bin", COLUMN_BIN), ("sql expression bin", EXPR_BIN)] {
+        let mut live = LiveDashboard::load_str(yaml, None).expect("loads live");
+        let composed = live.present().expect("first paint");
+        let mut doc = ChartDoc::headless(composed);
+        doc.attach_live(live);
+
+        let before = curve_mass(&mut doc, 0);
+        assert!(
+            (before - 6.0).abs() < f64::EPSILON,
+            "{label}: expected 6 rows at full extent, got {before}"
+        );
+
+        let outcome = navigation::NavOutcome {
+            extent: brightfield_render::scale::ViewExtent {
+                x: Some((1.0, 3.0)),
+                y: None,
+            },
+            refused: Vec::new(),
+        };
+        assert!(doc.note_navigation(0, &outcome), "{label}: note_navigation");
+        doc.settle_navigation();
+        assert!(
+            doc.pump_navigation(),
+            "{label}: settled zoom on binned histogram must re-query"
+        );
+
+        let after = curve_mass(&mut doc, 0);
+        assert!(
+            (after - 3.0).abs() < f64::EPSILON,
+            "{label}: zoomed count should drop from 6 to 3, got {after}"
+        );
+
+        let x_domain = nav_domain(&doc.composed, Channel::X);
+        assert_eq!(
+            x_domain,
+            (1.0, 3.0),
+            "{label}: zoomed x-axis domain must hold the settled frame"
+        );
+    }
+}

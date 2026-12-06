@@ -2513,6 +2513,13 @@ impl MarkRenderer for RectRenderer {
         x_range: (f64, f64),
         y_range: (f64, f64),
     ) {
+        // The first pass already merged `x1..x2` / `y1..y2` into the shared
+        // scales. When the scene re-runs `augment_scales` over a navigated
+        // frame, re-merging bin edges here would widen the zoomed domain back
+        // out to the surviving bins' outer edges.
+        if scales.navigated() {
+            return;
+        }
         // A ranged axis has x1/x2 (or y1/y2) columns but no bare x/y column, so
         // `infer_scales` never builds Channel::X/Y — which axes and grid key off.
         // Synthesise one shared Channel::X (Y) Linear scale spanning both edges,

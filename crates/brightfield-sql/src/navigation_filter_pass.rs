@@ -52,7 +52,9 @@
 //! makes the chart wrong *and silent*, which is the state this pass was written
 //! in and the reason this paragraph exists.
 
+use crate::cube::find_top_level_as;
 use crate::ir::{Predicate, QueryPlan, ScalarValue};
+use crate::lower::quoted_name;
 use crate::passes::Pass;
 
 /// A filter specification for one axis: column name and domain bounds.
@@ -125,12 +127,12 @@ pub fn axis_pushdown(plan: &QueryPlan, column: &str) -> Pushdown {
 /// positional column). In both cases the source column exists in the
 /// aggregation's input, which is what makes the push-down legal.
 fn group_key_provides(expr: &str, column: &str) -> bool {
-    let quoted = format!("\"{}\"", column.replace('"', "\"\""));
+    let quoted = quoted_name(column);
     let trimmed = expr.trim();
     if trimmed == quoted || trimmed == column {
         return true;
     }
-    match trimmed.rfind(" AS ") {
+    match find_top_level_as(trimmed) {
         Some(at) => {
             let alias = trimmed[at + 4..].trim();
             alias == quoted || alias == column
@@ -287,7 +289,7 @@ impl NavigationFilterPass {
                 // byte-identically; `a_cube_clause_renders_exactly_what_the_pass_emits`
                 // holds them to it.
                 Pushdown::UnderGroupBy => out.push(Predicate::Interval {
-                    column: format!("\"{}\"", f.column),
+                    column: quoted_name(&f.column),
                     lo: ScalarValue::Float(f.min),
                     hi: ScalarValue::Float(f.max),
                     meta: None,
@@ -308,9 +310,10 @@ impl Pass for NavigationFilterPass {
     fn apply(&self, plan: QueryPlan) -> QueryPlan {
         let mut result = plan;
         for filter in &self.filters {
+            let quoted = quoted_name(&filter.column);
             let predicate = Predicate::And(vec![
-                Predicate::Expr(format!("\"{}\" >= {}", filter.column, filter.min)),
-                Predicate::Expr(format!("\"{}\" <= {}", filter.column, filter.max)),
+                Predicate::Expr(format!("{quoted} >= {}", filter.min)),
+                Predicate::Expr(format!("{quoted} <= {}", filter.max)),
             ]);
             result = match axis_pushdown(&result, &filter.column) {
                 Pushdown::Top => QueryPlan::Filter {
@@ -787,5 +790,63 @@ mod tests {
             panic!("expected a top-level filter: {result:?}");
         };
         assert!(matches!(input.as_ref(), QueryPlan::Projection { .. }));
+    }
+
+    /// A binned `{sql:}` expression carries embedded double quotes in its
+    /// projected alias (and may also contain `AS` inside a `CAST`). Both
+    /// `apply` and `cube_active_clauses` must double internal quotes and emit
+    /// identical SQL, and `axis_pushdown` must still resolve `UnderGroupBy`.
+    #[test]
+    fn embedded_quotes_and_cast_as_in_group_key_push_and_quote_identically() {
+        for expr_name in ["\"revenue\" / 1e9", "CAST(\"revenue\" AS DOUBLE) / 1e9"] {
+            let quoted = quoted_name(expr_name);
+            let plan = QueryPlan::Order {
+                input: Box::new(QueryPlan::Aggregation {
+                    input: Box::new(QueryPlan::Projection {
+                        input: Box::new(QueryPlan::Source {
+                            table: "sales".to_string(),
+                        }),
+                        columns: vec!["*".to_string(), format!("({expr_name}) AS {quoted}")],
+                    }),
+                    group_by: vec![format!("floor({quoted} / 1.0) * 1.0 AS {quoted}")],
+                    aggregates: vec![AggregateExpr::Call(AggregateCall {
+                        func: AggregateFunction::Count,
+                        args: vec!["*".to_string()],
+                        filter: None,
+                        cast: Some("DOUBLE".to_string()),
+                        alias: Some("__bf_count".to_string()),
+                    })],
+                }),
+                keys: vec![(quoted.clone(), SortDir::Asc)],
+            };
+
+            assert_eq!(
+                axis_pushdown(&plan, expr_name),
+                Pushdown::UnderGroupBy,
+                "expression alias {expr_name:?} must push beneath GROUP BY"
+            );
+
+            let pass = NavigationFilterPass::from_extents(Some((expr_name, 1.0, 3.0)), None);
+            let applied = pass.apply(plan.clone());
+            let QueryPlan::Aggregation { input, .. } = aggregation_of(&applied) else {
+                panic!("expected aggregation to survive: {applied:?}");
+            };
+            let QueryPlan::Filter { predicate, .. } = input.as_ref() else {
+                panic!("expected filter beneath GROUP BY: {input:?}");
+            };
+
+            let clauses = pass.cube_active_clauses(&plan).expect("one pushed axis");
+            assert_eq!(clauses.len(), 1);
+            let direct_sql = rendered(predicate.clone());
+            let cube_sql = rendered(clauses[0].clone());
+            assert_eq!(cube_sql, direct_sql);
+            assert!(
+                direct_sql.contains(&format!("{quoted} >= 1")),
+                "embedded quotes must be doubled in emitted SQL: {direct_sql}"
+            );
+            crate::conform::parse_and_normalise(&direct_sql).unwrap_or_else(|e| {
+                panic!("emitted SQL must parse cleanly:\n  SQL: {direct_sql}\n  Error: {e}")
+            });
+        }
     }
 }
