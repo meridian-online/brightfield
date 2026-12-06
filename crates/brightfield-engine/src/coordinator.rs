@@ -1769,4 +1769,165 @@ plot:
             1
         );
     }
+
+    /// Zooming a binned histogram over a column, over a `{sql:}` expression
+    /// with quoted identifiers, over a `{sql:}` expression containing `CAST(... AS ...)`,
+    /// and over a horizontal `rectX` bin must push the extent beneath `GROUP BY`
+    /// so the summed bin count drops from 6 to the 3 rows inside the extent.
+    #[test]
+    fn zooming_a_binned_histogram_recounts_column_and_sql_expression_bins() {
+        let sum_count = |batches: &[RecordBatch]| -> f64 {
+            column_f64(batches, "__bf_count").into_iter().sum()
+        };
+
+        let cases = [
+            (
+                "column bin",
+                r#"
+data:
+  t:
+    query: "SELECT CAST(i AS DOUBLE) AS v FROM range(1, 7) t(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: v }
+    y: { count: }
+"#,
+                "v",
+                1.0,
+                3.0,
+                false,
+            ),
+            (
+                "sql expression bin with quoted identifier",
+                r#"
+data:
+  t:
+    query: "SELECT CAST(i AS DOUBLE) * 1e9 AS revenue FROM range(1, 7) t(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: "\"revenue\" / 1e9" } }
+    y: { count: }
+"#,
+                "\"revenue\" / 1e9",
+                1.0,
+                3.0,
+                false,
+            ),
+            (
+                "sql expression bin containing CAST AS",
+                r#"
+data:
+  t:
+    query: "SELECT i * 1000 AS revenue FROM range(1, 7) t(i)"
+plot:
+  - mark: rectY
+    data: { from: t }
+    x: { bin: { sql: "CAST(\"revenue\" AS DOUBLE) / 1000.0" } }
+    y: { count: }
+"#,
+                "CAST(\"revenue\" AS DOUBLE) / 1000.0",
+                1.0,
+                3.0,
+                false,
+            ),
+            (
+                "horizontal rectX y-bin",
+                r#"
+data:
+  t:
+    query: "SELECT CAST(i AS DOUBLE) AS v FROM range(1, 7) t(i)"
+plot:
+  - mark: rectX
+    data: { from: t }
+    y: { bin: v }
+    x: { count: }
+"#,
+                "v",
+                1.0,
+                3.0,
+                true,
+            ),
+        ];
+
+        for (label, yaml, col, lo, hi, on_y) in cases {
+            let mut coord = coordinator_from(yaml);
+            let plot = plot_path_of(yaml, 0);
+
+            let at_rest = coord.chart_rows(0).expect(label);
+            assert!(
+                (sum_count(&at_rest) - 6.0).abs() < f64::EPSILON,
+                "{label}: expected 6 rows at full extent, got {}",
+                sum_count(&at_rest)
+            );
+
+            let extent = if on_y {
+                NavigationExtent {
+                    x: None,
+                    y: Some(crate::AxisExtent::new(col, lo, hi)),
+                }
+            } else {
+                NavigationExtent {
+                    x: Some(crate::AxisExtent::new(col, lo, hi)),
+                    y: None,
+                }
+            };
+            let res = coord.apply(Interaction::Navigate {
+                plot: plot.clone(),
+                extent,
+            });
+            assert!(
+                res.affected.iter().all(|(_, r)| r.is_ok()),
+                "{label}: zoomed re-query failed: {:?}",
+                res.affected
+            );
+            assert!(
+                coord.session().declined_navigation(&plot.0).is_empty(),
+                "{label}: binned axis should push down, not decline"
+            );
+
+            let zoomed = coord.chart_rows(0).expect(label);
+            assert!(
+                (sum_count(&zoomed) - 3.0).abs() < f64::EPSILON,
+                "{label}: expected count to drop to 3 inside [{lo}, {hi}], got {}",
+                sum_count(&zoomed)
+            );
+
+            // Cube-served zoom must agree with a direct query over the same extent.
+            let stats = coord.session().preagg_stats().clone();
+            assert!(
+                stats.cube_hits >= 1,
+                "{label}: expected zoomed histogram to serve from a pre-aggregation cube, stats: {stats:?}"
+            );
+            let mut direct = coordinator_from(yaml);
+            direct.session_mut().set_preagg_enabled(false);
+            let direct_extent = if on_y {
+                NavigationExtent {
+                    x: None,
+                    y: Some(crate::AxisExtent::new(col, lo, hi)),
+                }
+            } else {
+                NavigationExtent {
+                    x: Some(crate::AxisExtent::new(col, lo, hi)),
+                    y: None,
+                }
+            };
+            let direct_res = direct.apply(Interaction::Navigate {
+                plot,
+                extent: direct_extent,
+            });
+            assert!(
+                direct_res.affected.iter().all(|(_, r)| r.is_ok()),
+                "{label}: direct zoomed re-query failed: {:?}",
+                direct_res.affected
+            );
+            let direct_zoomed = direct.chart_rows(0).expect(label);
+            assert!(
+                (sum_count(&direct_zoomed) - 3.0).abs() < f64::EPSILON,
+                "{label}: direct zoomed count expected 3, got {}",
+                sum_count(&direct_zoomed)
+            );
+        }
+    }
 }

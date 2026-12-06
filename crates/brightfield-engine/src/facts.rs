@@ -4,7 +4,7 @@ use duckdb::arrow::array::{Array, Float64Array, Int64Array, StringArray};
 use duckdb::Connection;
 
 use crate::error::EngineError;
-use brightfield_spec::ast::{Spec, ValueOrParamRef};
+use brightfield_spec::ast::{Spec, SpecValue, ValueOrParamRef};
 
 /// What one mark's query would have returned had it not been sampled.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -49,17 +49,22 @@ pub struct MarkFacts {
 }
 
 /// The x and y channel column expressions of the mark at `index`, quoted for
-/// SQL. `None` for a channel the mark does not name, or names as a `$param`
-/// (a param-valued channel is a constant, and has no column to measure).
+/// SQL. For a positional `bin:` channel, quotes the binned operand's output
+/// name (the column name or `{sql:}` expression text). `None` for a channel
+/// the mark does not name, or names as a `$param` (a param-valued channel is
+/// a constant, and has no column to measure).
 pub(crate) fn positional_columns(spec: &Spec, index: usize) -> (Option<String>, Option<String>) {
     let marks = brightfield_sql::emit::collect_marks(spec);
     let Some(mark) = marks.get(index) else {
         return (None, None);
     };
     let col = |key: &str| match mark.options.get(key) {
-        Some(ValueOrParamRef::Value(v)) => v
-            .as_str()
-            .map(|c| format!("\"{}\"", c.replace('"', "\"\""))),
+        Some(ValueOrParamRef::Value(SpecValue::String(c))) => {
+            Some(format!("\"{}\"", c.replace('"', "\"\"")))
+        }
+        Some(ValueOrParamRef::Value(SpecValue::Bin { operand, .. })) => {
+            Some(format!("\"{}\"", operand.name().replace('"', "\"\"")))
+        }
         _ => None,
     };
     (col("x"), col("y"))

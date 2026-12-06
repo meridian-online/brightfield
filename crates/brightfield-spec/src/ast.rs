@@ -569,7 +569,7 @@ impl BinOperand {
     #[must_use]
     pub fn sql(&self) -> String {
         match self {
-            Self::Column(column) => format!("\"{column}\""),
+            Self::Column(column) => format!("\"{}\"", column.replace('"', "\"\"")),
             Self::Expression(expr) => format!("({expr})"),
         }
     }

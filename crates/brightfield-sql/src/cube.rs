@@ -38,6 +38,7 @@
 //! the active-dimension expression — made when measurement shows the size
 //! matters and the brush's bounds are provably grid-aligned.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -624,7 +625,7 @@ fn split_alias(entry: &str) -> Option<(&str, &str)> {
 }
 
 /// Byte index of the LAST top-level ` AS ` (outside quotes/parens), if any.
-fn find_top_level_as(s: &str) -> Option<usize> {
+pub(crate) fn find_top_level_as(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut depth = 0u32;
     let mut in_single = false;
@@ -641,8 +642,9 @@ fn find_top_level_as(s: &str) -> Option<usize> {
             b' ' if depth == 0
                 && !in_single
                 && !in_double
-                && s[i..].len() >= 4
-                && s[i..i + 4].eq_ignore_ascii_case(" as ") =>
+                && bytes
+                    .get(i..i + 4)
+                    .is_some_and(|w| w.eq_ignore_ascii_case(b" as ")) =>
             {
                 last = Some(i);
             }
@@ -653,19 +655,46 @@ fn find_top_level_as(s: &str) -> Option<usize> {
     last
 }
 
-/// The bare name inside a quoted identifier, or the string itself.
-fn unquote(s: &str) -> &str {
-    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') && !s[1..s.len() - 1].contains('"') {
-        &s[1..s.len() - 1]
+/// The bare name inside a quoted identifier (with doubled quotes unescaped),
+/// or the string itself.
+fn unquote(s: &str) -> Cow<'_, str> {
+    if is_quoted_identifier(s) {
+        let inner = &s[1..s.len() - 1];
+        if inner.contains('"') {
+            Cow::Owned(inner.replace("\"\"", "\""))
+        } else {
+            Cow::Borrowed(inner)
+        }
     } else {
-        s
+        Cow::Borrowed(s)
     }
+}
+
+/// Whether `s` is one double-quoted SQL identifier whose interior quotes are
+/// all doubled (`""`), ruling out expressions such as `"a" + "b"`.
+fn is_quoted_identifier(s: &str) -> bool {
+    if s.len() <= 2 || !s.starts_with('"') || !s.ends_with('"') {
+        return false;
+    }
+    let inner = &s.as_bytes()[1..s.len() - 1];
+    let mut i = 0;
+    while i < inner.len() {
+        if inner[i] == b'"' {
+            if i + 1 < inner.len() && inner[i + 1] == b'"' {
+                i += 2;
+                continue;
+            }
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// `x` / `x_2` / `"anything quoted"` — an entry that names a column directly.
 fn is_simple_identifier(s: &str) -> bool {
-    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
-        return !s[1..s.len() - 1].contains('"');
+    if is_quoted_identifier(s) {
+        return true;
     }
     let mut chars = s.chars();
     match chars.next() {
@@ -1267,5 +1296,50 @@ mod tests {
         assert_eq!(float_literal(0.5), "0.5");
         assert!(float_literal(f64::NAN) == "0.0");
         assert!(float_literal(1e300).contains('e') || float_literal(1e300).contains('.'));
+    }
+
+    #[test]
+    fn quoted_identifiers_with_doubled_quotes_derive_a_valid_cube() {
+        assert!(is_simple_identifier("\"\"\"revenue\"\" / 1e9\""));
+        assert!(is_simple_identifier(
+            "\"CAST(\"\"revenue\"\" AS DOUBLE) / 1e9\""
+        ));
+        assert!(!is_simple_identifier("\"a\" + \"b\""));
+        assert!(!is_simple_identifier("\"\""));
+        assert_eq!(
+            unquote("\"\"\"revenue\"\" / 1e9\"").as_ref(),
+            "\"revenue\" / 1e9"
+        );
+        // Non-ASCII characters after a space must never panic in `find_top_level_as`.
+        assert_eq!(find_top_level_as("€ AS \"price\""), Some(3));
+        assert_eq!(find_top_level_as("x €€"), None);
+
+        let quoted = crate::lower::quoted_name("CAST(\"revenue\" AS DOUBLE) / 1e9");
+        let plan = QueryPlan::Order {
+            input: Box::new(QueryPlan::Aggregation {
+                input: Box::new(QueryPlan::Projection {
+                    input: Box::new(QueryPlan::Source {
+                        table: "t".to_string(),
+                    }),
+                    columns: vec![
+                        "*".to_string(),
+                        format!("(CAST(\"revenue\" AS DOUBLE) / 1e9) AS {quoted}"),
+                    ],
+                }),
+                group_by: vec![format!("floor({quoted}) AS {quoted}")],
+                aggregates: vec![count_star("__bf_count")],
+            }),
+            keys: vec![(quoted.clone(), SortDir::Asc)],
+        };
+
+        let sqls = derive_cube(&plan, &interval(&quoted, 1.0, 3.0), None)
+            .expect("expression-aliased binned plan derives a cube")
+            .finalize(&[])
+            .expect("finalizes");
+        assert_valid_sql(&sqls.build_select);
+        let q = sqls.query_select("cube_tbl").expect("query renders");
+        assert_valid_sql(&q);
+        assert!(q.contains(&format!("AS {quoted}")), "got: {q}");
+        assert!(q.contains(&format!("ORDER BY {quoted} ASC")), "got: {q}");
     }
 }
