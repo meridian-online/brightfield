@@ -249,9 +249,9 @@ pub const MAX_BLOCK_WIDTH: f32 = 2.0 * LABEL_COLUMN;
 /// A list of categories takes at least [`block_width`] whatever its category
 /// labels say, for the reason [`LABEL_COLUMN`] is declared: a category renamed
 /// would otherwise move the plot. A number legend's labels are the values its
-/// ramp or steps run between, which change only when the domain does, and they
-/// are a handful of digits, so its value column is the ramp, the gap and the
-/// widest of those labels, capped at [`block_width`]. That is about half
+/// ramp or steps run between, which change with the domain, and they are a
+/// handful of digits, so its value column is the ramp, the gap and the widest
+/// of those labels, capped at [`block_width`]. That is about half
 /// [`block_width`] for most columns, and the rest goes back to the plot: a map
 /// in a portrait pane is limited by its width, so the points the band does not
 /// take draw it larger.
