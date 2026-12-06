@@ -309,6 +309,98 @@ fn unknown_panel_fails() {
 }
 
 #[test]
+fn data_of_a_panel_with_an_unsupported_mark_still_exports() {
+    let ran = ran_fixture("co2-per-capita");
+    let file = ran.dir.join(format!("panels/{CHANGE}.yaml"));
+    let text = std::fs::read_to_string(&file).expect("the panel");
+    std::fs::write(&file, text.replace("mark: barX", "mark: waffleY")).expect("edits");
+
+    let png = export(&["export-png", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&png), 1);
+    assert!(stderr(&png).contains("waffleY"), "{}", stderr(&png));
+
+    let out = export(&["export-data", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    let csv = ran.dir.join("exports").join("co2_per_capita_change.csv");
+    assert_eq!(stdout(&out).trim(), csv.display().to_string());
+    let rows = std::fs::read_to_string(&csv).expect("the CSV");
+    assert_eq!(rows.lines().count(), 10, "a header and 9 rows:\n{rows}");
+}
+
+#[test]
+fn data_of_a_panel_that_fails_to_compose_still_exports() {
+    let ran = ran_fixture("co2-per-capita");
+    std::fs::write(
+        ran.dir.join("panels/overrun_margin.yaml"),
+        "width: 640\nmarginLeft: 700\nplot:\n  - mark: barX\n    \
+         data: { from: co2_per_capita_change }\n    x: change_pct\n    y: country\n",
+    )
+    .expect("the panel writes");
+
+    let png = export(&["export-png", path_arg(&ran.dir), "overrun_margin"]);
+    assert_eq!(code(&png), 1);
+    assert!(stderr(&png).contains("marginLeft"), "{}", stderr(&png));
+
+    let out = export(&["export-data", path_arg(&ran.dir), "overrun_margin"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    let csv = ran.dir.join("exports").join("co2_per_capita_change.csv");
+    assert_eq!(stdout(&out).trim(), csv.display().to_string());
+    let rows = std::fs::read_to_string(&csv).expect("the CSV");
+    assert_eq!(rows.lines().count(), 10, "a header and 9 rows:\n{rows}");
+}
+
+#[test]
+fn data_of_a_panel_with_an_unsupported_mark_still_refuses_missing_table_or_column() {
+    let ran = ran_fixture("co2-per-capita");
+    let file = ran.dir.join(format!("panels/{CHANGE}.yaml"));
+    let original = std::fs::read_to_string(&file).expect("the panel");
+
+    std::fs::write(
+        &file,
+        original
+            .replace("mark: barX", "mark: waffleY")
+            .replace("x: change_pct", "x: change_percent"),
+    )
+    .expect("edits");
+    let missing_col = export(&["export-data", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&missing_col), 1);
+    assert!(
+        stderr(&missing_col).contains("change_percent"),
+        "{}",
+        stderr(&missing_col)
+    );
+    assert!(stdout(&missing_col).is_empty());
+
+    std::fs::write(
+        &file,
+        original
+            .replace("mark: barX", "mark: waffleY")
+            .replace("from: co2_per_capita_change", "from: no_such_table"),
+    )
+    .expect("edits");
+    let missing_table = export(&["export-data", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&missing_table), 1);
+    assert!(
+        stderr(&missing_table).contains("no_such_table"),
+        "{}",
+        stderr(&missing_table)
+    );
+    assert!(stdout(&missing_table).is_empty());
+
+    std::fs::write(&file, "plot: [ { mark: dot\n").expect("edits");
+    let unreadable = export(&["export-data", path_arg(&ran.dir), CHANGE]);
+    assert_eq!(code(&unreadable), 1);
+    assert!(
+        stderr(&unreadable).contains(&format!("panels/{CHANGE}.yaml:")),
+        "{}",
+        stderr(&unreadable)
+    );
+    assert!(stdout(&unreadable).is_empty());
+}
+
+#[test]
 fn broken_panel_fails() {
     let ran = ran_fixture("co2-per-capita");
     let file = ran.dir.join(format!("panels/{CHANGE}.yaml"));

@@ -186,8 +186,9 @@ pub fn parse_export(name: &str, args: impl Iterator<Item = String>) -> Result<Ex
 /// # Errors
 ///
 /// The lines to print: the Protocol did not open, the panel is unknown or did
-/// not draw (`<panel file>: <message>`, one per problem), there is no GPU, or a
-/// file could not be written.
+/// not draw (for `export-data`, only an unreadable panel or a missing table or
+/// column stops the export) (`<panel file>: <message>`, one per problem), there
+/// is no GPU, or a file could not be written.
 pub fn run_export(export: &Export) -> Result<Vec<PathBuf>, Vec<String>> {
     match export {
         Export::Pdf { dir, out } => export_pdf(dir, out.as_deref()),
@@ -269,9 +270,8 @@ fn protocol_dir(dir: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
-/// Open the Protocol and find the tile for `panel`; its problems are the
-/// export's lines when it did not draw.
-fn open_tile(dir: &Path, panel: &str) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
+/// Open the Protocol and find the tile for `panel`, whether or not it drew.
+fn find_tile(dir: &Path, panel: &str) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
     let panels = load(dir, Rect::zero()).map_err(|p| vec![p.message()])?;
     let file = resolve_panel(dir, panel).map_err(|m| vec![m])?;
     let index = panels
@@ -279,10 +279,30 @@ fn open_tile(dir: &Path, panel: &str) -> Result<(ProtocolPanels, usize, PathBuf)
         .iter()
         .position(|t| t.file == file)
         .ok_or_else(|| vec![format!("no panel named {panel}")])?;
+    Ok((panels, index, file))
+}
+
+/// Open the Protocol and find the tile for `panel`; its problems are the
+/// export's lines when it did not draw.
+fn open_tile(dir: &Path, panel: &str) -> Result<(ProtocolPanels, usize, PathBuf), Vec<String>> {
+    let (panels, index, file) = find_tile(dir, panel)?;
     if let Err(problems) = &panels.tiles[index].outcome {
         return Err(lines(&file, problems));
     }
     Ok((panels, index, file))
+}
+
+/// Whether `problem` stops `export-data`: an unreadable panel, or a table or
+/// column arc's check reported missing. Drawing problems (an unsupported mark,
+/// a composition failure, or a snapshot copy error) do not stop exporting the
+/// rows the panel reads from the database, so an agent can inspect them.
+fn blocks_data_export(problem: &PanelProblem) -> bool {
+    matches!(
+        problem,
+        PanelProblem::Unreadable(_)
+            | PanelProblem::MissingTable { .. }
+            | PanelProblem::MissingColumn { .. }
+    )
 }
 
 fn lines(file: &Path, problems: &[PanelProblem]) -> Vec<String> {
@@ -508,7 +528,17 @@ fn export_data(
     out: Option<&Path>,
 ) -> Result<Vec<PathBuf>, Vec<String>> {
     let dir = protocol_dir(dir);
-    let (panels, index, file) = open_tile(&dir, panel)?;
+    let (panels, index, file) = find_tile(&dir, panel)?;
+    if let Err(problems) = &panels.tiles[index].outcome {
+        let blocking: Vec<String> = problems
+            .iter()
+            .filter(|p| blocks_data_export(p))
+            .map(|p| format!("{}: {}", file.display(), p.message()))
+            .collect();
+        if !blocking.is_empty() {
+            return Err(blocking);
+        }
+    }
     let mut seen = BTreeSet::new();
     let tables: Vec<String> = protocol_tables(&panels.tiles[index].source)
         .into_iter()
@@ -933,6 +963,30 @@ mod tests {
             "INSTALL excel; LOAD excel;"
         );
         assert_eq!(excel_load_sql(brightfield_engine::Extensions::BuiltIn), "");
+    }
+
+    #[test]
+    fn data_export_is_stopped_only_by_unreadable_or_missing_table_or_column() {
+        assert!(blocks_data_export(&PanelProblem::Unreadable(
+            "bad yaml".into()
+        )));
+        assert!(blocks_data_export(&PanelProblem::MissingTable {
+            from: "t".into(),
+        }));
+        assert!(blocks_data_export(&PanelProblem::MissingColumn {
+            from: "t".into(),
+            column: "c".into(),
+        }));
+        assert!(!blocks_data_export(&PanelProblem::Unsupported(vec![
+            "waffleY".into()
+        ])));
+        assert!(!blocks_data_export(&PanelProblem::Failed(
+            "parse error".into()
+        )));
+        assert!(!blocks_data_export(&PanelProblem::UnreadableTable {
+            from: "t".into(),
+            reason: "unsupported parquet type".into(),
+        }));
     }
 
     #[test]
