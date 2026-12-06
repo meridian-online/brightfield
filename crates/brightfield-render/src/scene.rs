@@ -1184,6 +1184,10 @@ pub enum Unrestorable {
     /// one that came back missing a category the sample drew. Nothing changed
     /// for it, so the refusal that stood before the restoration existed stands.
     ColourUnmeasured,
+    /// A square-root radius scale (`Channel::R`) anchored to the drawn rows'
+    /// extent and positive first quartile — a sample would resize the bubbles
+    /// under a notice that only says rows were dropped.
+    RadialAnchor,
 }
 
 impl Unrestorable {
@@ -1200,6 +1204,9 @@ impl Unrestorable {
                  back"
             }
             Self::ColourUnmeasured => "a colour scale whose unsampled value set was not measured",
+            Self::RadialAnchor => {
+                "a square-root radius scale anchored to the drawn rows, which a sample would resize"
+            }
         }
     }
 }
@@ -1265,6 +1272,7 @@ pub fn unrestorable_under_sampling(
             Some(scale @ Scale::Colour { .. }) => restored_colour_categories(scale, domains, c)
                 .is_none()
                 .then_some((c, Unrestorable::ColourUnmeasured)),
+            Some(Scale::Sqrt { .. }) => Some((c, Unrestorable::RadialAnchor)),
             _ => None,
         })
         .collect()

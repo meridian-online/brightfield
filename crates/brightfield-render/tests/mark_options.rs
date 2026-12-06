@@ -19,6 +19,7 @@ use brightfield_render::mark::{
     RuleRenderer, TextRenderer,
 };
 use brightfield_render::scale::{infer_scales, Scale};
+use brightfield_render::scene::{unrestorable_under_sampling, Unrestorable, UnsampledDomains};
 use brightfield_spec::{parse_spec, Component, Format};
 
 const X_RANGE: (f64, f64) = (40.0, 440.0);
@@ -769,7 +770,7 @@ fn dot_unresolved_r_falls_back_to_default_radius_and_params_and_units_parse() {
 
     // `pt` fontSize, numeric-string opacity, and `$param`-bound options resolve.
     let param_cm = parse_first_mark_cm(
-        "params:\n  shift: 9\n  sz: 12pt\n  op: '0.5'\n  rad: 6\n\
+        "params:\n  shift: 9\n  sz: 12pt\n  op: '0.5'\n\
          plot:\n  - mark: text\n    data: { from: t }\n    x: x\n    y: y\n    text: name\n    \
          dx: $shift\n    dy: $shift\n    fontSize: $sz\n    opacity: $op\n",
     );
@@ -777,4 +778,63 @@ fn dot_unresolved_r_falls_back_to_default_radius_and_params_and_units_parse() {
     assert_eq!(param_cm.dy(), Some(9.0));
     assert!((param_cm.font_size().unwrap() - 16.0).abs() < 0.01);
     assert_eq!(param_cm.opacity(), Some(0.5));
+
+    // `$param`-bound `r` resolves to a constant radius and draws the expected circle diameter.
+    let dot_param_cm = parse_first_mark_cm(
+        "params:\n  rad: 6\n\
+         plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: $rad\n",
+    );
+    assert_eq!(dot_param_cm.literal(Channel::R), Some(6.0));
+    let single_batch = RecordBatch::try_new(
+        batch.schema(),
+        vec![
+            Arc::new(Float64Array::from(vec![1.0])),
+            Arc::new(Float64Array::from(vec![3.0])),
+            Arc::new(StringArray::from(vec!["alpha"])),
+        ],
+    )
+    .unwrap();
+    let dot_scales = infer_scales(&single_batch, &dot_param_cm, X_RANGE, Y_RANGE);
+    let mut dot_scene = Scene::new();
+    DotRenderer::default().render(
+        &mut dot_scene,
+        &single_batch,
+        &dot_param_cm,
+        &dot_scales,
+        None,
+    );
+    let (x0, x1, y0, y1) = scene_pixel_bounds(&dot_scene);
+    assert!(
+        ((x1 - x0) - 12.0).abs() < 0.2 && ((y1 - y0) - 12.0).abs() < 0.2,
+        "expected 12px diameter for r: $rad (6), got w={} h={}",
+        x1 - x0,
+        y1 - y0
+    );
+}
+
+#[test]
+fn sqrt_radius_scale_is_refused_under_sampling() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("pop", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![1.0, 2.0])),
+            Arc::new(Float64Array::from(vec![3.0, 4.0])),
+            Arc::new(Float64Array::from(vec![10.0, 40.0])),
+        ],
+    )
+    .unwrap();
+    let cm = parse_first_mark_cm(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: pop\n",
+    );
+    let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+    assert_eq!(
+        unrestorable_under_sampling(&scales, &UnsampledDomains::default()),
+        vec![(Channel::R, Unrestorable::RadialAnchor)],
+        "a sampled bubble plot with data-driven r must be refused rather than silently resized"
+    );
 }

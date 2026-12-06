@@ -920,6 +920,9 @@ impl ChannelMap {
                                 | Channel::Y2
                         ) {
                             cm.insert(*ch, param_ref.0.clone());
+                        } else if *ch == Channel::R {
+                            // Resolved against `params` in `from_mark_in_spec`; do not
+                            // emit a false unsupported-param warning on stderr here.
                         } else {
                             cm.param_bound.push(*ch);
                             eprintln!(
