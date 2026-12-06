@@ -731,3 +731,50 @@ fn dot_column_r_caps_skewed_default_radius_at_30px_and_uses_positive_q25() {
         r_scale.map_f64(2_500.0)
     );
 }
+
+#[test]
+fn dot_unresolved_r_falls_back_to_default_radius_and_params_and_units_parse() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Float64, false),
+        Field::new("y", DataType::Float64, false),
+        Field::new("name", DataType::Utf8, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Float64Array::from(vec![1.0, 2.0])),
+            Arc::new(Float64Array::from(vec![3.0, 4.0])),
+            Arc::new(StringArray::from(vec!["alpha", "beta"])),
+        ],
+    )
+    .unwrap();
+
+    // Text column, missing column, and unaggregated `{count:}` on `dot` must
+    // still draw dots at DOT_RADIUS rather than blanking the layer.
+    for spec in [
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: name\n",
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: no_such_col\n",
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: { count: }\n",
+    ] {
+        let cm = parse_first_mark_cm(spec);
+        let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
+        let mut scene = Scene::new();
+        DotRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
+        assert_eq!(
+            scene.encoding().n_paths,
+            2,
+            "unresolved r must fall back to DOT_RADIUS instead of hiding dots: {spec}"
+        );
+    }
+
+    // `pt` fontSize, numeric-string opacity, and `$param`-bound options resolve.
+    let param_cm = parse_first_mark_cm(
+        "params:\n  shift: 9\n  sz: 12pt\n  op: '0.5'\n  rad: 6\n\
+         plot:\n  - mark: text\n    data: { from: t }\n    x: x\n    y: y\n    text: name\n    \
+         dx: $shift\n    dy: $shift\n    fontSize: $sz\n    opacity: $op\n",
+    );
+    assert_eq!(param_cm.dx(), Some(9.0));
+    assert_eq!(param_cm.dy(), Some(9.0));
+    assert!((param_cm.font_size().unwrap() - 16.0).abs() < 0.01);
+    assert_eq!(param_cm.opacity(), Some(0.5));
+}

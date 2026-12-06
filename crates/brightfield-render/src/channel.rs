@@ -265,10 +265,12 @@ fn spec_number(val: &SpecValue) -> Option<f64> {
 }
 
 /// Parse a `fontSize` option value into logical pixels: a positive finite
-/// number, a plain numeric string, a `<n>px` string, or a `<n>em` string
-/// scaled against the default text mark size (`11.0` px).
+/// number, a plain numeric string, a `<n>px` string, a `<n>pt` string
+/// (`4/3 px` per CSS point), or a `<n>em` string scaled against the default
+/// text mark size (`11.0` px).
 fn parse_font_size(val: &SpecValue) -> Option<f32> {
     const DEFAULT_EM_PX: f64 = 11.0;
+    const PX_PER_PT: f64 = 96.0 / 72.0;
     let px = match val {
         SpecValue::Integer(i) => Some(*i as f64),
         SpecValue::Float(f) => Some(*f),
@@ -276,6 +278,8 @@ fn parse_font_size(val: &SpecValue) -> Option<f32> {
             let trimmed = s.trim();
             if let Some(num) = trimmed.strip_suffix("px") {
                 num.trim().parse::<f64>().ok()
+            } else if let Some(num) = trimmed.strip_suffix("pt") {
+                num.trim().parse::<f64>().ok().map(|v| v * PX_PER_PT)
             } else if let Some(num) = trimmed.strip_suffix("em") {
                 num.trim().parse::<f64>().ok().map(|v| v * DEFAULT_EM_PX)
             } else {
@@ -285,6 +289,38 @@ fn parse_font_size(val: &SpecValue) -> Option<f32> {
         _ => None,
     };
     px.filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)
+}
+
+/// Resolve a mark option to a `SpecValue`, dereferencing a `$param` through
+/// `params` when it holds a static `ParamNode::Value`.
+fn resolve_option_value<'a>(
+    opt: &'a ValueOrParamRef<SpecValue>,
+    params: &'a IndexMap<String, ParamNode>,
+) -> Option<&'a SpecValue> {
+    match opt {
+        ValueOrParamRef::Value(v) => Some(v),
+        ValueOrParamRef::Param(r) => match params.get(&r.0)? {
+            ParamNode::Value(v) => Some(v),
+            _ => None,
+        },
+    }
+}
+
+/// Apply `opacity:` from a resolved `SpecValue`: a finite number or numeric
+/// string sets a constant multiplier in `[0, 1]`; any other string binds a
+/// numeric data column.
+fn apply_opacity_option(cm: &mut ChannelMap, v: &SpecValue) {
+    if let Some(op) = spec_number(v) {
+        cm.set_opacity(op);
+    } else if let SpecValue::String(s) = v {
+        if let Ok(op) = s.trim().parse::<f64>() {
+            if op.is_finite() {
+                cm.set_opacity(op);
+                return;
+            }
+        }
+        cm.set_opacity_column(s.clone());
+    }
 }
 
 /// Read a two-number plot attribute (`rDomain`, `rRange`), resolving a `$param`
@@ -952,13 +988,10 @@ impl ChannelMap {
                 cm.set_inset(inset);
             }
         }
-        // `opacity:` as a constant in `[0, 1]` or a numeric data column.
+        // `opacity:` as a constant in `[0, 1]` (number or numeric string) or a
+        // numeric data column.
         if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
-            if let Some(op) = spec_number(v) {
-                cm.set_opacity(op);
-            } else if let SpecValue::String(col) = v {
-                cm.set_opacity_column(col.clone());
-            }
+            apply_opacity_option(&mut cm, v);
         }
         cm.bind_stacked_value_axis(mark);
         // A band channel bound to a plain column. A transform there (a bin, an
@@ -1092,6 +1125,42 @@ impl ChannelMap {
         params: &IndexMap<String, ParamNode>,
     ) -> Self {
         let mut cm = Self::from_mark(mark);
+        // Resolve value-param bindings for visual mark options that `from_mark`
+        // cannot dereference without the spec's `params` table.
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("dx") {
+            if let Some(dx) = resolve_option_value(opt, params).and_then(spec_number) {
+                cm.set_dx(dx);
+            }
+        }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("dy") {
+            if let Some(dy) = resolve_option_value(opt, params).and_then(spec_number) {
+                cm.set_dy(dy);
+            }
+        }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("fontSize") {
+            if let Some(size) = resolve_option_value(opt, params).and_then(parse_font_size) {
+                cm.set_font_size(size);
+            }
+        }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("inset") {
+            if let Some(inset) = resolve_option_value(opt, params).and_then(spec_number) {
+                cm.set_inset(inset);
+            }
+        }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("opacity") {
+            if let Some(v) = resolve_option_value(opt, params) {
+                apply_opacity_option(&mut cm, v);
+            }
+        }
+        if let Some(opt @ ValueOrParamRef::Param(_)) = mark.options.get("r") {
+            if let Some(v) = resolve_option_value(opt, params) {
+                if let Some(r) = spec_number(v) {
+                    cm.insert_literal(Channel::R, r);
+                } else if let SpecValue::String(col) = v {
+                    cm.insert(Channel::R, col.clone());
+                }
+            }
+        }
         cm.set_projection(MarkProjection::of(mark.kind, plot));
         cm.set_fixed_domains(plot.map(resolve_fixed_domains).unwrap_or_default());
         if mark.kind == MarkKind::Geo {

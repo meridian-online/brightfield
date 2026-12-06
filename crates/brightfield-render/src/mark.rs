@@ -985,26 +985,27 @@ fn inset_rect(x0: f64, y0: f64, x1: f64, y1: f64, inset: f64) -> Option<Rect> {
     Some(Rect::new(left, top, right, bottom))
 }
 
-/// Resolved radius source for a `dot` mark: constant pixel radius, column
-/// mapped through [`Scale::Sqrt`], or unresolved when a named column/scale is
-/// absent.
+/// Resolved radius source for a `dot` mark: constant pixel radius or a numeric
+/// column mapped through [`Scale::Sqrt`]. When a column-valued `r` cannot be
+/// read as numbers or has no `Channel::R` scale (for example a text column, a
+/// missing column, or an unaggregated `{count:}`), falls back to `DOT_RADIUS`
+/// so the layer still draws instead of disappearing.
 enum DotRadius<'a> {
     Constant(f64),
     Scaled {
         values: Vec<Option<f64>>,
         scale: &'a Scale,
     },
-    Unresolved,
 }
 
 impl<'a> DotRadius<'a> {
     fn of(scales: &'a ScaleSet, channel_map: &ChannelMap, batch: &RecordBatch) -> Self {
         if let Some(col) = channel_map.get(Channel::R) {
-            let (Some(values), Some(scale)) = (column_as_f64(batch, col), scales.get(Channel::R))
-            else {
-                return Self::Unresolved;
-            };
-            return Self::Scaled { values, scale };
+            if let (Some(values), Some(scale)) = (column_as_f64(batch, col), scales.get(Channel::R))
+            {
+                return Self::Scaled { values, scale };
+            }
+            return Self::Constant(DOT_RADIUS);
         }
         if let Some(r) = channel_map.literal(Channel::R) {
             return Self::Constant(r);
@@ -1022,7 +1023,6 @@ impl<'a> DotRadius<'a> {
                 }
                 scale.map_f64(v)
             }
-            Self::Unresolved => return None,
         };
         (r.is_finite() && r > 0.0).then_some(r)
     }
