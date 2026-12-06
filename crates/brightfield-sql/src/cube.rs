@@ -1310,7 +1310,8 @@ mod tests {
             unquote("\"\"\"revenue\"\" / 1e9\"").as_ref(),
             "\"revenue\" / 1e9"
         );
-        // Non-ASCII characters after a space must never panic in `find_top_level_as`.
+        // Non-ASCII characters after a space are handled without panicking in
+        // `find_top_level_as`.
         assert_eq!(find_top_level_as("€ AS \"price\""), Some(3));
         assert_eq!(find_top_level_as("x €€"), None);
 

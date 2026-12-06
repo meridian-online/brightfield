@@ -1733,7 +1733,7 @@ fn a_zoomed_sampled_plot_keeps_the_readers_interval_on_the_navigated_axis() {
 
 /// Zooming a binned histogram through the shell's `ChartDoc` navigation path
 /// (where `pump_navigation` reads the plot's channel column name and dispatches
-/// `Interaction::Navigate`) must recount only the rows inside the zoomed range,
+/// `Interaction::Navigate`) recounts the rows inside the zoomed range,
 /// both when binning a plain column and when binning a `{sql:}` expression.
 #[test]
 fn zooming_a_binned_histogram_drops_count_to_the_visible_subset() {
