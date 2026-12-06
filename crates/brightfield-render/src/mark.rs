@@ -60,8 +60,9 @@ impl From<&brightfield_spec::analysis::HighlightStyle> for HighlightStyle {
 }
 
 /// Default deemphasis alpha multiplier when a highlight carries no override
-/// fields — Mosaic's `opacity` default for the non-matching set.
-const DEFAULT_DIMMED_ALPHA: f32 = 0.2;
+/// fields: Mosaic's `opacity` default for the non-matching set, shared with
+/// `meridian_design::viz::DEEMPHASIS_ALPHA`.
+const DEFAULT_DIMMED_ALPHA: f32 = meridian_design::viz::DEEMPHASIS_ALPHA;
 
 /// Highlight state for per-row dim/emphasis rendering.
 ///
@@ -1589,9 +1590,10 @@ fn bar_label(
 /// Where an in-bar label goes, and in what ink.
 ///
 /// Inside the bar against its tip when the bar is long enough to hold the text
-/// and the padding, knocked out in the design system's ink-on-a-solid; just
-/// past the tip otherwise, in the bar's own colour so it reads against the
-/// plot surface.
+/// and the padding, knocked out in the caller-supplied knockout ink
+/// ([`ChartInk::on_solid`] on a solid bar, [`ChartInk::on_deemphasised`] on a
+/// ghosted bar); just past the tip otherwise, in the bar's own colour so it
+/// reads against the plot surface.
 ///
 /// The fallback is what makes the label honest on a ranked chart: the whole
 /// point of ranking is that the last bars are short, and a label that silently
@@ -1604,23 +1606,55 @@ struct LabelPlacement {
     colour: Color,
 }
 
-/// Ink for a label knocked out of a filled shape.
+/// Whether an in-bar label at the tip end of a bar sits over the deemphasised
+/// (ghosted) fill rather than the solid mark fill.
 ///
-/// `meridian_design`'s `text.on_solid`, which that crate documents as the same
-/// paint in both modes, so a renderer with no mode to consult may read it
-/// through either. Not a colour invented here.
-fn knockout_ink() -> Color {
-    let c = meridian_design::semantic(false).text.on_solid;
-    Color::new([c.r, c.g, c.b, c.a])
+/// For a part-of-whole bar (`has_selected_counts`), the whole bar is drawn
+/// deemphasised and any selected subset is overdrawn solid from `baseline` to
+/// `selected_edge`. The label sits over deemphasised fill whenever the solid
+/// overdraw stops short of the label's midpoint along the value axis, covering
+/// both fully deemphasised bars (`selected_edge = None`) and partially selected
+/// bars whose tip end stays ghosted. For a regular bar, it follows the
+/// row-level highlight predicate (`row_deemphasised`).
+fn label_sits_on_deemphasised_fill(
+    axis: BarAxis,
+    baseline: f64,
+    tip: f64,
+    needed: f64,
+    has_selected_counts: bool,
+    selected_edge: Option<f64>,
+    row_deemphasised: bool,
+) -> bool {
+    if has_selected_counts {
+        let span_abs = (tip - baseline).abs();
+        let label_mid_from_base = match axis {
+            BarAxis::X => span_abs - BAR_LABEL_PAD - needed / 2.0,
+            BarAxis::Y => span_abs - BAR_LABEL_PAD,
+        };
+        let solid_extent = selected_edge.map_or(0.0, |edge| (edge - baseline).abs());
+        solid_extent < label_mid_from_base
+    } else {
+        row_deemphasised
+    }
 }
 
 /// Place a label on a bar running from `base` to `tip` in pixels.
 ///
-/// `needed` is the extent the text occupies **along the bar's own axis** — its
+/// `needed` is the extent the text occupies **along the bar's own axis**: its
 /// width for a horizontal bar, its cap height for a vertical one. The caller
 /// knows which because the caller knows the orientation; passing the wrong one
 /// puts every short bar's label on the wrong side of its tip.
-fn place_bar_label(needed: f64, base: f64, tip: f64, ink: Color) -> LabelPlacement {
+///
+/// `knockout` is the mode-resolved ink for a label that fits inside the bar
+/// ([`ChartInk::on_solid`] over solid fill, [`ChartInk::on_deemphasised`] over
+/// a deemphasised fill). `ink` is used when the label falls outside the bar.
+fn place_bar_label(
+    needed: f64,
+    base: f64,
+    tip: f64,
+    ink: Color,
+    knockout: Color,
+) -> LabelPlacement {
     let width = needed;
     let span = tip - base;
     let direction = if span < 0.0 { -1.0 } else { 1.0 };
@@ -1632,7 +1666,7 @@ fn place_bar_label(needed: f64, base: f64, tip: f64, ink: Color) -> LabelPlaceme
             } else {
                 TextAnchor::Start
             },
-            colour: knockout_ink(),
+            colour: knockout,
         }
     } else {
         LabelPlacement {
@@ -1769,9 +1803,9 @@ impl MarkRenderer for BarRenderer {
             // The bar itself did not move, so the part reads as a fraction of a
             // total still on the page.
             let selected = counts.as_ref().and_then(|c| *c.get(i)?);
-            if let Some(fraction) = selected_fraction_of(counts.as_ref(), i, value) {
+            let selected_edge = selected_fraction_of(counts.as_ref(), i, value).map(|fraction| {
+                let edge = selected_tip(baseline, tip, fraction);
                 if let Some(whole_rect) = whole {
-                    let edge = selected_tip(baseline, tip, fraction);
                     let (lo, hi) = (baseline.min(edge), baseline.max(edge));
                     let part = match self.axis {
                         BarAxis::Y => {
@@ -1797,7 +1831,8 @@ impl MarkRenderer for BarRenderer {
                         );
                     }
                 }
-            }
+                edge
+            });
 
             // The number, printed on the bar it belongs to.
             if let Some(text) =
@@ -1810,7 +1845,21 @@ impl MarkRenderer for BarRenderer {
                     BarAxis::Y => f64::from(BAR_LABEL_SIZE),
                     BarAxis::X => crate::text::measure_width(&text, BAR_LABEL_SIZE),
                 };
-                let placed = place_bar_label(needed, baseline, tip, ink);
+                let row_deemphasised = highlight.is_some_and(|hs| !(hs.predicate)(i));
+                let knockout = if label_sits_on_deemphasised_fill(
+                    self.axis,
+                    baseline,
+                    tip,
+                    needed,
+                    counts.is_some(),
+                    selected_edge,
+                    row_deemphasised,
+                ) {
+                    scales.ink().on_deemphasised
+                } else {
+                    scales.ink().on_solid
+                };
+                let placed = place_bar_label(needed, baseline, tip, ink, knockout);
                 let (x, y) = match self.axis {
                     BarAxis::Y => (centre, placed.at + centre_offset),
                     BarAxis::X => (placed.at, centre + centre_offset),
@@ -7839,23 +7888,24 @@ mod tests {
     #[test]
     fn a_label_that_does_not_fit_is_drawn_past_the_tip_instead_of_inside_it() {
         let ink = Color::new([0.0, 0.5, 0.8, 1.0]);
+        let knockout = ChartInk::LIGHT.on_solid;
         // A 200px bar and a 40px label: it fits, so the label is knocked out of
         // the fill and anchored at the tip end.
-        let inside = place_bar_label(40.0, 100.0, 300.0, ink);
+        let inside = place_bar_label(40.0, 100.0, 300.0, ink, knockout);
         assert!(
             inside.at < 300.0 && inside.at > 260.0,
             "an inside label sits at the tip, inset: {}",
             inside.at
         );
         assert!(matches!(inside.anchor, TextAnchor::End));
-        assert_ne!(
-            inside.colour.components, ink.components,
-            "a label on the fill is knocked out of it, not drawn in it"
+        assert_eq!(
+            inside.colour.components, knockout.components,
+            "a label on the fill takes the caller-supplied knockout ink"
         );
 
         // The same label on a 20px bar does not fit, so it goes past the tip in
         // the bar's own ink — which reads against the plot surface.
-        let outside = place_bar_label(40.0, 100.0, 120.0, ink);
+        let outside = place_bar_label(40.0, 100.0, 120.0, ink, knockout);
         assert!(
             outside.at > 120.0,
             "an outside label is past the tip: {}",
@@ -7866,13 +7916,309 @@ mod tests {
 
         // A bar growing the other way takes the same treatment mirrored — a
         // `barY` runs up the frame, where pixel y DECREASES.
-        let down = place_bar_label(40.0, 300.0, 280.0, ink);
+        let down = place_bar_label(40.0, 300.0, 280.0, ink, knockout);
         assert!(
             down.at < 280.0,
             "the fallback follows the bar's direction: {}",
             down.at
         );
         assert!(matches!(down.anchor, TextAnchor::End));
+    }
+
+    /// `label_sits_on_deemphasised_fill` classifies fully ghosted, partially
+    /// selected, fully selected, and row-highlighted bars in both orientations
+    /// and directions.
+    #[test]
+    fn label_sits_on_deemphasised_fill_covers_ghosted_partial_and_solid_bars() {
+        // Horizontal bar from 100 to 300 (span 200), 40px label at tip end:
+        // label midpoint sits at 200 - 6 - 20 = 174px from baseline (x = 274).
+        assert!(label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            100.0,
+            300.0,
+            40.0,
+            true,
+            None,
+            false
+        ));
+        // Half selected (solid ends at 200, well short of label midpoint 274).
+        assert!(label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            100.0,
+            300.0,
+            40.0,
+            true,
+            Some(200.0),
+            false
+        ));
+        // Nearly fully selected (solid ends at 285, past label midpoint 274).
+        assert!(!label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            100.0,
+            300.0,
+            40.0,
+            true,
+            Some(285.0),
+            false
+        ));
+        // Fully selected (solid reaches the tip).
+        assert!(!label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            100.0,
+            300.0,
+            40.0,
+            true,
+            Some(300.0),
+            false
+        ));
+        // Negative horizontal bar from 300 down to 100 (span 200), half selected
+        // (solid ends at 200, distance 100 from baseline < 174).
+        assert!(label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            300.0,
+            100.0,
+            40.0,
+            true,
+            Some(200.0),
+            false
+        ));
+        // Vertical bar growing upward from y=300 to y=100 (span 200), label
+        // midpoint sits at 200 - 6 = 194px from baseline (y = 106).
+        assert!(label_sits_on_deemphasised_fill(
+            BarAxis::Y,
+            300.0,
+            100.0,
+            10.0,
+            true,
+            Some(150.0),
+            false
+        ));
+        assert!(!label_sits_on_deemphasised_fill(
+            BarAxis::Y,
+            300.0,
+            100.0,
+            10.0,
+            true,
+            Some(100.0),
+            false
+        ));
+        // Row-level highlight without selected counts follows row_deemphasised.
+        assert!(label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            100.0,
+            300.0,
+            40.0,
+            false,
+            None,
+            true
+        ));
+        assert!(!label_sits_on_deemphasised_fill(
+            BarAxis::X,
+            100.0,
+            300.0,
+            40.0,
+            false,
+            None,
+            false
+        ));
+    }
+
+    /// **An in-bar label on a ghosted bar uses `on_deemphasised` and clears
+    /// 3:1 contrast against the ghosted fill in both light and dark themes.**
+    ///
+    /// Inspects the brush colours Vello actually encodes into `draw_data` for
+    /// both `BarAxis::X` and `BarAxis::Y`, across:
+    /// 1. a fully deemphasised part-of-whole bar (`selected_count = 0`);
+    /// 2. a partially selected bar whose tip end under the label stays ghosted;
+    /// 3. a fully selected bar (uses `on_solid`, not `on_deemphasised`);
+    /// 4. a row-level deemphasised bar under `HighlightState`;
+    /// 5. a bar at rest (uses `on_solid`, not `on_deemphasised`).
+    #[test]
+    fn ghosted_bar_label_uses_on_deemphasised_and_clears_3_to_1_in_both_themes() {
+        use crate::ink::contrast_ratio;
+        use std::collections::HashSet;
+
+        let pack = |c: Color| c.premultiply().to_rgba8().to_u32();
+        let composite_over = |fg: Color, bg: Color| {
+            let [fr, fg_, fb, fa] = fg.components;
+            let [br, bg_, bb, _] = bg.components;
+            let mix = |f: f32, b: f32| fa * f + (1.0 - fa) * b;
+            Color::new([mix(fr, br), mix(fg_, bg_), mix(fb, bb), 1.0])
+        };
+
+        let render_bar = |axis: BarAxis,
+                          ink: ChartInk,
+                          selected_count: Option<f64>,
+                          highlight: Option<&HighlightState>|
+         -> HashSet<u32> {
+            let batch = if let Some(sel) = selected_count {
+                let schema = Arc::new(Schema::new(vec![
+                    Field::new("category", DataType::Utf8, false),
+                    Field::new("value", DataType::Float64, false),
+                    Field::new(SELECTED_COUNT_COLUMN, DataType::Float64, true),
+                ]));
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(StringArray::from(vec!["alpha"])),
+                        Arc::new(Float64Array::from(vec![100.0])),
+                        Arc::new(Float64Array::from(vec![Some(sel)])),
+                    ],
+                )
+                .unwrap()
+            } else {
+                let schema = Arc::new(Schema::new(vec![
+                    Field::new("category", DataType::Utf8, false),
+                    Field::new("value", DataType::Float64, false),
+                ]));
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(StringArray::from(vec!["alpha"])),
+                        Arc::new(Float64Array::from(vec![100.0])),
+                    ],
+                )
+                .unwrap()
+            };
+            let mut cm = ChannelMap::new();
+            let mut scales = ScaleSet::in_ink(ink);
+            match axis {
+                BarAxis::X => {
+                    cm.insert(Channel::Y, "category".to_string());
+                    cm.insert(Channel::X, "value".to_string());
+                    scales.insert(
+                        Channel::X,
+                        Scale::Linear {
+                            domain_min: 0.0,
+                            domain_max: 100.0,
+                            range_start: 40.0,
+                            range_end: 540.0,
+                        },
+                    );
+                    scales.insert(
+                        Channel::Y,
+                        Scale::Band {
+                            categories: vec!["alpha".to_string()],
+                            range_start: 440.0,
+                            range_end: 40.0,
+                            padding: 0.1,
+                        },
+                    );
+                }
+                BarAxis::Y => {
+                    cm.insert(Channel::X, "category".to_string());
+                    cm.insert(Channel::Y, "value".to_string());
+                    scales.insert(
+                        Channel::X,
+                        Scale::Band {
+                            categories: vec!["alpha".to_string()],
+                            range_start: 40.0,
+                            range_end: 540.0,
+                            padding: 0.1,
+                        },
+                    );
+                    scales.insert(
+                        Channel::Y,
+                        Scale::Linear {
+                            domain_min: 0.0,
+                            domain_max: 100.0,
+                            range_start: 440.0,
+                            range_end: 40.0,
+                        },
+                    );
+                }
+            }
+            cm.set_label(LabelForm::Count);
+
+            let mut scene = Scene::new();
+            BarRenderer { axis }.render(&mut scene, &batch, &cm, &scales, highlight);
+            scene.encoding().draw_data.iter().copied().collect()
+        };
+
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let ink = ChartInk::for_mode(dark);
+            let ghosted_fill = deemphasise(ink.mark_default, &HighlightStyle::default());
+            let ghosted_visible = composite_over(ghosted_fill, ink.background);
+
+            for axis in [BarAxis::X, BarAxis::Y] {
+                let axis_name = match axis {
+                    BarAxis::X => "barX",
+                    BarAxis::Y => "barY",
+                };
+
+                // 1. Fully deemphasised bar (0 selected): label uses on_deemphasised.
+                let ghosted_drawn = render_bar(axis, ink, Some(0.0), None);
+                assert!(
+                    ghosted_drawn.contains(&pack(ink.on_deemphasised)),
+                    "{mode} {axis_name} fully ghosted bar must draw label in on_deemphasised"
+                );
+                assert!(
+                    !ghosted_drawn.contains(&pack(ink.on_solid)),
+                    "{mode} {axis_name} fully ghosted bar must not draw label in on_solid"
+                );
+                assert!(
+                    ghosted_drawn.contains(&pack(ghosted_fill)),
+                    "{mode} {axis_name} fully ghosted bar must draw the deemphasised fill"
+                );
+                let ratio = contrast_ratio(ink.on_deemphasised, ghosted_visible);
+                assert!(
+                    ratio >= 3.0,
+                    "{mode} {axis_name} ghosted bar label contrast is {ratio:.2}:1 (want >= 3:1)"
+                );
+
+                // 2. Partially selected bar (30 / 100): label at tip sits on
+                // deemphasised remainder, so it also uses on_deemphasised.
+                let partial_drawn = render_bar(axis, ink, Some(30.0), None);
+                assert!(
+                    partial_drawn.contains(&pack(ink.on_deemphasised)),
+                    "{mode} {axis_name} partially selected bar with ghosted tip must use on_deemphasised"
+                );
+                assert!(
+                    !partial_drawn.contains(&pack(ink.on_solid)),
+                    "{mode} {axis_name} partially selected bar with ghosted tip must not use on_solid"
+                );
+
+                // 3. Fully selected bar (100 / 100): solid fill covers the label,
+                // so it uses on_solid.
+                let selected_drawn = render_bar(axis, ink, Some(100.0), None);
+                assert!(
+                    selected_drawn.contains(&pack(ink.on_solid)),
+                    "{mode} {axis_name} fully selected bar must draw label in on_solid"
+                );
+                assert!(
+                    !selected_drawn.contains(&pack(ink.on_deemphasised)),
+                    "{mode} {axis_name} fully selected bar must not draw label in on_deemphasised"
+                );
+
+                // 4. Row-level deemphasised bar (highlight predicate false): uses
+                // on_deemphasised.
+                let hs = HighlightState {
+                    predicate: Box::new(|_| false),
+                    otherwise: HighlightStyle::default(),
+                };
+                let row_ghosted = render_bar(axis, ink, None, Some(&hs));
+                assert!(
+                    row_ghosted.contains(&pack(ink.on_deemphasised)),
+                    "{mode} {axis_name} row-deemphasised bar must draw label in on_deemphasised"
+                );
+                assert!(
+                    !row_ghosted.contains(&pack(ink.on_solid)),
+                    "{mode} {axis_name} row-deemphasised bar must not draw label in on_solid"
+                );
+
+                // 5. Resting bar (no highlight, no selection): uses on_solid.
+                let resting_drawn = render_bar(axis, ink, None, None);
+                assert!(
+                    resting_drawn.contains(&pack(ink.on_solid)),
+                    "{mode} {axis_name} resting bar must draw label in on_solid"
+                );
+                assert!(
+                    !resting_drawn.contains(&pack(ink.on_deemphasised)),
+                    "{mode} {axis_name} resting bar must not draw label in on_deemphasised"
+                );
+            }
+        }
     }
 
     /// **A bar under a live selection draws twice.**

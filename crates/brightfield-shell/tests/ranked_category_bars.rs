@@ -85,15 +85,11 @@ fn mark_ink() -> [i32; 3] {
     rgb(meridian_design::viz::MARK_DEFAULT_LIGHT)
 }
 
-/// The deemphasis multiplier a `highlight` applies to what it did not select —
-/// Mosaic's default, and what `brightfield-render` falls back to when the
-/// interactor carries no `otherwise:` style.
-///
-/// Duplicated here deliberately. The renderer's own constant is private, and
-/// what this file needs is not the constant but the COLOUR it puts on the page;
-/// naming it means a change to the deemphasis strength reddens this file rather
-/// than quietly widening what counts as a bar.
-const DEEMPHASIS_ALPHA: f64 = 0.2;
+/// The deemphasis multiplier a `highlight` applies to what it did not select:
+/// Mosaic's default (`meridian_design::viz::DEEMPHASIS_ALPHA`), which
+/// `brightfield-render` falls back to when the interactor carries no
+/// `otherwise:` style.
+const DEEMPHASIS_ALPHA: f64 = meridian_design::viz::DEEMPHASIS_ALPHA as f64;
 
 /// The bar ink of a group the selection did NOT account for: the mark colour at
 /// [`DEEMPHASIS_ALPHA`] over the plot surface.
@@ -127,12 +123,12 @@ fn faded_ink() -> [i32; 3] {
 /// running the full width of the frame. Naming the two inks measures the marks
 /// and nothing else.
 ///
-/// A knocked-out in-bar label is therefore NOT a bar to this predicate — it is
-/// drawn in `meridian_design`'s `text.on_solid`, which that crate defines as
-/// the light surface colour in both modes. That is right for a reading that
-/// wants a bar's EXTENT, because the label is inset from the tip and the
-/// outermost pixel is still fill; the label's own reading counts what is inside
-/// a bar and not the fill, which is the same fact read the other way.
+/// A knocked-out in-bar label is therefore NOT a bar to this predicate: it is
+/// drawn in `meridian_design`'s `text.on_solid` on a solid bar and
+/// `text.on_deemphasised` on a deemphasised (ghosted) bar. That is right for a
+/// reading that wants a bar's EXTENT, because the label is inset from the tip
+/// and the outermost pixel is still fill; the label's own reading counts what
+/// is inside a bar and not the fill, which is the same fact read the other way.
 fn is_bar(p: [u8; 4]) -> bool {
     matches(p, mark_ink()) || matches(p, faded_ink())
 }
@@ -768,15 +764,13 @@ fn ink(c: meridian_design::colour::Rgba) -> Color {
 
 /// How much of a pixel is label rather than the fill behind it.
 ///
-/// The pixel projected onto the segment from the fill to the knockout ink and
-/// clamped — nought where the bar shows through untouched, one at the middle of
-/// a stroke. Asked against the ink ACTUALLY behind the label, which is the
-/// solid mark colour on a bar the selection accounted for and the deemphasised
-/// one on a bar it did not: the two sit at different distances from the
-/// knockout, so reading one against the other's fill rescales every coverage in
-/// the run.
-fn label_coverage(p: [u8; 4], fill: [i32; 3]) -> f32 {
-    let knockout = rgb(meridian_design::chrome::INK_LIGHT.surface);
+/// The pixel projected onto the segment from `fill` to `knockout` and
+/// clamped: nought where the bar shows through untouched, one at the middle of
+/// a stroke. Asked against the fill and knockout pair ACTUALLY drawn for this
+/// bar (`mark_ink()` with `text.on_solid` on a solid bar, `faded_ink()` with
+/// `text.on_deemphasised` on a ghosted bar): the two sit on different segments,
+/// so reading one against the other rescales or flips every coverage in the run.
+fn label_coverage(p: [u8; 4], fill: [i32; 3], knockout: [i32; 3]) -> f32 {
     let axis: Vec<f64> = (0..3).map(|c| f64::from(knockout[c] - fill[c])).collect();
     let len2: f64 = axis.iter().map(|a| a * a).sum();
     if len2 <= 0.0 {
@@ -788,14 +782,14 @@ fn label_coverage(p: [u8; 4], fill: [i32; 3]) -> f32 {
     (dot / len2).clamp(0.0, 1.0) as f32
 }
 
-/// `text` as this renderer draws an in-bar label over `fill`.
+/// `text` as this renderer draws an in-bar label in `knockout` over `fill`.
 ///
 /// Drawn the way the chart draws it rather than approximated: same `draw_text`,
 /// same [`BAR_LABEL_SIZE`], same knockout token, same fill behind it, and the
 /// same `render_to_pixels` the capture path calls. The one thing that differs
 /// is where on the pixel grid it lands, and that is what the smoothing and the
 /// translation search are for.
-fn reference_ink(text: &str, fill: [i32; 3]) -> Ink {
+fn reference_ink(text: &str, fill: [i32; 3], knockout: meridian_design::colour::Rgba) -> Ink {
     const W: u32 = 320;
     const H: u32 = 48;
     let mut logical = Scene::new();
@@ -812,7 +806,7 @@ fn reference_ink(text: &str, fill: [i32; 3]) -> Ink {
         16.0,
         32.0,
         BAR_LABEL_SIZE,
-        ink(meridian_design::chrome::INK_LIGHT.surface),
+        ink(knockout),
         TextAnchor::Start,
     );
     // Scaled by appending under an affine, which is exactly what
@@ -829,9 +823,10 @@ fn reference_ink(text: &str, fill: [i32; 3]) -> Ink {
         .lock()
         .expect("renderer poisoned")
         .render_to_pixels(&scene, dw, dh);
+    let knockout_rgb = rgb(knockout);
     let v: Vec<f32> = px
         .chunks_exact(4)
-        .map(|p| label_coverage([p[0], p[1], p[2], p[3]], fill))
+        .map(|p| label_coverage([p[0], p[1], p[2], p[3]], fill, knockout_rgb))
         .collect();
     let mut glyphs = segment_glyphs(dw as usize, dh as usize, &v);
     assert_eq!(
@@ -860,6 +855,7 @@ fn reference_ink(text: &str, fill: [i32; 3]) -> Ink {
 fn glyph_references() -> &'static BTreeMap<char, Vec<Ink>> {
     static REFS: OnceLock<BTreeMap<char, Vec<Ink>>> = OnceLock::new();
     REFS.get_or_init(|| {
+        let sem = meridian_design::semantic(false);
         "0123456789/%"
             .chars()
             .map(|c| {
@@ -867,8 +863,8 @@ fn glyph_references() -> &'static BTreeMap<char, Vec<Ink>> {
                 (
                     c,
                     vec![
-                        reference_ink(&text, mark_ink()),
-                        reference_ink(&text, faded_ink()),
+                        reference_ink(&text, mark_ink(), sem.text.on_solid),
+                        reference_ink(&text, faded_ink(), sem.text.on_deemphasised),
                     ],
                 )
             })
@@ -946,10 +942,11 @@ fn label_field(
             })
             .sum()
     };
-    let fill = if d2(mark_ink()) <= d2(faded_ink()) {
-        mark_ink()
+    let sem = meridian_design::semantic(false);
+    let (fill, knockout) = if d2(mark_ink()) <= d2(faded_ink()) {
+        (mark_ink(), rgb(sem.text.on_solid))
     } else {
-        faded_ink()
+        (faded_ink(), rgb(sem.text.on_deemphasised))
     };
 
     let w = (x_hi - x_lo) as usize;
@@ -958,7 +955,7 @@ fn label_field(
     for (ry, r) in rows.iter().enumerate() {
         let y = frame.y0 + *r as u32;
         for (rx, x) in (x_lo..x_hi).enumerate() {
-            v[ry * w + rx] = label_coverage(img.get_pixel(x, y).0, fill);
+            v[ry * w + rx] = label_coverage(img.get_pixel(x, y).0, fill, knockout);
         }
     }
     // A column inked down more than half the band is not a glyph — it is the
