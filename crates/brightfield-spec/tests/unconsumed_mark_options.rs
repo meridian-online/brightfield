@@ -187,3 +187,26 @@ fn no_shipped_example_silently_ignores_an_option() {
         "shipped examples must not ask for anything brightfield ignores: {offenders:?}"
     );
 }
+
+/// `dot` draws constant, column, and `$param` radii, so those stay silent; a
+/// map transform such as `{sql: ...}` or `{count:}` on `dot` is not lowered
+/// and must still be reported (verified on `earthquakes-globe.yaml`).
+#[test]
+fn dot_r_map_transforms_still_warn_while_literals_and_columns_stay_silent() {
+    let globe = unconsumed(include_str!(
+        "../vendor/mosaic-specs/yaml/earthquakes-globe.yaml"
+    ));
+    assert!(
+        globe.contains("dot:r") && globe.contains("dot:r.sql"),
+        "earthquakes-globe dot r:{{sql:}} transform must still warn: {globe:?}"
+    );
+    let plain = unconsumed(
+        "params:\n  rad: 5\nplot:\n  - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: 4\n\
+         \x20 - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: pop\n\
+         \x20 - mark: dot\n    data: { from: t }\n    x: a\n    y: b\n    r: { param: rad }\n",
+    );
+    assert!(
+        plain.is_empty(),
+        "constant, column, and param r on dot must stay silent: {plain:?}"
+    );
+}

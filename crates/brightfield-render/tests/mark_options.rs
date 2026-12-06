@@ -752,12 +752,34 @@ fn dot_unresolved_r_falls_back_to_default_radius_and_params_and_units_parse() {
 
     // Text column, missing column, and unaggregated `{count:}` on `dot` must
     // still draw dots at DOT_RADIUS rather than blanking the layer.
-    for spec in [
-        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: name\n",
-        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: no_such_col\n",
-        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: { count: }\n",
+    for (spec, expects_warning) in [
+        (
+            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: name\n",
+            false,
+        ),
+        (
+            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: no_such_col\n",
+            false,
+        ),
+        (
+            "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: { count: }\n",
+            true,
+        ),
     ] {
-        let cm = parse_first_mark_cm(spec);
+        let parsed = parse_spec(spec, Format::Yaml).expect("spec parses");
+        assert_eq!(
+            !parsed.warnings.is_empty(),
+            expects_warning,
+            "unexpected warning state for {spec}: {:?}",
+            parsed.warnings
+        );
+        let Some(Component::Plot(plot)) = &parsed.spec.root else {
+            panic!("expected plot root");
+        };
+        let Component::Mark(mark) = &plot.items[0] else {
+            panic!("expected mark");
+        };
+        let cm = ChannelMap::from_mark_in_spec(mark, Some(plot), &parsed.spec.params);
         let scales = infer_scales(&batch, &cm, X_RANGE, Y_RANGE);
         let mut scene = Scene::new();
         DotRenderer::default().render(&mut scene, &batch, &cm, &scales, None);
@@ -836,5 +858,17 @@ fn sqrt_radius_scale_is_refused_under_sampling() {
         unrestorable_under_sampling(&scales, &UnsampledDomains::default()),
         vec![(Channel::R, Unrestorable::RadialAnchor)],
         "a sampled bubble plot with data-driven r must be refused rather than silently resized"
+    );
+
+    // When both rDomain and rRange are written explicitly, the radius scale
+    // does not depend on the sample and stays allowed.
+    let fixed_cm = parse_first_mark_cm(
+        "plot:\n  - mark: dot\n    data: { from: t }\n    x: x\n    y: y\n    r: pop\n\
+         rDomain: [0, 100]\nrRange: [2, 16]\n",
+    );
+    let fixed_scales = infer_scales(&batch, &fixed_cm, X_RANGE, Y_RANGE);
+    assert!(
+        unrestorable_under_sampling(&fixed_scales, &UnsampledDomains::default()).is_empty(),
+        "a bubble plot with both rDomain and rRange fixed must stay sampleable"
     );
 }

@@ -212,6 +212,9 @@ pub enum Scale {
         domain_max: f64,
         range_start: f64,
         range_end: f64,
+        /// Whether the domain or output range was inferred from the drawn rows
+        /// (true unless both `rDomain` and `rRange` were written explicitly).
+        anchored_to_data: bool,
     },
 }
 
@@ -388,6 +391,7 @@ impl Scale {
                 domain_max,
                 range_start,
                 range_end,
+                ..
             } => {
                 let lo = signed_sqrt(*domain_min);
                 let hi = signed_sqrt(*domain_max);
@@ -2873,12 +2877,14 @@ fn infer_radius_scale(entries: &[(&RecordBatch, &ChannelMap)]) -> Option<Scale> 
         }
     };
 
+    let anchored_to_data = !(r_domain.is_some() && r_range.is_some());
     let (r0, r1) = r_range.unwrap_or_else(|| infer_radial_range((d0, d1), h25));
     Some(Scale::Sqrt {
         domain_min: d0,
         domain_max: d1,
         range_start: r0,
         range_end: r1,
+        anchored_to_data,
     })
 }
 

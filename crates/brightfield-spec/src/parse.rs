@@ -2492,10 +2492,20 @@ impl Walker {
         for (k, val) in parent {
             let Some(key) = k.as_str() else { continue };
             // `mark` is the discriminator and `data` is lifted into MarkData;
-            // neither is an option.
+            // neither is an option. A map transform on `dot`'s `r:` (such as
+            // `{sql: ...}` or `{count:}`) is not computed by `SimpleLowerer`,
+            // so only a scalar or `{param: ...}` counts as consumed there.
+            let uncomputed_dot_r_map = mark_name == "dot"
+                && key == "r"
+                && matches!(
+                    val,
+                    serde_yaml::Value::Mapping(m)
+                        if !m.contains_key(serde_yaml::Value::String("param".to_string()))
+                );
             if key == "mark"
                 || key == "data"
-                || crate::vocab::mark_option_is_consumed_by(mark_name, key)
+                || (crate::vocab::mark_option_is_consumed_by(mark_name, key)
+                    && !uncomputed_dot_r_map)
             {
                 continue;
             }

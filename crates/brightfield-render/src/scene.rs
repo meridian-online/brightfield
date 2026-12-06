@@ -1272,7 +1272,10 @@ pub fn unrestorable_under_sampling(
             Some(scale @ Scale::Colour { .. }) => restored_colour_categories(scale, domains, c)
                 .is_none()
                 .then_some((c, Unrestorable::ColourUnmeasured)),
-            Some(Scale::Sqrt { .. }) => Some((c, Unrestorable::RadialAnchor)),
+            Some(Scale::Sqrt {
+                anchored_to_data: true,
+                ..
+            }) => Some((c, Unrestorable::RadialAnchor)),
             _ => None,
         })
         .collect()

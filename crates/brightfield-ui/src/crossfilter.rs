@@ -1680,6 +1680,7 @@ pub fn clause_meta_for_scale(scale: &Scale) -> ClauseMeta {
             domain_max,
             range_start,
             range_end,
+            ..
         } => ScaleDescriptor {
             kind: "sqrt".to_string(),
             domain: Some((*domain_min, *domain_max)),
