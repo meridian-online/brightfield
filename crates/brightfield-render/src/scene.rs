@@ -1186,7 +1186,7 @@ pub enum Unrestorable {
     ColourUnmeasured,
     /// A square-root radius scale (`Channel::R`) anchored to the drawn rows'
     /// extent and positive first quartile — a sample would resize the bubbles
-    /// under a notice that only says rows were dropped.
+    /// (`sqrt_radius_scale_is_refused_under_sampling`).
     RadialAnchor,
 }
 
