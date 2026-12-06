@@ -1615,3 +1615,108 @@ fn opening_a_tile_while_a_reload_is_in_flight_cancels_the_reload_and_keeps_the_s
     win.settle();
     assert_eq!(win.panels().tiles[0].title.as_deref(), Some(updated));
 }
+
+/// **Starting a run while a panel reload is in flight waits off the UI thread
+/// for the cancelled reload to release the database**, so `arc run` does not
+/// hit a POSIX lock conflict on its SQL step.
+#[test]
+fn starting_a_run_while_a_panel_reload_is_in_flight_succeeds_without_a_lock_conflict() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    let first_run = win.panels().run_id.clone();
+
+    // Change the SQL step so the run actually executes and opens the DB for writing.
+    edit(&dir.join("models/build.sql"), "1.25 AS val", "1.50 AS val");
+    // Trigger a panel reload over the 500k-row table.
+    edit(
+        &dir.join("panels/summary.yaml"),
+        "title: Raw table summary",
+        "title: Raw table summary, rerun",
+    );
+    let start_deadline = Instant::now() + Duration::from_secs(30);
+    while !win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < start_deadline,
+            "the panel edit never triggered a reload"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+
+    // Start Run immediately while the reload worker is reading the database.
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run started");
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while win.app.run_outstanding() || win.app.panel_tiles_reloading() {
+        assert!(
+            Instant::now() < deadline,
+            "the run and reload never finished"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+    win.settle();
+
+    assert!(
+        win.app.notifications().is_empty(),
+        "starting a run during a reload raised an error banner: {:?}",
+        win.app
+            .notifications()
+            .iter()
+            .map(|n| (&n.title, &n.body))
+            .collect::<Vec<_>>()
+    );
+    assert_ne!(win.panels().run_id, first_run);
+    assert!(win.panels().tiles[0].outcome.is_ok());
+}
+
+/// **Cancelling a post-run reload by opening a tile preserves the settled run
+/// log when returning to all panels**: `refresh_agent_protocol` carries the
+/// settled log over when the refreshed model still reads the same run id.
+#[test]
+fn cancelling_a_post_run_reload_by_opening_a_tile_preserves_the_run_log_on_back() {
+    let (_tmp, dir) = large_table_protocol(500_000);
+    run_protocol(&dir);
+    let mut win = Window::over(open(&dir));
+    let first_run = win.panels().run_id.clone();
+
+    edit(&dir.join("models/build.sql"), "1.25 AS val", "1.75 AS val");
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "the run started");
+    let run_deadline = Instant::now() + Duration::from_secs(180);
+    while win.app.run_outstanding() {
+        assert!(Instant::now() < run_deadline, "the run never finished");
+        std::thread::sleep(Duration::from_millis(25));
+        win.run(Vec::new());
+    }
+    assert!(
+        win.app.panel_tiles_reloading(),
+        "expected the post-run reload to be running on a worker"
+    );
+    assert!(
+        win.app.protocol_model().run_log().is_some(),
+        "the run settled with a log"
+    );
+
+    // Opening a tile cancels the post-run reload before the new run_id lands on tiles.
+    assert!(win.app.open_panel_with_grid(0), "the tile opens");
+    assert!(!win.app.panel_tiles_reloading());
+    win.settle();
+
+    // Returning starts a normal reload whose run_id now advances; the settled run log stays.
+    assert!(win.app.back_to_panel_tiles());
+    frames_until(
+        &mut win,
+        "the tiles never reloaded after returning from the open tile",
+        &|w| !w.app.panel_tiles_reloading(),
+    );
+    win.settle();
+
+    assert_ne!(win.panels().run_id, first_run);
+    assert!(win.panels().tiles[0].outcome.is_ok());
+    assert!(
+        win.app.protocol_model().run_log().is_some(),
+        "the reload after returning from an open tile wiped the settled run log"
+    );
+}

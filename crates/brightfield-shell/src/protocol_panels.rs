@@ -18,10 +18,10 @@
 //! files ([`with_protocol_tables`]), so no chart's session touches the
 //! `.duckdb` file either.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use arc::spec::{ChartFinding, MANIFEST_FILENAME};
 use brightfield_model::panel_capture::panel_file;
@@ -417,6 +417,59 @@ fn cancelled_error() -> OpenProblem {
     OpenProblem::Arc("panel reload was cancelled".to_string())
 }
 
+/// Process-wide tracker of active panel-load database reads, keyed by canonical
+/// Protocol directory. `Run::begin` waits on its worker thread for any active
+/// read of the same directory to finish releasing the database before spawning
+/// `arc run`, preventing POSIX lock conflicts after a reload is cancelled
+/// (`starting_a_run_while_a_panel_reload_is_in_flight_succeeds_without_a_lock_conflict`).
+fn active_db_reads() -> &'static (Mutex<HashMap<PathBuf, usize>>, Condvar) {
+    static ACTIVE: OnceLock<(Mutex<HashMap<PathBuf, usize>>, Condvar)> = OnceLock::new();
+    ACTIVE.get_or_init(|| (Mutex::new(HashMap::new()), Condvar::new()))
+}
+
+fn canonical_dir(dir: &Path) -> PathBuf {
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
+struct DbReadGuard {
+    dir: PathBuf,
+}
+
+impl DbReadGuard {
+    fn enter(dir: &Path) -> Self {
+        let dir = canonical_dir(dir);
+        let (lock, _) = active_db_reads();
+        let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *counts.entry(dir.clone()).or_insert(0) += 1;
+        Self { dir }
+    }
+}
+
+impl Drop for DbReadGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = active_db_reads();
+        let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&self.dir) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.dir);
+            }
+        }
+        cvar.notify_all();
+    }
+}
+
+/// Block the calling worker thread until no panel load in this process holds
+/// `dir`'s database open for reading.
+pub(crate) fn wait_for_db_reads(dir: &Path) {
+    let key = canonical_dir(dir);
+    let (lock, cvar) = active_db_reads();
+    let mut counts = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while counts.get(&key).copied().unwrap_or(0) > 0 {
+        counts = cvar.wait(counts).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
 /// Open the Protocol in `dir` and compose each of its panels into `viewport`.
 ///
 /// A panel that cannot draw is a tile holding its problem; the others draw.
@@ -470,19 +523,6 @@ pub(crate) fn load_in(
             wanted.extend(database_tables(&panel));
         }
     }
-    if cancel.is_cancelled() {
-        return Err(cancelled_error());
-    }
-    // arc's check opens the database read-only and closes it, and it goes
-    // first: a POSIX record lock is the process's, so closing any handle on the
-    // file releases every lock this process holds on it, and a check after the
-    // snapshot would hide a snapshot that failed to let go
-    // (`arc_can_run_while_the_protocol_is_open`).
-    let (_, checked) =
-        arc::spec::check_charts(dir).map_err(|e| check_problem(dir, &db, &e.to_string()))?;
-    if cancel.is_cancelled() {
-        return Err(cancelled_error());
-    }
     let tables = tempfile::Builder::new()
         .prefix("brightfield-protocol-tables-")
         .tempdir()
@@ -491,7 +531,24 @@ pub(crate) fn load_in(
                 "could not make a folder for the panels' tables: {e}"
             ))
         })?;
-    let skipped = snapshot_tables_cancellable(&db, &wanted, tables.path(), false, cancel)?;
+    let (checked, skipped) = {
+        let _db_read = DbReadGuard::enter(dir);
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        // arc's check opens the database read-only and closes it, and it goes
+        // first: a POSIX record lock is the process's, so closing any handle on the
+        // file releases every lock this process holds on it, and a check after the
+        // snapshot would hide a snapshot that failed to let go
+        // (`arc_can_run_while_the_protocol_is_open`).
+        let (_, checked) =
+            arc::spec::check_charts(dir).map_err(|e| check_problem(dir, &db, &e.to_string()))?;
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let skipped = snapshot_tables_cancellable(&db, &wanted, tables.path(), false, cancel)?;
+        (checked, skipped)
+    };
     if cancel.is_cancelled() {
         return Err(cancelled_error());
     }
@@ -611,6 +668,7 @@ pub(crate) fn load_shipped_in(
             ))
         })?;
     let (db, skipped) = if let Some(db) = shipped_database(dir, &manifest) {
+        let _db_read = DbReadGuard::enter(dir);
         let skipped = snapshot_tables_cancellable(&db, &wanted, tables.path(), true, cancel)?;
         (db, skipped)
     } else if let Some(results_dir) = shipped_results_dir(dir) {

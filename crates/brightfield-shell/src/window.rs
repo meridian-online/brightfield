@@ -23740,6 +23740,9 @@ impl MeridianApp {
                 if let Some(tiles) = self.tiles.as_mut() {
                     tiles.select(Some(index));
                 }
+                // Opening a tile directly cancels any pending shipped-start
+                // landing so returning to all panels does not re-open panel 0.
+                self.landing_reload = None;
                 self.documents_changed_within();
                 true
             }
@@ -23778,6 +23781,7 @@ impl MeridianApp {
         // The open panel's session reads the snapshot; it goes before the
         // snapshot is made again.
         self.open_chart(Composed::empty());
+        self.landing_reload = None;
         let mode = self.mode;
         if let Some(tiles) = self.tiles.as_mut() {
             tiles.select(None);
@@ -23831,7 +23835,10 @@ impl MeridianApp {
             return;
         }
         if tiles.reloading() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            // The worker wakes the window immediately via its `Wake` guard when
+            // it finishes or panics; keep only the slow fallback cadence for
+            // callers without a context.
+            ctx.request_repaint_after(crate::panel_tiles::RUN_CHECK_EVERY);
             return;
         }
         ctx.request_repaint_after(crate::panel_tiles::RUN_CHECK_EVERY);
@@ -23843,12 +23850,33 @@ impl MeridianApp {
 
     /// Read the panel tiles' Protocol into the rails again, after a reload or
     /// a run: its steps and their newest run, as [`agent_protocol_inputs`]
-    /// reads them on the way in.
+    /// reads them on the way in. Preserves the settled console log when the
+    /// refreshed model still reads the same run id, so a later reload (such as
+    /// one retried after opening a tile cancelled a post-run reload) does not
+    /// wipe the log (`cancelling_a_post_run_reload_by_opening_a_tile_preserves_the_run_log_on_back`).
     fn refresh_agent_protocol(&mut self) {
         let Some(dir) = self.tiles.as_ref().map(|t| t.dir().to_path_buf()) else {
             return;
         };
+        let previous_run_id = self.protocol.doc.model.run().map(|r| r.run_id.clone());
+        let previous_step_lines = self.protocol.doc.model.step_lines().to_vec();
+        let previous_log = self.protocol.doc.model.run_log().map(str::to_owned);
+        let previous_unrecorded = self.protocol.doc.model.last_run_unrecorded();
         self.protocol.doc.open(agent_protocol_inputs(&dir));
+        let same_run =
+            self.protocol.doc.model.run().map(|r| r.run_id.as_str()) == previous_run_id.as_deref();
+        if same_run {
+            if let Some(log) = previous_log {
+                for line in previous_step_lines {
+                    self.protocol.doc.model.push_step_line(line);
+                }
+                if previous_unrecorded {
+                    self.protocol.doc.model.set_unrecorded_run_log(log);
+                } else {
+                    self.protocol.doc.model.set_run_log(log);
+                }
+            }
+        }
         self.bump_step_values_revision();
     }
 
