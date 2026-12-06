@@ -1190,15 +1190,11 @@ impl ChannelState {
         )
     }
 
-    fn is_plain_column(self) -> bool {
+    fn is_bandable(self) -> bool {
         matches!(
             self,
             Self::Column(
-                ColClass::Numeric
-                    | ColClass::Timestamp
-                    | ColClass::Date
-                    | ColClass::Categorical
-                    | ColClass::Unknown
+                ColClass::Numeric | ColClass::Date | ColClass::Categorical | ColClass::Unknown
             )
         )
     }
@@ -1289,7 +1285,7 @@ fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Opti
         return (kind != MarkKind::RectX).then(|| "cannot draw a binned y axis".to_string());
     }
     if y == ChannelState::Aggregate {
-        if kind == MarkKind::BarY && x.is_plain_column() {
+        if kind == MarkKind::BarY && x.is_bandable() {
             if is_explicit_continuous_scale(plot, "xScale") {
                 return Some("x uses a continuous scale; barY needs a band x".to_string());
             }
@@ -1298,7 +1294,7 @@ fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Opti
         return Some("cannot draw an aggregated y axis".to_string());
     }
     if x == ChannelState::Aggregate {
-        if kind == MarkKind::BarX && y.is_plain_column() {
+        if kind == MarkKind::BarX && y.is_bandable() {
             if is_explicit_continuous_scale(plot, "yScale") {
                 return Some("y uses a continuous scale; barX needs a band y".to_string());
             }
@@ -1348,8 +1344,8 @@ fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Opti
             if x_cont {
                 return Some("x uses a continuous scale; barY needs a band x".to_string());
             }
-            if !x.is_plain_column() && x != ChannelState::Param {
-                return Some("needs x and numeric y columns".to_string());
+            if !x.is_bandable() {
+                return Some("needs a categorical, date or numeric x column".to_string());
             }
             if !y.is_f64() {
                 return Some("needs a numeric y column".to_string());
@@ -1360,8 +1356,8 @@ fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Opti
             if y_cont {
                 return Some("y uses a continuous scale; barX needs a band y".to_string());
             }
-            if !y.is_plain_column() && y != ChannelState::Param {
-                return Some("needs numeric x and y columns".to_string());
+            if !y.is_bandable() {
+                return Some("needs a categorical, date or numeric y column".to_string());
             }
             if !x.is_f64() {
                 return Some("needs a numeric x column".to_string());
@@ -1372,8 +1368,8 @@ fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Opti
             if x_cont || y_cont {
                 return Some("needs band scales on x and y".to_string());
             }
-            if !x.is_plain_column() || !y.is_plain_column() {
-                return Some("needs x and y columns".to_string());
+            if !x.is_bandable() || !y.is_bandable() {
+                return Some("needs categorical, date or numeric x and y columns".to_string());
             }
             None
         }

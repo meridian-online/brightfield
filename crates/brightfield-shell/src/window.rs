@@ -13286,25 +13286,41 @@ impl MeridianApp {
     }
 
     /// Open the Outline's list on the band's open cell, or close it where no
-    /// cell is open.
+    /// cell is open. Switching onto a different cell drops any standing shelf
+    /// preview first so settings and mark availability are always judged
+    /// against the kept plot rather than another cell's preview.
     fn shelf_sync_list(&mut self) {
-        let Some(band) = self.charts.shelf.band.as_ref() else {
+        let Some(active) = self.charts.shelf.band.as_ref().map(|b| b.active()) else {
             return;
         };
-        match band.active() {
+        match active {
             Some(channel) => {
                 let open = self.protocol.doc.model.column_list().map(|l| l.channel());
                 if open != Some(channel) {
+                    self.charts.doc.drop_shelf_preview();
+                    if let Some(channels) = hero_shelf_channels(&self.charts.doc) {
+                        if let Some(band) = self.charts.shelf.band.as_mut() {
+                            band.set_channels(channels);
+                        }
+                    }
+                    let channels = self
+                        .charts
+                        .shelf
+                        .band
+                        .as_ref()
+                        .expect("band checked above")
+                        .channels()
+                        .clone();
                     self.protocol.doc.model.open_column_list(
                         &self.charts.shelf.tile,
                         channel,
-                        band.channels().clone(),
+                        channels.clone(),
                     );
                     let (settings, marks) = {
                         let table =
                             node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
                         (
-                            hero_axis_settings(&self.charts.doc, band.channels(), table),
+                            hero_axis_settings(&self.charts.doc, &channels, table),
                             hero_offered_marks(&self.charts.doc, table),
                         )
                     };

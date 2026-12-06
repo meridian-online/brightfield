@@ -385,6 +385,90 @@ plot:
         find_mark(&geo_real, MarkKind::Geo).available(),
         "GEOMETRY column named `geom` enables geo"
     );
+
+    // 7. Timestamp and $param band axes grey out barY, barX and cell (the
+    //    renderer never builds a band scale for TIMESTAMP or $param).
+    let ts_plot = parse_plot(
+        r#"
+plot:
+  - mark: lineY
+    data: { from: t }
+    x: recorded_at
+    y: value
+"#,
+    );
+    let ts_marks = offer_marks(
+        &ts_plot,
+        &[col("recorded_at", "TIMESTAMP"), col("value", "DOUBLE")],
+    );
+    assert!(find_mark(&ts_marks, MarkKind::LineY).available());
+    assert!(find_mark(&ts_marks, MarkKind::Dot).available());
+    assert!(find_mark(&ts_marks, MarkKind::AreaY).available());
+    assert!(
+        !find_mark(&ts_marks, MarkKind::BarY).available(),
+        "barY must be greyed out on a TIMESTAMP x axis"
+    );
+    assert!(
+        !find_mark(&ts_marks, MarkKind::Cell).available(),
+        "cell must be greyed out on a TIMESTAMP x axis"
+    );
+
+    let param_plot = parse_plot(
+        r#"
+params:
+  x_col: { value: category }
+plot:
+  - mark: dot
+    data: { from: t }
+    x: $x_col
+    y: value
+"#,
+    );
+    let param_marks = offer_marks(&param_plot, &[col("value", "DOUBLE")]);
+    assert!(find_mark(&param_marks, MarkKind::Dot).available());
+    assert!(
+        !find_mark(&param_marks, MarkKind::BarY).available(),
+        "barY must be greyed out on a $param x axis"
+    );
+    assert!(
+        !find_mark(&param_marks, MarkKind::Cell).available(),
+        "cell must be greyed out on a $param x axis"
+    );
+}
+
+#[test]
+fn clicking_mark_cell_while_x_previews_judges_marks_against_the_kept_plot() {
+    let mut win = Window::open();
+    // On the projected housing map, open x and preview `median_income`
+    // (which temporarily previews a non-projected scatter plot).
+    win.type_letter(egui::Key::E, "e");
+    win.type_letter(egui::Key::X, "x");
+    win.type_letter(egui::Key::Slash, "/");
+    for ch in "median_income".chars() {
+        win.run(vec![egui::Event::Text(ch.to_string())]);
+    }
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().shelf_preview(),
+        Some((ShelfChannel::X, "median_income")),
+        "x preview is standing before clicking the mark cell"
+    );
+
+    // Click the mark cell directly: the standing x preview must drop so mark
+    // availability is judged against the kept projected map.
+    let mark_cell = win.app.shelf_drawn().expect("band drew").cells[ShelfChannel::Mark.index()];
+    win.click(mark_cell.center());
+    assert_eq!(
+        win.app.chart_doc().shelf_preview(),
+        None,
+        "clicking the mark cell drops the other cell's standing preview"
+    );
+    let list = win.app.protocol_model().column_list().expect("mark list");
+    assert_eq!(list.channel(), ShelfChannel::Mark);
+    assert!(
+        !find_mark(list.marks(), MarkKind::Line).available(),
+        "line must stay greyed out for the kept projected map"
+    );
 }
 
 #[test]
