@@ -14,8 +14,8 @@
 
 use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{
-    block_width, draw_below_block, draw_right, ramp_strip_colours, right_band_width, LegendSpec,
-    RAMP_HEIGHT,
+    block_width, draw_below_block, draw_right, max_right_band_width, ramp_strip_colours,
+    right_band_width, LegendSpec, MAX_BLOCK_WIDTH, RAMP_HEIGHT,
 };
 use brightfield_shell::pipeline::{compose_spec_str, Composed};
 use brightfield_spec::layout::BELOW_LEGEND_HEIGHT;
@@ -311,12 +311,31 @@ fn a_string_column_draws_its_name_over_one_swatch_row_per_category() {
     );
 }
 
-/// **AC3.** A name longer than the legend column is cut short inside it — the
-/// text ends in an ellipsis and its right edge is inside the block — and the band
-/// is no wider than a list of categories' band, so a long name takes no more of
-/// the plot than a list does. A short name's ramp takes less.
+/// What `draw_right` paints for `composed` using the app's bundled font, in
+/// paint order, with the band it drew into.
+fn painted_with_app_fonts(composed: &Composed) -> (egui::Rect, Vec<Ink>) {
+    let (origin, band) = placed_band(composed);
+    let ctx = egui::Context::default();
+    brightfield_shell::design::install_fonts(&ctx);
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        )),
+        ..Default::default()
+    };
+    let out = ctx.run_ui(raw, |ui| {
+        draw_right(ui, origin, composed);
+    });
+    (band, ink_of(&out))
+}
+
+/// A name longer than [`MAX_BLOCK_WIDTH`] is cut short inside it: the text ends
+/// in an ellipsis and its right edge is inside the block, and the band is
+/// capped at [`max_right_band_width`], so a runaway name cannot swallow the
+/// plot. A short name's ramp takes less.
 #[test]
-fn a_long_name_is_cut_short_inside_the_column_and_the_band_is_no_wider_than_a_lists() {
+fn a_long_name_is_cut_short_inside_the_column_and_the_band_is_capped_at_max() {
     let long = "median_house_value_over_the_whole_of_the_surveyed_period_in_current_dollars";
     let short = compose(&page("reading", "reading", ""));
     let composed = compose(&page(long, long, ""));
@@ -326,10 +345,10 @@ fn a_long_name_is_cut_short_inside_the_column_and_the_band_is_no_wider_than_a_li
         (band.x + band.width) - (plot.x + plot.width)
     };
     assert!(
-        (taken(&composed) - f64::from(right_band_width())).abs() < 1e-6,
-        "a long name's band is {}, not a list's, {}",
+        (taken(&composed) - f64::from(max_right_band_width())).abs() < 1e-6,
+        "a runaway name's band is {}, not max_right_band_width, {}",
         taken(&composed),
-        right_band_width()
+        max_right_band_width()
     );
     assert!(
         taken(&short) < taken(&composed),
@@ -346,11 +365,158 @@ fn a_long_name_is_cut_short_inside_the_column_and_the_band_is_no_wider_than_a_li
         "the name was not cut short: {cut:?}"
     );
     assert!(
-        rect.max.x <= BAND_LEFT + block_width(),
-        "the name {rect:?} runs past the block, which ends at {}",
-        BAND_LEFT + block_width()
+        rect.max.x <= BAND_LEFT + MAX_BLOCK_WIDTH,
+        "the name {rect:?} runs past the block ceiling, which ends at {}",
+        BAND_LEFT + MAX_BLOCK_WIDTH
     );
     assert!(band.max.x >= rect.max.x, "the name leaves the band");
+}
+
+/// A legend title wider than the default swatch column (`block_width`) but
+/// within [`MAX_BLOCK_WIDTH`] (such as `median_house_value` on California
+/// Housing) widens the right legend band to fit whole without truncation, for
+/// both number and categorical legends.
+#[test]
+fn a_title_wider_than_block_width_fits_whole_up_to_max_block_width() {
+    // Number legend (California Housing's `median_house_value`).
+    let number = compose(&page("median_house_value", "median_house_value", ""));
+    let taken_number = {
+        let (plot, band) = (
+            &number.plots[0].rect,
+            number.plots[0].legend_right.expect("a band"),
+        );
+        (band.x + band.width) - (plot.x + plot.width)
+    };
+    assert!(
+        taken_number > f64::from(right_band_width())
+            && taken_number <= f64::from(max_right_band_width()),
+        "expected widened band between {} and {}, got {taken_number}",
+        right_band_width(),
+        max_right_band_width()
+    );
+    let (band, ink) = painted_with_app_fonts(&number);
+    let words = texts(&ink);
+    let (title, rect) = words[0];
+    assert_eq!(
+        title, "median_house_value",
+        "median_house_value must not be truncated"
+    );
+    assert!(
+        rect.max.x <= band.max.x + 0.5,
+        "title {rect:?} leaves its widened band {band:?}"
+    );
+
+    // Categorical legend with a wide explicit label.
+    let cat_title = "median_house_value_band";
+    let cat_spec = format!(
+        "\
+data:
+  t:
+    - {{ x: 1, y: 1, g: low }}
+    - {{ x: 2, y: 2, g: high }}
+plot:
+  - mark: dot
+    data: {{ from: t }}
+    x: x
+    y: y
+    fill: g
+  - legend: color
+    label: {cat_title}
+width: 500
+height: 300
+"
+    );
+    let cat = compose(&cat_spec);
+    let (cat_band, cat_ink) = painted_with_app_fonts(&cat);
+    let cat_words = texts(&cat_ink);
+    assert_eq!(
+        cat_words[0].0, cat_title,
+        "wide categorical legend title must not be truncated"
+    );
+    assert!(
+        cat_band.width() > block_width() && cat_band.width() <= MAX_BLOCK_WIDTH,
+        "expected widened categorical band, got {}",
+        cat_band.width()
+    );
+    assert!(
+        cat_words[0].1.max.x <= cat_band.max.x + 0.5,
+        "categorical title {:?} leaves its band {cat_band:?}",
+        cat_words[0].1
+    );
+
+    // On a narrow plot where `carve_right` clamps the band to half the plot
+    // width, `draw_right` elides the title inside the clamped band rather than
+    // hard-clipping past its right edge.
+    let narrow = compose_spec_str(
+        &page("median_house_value", "median_house_value", "").replace("width: 420", "width: 180"),
+        None,
+    )
+    .expect("narrow spec composes");
+    let (narrow_band, narrow_ink) = painted_with_app_fonts(&narrow);
+    let narrow_words = texts(&narrow_ink);
+    assert!(
+        narrow_band.width() < block_width(),
+        "narrow plot should clamp band below block_width: {narrow_band:?}"
+    );
+    assert!(
+        narrow_words[0].0.ends_with('\u{2026}'),
+        "narrow clamped band should elide wide title: {:?}",
+        narrow_words[0].0
+    );
+    assert!(
+        narrow_words[0].1.max.x <= narrow_band.max.x + 0.5,
+        "elided title {:?} leaves clamped band {narrow_band:?}",
+        narrow_words[0].1
+    );
+}
+
+/// Under a plot, a legend title such as `median_house_value` fits whole when
+/// the band is wide enough, while a runaway title is still cut short inside
+/// [`MAX_BLOCK_WIDTH`].
+#[test]
+fn a_below_legend_title_fits_whole_up_to_max_block_width() {
+    let composed = compose(&page("median_house_value", "median_house_value", ""));
+    let legend = LegendSpec::of_plot(&composed.plots[0]).expect("a legend");
+    let band = egui::Rect::from_min_size(
+        egui::pos2(BAND_LEFT, RASTER_TOP),
+        egui::vec2(500.0, BELOW_LEGEND_HEIGHT as f32),
+    );
+    let paint_below = |name: &str| {
+        let ctx = egui::Context::default();
+        brightfield_shell::design::install_fonts(&ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            draw_below_block(&ui.painter_at(band), band, &legend, Some(name), Mode::Light);
+        });
+        ink_of(&out)
+    };
+
+    let whole_ink = paint_below("median_house_value");
+    let whole_words = texts(&whole_ink);
+    assert_eq!(
+        whole_words[0].0, "median_house_value",
+        "below legend must draw median_house_value whole"
+    );
+
+    let runaway = "median_house_value_over_the_whole_of_the_surveyed_period_in_current_dollars";
+    let cut_ink = paint_below(runaway);
+    let cut_words = texts(&cut_ink);
+    assert!(
+        cut_words[0].0.ends_with('\u{2026}') && cut_words[0].0.len() < runaway.len(),
+        "runaway below-legend title must be cut short: {:?}",
+        cut_words[0].0
+    );
+    assert!(
+        cut_words[0].1.max.x <= BAND_LEFT + MAX_BLOCK_WIDTH,
+        "runaway below-legend title {:?} ran past MAX_BLOCK_WIDTH",
+        cut_words[0].1
+    );
 }
 
 /// Whole numbers of sixteen digits, each below 2^53 so that an `f64` holds it

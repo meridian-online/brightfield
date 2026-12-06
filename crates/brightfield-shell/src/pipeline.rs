@@ -3875,10 +3875,12 @@ fn compose_from_results_with_layout(
     // with nothing on colour draws no legend and gives up no room, and a
     // standalone legend with no `for:` falls to the one plot whose scales call
     // for it. The band is as wide as the legend it holds
-    // ([`crate::legend::right_band_width_of`]): a list of categories takes the
-    // widest block, and a number legend the width of its values, which is
-    // also known once the scales are, so the first guess from the file is
-    // the widest and a number legend narrows it on the second pass. Carving
+    // ([`crate::legend::right_band_width_of`]): a list of categories takes at
+    // least the default block width, a number legend the width of its values,
+    // and either widens up to [`crate::legend::MAX_BLOCK_WIDTH`] for a wider
+    // title, which is also known once the scales are, so the first guess from
+    // the file is the default list band and the second pass narrows or widens
+    // it to match. Carving
     // changes neither a plot's colour scale nor what the file declares, so the
     // second pass draws what the first one found. The first
     // guess is the last composition's answer when there is one, so a plot the

@@ -227,37 +227,59 @@ impl LegendSpec {
 /// still identify the entry.
 pub const LABEL_COLUMN: f32 = 96.0;
 
-/// The width of one legend block: swatch, gap, label column. The widest block
-/// any legend draws at a plot's right, and the one a list of categories draws.
+/// The default width of one legend block: swatch, gap, label column. A list of
+/// categories takes at least this width, and a number legend's value column is
+/// bounded by it; a wider legend title can grow the block up to
+/// [`MAX_BLOCK_WIDTH`] ([`block_width_of`]).
 #[must_use]
 pub fn block_width() -> f32 {
     control::ICON_XS + spacing::ICON_LABEL_GAP + LABEL_COLUMN
 }
 
+/// The widest block a right-hand legend may take when its title is wider than
+/// [`block_width`], in logical points: twice [`LABEL_COLUMN`] and a multiple of
+/// [`spacing::SPACE_2`], so real column names and legend labels (such as
+/// `median_house_value`) fit whole without letting a runaway title swallow the
+/// plot. A legend under a plot uses the same ceiling, bounded by half its band.
+pub const MAX_BLOCK_WIDTH: f32 = 2.0 * LABEL_COLUMN;
+
 /// The width of the block `legend` draws at a plot's right, under `name`, in
 /// logical points.
 ///
-/// A list of categories takes [`block_width`] whatever its labels say, for the
-/// reason [`LABEL_COLUMN`] is declared: a category renamed would otherwise move
-/// the plot. A number legend's labels are the values its ramp or steps run
-/// between, which change only when the domain does, and they are a handful of
-/// digits, so its block is the ramp, the gap and the widest of those labels, or
-/// the name when that is wider. That is about half [`block_width`] for most
-/// columns, and the rest goes back to the plot: a map in a portrait pane is
-/// limited by its width, so the points the band does not take draw it larger.
+/// A list of categories takes at least [`block_width`] whatever its category
+/// labels say, for the reason [`LABEL_COLUMN`] is declared: a category renamed
+/// would otherwise move the plot. A number legend's labels are the values its
+/// ramp or steps run between, which change only when the domain does, and they
+/// are a handful of digits, so its value column is the ramp, the gap and the
+/// widest of those labels, capped at [`block_width`]. That is about half
+/// [`block_width`] for most columns, and the rest goes back to the plot: a map
+/// in a portrait pane is limited by its width, so the points the band does not
+/// take draw it larger.
 ///
-/// The labels are measured in the face and size the block draws them in
-/// ([`typography::UI_SIZE`]), outside any frame, since the band is carved
-/// before one exists. The width is rounded up to the next [`spacing::SPACE_2`]
-/// with that much again to spare, so a rasteriser's rounding cannot cut a
-/// label's last digit and a domain that moves by a digit's sliver does not
-/// move the plot. It is at most [`block_width`]
-/// (`a_number_legends_block_holds_its_values_and_is_narrower_than_a_lists`): a
-/// label past that is cut short, as it always was.
+/// Both legend kinds widen to hold `name` up to [`MAX_BLOCK_WIDTH`] when the
+/// title is wider than the value or swatch column, so column names like
+/// `median_house_value` are drawn whole rather than cut short at
+/// [`block_width`]. A title wider than [`MAX_BLOCK_WIDTH`] is cut short with an
+/// ellipsis inside [`MAX_BLOCK_WIDTH`].
+///
+/// The labels and title are measured in the face and size the block draws them
+/// in ([`typography::UI_SIZE`]), outside any frame, since the band is carved
+/// before one exists. Each measured width is rounded up to the next
+/// [`spacing::SPACE_2`] with that much again to spare, so a rasteriser's
+/// rounding cannot cut a label's last glyph and a domain that moves by a
+/// digit's sliver does not move the plot
+/// (`a_number_legends_block_holds_its_values_and_is_narrower_than_a_lists`).
 #[must_use]
 pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
+    let measure =
+        |text: &str| brightfield_render::text::measure_width(text, typography::UI_SIZE) as f32;
+    let step = spacing::SPACE_2;
+    let round_up = |w: f32| (w / step).ceil() * step + step;
+    let title_width = name
+        .filter(|n| !n.is_empty())
+        .map_or(0.0, |n| round_up(measure(n)).min(MAX_BLOCK_WIDTH));
     let values: Vec<f64> = match legend {
-        LegendSpec::Categorical { .. } => return block_width(),
+        LegendSpec::Categorical { .. } => return block_width().max(title_width),
         LegendSpec::Sequential { min, max, .. } => vec![*min, *max],
         LegendSpec::Log {
             min, max, ticks, ..
@@ -270,16 +292,13 @@ pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
         } => vec![*min, *max, *pivot],
         LegendSpec::Steps { edges, .. } => edges.clone(),
     };
-    let measure =
-        |text: &str| brightfield_render::text::measure_width(text, typography::UI_SIZE) as f32;
     let widest = values
         .iter()
         .map(|v| measure(&format_domain(*v)))
         .fold(0.0_f32, f32::max);
     let column = control::ICON_XS + spacing::ICON_LABEL_GAP + widest;
-    let width = column.max(name.map_or(0.0, measure));
-    let step = spacing::SPACE_2;
-    ((width / step).ceil() * step + step).min(block_width())
+    let value_width = round_up(column).min(block_width());
+    value_width.max(title_width)
 }
 
 /// Resolve a colour legend node's optional `label:` option into an override,
@@ -455,13 +474,22 @@ pub fn below_overhang(composed: &Composed) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// The most a plot gives up at its right for the legend drawn there, in logical
-/// points: the gap between the plot and the block, and the widest block, which
-/// is a list of categories'. A number legend's band is narrower
-/// ([`right_band_width_of`]).
+/// The default band a plot gives up at its right for a legend drawn there, in
+/// logical points: the gap between the plot and the block, and [`block_width`],
+/// which is a list of categories' band for a short title. A number legend with
+/// a short title takes less, and either kind with a wider title can grow up to
+/// [`max_right_band_width`] ([`right_band_width_of`]).
 #[must_use]
 pub fn right_band_width() -> f32 {
     spacing::CONTROL_GAP + block_width()
+}
+
+/// The widest band a plot gives up at its right when a legend's title widens
+/// the block past [`block_width`], in logical points: the gap between the plot
+/// and the block plus [`MAX_BLOCK_WIDTH`].
+#[must_use]
+pub fn max_right_band_width() -> f32 {
+    spacing::CONTROL_GAP + MAX_BLOCK_WIDTH
 }
 
 /// What a plot gives up at its right for `legend`, drawn there under `name`, in
@@ -714,6 +742,7 @@ pub fn draw_right(
         let block = draw_block(
             &ui.painter_at(band),
             band.min,
+            band.width(),
             band.bottom(),
             &legend,
             legend_name(&composed.plots[i]),
@@ -795,10 +824,11 @@ pub const BELOW_RAMP_HEIGHT: f32 = control::ICON_XS;
 /// under its middle), or for a categorical scale a swatch and its label for each
 /// category, in a row. The block is centred on the band's height.
 ///
-/// The name is cut short inside [`LABEL_COLUMN`], as it is at the plot's right,
-/// and the ramp starts after what is drawn of it. `name` is [`legend_name`]'s,
-/// and `None` for a plot whose fill is neither a column nor a transform's
-/// output, which draws no legend through [`LegendSpec::of_plot`].
+/// The name is cut short inside [`MAX_BLOCK_WIDTH`] (or half the band's width
+/// after the gap on a narrow plot), so common column names fit whole while
+/// leaving room for the ramp or swatches after what is drawn of it. `name` is
+/// [`legend_name`]'s, and `None` for a plot whose fill is neither a column nor
+/// a transform's output, which draws no legend through [`LegendSpec::of_plot`].
 ///
 /// Returns `band`: the block is centred in it, and the band is the block.
 pub fn draw_below_block(
@@ -812,7 +842,8 @@ pub fn draw_below_block(
     let ink = crate::design::to_color32(sem.text.secondary);
     let name_ink = crate::design::to_color32(sem.text.primary);
     let font = egui::FontId::proportional(typography::UI_SIZE);
-    let name = name.map(|name| text_ink::fit(painter, name, font.clone(), LABEL_COLUMN, name_ink));
+    let name_room = MAX_BLOCK_WIDTH.min(((band.width() - spacing::CONTROL_GAP) / 2.0).max(0.0));
+    let name = name.map(|name| text_ink::fit(painter, name, font.clone(), name_room, name_ink));
     // Where the name's row is centred: the band's middle for swatches, the
     // ramp's for a ramp, whose values hang under it.
     let name_at = |painter: &egui::Painter, left: f32, centre: f32| -> f32 {
@@ -1099,9 +1130,11 @@ fn below_log_values(
 /// domain's maximum level with the ramp's top, its minimum with the ramp's
 /// foot, and for a diverging scale the pivot at the middle.
 ///
-/// The name is cut short inside [`block_width_of`], the width the band was
-/// sized to, so a long name makes the band no wider than a list's
-/// (`a_long_name_is_cut_short_inside_the_column_and_the_band_is_no_wider_than_a_lists`).
+/// The name is cut short inside [`block_width_of`] (bounded by `max_width`, the
+/// band's width, on narrow plots), so a wide column name fits whole up to
+/// [`MAX_BLOCK_WIDTH`] and a runaway one is cut short with an ellipsis inside
+/// the ceiling
+/// (`a_long_name_is_cut_short_inside_the_column_and_the_band_is_capped_at_max`).
 /// `name` is [`legend_name`]'s, and `None` for a plot whose fill is neither a
 /// column nor a transform's output, which draws no legend through
 /// [`LegendSpec::of_plot`].
@@ -1112,6 +1145,7 @@ fn below_log_values(
 fn draw_block(
     painter: &egui::Painter,
     origin: egui::Pos2,
+    max_width: f32,
     bottom: f32,
     legend: &LegendSpec,
     name: Option<&str>,
@@ -1123,7 +1157,9 @@ fn draw_block(
     let swatch = control::ICON_XS;
     let row = swatch + spacing::SPACE_2;
     let block_origin = origin;
-    let block_width = block_width_of(legend, name);
+    let block_width = block_width_of(legend, name).min(max_width.max(0.0));
+    let label_room = (block_width - swatch - spacing::ICON_LABEL_GAP).max(0.0);
+    let value_room = label_room.min(LABEL_COLUMN);
     let mut origin = origin;
     let mut used_bottom = origin.y;
     if let Some(name) = name {
@@ -1138,7 +1174,7 @@ fn draw_block(
         LegendSpec::Categorical { entries } => {
             let mut top = origin.y;
             for entry in entries {
-                let galley = painter.layout(entry.label.clone(), font.clone(), ink, LABEL_COLUMN);
+                let galley = painter.layout(entry.label.clone(), font.clone(), ink, label_room);
                 let label_height = galley.size().y;
                 let wrapped = galley.rows.len() > 1;
                 let (swatch_top, label_top) = if wrapped {
@@ -1174,8 +1210,12 @@ fn draw_block(
                 min: *min,
                 ticks: &[],
             };
-            used_bottom =
-                used_bottom.max(number_legend(painter, origin, bottom, &values, &font, ink));
+            let style = ValueStyle {
+                font: &font,
+                ink,
+                label_room: value_room,
+            };
+            used_bottom = used_bottom.max(number_legend(painter, origin, bottom, &values, &style));
         }
         LegendSpec::Log {
             min,
@@ -1194,8 +1234,12 @@ fn draw_block(
                 min: *min,
                 ticks: &at,
             };
-            used_bottom =
-                used_bottom.max(number_legend(painter, origin, bottom, &values, &font, ink));
+            let style = ValueStyle {
+                font: &font,
+                ink,
+                label_room: value_room,
+            };
+            used_bottom = used_bottom.max(number_legend(painter, origin, bottom, &values, &style));
         }
         LegendSpec::Diverging {
             min,
@@ -1210,12 +1254,21 @@ fn draw_block(
                 min: *min,
                 ticks: &[],
             };
-            used_bottom =
-                used_bottom.max(number_legend(painter, origin, bottom, &values, &font, ink));
+            let style = ValueStyle {
+                font: &font,
+                ink,
+                label_room: value_room,
+            };
+            used_bottom = used_bottom.max(number_legend(painter, origin, bottom, &values, &style));
         }
         LegendSpec::Steps { colours, edges } => {
+            let style = ValueStyle {
+                font: &font,
+                ink,
+                label_room: value_room,
+            };
             used_bottom = used_bottom.max(steps_legend(
-                painter, origin, bottom, colours, edges, &font, ink,
+                painter, origin, bottom, colours, edges, &style,
             ));
         }
     }
@@ -1242,6 +1295,25 @@ struct RampValues<'a> {
     ticks: &'a [(f64, f64)],
 }
 
+/// Typography and width budget for numeric labels beside a ramp or step stack.
+struct ValueStyle<'a> {
+    font: &'a egui::FontId,
+    ink: egui::Color32,
+    label_room: f32,
+}
+
+impl ValueStyle<'_> {
+    fn fit(&self, painter: &egui::Painter, value: f64) -> std::sync::Arc<egui::Galley> {
+        text_ink::fit(
+            painter,
+            &format_domain(value),
+            self.font.clone(),
+            self.label_room,
+            self.ink,
+        )
+    }
+}
+
 /// A number column's legend under its name, at `origin`, in the room down to
 /// `bottom`: the ramp with its values beside it, or as much of that as the room
 /// holds ([`number_fit`]). Returns the lowest y it painted at.
@@ -1257,28 +1329,27 @@ fn number_legend(
     origin: egui::Pos2,
     bottom: f32,
     values: &RampValues,
-    font: &egui::FontId,
-    ink: egui::Color32,
+    style: &ValueStyle<'_>,
 ) -> f32 {
-    let label = |value: f64| {
-        text_ink::fit(
-            painter,
-            &format_domain(value),
-            font.clone(),
-            LABEL_COLUMN,
-            ink,
-        )
-    };
-    let (high, low) = (label(values.max), label(values.min));
+    let (high, low) = (
+        style.fit(painter, values.max),
+        style.fit(painter, values.min),
+    );
     let label_height = high.size().y;
     match number_fit(bottom - origin.y, label_height, values.pivot.is_some()) {
         NumberFit::Ramp { strips, pivot } => {
             let ramp = draw_ramp(painter, origin, values.stops, strips);
-            ramp_value(painter, ramp, egui::Align::Min, high.clone(), ink);
+            ramp_value(painter, ramp, egui::Align::Min, high.clone(), style.ink);
             if let Some(pivot) = values.pivot.filter(|_| pivot) {
-                ramp_value(painter, ramp, egui::Align::Center, label(pivot), ink);
+                ramp_value(
+                    painter,
+                    ramp,
+                    egui::Align::Center,
+                    style.fit(painter, pivot),
+                    style.ink,
+                );
             }
-            ramp_value(painter, ramp, egui::Align::Max, low.clone(), ink);
+            ramp_value(painter, ramp, egui::Align::Max, low.clone(), style.ink);
             // A power of ten is drawn when it stands clear of the ends and of
             // the other powers drawn, top to bottom.
             let mut spans = vec![(ramp.top(), ramp.top() + label_height)];
@@ -1287,7 +1358,7 @@ fn number_legend(
                 let centre = ramp.bottom() - *frac as f32 * ramp.height();
                 let top = centre - label_height / 2.0;
                 spans.push((top, top + label_height));
-                galleys.push(label(*value));
+                galleys.push(style.fit(painter, *value));
             }
             spans.push((ramp.bottom() - label_height, ramp.bottom()));
             galleys.push(low);
@@ -1296,13 +1367,13 @@ fn number_legend(
                     painter.galley(
                         egui::pos2(ramp.right() + spacing::ICON_LABEL_GAP, spans[i].0),
                         galleys[i].clone(),
-                        ink,
+                        style.ink,
                     );
                 }
             }
             ramp.bottom()
         }
-        NumberFit::Labels => end_labels(painter, origin, bottom, [high, low], ink),
+        NumberFit::Labels => end_labels(painter, origin, bottom, [high, low], style.ink),
     }
 }
 
@@ -1348,29 +1419,25 @@ fn steps_legend(
     bottom: f32,
     colours: &[[f32; 4]],
     edges: &[f64],
-    font: &egui::FontId,
-    ink: egui::Color32,
+    style: &ValueStyle<'_>,
 ) -> f32 {
     let steps = colours.len();
-    let label = |value: f64| {
-        text_ink::fit(
-            painter,
-            &format_domain(value),
-            font.clone(),
-            LABEL_COLUMN,
-            ink,
-        )
-    };
     let (Some(&high), Some(&low)) = (edges.last(), edges.first()) else {
         return origin.y;
     };
-    let label_height = label(high).size().y;
+    let label_height = style.fit(painter, high).size().y;
     let block = match number_fit(bottom - origin.y, label_height, false) {
         NumberFit::Ramp { strips, .. } => step_block_size(strips as f32 * STRIP_HEIGHT, steps),
         NumberFit::Labels => None,
     };
     let Some(block) = block else {
-        return end_labels(painter, origin, bottom, [label(high), label(low)], ink);
+        return end_labels(
+            painter,
+            origin,
+            bottom,
+            [style.fit(painter, high), style.fit(painter, low)],
+            style.ink,
+        );
     };
     for (i, colour) in colours.iter().rev().enumerate() {
         let rect = egui::Rect::from_min_size(
@@ -1380,7 +1447,11 @@ fn steps_legend(
         painter.rect_filled(rect, 0.0, chart_ink(*colour));
     }
     // The boundaries from the top: boundary `i` is `i` blocks down the stack.
-    let galleys: Vec<_> = edges.iter().rev().map(|value| label(*value)).collect();
+    let galleys: Vec<_> = edges
+        .iter()
+        .rev()
+        .map(|value| style.fit(painter, *value))
+        .collect();
     let spans: Vec<(f32, f32)> = (0..=steps)
         .map(|i| {
             let line = origin.y + i as f32 * block;
@@ -1396,7 +1467,11 @@ fn steps_legend(
         .collect();
     let column = origin.x + control::ICON_XS + spacing::ICON_LABEL_GAP;
     for i in kept_labels(&spans, LABEL_GAP) {
-        painter.galley(egui::pos2(column, spans[i].0), galleys[i].clone(), ink);
+        painter.galley(
+            egui::pos2(column, spans[i].0),
+            galleys[i].clone(),
+            style.ink,
+        );
     }
     origin.y + steps as f32 * block
 }
@@ -1788,6 +1863,7 @@ mod tests {
             draw_block(
                 &painter,
                 egui::pos2(10.0, 10.0),
+                MAX_BLOCK_WIDTH,
                 200.0,
                 &spec,
                 None,
@@ -2064,7 +2140,15 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    draw_block(ui.painter(), origin, 300.0, &legend, name, Mode::Light);
+                    draw_block(
+                        ui.painter(),
+                        origin,
+                        width,
+                        300.0,
+                        &legend,
+                        name,
+                        Mode::Light,
+                    );
                 },
             );
             let texts: Vec<egui::Rect> = out
@@ -2173,6 +2257,7 @@ mod tests {
             drawn = Some(draw_block(
                 &painter,
                 egui::pos2(10.0, 10.0),
+                MAX_BLOCK_WIDTH,
                 200.0,
                 &spec,
                 None,
@@ -2216,6 +2301,7 @@ mod tests {
                 drawn = Some(draw_block(
                     ui.painter(),
                     egui::pos2(10.0, 10.0),
+                    MAX_BLOCK_WIDTH,
                     bottom,
                     &many,
                     Some("name"),
@@ -2275,6 +2361,7 @@ mod tests {
                 draw_block(
                     ui.painter(),
                     egui::pos2(10.0, 10.0),
+                    MAX_BLOCK_WIDTH,
                     400.0,
                     &spec,
                     Some("depth_band"),
