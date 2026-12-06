@@ -30,6 +30,17 @@ A full run needs the pinned toolchain, `cargo-deny`, `cargo-nextest`, `python3` 
 
 Keep private planning identifiers out of code, commit messages, pull request text and branch names; no CI step scans for them.
 
+## Implementation pitfalls
+
+Check these recurring Brightfield failure modes before committing:
+
+- **UI availability, visibility, and target alignment:** Derive command availability, shortcut routing, hit-test controls, and disabled state from the same visibility and target predicates used to render the UI. Never act on a hidden widget or a mismatched cursor column, and never wrap a clickable dimmed control in a disabled UI container (`add_enabled_ui(false)`).
+- **State lifecycle, cache keys, and frame resets:** When adding window state, caches, or per-frame UI records, clear or invalidate them on every transition (document swaps such as `documents_changed`, session rebuilds, async worker updates, and top-of-frame `draw` resets). Include every output-affecting input (`path`, `mtime`, `len`, parameter-interpolated SQL) in cache and job keys, and ensure repaint loops do not immediately clear transient refusal notices.
+- **Bounded layouts at narrow viewports:** Bound dynamic lists and collapsible sections with an explicit scroll height budget, constrain right-aligned header notes against adjacent controls, never register off-screen hit or anchor rects for clipped controls, and verify default rail widths preserve row state cues.
+- **Non-vacuous tests and deferred nightly suites:** Make sure every new test exercises the code path under test and can fail on regression, and make sure verification scripts fail (never exit 0 or print PASS) when a core check cannot run. When changing drawn test-hook records (such as `spine_drawn`), command registries, or palette/menu scopes, grep and run the `brightfield-shell` end-to-end and sweep tests that the fast PR gate defers to nightly.
+- **Doc-comment attachment (`///`):** Never insert a new constant, helper, or other item between a `///` doc block and its target item (`comment-citations` checks this on diffs), and verify that any test cited by a comment actually asserts the claimed invariant.
+- **Packaging and build-script cold-build hygiene:** Honour `CARGO_TARGET_DIR` instead of hardcoding `target/`, handle cold builds and uncompacted tool databases (such as `vcpkg/updates/`), keep cache/stamp input lists in sync with policy files (such as `deny.toml`), avoid uncached network downloads in gated runs, and pin vendored path-dependency notices to their repository commit.
+
 ## Docs
 
 `docs/operation-forms.md` says how arc's operations are started, made, previewed, kept and saved in the window, what each needs and why; read it before changing an operation, its slot or key, the shared preview and keep path, or adding one.

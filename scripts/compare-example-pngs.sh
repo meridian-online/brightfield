@@ -34,7 +34,7 @@ cargo build -q -p brightfield-shell --bin brightfield-shot
 cargo build -q -p brightfield-shell --bin bf-imgdiff
 imgdiff="$(cargo build -q -p brightfield-shell --bin bf-imgdiff --message-format=json 2>/dev/null \
     | sed -n 's/.*"executable":"\([^"]*bf-imgdiff\)".*/\1/p' | head -1)"
-imgdiff="${imgdiff:-target/debug/bf-imgdiff}"
+imgdiff="${imgdiff:-${CARGO_TARGET_DIR:-target}/debug/bf-imgdiff}"
 
 identical=0 differing=0 new=0
 for f in examples/*.yaml; do

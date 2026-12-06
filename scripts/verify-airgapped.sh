@@ -482,7 +482,14 @@ fi
   exit 1
 }
 
-echo "== PASS: with the network denied, the packaged binary types a column with its own"
-echo "         type source (unless run 0 was skipped), refuses a remote spec by name, and runs"
-echo "         an agent-written Protocol, drawing its charts into a PDF and a PNG, after the"
-echo "         refusal and in the same sealed HOME. No window was opened."
+if [ "$HAS_TYPE_SOURCE" -eq 1 ]; then
+  echo "== PASS: with the network denied, the packaged binary types a column with its own"
+  echo "         type source, refuses a remote spec by name, and runs an agent-written Protocol,"
+  echo "         drawing its charts into a PDF and a PNG, after the refusal and in the same"
+  echo "         sealed HOME. No window was opened."
+else
+  echo "== PASS: with the network denied, the packaged binary refuses a remote spec by name and"
+  echo "         runs an agent-written Protocol, drawing its charts into a PDF and a PNG, after"
+  echo "         the refusal and in the same sealed HOME (this artifact carries no bundled type"
+  echo "         source). No window was opened."
+fi

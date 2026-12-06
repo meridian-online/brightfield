@@ -49,10 +49,9 @@
 # engine from the caller's environment would make it about this machine. The
 # leg unsets ARC_DUCKDB_BIN for that case and always sets it to the engine it
 # found, so arc never falls back to a `duckdb` on PATH. An artifact that stages
-# no engine (a supported build: scripts/package.sh stages one only when
-# BRIGHTFIELD_DUCKDB_CLI is set) cannot run a Protocol on its own, so the leg
-# says so and is SKIPPED with exit 0, as the type-source leg skips an artifact
-# with no bundle.
+# no engine fails with exit 1 here rather than silently skipping the check; a
+# caller verifying a no-engine build supplies an explicit engine without
+# --packaged (as scripts/verify-airgapped.sh does).
 set -euo pipefail
 
 usage="usage: scripts/check-export-airgapped.sh [--packaged] <brightfield> [<duckdb-cli>]"
@@ -75,9 +74,9 @@ if [ -z "$ENGINE" ]; then
   done
 fi
 if [ -z "$ENGINE" ] && [ "$PACKAGED" -eq 1 ]; then
-  echo "skipped: the artifact stages no DuckDB CLI beside $EXE, so it cannot run a"
-  echo "Protocol by itself; package with BRIGHTFIELD_DUCKDB_CLI set to run this leg"
-  exit 0
+  echo "FAILED: --packaged requires a DuckDB CLI staged beside $EXE, and none was found;" >&2
+  echo "package with BRIGHTFIELD_DUCKDB_CLI set, or pass an explicit CLI without --packaged" >&2
+  exit 1
 fi
 ENGINE="${ENGINE:-${ARC_DUCKDB_BIN:-}}"
 [ -n "$ENGINE" ] && [ -x "$ENGINE" ] || {

@@ -47,7 +47,7 @@ RUNS="${1:?usage: scripts/check-agent-protocols.sh <runs-dir> [<out-dir>]}"
 [ -d "$RUNS" ] || { echo "no such directory: $RUNS" >&2; exit 2; }
 OUT="${2:-}"
 
-BF="${BRIGHTFIELD_BIN:-$ROOT/target/debug/brightfield-shell}"
+BF="${BRIGHTFIELD_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/brightfield-shell}"
 [ -x "$BF" ] || { echo "no Brightfield binary at $BF (build it, or set BRIGHTFIELD_BIN)" >&2; exit 2; }
 if [ -n "${ARC_BIN:-}" ]; then
   ARC=("$ARC_BIN")

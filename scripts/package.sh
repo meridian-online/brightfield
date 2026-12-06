@@ -274,10 +274,11 @@ fi
 
 echo "== build (release, locked): ${TARGET}"
 BUILD=(cargo build --release --locked -p brightfield-shell --bin brightfield-shell)
-BIN="target/release/brightfield-shell"
+TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+BIN="${TARGET_DIR}/release/brightfield-shell"
 if [ "$TARGET" != "$HOST" ]; then
   BUILD+=(--target "$TARGET")
-  BIN="target/${TARGET}/release/brightfield-shell"
+  BIN="${TARGET_DIR}/${TARGET}/release/brightfield-shell"
 fi
 "${BUILD[@]}"
 
@@ -645,7 +646,11 @@ case "$TARGET" in
         echo "   (unsigned build: reported, not gated — exit ${sp_status})"
       fi
     else
-      echo "== distribution check: skipped (no syspolicy_check on this machine)"
+      if [ -n "$STAPLED" ]; then
+        echo "package.sh: syspolicy_check is required to verify a notarized and stapled bundle." >&2
+        exit 1
+      fi
+      echo "== distribution check: skipped (no syspolicy_check on this machine; unsigned build)"
     fi
 
     # The alias a stranger drags the bundle onto. A symlink is what Finder
