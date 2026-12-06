@@ -204,6 +204,17 @@ pub struct ChartInk {
     /// both modes and the status warning (#da950b, one value in both modes,
     /// drawn as a fill or a dot beside a label) does not on the light surface.
     pub warning: Color,
+    /// Knockout ink for a label drawn inside a full-strength filled mark (such
+    /// as a solid bar), read off `semantic(dark).text.on_solid`. The design
+    /// system keeps this paint identical in both modes (`#fcfcfb`).
+    pub on_solid: Color,
+    /// Knockout ink for a label drawn inside a deemphasised (ghosted) mark
+    /// (such as an unselected bar under a cross-filter highlight), read off
+    /// `semantic(dark).text.on_deemphasised`. Mode-dependent: warm grey step 11
+    /// (`#605c58` in light, `#b7b2ae` in dark), clearing 4.5:1 across all eight
+    /// Harbour categorical slots and 3:1 across the sequential, diverging, and
+    /// null inks in both modes.
+    pub on_deemphasised: Color,
     /// The "Harbour" categorical order for this mode, as the raw component
     /// arrays [`crate::scale::Scale::Colour`] stores. The ORDER is the
     /// colourblind-safety mechanism and is therefore data, never cosmetic; both
@@ -255,6 +266,7 @@ impl ChartInk {
         } else {
             meridian_design::scales::GRAY_LIGHT
         };
+        let sem = meridian_design::semantic(dark);
         Self {
             background: ink(c.surface),
             grid: ink(c.gridline),
@@ -304,6 +316,8 @@ impl ChartInk {
             } else {
                 meridian_design::scales::AMBER_LIGHT[10]
             }),
+            on_solid: ink(sem.text.on_solid),
+            on_deemphasised: ink(sem.text.on_deemphasised),
             categorical: if dark {
                 &CATEGORICAL_DARK
             } else {
@@ -417,6 +431,16 @@ mod tests {
             "geo_stroke"
         );
         assert_eq!(
+            p.on_solid,
+            ink(meridian_design::semantic(false).text.on_solid),
+            "on_solid"
+        );
+        assert_eq!(
+            p.on_deemphasised,
+            ink(meridian_design::semantic(false).text.on_deemphasised),
+            "on_deemphasised"
+        );
+        assert_eq!(
             p.categorical,
             &components(meridian_design::viz::CATEGORICAL_LIGHT),
             "categorical"
@@ -471,6 +495,7 @@ mod tests {
             ("widget_active", l.widget_active, d.widget_active),
             ("hexgrid_stroke", l.hexgrid_stroke, d.hexgrid_stroke),
             ("geo_stroke", l.geo_stroke, d.geo_stroke),
+            ("on_deemphasised", l.on_deemphasised, d.on_deemphasised),
         ] {
             assert_ne!(
                 light, dark,
@@ -478,6 +503,12 @@ mod tests {
                  still reading a light token, and the dark canvas draws it wrong"
             );
         }
+        // `on_solid` is deliberately excluded from the inequality list above:
+        // `meridian_design` defines `text.on_solid` as `#fcfcfb` in both modes.
+        assert_eq!(
+            l.on_solid, d.on_solid,
+            "on_solid is defined as the same light knockout ink in both modes"
+        );
         assert_ne!(
             l.categorical, d.categorical,
             "the categorical palette does not move with the mode"
@@ -628,6 +659,50 @@ mod tests {
         assert!(
             lr > 0.9 && lg > 0.9 && lb > 0.9,
             "the light chart surface is ({lr}, {lg}, {lb}), not the warm near-white it was"
+        );
+    }
+
+    /// Composite a straight-alpha foreground colour over an opaque background
+    /// at `alpha`, matching how a deemphasised mark blends onto the chart
+    /// surface.
+    fn composite_over(fg: Color, bg: Color, alpha: f32) -> Color {
+        let [fr, fg_, fb, _] = fg.components;
+        let [br, bg_, bb, _] = bg.components;
+        let mix = |f: f32, b: f32| alpha * f + (1.0 - alpha) * b;
+        Color::new([mix(fr, br), mix(fg_, bg_), mix(fb, bb), 1.0])
+    }
+
+    /// `on_deemphasised` clears at least 3:1 contrast against the ghosted
+    /// default mark and every Harbour categorical slot in both light and dark
+    /// themes, while `on_solid` fails that bar on the light ghosted fill.
+    #[test]
+    fn on_deemphasised_clears_contrast_floor_on_ghosted_marks_in_both_themes() {
+        let alpha = meridian_design::viz::DEEMPHASIS_ALPHA;
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let palette = ChartInk::for_mode(dark);
+            let ghosted_default = composite_over(palette.mark_default, palette.background, alpha);
+            let ratio = contrast_ratio(palette.on_deemphasised, ghosted_default);
+            assert!(
+                ratio >= 3.0,
+                "{mode} on_deemphasised reads {ratio:.2}:1 against ghosted mark_default (want >= 3:1)"
+            );
+            for (slot, &raw) in palette.categorical.iter().enumerate() {
+                let ghosted = composite_over(Color::new(raw), palette.background, alpha);
+                let slot_ratio = contrast_ratio(palette.on_deemphasised, ghosted);
+                assert!(
+                    slot_ratio >= 3.0,
+                    "{mode} on_deemphasised reads {slot_ratio:.2}:1 against ghosted Harbour slot {slot} (want >= 3:1)"
+                );
+            }
+        }
+        // Negative control: `on_solid` over a light ghosted bar fails the 3:1 floor.
+        let light = ChartInk::LIGHT;
+        let ghosted_light = composite_over(light.mark_default, light.background, alpha);
+        let stale = contrast_ratio(light.on_solid, ghosted_light);
+        assert!(
+            stale < 3.0,
+            "on_solid on light ghosted mark_default is {stale:.2}:1; expected < 3:1 so the bound distinguishes the fix"
         );
     }
 }
