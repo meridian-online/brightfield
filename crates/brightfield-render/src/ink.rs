@@ -673,8 +673,8 @@ mod tests {
     }
 
     /// `on_deemphasised` clears at least 3:1 contrast against the ghosted
-    /// default mark and every Harbour categorical slot in both light and dark
-    /// themes, while `on_solid` fails that bar on the light ghosted fill.
+    /// default mark and the eight Harbour categorical slots in both light and
+    /// dark themes, while `on_solid` fails that bar on the light ghosted fill.
     #[test]
     fn on_deemphasised_clears_contrast_floor_on_ghosted_marks_in_both_themes() {
         let alpha = meridian_design::viz::DEEMPHASIS_ALPHA;
