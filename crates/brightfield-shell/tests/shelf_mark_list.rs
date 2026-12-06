@@ -413,6 +413,32 @@ plot:
         "cell must be greyed out on a TIMESTAMP x axis"
     );
 
+    // 8. A DATE column with numeric y offers line, dot, areaY, barY and cell:
+    //    line/dot/area draw on a time scale and barY/cell keep the band.
+    let date_plot = parse_plot(
+        r#"
+plot:
+  - mark: lineY
+    data: { from: t }
+    x: day
+    y: value
+"#,
+    );
+    let date_marks = offer_marks(&date_plot, &[col("day", "DATE"), col("value", "DOUBLE")]);
+    for kind in [
+        MarkKind::LineY,
+        MarkKind::Line,
+        MarkKind::Dot,
+        MarkKind::AreaY,
+        MarkKind::BarY,
+        MarkKind::Cell,
+    ] {
+        assert!(
+            find_mark(&date_marks, kind).available(),
+            "{kind:?} must be available on (DATE, DOUBLE)"
+        );
+    }
+
     let param_plot = parse_plot(
         r#"
 params:

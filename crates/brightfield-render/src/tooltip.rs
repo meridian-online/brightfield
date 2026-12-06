@@ -72,6 +72,11 @@ fn format_cell(col: &dyn Array, row: usize) -> String {
                 .unwrap();
             arr.value(row).to_string()
         }
+        DataType::Date32 => col
+            .as_any()
+            .downcast_ref::<arrow::array::Date32Array>()
+            .and_then(|arr| arr.value_as_date(row))
+            .map_or_else(|| format!("<{}>", col.data_type()), |d| d.to_string()),
         DataType::Timestamp(TimeUnit::Microsecond, _) => {
             let arr = col
                 .as_any()

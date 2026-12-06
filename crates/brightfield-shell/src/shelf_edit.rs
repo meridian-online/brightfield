@@ -909,16 +909,16 @@ fn hex(c: [f32; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]))
 }
 
-/// Whether the dot paints a column of this DuckDB type along a ramp: the types
-/// `column_as_f64` in `brightfield-render` reads as numbers, which are the
+/// Whether the dot paints a column of this DuckDB type along a ramp: the
 /// integers, the floats, `DECIMAL`, and the microsecond `TIMESTAMP`.
 ///
 /// **Not [`crate::chart_kinds`]'s `is_binnable_type`**, which asks what the
 /// bin arithmetic can subtract and so leaves the timestamps out. `HUGEINT` and
 /// `UHUGEINT` are here because both reach the renderer as `Decimal128`. A `DATE`
-/// reaches it as `Date32` and a `TIME` as `Time64`, which that reader does not
-/// read, and the second-, millisecond- and nanosecond-precision timestamps
-/// arrive in units it does not read either, so those are not here.
+/// builds a `Time` scale rather than a colour ramp, and a `TIME` reaches the
+/// renderer as `Time64`, which `column_as_f64` does not read, and the second-,
+/// millisecond- and nanosecond-precision timestamps arrive in units it does not
+/// read either, so those are not here.
 ///
 /// **A timestamp is here because that reader reads it, and the dot does not
 /// yet draw a ramp for one**: `augment_fill_ramp` leaves the `Time` scale the
@@ -1202,7 +1202,9 @@ impl ChannelState {
     fn is_f64(self) -> bool {
         matches!(
             self,
-            Self::Column(ColClass::Numeric | ColClass::Timestamp | ColClass::Unknown)
+            Self::Column(
+                ColClass::Numeric | ColClass::Date | ColClass::Timestamp | ColClass::Unknown
+            )
         )
     }
 
@@ -1336,7 +1338,7 @@ fn mark_reason(kind: MarkKind, plot: &PlotNode, table: &[ColumnProfile]) -> Opti
                 return Some("needs numeric x and y columns".to_string());
             }
             if !x.is_f64() || !y.is_f64() {
-                return Some("needs numeric or timestamp x and y".to_string());
+                return Some("needs numeric, date or timestamp x and y".to_string());
             }
             None
         }
