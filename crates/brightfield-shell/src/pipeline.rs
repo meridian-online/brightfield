@@ -4440,9 +4440,6 @@ fn compose_from_results_with_layout(
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
                 })
                 .collect();
-            // A line over a `DATE` axis draws its days one band apart; when the
-            // days are not evenly spaced the note says the gaps are not to scale.
-            let uneven = uneven_days(&refs, &plot_marks, &scales);
             let (axes, rows_past) = if sparkline {
                 (PlotAxes::default(), PastEnds::default())
             } else {
@@ -4480,7 +4477,6 @@ fn compose_from_results_with_layout(
                     found.extend(param_held_colour_warnings(node, &spec.params));
                     found.extend(repeated_colours(&scales, &colour_override));
                     found.extend(blank_layers.iter().cloned());
-                    found.extend(uneven.iter().cloned());
                     found.extend(crossed_tick_formats(node, spec, &tick_formats, &scales));
                     found.extend(inert_axis_instructions(
                         &plot_label(&plot.path, node),
@@ -4735,86 +4731,6 @@ fn repeated_colours(scales: &ScaleSet, written: &ColourOverride) -> Vec<ParseWar
             _ => None,
         })
         .collect()
-}
-
-/// The note a line owes for each `DATE` axis whose days are not evenly spaced.
-///
-/// A `DATE` takes a band scale, one band per distinct day, so a line through
-/// the band centres draws the gaps between consecutive days at one width.
-/// That is the picture when the days are the same number of days apart (a
-/// day, a week), or fall on the same day of every Nth month, held to the
-/// month's last day in a shorter month, which count as even though those
-/// months differ in length. Other days (weekdays only, a missing month,
-/// event dates) are named, since the axis misstates the intervals between
-/// them (`a_line_over_unevenly_spaced_days_says_they_are_drawn_evenly`,
-/// `a_line_over_daily_or_monthly_days_says_nothing_of_spacing`).
-fn uneven_days(
-    refs: &[&ChartData<'_>],
-    marks: &[MarkKind],
-    scales: &ScaleSet,
-) -> Vec<ParseWarning> {
-    let mut out = Vec::new();
-    for (entry, &kind) in refs.iter().zip(marks) {
-        if !matches!(kind, MarkKind::Line | MarkKind::LineY | MarkKind::LineX) {
-            continue;
-        }
-        for channel in [Channel::X, Channel::Y] {
-            let Some(col) = entry.channel_map.get(channel) else {
-                continue;
-            };
-            let is_date = entry
-                .batch
-                .schema()
-                .field_with_name(col)
-                .is_ok_and(|f| matches!(f.data_type(), arrow::datatypes::DataType::Date32));
-            let Some(Scale::Band { categories, .. }) = scales.get(channel) else {
-                continue;
-            };
-            if !is_date {
-                continue;
-            }
-            let days: Vec<chrono::NaiveDate> = categories
-                .iter()
-                .filter_map(|c| chrono::NaiveDate::parse_from_str(c, "%Y-%m-%d").ok())
-                .collect();
-            if !days_evenly_spaced(&days) {
-                out.push(ParseWarning::UnevenDays {
-                    mark: kind.wire_name().to_string(),
-                    channel: channel.wire_name().to_string(),
-                });
-            }
-        }
-    }
-    out
-}
-
-/// Whether consecutive `days`, in order, are all the same number of days apart,
-/// or fall on the same day of every Nth month. That day is the latest day of
-/// the month any of them falls on, held to a shorter month's last day, so
-/// 30 January, 29 February and 30 March are a month apart, and so are the
-/// last days of successive months.
-fn days_evenly_spaced(days: &[chrono::NaiveDate]) -> bool {
-    use chrono::Datelike;
-    if days.len() < 3 {
-        return true;
-    }
-    let gaps: Vec<i64> = days.windows(2).map(|w| (w[1] - w[0]).num_days()).collect();
-    if gaps.iter().all(|&g| g == gaps[0]) {
-        return true;
-    }
-    let anchor = days.iter().map(Datelike::day).max().unwrap_or(1);
-    let last_day = |d: &chrono::NaiveDate| {
-        (28..=31)
-            .rev()
-            .find(|&day| d.with_day(day).is_some())
-            .unwrap_or(28)
-    };
-    let same_place = days.iter().all(|d| d.day() == anchor.min(last_day(d)));
-    let months: Vec<i32> = days
-        .windows(2)
-        .map(|w| (w[1].year() - w[0].year()) * 12 + w[1].month() as i32 - w[0].month() as i32)
-        .collect();
-    same_place && months[0] > 0 && months.iter().all(|&m| m == months[0])
 }
 
 /// The warnings for a plot's tick formats that sit on an axis of the other kind:

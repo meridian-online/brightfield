@@ -278,3 +278,58 @@ fn the_sentence_under_the_scale_row_says_what_auto_draws_on_the_axis() {
         "How values are spaced along the axis, which auto draws linear."
     );
 }
+
+/// **A real `DATE` column reads `time` under `lineY`, `areaY` and `dot`, and
+/// `band` under `barY` and `cell`**, both unset, with the foot naming what
+/// auto draws for each.
+#[test]
+fn a_composed_date_chart_reads_time_on_line_area_dot_and_band_on_bar_and_cell() {
+    use brightfield_shell::pipeline::LiveDashboard;
+
+    let rows = "SELECT * FROM (VALUES (DATE '2024-01-04', 1.0, 'a'), \
+                (DATE '2024-01-05', 2.0, 'b'), (DATE '2024-01-08', 3.0, 'a')) t(day, v, g)";
+    let read = |mark: &str, y_col: &str| {
+        let source = format!(
+            "data:\n  t:\n    query: \"{rows}\"\n\
+             plot:\n  - mark: {mark}\n    data: {{ from: t }}\n    x: day\n    y: {y_col}\n\
+             width: 600\nheight: 300\n"
+        );
+        let composed = LiveDashboard::load_str(&source, None)
+            .expect("loads")
+            .present()
+            .expect("composes");
+        let spec = parse_spec(&source, Format::Yaml).expect("parses").spec;
+        let plot = plot_at_path(&spec, "root").expect("root plot");
+        let ch = ShelfChannels {
+            mark: mark.to_string(),
+            x: Binding::Column("day".to_string()),
+            y: Binding::Column(y_col.to_string()),
+            colour: Binding::Unset,
+        };
+        ChannelSettings::of_plot_drawn(&spec, plot, "root", &ch, &composed.plots[0].scales)
+            .rows(ShelfChannel::X)
+            .iter()
+            .find(|r| r.name == SCALE_ROW)
+            .expect("scale row")
+            .clone()
+    };
+
+    for mark in ["lineY", "areaY", "dot"] {
+        let row = read(mark, "v");
+        assert_eq!(row.value, TIME_SCALE, "{mark} over DATE draws time");
+        assert!(!row.set, "{mark} over DATE stays unset");
+        assert_eq!(
+            foot_sentence(&row),
+            "How values are spaced along the axis, which auto draws time for dates."
+        );
+    }
+    for (mark, y_col) in [("barY", "v"), ("cell", "g")] {
+        let row = read(mark, y_col);
+        assert_eq!(row.value, BAND_SCALE, "{mark} over DATE draws band");
+        assert!(!row.set, "{mark} over DATE stays unset");
+        assert_eq!(
+            foot_sentence(&row),
+            "How values are spaced along the axis, which auto draws band for days."
+        );
+    }
+}

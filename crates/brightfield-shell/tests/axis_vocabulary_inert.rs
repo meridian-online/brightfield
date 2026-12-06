@@ -219,7 +219,6 @@ fn an_ends_instruction_on_a_linear_axis_or_set_to_false_says_nothing() {
 fn a_tick_count_on_an_axis_that_takes_none_is_named_and_the_plot_draws_without_it() {
     for (x, y, axes, key, axis) in [
         ("name", "n", "", "xTicks: 4", "category"),
-        ("day", "n", "", "xTicks: 4", "date"),
         // Text that spells whole numbers takes a number format, but it is still
         // a band, so a count is named against a category axis.
         ("year", "n", "", "xTicks: 4", "category"),
@@ -230,6 +229,26 @@ fn a_tick_count_on_an_axis_that_takes_none_is_named_and_the_plot_draws_without_i
     ] {
         assert_named(x, y, axes, key, axis);
     }
+
+    // A bar over a DATE column keeps a band of days, so `xTicks` is inert
+    // there and names a date axis.
+    let bar_spec = TEMPLATE
+        .replace("  - mark: dot\n", "  - mark: barY\n")
+        .replace("    x: X", "    x: day")
+        .replace("    y: Y", "    y: n");
+    let unset = compose_str(&bar_spec.replace("ATTRS", ""));
+    assert!(said(&unset).is_empty(), "{:?}", said(&unset));
+    let asked = compose_str(&bar_spec.replace("ATTRS", "xTicks: 4\n"));
+    assert_eq!(points(&asked), points(&unset));
+    let lines = said(&asked);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("`xTicks`")
+            && lines[0].contains("root (`probe`)")
+            && lines[0].contains("a date axis"),
+        "{:?}",
+        lines[0]
+    );
 }
 
 /// **On a linear or a time axis the same keys say nothing, and a count that is
@@ -241,6 +260,8 @@ fn a_tick_count_on_an_axis_that_takes_one_says_nothing() {
         ("n", "n", "yTicks: 4"),
         ("at", "n", "xTicks: 4"),
         ("n", "at", "yTicks: 4"),
+        ("day", "n", "xTicks: 4"),
+        ("n", "day", "yTicks: 4"),
     ] {
         assert_silent(x, y, "", key);
     }

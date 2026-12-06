@@ -1303,6 +1303,11 @@ const SCALE_SAYS: &str = "How values are spaced along the axis, which auto draws
 const SCALE_SAYS_BAND: &str =
     "How values are spaced along the axis, which auto draws band for names.";
 
+/// The foot's sentence for the scale row of a banded axis of days (such as a
+/// bar or cell over a `DATE` column).
+const SCALE_SAYS_BAND_DAYS: &str =
+    "How values are spaced along the axis, which auto draws band for days.";
+
 /// The foot's sentence for the scale row of an axis of dates, which the chart
 /// draws as a time scale.
 const SCALE_SAYS_TIME: &str =
@@ -2326,6 +2331,9 @@ fn axis_rows(
         Channel::Y
     };
     let (scale_value, scale_says) = match drawn.get(channel) {
+        Some(named @ Scale::Band { .. }) if matches!(axis_kind(named), Some(AxisKind::Date)) => {
+            (BAND_SCALE, SCALE_SAYS_BAND_DAYS)
+        }
         Some(Scale::Band { .. }) => (BAND_SCALE, SCALE_SAYS_BAND),
         Some(Scale::Time { .. }) => (TIME_SCALE, SCALE_SAYS_TIME),
         _ => (scale.wire_name(), SCALE_SAYS),

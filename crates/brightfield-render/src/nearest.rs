@@ -144,6 +144,20 @@ fn column_as_f64(batch: &RecordBatch, col_name: &str) -> Option<Vec<Option<f64>>
         DataType::UInt32 => cast_numeric!(UInt32Array),
         DataType::UInt16 => cast_numeric!(UInt16Array),
         DataType::UInt8 => cast_numeric!(UInt8Array),
+        DataType::Date32 => {
+            let arr = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
+            Some(
+                (0..arr.len())
+                    .map(|i| {
+                        if arr.is_null(i) {
+                            None
+                        } else {
+                            crate::scale::date32_to_micros(arr.value(i)).map(|us| us as f64)
+                        }
+                    })
+                    .collect(),
+            )
+        }
         DataType::Timestamp(TimeUnit::Microsecond, _) => cast_numeric!(TimestampMicrosecondArray),
         _ => None,
     }
@@ -297,6 +311,11 @@ pub fn column_typed_value_at(
                 .value(row)
                 .to_string(),
         )),
+        DataType::Date32 => col
+            .as_any()
+            .downcast_ref::<arrow::array::Date32Array>()?
+            .value_as_date(row)
+            .map(|d| SelectionValue::Text(d.to_string())),
         // A tz field (TIMESTAMPTZ) stores UTC microseconds and needs a tz-anchored
         // literal; a naive TIMESTAMP (no tz) uses the plain form.
         DataType::Timestamp(TimeUnit::Microsecond, tz) => {

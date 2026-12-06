@@ -1624,7 +1624,8 @@ fn draw_multi_mark_scene_with_appearance(
 ///   `xScale` on a bar's band axis, say);
 /// - a channel it binds names a column its rows do not have;
 /// - a positional channel it binds has no scale;
-/// - an area has a band axis (a date or names), which it does not draw on;
+/// - an area has a band axis (names, or a band another layer put on the axis),
+///   which it does not draw on;
 /// - a line or an area placed rows but had no series of two points to join;
 /// - otherwise, no row held values it could place.
 #[must_use]
@@ -1667,9 +1668,10 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
             return format!("{} has no scale to be placed on", channel.wire_name());
         }
     }
-    // An area reads its positions as numbers, so it has no place on a band
-    // axis: a `DATE` column, or names. Its rows count as placed through the
-    // band all the same, which would send the reason below astray.
+    // An area reads its positions on a continuous or time scale, so it has no
+    // place on a band axis (names, or a band a bar/cell put on the axis). Its
+    // rows count as placed through the band all the same, which would send the
+    // reason below astray.
     if matches!(kind, MarkKind::AreaX | MarkKind::AreaY) {
         for channel in [Channel::X, Channel::Y] {
             if cm.has(channel) && matches!(scales.get(channel), Some(Scale::Band { .. })) {
@@ -1680,7 +1682,7 @@ pub fn why_drew_nothing(entry: &ChartData<'_>, scales: &ScaleSet, kind: MarkKind
                     .unwrap_or("its");
                 return format!(
                     "{} reads {what} column on a band scale, and a {mark} does not draw on a \
-                     band or date axis",
+                     band axis",
                     channel.wire_name()
                 );
             }
