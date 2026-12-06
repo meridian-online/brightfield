@@ -1675,6 +1675,16 @@ pub fn clause_meta_for_scale(scale: &Scale) -> ClauseMeta {
                 .map(|(a, b)| (*a, *b)),
             range: None,
         },
+        Scale::Sqrt {
+            domain_min,
+            domain_max,
+            range_start,
+            range_end,
+        } => ScaleDescriptor {
+            kind: "sqrt".to_string(),
+            domain: Some((*domain_min, *domain_max)),
+            range: Some((*range_start, *range_end)),
+        },
     };
     ClauseMeta {
         scale: Some(descriptor),

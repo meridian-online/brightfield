@@ -350,17 +350,18 @@ fn a_tile_shows_the_notes_the_export_prints_once_each() {
         ran.dir.join("panels/labelled.yaml"),
         "plot:\n\
          - mark: text\n  data: { from: co2_per_capita_change }\n  \
-         x: change_pct\n  y: country\n  text: country\n  dy: -10\n\
+         x: change_pct\n  y: country\n  text: country\n  rotate: -10\n\
          - mark: text\n  data: { from: co2_per_capita_change }\n  \
-         x: change_pct\n  y: country\n  text: change_pct\n  dy: 10\n",
+         x: change_pct\n  y: country\n  text: change_pct\n  rotate: 10\n",
     )
     .expect("the panel writes");
     let win = Window::over(open(&ran.dir));
-    let note = "mark `text` sets `dy`, which nothing in the render path reads — it has no effect";
+    let note =
+        "mark `text` sets `rotate`, which nothing in the render path reads — it has no effect";
     assert_eq!(
         win.texts.iter().filter(|t| t.as_str() == note).count(),
         1,
-        "the tile says the note once though two marks set `dy`: {:?}",
+        "the tile says the note once though two marks set `rotate`: {:?}",
         win.texts
     );
     let drawn = win.app.panel_tiles().expect("tiles").drawn();
@@ -409,7 +410,7 @@ fn a_tile_with_many_notes_caps_them_and_keeps_its_chart_inside() {
         "plot:\n\
          - mark: text\n  data: { from: co2_per_capita_change }\n  \
          x: change_pct\n  y: country\n  text: country\n  \
-         dx: 4\n  dy: -10\n  fontSize: 8\n  opacity: 0.5\n  \
+         fontFamily: serif\n  fontWeight: bold\n  fontStyle: italic\n  lineWidth: 20\n  \
          fillOpacity: 0.5\n  strokeWidth: 2\n  rotate: 45\n",
     )
     .expect("the panel writes");

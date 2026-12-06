@@ -59,6 +59,8 @@ pub enum Channel {
     Y2,
     /// Text content channel (the label column for text marks).
     Text,
+    /// Radius channel (`r` on `dot` marks — constant pixel radius or data column).
+    R,
 }
 
 impl Channel {
@@ -75,6 +77,7 @@ impl Channel {
             Self::X2 => "x2",
             Self::Y2 => "y2",
             Self::Text => "text",
+            Self::R => "r",
         }
     }
 
@@ -91,6 +94,7 @@ impl Channel {
             Self::X2,
             Self::Y2,
             Self::Text,
+            Self::R,
         ]
     }
 
@@ -107,6 +111,7 @@ impl Channel {
             "x2" => Some(Self::X2),
             "y2" => Some(Self::Y2),
             "text" => Some(Self::Text),
+            "r" => Some(Self::R),
             _ => None,
         }
     }
@@ -197,6 +202,14 @@ pub struct ChannelMap {
     label: Option<LabelForm>,
     equal_aspect: bool,
     stroke_width: Option<f64>,
+    dx: Option<f64>,
+    dy: Option<f64>,
+    font_size: Option<f32>,
+    inset: Option<f64>,
+    opacity: Option<f64>,
+    opacity_column: Option<String>,
+    r_domain: Option<(f64, f64)>,
+    r_range: Option<(f64, f64)>,
     projection: MarkProjection,
     fixed_domains: FixedDomains,
     beside_cartesian_layers: bool,
@@ -240,6 +253,61 @@ fn written_continuous(
         _ => None,
     };
     name.is_some_and(|name| ScaleType::from_wire(name).is_some())
+}
+
+/// Extract a finite `f64` from a `SpecValue` integer or float.
+fn spec_number(val: &SpecValue) -> Option<f64> {
+    match val {
+        SpecValue::Integer(i) => Some(*i as f64),
+        SpecValue::Float(f) if f.is_finite() => Some(*f),
+        _ => None,
+    }
+}
+
+/// Parse a `fontSize` option value into logical pixels: a positive finite
+/// number, a plain numeric string, a `<n>px` string, or a `<n>em` string
+/// scaled against the default text mark size (`11.0` px).
+fn parse_font_size(val: &SpecValue) -> Option<f32> {
+    const DEFAULT_EM_PX: f64 = 11.0;
+    let px = match val {
+        SpecValue::Integer(i) => Some(*i as f64),
+        SpecValue::Float(f) => Some(*f),
+        SpecValue::String(s) => {
+            let trimmed = s.trim();
+            if let Some(num) = trimmed.strip_suffix("px") {
+                num.trim().parse::<f64>().ok()
+            } else if let Some(num) = trimmed.strip_suffix("em") {
+                num.trim().parse::<f64>().ok().map(|v| v * DEFAULT_EM_PX)
+            } else {
+                trimmed.parse::<f64>().ok()
+            }
+        }
+        _ => None,
+    };
+    px.filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)
+}
+
+/// Read a two-number plot attribute (`rDomain`, `rRange`), resolving a `$param`
+/// through `params` when written as a parameter reference.
+fn numeric_pair_attr(
+    plot: &PlotNode,
+    key: &str,
+    params: &IndexMap<String, ParamNode>,
+) -> Option<(f64, f64)> {
+    let val = match plot.attributes.get(key)? {
+        SpecValue::Param(r) => match params.get(&r.0)? {
+            ParamNode::Value(v) => v,
+            _ => return None,
+        },
+        v => v,
+    };
+    let SpecValue::Array(items) = val else {
+        return None;
+    };
+    if items.len() != 2 {
+        return None;
+    }
+    Some((spec_number(&items[0])?, spec_number(&items[1])?))
 }
 
 /// Whether `plot` holds a mark, other than a `geo` one, that binds both `x`
@@ -466,6 +534,100 @@ impl ChannelMap {
     #[must_use]
     pub fn stroke_width(&self) -> Option<f64> {
         self.stroke_width
+    }
+
+    /// Set the horizontal pixel offset (`dx:` mark option).
+    pub fn set_dx(&mut self, dx: f64) {
+        self.dx = Some(dx);
+    }
+
+    /// Horizontal pixel offset (`dx:`), read by `crate::mark::TextRenderer`.
+    #[must_use]
+    pub fn dx(&self) -> Option<f64> {
+        self.dx
+    }
+
+    /// Set the vertical pixel offset (`dy:` mark option).
+    pub fn set_dy(&mut self, dy: f64) {
+        self.dy = Some(dy);
+    }
+
+    /// Vertical pixel offset (`dy:`), read by `crate::mark::TextRenderer`.
+    #[must_use]
+    pub fn dy(&self) -> Option<f64> {
+        self.dy
+    }
+
+    /// Set the label font size in logical pixels (`fontSize:` mark option).
+    pub fn set_font_size(&mut self, size: f32) {
+        self.font_size = Some(size);
+    }
+
+    /// Label font size in logical pixels (`fontSize:`), read by
+    /// `crate::mark::TextRenderer`.
+    #[must_use]
+    pub fn font_size(&self) -> Option<f32> {
+        self.font_size
+    }
+
+    /// Set the rectangle inset in pixels (`inset:` mark option).
+    pub fn set_inset(&mut self, inset: f64) {
+        self.inset = Some(inset);
+    }
+
+    /// Rectangle inset in pixels (`inset:`), read by `BarRenderer`,
+    /// `RectRenderer` and `CellRenderer`.
+    #[must_use]
+    pub fn inset(&self) -> Option<f64> {
+        self.inset
+    }
+
+    /// Set the constant mark opacity multiplier in `[0, 1]` (`opacity:` mark option).
+    pub fn set_opacity(&mut self, opacity: f64) {
+        self.opacity = Some(opacity.clamp(0.0, 1.0));
+        self.opacity_column = None;
+    }
+
+    /// Constant mark opacity multiplier in `[0, 1]` (`opacity:`), read by every
+    /// mark renderer.
+    #[must_use]
+    pub fn opacity(&self) -> Option<f64> {
+        self.opacity
+    }
+
+    /// Bind `opacity:` to a numeric data column.
+    pub fn set_opacity_column(&mut self, col: String) {
+        self.opacity_column = Some(col);
+        self.opacity = None;
+    }
+
+    /// Numeric column bound to `opacity:`, when the mark wrote a column name
+    /// rather than a constant number.
+    #[must_use]
+    pub fn opacity_column(&self) -> Option<&str> {
+        self.opacity_column.as_deref()
+    }
+
+    /// Set the owning plot's explicit `rDomain: [d0, d1]` for radial scaling.
+    pub fn set_r_domain(&mut self, domain: (f64, f64)) {
+        self.r_domain = Some(domain);
+    }
+
+    /// The owning plot's explicit `rDomain: [d0, d1]`, if set.
+    #[must_use]
+    pub fn r_domain(&self) -> Option<(f64, f64)> {
+        self.r_domain
+    }
+
+    /// Set the owning plot's explicit `rRange: [r0, r1]` for radial scaling.
+    pub fn set_r_range(&mut self, range: (f64, f64)) {
+        self.r_range = Some(range);
+    }
+
+    /// The owning plot's explicit `rRange: [r0, r1]`, if set.
+    #[must_use]
+    pub fn r_range(&self) -> Option<(f64, f64)> {
+        self.r_range
     }
 
     /// Set the transform each positional axis of this mark's plot asked for.
@@ -767,6 +929,37 @@ impl ChannelMap {
         if let Some(width) = stroke_width.filter(|w| w.is_finite() && *w > 0.0) {
             cm.set_stroke_width(width);
         }
+        // `dx:` / `dy:` pixel offsets (read by TextRenderer).
+        if let Some(ValueOrParamRef::Value(v)) = mark.options.get("dx") {
+            if let Some(dx) = spec_number(v) {
+                cm.set_dx(dx);
+            }
+        }
+        if let Some(ValueOrParamRef::Value(v)) = mark.options.get("dy") {
+            if let Some(dy) = spec_number(v) {
+                cm.set_dy(dy);
+            }
+        }
+        // `fontSize:` in logical pixels or CSS `px`/`em` string (read by TextRenderer).
+        if let Some(ValueOrParamRef::Value(v)) = mark.options.get("fontSize") {
+            if let Some(size) = parse_font_size(v) {
+                cm.set_font_size(size);
+            }
+        }
+        // `inset:` in pixels (read by BarRenderer, RectRenderer, CellRenderer).
+        if let Some(ValueOrParamRef::Value(v)) = mark.options.get("inset") {
+            if let Some(inset) = spec_number(v) {
+                cm.set_inset(inset);
+            }
+        }
+        // `opacity:` as a constant in `[0, 1]` or a numeric data column.
+        if let Some(ValueOrParamRef::Value(v)) = mark.options.get("opacity") {
+            if let Some(op) = spec_number(v) {
+                cm.set_opacity(op);
+            } else if let SpecValue::String(col) = v {
+                cm.set_opacity_column(col.clone());
+            }
+        }
         cm.bind_stacked_value_axis(mark);
         // A band channel bound to a plain column. A transform there (a bin, an
         // aggregate) is the lowerer's to shape, and is left as it was.
@@ -909,6 +1102,12 @@ impl ChannelMap {
                 .unwrap_or_default(),
         );
         if let Some(plot) = plot {
+            if let Some(domain) = numeric_pair_attr(plot, "rDomain", params) {
+                cm.set_r_domain(domain);
+            }
+            if let Some(range) = numeric_pair_attr(plot, "rRange", params) {
+                cm.set_r_range(range);
+            }
             for axis in [PlotAxis::X, PlotAxis::Y] {
                 if written_continuous(plot, axis, params) {
                     cm.bands.retain(|ch| match axis {
