@@ -582,13 +582,20 @@ pub fn format_bin_range(
     format!("{}{EN_DASH}{}", format_edge(low), format_edge(high))
 }
 
-/// Format a histogram bar's row count, following an explicit precision on the
-/// count axis when written, and grouping thousands (`1,234`) otherwise.
+/// Format a histogram bar's row count, following an explicit non-percent,
+/// non-currency precision on the count axis when written (such as `.2s` or
+/// `,.0f`), and grouping thousands (`1,234`) otherwise.
 #[must_use]
 pub fn format_count(axis: Option<&NumberFormat>, count: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let value = count as f64;
-    if let Some(format) = axis.filter(|f| f.has_precision()) {
+    if let Some(format) = axis.filter(|f| {
+        if !f.has_precision() {
+            return false;
+        }
+        let sample = f.format(1.0);
+        !sample.contains('%') && !sample.contains('$')
+    }) {
         return format.format(value);
     }
     NumberFormat::parse(",d")
@@ -1629,10 +1636,15 @@ mod tests {
             "200,000\u{2013}220,000"
         );
 
-        // Count formatting groups thousands by default and honours explicit precision.
+        // Count formatting groups thousands by default, honours plain/SI
+        // precision, and ignores percent/currency specifiers on raw counts.
         assert_eq!(format_count(None, 13), "13");
         assert_eq!(format_count(None, 1234), "1,234");
         let si = NumberFormat::parse(".2s").unwrap();
         assert_eq!(format_count(Some(&si), 1234), "1.2k");
+        let pct_fmt = NumberFormat::parse(".0%").unwrap();
+        assert_eq!(format_count(Some(&pct_fmt), 13), "13");
+        let usd_fmt = NumberFormat::parse("$,.2f").unwrap();
+        assert_eq!(format_count(Some(&usd_fmt), 13), "13");
     }
 }

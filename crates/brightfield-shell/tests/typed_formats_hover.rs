@@ -371,7 +371,7 @@ fn hovering_generated_revenue_histogram_reads_bin_range_and_count() {
         "empty bin gap must not show a readout"
     );
 
-    // Empty sky above the 2.0–2.2 bn bar (count = 13, pointer at y = 14) shows no tooltip.
+    // Empty sky above the 2.0–2.2 bn bar (count = 13, pointer at y = 13.8) shows no tooltip.
     let sky = at_plot_data(h.state(), 0, 2.1, 13.8);
     h.hover_at(sky);
     h.step();
@@ -493,10 +493,11 @@ fn histogram_hover_reads_narrowed_layer_and_leaves_cache_alone() {
         "histogram hover runs uncached"
     );
 
-    // Apply a crossfilter selection from another tile restricting `revenue` to
-    // rows where `share` is below 0.5: the 2.0–2.2 bn bar's filtered count drops
-    // to zero because `revenue` and `share` both increase with row index in
-    // typed_formats.csv. Hovering the ghost bar must now produce no readout.
+    // Apply a crossfilter selection from another tile restricting rows to
+    // where `share` lies in 0.1 to 0.3: because `revenue` and `share` both
+    // increase with row index in typed_formats.csv, this leaves the 2.0 to
+    // 2.2 bn bin empty while the 0.4 to 0.6 bn bin survives. Hovering the
+    // ghost bar at 2.0 to 2.2 bn must now produce no readout.
     app.chart_doc_mut()
         .apply_interaction(brightfield_engine::coordinator::Interaction::Select {
             name: "sel".to_string(),

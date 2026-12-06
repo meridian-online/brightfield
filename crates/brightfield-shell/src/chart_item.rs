@@ -942,6 +942,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         Bin {
             axis: Channel,
             expression: Option<String>,
+            normalised_stack: bool,
             probe: BinProbe,
         },
     }
@@ -965,6 +966,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                 HoverTarget::Bin {
                     axis: *axis,
                     expression: expression.clone(),
+                    normalised_stack: plot.stack_offset == StackOffset::Normalize,
                     probe,
                 }
             }
@@ -990,6 +992,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
         HoverTarget::Bin {
             axis,
             expression,
+            normalised_stack,
             probe,
         } => {
             let read = doc.bin_at(layer.mark, &probe)?;
@@ -1001,6 +1004,7 @@ fn hover_read(doc: &mut ChartDoc, p: kurbo::Point, at: egui::Pos2) -> Option<Hov
                     &layer.tick_formats,
                     axis,
                     expression.as_deref(),
+                    normalised_stack,
                     &read,
                 ),
             })
@@ -1034,6 +1038,7 @@ fn bin_hover_lines(
     tick_formats: &brightfield_spec::layout::TickFormats,
     axis: Channel,
     expression: Option<&str>,
+    normalised_stack: bool,
     read: &brightfield_engine::nearest::BinRead,
 ) -> Vec<String> {
     let number_format = |f: Option<&brightfield_spec::layout::AxisFormat>| match f {
@@ -1043,11 +1048,15 @@ fn bin_hover_lines(
     let (bin_axis_fmt, count_axis_fmt) = match axis {
         Channel::X => (
             number_format(tick_formats.x.as_ref()),
-            number_format(tick_formats.y.as_ref()),
+            (!normalised_stack)
+                .then(|| number_format(tick_formats.y.as_ref()))
+                .flatten(),
         ),
         _ => (
             number_format(tick_formats.y.as_ref()),
-            number_format(tick_formats.x.as_ref()),
+            (!normalised_stack)
+                .then(|| number_format(tick_formats.x.as_ref()))
+                .flatten(),
         ),
     };
     let raw_rep = shown.get(&read.source_column);

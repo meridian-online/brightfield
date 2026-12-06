@@ -2711,7 +2711,7 @@ impl Session {
     /// high edges, step, count, source column, and (for a stacked histogram)
     /// its group category.
     ///
-    /// Wraps the mark's own emitted aggregation SQL ([`Self::emit_for_mark`]),
+    /// Wraps the mark's own emitted aggregation SQL,
     /// so the static `data.filter`, live crossfilter selection, parameters and
     /// navigation extents match the bars drawn on screen. Runs uncached through
     /// [`Self::execute_uncached`], raising [`Self::duckdb_execute_count`]
