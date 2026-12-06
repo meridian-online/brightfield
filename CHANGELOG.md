@@ -69,7 +69,7 @@ Releases before 0.1.6 predate this file; their tags and the commit history are t
 
 ### Added
 
-- An agent-written Protocol opens with its charts drawn, and its report exports to PDF, PNG and data from the window and from the command line.
+- An agent-written Protocol opens with its charts drawn, and from the command line its report exports to PDF and each of its panels to PNG or data.
 - Type SQL in the chart palette: preview its result, then keep it as a step or as a filter.
 - Apply a filter or a sort from the grid's cursor; it is recorded as a step of the Protocol.
 
