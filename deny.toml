@@ -42,6 +42,9 @@ allow = [
   # cover font data only, not code. Entrant: egui/eframe.
   "OFL-1.1",
   "Ubuntu-font-1.0",
+  # WTFPL is FSF Free/Libre and public-domain-equivalent permissive. Entrant:
+  # terminfo 0.9.0 under brush-core (arcform's pinned shell).
+  "WTFPL",
 ]
 
 [advisories]

@@ -1,16 +1,15 @@
 //! The typed asset graph: data states are nodes, steps shrink to
 //! seams.
 //!
-//! Derivation rules (interim, from manifest + sql_assets — they swap with the
-//! arcform Protocol+Run contract like `manifest.rs` does):
-//! - `with.url` => SOURCE node (label = host); `with.out`/`with.dest` => FILE
-//!   node (label = path); `with.input` => edge from that relation's node;
-//!   `depends_on` entries => edges from the FILE/TABLE node they name
+//! Derivation rules for [`build_graph`] (in-memory manifest + SQL sources) and
+//! [`build_graph_from_reading`] (`arc::spec::read_protocol`):
+//! - `op:` steps take their reads, writes, and remote web sources from arc's
+//!   operator role descriptions ([`arc::spec::operator_roles`]) in
+//!   [`build_graph`], and from arc's [`arc::spec::ProtocolReading`] (with
+//!   `StepReading::sources` for remote web origins) in
+//!   [`build_graph_from_reading`].
+//! - `depends_on` entries => edges from the FILE/TABLE node they name
 //!   (path-looking => FILE, bare ident => TABLE).
-//! - Other string `with:` values that resolve to a produced file (exact path,
-//!   ancestor directory, or glob) wire as consumption — this is how
-//!   `archive:`/`parquet:`/`edgar:`-style operator args connect without the
-//!   parser knowing every operator's vocabulary.
 //! - A consumed path resolves to the DEEPEST produced file/directory covering
 //!   it (`build/ncen/2026q2/registrant.tsv` resolves to the extract step's
 //!   `build/ncen/2026q2` dest; the glob `build/ncen/*/REGISTRANT.tsv`
@@ -476,8 +475,17 @@ fn is_glob_pattern(name: &str) -> bool {
     name.contains('*') || name.contains('?') || name.contains('[')
 }
 
+fn is_remote_url(path: &str) -> bool {
+    let Some((scheme, _)) = path.split_once("://") else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 fn is_remote_asset(name: &str, asset_kinds: &BTreeMap<String, &str>) -> bool {
-    asset_kinds.get(&name.to_lowercase()) == Some(&"remote") || name.contains("://")
+    asset_kinds.get(&name.to_lowercase()) == Some(&"remote") || is_remote_url(name)
 }
 
 fn is_file_asset(name: &str, asset_kinds: &BTreeMap<String, &str>) -> bool {
@@ -535,6 +543,174 @@ struct StepIr {
     seam: Seam,
 }
 
+/// Collect every string value reached by walking the dotted `path` through YAML
+/// mappings and sequences (matching arc's role path notation, such as
+/// `inputs.path`, `tables.from`, and `source.client.base_url`).
+fn yaml_strings_at(value: &serde_yaml::Value, path: &[&str], out: &mut Vec<String>) {
+    match (path.first(), value) {
+        (None, serde_yaml::Value::String(s)) => out.push(s.clone()),
+        (None, serde_yaml::Value::Sequence(items)) => {
+            for item in items {
+                if let serde_yaml::Value::String(s) = item {
+                    out.push(s.clone());
+                }
+            }
+        }
+        (Some(part), serde_yaml::Value::Mapping(map)) => {
+            if let Some(next) = map.get(serde_yaml::Value::String((*part).to_string())) {
+                yaml_strings_at(next, &path[1..], out);
+            }
+        }
+        (Some(_), serde_yaml::Value::Sequence(items)) => {
+            for item in items {
+                yaml_strings_at(item, path, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracted asset names for an operator step from arc's role description and
+/// the step's `with:` block.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OperatorStepAssets {
+    /// Remote web origins (URLs) declared at the operator's `sources` keys.
+    pub sources: Vec<String>,
+    /// File, directory, or pattern assets read by the step.
+    pub read_files: Vec<String>,
+    /// Table relations read by the step.
+    pub read_tables: Vec<String>,
+    /// File, directory, or pattern assets written by the step.
+    pub write_files: Vec<String>,
+    /// Table relations written by the step.
+    pub write_tables: Vec<String>,
+}
+
+struct DecodedOperatorRoles {
+    urls: Vec<String>,
+    out_files: Vec<String>,
+    out_tables: Vec<String>,
+    input_rels: Vec<String>,
+    depends_files: Vec<String>,
+    other_paths: Vec<String>,
+}
+
+fn decode_operator_roles(
+    op_ref: &str,
+    with: Option<&serde_yaml::Value>,
+) -> Option<DecodedOperatorRoles> {
+    let roles = arc::spec::operator_roles(op_ref)?;
+    let mut out = DecodedOperatorRoles {
+        urls: Vec::new(),
+        out_files: Vec::new(),
+        out_tables: Vec::new(),
+        input_rels: Vec::new(),
+        depends_files: Vec::new(),
+        other_paths: Vec::new(),
+    };
+    let Some(with) = with else {
+        return Some(out);
+    };
+
+    let mut seen_urls = BTreeSet::new();
+    for key in &roles.sources {
+        let parts: Vec<&str> = key.split('.').collect();
+        let mut values = Vec::new();
+        yaml_strings_at(with, &parts, &mut values);
+        for value in values {
+            let trimmed = value.trim();
+            let candidate = if roles.name == "lake_descriptor" {
+                trimmed.strip_prefix("ducklake:").unwrap_or(trimmed)
+            } else {
+                trimmed
+            };
+            if is_remote_url(candidate) && seen_urls.insert(candidate.to_string()) {
+                out.urls.push(candidate.to_string());
+            }
+        }
+    }
+
+    for role in &roles.writes {
+        if role.kind == "column" {
+            continue;
+        }
+        let parts: Vec<&str> = role.name.split('.').collect();
+        let mut values = Vec::new();
+        yaml_strings_at(with, &parts, &mut values);
+        for value in values {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match role.kind.as_str() {
+                "table" => out.out_tables.push(trimmed.to_string()),
+                "any" => {
+                    if is_path_like(trimmed)
+                        || is_glob_pattern(trimmed)
+                        || has_file_extension(trimmed)
+                    {
+                        out.out_files.push(trimmed.to_string());
+                    } else {
+                        out.out_tables.push(trimmed.to_string());
+                    }
+                }
+                _ => out.out_files.push(trimmed.to_string()),
+            }
+        }
+    }
+
+    for role in &roles.reads {
+        if role.kind == "column" {
+            continue;
+        }
+        let parts: Vec<&str> = role.name.split('.').collect();
+        let mut values = Vec::new();
+        yaml_strings_at(with, &parts, &mut values);
+        for value in values {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match role.kind.as_str() {
+                "table" => out.input_rels.push(trimmed.to_string()),
+                "any" => {
+                    if is_remote_url(trimmed)
+                        || is_path_like(trimmed)
+                        || is_glob_pattern(trimmed)
+                        || has_file_extension(trimmed)
+                    {
+                        out.depends_files.push(trimmed.to_string());
+                    } else {
+                        out.input_rels.push(trimmed.to_string());
+                    }
+                }
+                _ => out.other_paths.push(trimmed.to_string()),
+            }
+        }
+    }
+
+    Some(out)
+}
+
+/// Extract an operator step's web sources, reads, and writes from `with` using
+/// arc's role description for `op_ref`, or `None` when arc does not describe it.
+#[must_use]
+pub fn operator_step_assets(
+    op_ref: &str,
+    with: Option<&serde_yaml::Value>,
+) -> Option<OperatorStepAssets> {
+    let decoded = decode_operator_roles(op_ref, with)?;
+    let mut read_files = decoded.depends_files;
+    read_files.extend(decoded.other_paths);
+    Some(OperatorStepAssets {
+        sources: decoded.urls,
+        read_files,
+        read_tables: decoded.input_rels,
+        write_files: decoded.out_files,
+        write_tables: decoded.out_tables,
+    })
+}
+
 fn decode_step(
     step: &Step,
     index: usize,
@@ -555,34 +731,20 @@ fn decode_step(
     };
     let gate = op_name.as_deref() == Some(GATE_OP);
 
-    let mut urls = Vec::new();
-    let mut out_files = Vec::new();
-    let mut input_rels = Vec::new();
-    let mut other_paths = Vec::new();
-    if let Some(with) = step.with.as_ref().and_then(serde_yaml::Value::as_mapping) {
-        for (key, value) in with {
-            let Some(key) = key.as_str() else {
-                continue;
-            };
-            if let Some(value) = value.as_str() {
-                match key {
-                    "url" => urls.push(value.to_string()),
-                    "out" | "dest" => out_files.push(value.to_string()),
-                    "input" => input_rels.push(value.to_string()),
-                    _ => other_paths.push(value.to_string()),
-                }
-            } else if key == "inputs" {
-                // Role-keyed input tables (such as `splink@1`'s `inputs: [{ role, path }]`).
-                if let Some(items) = value.as_sequence() {
-                    for item in items {
-                        if let Some(path) = item.get("path").and_then(serde_yaml::Value::as_str) {
-                            other_paths.push(path.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let (urls, out_files, out_tables, input_rels, depends_files, other_paths) = step
+        .op
+        .as_deref()
+        .and_then(|op_ref| decode_operator_roles(op_ref, step.with.as_ref()))
+        .map_or_else(Default::default, |d| {
+            (
+                d.urls,
+                d.out_files,
+                d.out_tables,
+                d.input_rels,
+                d.depends_files,
+                d.other_paths,
+            )
+        });
 
     let (mut stmts, mut sql_error) = (Vec::new(), None);
     if step.sql.is_some() {
@@ -599,7 +761,7 @@ fn decode_step(
         op_name,
         urls,
         out_files,
-        out_tables: Vec::new(),
+        out_tables,
         stmt_out_files: BTreeMap::new(),
         declared_out_files: Vec::new(),
         declared_out_tables: Vec::new(),
@@ -607,7 +769,7 @@ fn decode_step(
         input_rels,
         other_paths,
         depends: step.depends_on.clone(),
-        depends_files: Vec::new(),
+        depends_files,
         stmts,
         sql_error,
         gate_target: step.with_str("parquet").map(str::to_string),
@@ -835,6 +997,11 @@ fn decode_step_from_reading(
                     depends_files.push(lower);
                 } else {
                     input_rels.push(lower);
+                }
+            }
+            for source in &sr.sources {
+                if !urls.contains(source) {
+                    urls.push(source.clone());
                 }
             }
         }
@@ -2629,6 +2796,7 @@ steps:
             reads: reads.iter().map(|s| (*s).to_string()).collect(),
             creates: creates.iter().map(|s| (*s).to_string()).collect(),
             changes: changes.iter().map(|s| (*s).to_string()).collect(),
+            sources: Vec::new(),
             depends_on: arc::spec::Declared::Absent,
             produces: arc::spec::Declared::Absent,
         }
@@ -3357,6 +3525,195 @@ steps:
             e.from == "source.remote.https://example.com/data.parquet"
                 && e.to == "asset.remote.items"
                 && e.via.as_deref() == Some("load")
+        }));
+    }
+
+    #[test]
+    fn opendal_fetch_and_uv_draw_their_edges_and_no_chip() {
+        // Parse a manifest containing `uv@1` through arc's loader, then insert an
+        // `opendal_fetch@1` step (compiled out of arc's default catalog behind the
+        // optional `opendal` runtime feature, yet still described by
+        // `arc::spec::operator_roles`).
+        let yaml = r#"
+name: fetch_and_uv
+steps:
+  - name: summarise
+    op: uv@1
+    with:
+      script: scripts/summarise.py
+      sha256: 9f2c4e8b1a7d3f6e0c5b8a2d4f1e7c9b3a6d0f8e2c5b7a1d4f9e3c6b0a8d2f5e
+      reads: [raw/breweries.csv, extra_table]
+      produces: [build/summary.parquet, summary_table]
+"#;
+        let mut manifest = parse_manifest_str(yaml).unwrap();
+        let fetch_step: Step = serde_yaml::from_str(
+            r#"
+name: fetch_breweries
+op: opendal_fetch@1
+with:
+  from: s3://example-bucket/raw/breweries.csv
+  to: raw/breweries.csv
+"#,
+        )
+        .unwrap();
+        manifest.steps.insert(0, fetch_step);
+
+        let g = build_graph(&manifest, &BTreeMap::new());
+        assert!(
+            g.nodes.values().all(|n| n.kind != AssetKind::Opaque),
+            "neither opendal_fetch nor uv may degrade to an opaque chip: {:?}",
+            g.nodes
+        );
+        assert_eq!(
+            g.nodes["source.fetch_and_uv.s3://example-bucket/raw/breweries.csv"].kind,
+            AssetKind::Source
+        );
+        assert_eq!(
+            g.nodes["source.fetch_and_uv.s3://example-bucket/raw/breweries.csv"].label,
+            "example-bucket"
+        );
+        assert_eq!(
+            g.nodes["file.fetch_and_uv.raw/breweries.csv"].kind,
+            AssetKind::File
+        );
+        assert_eq!(
+            g.nodes["file.fetch_and_uv.build/summary.parquet"].kind,
+            AssetKind::File
+        );
+        assert_eq!(
+            g.nodes["asset.fetch_and_uv.summary_table"].kind,
+            AssetKind::Table
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "source.fetch_and_uv.s3://example-bucket/raw/breweries.csv"
+                && e.to == "file.fetch_and_uv.raw/breweries.csv"
+                && e.via.as_deref() == Some("fetch_breweries")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.fetch_and_uv.raw/breweries.csv"
+                && e.to == "file.fetch_and_uv.build/summary.parquet"
+                && e.via.as_deref() == Some("summarise")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.fetch_and_uv.raw/breweries.csv"
+                && e.to == "asset.fetch_and_uv.summary_table"
+                && e.via.as_deref() == Some("summarise")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "asset.fetch_and_uv.extra_table"
+                && e.to == "file.fetch_and_uv.build/summary.parquet"
+                && e.via.as_deref() == Some("summarise")
+        }));
+    }
+
+    #[test]
+    fn umap_project_reads_file_input_and_writes_out_and_fit() {
+        let yaml = r#"
+name: umap_flow
+steps:
+  - name: fetch
+    op: http_fetch@1
+    with:
+      url: https://example.org/corpus.parquet
+      out: build/corpus.parquet
+  - name: project
+    op: umap_project@1
+    with:
+      input: build/corpus.parquet
+      columns: [embedding]
+      out: build/mapped.parquet
+      fit: build/corpus.umap
+"#;
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let g = build_graph(&manifest, &BTreeMap::new());
+        assert!(
+            !g.nodes.contains_key("asset.umap_flow.build/corpus.parquet"),
+            "umap_project input is a file role, not a table relation: {:?}",
+            g.nodes
+        );
+        assert!(g.nodes.contains_key("file.umap_flow.build/mapped.parquet"));
+        assert!(g.nodes.contains_key("file.umap_flow.build/corpus.umap"));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.umap_flow.build/corpus.parquet"
+                && e.to == "file.umap_flow.build/mapped.parquet"
+                && e.via.as_deref() == Some("project")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "file.umap_flow.build/corpus.parquet"
+                && e.to == "file.umap_flow.build/corpus.umap"
+                && e.via.as_deref() == Some("project")
+        }));
+    }
+
+    #[test]
+    fn reading_route_draws_web_source_nodes_ahead_of_fetched_files() {
+        let yaml = r#"
+name: fetched
+steps:
+  - name: fetch_csv
+    op: http_fetch@1
+    with:
+      url: https://example.org/data/items.csv
+      out: raw/items.csv
+  - name: fetch_api
+    op: dlt@1
+    with:
+      source:
+        client:
+          base_url: https://api.example.org/v1/
+        resources:
+          - name: items
+            endpoint:
+              path: items
+      out: build/items.jsonl
+"#;
+        let manifest = parse_manifest_str(yaml).unwrap();
+        let mut fetch_csv = reading_step(
+            "fetch_csv",
+            arc::spec::StepKind::Op,
+            Vec::new(),
+            &[],
+            &["raw/items.csv"],
+            &[],
+        );
+        fetch_csv.sources = vec!["https://example.org/data/items.csv".to_string()];
+        let mut fetch_api = reading_step(
+            "fetch_api",
+            arc::spec::StepKind::Op,
+            Vec::new(),
+            &[],
+            &["build/items.jsonl"],
+            &[],
+        );
+        fetch_api.sources = vec!["https://api.example.org/v1/".to_string()];
+        let reading = arc::spec::ProtocolReading {
+            name: "fetched".to_string(),
+            steps: vec![fetch_csv, fetch_api],
+            assets: vec![
+                reading_asset("build/items.jsonl", "file", &["fetch_api"], &[]),
+                reading_asset("raw/items.csv", "file", &["fetch_csv"], &[]),
+            ],
+            warnings: Vec::new(),
+        };
+
+        let g = build_graph_from_reading(&manifest, &reading);
+        assert_eq!(
+            g.nodes["source.fetched.https://example.org/data/items.csv"].label,
+            "example.org"
+        );
+        assert_eq!(
+            g.nodes["source.fetched.https://api.example.org/v1/"].label,
+            "api.example.org"
+        );
+        assert!(g.edges.iter().any(|e| {
+            e.from == "source.fetched.https://example.org/data/items.csv"
+                && e.to == "file.fetched.raw/items.csv"
+                && e.via.as_deref() == Some("fetch_csv")
+        }));
+        assert!(g.edges.iter().any(|e| {
+            e.from == "source.fetched.https://api.example.org/v1/"
+                && e.to == "file.fetched.build/items.jsonl"
+                && e.via.as_deref() == Some("fetch_api")
         }));
     }
 }

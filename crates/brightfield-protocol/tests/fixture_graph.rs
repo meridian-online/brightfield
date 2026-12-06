@@ -218,17 +218,17 @@ fn fixture_canvas_size_is_pinned() {
 
     assert_eq!(
         (full.nodes.len(), full.edges.len()),
-        (34, 40),
+        (35, 41),
         "uncollapsed: every quarter of the fund family drawn separately"
     );
     assert_eq!(
         (collapsed.nodes.len(), collapsed.edges.len()),
-        (23, 26),
+        (24, 27),
         "the canvas as it opens — families folded to one tile each"
     );
     assert_eq!(
         (exploded.nodes.len(), exploded.edges.len()),
-        (25, 28),
+        (26, 29),
         "the same canvas with the one CTE-bearing step opened"
     );
 }

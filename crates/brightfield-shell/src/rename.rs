@@ -1064,12 +1064,13 @@ fn listing(dir: &Path) -> io::Result<Vec<(PathBuf, Option<u64>)>> {
     Ok(out)
 }
 
-/// Set the top-level `name:` in the manifest of the Protocol in `dir` to `name`, keeping every
-/// other line as it was.
+/// Set the top-level `name:` in the manifest of the Protocol in `dir` to `name` normalised as an
+/// arcform Protocol name (`[a-z][a-z0-9_]*`), keeping every other line as it was.
 fn set_manifest_name(dir: &Path, name: &str) -> Result<(), String> {
     let path = dir.join(MANIFEST);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let value = serde_yaml::to_string(name).map_err(|e| e.to_string())?;
+    let proto_name = crate::one_step::protocol_name(name);
+    let value = serde_yaml::to_string(&proto_name).map_err(|e| e.to_string())?;
     let line = format!("name: {}", value.trim_end());
     let mut found = false;
     let mut out: Vec<String> = text

@@ -343,7 +343,7 @@ fn new_protocol_makes_untitled_and_opens_the_browser() {
     let win = Window::made_in(&parent);
     let dir = parent.join("Untitled");
     assert_eq!(win.dir(), Some(dir.clone()), "{}", win.said());
-    assert_eq!(manifest_name(&dir), "Untitled");
+    assert_eq!(manifest_name(&dir), "untitled");
     let sources: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(dir.join(".sources.json")).expect("the sources record"),
     )

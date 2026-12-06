@@ -523,7 +523,7 @@ fn a_shipped_protocol_whose_last_run_failed_is_run_again_from_nothing() {
     let out = brightfield_shell::run::arc_with_args(&runner(), &dir, &["run"]);
     assert!(!out.succeeded, "the broken step ran");
     assert!(has_database(&dir), "the failed run made no database");
-    let newest = brightfield_shell::run::records_newest_first(&dir, "shipped-sample")
+    let newest = brightfield_shell::run::records_newest_first(&dir, "shipped_sample")
         .next()
         .expect("the failed run wrote a record");
     // arc records a run with one good step and one failed one as partial.
@@ -962,28 +962,28 @@ fn coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run() {
 const SHIPPED_FOLDER_HASHES: &[(&str, u32, &str)] = &[
     (
         starts::PALMER_PENGUINS,
-        2,
-        "b0ae6b126cd5573eaa0f8d041cf5d5a2dccea408af3bb50fc8d093e39cb030e3",
+        3,
+        "a89a64817b9776ab4638a4cb1d91a0c8368624c2236b41a482ee6a30f8f4f42c",
     ),
     (
         starts::USGS_EARTHQUAKES,
-        3,
-        "6d3edd1cdc37a25c2f9d1bbd6f71599b231599e264ea6bb284a9489ccb8ae205",
+        4,
+        "3c20157c9eb88796ffb6fb464d1f96c3ebfdef288476f15290643bfc72085ca8",
     ),
     (
         starts::NYC_YELLOW_TAXI,
-        2,
-        "a7a45b3f14415f977d17eb9474f809fb24d57151f966dbf30aa05ccf81287206",
+        3,
+        "e7aaa5387fcb69af263478aaf1d7d0280534f95055f9556cba58ec93ea6a9f5d",
     ),
     (
         starts::ONLINE_RETAIL,
-        3,
-        "30e01bedf39cdfc29eb908c59184077b31f0242018f20e030ee40f17cd982e9c",
+        4,
+        "10b9e918370a7ce857368aa62cbc713e9a60569a08a332a4e9d7c16b0b343f63",
     ),
     (
         starts::EPOCH_AI_MODELS,
-        3,
-        "bb3989295c574ebcd42f0982c615378aa5d23e69f7317ffb452e03750f908e2e",
+        4,
+        "0df6032c962bcf526039c06cb3b5c4a0ed2877fa4fe1c722baf210d35c30fb70",
     ),
 ];
 

@@ -20,7 +20,8 @@
 use std::path::Path;
 
 use arc::spec::{
-    Error, Manifest, OperatorRef, ProtocolReading, ReadOptions, StepKind, MANIFEST_FILENAME,
+    AssetReading, Error, Manifest, OperatorRef, ProtocolReading, ReadOptions, StepKind,
+    MANIFEST_FILENAME,
 };
 use serde_yaml::{Mapping, Value};
 
@@ -174,13 +175,86 @@ pub fn read_protocol(dir: &Path, options: &ReadOptions) -> arc::spec::Result<Pro
         }
         // A step that names no version reads as `?`, as the spine names one elsewhere.
         let (name, version) = u.op.split_once('@').unwrap_or((u.op.as_str(), "?"));
-        step.operator = Some(OperatorRef {
-            name: name.trim().to_string(),
-            version: version.trim().to_string(),
-            known: false,
-        });
+        let bare = name.trim();
+        let ver = version.trim();
+        // A feature-gated operator (such as `opendal_fetch`) is absent from the compiled runtime
+        // catalog (`!is_known(bare)`), yet arc still publishes its v1 role description so the
+        // graph can wire its reads, writes, and web sources accurately. A future version of a
+        // compiled-in operator (`is_known(bare)`) stays unknown.
+        let described = (!is_known(bare) && is_v1_constraint(ver))
+            .then(|| brightfield_protocol::graph::operator_step_assets(&u.op, u.with.as_ref()))
+            .flatten();
+        if let Some(assets) = described {
+            let push_unique = |list: &mut Vec<String>, item: String| {
+                if !list.contains(&item) {
+                    list.push(item);
+                }
+            };
+            let record_asset =
+                |list: &mut Vec<AssetReading>, name: &str, kind: &str, creator: Option<&str>| {
+                    if let Some(existing) = list.iter_mut().find(|a| a.name == name) {
+                        if let Some(c) = creator {
+                            if !existing.created_by.iter().any(|s| s == c) {
+                                existing.created_by.push(c.to_string());
+                            }
+                        }
+                    } else {
+                        list.push(AssetReading {
+                            name: name.to_string(),
+                            kind: kind.to_string(),
+                            created_by: creator.map(|c| vec![c.to_string()]).unwrap_or_default(),
+                            changed_by: Vec::new(),
+                        });
+                    }
+                };
+            for source in assets.sources {
+                push_unique(&mut step.sources, source);
+            }
+            for file in assets.read_files {
+                let lower = file.to_lowercase();
+                push_unique(&mut step.reads, lower.clone());
+                record_asset(&mut reading.assets, &lower, "file", None);
+            }
+            for table in assets.read_tables {
+                let lower = table.to_lowercase();
+                push_unique(&mut step.reads, lower.clone());
+                record_asset(&mut reading.assets, &lower, "source", None);
+            }
+            for file in assets.write_files {
+                let lower = file.to_lowercase();
+                push_unique(&mut step.creates, lower.clone());
+                record_asset(&mut reading.assets, &lower, "file", Some(&step.name));
+            }
+            for table in assets.write_tables {
+                let lower = table.to_lowercase();
+                push_unique(&mut step.creates, lower.clone());
+                record_asset(&mut reading.assets, &lower, "table", Some(&step.name));
+            }
+            step.reads.sort();
+            step.creates.sort();
+            step.sources.sort();
+            reading.assets.sort_by(|a, b| a.name.cmp(&b.name));
+            step.operator = Some(OperatorRef {
+                name: bare.to_string(),
+                version: ver.to_string(),
+                known: true,
+            });
+        } else {
+            step.operator = Some(OperatorRef {
+                name: bare.to_string(),
+                version: ver.to_string(),
+                known: false,
+            });
+        }
     }
     Ok(reading)
+}
+
+/// Whether `ver` matches the v1 operator descriptions arc publishes (`?`, `1`, `1.0`, `1.0.0`,
+/// or a caret/tilde/exact pin on 1.0.0).
+fn is_v1_constraint(ver: &str) -> bool {
+    let bare = ver.trim_start_matches(['^', '~', '=']).trim();
+    matches!(bare, "?" | "" | "1" | "1.0" | "1.0.0")
 }
 
 /// The manifest in `dir` with each step whose operator arc does not know made a stand-in, and those

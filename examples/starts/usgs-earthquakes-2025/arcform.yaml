@@ -1,4 +1,4 @@
-name: usgs-earthquakes-2025
+name: usgs_earthquakes_2025
 engine: duckdb
 engine_version: '>=1.0'
 params: {}

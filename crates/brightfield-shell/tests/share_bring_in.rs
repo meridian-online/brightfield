@@ -392,7 +392,7 @@ fn an_inside_file_named_by_an_absolute_path_is_rewritten_relative() {
 
     std::fs::write(
         proto.join("arcform.yaml"),
-        "name: inside-abs\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
+        "name: inside_abs\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
     )
     .unwrap();
     std::fs::write(
@@ -444,7 +444,7 @@ fn bringing_in_a_file_that_clashes_with_an_existing_data_file_takes_the_next_num
 
     std::fs::write(
         proto.join("arcform.yaml"),
-        "name: existing-clash\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
+        "name: existing_clash\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
     )
     .unwrap();
     std::fs::write(
@@ -488,7 +488,7 @@ fn bringing_in_refuses_a_file_over_the_seed_limit_without_touching_the_protocol(
     );
     std::fs::write(
         proto.join("arcform.yaml"),
-        "name: over-limit\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
+        "name: over_limit\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
     )
     .unwrap();
     std::fs::write(proto.join("models/01_load.sql"), &sql_text).unwrap();
@@ -522,7 +522,7 @@ fn bringing_in_a_quoted_filename_and_operator_input_rewrites_and_records_history
     std::fs::write(proto.join("scripts/build.py"), "print('ok')\n").unwrap();
     let manifest_before = format!(
         concat!(
-            "name: quoted-and-op\n",
+            "name: quoted_and_op\n",
             "engine: duckdb\n",
             "steps:\n",
             "  - name: load\n",
@@ -609,7 +609,7 @@ fn bringing_in_a_symlink_pointing_outside_copies_its_target_and_rewrites_the_lin
 
     std::fs::write(
         proto.join("arcform.yaml"),
-        "name: symlink-outside\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
+        "name: symlink_outside\nengine: duckdb\nsteps:\n  - name: load\n    sql: models/01_load.sql\n",
     )
     .unwrap();
     std::fs::write(

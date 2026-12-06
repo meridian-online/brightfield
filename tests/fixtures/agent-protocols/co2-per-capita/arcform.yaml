@@ -1,4 +1,4 @@
-name: co2-per-capita
+name: co2_per_capita
 engine: duckdb
 engine_version: '>=1.0'
 params: {}

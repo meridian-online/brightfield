@@ -276,11 +276,15 @@ mod tests {
             .iter_mut()
             .find(|s| s.name == "export_parquet")
             .unwrap();
-        step.operator.as_mut().unwrap().known = false;
+        let op = step.operator.as_mut().unwrap();
+        op.known = false;
+        let version = op.version.clone();
         let marks = step_marks(&reading);
         assert_eq!(
             words(&marks, "export_parquet"),
-            vec!["arc does not know what parquet_export@1.0.0 reads or makes".to_string()]
+            vec![format!(
+                "arc does not know what parquet_export@{version} reads or makes"
+            )]
         );
         assert_eq!(marks.len(), 1, "{marks:?}");
     }

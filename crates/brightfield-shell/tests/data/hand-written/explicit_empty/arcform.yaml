@@ -1,4 +1,4 @@
-name: explicit-empty
+name: explicit_empty
 engine: duckdb
 engine_version: '>=1.0'
 steps:

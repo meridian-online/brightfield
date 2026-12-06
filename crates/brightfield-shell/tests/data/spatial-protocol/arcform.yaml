@@ -1,4 +1,4 @@
-name: spatial-sample
+name: spatial_sample
 engine: duckdb
 engine_version: '>=1.0'
 steps:

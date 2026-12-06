@@ -472,7 +472,11 @@ impl OneStepProtocol {
         let mut inputs = crate::protocol::load_manifest(&manifest, &sources);
         // Spelled against the manifest's name, as the graph spells the table: this file's own
         // name, unless it is the grid copy in an own-files Protocol named otherwise.
-        inputs.hold_table(format!("asset.{}.{}", manifest.name, self.name));
+        inputs.hold_table(format!(
+            "asset.{}.{}",
+            manifest.name,
+            self.name.to_lowercase()
+        ));
         inputs.add_chart_files(&crate::chart_files::chart_files_in(
             &self.dir,
             Some(&self.name),
@@ -522,7 +526,11 @@ impl OneStepProtocol {
                 .steps;
             steps.extend(typed.iter().map(crate::typed_sql::TypedStep::as_generated));
         }
-        inputs.hold_table(format!("asset.{}.{}", manifest.name, self.name));
+        inputs.hold_table(format!(
+            "asset.{}.{}",
+            manifest.name,
+            self.name.to_lowercase()
+        ));
         inputs.columns.clone_from(&self.columns);
         inputs.tiles.clone_from(&self.tiles);
         inputs.source = Some(self.clone());
@@ -613,7 +621,11 @@ impl OneStepProtocol {
     /// derivation of it here would be a second thing to keep in step.
     #[must_use]
     pub fn table_id(&self) -> AssetId {
-        format!("asset.{}.{}", self.name, self.name)
+        format!(
+            "asset.{}.{}",
+            protocol_name(&self.name),
+            self.name.to_lowercase()
+        )
     }
 
     /// Where [`Self::save_to`] would write the manifest for `dir`.
@@ -927,6 +939,24 @@ pub(crate) fn table_name(path: &Path) -> String {
     out
 }
 
+/// Normalise `name` to an arcform Protocol name (`[a-z][a-z0-9_]*`).
+pub(crate) fn protocol_name(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if !out.starts_with(|c: char| c.is_ascii_lowercase()) {
+        out.insert_str(0, "p_");
+    }
+    out
+}
+
 /// The `arcform.yaml` a data file opens as.
 ///
 /// Single-quoted scalars for the path, for the reason
@@ -937,7 +967,7 @@ pub(crate) fn table_name(path: &Path) -> String {
 /// carry — YAML folds a line break inside a quoted scalar to a space.
 fn manifest_yaml(name: &str, spelled: &str) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "name: {name}");
+    let _ = writeln!(out, "name: {}", protocol_name(name));
     let _ = writeln!(out, "engine: duckdb");
     let _ = writeln!(out, "steps:");
     let _ = writeln!(out, "  - name: {STEP_NAME}");
@@ -1503,5 +1533,31 @@ mod tests {
             crate::column_header::glyph_for(&facts),
             crate::type_glyph::Glyph::Icon(meridian_egui::icons::LETTER_CASE)
         );
+    }
+
+    #[test]
+    fn table_id_matches_normalised_graph_node_for_uppercase_and_leading_underscore_stems() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for file in ["Sales.csv", "_data.csv"] {
+            let path = dir.path().join(file);
+            std::fs::write(&path, "a,b\n1,2\n").expect("write csv");
+            let one = OneStepProtocol::of(&path, &[], &Dashboard::of(&path, &[]));
+            let inputs = one.inputs().expect("inputs");
+            let id = one.table_id();
+            assert_eq!(inputs.table.as_deref(), Some(id.as_str()));
+            assert!(
+                inputs.graph_full.nodes.contains_key(&id),
+                "expected table node {id:?} in {:?}",
+                inputs.graph_full.nodes.keys().collect::<Vec<_>>()
+            );
+            assert!(
+                inputs
+                    .graph_full
+                    .nodes
+                    .values()
+                    .any(|n| matches!(n.kind, brightfield_protocol::graph::AssetKind::Dashboard)),
+                "expected generated dashboard attached to {id:?}"
+            );
+        }
     }
 }

@@ -1038,7 +1038,7 @@ fn the_protocols_crumb_goes_back_to_the_tiles() {
     assert_eq!(
         win.app.header_crumbs(),
         [
-            "Protocol \u{b7} co2-per-capita",
+            "Protocol \u{b7} co2_per_capita",
             "co2_per_capita_change_pct"
         ]
     );
@@ -1192,7 +1192,7 @@ fn an_open_panel_titles_the_window_and_the_locator_by_its_name() {
     let ran = ran_fixture(CO2);
     let mut win = Window::over(open(&ran.dir));
     win.open_bar_tile();
-    let crumbs = "Protocol \u{b7} co2-per-capita \u{203a} co2_per_capita_change_pct";
+    let crumbs = "Protocol \u{b7} co2_per_capita \u{203a} co2_per_capita_change_pct";
     assert_eq!(win.app.title(), crumbs);
     assert!(win.texts.iter().any(|t| t == crumbs), "{:?}", win.texts);
     assert!(
@@ -1365,7 +1365,7 @@ fn a_failed_run_of_a_users_protocol_keeps_its_database_after_the_window_moves_on
         win.run(Vec::new());
     }
     win.settle();
-    let newest = brightfield_shell::run::records_newest_first(&ran.dir, CO2)
+    let newest = brightfield_shell::run::records_newest_first(&ran.dir, "co2_per_capita")
         .next()
         .expect("the failed run wrote a record");
     assert_ne!(

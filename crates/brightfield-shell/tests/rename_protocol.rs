@@ -707,7 +707,7 @@ fn relocate_moves_the_protocol_and_it_still_runs() {
     let new = elsewhere.join("relocated-2");
     assert_eq!(win.dir(), Some(new.clone()), "{}", win.said());
     assert!(!old.exists(), "the old folder is gone");
-    assert_eq!(manifest_name(&new), "relocated-2");
+    assert_eq!(manifest_name(&new), "relocated_2");
     assert!(database(&new).is_file(), "arc's database moved with it");
     win.run_and_succeed();
 }
@@ -962,7 +962,7 @@ fn a_name_holding_a_quote_keeps_its_saved_charts_reading() {
 
     let new = scratch().join("protocols").join("hugh's sales");
     assert_eq!(win.dir(), Some(new.clone()), "{}", win.said());
-    assert_eq!(manifest_name(&new), "hugh's sales");
+    assert_eq!(manifest_name(&new), "hugh_s_sales");
     let canonical = new.canonicalize().expect("the folder");
     for entry in std::fs::read_dir(new.join("dashboards"))
         .expect("the dashboards")
