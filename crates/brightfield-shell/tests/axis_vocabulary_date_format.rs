@@ -5,10 +5,11 @@
 //! date axis drew brightfield's own text whatever the spec said, so a chart brought
 //! from Mosaic's gallery read `2024-03-01` where the chart file asked for `Mar`.
 //!
-//! Two kinds of axis are a date axis here. A `TIMESTAMP` column takes a time scale,
-//! one tick per step. A `DATE` column takes a band, one tick per day, each spelled
-//! `YYYY-MM-DD` until a format says otherwise. Both are tested, since a format read
-//! on one and dropped on the other is the defect.
+//! Two kinds of axis are a date axis here. A `TIMESTAMP` column (or a `DATE`
+//! under dot, line or area) takes a time scale, ticking on UTC calendar
+//! intervals. A `DATE` column under a bar or cell takes a band, one tick per
+//! day, each spelled `YYYY-MM-DD` until a format says otherwise. Both are
+//! tested, since a format read on one and dropped on the other is the defect.
 //!
 //! Assertions read the TEXT that was PAINTED, decoded from the glyph runs on
 //! `Composed::scene`, which is what a viewer is shown, as
@@ -25,14 +26,14 @@ use brightfield_shell::pipeline::{Composed, LiveDashboard};
 // The fixtures
 // ---------------------------------------------------------------------------
 
-/// Three days a month apart, on a `DATE` column. `ATTRS` marks where the plot
-/// attributes go.
+/// Three days a month apart, on a `DATE` column drawn with `barY` (which keeps
+/// a band of days). `ATTRS` marks where the plot attributes go.
 const DAYS: &str = r#"
 data:
   days:
     query: "SELECT DATE '2024-03-01' AS day, 1 AS n UNION ALL SELECT DATE '2024-04-01', 2 UNION ALL SELECT DATE '2024-05-01', 3 ORDER BY day"
 plot:
-  - mark: dot
+  - mark: barY
     data: { from: days }
     x: day
     y: n
@@ -195,17 +196,12 @@ fn default_days() -> Vec<String> {
     strs(&["2024-03-01", "2024-04-01", "2024-05-01"])
 }
 
-/// The text a timestamp axis draws with no format: each tick's seconds since the
-/// epoch. 14:00 on 2024-03-01 is 1 709 301 600 seconds and the ticks are 100
-/// seconds apart, but a label is thirteen characters wide and seven of them do not
-/// fit the 600 pixels, so the axis draws every other one: 14:00:00, 14:03:20,
-/// 14:06:40 and 14:10:00. (Under a format the labels are short and all seven fit.)
+/// The text a timestamp axis draws with no format: UTC minute ticks across the
+/// ten-minute span from 14:00 to 14:10.
 fn default_clock() -> Vec<String> {
     strs(&[
-        "1709301600.0s",
-        "1709301800.0s",
-        "1709302000.0s",
-        "1709302200.0s",
+        "14:00", "14:01", "14:02", "14:03", "14:04", "14:05", "14:06", "14:07", "14:08", "14:09",
+        "14:10",
     ])
 }
 
@@ -244,7 +240,9 @@ fn a_date_format_prints_each_day_of_a_date_axis_as_d3_time_format_does() {
 /// axis formats that axis, and leaves x alone.
 #[test]
 fn a_date_format_follows_the_key_of_the_axis_the_dates_are_on() {
-    let spec = DAYS.replace("    x: day\n    y: n\n", "    x: n\n    y: day\n");
+    let spec = DAYS
+        .replace("  - mark: barY\n", "  - mark: barX\n")
+        .replace("    x: day\n    y: n\n", "    x: n\n    y: day\n");
     let composed = compose(&spec, "yTickFormat: '%b'");
     let mut y = painted_y(&composed);
     y.sort();
@@ -258,23 +256,49 @@ fn a_date_format_follows_the_key_of_the_axis_the_dates_are_on() {
 // ---------------------------------------------------------------------------
 
 /// **On a timestamp axis, `%H:%M` prints the tick at five past two in the
-/// afternoon as `14:05`.** The ticks step every 100 seconds, from 14:00:00, so the
-/// text is those instants read in UTC and the tick at 14:05:00 is among them.
+/// afternoon as `14:05`, and `%H:%M:%S` prints its seconds.** The ticks step on
+/// UTC minute boundaries from 14:00 to 14:10, so `14:05` is among them.
 #[test]
 fn a_date_format_prints_each_tick_of_a_timestamp_axis_in_utc() {
     let asked = clock("xTickFormat: '%H:%M'");
-    assert_eq!(
-        painted_x(&asked),
-        strs(&["14:00", "14:01", "14:03", "14:05", "14:06", "14:08", "14:10"]),
-        "14:00:00, 14:01:40, 14:03:20, 14:05:00, 14:06:40, 14:08:20 and 14:10:00"
-    );
+    assert_eq!(painted_x(&asked), default_clock());
     assert!(said(&asked).is_empty(), "{:?}", said(&asked));
     assert_eq!(painted_y(&asked), painted_y(&clock("")));
 
+    let with_seconds = painted_x(&clock("xTickFormat: '%H:%M:%S'"));
+    assert!(
+        with_seconds
+            .iter()
+            .any(|t| t == "14:05:00" || t == "14:00:00"),
+        "the seconds are in the instant the tick stands at: {with_seconds:?}"
+    );
+    assert_ne!(with_seconds, default_clock());
+}
+
+/// A `DATE` column under a line draws on a time scale with readable calendar
+/// ticks by default, and formats them when `xTickFormat` is written.
+#[test]
+fn a_line_over_dates_prints_calendar_ticks_and_follows_x_tick_format() {
+    let spec = r#"
+data:
+  days:
+    query: "SELECT DATE '2024-01-01' AS day, 1 AS n UNION ALL SELECT DATE '2024-12-31', 2"
+plot:
+  - mark: lineY
+    data: { from: days }
+    x: day
+    y: n
+width: 600
+height: 300
+ATTRS
+"#;
     assert_eq!(
-        painted_x(&clock("xTickFormat: '%H:%M:%S'"))[1],
-        "14:01:40",
-        "the seconds are in the instant the tick stands at"
+        painted_x(&compose(spec, "")),
+        strs(&["Jan 2024", "Apr 2024", "Jul 2024", "Oct 2024"])
+    );
+    assert_eq!(
+        painted_x(&compose(spec, "xTickFormat: '%b'")),
+        strs(&["Jan", "Apr", "Jul", "Oct"])
     );
 }
 

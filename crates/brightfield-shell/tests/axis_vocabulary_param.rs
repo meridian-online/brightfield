@@ -165,8 +165,8 @@ const CASES: [Case; 18] = [
         label: "xTickFormat on a date axis",
         x: "day",
         y: "b",
-        literal: "xTickFormat: \"%b %Y\"\n",
-        params: "params:\n  f: \"%b %Y\"\n",
+        literal: "xTickFormat: \"%Y-%m-%d\"\n",
+        params: "params:\n  f: \"%Y-%m-%d\"\n",
         through: "xTickFormat: $f\n",
     },
     Case {

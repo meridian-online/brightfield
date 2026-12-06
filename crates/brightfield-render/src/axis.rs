@@ -3,7 +3,9 @@
 //! Tick computation is a pure function: `compute_ticks(scale, target_count) ->
 //! Vec<Tick>`. The scene builder draws ticks as lines and labels as text.
 
-use brightfield_spec::date_format::{iso_date_micros, DateFormat};
+use brightfield_spec::date_format::{
+    civil_from_days, days_from_civil, iso_date_micros, DateFormat, DAY_US,
+};
 use brightfield_spec::layout::AxisFormat;
 use brightfield_spec::number_format::{NumberFormat, TickFormat};
 use kurbo::{Affine, Line, Point, Rect};
@@ -236,13 +238,14 @@ impl AxisKind {
 /// The kind of axis a scale draws, or `None` for a colour ramp, which draws no
 /// positional axis.
 ///
-/// A `DATE` column takes a band scale whose categories are its days spelled
-/// `YYYY-MM-DD`, and this build has no other record of that: a band is a date
-/// axis when each of its categories is such a day and a band of names when one
-/// is not, as `a_format_crosses_an_axis_of_the_other_kind_and_no_other` holds, so
-/// a text column of ISO dates reads as a date axis too. Likewise a band of
-/// whole numbers, each spelled the way an integer prints, is a number axis for
-/// its text, as `whole_number_band_is_a_number_axis` holds: it takes a number
+/// A `DATE` column under a bar or cell takes a band scale whose categories are
+/// its days spelled `YYYY-MM-DD`, while a `DATE` under dot, line or area and a
+/// `TIMESTAMP` take a [`Scale::Time`]. A band is a date axis when each of its
+/// categories is such a day and a band of names when one is not, as
+/// `a_format_crosses_an_axis_of_the_other_kind_and_no_other` holds, so a text
+/// column of ISO dates reads as a date axis too. Likewise a band of whole
+/// numbers, each spelled the way an integer prints, is a number axis for its
+/// text, as `whole_number_band_is_a_number_axis` holds: it takes a number
 /// format, and the order of its categories is untouched.
 #[must_use]
 pub fn axis_kind(scale: &Scale) -> Option<AxisKind> {
@@ -372,8 +375,8 @@ pub fn tick_format_crosses_axis(scale: &Scale, format: &AxisFormat) -> bool {
 /// sets the text of a date axis, a timestamp's ticks or a date column's days,
 /// printed in UTC. A format of the other kind, a band of names, and `None` draw
 /// the text an axis drew before a format could be asked for. The tick POSITIONS
-/// never follow a format: a timestamp axis still steps in 1, 2 or 5 times a power
-/// of ten microseconds and a date column still has a tick per day.
+/// never follow a format: a time axis steps on UTC calendar intervals and a
+/// banded date column still has a tick per day.
 pub fn compute_ticks_formatted(
     scale: &Scale,
     target_count: usize,
@@ -635,6 +638,172 @@ fn compute_band_ticks(
         .collect()
 }
 
+const US_PER_SEC: i64 = 1_000_000;
+const US_PER_MIN: i64 = 60 * US_PER_SEC;
+const US_PER_HOUR: i64 = 60 * US_PER_MIN;
+const US_PER_WEEK: i64 = 7 * DAY_US;
+/// 1970-01-04 00:00:00 UTC was Sunday, the day UTC weekly ticks align to.
+const SUNDAY_EPOCH_US: i64 = 3 * DAY_US;
+
+/// Calendar-aligned UTC interval for [`compute_time_ticks`].
+#[derive(Debug, Clone, Copy)]
+enum TimeStep {
+    Fixed(i64),
+    Weeks(i64),
+    Months(i64),
+    Years(i64),
+}
+
+/// UTC tick intervals, sorted by duration, matching d3-time's UTC tick ladder.
+const TIME_STEPS: [(i64, TimeStep); 18] = [
+    (US_PER_SEC, TimeStep::Fixed(US_PER_SEC)),
+    (5 * US_PER_SEC, TimeStep::Fixed(5 * US_PER_SEC)),
+    (15 * US_PER_SEC, TimeStep::Fixed(15 * US_PER_SEC)),
+    (30 * US_PER_SEC, TimeStep::Fixed(30 * US_PER_SEC)),
+    (US_PER_MIN, TimeStep::Fixed(US_PER_MIN)),
+    (5 * US_PER_MIN, TimeStep::Fixed(5 * US_PER_MIN)),
+    (15 * US_PER_MIN, TimeStep::Fixed(15 * US_PER_MIN)),
+    (30 * US_PER_MIN, TimeStep::Fixed(30 * US_PER_MIN)),
+    (US_PER_HOUR, TimeStep::Fixed(US_PER_HOUR)),
+    (3 * US_PER_HOUR, TimeStep::Fixed(3 * US_PER_HOUR)),
+    (6 * US_PER_HOUR, TimeStep::Fixed(6 * US_PER_HOUR)),
+    (12 * US_PER_HOUR, TimeStep::Fixed(12 * US_PER_HOUR)),
+    (DAY_US, TimeStep::Fixed(DAY_US)),
+    (2 * DAY_US, TimeStep::Fixed(2 * DAY_US)),
+    (US_PER_WEEK, TimeStep::Weeks(1)),
+    (30 * DAY_US, TimeStep::Months(1)),
+    (90 * DAY_US, TimeStep::Months(3)),
+    (365 * DAY_US, TimeStep::Years(1)),
+];
+
+fn choose_time_step(span_us: f64, target_count: usize) -> TimeStep {
+    let target = span_us / target_count as f64;
+    if target < US_PER_SEC as f64 {
+        let step = (nice_step(span_us, target_count).round() as i64).max(1);
+        return TimeStep::Fixed(step);
+    }
+    if target >= (365 * DAY_US) as f64 {
+        let span_years = span_us / (365.25 * DAY_US as f64);
+        let years = (nice_step(span_years, target_count).round() as i64).max(1);
+        return TimeStep::Years(years);
+    }
+    let idx = TIME_STEPS.partition_point(|&(dur, _)| (dur as f64) < target);
+    if idx == 0 {
+        return TIME_STEPS[0].1;
+    }
+    let (lo_dur, lo_step) = TIME_STEPS[idx - 1];
+    let (hi_dur, hi_step) = TIME_STEPS[idx];
+    if target / (lo_dur as f64) < (hi_dur as f64) / target {
+        lo_step
+    } else {
+        hi_step
+    }
+}
+
+fn time_tick_values(domain_min_us: i64, domain_max_us: i64, step: TimeStep) -> Vec<i64> {
+    let mut values = Vec::new();
+    match step {
+        TimeStep::Fixed(step) => {
+            let step_128 = i128::from(step);
+            let min_128 = i128::from(domain_min_us);
+            let max_128 = i128::from(domain_max_us);
+            let rem = min_128.rem_euclid(step_128);
+            let mut v = if rem == 0 {
+                min_128
+            } else {
+                min_128 + (step_128 - rem)
+            };
+            while v <= max_128 {
+                if let Ok(us) = i64::try_from(v) {
+                    values.push(us);
+                }
+                v += step_128;
+            }
+        }
+        TimeStep::Weeks(n) => {
+            let step_128 = i128::from(n) * i128::from(US_PER_WEEK);
+            let anchor = i128::from(SUNDAY_EPOCH_US);
+            let min_128 = i128::from(domain_min_us);
+            let max_128 = i128::from(domain_max_us);
+            let rem = (min_128 - anchor).rem_euclid(step_128);
+            let mut v = if rem == 0 {
+                min_128
+            } else {
+                min_128 + (step_128 - rem)
+            };
+            while v <= max_128 {
+                if let Ok(us) = i64::try_from(v) {
+                    values.push(us);
+                }
+                v += step_128;
+            }
+        }
+        TimeStep::Months(step) => {
+            let (y0, m0, _) = civil_from_days(domain_min_us.div_euclid(DAY_US));
+            let start_month = y0 * 12 + (m0 - 1);
+            let rem = start_month.rem_euclid(step);
+            let mut m = if rem == 0 {
+                start_month
+            } else {
+                start_month + (step - rem)
+            };
+            loop {
+                let year = m.div_euclid(12);
+                let month = m.rem_euclid(12) + 1;
+                let Some(us) = days_from_civil(year, month, 1).checked_mul(DAY_US) else {
+                    break;
+                };
+                if us > domain_max_us {
+                    break;
+                }
+                if us >= domain_min_us {
+                    values.push(us);
+                }
+                let Some(next) = m.checked_add(step) else {
+                    break;
+                };
+                m = next;
+            }
+        }
+        TimeStep::Years(step) => {
+            let (y0, _, _) = civil_from_days(domain_min_us.div_euclid(DAY_US));
+            let rem = y0.rem_euclid(step);
+            let mut y = if rem == 0 { y0 } else { y0 + (step - rem) };
+            while let Some(us) = days_from_civil(y, 1, 1).checked_mul(DAY_US) {
+                if us > domain_max_us {
+                    break;
+                }
+                if us >= domain_min_us {
+                    values.push(us);
+                }
+                let Some(next) = y.checked_add(step) else {
+                    break;
+                };
+                y = next;
+            }
+        }
+    }
+    values
+}
+
+fn default_time_format(step: TimeStep, domain_min_us: i64, domain_max_us: i64) -> &'static str {
+    match step {
+        TimeStep::Years(_) => "%Y",
+        TimeStep::Months(_) => "%b %Y",
+        TimeStep::Weeks(_) => "%Y-%m-%d",
+        TimeStep::Fixed(s) if s >= DAY_US => "%Y-%m-%d",
+        TimeStep::Fixed(s) if s >= US_PER_MIN => {
+            if domain_min_us.div_euclid(DAY_US) == domain_max_us.div_euclid(DAY_US) {
+                "%H:%M"
+            } else {
+                "%b %-d %H:%M"
+            }
+        }
+        TimeStep::Fixed(s) if s >= US_PER_SEC => "%H:%M:%S",
+        TimeStep::Fixed(_) => "%H:%M:%S.%L",
+    }
+}
+
 fn compute_time_ticks(
     domain_min_us: i64,
     domain_max_us: i64,
@@ -643,33 +812,30 @@ fn compute_time_ticks(
     target_count: usize,
     date: Option<&DateFormat>,
 ) -> Vec<Tick> {
-    let span_us = (domain_max_us - domain_min_us) as f64;
-    if span_us.abs() < f64::EPSILON || target_count == 0 {
+    if domain_max_us <= domain_min_us || target_count == 0 {
         return vec![];
     }
+    let span_us = (i128::from(domain_max_us) - i128::from(domain_min_us)) as f64;
+    let step = choose_time_step(span_us, target_count);
+    let values = time_tick_values(domain_min_us, domain_max_us, step);
+    let fallback = (date.is_none()).then(|| {
+        DateFormat::parse(default_time_format(step, domain_min_us, domain_max_us))
+            .expect("built-in default time format parses")
+    });
+    let formatter = date.or(fallback.as_ref()).expect("a time formatter");
 
-    let step_us = nice_step(span_us, target_count);
-    let first = ((domain_min_us as f64 / step_us).ceil() * step_us) as i64;
-
-    let mut ticks = Vec::new();
-    let mut value_us = first;
-    while value_us <= domain_max_us {
-        let t = (value_us - domain_min_us) as f64 / span_us;
-        let position = range_start + t * (range_end - range_start);
-        // A plot's date format prints the instant; with none, seconds since the
-        // epoch, which is all a timestamp axis drew before a format could be asked.
-        let label = date.map_or_else(
-            || format!("{:.1}s", value_us as f64 / 1_000_000.0),
-            |format| format.format(value_us),
-        );
-        ticks.push(Tick {
-            value: value_us as f64,
-            label,
-            position,
-        });
-        value_us += step_us as i64;
-    }
-    ticks
+    values
+        .into_iter()
+        .map(|value_us| {
+            let t = (i128::from(value_us) - i128::from(domain_min_us)) as f64 / span_us;
+            let position = range_start + t * (range_end - range_start);
+            Tick {
+                value: value_us as f64,
+                label: formatter.format(value_us),
+                position,
+            }
+        })
+        .collect()
 }
 
 /// Compute a "nice" step size for tick spacing.
@@ -2004,11 +2170,65 @@ mod tests {
             assert!(tick.position >= 40.0 - 0.1);
             assert!(tick.position <= 600.0 + 0.1);
             assert!(
-                tick.label.contains('s'),
-                "time tick label should contain 's': {}",
+                tick.label.starts_with("00:00:0"),
+                "sub-second time tick label should format as UTC clock: {}",
                 tick.label
             );
         }
+    }
+
+    #[test]
+    fn time_scale_ticks_align_to_calendar_days_months_and_years() {
+        let day = |y: i64, m: i64, d: i64| days_from_civil(y, m, d) * DAY_US;
+
+        // 5-day weekday range: ticks land on every calendar day including weekend.
+        let daily = Scale::Time {
+            domain_min_us: day(2024, 1, 4),
+            domain_max_us: day(2024, 1, 9),
+            range_start: 0.0,
+            range_end: 500.0,
+        };
+        let labels: Vec<String> = compute_ticks(&daily, 5)
+            .into_iter()
+            .map(|t| t.label)
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "2024-01-04",
+                "2024-01-05",
+                "2024-01-06",
+                "2024-01-07",
+                "2024-01-08",
+                "2024-01-09"
+            ]
+        );
+
+        // 1-year range: quarterly 1st-of-month ticks formatted as `%b %Y`.
+        let yearly_quarters = Scale::Time {
+            domain_min_us: day(2024, 1, 1),
+            domain_max_us: day(2024, 12, 31),
+            range_start: 0.0,
+            range_end: 500.0,
+        };
+        let labels: Vec<String> = compute_ticks(&yearly_quarters, 5)
+            .into_iter()
+            .map(|t| t.label)
+            .collect();
+        assert_eq!(labels, vec!["Jan 2024", "Apr 2024", "Jul 2024", "Oct 2024"]);
+
+        // 5-year range: annual Jan-1 ticks formatted as `%Y`.
+        let multi_year = Scale::Time {
+            domain_min_us: day(2020, 1, 1),
+            domain_max_us: day(2025, 1, 1),
+            range_start: 0.0,
+            range_end: 500.0,
+        };
+        let labels: Vec<String> = compute_ticks(&multi_year, 5)
+            .into_iter()
+            .map(|t| t.label)
+            .collect();
+        assert_eq!(labels, vec!["2020", "2021", "2022", "2023", "2024", "2025"]);
     }
 
     /// True if any glyph run in the scene carries a quarter-turn (±90°) rotation

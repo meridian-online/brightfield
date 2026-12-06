@@ -591,6 +591,20 @@ pub(crate) fn array_as_f64(col: &dyn Array) -> Option<Vec<Option<f64>>> {
         DataType::UInt32 => cast_numeric!(UInt32Array),
         DataType::UInt16 => cast_numeric!(UInt16Array),
         DataType::UInt8 => cast_numeric!(UInt8Array),
+        DataType::Date32 => {
+            let arr = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
+            Some(
+                (0..arr.len())
+                    .map(|i| {
+                        if arr.is_null(i) {
+                            None
+                        } else {
+                            crate::scale::date32_to_micros(arr.value(i)).map(|us| us as f64)
+                        }
+                    })
+                    .collect(),
+            )
+        }
         DataType::Timestamp(TimeUnit::Microsecond, _) => cast_numeric!(TimestampMicrosecondArray),
         _ => None,
     }
@@ -1767,8 +1781,9 @@ impl MarkRenderer for LineRenderer {
             None => return,
         };
 
-        // A position is a number on a continuous scale and a category on a
-        // band one — a `DATE` axis is a band of days, read by its ISO spelling.
+        // A position is a number (or microsecond instant) on a continuous or
+        // time scale, and a category on a band one (for example when a line
+        // shares a `DATE` or category band with a bar).
         let (x_f64, x_str) = (
             column_as_f64(batch, x_col),
             position_keys(batch, x_col, x_scale),
@@ -1919,6 +1934,10 @@ impl MarkRenderer for AreaRenderer {
             Some(s) => s,
             None => return,
         };
+
+        if matches!(x_scale, Scale::Band { .. }) || matches!(y_scale, Scale::Band { .. }) {
+            return;
+        }
 
         let (x_vals, y_vals) = match (column_as_f64(batch, x_col), column_as_f64(batch, y_col)) {
             (Some(x), Some(y)) => (x, y),
@@ -7132,15 +7151,26 @@ mod tests {
         cm.insert(Channel::X, "x".to_string());
         cm.insert(Channel::Y, "y".to_string());
 
-        // The band's categories, so the axis, run in ascending date order.
+        // A non-banding mark over `DATE` infers a time scale spanning min..max.
         let scales = infer_scales(&shuffled, &cm, (40.0, 600.0), (450.0, 20.0));
-        let Some(Scale::Band { categories, .. }) = scales.get(Channel::X) else {
-            panic!("a DATE axis is a band");
+        let Some(Scale::Time {
+            domain_min_us,
+            domain_max_us,
+            ..
+        }) = scales.get(Channel::X)
+        else {
+            panic!(
+                "a line over DATE takes a time scale, got {:?}",
+                scales.get(Channel::X)
+            );
         };
-        let mut ascending = categories.clone();
-        ascending.sort();
-        assert_eq!(categories, &ascending);
-        assert_eq!(categories.first().map(String::as_str), Some("2022-01-08"));
+        assert_eq!(
+            (*domain_min_us, *domain_max_us),
+            (
+                crate::scale::date32_to_micros(19000).unwrap(),
+                crate::scale::date32_to_micros(19060).unwrap(),
+            )
+        );
 
         // And both line kinds draw the shuffled rows exactly as the ordered ones.
         let registry = default_renderers();
@@ -7155,6 +7185,127 @@ mod tests {
             assert!(!a.is_empty(), "{kind:?} draws on a date axis");
             assert_eq!(a, b, "{kind:?} must not depend on row order");
         }
+    }
+
+    #[test]
+    fn line_and_area_space_irregular_dates_by_real_calendar_intervals() {
+        use arrow::array::Date32Array;
+        // Gaps of 1 day, 3 days (weekend), 1 day: total span = 5 days, matching
+        // numeric positions [0, 1, 4, 5] and differing from even spacing [0, 1, 2, 3].
+        let days = vec![19_726, 19_727, 19_730, 19_731];
+        let values = vec![10.0, 20.0, 30.0, 40.0];
+        let date_batch = RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("d", DataType::Date32, false),
+                Field::new("v", DataType::Float64, false),
+            ])),
+            vec![
+                Arc::new(Date32Array::from(days)),
+                Arc::new(Float64Array::from(values.clone())),
+            ],
+        )
+        .unwrap();
+        let make_num_batch = |xs: Vec<f64>| {
+            RecordBatch::try_new(
+                Arc::new(Schema::new(vec![
+                    Field::new("d", DataType::Float64, false),
+                    Field::new("v", DataType::Float64, false),
+                ])),
+                vec![
+                    Arc::new(Float64Array::from(xs)),
+                    Arc::new(Float64Array::from(values.clone())),
+                ],
+            )
+            .unwrap()
+        };
+        let proportional = make_num_batch(vec![0.0, 1.0, 4.0, 5.0]);
+        let even = make_num_batch(vec![0.0, 1.0, 2.0, 3.0]);
+
+        let mut cm_y = ChannelMap::new();
+        cm_y.insert(Channel::X, "d".to_string());
+        cm_y.insert(Channel::Y, "v".to_string());
+        let scales_y = infer_scales(&date_batch, &cm_y, (0.0, 500.0), (200.0, 0.0));
+        assert!(matches!(scales_y.get(Channel::X), Some(Scale::Time { .. })));
+
+        let draw = |renderer: &dyn MarkRenderer, batch: &RecordBatch, cm: &ChannelMap, xr, yr| {
+            let scales = infer_scales(batch, cm, xr, yr);
+            let mut scene = Scene::new();
+            renderer.render(&mut scene, batch, cm, &scales, None);
+            (
+                count_scene_paths(&scene),
+                scene.encoding().path_data.clone(),
+            )
+        };
+
+        // lineY and areaY draw the exact same paths as [0, 1, 4, 5], not [0, 1, 2, 3].
+        let line_y = LineRenderer {
+            axis: LineAxis::Y,
+            scheme: Default::default(),
+        };
+        let (n, got) = draw(&line_y, &date_batch, &cm_y, (0.0, 500.0), (200.0, 0.0));
+        assert_eq!(n, 3);
+        assert_eq!(
+            got,
+            draw(&line_y, &proportional, &cm_y, (0.0, 500.0), (200.0, 0.0)).1
+        );
+        assert_ne!(
+            got,
+            draw(&line_y, &even, &cm_y, (0.0, 500.0), (200.0, 0.0)).1
+        );
+
+        let area_y = AreaRenderer { axis: AreaAxis::Y };
+        let (n, got) = draw(&area_y, &date_batch, &cm_y, (0.0, 500.0), (200.0, 0.0));
+        assert_eq!(n, 1);
+        assert_eq!(
+            got,
+            draw(&area_y, &proportional, &cm_y, (0.0, 500.0), (200.0, 0.0)).1
+        );
+        assert_ne!(
+            got,
+            draw(&area_y, &even, &cm_y, (0.0, 500.0), (200.0, 0.0)).1
+        );
+
+        // Horizontal counterparts (lineX / areaX) space y by real day intervals too.
+        let mut cm_x = ChannelMap::new();
+        cm_x.insert(Channel::X, "v".to_string());
+        cm_x.insert(Channel::Y, "d".to_string());
+        let scales_x = infer_scales(&date_batch, &cm_x, (0.0, 200.0), (500.0, 0.0));
+        assert!(matches!(scales_x.get(Channel::Y), Some(Scale::Time { .. })));
+
+        let line_x = LineRenderer {
+            axis: LineAxis::X,
+            scheme: Default::default(),
+        };
+        let (n, got) = draw(&line_x, &date_batch, &cm_x, (0.0, 200.0), (500.0, 0.0));
+        assert_eq!(n, 3);
+        assert_eq!(
+            got,
+            draw(&line_x, &proportional, &cm_x, (0.0, 200.0), (500.0, 0.0)).1
+        );
+
+        let area_x = AreaRenderer { axis: AreaAxis::X };
+        let (n, got) = draw(&area_x, &date_batch, &cm_x, (0.0, 200.0), (500.0, 0.0));
+        assert_eq!(n, 1);
+        assert_eq!(
+            got,
+            draw(&area_x, &proportional, &cm_x, (0.0, 200.0), (500.0, 0.0)).1
+        );
+        assert_ne!(
+            got,
+            draw(&area_x, &even, &cm_x, (0.0, 200.0), (500.0, 0.0)).1
+        );
+
+        // An area given a Band scale (e.g. shared with a bar) draws nothing.
+        let mut band_cm = cm_y.clone();
+        band_cm.set_wants_band(Channel::X);
+        let band_scales = infer_scales(&date_batch, &band_cm, (0.0, 500.0), (200.0, 0.0));
+        assert!(matches!(
+            band_scales.get(Channel::X),
+            Some(Scale::Band { .. })
+        ));
+        let mut blank_area = Scene::new();
+        area_y.render(&mut blank_area, &date_batch, &cm_y, &band_scales, None);
+        assert_eq!(count_scene_paths(&blank_area), 0);
     }
 
     // --- mark breadth: areaY ---

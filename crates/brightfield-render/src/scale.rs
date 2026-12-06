@@ -56,6 +56,12 @@ pub fn order_categories(categories: &mut [String]) {
     categories.sort_unstable();
 }
 
+/// The microsecond UTC instant a `Date32` day count begins at, or `None` if
+/// multiplying by [`brightfield_spec::date_format::DAY_US`] overflows `i64`.
+pub(crate) fn date32_to_micros(days: i32) -> Option<i64> {
+    i64::from(days).checked_mul(brightfield_spec::date_format::DAY_US)
+}
+
 /// The ISO spellings of a set of day numbers, in time order.
 ///
 /// The order a `DATE` band lays its days out in: by day number, so it holds for
@@ -3247,9 +3253,10 @@ pub fn positional_axis_class(
     };
     let mut saw_continuous = false;
     let mut saw_band = false;
-    // A number column on an axis a bar or a cell bands is a band, as
-    // `infer_scales_multi_in` draws it.
-    let numbers_band = entries.iter().any(|(_, cm)| cm.wants_band(axis));
+    // A date or number column on an axis a bar or a cell bands is a band, as
+    // `infer_scales_multi_in` draws it; otherwise a date runs continuous on a
+    // time scale, as a timestamp does.
+    let wants_band = entries.iter().any(|(_, cm)| cm.wants_band(axis));
     for (batch, cm) in entries {
         for ch in family {
             let Some(col_name) = cm.get(*ch) else {
@@ -3259,10 +3266,8 @@ pub fn positional_axis_class(
                 continue;
             };
             match batch.column(idx).data_type() {
-                // `Date32` bands rather than running continuous: see the
-                // `Date32` arm of `infer_column_scale` for why a day is a
-                // category and a timestamp is not.
-                DataType::Utf8 | DataType::Date32 | DataType::Boolean => saw_band = true,
+                DataType::Utf8 | DataType::Boolean => saw_band = true,
+                DataType::Date32 if wants_band && *ch == axis => saw_band = true,
                 DataType::Float64
                 | DataType::Float32
                 | DataType::Decimal128(..)
@@ -3274,7 +3279,7 @@ pub fn positional_axis_class(
                 | DataType::UInt32
                 | DataType::UInt16
                 | DataType::UInt8
-                    if numbers_band && *ch == axis =>
+                    if wants_band && *ch == axis =>
                 {
                     saw_band = true;
                 }
@@ -3283,6 +3288,7 @@ pub fn positional_axis_class(
                 | DataType::Int64
                 | DataType::Int32
                 | DataType::Int16
+                | DataType::Date32
                 | DataType::Timestamp(TimeUnit::Microsecond, _) => saw_continuous = true,
                 _ => {}
             }
@@ -3371,15 +3377,16 @@ pub(crate) fn decimal_twin_batch() -> RecordBatch {
     .unwrap()
 }
 
-/// [`infer_column_scale`], or, when `band` is set and the column holds
-/// numbers, a band over its distinct values in ascending order.
+/// [`infer_column_scale`], or, when `band` is set and the column holds dates
+/// or numbers, a band over its distinct values in ascending order.
 ///
 /// `band` is [`ChannelMap::wants_band`]: a bar's band axis or a cell's axes,
-/// where Observable Plot takes a number column's values as ordinal categories
-/// rather than as positions on a line. Each category is named as
-/// `crate::mark::column_as_labels` writes the number, so `3` and not `3.0`,
-/// and the marks look their rows up by the same spelling. A timestamp is not a
-/// number here and keeps its time scale.
+/// where Observable Plot takes a date or number column's values as ordinal
+/// categories rather than as positions on a continuous axis. A date band is
+/// sorted by day number and named by its ISO spelling; each number category is
+/// named as `crate::mark::column_as_labels` writes the number, so `3` and not
+/// `3.0`, and the marks look their rows up by the same spelling. A timestamp
+/// keeps its time scale.
 fn infer_channel_scale(
     col: &dyn Array,
     range_start: f64,
@@ -3389,6 +3396,18 @@ fn infer_channel_scale(
     band: bool,
 ) -> Option<Scale> {
     if band && !matches!(col.data_type(), DataType::Timestamp(..)) {
+        if let DataType::Date32 = col.data_type() {
+            let arr = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
+            // Sorted by day number rather than by spelling: an ISO string
+            // sorts in time order only for years 0000 to 9999.
+            let categories = sorted_day_categories(arr.iter().flatten().collect());
+            return Some(Scale::Band {
+                categories,
+                range_start,
+                range_end,
+                padding: 0.1,
+            });
+        }
         let numbers = number_categories(col);
         if !numbers.is_empty() {
             return Some(Scale::Band {
@@ -3405,7 +3424,7 @@ fn infer_channel_scale(
 /// Each finite number in `col` with its label, or nothing for a column that
 /// holds no numbers (strings, days, timestamps).
 fn number_categories(col: &dyn Array) -> Vec<(f64, String)> {
-    if matches!(col.data_type(), DataType::Timestamp(..)) {
+    if matches!(col.data_type(), DataType::Timestamp(..) | DataType::Date32) {
         return Vec::new();
     }
     let (Some(values), Some(labels)) = (
@@ -3565,24 +3584,35 @@ fn infer_column_scale(
                 range_end,
             })
         }
-        // A day is a discrete thing to count rows in, so a `DATE` column takes
-        // a band and NOT the `Scale::Time` a timestamp takes. Each day is one
-        // category, named by its ISO spelling and laid out in time order.
-        //
-        // A value with no calendar date behind it is skipped rather than
-        // failing the whole scale: one unrepresentable row would otherwise
-        // leave the plot with no band scale at all, which is a blank picture
-        // instead of a picture missing a bar.
+        // A `DATE` column draws on a continuous time scale under dot, line,
+        // area and other non-banding marks, as a `TIMESTAMP` does and as Mosaic
+        // and Plot draw it: each day sits at its UTC midnight in microseconds
+        // so irregular dates keep their real intervals. Bars and cells keep a
+        // band of days through [`infer_channel_scale`].
         DataType::Date32 => {
             let arr = col.as_any().downcast_ref::<arrow::array::Date32Array>()?;
-            // Sorted by day number rather than by spelling: an ISO string
-            // sorts in time order only for years 0000 to 9999.
-            let categories = sorted_day_categories(arr.iter().flatten().collect());
-            Some(Scale::Band {
-                categories,
+            let (mut min, mut max) = (i64::MAX, i64::MIN);
+            for i in 0..arr.len() {
+                if !arr.is_null(i) {
+                    let Some(v) = date32_to_micros(arr.value(i)) else {
+                        continue;
+                    };
+                    if v < min {
+                        min = v;
+                    }
+                    if v > max {
+                        max = v;
+                    }
+                }
+            }
+            if min == i64::MAX {
+                return None;
+            }
+            Some(Scale::Time {
+                domain_min_us: min,
+                domain_max_us: max,
                 range_start,
                 range_end,
-                padding: 0.1,
             })
         }
         DataType::Utf8 => {
@@ -3860,16 +3890,76 @@ mod tests {
 
     #[test]
     fn two_layers_on_one_date_axis_merge_in_time_order() {
-        // Overlapping, offset ranges: appending the unseen days would give
-        // 19031, 19060, 19000, 19090.
+        // Overlapping, offset ranges on a banded date axis (bar/cell):
+        // appending the unseen days would give 19031, 19060, 19000, 19090.
         let a = date_batch(vec![19060, 19031]);
         let b = date_batch(vec![19090, 19000, 19031]);
         let mut cm = ChannelMap::new();
         cm.insert(Channel::X, "d".to_string());
         cm.insert(Channel::Y, "v".to_string());
+        cm.set_wants_band(Channel::X);
         let scales = infer_scales_multi(&[(&a, &cm), (&b, &cm)], (0.0, 100.0), (0.0, 100.0));
         let Some(Scale::Band { categories, .. }) = scales.get(Channel::X) else {
-            panic!("a DATE axis is a band");
+            panic!("a banded DATE axis is a band");
+        };
+        assert_eq!(
+            categories,
+            &["2022-01-08", "2022-02-08", "2022-03-09", "2022-04-08"]
+        );
+    }
+
+    #[test]
+    fn a_date_column_without_wants_band_infers_a_time_scale_and_unions_across_layers() {
+        let a = date_batch(vec![19060, 19031]);
+        let b = date_batch(vec![19090, 19000]);
+        let mut cm = ChannelMap::new();
+        cm.insert(Channel::X, "d".to_string());
+        cm.insert(Channel::Y, "v".to_string());
+
+        let single = infer_scales(&a, &cm, (0.0, 100.0), (0.0, 100.0));
+        assert!(
+            matches!(
+                single.get(Channel::X),
+                Some(Scale::Time {
+                    domain_min_us,
+                    domain_max_us,
+                    ..
+                }) if *domain_min_us == date32_to_micros(19031).unwrap()
+                    && *domain_max_us == date32_to_micros(19060).unwrap()
+            ),
+            "got {:?}",
+            single.get(Channel::X)
+        );
+        assert_eq!(
+            positional_axis_class(&[(&a, &cm)], Channel::X),
+            Some(AxisClass::Continuous)
+        );
+
+        let multi = infer_scales_multi(&[(&a, &cm), (&b, &cm)], (0.0, 100.0), (0.0, 100.0));
+        assert!(
+            matches!(
+                multi.get(Channel::X),
+                Some(Scale::Time {
+                    domain_min_us,
+                    domain_max_us,
+                    ..
+                }) if *domain_min_us == date32_to_micros(19000).unwrap()
+                    && *domain_max_us == date32_to_micros(19090).unwrap()
+            ),
+            "got {:?}",
+            multi.get(Channel::X)
+        );
+
+        // Beside a banding mark (bar/cell), the shared axis stays a band in time order.
+        let mut bar_cm = cm.clone();
+        bar_cm.set_wants_band(Channel::X);
+        assert_eq!(
+            positional_axis_class(&[(&a, &bar_cm), (&b, &cm)], Channel::X),
+            Some(AxisClass::Band)
+        );
+        let shared = infer_scales_multi(&[(&a, &bar_cm), (&b, &cm)], (0.0, 100.0), (0.0, 100.0));
+        let Some(Scale::Band { categories, .. }) = shared.get(Channel::X) else {
+            panic!("a bar beside a line keeps x a band");
         };
         assert_eq!(
             categories,
@@ -3987,9 +4077,10 @@ mod tests {
         let a = date_batch(vec![2_932_897, -740_000, 19_000, -745_000, -719_000]);
         let mut cm = ChannelMap::new();
         cm.insert(Channel::X, "d".to_string());
+        cm.set_wants_band(Channel::X);
         let scales = infer_scales(&a, &cm, (0.0, 100.0), (0.0, 100.0));
         let Some(Scale::Band { categories, .. }) = scales.get(Channel::X) else {
-            panic!("a DATE axis is a band");
+            panic!("a banded DATE axis is a band");
         };
         assert_eq!(categories.len(), 5);
         assert!(

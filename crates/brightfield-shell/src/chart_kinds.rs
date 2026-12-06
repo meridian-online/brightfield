@@ -1236,9 +1236,10 @@ pub(crate) fn is_integer_type(duckdb_type: &str) -> bool {
 /// Whether a DuckDB column type is a **calendar date** — the one temporal type
 /// this build draws a picture over.
 ///
-/// `DATE` reaches `brightfield-render` as an Arrow `Date32`, which that crate
-/// collects into a band scale one category per day. Every other temporal type
-/// is [`is_temporal_type`]'s business and gets no field at all — the test
+/// `DATE` reaches `brightfield-render` as an Arrow `Date32`, which draws on a
+/// time scale under dot, line and area marks and as a band of days under bar
+/// and cell marks. Every other temporal type is [`is_temporal_type`]'s business
+/// and gets no field at all — the test
 /// `a_time_no_chart_here_draws_is_not_offered_a_band` names the spellings this
 /// build refuses.
 fn is_date_type(duckdb_type: &str) -> bool {

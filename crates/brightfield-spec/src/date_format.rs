@@ -26,7 +26,8 @@
 //! JavaScript `Date` does, so `%L` and `%f` print the milliseconds of the second
 //! (rounded down) and `%Q` and `%s` print the epoch in milliseconds and seconds.
 
-const DAY_US: i64 = 86_400_000_000;
+/// Microseconds in one 24-hour UTC day.
+pub const DAY_US: i64 = 86_400_000_000;
 
 const WEEKDAYS: [&str; 7] = [
     "Sunday",
@@ -211,7 +212,8 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's
 /// `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+#[must_use]
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -223,7 +225,8 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 /// The proleptic Gregorian date of a day count since 1970-01-01 (Howard
 /// Hinnant's `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+#[must_use]
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;

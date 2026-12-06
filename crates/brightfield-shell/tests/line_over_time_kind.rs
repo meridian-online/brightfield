@@ -206,68 +206,162 @@ fn an_integer_category_splits_the_line_too() {
 }
 
 // ---------------------------------------------------------------------------
-// A DATE axis is a band of its days, so a line says when they are uneven
+// A DATE axis on a line or area draws on a time scale; bars and cells band
 // ---------------------------------------------------------------------------
 
-/// The notes the kind's spec, with no category, gives over one series at
-/// `days`.
-fn notes_over(days: &[&str]) -> Vec<String> {
+/// The composed chart for one series over `days` drawn with `mark` (`lineY`,
+/// `areaY`, etc.), with `x: day, y: v`.
+fn composed_over_days(mark: &str, days: &[&str]) -> brightfield_shell::pipeline::Composed {
     let rows: Vec<String> = days
         .iter()
         .enumerate()
-        .map(|(i, d)| format!("(DATE '{d}', {i}.0)"))
+        .map(|(i, d)| format!("(DATE '{d}', {}.0)", i + 1))
         .collect();
     let source = format!(
-        "data:\n  {}:\n    query: \"SELECT * FROM (VALUES {}) t(day, v)\"\n{}",
-        brightfield_shell::data_file::SOURCE,
+        "data:\n  {s}:\n    query: \"SELECT * FROM (VALUES {}) t(day, v)\"\n\
+         plot:\n  - mark: {mark}\n    data: {{ from: {s} }}\n    x: day\n    y: v\n\
+         width: 600\nheight: 300\n",
         rows.join(", "),
-        built(&[
-            Field::new("day", FieldType::Temporal),
-            Field::new("v", FieldType::Quantitative),
-        ])
+        s = brightfield_shell::data_file::SOURCE,
+    );
+    brightfield_shell::pipeline::LiveDashboard::load_str(&source, None)
+        .unwrap_or_else(|e| panic!("loads: {e}\n{source}"))
+        .present()
+        .unwrap_or_else(|e| panic!("composes: {e}\n{source}"))
+}
+
+#[test]
+fn a_line_over_unevenly_spaced_days_draws_on_a_time_scale_to_real_intervals() {
+    use brightfield_render::channel::Channel;
+    use brightfield_render::scale::Scale;
+
+    // Weekdays only: Thu, Fri, Mon, Tue — gaps of 1, 3, 1 days.
+    let days = &["2024-01-04", "2024-01-05", "2024-01-08", "2024-01-09"];
+    let c = composed_over_days("lineY", days);
+    assert!(c.mark_faults.is_empty(), "{:?}", c.mark_faults);
+    assert!(
+        c.diagnostics.notes().is_empty(),
+        "time scale needs no spacing caveat: {:?}",
+        c.diagnostics.notes()
+    );
+    let Some(scale @ Scale::Time { .. }) = c.plots[0].scales.get(Channel::X) else {
+        panic!(
+            "lineY over DATE must use Scale::Time, got {:?}",
+            c.plots[0].scales.get(Channel::X)
+        );
+    };
+    let day_us =
+        |iso: &str| brightfield_spec::date_format::iso_date_micros(iso).expect("iso date") as f64;
+    let xs: Vec<f64> = days.iter().map(|d| scale.map_f64(day_us(d))).collect();
+    let thu_fri = xs[1] - xs[0];
+    let fri_mon = xs[2] - xs[1];
+    let mon_tue = xs[3] - xs[2];
+    assert!(thu_fri > 0.0);
+    assert!(
+        ((fri_mon / thu_fri) - 3.0).abs() < 1e-6,
+        "weekend gap must be 3x a single day: {thu_fri}, {fri_mon}"
+    );
+    assert!(
+        ((mon_tue / thu_fri) - 1.0).abs() < 1e-6,
+        "equal 1-day gaps must draw equal: {thu_fri}, {mon_tue}"
+    );
+}
+
+#[test]
+fn an_area_over_a_date_axis_draws_on_a_time_scale() {
+    use brightfield_render::channel::Channel;
+    use brightfield_render::scale::Scale;
+
+    let days = &["2024-01-04", "2024-01-05", "2024-01-08", "2024-01-09"];
+    let c = composed_over_days("areaY", days);
+    assert!(c.mark_faults.is_empty(), "{:?}", c.mark_faults);
+    assert!(
+        c.diagnostics.notes().is_empty(),
+        "areaY over DATE draws cleanly: {:?}",
+        c.diagnostics.notes()
+    );
+    assert!(
+        matches!(c.plots[0].scales.get(Channel::X), Some(Scale::Time { .. })),
+        "areaY over DATE must use Scale::Time, got {:?}",
+        c.plots[0].scales.get(Channel::X)
+    );
+    assert!(c.scene.encoding().n_paths > 0);
+}
+
+#[test]
+fn an_area_over_a_category_band_says_it_does_not_draw_on_a_band_axis() {
+    let source = format!(
+        "data:\n  {s}:\n    query: \"SELECT * FROM (VALUES ('a', 1.0), ('b', 2.0), ('c', 3.0)) t(cat, v)\"\n\
+         plot:\n  - mark: areaY\n    data: {{ from: {s} }}\n    x: cat\n    y: v\n",
+        s = brightfield_shell::data_file::SOURCE
     );
     let c = brightfield_shell::pipeline::LiveDashboard::load_str(&source, None)
         .unwrap_or_else(|e| panic!("loads: {e}\n{source}"))
         .present()
         .unwrap_or_else(|e| panic!("composes: {e}\n{source}"));
-    c.diagnostics
-        .notes()
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
-fn says_uneven(notes: &[String]) -> bool {
-    notes.iter().any(|n| n.contains("not evenly spaced"))
-}
-
-#[test]
-fn a_line_over_unevenly_spaced_days_says_they_are_drawn_evenly() {
-    // Weekdays only: the weekend gap is three days, drawn as wide as one.
-    let notes = notes_over(&["2024-01-04", "2024-01-05", "2024-01-08", "2024-01-09"]);
-    assert!(says_uneven(&notes), "{notes:?}");
+    let notes: Vec<&str> = c.diagnostics.notes();
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("`lineY`") && n.contains("`x`")),
-        "the note names the mark and its axis: {notes:?}"
+            .any(|n| n.contains("`areaY` drew nothing")
+                && n.contains("does not draw on a band axis")),
+        "{notes:?}"
     );
 }
 
 #[test]
-fn a_line_over_daily_or_monthly_days_says_nothing_of_spacing() {
-    let daily = notes_over(&["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]);
-    assert!(!says_uneven(&daily), "{daily:?}");
-    // A month apart is one band apart, whatever the month's length.
-    let monthly = notes_over(&["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"]);
-    assert!(!says_uneven(&monthly), "{monthly:?}");
-    let month_ends = notes_over(&["2024-01-31", "2024-02-29", "2024-03-31", "2024-04-30"]);
-    assert!(!says_uneven(&month_ends), "{month_ends:?}");
-    let weekly = notes_over(&["2024-01-01", "2024-01-08", "2024-01-15", "2024-01-22"]);
-    assert!(!says_uneven(&weekly), "{weekly:?}");
-    // The 30th of each month, held to the 29th in February.
-    let clamped = notes_over(&["2024-01-30", "2024-02-29", "2024-03-30", "2024-04-30"]);
-    assert!(!says_uneven(&clamped), "{clamped:?}");
+fn bars_and_cells_over_a_date_column_keep_the_band_scale() {
+    use brightfield_render::channel::Channel;
+    use brightfield_render::scale::Scale;
+
+    let days = &["2024-01-04", "2024-01-05", "2024-01-08"];
+    let bar_y = composed_over_days("barY", days);
+    assert!(
+        matches!(
+            bar_y.plots[0].scales.get(Channel::X),
+            Some(Scale::Band { categories, .. }) if categories == days
+        ),
+        "barY over DATE keeps Scale::Band: {:?}",
+        bar_y.plots[0].scales.get(Channel::X)
+    );
+
+    let bar_x_source = format!(
+        "data:\n  {s}:\n    query: \"SELECT * FROM (VALUES (DATE '2024-01-04', 1.0), \
+         (DATE '2024-01-08', 2.0)) t(day, v)\"\n\
+         plot:\n  - mark: barX\n    data: {{ from: {s} }}\n    x: v\n    y: day\n",
+        s = brightfield_shell::data_file::SOURCE
+    );
+    let bar_x = brightfield_shell::pipeline::LiveDashboard::load_str(&bar_x_source, None)
+        .unwrap()
+        .present()
+        .unwrap();
+    assert!(
+        matches!(
+            bar_x.plots[0].scales.get(Channel::Y),
+            Some(Scale::Band { .. })
+        ),
+        "barX over DATE keeps Scale::Band: {:?}",
+        bar_x.plots[0].scales.get(Channel::Y)
+    );
+
+    let cell_source = format!(
+        "data:\n  {s}:\n    query: \"SELECT * FROM (VALUES (DATE '2024-01-04', 'a', 1.0), \
+         (DATE '2024-01-08', 'b', 2.0)) t(day, g, v)\"\n\
+         plot:\n  - mark: cell\n    data: {{ from: {s} }}\n    x: day\n    y: g\n    fill: v\n",
+        s = brightfield_shell::data_file::SOURCE
+    );
+    let cell = brightfield_shell::pipeline::LiveDashboard::load_str(&cell_source, None)
+        .unwrap()
+        .present()
+        .unwrap();
+    assert!(
+        matches!(
+            cell.plots[0].scales.get(Channel::X),
+            Some(Scale::Band { .. })
+        ),
+        "cell over DATE keeps Scale::Band: {:?}",
+        cell.plots[0].scales.get(Channel::X)
+    );
 }
 
 /// The colours a `lineY` split by an integer column draws over [`table`], with
@@ -301,26 +395,5 @@ fn a_number_stroke_line_takes_the_plots_colour_keys() {
         stroke_colours("colorScheme: turbo\n"),
         default,
         "a written scheme paints the series along it"
-    );
-}
-
-#[test]
-fn an_area_over_a_date_axis_says_it_does_not_draw_on_one() {
-    let source = format!(
-        "data:\n  {s}:\n    query: \"SELECT * FROM (VALUES (DATE '2024-01-01', 1.0), \
-         (DATE '2024-01-02', 2.0), (DATE '2024-01-03', 3.0)) t(day, v)\"\n\
-         plot:\n  - mark: areaY\n    data: {{ from: {s} }}\n    x: day\n    y: v\n",
-        s = brightfield_shell::data_file::SOURCE
-    );
-    let c = brightfield_shell::pipeline::LiveDashboard::load_str(&source, None)
-        .unwrap_or_else(|e| panic!("loads: {e}\n{source}"))
-        .present()
-        .unwrap_or_else(|e| panic!("composes: {e}\n{source}"));
-    let notes: Vec<&str> = c.diagnostics.notes();
-    assert!(
-        notes.iter().any(|n| n.contains("`areaY` drew nothing")
-            && n.contains("a date column")
-            && n.contains("band or date axis")),
-        "{notes:?}"
     );
 }
