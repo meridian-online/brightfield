@@ -12,8 +12,8 @@ use brightfield_shell::design::Mode;
 use brightfield_shell::legend::{
     draw_below, draw_right, legend_name, right_band_width_of, LegendSpec,
 };
-use brightfield_shell::pipeline::{compose_spec_str, Composed};
-use brightfield_spec::layout::PLOT_TITLE_BAND;
+use brightfield_shell::pipeline::{compose_spec_str, compose_spec_str_at, Composed};
+use brightfield_spec::layout::{Rect, PLOT_TITLE_BAND};
 
 fn paint_right_legend_texts(composed: &Composed) -> Vec<(String, egui::Rect)> {
     let ctx = egui::Context::default();
@@ -191,6 +191,61 @@ hconcat:
         "wrapped hconcat title must push child plots below its second line: y = {}",
         wrapped.plots[0].rect.y
     );
+
+    // A narrow titled concat above a wider hconcat inside a vconcat shifts the
+    // ENTIRE lower row together (both left and right plots keep the same y),
+    // and a constrained viewport keeps every plot inside its offered height.
+    let stacked = "\
+data:
+  t:
+    - { g: A, v1: 10, v2: 20 }
+    - { g: B, v1: 30, v2: 15 }
+vconcat:
+  - title: A long heading that wraps above the narrow upper panel
+    hconcat:
+      - plot:
+          - mark: barX
+            data: { from: t }
+            x: v1
+            y: g
+        width: 160
+        height: 140
+  - title: Wider lower row
+    hconcat:
+      - plot:
+          - mark: barX
+            data: { from: t }
+            x: v1
+            y: g
+        width: 160
+        height: 140
+      - plot:
+          - mark: barX
+            data: { from: t }
+            x: v2
+            y: g
+        width: 160
+        height: 140
+";
+    let stacked_unconstrained =
+        compose_spec_str(stacked, None).expect("compose stacked wrapped concat");
+    assert_eq!(
+        stacked_unconstrained.plots[1].rect.y, stacked_unconstrained.plots[2].rect.y,
+        "both plots in the wider lower row must stay aligned below a wrapped narrow concat"
+    );
+    assert!(
+        stacked_unconstrained.plots[0].rect.y >= PLOT_TITLE_BAND + HEADING_LINE_HEIGHT - 1e-6,
+        "upper wrapped title reserves two-line height"
+    );
+    let constrained = compose_spec_str_at(stacked, None, Rect::new(0.0, 0.0, 320.0, 360.0))
+        .expect("compose constrained stacked wrapped concat");
+    for plot in &constrained.plots {
+        assert!(
+            plot.rect.y + plot.rect.height <= 360.0 + 1e-6,
+            "constrained viewport keeps plot within offered height: {:?}",
+            plot.rect
+        );
+    }
 }
 
 #[test]

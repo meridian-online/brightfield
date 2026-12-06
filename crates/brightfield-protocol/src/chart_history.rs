@@ -932,7 +932,6 @@ fn strip(component: &mut Component) {
             }
         }
         Component::HConcat(concat) | Component::VConcat(concat) => {
-            concat.title = None;
             concat.items.iter_mut().for_each(strip);
         }
         _ => {}
@@ -995,4 +994,38 @@ fn lines_changed(before: &str, after: &str) -> usize {
         }
     }
     total + taken.max(put)
+}
+
+#[cfg(test)]
+mod concat_title_tests {
+    use super::*;
+
+    #[test]
+    fn concat_title_edit_alongside_plot_attribute_reports_edited_outside_channels() {
+        let before = "\
+title: First title
+hconcat:
+  - plot:
+      - mark: dot
+        x: a
+        y: b
+    width: 300
+";
+        let after = "\
+title: Second title
+hconcat:
+  - plot:
+      - mark: dot
+        x: a
+        y: b
+    width: 400
+";
+        let changes = changes_between(before, after);
+        assert!(
+            changes
+                .iter()
+                .any(|c| matches!(c, ChartChange::EditedOutsideChannels { .. })),
+            "expected EditedOutsideChannels for concat title edit: {changes:?}"
+        );
+    }
 }

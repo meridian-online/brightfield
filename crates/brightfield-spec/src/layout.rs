@@ -228,19 +228,42 @@ fn offered(extent: f64) -> Option<f64> {
 /// [`Avail::from_viewport`].
 #[must_use]
 pub fn compute_layout(spec: &Spec, viewport: Rect) -> LayoutTree {
-    spec.root
-        .as_ref()
-        .map(|root| layout_component(root, viewport.x, viewport.y, Avail::from_viewport(viewport)))
+    compute_layout_with(spec, viewport, &|_, _| PLOT_TITLE_BAND)
+}
+
+/// [`compute_layout`], using `title_height(title, width)` to measure the band
+/// height of any titled `hconcat` / `vconcat` container at its resolved width.
+#[must_use]
+pub fn compute_layout_with(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> LayoutTree {
+    spec.root.as_ref().map(|root| {
+        layout_component(
+            root,
+            viewport.x,
+            viewport.y,
+            Avail::from_viewport(viewport),
+            title_height,
+        )
+    })
 }
 
 /// Recursively lay out a component at the given `(x, y)` origin, taking `avail`
 /// on each axis it offers and the component's intrinsic size on each it does
 /// not.
-fn layout_component(component: &Component, x: f64, y: f64, avail: Avail) -> LayoutNode {
+fn layout_component(
+    component: &Component,
+    x: f64,
+    y: f64,
+    avail: Avail,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> LayoutNode {
     match component {
-        Component::Plot(plot) => layout_plot(plot, x, y, avail),
-        Component::HConcat(concat) => layout_hconcat(concat, x, y, avail),
-        Component::VConcat(concat) => layout_vconcat(concat, x, y, avail),
+        Component::Plot(plot) => layout_plot(plot, x, y, avail, title_height),
+        Component::HConcat(concat) => layout_hconcat(concat, x, y, avail, title_height),
+        Component::VConcat(concat) => layout_vconcat(concat, x, y, avail, title_height),
         Component::HSpace(space) => layout_hspace(space, x, y),
         Component::VSpace(space) => layout_vspace(space, x, y),
         Component::Legend(_) => LayoutNode::Legend {
@@ -274,20 +297,19 @@ fn layout_component(component: &Component, x: f64, y: f64, avail: Avail) -> Layo
 /// A measurement pass rather than a second layout pass: measuring by laying the
 /// subtree out unconstrained and reading its rect would double the recursion at
 /// every level of a concat tree.
-fn intrinsic_size(component: &Component) -> (f64, f64) {
+fn intrinsic_size(component: &Component, title_height: &dyn Fn(&str, f64) -> f64) -> (f64, f64) {
     match component {
         Component::Plot(plot) => (plot_width(plot), plot_height(plot)),
         Component::HConcat(concat) => {
             let (w, h) = concat
                 .items
                 .iter()
-                .map(intrinsic_size)
+                .map(|item| intrinsic_size(item, title_height))
                 .fold((0.0_f64, 0.0_f64), |(w, h), (cw, ch)| (w + cw, h.max(ch)));
-            let title_h = if concat.title.is_some() {
-                PLOT_TITLE_BAND
-            } else {
-                0.0
-            };
+            let title_h = concat
+                .title
+                .as_deref()
+                .map_or(0.0, |title| title_height(title, w));
             (w, h + title_h)
         }
         Component::VConcat(concat) => {
@@ -299,14 +321,13 @@ fn intrinsic_size(component: &Component) -> (f64, f64) {
                     // A legend under its plot is as wide as that plot, so it adds
                     // no width of its own to the column.
                     Some(_) => (0.0, BELOW_LEGEND_HEIGHT),
-                    None => intrinsic_size(item),
+                    None => intrinsic_size(item, title_height),
                 })
                 .fold((0.0_f64, 0.0_f64), |(w, h), (cw, ch)| (w.max(cw), h + ch));
-            let title_h = if concat.title.is_some() {
-                PLOT_TITLE_BAND
-            } else {
-                0.0
-            };
+            let title_h = concat
+                .title
+                .as_deref()
+                .map_or(0.0, |title| title_height(title, w));
             (w, h + title_h)
         }
         Component::HSpace(space) => (
@@ -2526,7 +2547,13 @@ pub fn resolve_geometry_column(mark: &Mark) -> String {
     }
 }
 
-fn layout_plot(plot: &PlotNode, x: f64, y: f64, avail: Avail) -> LayoutNode {
+fn layout_plot(
+    plot: &PlotNode,
+    x: f64,
+    y: f64,
+    avail: Avail,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> LayoutNode {
     let w = avail.width.unwrap_or_else(|| plot_width(plot));
     let h = avail.height.unwrap_or_else(|| plot_height(plot));
     // Plot items (marks, interactors, legends) are positioned within the plot
@@ -2539,7 +2566,7 @@ fn layout_plot(plot: &PlotNode, x: f64, y: f64, avail: Avail) -> LayoutNode {
     let children: Vec<LayoutNode> = plot
         .items
         .iter()
-        .map(|item| layout_component(item, x, y, inner))
+        .map(|item| layout_component(item, x, y, inner, title_height))
         .collect();
     LayoutNode::Plot {
         rect: Rect::new(x, y, w, h),
@@ -2547,19 +2574,27 @@ fn layout_plot(plot: &PlotNode, x: f64, y: f64, avail: Avail) -> LayoutNode {
     }
 }
 
-fn layout_hconcat(concat: &ConcatNode, x: f64, y: f64, avail: Avail) -> LayoutNode {
-    let title_h = if concat.title.is_some() {
-        PLOT_TITLE_BAND
-    } else {
-        0.0
-    };
-    let child_y = y + title_h;
-    let child_avail_height = avail.height.map(|h| (h - title_h).max(0.0));
+fn layout_hconcat(
+    concat: &ConcatNode,
+    x: f64,
+    y: f64,
+    avail: Avail,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> LayoutNode {
     let measured: Vec<(f64, bool)> = concat
         .items
         .iter()
-        .map(|item| (intrinsic_size(item).0, component_flexes(item)))
+        .map(|item| (intrinsic_size(item, title_height).0, component_flexes(item)))
         .collect();
+    let concat_w = avail
+        .width
+        .unwrap_or_else(|| measured.iter().map(|(w, _)| *w).sum());
+    let title_h = concat
+        .title
+        .as_deref()
+        .map_or(0.0, |title| title_height(title, concat_w));
+    let child_y = y + title_h;
+    let child_avail_height = avail.height.map(|h| (h - title_h).max(0.0));
     let shares = distribute(avail.width, &measured);
 
     let mut children = Vec::with_capacity(concat.items.len());
@@ -2577,6 +2612,7 @@ fn layout_hconcat(concat: &ConcatNode, x: f64, y: f64, avail: Avail) -> LayoutNo
                     .then_some(child_avail_height)
                     .flatten(),
             },
+            title_height,
         );
         let r = child.rect();
         cursor_x += r.width;
@@ -2622,24 +2658,39 @@ fn plot_above_legend(concat: &ConcatNode, index: usize) -> Option<usize> {
     })
 }
 
-fn layout_vconcat(concat: &ConcatNode, x: f64, y: f64, avail: Avail) -> LayoutNode {
-    let title_h = if concat.title.is_some() {
-        PLOT_TITLE_BAND
-    } else {
-        0.0
-    };
-    let child_avail_height = avail.height.map(|h| (h - title_h).max(0.0));
+fn layout_vconcat(
+    concat: &ConcatNode,
+    x: f64,
+    y: f64,
+    avail: Avail,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> LayoutNode {
     let under: Vec<Option<usize>> = (0..concat.items.len())
         .map(|i| plot_above_legend(concat, i))
         .collect();
-    let measured: Vec<(f64, bool)> = concat
+    let intrinsic: Vec<(f64, f64)> = concat
         .items
         .iter()
         .zip(&under)
         .map(|(item, under)| match under {
-            Some(_) => (BELOW_LEGEND_HEIGHT, false),
-            None => (intrinsic_size(item).1, component_flexes(item)),
+            Some(_) => (0.0, BELOW_LEGEND_HEIGHT),
+            None => intrinsic_size(item, title_height),
         })
+        .collect();
+    let concat_w = avail
+        .width
+        .unwrap_or_else(|| intrinsic.iter().map(|(w, _)| *w).fold(0.0_f64, f64::max));
+    let title_h = concat
+        .title
+        .as_deref()
+        .map_or(0.0, |title| title_height(title, concat_w));
+    let child_avail_height = avail.height.map(|h| (h - title_h).max(0.0));
+    let measured: Vec<(f64, bool)> = concat
+        .items
+        .iter()
+        .zip(&under)
+        .zip(&intrinsic)
+        .map(|((item, under), &(_, h))| (h, under.is_none() && component_flexes(item)))
         .collect();
     let shares = distribute(child_avail_height, &measured);
 
@@ -2667,6 +2718,7 @@ fn layout_vconcat(concat: &ConcatNode, x: f64, y: f64, avail: Avail) -> LayoutNo
                     width: component_flexes(item).then_some(avail.width).flatten(),
                     height: share,
                 },
+                title_height,
             ),
         };
         let r = child.rect();
@@ -2731,9 +2783,23 @@ pub struct PlacedConcatTitle {
 /// The positioned concat titles of a spec, in tree order.
 #[must_use]
 pub fn placed_concat_titles(spec: &Spec, viewport: Rect) -> Vec<PlacedConcatTitle> {
+    placed_concat_titles_with(spec, viewport, &|_, _| PLOT_TITLE_BAND)
+}
+
+/// [`placed_concat_titles`], measuring each titled concat's heading band with
+/// `title_height(title, width)`.
+#[must_use]
+pub fn placed_concat_titles_with(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> Vec<PlacedConcatTitle> {
     let mut out = Vec::new();
-    if let (Some(root), Some(tree)) = (&spec.root, compute_layout(spec, viewport)) {
-        collect_placed_concat_titles(root, &tree, "root", &mut out);
+    if let (Some(root), Some(tree)) = (
+        &spec.root,
+        compute_layout_with(spec, viewport, title_height),
+    ) {
+        collect_placed_concat_titles(root, &tree, "root", title_height, &mut out);
     }
     out
 }
@@ -2742,6 +2808,7 @@ fn collect_placed_concat_titles(
     component: &Component,
     node: &LayoutNode,
     path: &str,
+    title_height: &dyn Fn(&str, f64) -> f64,
     out: &mut Vec<PlacedConcatTitle>,
 ) {
     match (component, node) {
@@ -2749,24 +2816,36 @@ fn collect_placed_concat_titles(
             if let Some(title) = &concat.title {
                 out.push(PlacedConcatTitle {
                     path: path.to_string(),
-                    rect: Rect::new(rect.x, rect.y, rect.width, PLOT_TITLE_BAND),
+                    rect: Rect::new(rect.x, rect.y, rect.width, title_height(title, rect.width)),
                     title: title.clone(),
                 });
             }
             for (i, (item, child)) in concat.items.iter().zip(children).enumerate() {
-                collect_placed_concat_titles(item, child, &format!("{path}/hconcat[{i}]"), out);
+                collect_placed_concat_titles(
+                    item,
+                    child,
+                    &format!("{path}/hconcat[{i}]"),
+                    title_height,
+                    out,
+                );
             }
         }
         (Component::VConcat(concat), LayoutNode::VConcat { rect, children }) => {
             if let Some(title) = &concat.title {
                 out.push(PlacedConcatTitle {
                     path: path.to_string(),
-                    rect: Rect::new(rect.x, rect.y, rect.width, PLOT_TITLE_BAND),
+                    rect: Rect::new(rect.x, rect.y, rect.width, title_height(title, rect.width)),
                     title: title.clone(),
                 });
             }
             for (i, (item, child)) in concat.items.iter().zip(children).enumerate() {
-                collect_placed_concat_titles(item, child, &format!("{path}/vconcat[{i}]"), out);
+                collect_placed_concat_titles(
+                    item,
+                    child,
+                    &format!("{path}/vconcat[{i}]"),
+                    title_height,
+                    out,
+                );
             }
         }
         _ => {}
@@ -2780,8 +2859,19 @@ fn collect_placed_concat_titles(
 /// grouping, so a renderer can place each plot's scene at its rect.
 #[must_use]
 pub fn placed_plots(spec: &Spec, viewport: Rect) -> Vec<PlacedPlot> {
+    placed_plots_with(spec, viewport, &|_, _| PLOT_TITLE_BAND)
+}
+
+/// [`placed_plots`], measuring each titled concat's heading band with
+/// `title_height(title, width)`.
+#[must_use]
+pub fn placed_plots_with(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> Vec<PlacedPlot> {
     let mut out = Vec::new();
-    if let Some(tree) = compute_layout(spec, viewport) {
+    if let Some(tree) = compute_layout_with(spec, viewport, title_height) {
         collect_placed_plots(&tree, "root", &mut out);
     }
     out
@@ -2983,8 +3073,19 @@ pub struct PlacedLegend {
 /// plot scene), not a composition node, so it is ignored here.
 #[must_use]
 pub fn placed_legends(spec: &Spec, viewport: Rect) -> Vec<PlacedLegend> {
+    placed_legends_with(spec, viewport, &|_, _| PLOT_TITLE_BAND)
+}
+
+/// [`placed_legends`], measuring each titled concat's heading band with
+/// `title_height(title, width)`.
+#[must_use]
+pub fn placed_legends_with(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> Vec<PlacedLegend> {
     let mut out = Vec::new();
-    if let Some(tree) = compute_layout(spec, viewport) {
+    if let Some(tree) = compute_layout_with(spec, viewport, title_height) {
         collect_placed_legends(&tree, "root", &mut out);
     }
     out
@@ -3089,7 +3190,18 @@ pub struct BelowLegend {
 /// plot above it was laid out in the height that was left.
 #[must_use]
 pub fn below_legends(spec: &Spec, viewport: Rect) -> Vec<BelowLegend> {
-    let placed = placed_legends(spec, viewport);
+    below_legends_with(spec, viewport, &|_, _| PLOT_TITLE_BAND)
+}
+
+/// [`below_legends`], measuring each titled concat's heading band with
+/// `title_height(title, width)`.
+#[must_use]
+pub fn below_legends_with(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+) -> Vec<BelowLegend> {
+    let placed = placed_legends_with(spec, viewport, title_height);
     let mut out = Vec::new();
     if let Some(root) = &spec.root {
         collect_below_legends(root, "root", &placed, &mut out);

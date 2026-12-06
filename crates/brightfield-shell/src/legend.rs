@@ -45,7 +45,7 @@ use brightfield_render::channel::Channel;
 use brightfield_render::scale::{ramp_at, Scale, ScaleSet};
 use brightfield_spec::ast::{Component, LegendNode, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::{colour_legend_covers, plot_at_path};
-use brightfield_spec::layout::{below_legends, collect_legend_nodes, AxisTitle, Rect};
+use brightfield_spec::layout::{below_legends_with, collect_legend_nodes, AxisTitle, Rect};
 use brightfield_spec::vocab::{LegendChannel, MarkKind};
 use brightfield_spec::Spec;
 use meridian_design::{control, semantic, spacing, typography};
@@ -282,23 +282,6 @@ pub fn block_width_of(legend: &LegendSpec, name: Option<&str>) -> f32 {
     ((width / step).ceil() * step + step).min(block_width())
 }
 
-/// Mark each plot of `plots` that the file puts a colour legend on.
-///
-/// A plot has one when its own items hold a `legend: color`, or a standalone
-/// colour legend names it by `for:` (both read by
-/// [`colour_legend_covers`]), or a standalone colour legend with no `for:`
-/// stands in a file with exactly one plot whose scales call for a legend — the
-/// plot such a legend can mean. A `for:` that is a `$param` names no plot, as
-/// it does for the shelf's writer. The test for "calls for a legend" is the
-/// scales' own ([`LegendSpec::from_scales`]), so a legend item over a plot with
-/// no colour scale marks nothing and reserves no band.
-///
-/// Also records, for each plot, the band its legend is drawn in when the file
-/// puts the legend under it ([`PlotHandle::legend_below`]): the layout's own
-/// answer for `viewport`, the box the composition was laid out in.
-///
-/// Called once by the composition, after the plots are placed: the no-`for:`
-/// case counts the plots beside the one it marks.
 /// Resolve a colour legend node's optional `label:` option into an override,
 /// explicit suppression (`null` or empty string), or derivation from the plot's
 /// encoded column or transform.
@@ -356,8 +339,30 @@ fn governing_colour_legend<'a>(
     None
 }
 
-pub(crate) fn declare_legends(spec: &Spec, viewport: Rect, plots: &mut [PlotHandle]) {
-    let below = below_legends(spec, viewport);
+/// Mark each plot of `plots` that the file puts a colour legend on.
+///
+/// A plot has one when its own items hold a `legend: color`, or a standalone
+/// colour legend names it by `for:` (both read by
+/// [`colour_legend_covers`]), or a standalone colour legend with no `for:`
+/// stands in a file with exactly one plot whose scales call for a legend — the
+/// plot such a legend can mean. A `for:` that is a `$param` names no plot, as
+/// it does for the shelf's writer. The test for "calls for a legend" is the
+/// scales' own ([`LegendSpec::from_scales`]), so a legend item over a plot with
+/// no colour scale marks nothing and reserves no band.
+///
+/// Also records, for each plot, the band its legend is drawn in when the file
+/// puts the legend under it ([`PlotHandle::legend_below`]): the layout's own
+/// answer for `viewport`, the box the composition was laid out in.
+///
+/// Called once by the composition, after the plots are placed: the no-`for:`
+/// case counts the plots beside the one it marks.
+pub(crate) fn declare_legends(
+    spec: &Spec,
+    viewport: Rect,
+    title_height: &dyn Fn(&str, f64) -> f64,
+    plots: &mut [PlotHandle],
+) {
+    let below = below_legends_with(spec, viewport, title_height);
     let all_standalone = collect_legend_nodes(spec);
     let colour_standalone: Vec<&(String, &LegendNode)> = all_standalone
         .iter()
@@ -535,15 +540,19 @@ pub fn map_top(scales: &ScaleSet) -> Option<f64> {
 }
 
 /// A band a plot gave up at its right for its legend: the plot's path, the
-/// name its legend carries ([`legend_name`]), and the width the plot gave up,
-/// the gap included.
+/// name its legend carries ([`legend_name`]), whether it was measured against
+/// resolved scales (as opposed to an unmeasured pre-scale guess), and the width
+/// the plot gave up, the gap included.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RightBand {
     /// The plot's path.
     pub(crate) path: String,
-    /// The name the legend carries, `None` for a guess made before the scales
-    /// existed.
+    /// The name the legend carries, `None` when the heading is suppressed or
+    /// for an unmeasured guess.
     pub(crate) name: Option<String>,
+    /// `true` once measured from the plot's scales, `false` for a pre-scale
+    /// guess so suppressed-label legends still retain their high-water width.
+    pub(crate) measured: bool,
     /// What the plot gives up, the gap included.
     pub(crate) width: f32,
 }
@@ -574,6 +583,7 @@ pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> 
             Some(RightBand {
                 path: plot.path.clone(),
                 name,
+                measured: true,
                 width,
             })
         })
@@ -582,15 +592,17 @@ pub(crate) fn right_legend_bands(plots: &[PlotHandle], before: &[RightBand]) -> 
 }
 
 /// The bands `fresh` measured, each widened to the band `before` gave the same
-/// plot when its legend named the same column. A band `before` holds with no
-/// name is a guess made before the scales existed, and keeps nothing.
+/// plot when its legend carried the same heading. An unmeasured band in
+/// `before` (`measured == false`) is a guess made before the scales existed and
+/// keeps nothing, while a measured suppressed-label legend (`measured == true,
+/// name == None`) retains its high-water width across brushes.
 fn keep_wider(fresh: Vec<RightBand>, before: &[RightBand]) -> Vec<RightBand> {
     fresh
         .into_iter()
         .map(|mut band| {
             let kept = before
                 .iter()
-                .find(|old| old.path == band.path && old.name.is_some() && old.name == band.name)
+                .find(|old| old.path == band.path && old.measured && old.name == band.name)
                 .map_or(0.0, |old| old.width);
             band.width = band.width.max(kept);
             band
@@ -2086,6 +2098,13 @@ mod tests {
         let band = |path: &str, name: Option<&str>, width: f32| RightBand {
             path: path.to_string(),
             name: name.map(str::to_string),
+            measured: true,
+            width,
+        };
+        let guess = |path: &str, width: f32| RightBand {
+            path: path.to_string(),
+            name: None,
+            measured: false,
             width,
         };
         let (narrow, wide) = (60.0, 100.0);
@@ -2094,6 +2113,11 @@ mod tests {
             &[band("p", Some("v"), wide)],
         );
         assert_eq!(kept[0].width, wide, "the same column's band narrowed");
+        let kept_suppressed = keep_wider(vec![band("p", None, narrow)], &[band("p", None, wide)]);
+        assert_eq!(
+            kept_suppressed[0].width, wide,
+            "a measured suppressed-label legend must retain its high-water width"
+        );
         let grown = keep_wider(
             vec![band("p", Some("v"), wide)],
             &[band("p", Some("v"), narrow)],
@@ -2107,8 +2131,13 @@ mod tests {
             fresh[0].width, narrow,
             "a new column kept the last one's band"
         );
-        let guessed = keep_wider(vec![band("p", Some("v"), narrow)], &[band("p", None, wide)]);
+        let guessed = keep_wider(vec![band("p", Some("v"), narrow)], &[guess("p", wide)]);
         assert_eq!(guessed[0].width, narrow, "a guess's width was kept");
+        let guessed_suppressed = keep_wider(vec![band("p", None, narrow)], &[guess("p", wide)]);
+        assert_eq!(
+            guessed_suppressed[0].width, narrow,
+            "a guess's width must not stick onto a measured suppressed-label legend"
+        );
         let other = keep_wider(
             vec![band("p", Some("v"), narrow)],
             &[band("q", Some("v"), wide)],
@@ -2116,11 +2145,11 @@ mod tests {
         assert_eq!(other[0].width, narrow, "another plot's band was kept");
 
         assert!(same_carving(
-            &[band("p", None, wide)],
+            &[guess("p", wide)],
             &[band("p", Some("v"), wide)]
         ));
         assert!(!same_carving(
-            &[band("p", None, wide)],
+            &[guess("p", wide)],
             &[band("p", Some("v"), narrow)]
         ));
     }

@@ -82,13 +82,14 @@ use brightfield_spec::edit::{
 };
 use brightfield_spec::layout::{
     collect_plot_nodes, grid_switch, literal_attribute, param_held_axis_warnings,
-    param_held_colour_warnings, placed_concat_titles, placed_plots, plot_label, read_domains_in,
-    resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot, resolve_colour_reverse,
-    resolve_colour_scale_diverging, resolve_colour_scale_log, resolve_colour_scale_quantile,
-    resolve_colour_scheme_name, resolve_colour_steps, resolve_fixed_domains, resolve_grid_lines_in,
-    resolve_plot_insets, resolve_plot_margins, resolve_plot_stack_offset, resolve_tick_counts_in,
-    resolve_tick_formats_in, AxisEnds, AxisFormat, AxisReverse, DomainReading, DomainReadings,
-    PlotAxis, Rect, ScaleType, StackOffset, TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS,
+    param_held_colour_warnings, placed_concat_titles_with, placed_plots_with, plot_label,
+    read_domains_in, resolve_axis_ends_in, resolve_axis_reverse_in, resolve_colour_pivot,
+    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_log,
+    resolve_colour_scale_quantile, resolve_colour_scheme_name, resolve_colour_steps,
+    resolve_fixed_domains, resolve_grid_lines_in, resolve_plot_insets, resolve_plot_margins,
+    resolve_plot_stack_offset, resolve_tick_counts_in, resolve_tick_formats_in, AxisEnds,
+    AxisFormat, AxisReverse, DomainReading, DomainReadings, PlotAxis, Rect, ScaleType, StackOffset,
+    TickCounts, TickFormats, DEFAULT_QUANTILE_STEPS, PLOT_TITLE_BAND,
 };
 use brightfield_spec::vocab::MarkKind;
 use brightfield_spec::{parse_spec, parse_spec_path, Format, ParseOutput, ParseWarning, Spec};
@@ -3848,46 +3849,19 @@ fn compose_from_results_with_layout(
     let any_real_batch = batches.iter().any(Option::is_some);
 
     let active_layout_spec = layout_spec.unwrap_or(spec);
-    let mut placed = placed_plots(active_layout_spec, viewport);
-    let mut concat_titles = if plot_placements.is_none() {
-        placed_concat_titles(active_layout_spec, viewport)
+    let concat_title_height = |title: &str, width: f64| {
+        let lines = brightfield_render::axis::heading_lines(title, width)
+            .lines
+            .len();
+        PLOT_TITLE_BAND
+            + brightfield_render::axis::HEADING_LINE_HEIGHT * (lines.saturating_sub(1) as f64)
+    };
+    let placed = placed_plots_with(active_layout_spec, viewport, &concat_title_height);
+    let concat_titles = if plot_placements.is_none() {
+        placed_concat_titles_with(active_layout_spec, viewport, &concat_title_height)
     } else {
         Vec::new()
     };
-    let mut plot_y_shifts = vec![0.0_f64; placed.len()];
-    for i in 0..concat_titles.len() {
-        let lines = brightfield_render::axis::heading_lines(
-            &concat_titles[i].title,
-            concat_titles[i].rect.width,
-        )
-        .lines
-        .len();
-        let extra =
-            brightfield_render::axis::HEADING_LINE_HEIGHT * (lines.saturating_sub(1) as f64);
-        if extra > 0.0 {
-            let left = concat_titles[i].rect.x;
-            let right = left + concat_titles[i].rect.width;
-            let cutoff = concat_titles[i].rect.y + concat_titles[i].rect.height - 1e-6;
-            concat_titles[i].rect.height += extra;
-            for (plot, shift) in placed.iter_mut().zip(&mut plot_y_shifts) {
-                if plot.rect.y >= cutoff
-                    && plot.rect.x + plot.rect.width > left + 1e-6
-                    && plot.rect.x < right - 1e-6
-                {
-                    plot.rect.y += extra;
-                    *shift += extra;
-                }
-            }
-            for later in &mut concat_titles[(i + 1)..] {
-                if later.rect.y >= cutoff
-                    && later.rect.x + later.rect.width > left + 1e-6
-                    && later.rect.x < right - 1e-6
-                {
-                    later.rect.y += extra;
-                }
-            }
-        }
-    }
     let groups = collect_plot_groups(spec);
     let plot_nodes = collect_plot_nodes(spec);
     let brushable = build_brushable_bindings(spec);
@@ -3919,6 +3893,7 @@ fn compose_from_results_with_layout(
             .map(|p| crate::legend::RightBand {
                 path: p.path.clone(),
                 name: None,
+                measured: false,
                 width: crate::legend::right_band_width(),
             })
             .collect()
@@ -4632,14 +4607,7 @@ fn compose_from_results_with_layout(
                 axes,
             });
         }
-        crate::legend::declare_legends(spec, viewport, &mut plots);
-        for plot in &mut plots {
-            if let Some(band) = &mut plot.legend_below {
-                if let Some(idx) = placed.iter().position(|p| p.path == plot.path) {
-                    band.y += plot_y_shifts[idx];
-                }
-            }
-        }
+        crate::legend::declare_legends(spec, viewport, &concat_title_height, &mut plots);
         let drawn = crate::legend::right_legend_bands(&plots, &carved);
         if crate::legend::same_carving(&drawn, &carved) || passes == 2 {
             *right_legends = Some(drawn);
