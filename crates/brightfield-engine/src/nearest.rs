@@ -180,8 +180,9 @@ pub fn bin_at_sql(
 }
 
 /// The source column name a [`BinOperand`] reads: the bare column name for a
-/// column bin, the one column an expression references (never the expression's
-/// SQL), or the expression text itself when it references several or no columns.
+/// column bin, the one column an expression references
+/// (`bin_source_column_names_the_column_not_the_bins_sql`), or the expression
+/// text itself when it references several or no columns.
 #[must_use]
 pub fn bin_source_column(operand: &BinOperand) -> String {
     match operand {

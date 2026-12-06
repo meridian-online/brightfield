@@ -785,14 +785,14 @@ fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> O
         })
 }
 
-/// The [`HoverLayer`] for a plot, given all its mark indices, the marks it
+/// The [`HoverLayer`] for a plot, given its mark indices, the marks it
 /// **drew** in draw order, and the scales it drew them against.
 ///
 /// The layer that narrows, latest first; the topmost drawn layer when no mark
 /// of the plot narrows, which is what an authored single-layer plot gets. When
-/// the plot carries a narrowing layer that drew zero rows (e.g. a brush
-/// excluded every row), this returns `None` rather than falling back to the
-/// unfiltered ghost layer behind it.
+/// the plot carries a narrowing layer that drew zero rows (for example after a
+/// brush emptied the subset), this returns `None` rather than falling back to
+/// the unfiltered ghost layer behind it.
 ///
 /// Offers [`HoverKind::Bin`] for a binned rect on continuous numeric scales,
 /// and [`HoverKind::Rows`] for a mark binding both positional channels to plain
