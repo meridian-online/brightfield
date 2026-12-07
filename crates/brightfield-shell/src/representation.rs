@@ -436,8 +436,10 @@ pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool 
 ///   same axis rules as [`format_on_axis`], refined to the bin step's precision.
 /// - When `nonlinear_bin` is true (`Log` or `Symlog` scales, where bin edges
 ///   sit on fractional powers of 10 rather than round linear steps), edge
-///   precision is bounded to the step's leading decimal order instead of
-///   printing 10+ digits of a non-terminating step.
+///   precision uses the step's leading decimal order up to 6 decimal places,
+///   switching to scientific notation for narrower steps so tiny log bins
+///   never collapse to `0–0`
+///   (`bin_range_formats_dollars_percentages_integers_bytes_and_unlabelled`).
 #[must_use]
 pub fn format_bin_range(
     rep: Option<&Representation>,
@@ -458,13 +460,6 @@ pub fn format_bin_range(
     };
     let low = clean(low);
     let high = clean(high);
-    let step_decimals = |s: f64| {
-        if nonlinear_bin {
-            decimals_for_nonlinear_step(s)
-        } else {
-            decimals_for_step(s)
-        }
-    };
     let clean_step = clean_bin_step(step, nonlinear_bin);
     let rep = rep.filter(|r| **r != Representation::default());
 
@@ -473,10 +468,9 @@ pub fn format_bin_range(
             return match axis {
                 Some(format) => format_edge_with_axis(*format, low, high, clean_step, edge),
                 None => {
-                    let d = step_decimals(clean_step);
-                    let spec = format!(",.{d}f");
+                    let spec = bin_edge_rest(",", low, high, clean_step, nonlinear_bin);
                     NumberFormat::parse(&spec)
-                        .expect("a fixed-point specifier")
+                        .expect("a bin edge specifier")
                         .format(edge)
                 }
             };
@@ -506,9 +500,9 @@ pub fn format_bin_range(
                         .unwrap_or(",f");
                     let parts = Parts::of(base);
                     let comma = if parts.rest.contains(',') { "," } else { "" };
-                    let d = step_decimals(clean_step);
+                    let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
                     let spec = Parts {
-                        rest: &format!("{comma}.{d}f"),
+                        rest: &rest,
                         ..parts
                     }
                     .with_dollar(false);
@@ -532,20 +526,34 @@ pub fn format_bin_range(
             if let Some(rule_spec) = rep.tick_format.as_deref() {
                 if rule_spec.ends_with('%') {
                     let parts = Parts::of(rule_spec);
-                    let d = step_decimals(clean_step * 100.0);
+                    let rest = bin_edge_rest(
+                        "",
+                        low * 100.0,
+                        high * 100.0,
+                        clean_step * 100.0,
+                        nonlinear_bin,
+                    );
+                    if let Some(fixed) = rest.strip_suffix('f') {
+                        let spec = Parts {
+                            rest: &format!("{fixed}%"),
+                            ..parts
+                        }
+                        .with_dollar(false);
+                        return finish(rep, Some(&spec), edge);
+                    }
                     let spec = Parts {
-                        rest: &format!(".{d}%"),
+                        rest: &rest,
                         ..parts
                     }
                     .with_dollar(false);
-                    return finish(rep, Some(&spec), edge);
+                    return finish(rep, Some(&spec), edge * 100.0);
                 }
                 if rule_spec.ends_with('f') || rule_spec.ends_with('d') {
                     let parts = Parts::of(rule_spec);
                     let comma = if parts.rest.contains(',') { "," } else { "" };
-                    let d = step_decimals(clean_step);
+                    let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
                     let spec = Parts {
-                        rest: &format!("{comma}.{d}f"),
+                        rest: &rest,
                         ..parts
                     }
                     .with_dollar(false);
@@ -560,10 +568,15 @@ pub fn format_bin_range(
         match axis {
             Some(format) => decorate(format_edge_with_axis(*format, low, high, clean_step, edge)),
             None if stored_fraction => {
-                let d = step_decimals(clean_step * 100.0);
-                let spec = format!(",.{d}f");
+                let spec = bin_edge_rest(
+                    ",",
+                    low * 100.0,
+                    high * 100.0,
+                    clean_step * 100.0,
+                    nonlinear_bin,
+                );
                 let text = NumberFormat::parse(&spec)
-                    .expect("a fixed-point specifier")
+                    .expect("a bin edge specifier")
                     .format(edge * 100.0);
                 format!("{text}%")
             }
@@ -576,15 +589,15 @@ pub fn format_bin_range(
                     rest: "",
                 });
                 let comma = if ungrouped { "" } else { "," };
-                let d = step_decimals(clean_step);
+                let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
                 let spec = Parts {
-                    rest: &format!("{comma}.{d}f"),
+                    rest: &rest,
                     ..parts
                 }
                 .with_dollar(false);
                 decorate(
                     NumberFormat::parse(&spec)
-                        .expect("a fixed-point specifier")
+                        .expect("a bin edge specifier")
                         .format(edge),
                 )
             }
@@ -648,33 +661,61 @@ fn decimals_for_step(step: f64) -> usize {
     12
 }
 
-/// Decimal places for a non-linear (`Log` / `Symlog`) bin width: the leading
-/// decimal order of `step` (`(-floor(log10(step))).clamp(0, 6)`), keeping both
-/// edges distinct without printing 10+ digits of a non-terminating power of 10.
-fn decimals_for_nonlinear_step(step: f64) -> usize {
+/// The trailing `[comma].<precision><type>` specifier for a bin edge pair.
+///
+/// Linear bins use exact fixed-point decimals up to 12 places; non-linear
+/// (`Log` / `Symlog`) bins use the step's leading decimal order up to 6 places.
+/// When a positive step is narrower than that fixed-point ceiling (for example
+/// a log bin from `1e-7` to `1.26e-7`), this switches to scientific notation
+/// (`.<places>e`) sized to distinguish `low` and `high` rather than collapsing
+/// them to `0–0`.
+fn bin_edge_rest(comma: &str, low: f64, high: f64, step: f64, nonlinear_bin: bool) -> String {
     let step = step.abs();
     if !step.is_finite() || step == 0.0 {
-        return 0;
+        return format!("{comma}.0f");
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let d = (-step.log10().floor()).clamp(0.0, 6.0) as usize;
-    d
+    let exp_step = step.log10().floor();
+    let max_fixed = if nonlinear_bin { 6.0 } else { 12.0 };
+    if -exp_step > max_fixed {
+        let biggest = low.abs().max(high.abs());
+        let exp_max = if biggest > 0.0 && biggest.is_finite() {
+            biggest.log10().floor()
+        } else {
+            exp_step
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let places = (exp_max - exp_step).clamp(0.0, 12.0) as usize;
+        return format!(".{places}e");
+    }
+    let d = if nonlinear_bin {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let d = (-exp_step).clamp(0.0, 6.0) as usize;
+        d
+    } else {
+        decimals_for_step(step)
+    };
+    format!("{comma}.{d}f")
 }
 
-/// `step` rounded to its precision, removing IEEE 754 subtraction dust before
-/// passing it to `NumberFormat::tick_format`.
+/// `step` cleaned of IEEE 754 subtraction dust (such as `0.6 - 0.5`) on linear
+/// bins, while preserving positive small steps intact so `clean_bin_step` does
+/// not collapse a positive bin width to `0.0`.
 fn clean_bin_step(step: f64, nonlinear_bin: bool) -> f64 {
     let step = step.abs();
     if !step.is_finite() || step == 0.0 {
         return 0.0;
     }
-    let d = if nonlinear_bin {
-        decimals_for_nonlinear_step(step)
-    } else {
-        decimals_for_step(step)
-    };
+    if nonlinear_bin {
+        return step;
+    }
+    let d = decimals_for_step(step);
     let factor = 10f64.powi(i32::try_from(d).unwrap_or(0));
-    (step * factor).round() / factor
+    let rounded = (step * factor).round() / factor;
+    if rounded > 0.0 && rounded.is_finite() {
+        rounded
+    } else {
+        step
+    }
 }
 
 /// `value` printed as a tooltip prints a number read on an axis that was drawn with `axis` (the
@@ -1711,6 +1752,41 @@ mod tests {
                 big_hi - big_lo
             ),
             "1,000,000\u{2013}1,258,925"
+        );
+
+        // Narrow log bins below 1e-6 switch to scientific notation instead of
+        // rounding to 0–0.
+        let tiny_lo = 1e-7;
+        let tiny_hi = tiny_lo * log_hi;
+        assert_eq!(
+            format_bin_range(None, None, false, true, tiny_lo, tiny_hi, tiny_hi - tiny_lo),
+            "1.0e-7\u{2013}1.3e-7"
+        );
+        let ultra_lo = 1e-15;
+        let ultra_hi = ultra_lo * log_hi;
+        assert_eq!(
+            format_bin_range(
+                None,
+                None,
+                false,
+                true,
+                ultra_lo,
+                ultra_hi,
+                ultra_hi - ultra_lo
+            ),
+            "1.0e-15\u{2013}1.3e-15"
+        );
+        assert_eq!(
+            format_bin_range(
+                Some(&pct),
+                Some(&pct_axis),
+                false,
+                true,
+                1e-9,
+                1e-9 * log_hi,
+                1e-9 * (log_hi - 1.0)
+            ),
+            "1.0e-7%\u{2013}1.3e-7%"
         );
 
         // Count formatting groups thousands by default, honours plain/SI
