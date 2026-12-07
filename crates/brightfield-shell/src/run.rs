@@ -83,7 +83,7 @@ pub const RUNNER_ENV: &str = "BRIGHTFIELD_RUN_AS_ARC";
 
 /// The environment variable `arc` reads for its local downloaded assets root:
 /// `ASSETS_DIR_ENV` in arc's private `local_assets` module. In the managed
-/// edition, [`arc_command`] points it inside the App Sandbox container unless
+/// edition, `arc_command` points it inside the App Sandbox container unless
 /// the environment already names a non-empty directory.
 pub const ASSETS_DIR_ENV: &str = "ARCFORM_ASSETS_DIR";
 
@@ -855,10 +855,10 @@ pub(crate) fn arc_with_args_and_env(
 fn run_to_completion(program: &Path, dir: &Path) -> Finished {
     let _hold = hold_for(dir);
     let before: BTreeSet<PathBuf> = record_paths_newest_first(dir).into_iter().collect();
-    // Brightfield drives asset downloads through `arc assets pull --json` ahead
-    // of `Run::begin` (`run_begin_always_passes_no_download_assets_and_never_downloads_silently`),
-    // so progress streams into the UI and opening or reloading a Protocol never
-    // starts a hidden network download.
+    // Refuse implicit pack downloads inside `Run::begin`
+    // (`run_begin_always_passes_no_download_assets_and_never_downloads_silently`):
+    // explicit pack downloads go through `crate::assets::AssetTransfer` so no
+    // open, reload, or run triggers hidden network traffic.
     let output = arc_command(program, dir, ["run", "--no-download-assets"]).output();
     let output = match output {
         Ok(output) => output,

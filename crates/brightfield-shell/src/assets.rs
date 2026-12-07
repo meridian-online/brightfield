@@ -4,16 +4,16 @@
 //! storage inspector, and download/verification logic. Brightfield drives those
 //! operations through the same child-process bridge as [`crate::run`]:
 //!
-//! - [`PreflightJob`] runs `arc run --preflight-assets --json` ahead of an open,
-//!   reload, or explicit Run so the window knows which packs are satisfied,
-//!   auto-downloadable, or require confirmation without touching the network.
+//! - [`PreflightJob`] runs `arc run --preflight-assets --json` so callers can
+//!   classify which packs are satisfied, auto-downloadable, or require
+//!   confirmation without touching the network.
 //! - [`AssetTransfer`] runs `arc assets pull|update --json` on a background
-//!   worker, streaming [`DownloadEvent`] NDJSON updates back to the UI thread
-//!   and killing the child cleanly on [`AssetTransfer::cancel`].
+//!   worker, streaming [`DownloadEvent`] NDJSON updates to callers and killing
+//!   the child cleanly on [`AssetTransfer::cancel`].
 //! - [`AssetsListJob`] runs `arc assets list [--protocol <dir>] --json` to load
 //!   the three-category [`StorageSummary`].
 //! - [`run_asset_action`] runs single-shot `arc assets <args...>` commands
-//!   (`remove`, `inspect`, `clear`, `verify`) off the UI thread.
+//!   (`remove`, `inspect`, `clear`, `verify`) on a background worker.
 //! - [`managed_assets_dir`] resolves the Mac App Store sandbox container path
 //!   passed to `arc` via [`crate::run::ASSETS_DIR_ENV`] in [`Edition::Managed`].
 
