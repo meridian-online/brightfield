@@ -4,9 +4,9 @@
 or `Brightfield.svg` in this directory.**
 
 Both are artefacts of the Meridian prime mark, and the mark is the trademark and
-copyright of Meridian. All rights reserved. `Brightfield.svg` places the mark,
-white, on a black plate cut to the macOS icon grid; `Brightfield.icns` is that
-file rasterised by `make-icns.sh`.
+copyright of Meridian Computing Pty Ltd. All rights reserved. `Brightfield.svg`
+places the mark, white, on a black plate cut to the macOS icon grid;
+`Brightfield.icns` is that file rasterised by `make-icns.sh`.
 
 This mirrors the carve-out the masters themselves carry, in
 `meridian-design/brand/LICENSE-BRAND.md` in the Meridian design-system
