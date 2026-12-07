@@ -234,3 +234,311 @@ fn tooltip_follows_a_written_format() {
     let lines = lines_at(&mut app, 2_412_345_000.0, 0.45);
     assert_eq!(lines[0], "revenue: £2.41G");
 }
+
+// ---------------------------------------------------------------------------
+// Histogram bin hover on generated tiles
+// ---------------------------------------------------------------------------
+
+const TYPED_FORMATS_CSV: &str = include_str!("data/typed_formats.csv");
+
+const TYPED_LABELS: &[(&str, &str)] = &[
+    ("revenue", "finance.currency.amount"),
+    ("price_usd", "finance.currency.amount"),
+    ("share", "representation.numeric.percentage"),
+    ("yield", "finance.rate.yield"),
+    ("year", "datetime.component.year"),
+    ("downloads", "representation.numeric.integer_number"),
+    ("day", "datetime.date.iso"),
+];
+
+/// Open the committed `typed_formats.csv` through the flat-file route with
+/// nominated labels, returning a headless window holding the generated
+/// dashboard (whose hero tile is the scaled `revenue` histogram).
+fn generated_typed_formats_window() -> MeridianApp {
+    scratch_config();
+    let thread = std::thread::current();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("typed_formats_hover_generated")
+        .join(thread.name().unwrap_or("main").replace("::", "-"));
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    let path = dir.join("typed_formats.csv");
+    std::fs::write(&path, TYPED_FORMATS_CSV).expect("write fixture");
+    let mut record = column_record::SourceRecord::default();
+    for (column, label) in TYPED_LABELS {
+        record.fields.insert(
+            (*column).to_string(),
+            column_record::FieldRecord {
+                label: Some((*label).to_string()),
+                nominated: true,
+                ..column_record::FieldRecord::default()
+            },
+        );
+    }
+    let package = column_record::flat_record_path(&path).expect("a record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("write record");
+    let options = OpenOptions {
+        type_source: None,
+        ..OpenOptions::default()
+    };
+    let boot = Boot::data_file_with(&path.to_string_lossy(), &options)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    MeridianApp::headless(boot, Mode::Light)
+}
+
+/// Window-space point for `(x, y)` on composed plot `plot`.
+fn at_plot_data(app: &MeridianApp, plot: usize, x: f64, y: f64) -> egui::Pos2 {
+    let rect = app.composed_plot_rects()[plot];
+    let scales = &app.chart_doc().composed.plots[plot].scales;
+    let sx = scales.get(Channel::X).expect("an x scale");
+    let sy = scales.get(Channel::Y).expect("a y scale");
+    #[allow(clippy::cast_possible_truncation)]
+    egui::pos2(
+        rect.min.x + sx.map_f64(x) as f32,
+        rect.min.y + sy.map_f64(y) as f32,
+    )
+}
+
+/// **Hovering the generated revenue histogram reads the bin range in sterling
+/// billions at the bin step's precision plus its count**, with no `1e9` or
+/// quotes, and reaches the accessibility tree.
+#[test]
+fn hovering_generated_revenue_histogram_reads_bin_range_and_count() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(SCREEN.size())
+        .with_pixels_per_point(1.0)
+        .build_ui_state(
+            |ui, app: &mut MeridianApp| app.draw(ui),
+            generated_typed_formats_window(),
+        );
+    h.run();
+
+    // The 2.0–2.2 bn bar holds 13 rows in typed_formats.csv.
+    let bar = at_plot_data(h.state(), 0, 2.1, 6.0);
+    h.hover_at(bar);
+    h.step();
+    h.step();
+
+    let lines = h
+        .state()
+        .chart_doc()
+        .hover_readout
+        .as_ref()
+        .map(|r| r.lines.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        lines,
+        vec![
+            "revenue: £2.0\u{a0}bn\u{2013}£2.2\u{a0}bn".to_string(),
+            "count: 13".to_string(),
+        ]
+    );
+    for line in &lines {
+        assert!(!line.contains("1e9"), "bin SQL leaked into tooltip: {line}");
+        assert!(!line.contains('"'), "SQL quote leaked into tooltip: {line}");
+        h.get_by_label(line.as_str());
+    }
+
+    // The accounting negative bin (-0.2 to 0.0 bn) holds 5 rows and formats
+    // its negative edge in parentheses and its zero edge as £0.0 bn.
+    let neg_bar = at_plot_data(h.state(), 0, -0.1, 2.0);
+    h.hover_at(neg_bar);
+    h.step();
+    h.step();
+    let neg_lines = h
+        .state()
+        .chart_doc()
+        .hover_readout
+        .as_ref()
+        .map(|r| r.lines.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        neg_lines,
+        vec![
+            "revenue: (£0.2\u{a0}bn)\u{2013}£0.0\u{a0}bn".to_string(),
+            "count: 5".to_string(),
+        ]
+    );
+
+    // Empty gap between 0.0 and 0.2 bn shows no tooltip.
+    let gap = at_plot_data(h.state(), 0, 0.1, 4.0);
+    h.hover_at(gap);
+    h.step();
+    h.step();
+    assert!(
+        h.state().chart_doc().hover_readout.is_none(),
+        "empty bin gap must not show a readout"
+    );
+
+    // Empty sky above the 2.0–2.2 bn bar (count = 13, pointer at y = 13.8) shows no tooltip.
+    let sky = at_plot_data(h.state(), 0, 2.1, 13.8);
+    h.hover_at(sky);
+    h.step();
+    h.step();
+    assert!(
+        h.state().chart_doc().hover_readout.is_none(),
+        "empty space above a bar must not show a readout"
+    );
+}
+
+/// **A 0.5 bn step revenue histogram prints both edges at the bin step's
+/// precision**: `'revenue: £2.0 bn–£2.5 bn'` plus its count, with no `1e9` or
+/// quote.
+#[test]
+fn hovering_half_billion_revenue_histogram_bar_shows_step_precision_edges() {
+    scratch_config();
+    let thread = std::thread::current();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("typed_formats_hover_half_bn")
+        .join(thread.name().unwrap_or("main").replace("::", "-"));
+    std::fs::create_dir_all(&dir).expect("fixture dir");
+    let path = dir.join("typed_formats.csv");
+    std::fs::write(&path, TYPED_FORMATS_CSV).expect("write fixture");
+    let mut record = column_record::SourceRecord::default();
+    for (column, label) in TYPED_LABELS {
+        record.fields.insert(
+            (*column).to_string(),
+            column_record::FieldRecord {
+                label: Some((*label).to_string()),
+                nominated: true,
+                ..column_record::FieldRecord::default()
+            },
+        );
+    }
+    let package = column_record::flat_record_path(&path).expect("a record path");
+    column_record::write_record(&package, data_file::SOURCE, &record).expect("write record");
+    let options = OpenOptions {
+        type_source: None,
+        ..OpenOptions::default()
+    };
+    let (opened, _) = data_file::open_traced(&path.to_string_lossy(), &options)
+        .unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let generated = opened.dashboard.to_spec();
+    let data = &generated[..generated.find("\nhconcat:").expect("a generated layout")];
+    let spec = format!(
+        "{data}\nplot:\n  - mark: rectY\n    data: {{ from: \"opened\" }}\n    x: {{ bin: {{ sql: '\"revenue\" / 1e9' }}, steps: 8 }}\n    y: {{ count: }}\nxLabel: \"revenue (£bn)\"\nxTickFormat: \"(,~f\"\nwidth: 600\nheight: 400\n"
+    );
+    let spec_path = dir.join("half_bn.yaml");
+    std::fs::write(&spec_path, spec).expect("write spec");
+    let boot = Boot::open(
+        spec_path.to_str().expect("utf-8 path"),
+        Flow::Vertical,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("open {}: {e}", spec_path.display()));
+    let mut app = MeridianApp::headless(boot, Mode::Light);
+    app.chart_doc_mut()
+        .set_column_facts(&opened.protocol.columns);
+
+    let lines = lines_at(&mut app, 2.25, 10.0);
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some("revenue: £2.0\u{a0}bn\u{2013}£2.5\u{a0}bn"),
+        "got {lines:?}"
+    );
+    assert!(
+        lines.get(1).is_some_and(|l| l.starts_with("count: ")),
+        "expected count line, got {lines:?}"
+    );
+    for line in &lines {
+        assert!(!line.contains("1e9"), "bin SQL leaked: {line}");
+        assert!(!line.contains('"'), "SQL quote leaked: {line}");
+    }
+}
+
+/// **Hovering a generated histogram obeys the stillness gate and reads the
+/// narrowed layer after a crossfilter brush** (not the unfiltered ghost).
+#[test]
+fn histogram_hover_reads_narrowed_layer_and_leaves_cache_alone() {
+    let mut app = generated_typed_formats_window();
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+
+    let bar = at_plot_data(&app, 0, 2.1, 6.0);
+    let executes_before = app.chart_doc().live_dashboard().expect("live").executes();
+    let cached_before = app
+        .chart_doc()
+        .live_dashboard()
+        .expect("live")
+        .sql_cache_len();
+
+    rest_at(&mut app, &ctx, bar);
+    let initial = app
+        .chart_doc()
+        .hover_readout
+        .as_ref()
+        .map(|r| r.lines.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        initial,
+        vec![
+            "revenue: £2.0\u{a0}bn\u{2013}£2.2\u{a0}bn".to_string(),
+            "count: 13".to_string(),
+        ]
+    );
+    assert_eq!(
+        app.chart_doc().live_dashboard().expect("live").executes(),
+        executes_before + 1,
+        "one rest on a histogram bar issues one engine query"
+    );
+    assert_eq!(
+        app.chart_doc()
+            .live_dashboard()
+            .expect("live")
+            .sql_cache_len(),
+        cached_before,
+        "histogram hover runs uncached"
+    );
+
+    // Apply a crossfilter selection from another tile restricting rows to
+    // where `share` lies in 0.1 to 0.3: because `revenue` and `share` both
+    // increase with row index in typed_formats.csv, this leaves the 2.0 to
+    // 2.2 bn bin empty while the 0.4 to 0.6 bn bin survives. Hovering the
+    // ghost bar at 2.0 to 2.2 bn must now produce no readout.
+    app.chart_doc_mut()
+        .apply_interaction(brightfield_engine::coordinator::Interaction::Select {
+            name: "sel".to_string(),
+            contributor: brightfield_spec::analysis::ComponentPath("other_tile".to_string()),
+            predicate: brightfield_engine::SqlPredicate::Interval {
+                column: "\"share\"".to_string(),
+                lo: brightfield_sql::ir::ScalarValue::Float(0.1),
+                hi: brightfield_sql::ir::ScalarValue::Float(0.3),
+                meta: None,
+            },
+        });
+    for _ in 0..3 {
+        frame(&mut app, &ctx, Vec::new());
+    }
+    rest_at(&mut app, &ctx, egui::pos2(1.0, 1.0));
+    rest_at(&mut app, &ctx, bar);
+    assert!(
+        app.chart_doc().hover_readout.is_none(),
+        "a hover on the ghost portion of a filtered-out bar must not read the ghost layer"
+    );
+
+    // And a surviving bar in the filtered range still reads its bin and count,
+    // proving the miss above came from the crossfilter rather than a broken hover.
+    let survivor = at_plot_data(&app, 0, 0.5, 4.0);
+    rest_at(&mut app, &ctx, egui::pos2(1.0, 1.0));
+    rest_at(&mut app, &ctx, survivor);
+    let survivor_lines = app
+        .chart_doc()
+        .hover_readout
+        .as_ref()
+        .map(|r| r.lines.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        survivor_lines.first().map(String::as_str),
+        Some("revenue: £0.4\u{a0}bn\u{2013}£0.6\u{a0}bn"),
+        "expected surviving bin readout, got {survivor_lines:?}"
+    );
+    assert!(
+        survivor_lines
+            .get(1)
+            .is_some_and(|l| l.starts_with("count: ")),
+        "expected count line on surviving bin, got {survivor_lines:?}"
+    );
+}

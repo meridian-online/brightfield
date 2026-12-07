@@ -36,7 +36,7 @@ use brightfield_conformance::LoadDiagnostics;
 use brightfield_engine::coordinator::{Coordinator, Interaction};
 use brightfield_engine::error::EngineError;
 use brightfield_engine::facts::MarkFacts;
-use brightfield_engine::nearest::{NearestProbe, NearestRead};
+use brightfield_engine::nearest::{BinProbe, BinRead, NearestProbe, NearestRead};
 use brightfield_engine::{
     assemble_batches, DeclinedMark, Engine, NavigationExtent, RowsAudience, ScanTally, Session,
 };
@@ -204,9 +204,11 @@ pub struct PlotHandle {
     /// **The layer a pointer resting on this plot reads**, when one of its
     /// marks can be read that way — see [`HoverLayer`].
     ///
-    /// `None` for a plot whose top layer summarises rather than draws them
-    /// (a histogram's bars are bins, and there is no row under one), and for
-    /// a plot whose positional channels are not both plain columns.
+    /// Covers row-level marks whose positional channels bind plain columns on
+    /// linear scales, and binned rects (`rectY` / `rectX` / `rect` with
+    /// `{ bin: ... }`) on continuous numeric scales. `None` for other
+    /// summarising marks (such as category bars) and for plots whose axes
+    /// cannot be inverted.
     pub hover: Option<HoverLayer>,
     /// **The shapes this plot's `geo` layer drew**, when it has one — what a
     /// click on a shape and its tip read. See [`ShapeLayer`].
@@ -362,32 +364,54 @@ impl PlotHandle {
     }
 }
 
+/// How a [`HoverLayer`] reads the datum under the pointer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoverKind {
+    /// A row-level mark (such as `dot`) whose positional channels bind plain
+    /// columns: [`brightfield_engine::Session::nearest_row`] finds the nearest
+    /// drawn row within the hit radius.
+    Rows,
+    /// A binned rect (`rectY` / `rectX` / `rect` with `x: { bin: ... }` or
+    /// `y: { bin: ... }`): [`brightfield_engine::Session::bin_at`] reads the
+    /// bin covering the pointer.
+    Bin {
+        /// Which axis carries the bins (`Channel::X` for `rectY`, `Channel::Y`
+        /// for `rectX`).
+        axis: Channel,
+        /// The bin's SQL expression when the spec binned an expression (such as
+        /// `"revenue" / 1e9`), or `None` for a bare column bin.
+        expression: Option<String>,
+    },
+}
+
 /// **Which of a plot's layers a hover reads, and what that layer encodes.**
 ///
 /// A generated tile is two marks over one table: a ghost that never narrows,
 /// drawn first, and the subset that reads the shared selection through
-/// `filterBy:`, drawn over it. A reader resting the pointer on a dot is
-/// pointing at the layer on top, and that layer is the filtered one — so the
-/// nearest-point read has to run against *its* mark index or the row it hands
-/// back can be one the brush has already excluded from the picture. Which mark
-/// that is comes off the composed spec rather than off a position, and
+/// `filterBy:`, drawn over it. A reader resting the pointer on a dot or a
+/// histogram bar is pointing at the layer on top, and that layer is the
+/// filtered one — so the read has to run against *its* mark index or the
+/// answer can come from rows the brush has already excluded from the picture.
+/// Which mark that is comes off the composed spec rather than off a position,
+/// and
 /// `a_brush_on_a_tile_leaves_the_hover_reading_only_what_the_map_still_draws`
 /// is what holds it: it brushes a tile and then asks the map about a row that
 /// brush excluded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoverLayer {
     /// The mark's depth-first index — the engine's own mark numbering, so it
-    /// is what [`brightfield_engine::Session::nearest_row`] is asked about.
+    /// is what [`brightfield_engine::Session::nearest_row`] or
+    /// [`brightfield_engine::Session::bin_at`] is asked about.
     pub mark: usize,
     /// What this layer encodes, as `(channel, column)` in readout order: x,
-    /// y, colour, size. A channel the layer does not bind to a **column** is
-    /// absent — a `fill:` written as a colour literal encodes nothing about
-    /// the data, and a `{count:}` or a `{bin:}` names a column the step's own
-    /// rows do not carry.
+    /// y, colour, size. Empty for [`HoverKind::Bin`], whose source column and
+    /// group come back from the engine's bin read.
     pub channels: Vec<(Channel, String)>,
     /// The tick formats the plot wrote for its positional axes, which a readout prints a value
     /// on that axis with.
     pub tick_formats: brightfield_spec::layout::TickFormats,
+    /// Whether this layer reads rows or histogram bins.
+    pub kind: HoverKind,
 }
 
 impl HoverLayer {
@@ -702,33 +726,106 @@ pub fn units_per_pixel(scale: &Scale) -> Option<f64> {
     (range.abs() > f64::EPSILON && domain.abs() > f64::EPSILON).then_some(domain / range)
 }
 
-/// The [`HoverLayer`] for a plot, given the marks it **drew** in draw order and
-/// the scales it drew them against.
+/// Whether `scale` is a continuous numeric scale whose inverse can map a pixel
+/// back into data units (`Linear`, `Log`, or `Symlog` with a non-zero span).
+fn continuous_numeric_scale(scale: &Scale) -> bool {
+    match scale {
+        Scale::Linear {
+            domain_min,
+            domain_max,
+            range_start,
+            range_end,
+        }
+        | Scale::Log {
+            domain_min,
+            domain_max,
+            range_start,
+            range_end,
+        }
+        | Scale::Symlog {
+            domain_min,
+            domain_max,
+            range_start,
+            range_end,
+        } => {
+            (range_end - range_start).abs() > f64::EPSILON
+                && (domain_max - domain_min).abs() > f64::EPSILON
+        }
+        _ => false,
+    }
+}
+
+/// The [`HoverKind::Bin`] metadata for `mark` when it is a binned rect drawn
+/// against continuous numeric scales, or `None` otherwise.
+fn binned_rect_hover(mark: &brightfield_spec::ast::Mark, scales: &ScaleSet) -> Option<HoverKind> {
+    if !matches!(
+        mark.kind,
+        MarkKind::Rect | MarkKind::RectX | MarkKind::RectY
+    ) {
+        return None;
+    }
+    for channel in [Channel::X, Channel::Y] {
+        if !scales.get(channel).is_some_and(continuous_numeric_scale) {
+            return None;
+        }
+    }
+    [("x", Channel::X), ("y", Channel::Y)]
+        .into_iter()
+        .find_map(|(key, axis)| match mark.options.get(key) {
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin {
+                operand, ..
+            })) => {
+                let expression = match operand {
+                    brightfield_spec::ast::BinOperand::Column(_) => None,
+                    brightfield_spec::ast::BinOperand::Expression(sql) => Some(sql.clone()),
+                };
+                Some(HoverKind::Bin { axis, expression })
+            }
+            _ => None,
+        })
+}
+
+/// The [`HoverLayer`] for a plot, given its mark indices, the marks it
+/// **drew** in draw order, and the scales it drew them against.
 ///
-/// The layer that narrows, latest first; the topmost drawn layer when none
-/// does, which is what an authored single-layer plot gets.
+/// The layer that narrows, latest first; the topmost drawn layer when no mark
+/// of the plot narrows, which is what an authored single-layer plot gets. When
+/// the plot carries a narrowing layer that drew zero rows (for example after a
+/// brush emptied the subset), this returns `None` rather than falling back to
+/// the unfiltered ghost layer behind it.
 ///
-/// `None` on either of two counts, and they are different failures. The chosen
-/// layer may not bind both positional channels to plain columns — there is no
-/// row under a bar whose height is a count. Or the plot's positional scales may
-/// not be ones a screen distance can be measured along; see
-/// [`units_per_pixel`].
+/// Offers [`HoverKind::Bin`] for a binned rect on continuous numeric scales,
+/// and [`HoverKind::Rows`] for a mark binding both positional channels to plain
+/// columns on linear scales.
 fn hover_layer(
+    group_marks: &[usize],
     drawn: &[usize],
     marks: &[&brightfield_spec::ast::Mark],
     maps: &[ChannelMap],
     scales: &ScaleSet,
     tick_formats: &brightfield_spec::layout::TickFormats,
 ) -> Option<HoverLayer> {
+    let has_narrowing = group_marks.iter().any(|&mi| narrows(marks[mi]));
+    let mark = if has_narrowing {
+        drawn
+            .iter()
+            .rev()
+            .find(|&&mi| narrows(marks[mi]))
+            .copied()?
+    } else {
+        drawn.last().copied()?
+    };
+    if let Some(kind) = binned_rect_hover(marks[mark], scales) {
+        return Some(HoverLayer {
+            mark,
+            channels: Vec::new(),
+            tick_formats: tick_formats.clone(),
+            kind,
+        });
+    }
     for channel in [Channel::X, Channel::Y] {
         scales.get(channel).and_then(units_per_pixel)?;
     }
-    let mark = drawn
-        .iter()
-        .rev()
-        .find(|&&mi| narrows(marks[mi]))
-        .or_else(|| drawn.last())
-        .copied()?;
     let channels = hover_channels(marks[mark], &maps[mark]);
     let positional = channels
         .iter()
@@ -738,6 +835,7 @@ fn hover_layer(
         mark,
         channels,
         tick_formats: tick_formats.clone(),
+        kind: HoverKind::Rows,
     })
 }
 
@@ -2805,6 +2903,24 @@ impl LiveDashboard {
         self.coordinator.session_mut().nearest_row(mark, probe)
     }
 
+    /// As [`brightfield_engine::Session::bin_at`].
+    ///
+    /// Straight to the session, not through [`Coordinator::apply`], for the
+    /// same reason [`Self::nearest_row`] is: a hover is a question, not an
+    /// interaction.
+    ///
+    /// # Errors
+    ///
+    /// As [`brightfield_engine::Session::bin_at`].
+    #[allow(clippy::result_large_err)]
+    pub fn bin_at(
+        &mut self,
+        mark: usize,
+        probe: &BinProbe,
+    ) -> Result<Option<BinRead>, brightfield_engine::error::EngineError> {
+        self.coordinator.session_mut().bin_at(mark, probe)
+    }
+
     /// Put on each keyed map in `plots` the rows of its table that matched no
     /// shape ([`ShapeLayer::unmatched`]), read once per table and kept. A
     /// count that cannot be read is said on stderr and leaves the map with
@@ -4564,7 +4680,14 @@ fn compose_from_results_with_layout(
                     x_field: b.channels.x.clone(),
                     y_field: b.channels.y.clone(),
                 });
-            let hover = hover_layer(&drawn, &marks, &channel_maps, &scales, &tick_formats);
+            let hover = hover_layer(
+                &group.mark_indices,
+                &drawn,
+                &marks,
+                &channel_maps,
+                &scales,
+                &tick_formats,
+            );
             let shapes = shape_layer(
                 &drawn,
                 &marks,

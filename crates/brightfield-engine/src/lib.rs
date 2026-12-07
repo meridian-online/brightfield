@@ -295,6 +295,91 @@ fn read_nearest(batches: &[RecordBatch], probe: &nearest::NearestProbe) -> neare
     nearest::NearestRead { rows, cells }
 }
 
+/// Turn what [`nearest::bin_at_sql`] returned into a [`nearest::BinRead`].
+fn read_bin(
+    batches: &[RecordBatch],
+    source_column: String,
+    group_column: Option<String>,
+) -> Option<nearest::BinRead> {
+    use duckdb::arrow::array::{Array, Float64Array, Int64Array, StringArray};
+
+    let batch = batches.iter().find(|b| b.num_rows() > 0)?;
+    let lows = batch
+        .column_by_name(nearest::BIN_HOVER_LO_COL)?
+        .as_any()
+        .downcast_ref::<Float64Array>()?;
+    let highs = batch
+        .column_by_name(nearest::BIN_HOVER_HI_COL)?
+        .as_any()
+        .downcast_ref::<Float64Array>()?;
+    let counts = batch
+        .column_by_name(nearest::BIN_HOVER_COUNT_COL)?
+        .as_any()
+        .downcast_ref::<Int64Array>()?;
+    if lows.is_null(0) || highs.is_null(0) || counts.is_null(0) {
+        return None;
+    }
+    let low = lows.value(0);
+    let high = highs.value(0);
+    if !low.is_finite() || !high.is_finite() {
+        return None;
+    }
+    let count = u64::try_from(counts.value(0)).ok()?;
+    let group = group_column.and_then(|col| {
+        let values = batch
+            .column_by_name(nearest::BIN_HOVER_GROUP_COL)?
+            .as_any()
+            .downcast_ref::<StringArray>()?;
+        if values.is_null(0) {
+            return None;
+        }
+        Some((col, values.value(0).to_string()))
+    });
+    Some(nearest::BinRead {
+        low,
+        high,
+        step: high - low,
+        count,
+        source_column,
+        group,
+    })
+}
+
+/// The binned-rect metadata `Session::bin_at` needs for a mark: which axis
+/// carries the bin, the bin's operand, and the optional `fill:` grouping
+/// column. Mirrors `RectLowerer`'s own `positional_bin` and `grouping_fill`.
+fn binned_rect_spec(
+    mark: &brightfield_spec::ast::Mark,
+) -> Option<(
+    nearest::BinAxis,
+    brightfield_spec::ast::BinOperand,
+    Option<String>,
+)> {
+    if !matches!(
+        mark.kind,
+        MarkKind::Rect | MarkKind::RectX | MarkKind::RectY
+    ) {
+        return None;
+    }
+    let (axis, operand) = [("x", nearest::BinAxis::X), ("y", nearest::BinAxis::Y)]
+        .into_iter()
+        .find_map(|(key, axis)| match mark.options.get(key) {
+            Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::Bin {
+                operand, ..
+            })) => Some((axis, operand.clone())),
+            _ => None,
+        })?;
+    let group = match mark.options.get("fill") {
+        Some(brightfield_spec::ast::ValueOrParamRef::Value(SpecValue::String(s)))
+            if !brightfield_spec::vocab::is_colour_literal(s) =>
+        {
+            Some(s.clone())
+        }
+        _ => None,
+    };
+    Some((axis, operand, group))
+}
+
 use brightfield_spec::analysis::{ComponentPath, SpecAnalysis};
 use brightfield_spec::ast::{Component, MarkData, Spec, SpecValue};
 use brightfield_spec::parse::ParseWarning;
@@ -2620,6 +2705,52 @@ impl Session {
             self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
         })?;
         Ok(read_nearest(&batches, probe))
+    }
+
+    /// **The histogram bin under a point on a binned rect mark**: its low and
+    /// high edges, step, count, source column, and (for a stacked histogram)
+    /// its group category.
+    ///
+    /// Wraps the mark's own emitted aggregation SQL,
+    /// so the static `data.filter`, live crossfilter selection, parameters and
+    /// navigation extents match the bars drawn on screen. Runs uncached through
+    /// [`Self::execute_uncached`], raising [`Self::duckdb_execute_count`]
+    /// without touching `sql_cache`, for the same reason [`Self::nearest_row`]
+    /// does.
+    ///
+    /// Returns `Ok(None)` when the mark at `index` is not a binned rect, when
+    /// the probe is not expressible (non-finite or negative count coordinate),
+    /// or when no drawn bar covers the pointer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::EmitFailed`] if the mark's query cannot be
+    /// emitted, or [`EngineError::QueryFailed`] if DuckDB rejects the query.
+    pub fn bin_at(
+        &mut self,
+        index: usize,
+        probe: &nearest::BinProbe,
+    ) -> Result<Option<nearest::BinRead>, EngineError> {
+        let Some((axis, operand, group)) = collect_marks(&self.spec)
+            .get(index)
+            .and_then(|mark| binned_rect_spec(mark))
+        else {
+            return Ok(None);
+        };
+        let bins_sql = self.emitted_sql_for_mark(index)?;
+        let Some(sql) =
+            nearest::bin_at_sql(&bins_sql, axis, operand.name(), group.as_deref(), probe)
+        else {
+            return Ok(None);
+        };
+        let batches = self.execute_uncached(&sql).map_err(|e| {
+            self.classify_query_failure(index, &self.mark_kind_at(index), sql.clone(), e)
+        })?;
+        Ok(read_bin(
+            &batches,
+            nearest::bin_source_column(&operand),
+            group,
+        ))
     }
 
     /// **The rows of `table` that matched no shape**: those whose `key` is

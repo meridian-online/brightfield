@@ -24,6 +24,9 @@ use crate::flat_cast::is_number_type;
 /// Between a number and its unit word in the tooltip, so `2.4 bn` never wraps.
 const NO_BREAK_SPACE: char = '\u{a0}';
 
+/// En dash between a bin's low and high edges (`£2.0 bn–£2.5 bn`).
+const EN_DASH: char = '\u{2013}';
+
 /// The sign d3-format prints in front of a negative number.
 const MINUS: char = '\u{2212}';
 
@@ -323,17 +326,396 @@ pub fn format_compact(rep: &Representation, value: f64) -> String {
         }
         .with_dollar(parts.dollar)
     });
-    let mut text = finish(rep, spec.as_deref(), scaled);
+    let text = finish(rep, spec.as_deref(), scaled);
+    with_unit(text, scale.unit)
+}
+
+/// Append `NO_BREAK_SPACE` + `unit` to `text`, keeping a closing parenthesis
+/// on the outside for accounting negatives (`(£0.3 bn)`).
+fn with_unit(mut text: String, unit: &str) -> String {
     let closing = text.ends_with(')');
     if closing {
         text.pop();
     }
     text.push(NO_BREAK_SPACE);
-    text.push_str(scale.unit);
+    text.push_str(unit);
     if closing {
         text.push(')');
     }
     text
+}
+
+/// Whether `expr` is a simple division of `column` by `divisor`, such as
+/// `"revenue" / 1e9` or `revenue / 1000000000` (with optional outer parentheses).
+#[must_use]
+pub fn matches_scale_expression(expr: &str, column: &str, divisor: f64) -> bool {
+    if !divisor.is_finite() || divisor == 0.0 {
+        return false;
+    }
+    let mut s = expr.trim();
+    while s.starts_with('(') && s.ends_with(')') {
+        let inner = &s[1..s.len() - 1];
+        // Only strip outer parentheses if they actually match each other.
+        let mut depth = 0i32;
+        let mut balanced = true;
+        for c in inner.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        balanced = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if balanced && depth == 0 {
+            s = inner.trim();
+        } else {
+            break;
+        }
+    }
+    let rest = if let Some(after_open) = s.strip_prefix('"') {
+        // Parse double-quoted SQL identifier, unescaping `""`.
+        let mut ident = String::new();
+        let mut chars = after_open.char_indices().peekable();
+        let mut end = None;
+        while let Some((idx, c)) = chars.next() {
+            if c == '"' {
+                if let Some(&(_, '"')) = chars.peek() {
+                    chars.next();
+                    ident.push('"');
+                } else {
+                    end = Some(idx + 1);
+                    break;
+                }
+            } else {
+                ident.push(c);
+            }
+        }
+        let Some(end) = end else {
+            return false;
+        };
+        if ident != column {
+            return false;
+        }
+        &after_open[end..]
+    } else if let Some(after) = s.strip_prefix(column) {
+        if after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            return false;
+        }
+        after
+    } else {
+        return false;
+    };
+    let Some(rhs) = rest.trim_start().strip_prefix('/') else {
+        return false;
+    };
+    let Ok(parsed) = rhs.trim().parse::<f64>() else {
+        return false;
+    };
+    parsed.is_finite() && (parsed - divisor).abs() <= divisor.abs() * 1e-9
+}
+
+/// Format a histogram bin's `[low, high)` range at the bin `step`'s precision,
+/// following the axis format the chart drew and the column's representation.
+///
+/// - When `scaled_bin` is true and `rep` carries a scale (for example a
+///   generated histogram binning `"revenue" / 1e9`), `low`, `high` and `step`
+///   are already in scaled units and each edge is printed with the currency
+///   symbol and the scale unit after a no-break space (`£2.0\u{a0}bn\u{2013}£2.5\u{a0}bn`).
+/// - Both edges share the bin step's precision with no trailing-zero trim, so
+///   `2.0` beside `2.5` reads `£2.0 bn–£2.5 bn`, not `£2 bn–£2.5 bn`.
+/// - On an unscaled column (or a custom written axis format), edges follow the
+///   same axis rules as [`format_on_axis`], refined to the bin step's precision.
+/// - When `nonlinear_bin` is true (`Log` or `Symlog` scales, where bin edges
+///   sit on fractional powers of 10 rather than round linear steps), edge
+///   precision uses the step's leading decimal order up to 6 decimal places,
+///   switching to scientific notation for narrower steps so tiny log bins
+///   never collapse to `0–0`
+///   (`bin_range_formats_dollars_percentages_integers_bytes_and_unlabelled`).
+#[must_use]
+pub fn format_bin_range(
+    rep: Option<&Representation>,
+    axis: Option<&NumberFormat>,
+    scaled_bin: bool,
+    nonlinear_bin: bool,
+    low: f64,
+    high: f64,
+    step: f64,
+) -> String {
+    let clean = |edge: f64| -> f64 {
+        if edge == 0.0 || (step.is_finite() && step.abs() > 0.0 && edge.abs() <= step.abs() * 1e-9)
+        {
+            0.0
+        } else {
+            edge
+        }
+    };
+    let low = clean(low);
+    let high = clean(high);
+    let clean_step = clean_bin_step(step, nonlinear_bin);
+    let rep = rep.filter(|r| **r != Representation::default());
+
+    let format_edge = |edge: f64| -> String {
+        let Some(rep) = rep else {
+            return match axis {
+                Some(format) => format_edge_with_axis(*format, low, high, clean_step, edge),
+                None => {
+                    let spec = bin_edge_rest(",", low, high, clean_step, nonlinear_bin);
+                    NumberFormat::parse(&spec)
+                        .expect("a bin edge specifier")
+                        .format(edge)
+                }
+            };
+        };
+
+        let stored_fraction = rep.tick_format.as_deref().is_some_and(|f| f.ends_with('%'));
+        let points = rep.title_unit.as_deref() == Some("%") && !stored_fraction;
+        let rule_format = rep.tick_format.as_deref().and_then(NumberFormat::parse);
+        let uses_rule_format = axis.is_some() && axis.copied() == rule_format;
+        let decorate = |mut text: String| {
+            if let Some(symbol) = rep.symbol.as_deref().filter(|s| !text.contains(*s)) {
+                text = with_symbol(&text, symbol);
+            }
+            if points && !text.ends_with('%') {
+                text.push('%');
+            }
+            text
+        };
+
+        if scaled_bin {
+            if let Some(scale) = rep.scale {
+                if uses_rule_format || axis.is_none() {
+                    let base = rep
+                        .compact_format
+                        .as_deref()
+                        .or(rep.tick_format.as_deref())
+                        .unwrap_or(",f");
+                    let parts = Parts::of(base);
+                    let comma = if parts.rest.contains(',') { "," } else { "" };
+                    let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
+                    let spec = Parts {
+                        rest: &rest,
+                        ..parts
+                    }
+                    .with_dollar(false);
+                    return with_unit(finish(rep, Some(&spec), edge), scale.unit);
+                }
+                if let Some(format) = axis {
+                    let text =
+                        decorate(format_edge_with_axis(*format, low, high, clean_step, edge));
+                    let has_unit_suffix =
+                        text.ends_with('%') || format.format(1_000.0).contains('k');
+                    return if has_unit_suffix {
+                        text
+                    } else {
+                        with_unit(text, scale.unit)
+                    };
+                }
+            }
+        }
+
+        if uses_rule_format {
+            if let Some(rule_spec) = rep.tick_format.as_deref() {
+                if rule_spec.ends_with('%') {
+                    let parts = Parts::of(rule_spec);
+                    let rest = bin_edge_rest(
+                        "",
+                        low * 100.0,
+                        high * 100.0,
+                        clean_step * 100.0,
+                        nonlinear_bin,
+                    );
+                    if let Some(fixed) = rest.strip_suffix('f') {
+                        let spec = Parts {
+                            rest: &format!("{fixed}%"),
+                            ..parts
+                        }
+                        .with_dollar(false);
+                        return finish(rep, Some(&spec), edge);
+                    }
+                    let spec = Parts {
+                        rest: &rest,
+                        ..parts
+                    }
+                    .with_dollar(false);
+                    return finish(rep, Some(&spec), edge * 100.0);
+                }
+                if rule_spec.ends_with('f') || rule_spec.ends_with('d') {
+                    let parts = Parts::of(rule_spec);
+                    let comma = if parts.rest.contains(',') { "," } else { "" };
+                    let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
+                    let spec = Parts {
+                        rest: &rest,
+                        ..parts
+                    }
+                    .with_dollar(false);
+                    return finish(rep, Some(&spec), edge);
+                }
+            }
+            if let Some(format) = axis {
+                return decorate(format_edge_with_axis(*format, low, high, clean_step, edge));
+            }
+        }
+
+        match axis {
+            Some(format) => decorate(format_edge_with_axis(*format, low, high, clean_step, edge)),
+            None if stored_fraction => {
+                let spec = bin_edge_rest(
+                    ",",
+                    low * 100.0,
+                    high * 100.0,
+                    clean_step * 100.0,
+                    nonlinear_bin,
+                );
+                let text = NumberFormat::parse(&spec)
+                    .expect("a bin edge specifier")
+                    .format(edge * 100.0);
+                format!("{text}%")
+            }
+            None => {
+                let ungrouped = rep.tick_format.as_deref().is_some_and(|f| !f.contains(','));
+                let parts = rep.tick_format.as_deref().map(Parts::of).unwrap_or(Parts {
+                    align: "",
+                    sign: None,
+                    dollar: false,
+                    rest: "",
+                });
+                let comma = if ungrouped { "" } else { "," };
+                let rest = bin_edge_rest(comma, low, high, clean_step, nonlinear_bin);
+                let spec = Parts {
+                    rest: &rest,
+                    ..parts
+                }
+                .with_dollar(false);
+                decorate(
+                    NumberFormat::parse(&spec)
+                        .expect("a bin edge specifier")
+                        .format(edge),
+                )
+            }
+        }
+    };
+
+    format!("{}{EN_DASH}{}", format_edge(low), format_edge(high))
+}
+
+/// Format a histogram bar's row count, following an explicit non-percent,
+/// non-currency precision on the count axis when written (such as `.2s` or
+/// `,.0f`), and grouping thousands (`1,234`) otherwise.
+#[must_use]
+pub fn format_count(axis: Option<&NumberFormat>, count: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let value = count as f64;
+    if let Some(format) = axis.filter(|f| {
+        if !f.has_precision() {
+            return false;
+        }
+        let sample = f.format(1.0);
+        !sample.contains('%') && !sample.contains('$')
+    }) {
+        return format.format(value);
+    }
+    NumberFormat::parse(",d")
+        .expect("`,d` is a d3-format specifier")
+        .format(value)
+}
+
+/// Format `edge` through a written axis `format`, inferring precision from
+/// `step` when the specifier names none.
+fn format_edge_with_axis(
+    format: NumberFormat,
+    low: f64,
+    high: f64,
+    clean_step: f64,
+    edge: f64,
+) -> String {
+    if clean_step > 0.0 {
+        format.tick_format(low, high, clean_step).format(edge)
+    } else {
+        format.format(edge)
+    }
+}
+
+/// The fewest decimal places (0..=12) at which `step` prints without rounding
+/// error, immune to binary float subtraction dust such as `0.6 - 0.5`.
+fn decimals_for_step(step: f64) -> usize {
+    let step = step.abs();
+    if !step.is_finite() || step == 0.0 {
+        return 0;
+    }
+    for decimals in 0..=12 {
+        let factor = 10f64.powi(decimals);
+        let rounded = (step * factor).round() / factor;
+        if (rounded - step).abs() <= step * 1e-9 {
+            return usize::try_from(decimals).unwrap_or(0);
+        }
+    }
+    12
+}
+
+/// The trailing `[comma].<precision><type>` specifier for a bin edge pair.
+///
+/// Linear bins use exact fixed-point decimals up to 12 places; non-linear
+/// (`Log` / `Symlog`) bins use the step's leading decimal order up to 6 places.
+/// When a positive step is narrower than that fixed-point ceiling (for example
+/// a log bin from `1e-7` to `1.26e-7`), this switches to scientific notation
+/// (`.<places>e`) sized to distinguish `low` and `high` rather than collapsing
+/// them to `0–0`.
+fn bin_edge_rest(comma: &str, low: f64, high: f64, step: f64, nonlinear_bin: bool) -> String {
+    let step = step.abs();
+    if !step.is_finite() || step == 0.0 {
+        return format!("{comma}.0f");
+    }
+    let exp_step = step.log10().floor();
+    let max_fixed = if nonlinear_bin { 6.0 } else { 12.0 };
+    if -exp_step > max_fixed {
+        let biggest = low.abs().max(high.abs());
+        let exp_max = if biggest > 0.0 && biggest.is_finite() {
+            biggest.log10().floor()
+        } else {
+            exp_step
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let places = (exp_max - exp_step).clamp(0.0, 12.0) as usize;
+        return format!(".{places}e");
+    }
+    let d = if nonlinear_bin {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let d = (-exp_step).clamp(0.0, 6.0) as usize;
+        d
+    } else {
+        decimals_for_step(step)
+    };
+    format!("{comma}.{d}f")
+}
+
+/// `step` cleaned of IEEE 754 subtraction dust (such as `0.6 - 0.5`) on linear
+/// bins, while preserving positive small steps intact so `clean_bin_step` does
+/// not collapse a positive bin width to `0.0`.
+fn clean_bin_step(step: f64, nonlinear_bin: bool) -> f64 {
+    let step = step.abs();
+    if !step.is_finite() || step == 0.0 {
+        return 0.0;
+    }
+    if nonlinear_bin {
+        return step;
+    }
+    let d = decimals_for_step(step);
+    let factor = 10f64.powi(i32::try_from(d).unwrap_or(0));
+    let rounded = (step * factor).round() / factor;
+    if rounded > 0.0 && rounded.is_finite() {
+        rounded
+    } else {
+        step
+    }
 }
 
 /// `value` printed as a tooltip prints a number read on an axis that was drawn with `axis` (the
@@ -1150,5 +1532,272 @@ mod tests {
             false,
         );
         assert_eq!(rep, Representation::default());
+    }
+
+    #[test]
+    fn matches_scale_expression_recognises_scaled_column_division() {
+        assert!(matches_scale_expression(
+            "\"revenue\" / 1e9",
+            "revenue",
+            1e9
+        ));
+        assert!(matches_scale_expression(
+            "(\"revenue\" / 1e9)",
+            "revenue",
+            1e9
+        ));
+        assert!(matches_scale_expression(
+            "revenue / 1000000000",
+            "revenue",
+            1e9
+        ));
+        assert!(matches_scale_expression(
+            "\"size\" / 1073741824",
+            "size",
+            1_073_741_824.0
+        ));
+        assert!(matches_scale_expression(
+            "\"net \"\"rev\"\"\" / 1e6",
+            "net \"rev\"",
+            1e6
+        ));
+        assert!(!matches_scale_expression(
+            "\"revenue\" / 1e6",
+            "revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression(
+            "\"revenue\" + 1e9",
+            "revenue",
+            1e9
+        ));
+        assert!(!matches_scale_expression("\"other\" / 1e9", "revenue", 1e9));
+    }
+
+    #[test]
+    fn bin_range_formats_scaled_sterling_at_step_precision() {
+        let record = FieldRecord {
+            written: Written {
+                currency_symbol: Some("£".to_string()),
+                negatives: Some(Negatives::Parentheses),
+            },
+            ..FieldRecord::default()
+        };
+        let rep = representation_of(
+            &column("DECIMAL(18,2)", -12.0, 3.1e9),
+            Some(&display("finance.currency.amount")),
+            Some(&record),
+            true,
+        );
+        let axis = NumberFormat::parse(rep.tick_format.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            format_bin_range(Some(&rep), Some(&axis), true, false, 2.0, 2.5, 0.5),
+            "£2.0\u{a0}bn\u{2013}£2.5\u{a0}bn"
+        );
+        assert_eq!(
+            format_bin_range(Some(&rep), Some(&axis), true, false, -0.2, -1e-17, 0.2),
+            "(£0.2\u{a0}bn)\u{2013}£0.0\u{a0}bn"
+        );
+        // Same column binned WITHOUT the / 1e9 scale reads in raw units, never `bn`.
+        assert_eq!(
+            format_bin_range(
+                Some(&rep),
+                Some(&axis),
+                false,
+                false,
+                2_000_000_000.0,
+                2_500_000_000.0,
+                500_000_000.0
+            ),
+            "£2,000,000,000\u{2013}£2,500,000,000"
+        );
+    }
+
+    #[test]
+    fn bin_range_formats_dollars_percentages_integers_bytes_and_unlabelled() {
+        let dollars = representation_of(
+            &column("DECIMAL(18,2)", 12.5, 980.0),
+            Some(&display("finance.currency.amount")),
+            Some(&written("$")),
+            true,
+        );
+        let dollar_axis = NumberFormat::parse(dollars.tick_format.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            format_bin_range(
+                Some(&dollars),
+                Some(&dollar_axis),
+                false,
+                false,
+                200.0,
+                250.0,
+                50.0
+            ),
+            "$200\u{2013}$250"
+        );
+        assert_eq!(
+            format_bin_range(
+                Some(&dollars),
+                Some(&dollar_axis),
+                false,
+                false,
+                10.0,
+                10.5,
+                0.5
+            ),
+            "$10.0\u{2013}$10.5"
+        );
+
+        let pct = representation_of(
+            &column("DOUBLE", 0.12, 0.78),
+            Some(&display("representation.numeric.percentage")),
+            None,
+            true,
+        );
+        let pct_axis = NumberFormat::parse(pct.tick_format.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            format_bin_range(Some(&pct), Some(&pct_axis), false, false, 0.20, 0.25, 0.05),
+            "20%\u{2013}25%"
+        );
+        assert_eq!(
+            format_bin_range(
+                Some(&pct),
+                Some(&pct_axis),
+                false,
+                false,
+                0.040,
+                0.045,
+                0.005
+            ),
+            "4.0%\u{2013}4.5%"
+        );
+
+        let points = representation_of(
+            &column("DOUBLE", 12.0, 78.0),
+            Some(&display("representation.numeric.percentage")),
+            None,
+            false,
+        );
+        let points_axis = NumberFormat::parse(points.tick_format.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            format_bin_range(
+                Some(&points),
+                Some(&points_axis),
+                false,
+                false,
+                20.0,
+                25.0,
+                5.0
+            ),
+            "20%\u{2013}25%"
+        );
+
+        let downloads = representation_of(
+            &column("BIGINT", 0.0, 4_000_000.0),
+            Some(&display("representation.numeric.integer_number")),
+            None,
+            false,
+        );
+        let dl_axis = NumberFormat::parse(downloads.tick_format.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            format_bin_range(
+                Some(&downloads),
+                Some(&dl_axis),
+                false,
+                false,
+                1_000_000.0,
+                1_200_000.0,
+                200_000.0
+            ),
+            "1,000,000\u{2013}1,200,000"
+        );
+
+        let bytes = representation_of(
+            &column("BIGINT", 0.0, 4.0 * 1_073_741_824.0),
+            Some(&display("representation.file.file_size")),
+            None,
+            false,
+        );
+        let bytes_axis = NumberFormat::parse(bytes.tick_format.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            format_bin_range(Some(&bytes), Some(&bytes_axis), true, false, 1.0, 1.5, 0.5),
+            "1.0\u{a0}GiB\u{2013}1.5\u{a0}GiB"
+        );
+
+        // Unlabelled column with float subtraction dust (0.6 - 0.5 = 0.09999999999999998).
+        assert_eq!(
+            format_bin_range(None, None, false, false, 0.5, 0.6, 0.6_f64 - 0.5_f64),
+            "0.5\u{2013}0.6"
+        );
+        assert_eq!(
+            format_bin_range(None, None, false, false, 200_000.0, 220_000.0, 20_000.0),
+            "200,000\u{2013}220,000"
+        );
+
+        // Non-linear (log/symlog) bins with fractional-decade edges stay concise.
+        let log_hi = 10f64.powf(0.1); // 1.2589254117941673
+        assert_eq!(
+            format_bin_range(None, None, false, true, 1.0, log_hi, log_hi - 1.0),
+            "1.0\u{2013}1.3"
+        );
+        let big_lo = 1_000_000.0;
+        let big_hi = big_lo * log_hi;
+        assert_eq!(
+            format_bin_range(
+                Some(&downloads),
+                Some(&dl_axis),
+                false,
+                true,
+                big_lo,
+                big_hi,
+                big_hi - big_lo
+            ),
+            "1,000,000\u{2013}1,258,925"
+        );
+
+        // Narrow log bins below 1e-6 switch to scientific notation instead of
+        // rounding to 0–0.
+        let tiny_lo = 1e-7;
+        let tiny_hi = tiny_lo * log_hi;
+        assert_eq!(
+            format_bin_range(None, None, false, true, tiny_lo, tiny_hi, tiny_hi - tiny_lo),
+            "1.0e-7\u{2013}1.3e-7"
+        );
+        let ultra_lo = 1e-15;
+        let ultra_hi = ultra_lo * log_hi;
+        assert_eq!(
+            format_bin_range(
+                None,
+                None,
+                false,
+                true,
+                ultra_lo,
+                ultra_hi,
+                ultra_hi - ultra_lo
+            ),
+            "1.0e-15\u{2013}1.3e-15"
+        );
+        assert_eq!(
+            format_bin_range(
+                Some(&pct),
+                Some(&pct_axis),
+                false,
+                true,
+                1e-9,
+                1e-9 * log_hi,
+                1e-9 * (log_hi - 1.0)
+            ),
+            "1.0e-7%\u{2013}1.3e-7%"
+        );
+
+        // Count formatting groups thousands by default, honours plain/SI
+        // precision, and ignores percent/currency specifiers on raw counts.
+        assert_eq!(format_count(None, 13), "13");
+        assert_eq!(format_count(None, 1234), "1,234");
+        let si = NumberFormat::parse(".2s").unwrap();
+        assert_eq!(format_count(Some(&si), 1234), "1.2k");
+        let pct_fmt = NumberFormat::parse(".0%").unwrap();
+        assert_eq!(format_count(Some(&pct_fmt), 13), "13");
+        let usd_fmt = NumberFormat::parse("$,.2f").unwrap();
+        assert_eq!(format_count(Some(&usd_fmt), 13), "13");
     }
 }
