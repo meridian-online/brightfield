@@ -66,6 +66,9 @@
 //! - [`panel_tiles`] — those panels in the window, as tiles laid out across
 //!   the canvas: each tile its chart or its problems, and a Protocol that has
 //!   not run saying so with a Run.
+//! - [`assets`] — the `BRIGHTFIELD_RUN_AS_ARC` bridge for local downloaded
+//!   asset packs (`arc run --preflight-assets`, `arc assets` list/pull/update/
+//!   remove/inspect/clear) and the managed edition's sandbox asset directory.
 //! - [`run`] — the ledger strip's Run control underneath: `arc` running that
 //!   Protocol in a child process of this binary, on a worker, and the run
 //!   records it leaves beside the spec, read back newest first.
@@ -105,6 +108,7 @@
 
 pub mod app;
 pub mod ask_grant;
+pub mod assets;
 pub mod beyond_edition;
 pub mod boundaries;
 pub mod brand;

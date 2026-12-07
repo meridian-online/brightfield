@@ -65,6 +65,7 @@
 //! not the words the run printed.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -79,6 +80,12 @@ use brightfield_protocol::ContractView;
 /// person who finds it in a process listing should be able to tell what that
 /// process is.
 pub const RUNNER_ENV: &str = "BRIGHTFIELD_RUN_AS_ARC";
+
+/// The environment variable `arc` reads for its local downloaded assets root:
+/// `ASSETS_DIR_ENV` in arc's private `local_assets` module. In the managed
+/// edition, `arc_command` points it inside the App Sandbox container unless
+/// the environment already names a non-empty directory.
+pub const ASSETS_DIR_ENV: &str = "ARCFORM_ASSETS_DIR";
 
 /// The environment variable `arc run` reads for the DuckDB executable it runs
 /// SQL steps with: `DUCKDB_BIN_ENV` in arc's engine module, which is private,
@@ -693,9 +700,14 @@ impl Run {
 
 /// The child that is `arc` run with `args` in `dir`: this binary under
 /// [`RUNNER_ENV`], colour off, no stdin, its history recorded under the way
-/// `brightfield`, and the staged engine and `finetype` helper when they sit
-/// beside `program`.
-fn arc_command(program: &Path, dir: &Path, args: &[&str]) -> Command {
+/// `brightfield`, the staged engine, `finetype` helper, and bundled model when
+/// they sit beside `program`, and [`ASSETS_DIR_ENV`] pointed inside the App
+/// Sandbox container in the managed edition when unset in the environment.
+pub(crate) fn arc_command<I, S>(program: &Path, dir: &Path, args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut command = Command::new(program);
     command
         .args(args)
@@ -712,6 +724,18 @@ fn arc_command(program: &Path, dir: &Path, args: &[&str]) -> Command {
     }
     if let Some(model) = bundled_model_beside(program) {
         command.env(MODEL_ENV, model);
+    }
+    let current_assets_env = std::env::var_os(ASSETS_DIR_ENV);
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(std::env::home_dir);
+    if let Some(assets_dir) = crate::assets::managed_assets_dir_override(
+        crate::edition::current(),
+        current_assets_env.as_deref(),
+        home.as_deref(),
+    ) {
+        command.env(ASSETS_DIR_ENV, assets_dir);
     }
     command
 }
@@ -831,7 +855,11 @@ pub(crate) fn arc_with_args_and_env(
 fn run_to_completion(program: &Path, dir: &Path) -> Finished {
     let _hold = hold_for(dir);
     let before: BTreeSet<PathBuf> = record_paths_newest_first(dir).into_iter().collect();
-    let output = arc_command(program, dir, &["run"]).output();
+    // Refuse implicit pack downloads inside `Run::begin`
+    // (`run_begin_always_passes_no_download_assets_and_never_downloads_silently`):
+    // explicit pack downloads go through `crate::assets::AssetTransfer` so no
+    // open, reload, or run triggers hidden network traffic.
+    let output = arc_command(program, dir, ["run", "--no-download-assets"]).output();
     let output = match output {
         Ok(output) => output,
         Err(e) => {
