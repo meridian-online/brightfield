@@ -51,7 +51,7 @@ fn compute_pack_sha256(files: &[(&str, &str)]) -> String {
     sha256_hex(&buf)
 }
 
-/// Holds [`ENV_LOCK`] and restores every modified environment variable on drop.
+/// Holds [`ENV_LOCK`] and restores modified environment variables on drop.
 struct ScopedEnv {
     _lock: MutexGuard<'static, ()>,
     saved: Vec<(String, Option<OsString>)>,

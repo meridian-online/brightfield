@@ -855,9 +855,10 @@ pub(crate) fn arc_with_args_and_env(
 fn run_to_completion(program: &Path, dir: &Path) -> Finished {
     let _hold = hold_for(dir);
     let before: BTreeSet<PathBuf> = record_paths_newest_first(dir).into_iter().collect();
-    // Brightfield drives every asset download through `arc assets pull --json`
-    // ahead of `Run::begin` so progress streams into the UI and opening or
-    // reloading a Protocol never starts a hidden network download.
+    // Brightfield drives asset downloads through `arc assets pull --json` ahead
+    // of `Run::begin` (`run_begin_always_passes_no_download_assets_and_never_downloads_silently`),
+    // so progress streams into the UI and opening or reloading a Protocol never
+    // starts a hidden network download.
     let output = arc_command(program, dir, ["run", "--no-download-assets"]).output();
     let output = match output {
         Ok(output) => output,

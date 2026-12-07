@@ -1,8 +1,8 @@
 //! Local downloaded assets bridge over `arc` (`BRIGHTFIELD_RUN_AS_ARC`).
 //!
 //! `arcform` owns the compiled-in pack catalogue, atomic verified asset store,
-//! storage inspector, and download/verification logic. Brightfield drives all
-//! of it through the same child-process bridge as [`crate::run`]:
+//! storage inspector, and download/verification logic. Brightfield drives those
+//! operations through the same child-process bridge as [`crate::run`]:
 //!
 //! - [`PreflightJob`] runs `arc run --preflight-assets --json` ahead of an open,
 //!   reload, or explicit Run so the window knows which packs are satisfied,
