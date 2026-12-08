@@ -26955,7 +26955,7 @@ fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel
 /// Draw the navigator rail beside the model pane in Thin, List, or Graph width.
 ///
 /// Kept out of `MeridianApp::draw`'s stack frame (`#[inline(never)]`) so the
-/// model branch's graph and map clones never inflate `draw`'s frame on other
+/// model branch's graph and map clones stay off `draw`'s frame on other
 /// branches.
 #[inline(never)]
 fn draw_model_navigator_rail(

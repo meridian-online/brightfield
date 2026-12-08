@@ -5610,7 +5610,7 @@ impl ProtocolDoc {
 
     /// Drop the rail DAG's cached key, texture id and vertical layout — called
     /// on document swaps and when leaving [`crate::spine::SpineWidth::Graph`]
-    /// width so a freed slot's id is never reused.
+    /// width so the slot is re-presented cleanly if revisited.
     pub fn invalidate_rail_graph(&mut self) {
         self.rail_graph.key = None;
         self.rail_graph.texture = None;
@@ -6015,8 +6015,8 @@ pub fn publish_item_ids() {
 const CANVAS_PANE: PaneKey = PaneKey::new(CANVAS);
 
 /// The rail graph's address — a second slot on `ProtocolDoc`'s canvas host,
-/// keyed apart from [`CANVAS_PANE`] so the rail DAG and the main canvas never
-/// evict each other's texture.
+/// keyed apart from [`CANVAS_PANE`] so the rail DAG and the main canvas hold
+/// separate textures (`the_graph_width_draws_the_dag_in_the_rail`).
 pub const RAIL_GRAPH_PANE: PaneKey = PaneKey::new(ItemId::new("protocol-rail-graph"));
 
 /// The outline rail's share of the window. Declared once and read twice: the
@@ -7172,10 +7172,10 @@ pub fn spine_state_mark(state: SpineState) -> meridian_egui::StepMark {
     }
 }
 
-/// Draw the thin column of step marks (`meridian_egui::step_mark`) for every
-/// step row in `spine`, inside a vertical scroll area so tall Protocols never
-/// overflow the rail. Returns the drawn marks and the index in `spine.rows` of
-/// any clicked step.
+/// Draw the thin column of step marks (`meridian_egui::step_mark`) for the
+/// step rows in `spine` (`thin_shows_one_mark_per_step_with_the_focused_one_marked`),
+/// inside a vertical scroll area so tall Protocols scroll within the rail.
+/// Returns the drawn marks and the index in `spine.rows` of any clicked step.
 pub fn spine_thin_ui(
     ui: &mut egui::Ui,
     spine: &Spine,
