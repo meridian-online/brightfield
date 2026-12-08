@@ -319,6 +319,26 @@ impl Fixture {
         }
     }
 
+    /// A second trusted Protocol beside the first, named `name`, whose one SQL step needs no pack.
+    fn another(&self, name: &str) -> PathBuf {
+        let dir = self.proto.parent().unwrap().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("arcform.yaml"),
+            format!("name: {name}\nengine: duckdb\nsteps:\n  - name: tally\n    sql: models/tally.sql\n"),
+        )
+        .unwrap();
+        for (path, text) in PROTOCOL_FILES {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        brightfield_shell::trust::Store::current()
+            .trust(&dir)
+            .expect("the second Protocol is trusted");
+        dir
+    }
+
     /// Whether the store holds an installed revision of `pack_id`.
     fn installed(&self, pack_id: &str) -> bool {
         std::fs::read_dir(self.assets.join("packs").join(pack_id))
@@ -349,11 +369,27 @@ impl Window {
     }
 
     fn frame(&mut self) {
+        self.frame_with(Vec::new());
+    }
+
+    /// One frame with Escape pressed.
+    fn escape(&mut self) {
+        self.frame_with(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+
+    fn frame_with(&mut self, events: Vec<egui::Event>) {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1440.0, 900.0),
             )),
+            events,
             ..Default::default()
         };
         let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
@@ -598,5 +634,87 @@ fn cancelling_active_download_stops_transfer_and_leaves_protocol_unrun() {
         win.app.notifications().is_empty(),
         "a cancel is not an error: {:?}",
         win.notes()
+    );
+}
+
+#[test]
+fn a_sheet_replaced_without_an_answer_lets_the_next_run_ask_again() {
+    let bytes = vec![b'R'; 2048];
+    let server = Server::start(vec![("/replaced.bin".into(), bytes.clone(), false)]);
+    let catalogue = json!([pack(server.url("/replaced.bin"), "replaced", &bytes)]);
+    let fixture = Fixture::new(&catalogue, &["replaced"], Some(1024));
+    let mut win = Window::open(&fixture);
+    win.until("the open's pack check", |app| !app.asset_work_pending());
+
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until("the confirmation sheet", |app| {
+        app.open_overlay() == Some("asset-confirm")
+    });
+    // Another sheet takes the modal slot, as the close question does, and is closed.
+    win.app.open_preferences();
+    win.frame();
+    win.escape();
+    win.until("the slot to empty", |app| app.open_overlay().is_none());
+
+    assert!(win.app.run_protocol(&win.ctx), "Run is taken again");
+    win.until("the sheet to ask again", |app| {
+        app.open_overlay() == Some("asset-confirm")
+    });
+    assert_eq!(server.requests(), 0, "nothing downloaded unanswered");
+}
+
+#[test]
+fn a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alone() {
+    // Large enough to trickle for several seconds, while the other Protocol runs.
+    let bytes = vec![b'H'; 64 * 1024];
+    let server = Server::start(vec![("/held.bin".into(), bytes.clone(), true)]);
+    let catalogue = json!([pack(server.url("/held.bin"), "held", &bytes)]);
+    let fixture = Fixture::new(&catalogue, &["held"], None);
+    let other = fixture.another("other");
+    let mut win = Window::open(&fixture);
+    win.until("the open's pack check", |app| !app.asset_work_pending());
+
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until("the download to show", |app| app.asset_download().is_some());
+    win.app
+        .open_protocol_path(&win.ctx, &other.to_string_lossy());
+    win.until("the other Protocol to open", |app| {
+        app.held_protocol_dir().as_deref() == Some(other.as_path())
+    });
+    // The other Protocol runs, and its run's log is what its console shows.
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until("the other Protocol's run", |app| !app.run_in_progress());
+    assert!(
+        other.join("build").exists() || win.app.last_run().is_some(),
+        "the other Protocol ran: {:?}",
+        win.notes()
+    );
+    let said = (
+        win.app.protocol_model().run_log().map(str::to_owned),
+        win.app.protocol_model().step_lines().to_vec(),
+    );
+    assert!(
+        said.0.is_some() || !said.1.is_empty(),
+        "the other Protocol's run left a log to keep"
+    );
+    win.until("the first Protocol's run", settled);
+
+    assert!(
+        fixture.proto.join("build/probe.tsv").is_file(),
+        "the first Protocol ran once its pack was in: {:?}",
+        win.notes()
+    );
+    assert_eq!(
+        win.app.held_protocol_dir().as_deref(),
+        Some(other.as_path()),
+        "the window still holds the other Protocol"
+    );
+    assert_eq!(
+        (
+            win.app.protocol_model().run_log().map(str::to_owned),
+            win.app.protocol_model().step_lines().to_vec(),
+        ),
+        said,
+        "the first Protocol's run starting left the other Protocol's log alone"
     );
 }

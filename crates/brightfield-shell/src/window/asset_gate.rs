@@ -205,15 +205,26 @@ impl MeridianApp {
                 true
             }
             Stage::Asking { report, shown } => {
-                if *shown {
-                    return true;
-                }
-                // Asked over the Protocol it is of, once the modal slot is free; a held run of
-                // a Protocol the window no longer holds is let go unrun.
+                // Asked over the Protocol it is of; a held run of a Protocol the window no
+                // longer holds is let go unrun.
                 if held.as_deref() != Some(gated.dir.as_path()) {
                     self.asset_runs.remove(at);
                     return false;
                 }
+                if *shown {
+                    // A sheet something else replaced, such as the close question, was not
+                    // answered: the run is let go unrun as by Cancel, and the next Run asks again.
+                    let still_asking = matches!(
+                        &self.overlay,
+                        Some(Overlay::AssetConfirm(sheet)) if sheet.protocol_dir == gated.dir
+                    );
+                    if !still_asking {
+                        self.asset_runs.remove(at);
+                        return false;
+                    }
+                    return true;
+                }
+                // Asked once the modal slot is free.
                 if self.overlay.is_none() {
                     let sheet = AssetConfirmSheet::from_report(gated.dir.clone(), report);
                     *shown = true;

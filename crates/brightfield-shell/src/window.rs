@@ -11383,7 +11383,21 @@ impl MeridianApp {
                     .find(|(id, _)| *id == canvas.id)
                     .map(|(_, rect)| *rect)
                 {
-                    if crate::asset_confirm::banner_ui(&ctx, rect, &packs, self.mode.is_dark()) {
+                    // Download & run is a Run, so it is offered on the terms Run is: greyed with
+                    // Run's sentence where Run cannot act on the Protocol shown.
+                    let refused = match self.availability_of(RUN_PROTOCOL) {
+                        Some(brightfield_keys::Availability::Missing(reason)) => {
+                            Some(reason.to_string())
+                        }
+                        _ => None,
+                    };
+                    if crate::asset_confirm::banner_ui(
+                        &ctx,
+                        rect,
+                        &packs,
+                        refused.as_deref(),
+                        self.mode.is_dark(),
+                    ) {
                         self.download_and_run(&ctx);
                     }
                 }
@@ -23996,15 +24010,20 @@ impl MeridianApp {
         let Some(runner) = self.runner.as_ref() else {
             return;
         };
-        self.notifications
-            .dismiss(NotificationId::new("run-protocol"));
-        if kind == asset_gate::RunKind::Panel {
-            if let Some(tiles) = self.tiles.as_mut() {
-                tiles.cancel_reload();
+        // A run held for its packs may start after the window moved to another document: only
+        // the document of the Protocol being run has its log and reload reset, and `land_run`
+        // lands a run of one the window no longer holds on nothing.
+        if self.holds_protocol(&dir, &protocol) {
+            self.notifications
+                .dismiss(NotificationId::new("run-protocol"));
+            if kind == asset_gate::RunKind::Panel {
+                if let Some(tiles) = self.tiles.as_mut() {
+                    tiles.cancel_reload();
+                }
+                self.landing_reload = None;
             }
-            self.landing_reload = None;
+            self.protocol.doc.model.begin_run_log();
         }
-        self.protocol.doc.model.begin_run_log();
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
@@ -32193,7 +32212,23 @@ fn title_activity_ui(
         };
         let start = child.cursor().left();
         child.add(egui::Spinner::new().size(12.0));
-        let said = child.add(egui::Label::new(words).sense(egui::Sense::click()));
+        // The words are laid out at the width they take at 100%, so the width the band measured
+        // once holds them however far the download has got.
+        let widest = text_width(
+            &child,
+            &format!("{label} · 100%"),
+            egui::TextStyle::Body.resolve(child.style()),
+        );
+        let said = child
+            .allocate_ui_with_layout(
+                egui::vec2(widest, band.height()),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(widest);
+                    ui.add(egui::Label::new(words).sense(egui::Sense::click()))
+                },
+            )
+            .inner;
         let cancel = meridian_egui::button(
             &mut child,
             meridian_egui::Button::new(CANCEL_DOWNLOAD_LABEL)
