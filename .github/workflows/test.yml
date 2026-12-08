@@ -40,9 +40,13 @@ jobs:
   # This job pays that compile once. It first asks whether the exact key for
   # this lockfile exists, without downloading it (`lookup-only`), and when it
   # does every later step is skipped and the job ends in about a minute. When
-  # it does not, the job builds what the shards build and saves it under the
-  # exact key, and every shard after it restores a full match and compiles
-  # only the workspace's own crates, which no cache keeps.
+  # it does not, the job compiles every dependency the shards compile and
+  # saves it under the exact key, and every shard after it restores a full
+  # match and compiles only the workspace's own crates, which no cache keeps.
+  # It builds each crate's unit tests and binaries for that, not the
+  # integration tests: those link the workspace's crates, which the cache
+  # drops, and brightfield-shell has some three hundred of them, each linking
+  # the whole app (`warm_cache` in xtask/src/steps.rs).
   #
   # It also builds the two narrower graphs the last default shard compiles
   # after the suite (see `cargo xtask ci --list`: the conformance binary and
@@ -74,6 +78,9 @@ jobs:
     # a slow test. Run 40451777135, the first lockfile with the Ossie model's
     # crates, restored a partial cache and was still compiling the workspace's
     # tests 43.3 minutes in when 50 cancelled it, after 4.6 reclaiming disk.
+    # Run 47935247850, cold, compiled every dependency in 15 minutes and was
+    # then still linking brightfield-shell's 307 integration tests when 80
+    # cancelled it; the job no longer links them.
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4

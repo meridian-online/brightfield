@@ -381,7 +381,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "warm-cache",
-        runs: "cargo test --locked --workspace --no-run over the test steps' targets; the conformance build, and at night the managed-edition build",
+        runs: "cargo test --locked --workspace --no-run over the test steps' targets (on a hosted runner, --lib --bins: the dependencies the cache keeps); the conformance build, and at night the managed-edition build",
         only_in_ci: None,
         only_at_night: None,
         run: warm_cache,
@@ -568,8 +568,19 @@ fn duckdb_managed(ctx: &Ctx) -> Result<(), String> {
 /// two test steps start together. A pull request's gate builds only the
 /// targets its test steps run, and not the managed edition's, whose step runs
 /// only at night.
+///
+/// On a hosted runner the step is the `warm-cache` job, and what it builds
+/// is only worth what the cache keeps: the dependencies, since the cache
+/// drops the workspace's own crates. There it builds each crate's unit tests
+/// and binaries ([`WARM_DEPENDENCIES`]), which compile every dependency the
+/// shards' test targets do without linking those targets. Run 47935247850
+/// linked all of them, with brightfield-shell's 307 integration tests each
+/// linking the whole app, and was cancelled at its 80-minute ceiling still
+/// linking, 57 minutes after its last dependency compiled.
 fn warm_cache(ctx: &Ctx) -> Result<(), String> {
-    if ctx.whole_suite {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        ctx.run_cargo(WARM_DEPENDENCIES)?;
+    } else if ctx.whole_suite {
         build_tests(ctx)?;
     } else {
         let mut args = vec!["test", "--locked", "--workspace", "--no-run"];
@@ -605,6 +616,19 @@ fn warm_cache(ctx: &Ctx) -> Result<(), String> {
         "--no-run",
     ])
 }
+
+/// The build a hosted `warm-cache` job runs: every crate's unit tests and
+/// binaries, without the integration tests. A unit test target takes its
+/// package's dev-dependencies as an integration test does, so cargo resolves
+/// and compiles the same dependency graph as the shards' builds.
+const WARM_DEPENDENCIES: &[&str] = &[
+    "test",
+    "--locked",
+    "--workspace",
+    "--no-run",
+    "--lib",
+    "--bins",
+];
 
 /// Compile every test target in the workspace without running any, so the
 /// test steps that follow find their binaries built.
