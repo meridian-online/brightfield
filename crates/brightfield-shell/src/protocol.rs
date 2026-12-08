@@ -4883,7 +4883,7 @@ impl ProtocolModel {
 
     /// Each step's [`meridian_egui::StepMark`], combining its seam status,
     /// recorded run state, pending edits and typed-SQL status — the same rules
-    /// [`Self::make_step_row`] applies to list rows, so the list, the thin
+    /// `Self::make_step_row` applies to list rows, so the list, the thin
     /// column and the DAG share one state per step.
     #[must_use]
     pub fn step_marks(&self) -> BTreeMap<StepId, meridian_egui::StepMark> {
@@ -5041,15 +5041,15 @@ pub struct ProtocolDoc {
     /// The navigator spine's active width, mirrored here by the window before
     /// the pane draws.
     pub spine_width: crate::spine::SpineWidth,
-    /// The step marks drawn in the navigator's [`SpineWidth::Thin`] width on
+    /// The step marks drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width on
     /// the last frame, top to bottom. Cleared at the head of each frame.
     pub thin_marks: Vec<ThinMarkDrawn>,
-    /// The node cards drawn in the navigator's [`SpineWidth::Graph`] rail DAG
+    /// The node cards drawn in the navigator's [`crate::spine::SpineWidth::Graph`] rail DAG
     /// on the last frame, in screen coordinates. Cleared at the head of each
     /// frame.
     pub rail_graph_nodes: Vec<RailGraphNodeDrawn>,
     /// Where the rail DAG's image landed on screen in the last frame, when the
-    /// navigator was in [`SpineWidth::Graph`] width. Cleared at the head of
+    /// navigator was in [`crate::spine::SpineWidth::Graph`] width. Cleared at the head of
     /// each frame.
     pub rail_graph_rect: Option<egui::Rect>,
     /// The rail DAG's own raster slot and cached vertical layout, keyed apart
@@ -5057,7 +5057,7 @@ pub struct ProtocolDoc {
     rail_graph: RailGraphSlot,
 }
 
-/// One step's state mark drawn in the navigator's [`SpineWidth::Thin`] width.
+/// One step's state mark drawn in the navigator's [`crate::spine::SpineWidth::Thin`] width.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThinMarkDrawn {
     /// The step's name (the step row's `label`).
@@ -5074,7 +5074,7 @@ pub struct ThinMarkDrawn {
     pub visible: bool,
 }
 
-/// One node drawn in the navigator's [`SpineWidth::Graph`] rail DAG.
+/// One node drawn in the navigator's [`crate::spine::SpineWidth::Graph`] rail DAG.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RailGraphNodeDrawn {
     /// The asset id in the graph.
@@ -6027,7 +6027,7 @@ pub fn publish_item_ids() {
 const CANVAS_PANE: PaneKey = PaneKey::new(CANVAS);
 
 /// The rail graph's address — a second slot on `ProtocolDoc`'s canvas host,
-/// keyed apart from [`CANVAS_PANE`] so the rail DAG and the main canvas hold
+/// keyed apart from `CANVAS_PANE` so the rail DAG and the main canvas hold
 /// separate textures (`the_graph_width_draws_the_dag_in_the_rail`).
 pub const RAIL_GRAPH_PANE: PaneKey = PaneKey::new(ItemId::new("protocol-rail-graph"));
 
