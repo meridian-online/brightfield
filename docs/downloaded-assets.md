@@ -50,7 +50,7 @@ Five entry points open the sheet:
 
 ## The managed edition
 
-A pack is data in the app's own container, never a program, so the managed edition downloads and runs a pack-reading operator as the full edition does. `beyond_edition::OPERATORS` lists such an operator with no outside program. The managed edition's store is inside its sandbox container (`assets::managed_assets_dir`, handed to arc as `ARCFORM_ASSETS_DIR`).
+A pack is data in the app's own container, never a program, so the managed edition downloads and runs a pack-reading operator as the full edition does. `beyond_edition::OPERATORS` lists such an operator with no outside program. The managed edition's store is inside its sandbox container, at `<container>/Library/Application Support/Brightfield/assets` (`assets::managed_assets_dir`, handed to arc as `ARCFORM_ASSETS_DIR` on every arc child unless the environment already sets it). The Store's entitlements are enough: `network.client` reaches the download, the container needs no grant, and arc's Time Machine exclusion is set inside it. A store outside the container is refused by the sandbox. `docs/app-sandbox.md` records the measured probe (`scripts/sandbox-measure.sh assets`).
 
 ## Rulings
 
@@ -58,6 +58,7 @@ A pack is data in the app's own container, never a program, so the managed editi
 - **The open check bands only large packs.** A band offering to download something a Run downloads without asking would add a step for nothing.
 - **The banner's Download & run asks again.** It runs a fresh preflight rather than trusting the open's answer, since packs may have been downloaded or removed since.
 - **Downloaded assets is a pure machine-store manager.** Updating or removing a pack in the sheet runs `arc assets` only and never edits an open Protocol's `arcform.yaml`.
+- **Installed packs never expire.** A pack stays until the analyst removes it, offline or not, and a newer revision in the catalogue marks it as having an update rather than replacing it. A Protocol that ran offline yesterday runs offline today.
 - **Not yet here:** the confirmation sheet does not name the packs' upstream hosts, since the preflight report carries none.
 
 ## Tests

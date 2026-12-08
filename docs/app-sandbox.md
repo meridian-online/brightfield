@@ -105,6 +105,32 @@ What changed from the baseline above:
 - **A grant that does not reach a model now fails the headless run.** The file-alone grant, and `models/` at mode `000`, exit 3 naming the refused model, where they drew the degraded picture at exit 0. The window is meant to report the same refusal in its banner; on the first TestFlight build it reported it as a failed open instead (below).
 - **The Downloads folder needs no grant.** Under `files.downloads.read-write`, which the Store entitlements carry, a CSV in `~/Downloads` opens with nothing granted, and the same file elsewhere is refused. So the managed edition can treat Downloads as readable without a grant and list it in the sources browser, as it does. Adding such a CSV as a source through the window is a hand case below.
 
+## Downloaded asset packs in the container
+
+`scripts/sandbox-measure.sh assets` wraps a Brightfield binary in a bundle signed with the Store's entitlements verbatim (`packaging/store/Brightfield.entitlements`), and runs it as arc (`BRIGHTFIELD_RUN_AS_ARC=1`) with `HOME` at the container, as launchd sets it for a sandboxed app. It serves a fixture pack of one 256 KiB file from `127.0.0.1` through a catalogue file in the container (`ARCFORM_ASSETS_CATALOGUE`), and points arc's store at the folder the managed edition hands it, `<container>/Library/Application Support/Brightfield/assets` (`assets::managed_assets_dir`). Its Protocol has one step of arc's `pack_probe` operator, which reads the pack and is built only into a debug binary, so the two run rows need `target/debug/brightfield-shell`; a release binary prints them as skipped. The script exits 1 when any other row comes out otherwise.
+
+Measured on 2026-12-09, macOS 27.2.1, arm64, against `main` at `9b0c13c2`, with the debug and release builds of `brightfield-shell`. Both gave the same rows, bar the run rows the release build skips.
+
+| Row | What ran | Result |
+| --- | --- | --- |
+| run-missing | `arc run --no-download-assets` before the pack is in | exit 1, `needs fixture, which is not installed`, nothing downloaded |
+| pull | `arc assets pull fixture --json` | exit 0, installed under `Library/Application Support/Brightfield/assets/packs/fixture/<pack sha>/data/` in the container, byte for byte the served file |
+| backup-excluded | the store's root, read from outside | `com.apple.metadata:com_apple_backup_excludeItem` set; `tmutil isexcluded` answers `[Excluded]` |
+| verify | `arc assets verify fixture --json` | exit 0, every revision ok |
+| run-installed | `arc run --no-download-assets` with the pack in | exit 0, the step read the pack |
+| verify-tampered | one byte of the installed file changed, length kept, then `verify` | exit 1, `SHA-256 mismatch for 'data.bin'` |
+| remove | `arc assets remove fixture --json` | exit 0, `packs/` empty |
+| outside-container | the same pull with `ARCFORM_ASSETS_DIR` outside the container, which nothing granted | exit 1, `store I/O at …: Operation not permitted (os error 1)` |
+
+What follows from the rows:
+
+- **The Store's entitlements are enough for downloaded packs.** `network.client` reaches the download, and the container holds the store with no grant, so the managed edition downloads, verifies, reads and removes a pack as the full edition does. No entitlement was added for it.
+- **The store is kept out of Time Machine inside the container too.** arc sets the exclusion when it makes the store's root, and the sandbox lets it.
+- **The store has to be in the container.** The same pull into a folder outside it is refused, which is why the managed edition hands arc a path inside its container rather than leaving arc's default, `~/.arcform/assets`, to the home folder.
+- **A sandboxed app started straight from a shell begins in its container.** Its current directory is the container's `Data` folder, whatever directory it was started from, so the probe writes its Protocol there. The window's own arc children are started with the Protocol's folder as their directory and run there, as the TestFlight run below shows.
+
+The managed edition's binary was not in this run: the probe gives arc the store path that binary would hand it, and `managed_assets_dir_override` is unit-tested for that edition. `scripts/sandbox-measure.sh assets --package dist/store/Brightfield.app` runs the package's own binary when one is built.
+
 ## Hand cases
 
 These need the open panel, Finder or the Run control, which a script cannot drive. Each is to be done on a managed build:
