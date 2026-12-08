@@ -193,12 +193,12 @@ impl MeridianApp {
                     }
                     Needed::Confirm => {
                         // The large packs are what the banner names, should the analyst cancel.
-                        self.missing_packs =
-                            Some((gated.dir.clone(), report.confirm_required.clone()));
+                        let named = (gated.dir.clone(), report.confirm_required.clone());
                         gated.stage = Stage::Asking {
                             report,
                             shown: false,
                         };
+                        self.name_missing_packs(named.0, named.1);
                     }
                 }
                 ctx.request_repaint();
@@ -208,7 +208,8 @@ impl MeridianApp {
                 // Asked over the Protocol it is of; a held run of a Protocol the window no
                 // longer holds is let go unrun.
                 if held.as_deref() != Some(gated.dir.as_path()) {
-                    self.asset_runs.remove(at);
+                    let gated = self.asset_runs.remove(at);
+                    self.close_sheet_of(&gated.dir);
                     return false;
                 }
                 if *shown {
@@ -473,7 +474,7 @@ impl MeridianApp {
                     if report.confirm_required.is_empty() {
                         self.forget_missing_packs(&key.dir);
                     } else {
-                        self.missing_packs = Some((key.dir.clone(), report.confirm_required));
+                        self.name_missing_packs(key.dir.clone(), report.confirm_required);
                     }
                 }
                 self.asset_check.done = Some(key);
@@ -483,7 +484,10 @@ impl MeridianApp {
         let Some(runner) = self.runner.clone() else {
             return;
         };
+        // Off any Protocol (the front door, a chart of its own) the last check is let go, so a
+        // Protocol opened again is checked again and a check under way lands on nothing.
         let Some(dir) = self.step_values_dir() else {
+            self.asset_check = OpenCheck::default();
             return;
         };
         if self.restricted.is_some() || self.asset_runs.iter().any(|gated| gated.dir == dir) {
@@ -525,7 +529,33 @@ impl MeridianApp {
         if large.is_empty() {
             self.forget_missing_packs(&dir);
         } else {
-            self.missing_packs = Some((dir, large));
+            self.name_missing_packs(dir, large);
         }
+    }
+
+    /// Name `packs` in the canvas banner over the Protocol in `dir`, while the window shows it:
+    /// an answer about a Protocol the window has left replaces nothing of the one it shows.
+    fn name_missing_packs(&mut self, dir: PathBuf, packs: Vec<PreflightPack>) {
+        if self.step_values_dir().as_deref() == Some(dir.as_path()) {
+            self.missing_packs = Some((dir, packs));
+        }
+    }
+
+    /// Close the Download confirmation sheet when it asks about the Protocol in `dir`: its held
+    /// run has been let go, and an answer to it would do nothing.
+    fn close_sheet_of(&mut self, dir: &Path) {
+        if matches!(&self.overlay, Some(Overlay::AssetConfirm(sheet)) if sheet.protocol_dir == dir)
+        {
+            self.overlay = None;
+        }
+    }
+
+    /// Whether a held run of the Protocol in `dir` is checking or downloading its packs: a run
+    /// of that folder under way, which a preview of one of its nodes waits for as it waits for
+    /// a run.
+    pub(super) fn asset_runs_folder(&self, dir: &Path) -> bool {
+        self.asset_runs
+            .iter()
+            .any(|gated| gated.dir == dir && !matches!(gated.stage, Stage::Asking { .. }))
     }
 }

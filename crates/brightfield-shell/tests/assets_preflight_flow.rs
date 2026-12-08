@@ -718,3 +718,32 @@ fn a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alon
         "the first Protocol's run starting left the other Protocol's log alone"
     );
 }
+
+#[test]
+fn opening_another_protocol_under_the_sheet_closes_it() {
+    let bytes = vec![b'O'; 2048];
+    let server = Server::start(vec![("/over.bin".into(), bytes.clone(), false)]);
+    let catalogue = json!([pack(server.url("/over.bin"), "over", &bytes)]);
+    let fixture = Fixture::new(&catalogue, &["over"], Some(1024));
+    let other = fixture.another("elsewhere");
+    let mut win = Window::open(&fixture);
+    win.until("the open's pack check", |app| !app.asset_work_pending());
+
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until("the confirmation sheet", |app| {
+        app.open_overlay() == Some("asset-confirm")
+    });
+    // An open that does not pass through the sheet, as a Finder open or a dropped file does.
+    win.app
+        .open_protocol_path(&win.ctx, &other.to_string_lossy());
+    win.until("the other Protocol to open", |app| {
+        app.held_protocol_dir().as_deref() == Some(other.as_path())
+    });
+    win.frame();
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "the sheet about the Protocol left behind is closed"
+    );
+    assert_eq!(server.requests(), 0);
+}
