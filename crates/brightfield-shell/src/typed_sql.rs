@@ -437,6 +437,11 @@ fn on_warm<T>(
     stop: &PreviewStop,
     read: impl FnOnce(&mut WarmPreview) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
+    // A read the text has moved past leaves the connection, and the tables a
+    // newer read made on it, as they are.
+    if stop.is_stopped() {
+        return Err(PreviewRefusal::Superseded);
+    }
     let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
     let fits = held
         .as_ref()
@@ -552,7 +557,13 @@ impl TypedReads {
             let (root, upstream) =
                 source.read_over(source.chain_reading(std::slice::from_ref(&source.root_table)));
             hooks.read_inside(|| {
-                if !over.is_stopped() {
+                // A read that went in first has opened the connection it
+                // needs, which this one would only replace.
+                let opened = slot
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some();
+                if !opened {
                     let _ = on_warm(&slot, &source, &root, &upstream, &over, |_| Ok(()));
                 }
             });
@@ -925,8 +936,8 @@ fn profile_of<E>(
     ProfileOf { root, chain, table }
 }
 
-/// **Profile every row a statement returns**, the table `of` makes, on a
-/// connection of its own under the preview's limits, leaving out the columns
+/// **Profile every row a statement returns**, the table `of` makes, on the
+/// reader's warm connection under the preview's limits, leaving out the columns
 /// the applied grid hides, once `held` is off. `None` when it was stopped.
 fn profile_rows(
     source: &TypedSource,

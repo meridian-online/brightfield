@@ -505,13 +505,17 @@ fn a_stopped_chain_read_leaves_the_next_one_whole() {
     let fresh = PreviewStop::default();
     let quick = [("s".to_owned(), statement("SELECT a FROM t"))];
     assert_eq!(warm.chain_row_count(&quick, &fresh), Ok(2));
-    // The stopped step was not kept as made: asked again, it runs again.
+    // A read stopped before it starts leaves the tables a newer read made.
+    let drawn = [("s".to_owned(), statement("SELECT random() AS r FROM t"))];
+    let first = first_column(&warm.chain_page(&drawn, 10, &fresh).expect("drawn"));
     let stop = PreviewStop::default();
     stop.stop();
     assert_eq!(
         warm.chain_row_count(&slow, &stop),
         Err(PreviewRefusal::Superseded)
     );
+    let again = first_column(&warm.chain_page(&drawn, 10, &fresh).expect("drawn again"));
+    assert_eq!(again, first, "the stopped read did not replace the table");
 }
 
 #[test]

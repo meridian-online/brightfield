@@ -480,13 +480,22 @@ fn the_file_is_loaded_once_while_the_form_is_open() {
     assert_eq!(count(&r), "3");
 
     std::fs::write(&data, "v\n1\n2\n3\n4\n5\n").expect("the file is rewritten");
-    answer(&mut r, "select count(*) as n from tally where v > 0");
-    assert_eq!(count(&r), "3", "the rows loaded when the form opened");
+    answer(&mut r, "select * from tally where v > 0");
+    let rows = r
+        .current()
+        .expect("the second statement answered")
+        .page
+        .rows
+        .len();
+    assert_eq!(rows, 3, "the rows loaded when the form opened");
     poll_until(&mut r, |r| !r.profiling(), Duration::from_secs(60));
-    assert!(matches!(
-        r.current().map(|a| &a.profile),
-        Some(TypedProfile::Read(_))
-    ));
+    match r.current().map(|a| &a.profile) {
+        Some(TypedProfile::Read(columns)) => {
+            assert_eq!(columns[0].rows, 3, "the profile reads the loaded rows too");
+            assert_eq!(columns[0].max.as_deref(), Some("3"));
+        }
+        other => panic!("no profile: {other:?}"),
+    }
     drop(r);
 
     // A form opened afterwards loads the file as it is now.

@@ -681,9 +681,11 @@ pub struct WarmPreview {
     asked: std::collections::VecDeque<Vec<String>>,
 }
 
-/// How many chain reads in a row a table may go unasked for and be kept:
-/// enough for the typed statement form's read, which makes the statement,
-/// then its filter's count and page, then profiles the statement.
+/// How many of the last chain reads are looked at for the tables they asked
+/// for: a table none of them asked for is dropped, so it outlasts three reads
+/// in a row that do not ask for it and goes at the fourth. Four reads are the
+/// typed statement form's read, which makes the statement, then its filter's
+/// count and page, then profiles the statement.
 const KEPT_READS: usize = 4;
 
 /// A table a chain read made after the open: its name, the step that made it,
@@ -901,6 +903,10 @@ impl WarmPreview {
             &dyn Fn(&str) -> PreviewRefusal,
         ) -> Result<T, PreviewRefusal>,
     ) -> Result<T, PreviewRefusal> {
+        // A read stopped before it starts leaves the tables as they are.
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
         let bytes = self.bytes;
         let (out, fired) = {
             let watch = Watchdog::start(&self.conn, PREVIEW_DEADLINE, stop.clone());
