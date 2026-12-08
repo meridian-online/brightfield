@@ -47,7 +47,7 @@ pub struct OutlineRow {
     ///
     /// `None` on an asset row, which draws [`kind_label`]. The whole label a
     /// leaf was taken from belongs in the inspector, not here: the navigator
-    /// rail is 240 logical points wide and an eighteen-character column name
+    /// rail is 248 logical points wide and an eighteen-character column name
     /// leaves no room beside it for `representation.numeric.decimal_number`.
     pub note: Option<String>,
 }
