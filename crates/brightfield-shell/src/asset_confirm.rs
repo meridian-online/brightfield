@@ -6,12 +6,13 @@
 //! ask about first, and those whose installed copy is damaged. From that report:
 //!
 //! - [`needed`] decides what a Run does before it hands the Protocol to `arc`: run at once,
-//!   download without asking (title-band progress only), or ask with the Download confirmation
-//!   sheet. One sheet lists every pack the run would download, so a Protocol needing several
-//!   large packs asks once.
+//!   download without asking, with the title band's progress, or ask with the Download
+//!   confirmation sheet. One sheet lists the large and small packs the run would download
+//!   together, so a Protocol needing several large packs asks once
+//!   (`a_large_pack_asks_and_the_sheet_lists_every_pack_to_download_once`).
 //! - [`AssetConfirmSheet`] and [`body`] are that sheet: each pack with the steps that read it,
-//!   the combined download and on-disk sizes, that every file is SHA-256 verified, the folder the
-//!   packs go in and the free space there, and Cancel or Download & run.
+//!   the combined download and on-disk sizes, that arc checks the files' SHA-256 digests, the
+//!   folder the packs go in and the free space there, and Cancel or Download & run.
 //! - [`banner_headline`] and [`banner_ui`] are the calm band drawn over the canvas when a
 //!   Protocol opened that needs a large pack it does not have: it names the pack and its size,
 //!   and its Download & run asks with the same sheet. Opening a Protocol never downloads and
@@ -123,8 +124,9 @@ pub fn needed(report: &PreflightReport) -> Needed {
     }
 }
 
-/// Every pack `report` says a run would download: the large ones, the small ones, and any whose
-/// installed copy is damaged, each once.
+/// The packs `report` says a run would download: the large ones, the small ones, and any whose
+/// installed copy is damaged, each once
+/// (`a_large_pack_asks_and_the_sheet_lists_every_pack_to_download_once`).
 fn to_download(report: &PreflightReport) -> Vec<PreflightPack> {
     let mut packs: Vec<PreflightPack> = Vec::new();
     for pack in report

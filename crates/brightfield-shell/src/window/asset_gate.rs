@@ -1,5 +1,6 @@
-//! **A run waits for the downloaded packs its steps read.** Brightfield hands every run to `arc`
-//! with `--no-download-assets` ([`crate::run::Run::begin`]), so a pack the machine lacks is
+//! **A run waits for the downloaded packs its steps read.** Brightfield hands a run to `arc` with
+//! `--no-download-assets` ([`crate::run::Run::begin`],
+//! `run_begin_always_passes_no_download_assets_and_never_downloads_silently`), so a pack the machine lacks is
 //! downloaded here, ahead of the run, where the window can show it and ask about it:
 //!
 //! 1. A Run of a Protocol with an operator step first asks `arc run --preflight-assets`
@@ -352,7 +353,7 @@ impl MeridianApp {
     }
 
     /// The download under way for the Protocol the window holds, as the title band says it;
-    /// `None` while none is.
+    /// `None` while no download is.
     #[must_use]
     pub fn asset_download(&self) -> Option<&DownloadProgress> {
         let held = self.step_values_dir()?;

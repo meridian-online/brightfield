@@ -2624,7 +2624,7 @@ enum Overlay {
     /// modal slot so no bare key reaches the grammar under it.
     ShareMenu(crate::share_menu::ShareMenu),
     /// The Download confirmation sheet a Run raises when its Protocol needs a large downloaded
-    /// pack this machine lacks: every pack the run would download, and Download & run or Cancel
+    /// pack this machine lacks: the packs the run would download, and Download & run or Cancel
     /// ([`crate::asset_confirm`]).
     AssetConfirm(crate::asset_confirm::AssetConfirmSheet),
 }
@@ -4419,7 +4419,7 @@ pub struct MeridianApp {
     running: Vec<PendingRun>,
     /// Runs asked for and held back while the downloaded packs their steps read are checked,
     /// asked about or downloaded: at most one per Protocol folder. Each goes on to
-    /// [`Self::running`] once every pack it needs is in ([`asset_gate`]).
+    /// [`Self::running`] once the packs it needs are in ([`asset_gate`]).
     asset_runs: Vec<asset_gate::GatedRun>,
     /// The check, made when a Protocol with an operator step is opened, of the downloaded packs
     /// it needs: what the canvas banner reads ([`asset_gate`]).
@@ -23983,7 +23983,7 @@ impl MeridianApp {
     }
 
     /// Hand the Protocol `protocol` in `dir` to the runner on a worker the private `poll_run`
-    /// lands, once [`asset_gate`] has every downloaded pack its steps read: the end of
+    /// lands, once [`asset_gate`] has the downloaded packs its steps read: the end of
     /// [`Self::run_protocol`], [`Self::run_as_it_stands`] and a panel Protocol's Run. A window
     /// with no runner starts nothing; the caller checked for one.
     fn launch_run(
