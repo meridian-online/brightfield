@@ -15124,12 +15124,12 @@ impl MeridianApp {
                 close = false;
             }
             Overlay::DownloadedAssets(sheet) => {
-                let active_transfer = self.any_active_asset_download().cloned();
+                let active_transfers = self.all_active_asset_downloads();
                 let run_in_progress = self.run_outstanding() || self.asset_run_outstanding();
                 let (out, dismissed) = downloaded_assets_state::draw_downloaded_assets_overlay(
                     ctx,
                     sheet,
-                    active_transfer.as_ref(),
+                    &active_transfers,
                     run_in_progress,
                 );
                 downloaded_assets_action = out.action;

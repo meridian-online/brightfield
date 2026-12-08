@@ -244,7 +244,7 @@ pub fn body(
     ui: &mut egui::Ui,
     sheet: &mut DownloadedAssetsSheet,
     edition: Edition,
-    active_transfer: Option<&DownloadProgress>,
+    active_transfers: &[DownloadProgress],
     run_in_progress: bool,
 ) -> SheetFrameOutput {
     let t = ui.tokens();
@@ -313,7 +313,14 @@ pub fn body(
         .max_height(max_h)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            draw_operator_packs(ui, sheet, &summary, active_transfer, &mut out);
+            draw_operator_packs(
+                ui,
+                sheet,
+                &summary,
+                active_transfers,
+                run_in_progress,
+                &mut out,
+            );
             ui.add_space(t.section_gap);
             ui.separator();
             ui.add_space(t.section_gap);
@@ -331,7 +338,8 @@ fn draw_operator_packs(
     ui: &mut egui::Ui,
     sheet: &mut DownloadedAssetsSheet,
     summary: &StorageSummary,
-    active_transfer: Option<&DownloadProgress>,
+    active_transfers: &[DownloadProgress],
+    run_in_progress: bool,
     out: &mut SheetFrameOutput,
 ) {
     let t = ui.tokens();
@@ -356,11 +364,11 @@ fn draw_operator_packs(
         return;
     }
 
-    let any_transfer = active_transfer.is_some();
+    let any_transfer = !active_transfers.is_empty();
     let busy = sheet.busy_action.is_some();
 
     for pack in &summary.operator_packs {
-        let pack_transfer = active_transfer.filter(|tr| tr.pack_id == pack.id);
+        let pack_transfer = active_transfers.iter().find(|tr| tr.pack_id == pack.id);
         let size_bytes = if pack.total_installed_bytes > 0 {
             pack.total_installed_bytes
         } else {
@@ -428,8 +436,10 @@ fn draw_operator_packs(
                             ui.close();
                         }
 
-                        let can_remove =
-                            !pack.installed_revisions.is_empty() && !busy && !any_transfer;
+                        let can_remove = !pack.installed_revisions.is_empty()
+                            && !busy
+                            && !any_transfer
+                            && !run_in_progress;
                         if ui
                             .add_enabled(can_remove, egui::Button::new("Remove"))
                             .clicked()
@@ -498,14 +508,35 @@ fn draw_operator_packs(
                         human_bytes(pack.total_installed_bytes)
                     ));
                     ui.horizontal(|ui| {
-                        if button(
-                            ui,
-                            Button::new("Remove all").weight(Weight::Primary).dense(),
-                        )
-                        .clicked
-                        {
+                        let mut confirm_btn =
+                            Button::new("Remove all").weight(Weight::Primary).dense();
+                        let confirm_unavailable = if run_in_progress {
+                            Some("Wait for the run to finish.")
+                        } else if any_transfer {
+                            Some("Wait for the current download to finish.")
+                        } else if busy {
+                            Some("Wait for the current action to finish.")
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = confirm_unavailable {
+                            confirm_btn = confirm_btn.unavailable(reason);
+                        }
+                        let drawn = button(ui, confirm_btn);
+                        if drawn.clicked {
                             sheet.confirm_remove_pack = None;
                             out.action = Some(DownloadedAssetsAction::RemovePack(pack.id.clone()));
+                        }
+                        if let (Some(anchor), Some(reason)) =
+                            (drawn.pointed_unavailable, confirm_unavailable)
+                        {
+                            let _ = Popover::show_reason(
+                                ui.ctx(),
+                                format!("confirm-remove-busy-{}", pack.id),
+                                anchor,
+                                reason,
+                                None,
+                            );
                         }
                         if button(ui, Button::new("Cancel").dense()).clicked {
                             sheet.confirm_remove_pack = None;
@@ -517,7 +548,14 @@ fn draw_operator_packs(
             // Inline Inspect detail block.
             if sheet.inspected_pack.as_deref() == Some(pack.id.as_str()) {
                 ui.add_space(t.space[2]);
-                draw_inspect_detail(ui, pack, sheet, pack_transfer.is_some(), out);
+                draw_inspect_detail(
+                    ui,
+                    pack,
+                    sheet,
+                    pack_transfer.is_some(),
+                    run_in_progress,
+                    out,
+                );
             }
         });
 
@@ -576,6 +614,7 @@ fn draw_inspect_detail(
     pack: &OperatorPackSummary,
     sheet: &DownloadedAssetsSheet,
     downloading_pack: bool,
+    run_in_progress: bool,
     out: &mut SheetFrameOutput,
 ) {
     let t = ui.tokens();
@@ -666,6 +705,8 @@ fn draw_inspect_detail(
                     let mut remove_btn = Button::new("Remove").weight(Weight::Quiet).dense();
                     let remove_unavailable = if downloading_pack {
                         Some("Wait for the current download to finish.")
+                    } else if run_in_progress {
+                        Some("Wait for the run to finish.")
                     } else if busy {
                         Some("Wait for the current action to finish.")
                     } else {

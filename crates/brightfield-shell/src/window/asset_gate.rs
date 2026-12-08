@@ -478,19 +478,23 @@ impl MeridianApp {
             .or_else(|| self.sheet_transfer_progress())
     }
 
-    /// Any pack download currently in flight across the whole window — a held
-    /// run's download for the current or any other Protocol, or a transfer
-    /// started from the Downloaded assets sheet. Used by the Downloaded assets
-    /// sheet so switching Protocols mid-download cannot spawn a duplicate pull.
+    /// Every pack download currently in flight across the whole window: each
+    /// held run in `Stage::Downloading` (for the current or any other Protocol)
+    /// plus any transfer started from the Downloaded assets sheet.
     #[must_use]
-    pub(super) fn any_active_asset_download(&self) -> Option<&DownloadProgress> {
-        if let Some(progress) = self.asset_download() {
-            return Some(progress);
+    pub(super) fn all_active_asset_downloads(&self) -> Vec<DownloadProgress> {
+        let mut active: Vec<DownloadProgress> = self
+            .asset_runs
+            .iter()
+            .filter_map(|gated| match &gated.stage {
+                Stage::Downloading { progress, .. } => Some(progress.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Some(sheet) = self.sheet_transfer_progress() {
+            active.push(sheet.clone());
         }
-        self.asset_runs.iter().find_map(|gated| match &gated.stage {
-            Stage::Downloading { progress, .. } => Some(progress),
-            _ => None,
-        })
+        active
     }
 
     /// Drop any held runs waiting on a sheet download of `pack_id` that was

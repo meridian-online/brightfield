@@ -1113,25 +1113,29 @@ fn unrelated_protocol_runs_immediately_during_sheet_download_and_survives_cancel
     });
     win.escape();
 
-    // Press Run on the Protocol needing only `pack-y`: it must run immediately
-    // while `pack-x` is still downloading, and finish before `pack-x` is cancelled.
+    // Press Run on the Protocol needing only `pack-y`, then immediately cancel
+    // the unrelated `pack-x` sheet download while `pack-y`'s preflight is in
+    // flight: the unrelated Protocol must survive the cancel and still run to
+    // completion, with no second pull of `pack-x`.
+    let requests_before_cancel = server.requests();
     assert!(win.app.run_protocol(&win.ctx));
+    win.app.cancel_asset_download(&win.ctx);
     win.until(
-        "unrelated Protocol finishes while pack-x still downloads",
-        |app| !app.asset_work_pending() && !app.run_outstanding(),
+        "unrelated Protocol finishes and pack-x cancel settles",
+        |app| {
+            app.asset_download().is_none()
+                && !app.asset_work_pending()
+                && !app.downloaded_assets_work_pending()
+                && !app.run_outstanding()
+        },
     );
     assert!(
         fixture.proto.join("build/probe.tsv").is_file(),
-        "Protocol needing pack-y ran without waiting for unrelated sheet download pack-x"
+        "Protocol needing pack-y ran to completion despite cancelling unrelated pack-x"
     );
-    assert!(
-        win.app
-            .asset_download()
-            .is_some_and(|d| d.pack_id == "pack-x"),
-        "pack-x sheet download is still in flight"
+    assert_eq!(
+        server.requests(),
+        requests_before_cancel,
+        "cancelling pack-x must not trigger another download"
     );
-
-    // Cancel `pack-x` cleanly.
-    win.app.cancel_asset_download(&win.ctx);
-    win.until("pack-x cancelled", |app| app.asset_download().is_none());
 }

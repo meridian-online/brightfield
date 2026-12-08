@@ -53,7 +53,7 @@ pub(super) struct AssetsManager {
 pub(super) fn draw_downloaded_assets_overlay(
     ctx: &egui::Context,
     sheet: &mut DownloadedAssetsSheet,
-    active_transfer: Option<&DownloadProgress>,
+    active_transfers: &[DownloadProgress],
     run_in_progress: bool,
 ) -> (SheetFrameOutput, bool) {
     let chrome = ModalChrome::new()
@@ -64,7 +64,7 @@ pub(super) fn draw_downloaded_assets_overlay(
             ui,
             sheet,
             crate::edition::current(),
-            active_transfer,
+            active_transfers,
             run_in_progress,
         )
     });
@@ -268,7 +268,10 @@ impl MeridianApp {
                 self.start_sheet_transfer(ctx, &pack_id, true);
             }
             DownloadedAssetsAction::RemovePack(pack_id) => {
-                if self.is_pack_downloading(&pack_id) {
+                if self.is_pack_downloading(&pack_id)
+                    || self.run_outstanding()
+                    || self.asset_run_outstanding()
+                {
                     return;
                 }
                 self.start_asset_action_job(
@@ -278,7 +281,10 @@ impl MeridianApp {
                 );
             }
             DownloadedAssetsAction::RemoveRevision { pack_id, rev } => {
-                if self.is_pack_downloading(&pack_id) {
+                if self.is_pack_downloading(&pack_id)
+                    || self.run_outstanding()
+                    || self.asset_run_outstanding()
+                {
                     return;
                 }
                 let target = format!("{pack_id}@{rev}");
@@ -302,12 +308,13 @@ impl MeridianApp {
     }
 
     fn is_pack_downloading(&self, pack_id: &str) -> bool {
-        self.any_active_asset_download()
-            .is_some_and(|p| p.pack_id == pack_id || p.packs.iter().any(|(id, _)| id == pack_id))
+        self.all_active_asset_downloads()
+            .iter()
+            .any(|p| p.pack_id == pack_id || p.packs.iter().any(|(id, _)| id == pack_id))
     }
 
     fn start_sheet_transfer(&mut self, ctx: &egui::Context, pack_id: &str, update: bool) {
-        if self.any_active_asset_download().is_some() {
+        if !self.all_active_asset_downloads().is_empty() {
             return;
         }
         let Some(runner) = self.runner.clone() else {
