@@ -381,7 +381,7 @@ pub static STEPS: &[Step] = &[
     },
     Step {
         name: "warm-cache",
-        runs: "cargo test --locked --workspace --no-run over the test steps' targets; the conformance build, and at night the managed-edition build",
+        runs: "cargo test --locked --workspace --no-run over the test steps' targets (on a hosted runner, --lib --bins: the dependencies the cache keeps); the conformance build, and at night the managed-edition build",
         only_in_ci: None,
         only_at_night: None,
         run: warm_cache,
@@ -568,8 +568,19 @@ fn duckdb_managed(ctx: &Ctx) -> Result<(), String> {
 /// two test steps start together. A pull request's gate builds only the
 /// targets its test steps run, and not the managed edition's, whose step runs
 /// only at night.
+///
+/// On a hosted runner the step is the `warm-cache` job, and what it builds
+/// is only worth what the cache keeps: the dependencies, since the cache
+/// drops the workspace's own crates. There it builds each crate's unit tests
+/// and binaries ([`WARM_DEPENDENCIES`]), which compile every dependency the
+/// shards' test targets do without linking those targets. Run 47935247850
+/// linked all of them, with brightfield-shell's 307 integration tests each
+/// linking the whole app, and was cancelled at its 80-minute ceiling still
+/// linking, 57 minutes after its last dependency compiled.
 fn warm_cache(ctx: &Ctx) -> Result<(), String> {
-    if ctx.whole_suite {
+    if hosted() {
+        ctx.run_cargo(WARM_DEPENDENCIES)?;
+    } else if ctx.whole_suite {
         build_tests(ctx)?;
     } else {
         let mut args = vec!["test", "--locked", "--workspace", "--no-run"];
@@ -605,6 +616,19 @@ fn warm_cache(ctx: &Ctx) -> Result<(), String> {
         "--no-run",
     ])
 }
+
+/// The build a hosted `warm-cache` job runs: every crate's unit tests and
+/// binaries, without the integration tests. A unit test target takes its
+/// package's dev-dependencies as an integration test does, so cargo resolves
+/// and compiles the same dependency graph as the shards' builds.
+const WARM_DEPENDENCIES: &[&str] = &[
+    "test",
+    "--locked",
+    "--workspace",
+    "--no-run",
+    "--lib",
+    "--bins",
+];
 
 /// Compile every test target in the workspace without running any, so the
 /// test steps that follow find their binaries built.
@@ -756,8 +780,20 @@ pub(crate) fn host_triple() -> Result<String, String> {
         .ok_or_else(|| "rustc -vV printed no host line".to_owned())
 }
 
+/// True on a hosted runner. A hosted run is started by hand to answer a
+/// question about GitHub's runner, so its test steps run every test and report
+/// every failure instead of stopping at the first. Stopping also hid a shard's
+/// timing: on run 47949765101 four shards stopped at their first failure, with
+/// most of their targets unrun.
+fn hosted() -> bool {
+    std::env::var_os("GITHUB_ACTIONS").is_some()
+}
+
 fn cargo_test(ctx: &Ctx, engine: &Path, args: &[String], threads_one: bool) -> Result<(), String> {
     let mut all: Vec<&str> = vec!["test", "--locked", "--workspace"];
+    if hosted() {
+        all.push("--no-fail-fast");
+    }
     all.extend(args.iter().map(String::as_str));
     if threads_one {
         all.extend(["--", "--test-threads=1"]);
@@ -805,6 +841,9 @@ fn cargo_nextest(ctx: &Ctx, engine: &Path, args: &[String]) -> Result<(), String
         .ok()
         .filter(|value| value.parse::<usize>().is_ok_and(|n| n > 0));
     let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
+    if hosted() {
+        all.push("--no-fail-fast");
+    }
     all.extend(args.iter().map(String::as_str));
     if let Some(threads) = &threads {
         all.extend(["--test-threads", threads]);
@@ -1015,13 +1054,25 @@ fn test_default(ctx: &Ctx) -> Result<(), String> {
     // With no target flag `cargo nextest run --workspace` runs every target,
     // so an empty list runs nothing rather than that. nextest does not run
     // doctests, so cargo test runs them.
+    // A hosted run goes on to the doctests after a failing nextest run, as
+    // its `--no-fail-fast` does within each, and reports both failures.
+    let mut failed = None;
     if !args.is_empty() {
-        cargo_nextest(ctx, &engine, &args)?;
+        if let Err(error) = cargo_nextest(ctx, &engine, &args) {
+            if !hosted() {
+                return Err(error);
+            }
+            failed = Some(error);
+        }
     }
     if part.doc() {
-        cargo_test(ctx, &engine, &["--doc".to_owned()], false)?;
+        let doc = cargo_test(ctx, &engine, &["--doc".to_owned()], false);
+        failed = match (failed, doc) {
+            (Some(first), Err(second)) => Some(format!("{first}; {second}")),
+            (first, doc) => first.or(doc.err()),
+        };
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// The sibling open-analytics checkout: OPEN_ANALYTICS_DIR when set, else the
