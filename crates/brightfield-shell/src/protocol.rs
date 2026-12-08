@@ -5070,6 +5070,8 @@ pub struct ThinMarkDrawn {
     pub focused: bool,
     /// Where the mark's cell landed on screen.
     pub rect: egui::Rect,
+    /// Whether the mark's cell intersected the scroll area's clip rect.
+    pub visible: bool,
 }
 
 /// One node drawn in the navigator's [`SpineWidth::Graph`] rail DAG.
@@ -5134,23 +5136,33 @@ fn hash_step_marks(marks: &BTreeMap<StepId, meridian_egui::StepMark>) -> u64 {
     h
 }
 
-/// Deterministic FNV-1a digest of an [`AssetGraph`]'s node ids and edge count,
-/// used to key the rail graph cache when an override graph stands in for the
-/// document's own.
-fn hash_graph(graph: &AssetGraph) -> u64 {
+/// Deterministic FNV-1a digest of an [`AssetGraph`]'s nodes and edges, used to
+/// key the rail graph cache when an override or model graph stands in for the
+/// document's own. Sets the low bit (`h | 1`) so the digest stays non-zero and
+/// distinct from the `0` sentinel used for the document's own graph.
+pub(crate) fn hash_graph(graph: &AssetGraph) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for (id, node) in &graph.nodes {
-        for &b in id.as_bytes() {
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
-        for &b in node.label.as_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    for (id, node) in &graph.nodes {
+        mix(id.as_bytes());
+        mix(node.label.as_bytes());
+        mix(&[node.kind as u8]);
+    }
+    for edge in &graph.edges {
+        mix(edge.from.as_bytes());
+        mix(edge.to.as_bytes());
+        if let Some(via) = &edge.via {
+            mix(via.as_bytes());
         }
     }
-    h ^= graph.edges.len() as u64;
-    h.wrapping_mul(0x0100_0000_01b3)
+    h | 1
 }
 
 /// The state of arc's `arc step describe` answer for the Step section's
@@ -7210,12 +7222,14 @@ pub fn spine_thin_ui(
                 if resp.clicked() {
                     clicked = Some(idx);
                 }
+                let visible = ui.clip_rect().intersects(resp.rect);
                 drawn.push(ThinMarkDrawn {
                     step: row.label.clone(),
                     shown: row.shown().to_string(),
                     mark,
                     focused,
                     rect: resp.rect,
+                    visible,
                 });
             }
         });

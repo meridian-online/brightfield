@@ -17780,7 +17780,7 @@ impl MeridianApp {
         for place in &self.protocol.doc.places_drawn {
             controls.push(chrome::NamedControl::labelled(place.rect, &place.label));
         }
-        for mark in &self.protocol.doc.thin_marks {
+        for mark in self.protocol.doc.thin_marks.iter().filter(|m| m.visible) {
             let label = format!(
                 "{} ({})",
                 mark.shown,
@@ -27041,7 +27041,7 @@ fn draw_model_navigator_rail(
                     graph: &model_graph,
                     statuses: &model_statuses,
                     marks: &model_marks,
-                    override_hash: 1,
+                    override_hash: crate::protocol::hash_graph(&model_graph),
                 };
                 let clicked = protocol_doc.draw_rail_graph_over(&mut child, &input, None, mode);
                 if let Some(id) = clicked {
@@ -27049,11 +27049,11 @@ fn draw_model_navigator_rail(
                         .nodes
                         .get(&id)
                         .and_then(|n| {
-                            spine
-                                .rows
-                                .iter()
-                                .find(|r| r.id.as_ref() == Some(&id) || r.label == n.label)
-                                .and_then(|r| tables.table(r))
+                            spine.rows.iter().find_map(|r| {
+                                (r.id.as_ref() == Some(&id) || r.label == n.label)
+                                    .then(|| tables.table(r))
+                                    .flatten()
+                            })
                         })
                         .map(str::to_string);
                 }

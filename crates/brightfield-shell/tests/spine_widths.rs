@@ -435,3 +435,34 @@ fn each_width_reopens_at_the_extent_it_was_dragged_to() {
         "Graph reopened at {graph_reopened}pt instead of its dragged {graph_dragged}pt"
     );
 }
+
+#[test]
+fn clipped_thin_marks_do_not_register_off_screen_named_controls() {
+    let mut win = Live {
+        app: MeridianApp::headless(crosswalk_boot(), Mode::Light),
+        ctx: egui::Context::default(),
+        // Short window so lower step marks clip below the thin rail's scroll area.
+        screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 220.0)),
+    };
+    win.settle();
+    // List -> Graph -> Thin.
+    win.press_cmd_shift_b();
+    win.press_cmd_shift_b();
+    assert_eq!(win.app.spine_width(), SpineWidth::Thin);
+
+    let marks = win.app.thin_marks();
+    let clipped: Vec<_> = marks.iter().filter(|m| !m.visible).collect();
+    assert!(
+        !clipped.is_empty(),
+        "expected at least one clipped thin mark in a 220pt window"
+    );
+    let controls = win.app.named_controls();
+    for mark in clipped {
+        assert!(
+            !controls.iter().any(|c| c.rect == mark.rect),
+            "clipped thin mark {} at {:?} registered as a named control",
+            mark.step,
+            mark.rect
+        );
+    }
+}
