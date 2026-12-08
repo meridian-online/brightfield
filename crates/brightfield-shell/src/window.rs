@@ -15264,6 +15264,7 @@ impl MeridianApp {
         let wake = ctx.clone();
         let mut typed = TypedReads::new(source, self.typed_pause, move || wake.request_repaint())
             .with_hooks(self.charts.doc.preview_hooks().clone());
+        typed.warm_up();
         let now = std::time::Instant::now();
         typed.edit(card.text(), now);
         if let Some(left) = typed.pause_left(now) {

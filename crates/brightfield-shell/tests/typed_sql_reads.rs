@@ -445,3 +445,76 @@ fn an_edit_stops_a_profile_and_coming_back_profiles_again() {
         .expect("house_age profiled");
     assert_eq!(age.rows, 8_831, "the rows the filter keeps");
 }
+
+/// The data file is loaded once for the form: a second statement reads the
+/// rows the first one loaded, though the file has since changed, and so does
+/// the profile of its rows.
+#[test]
+fn the_file_is_loaded_once_while_the_form_is_open() {
+    let _beside = beside_the_others();
+    use_own_preview_gate_on_this_thread();
+    let dir = std::env::temp_dir().join(format!("bf_loaded_once_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch directory");
+    let data = dir.join("tally.csv");
+    std::fs::write(&data, "v\n1\n2\n3\n").expect("the file");
+    let source = TypedSource {
+        data: data.clone(),
+        reader: FileReader::Csv,
+        root_table: "tally".into(),
+        steps: Vec::new(),
+        order: None,
+        runner: None,
+        shown: Default::default(),
+        casts: Vec::new(),
+        file_roots: Vec::new(),
+    };
+    let mut r = TypedReads::new(source, TYPED_PAUSE, || {});
+    r.warm_up();
+    let count = |r: &TypedReads| -> String {
+        let a = r
+            .current()
+            .unwrap_or_else(|| panic!("refused: {:?}", r.refusal()));
+        a.page.rows[0][0].full().to_string()
+    };
+    answer(&mut r, "select count(*) as n from tally");
+    assert_eq!(count(&r), "3");
+
+    std::fs::write(&data, "v\n1\n2\n3\n4\n5\n").expect("the file is rewritten");
+    answer(&mut r, "select * from tally where v > 0");
+    let rows = r
+        .current()
+        .expect("the second statement answered")
+        .page
+        .rows
+        .len();
+    assert_eq!(rows, 3, "the rows loaded when the form opened");
+    poll_until(&mut r, |r| !r.profiling(), Duration::from_secs(60));
+    match r.current().map(|a| &a.profile) {
+        Some(TypedProfile::Read(columns)) => {
+            assert_eq!(columns[0].rows, 3, "the profile reads the loaded rows too");
+            assert_eq!(columns[0].max.as_deref(), Some("3"));
+        }
+        other => panic!("no profile: {other:?}"),
+    }
+    drop(r);
+
+    // A form opened afterwards loads the file as it is now.
+    let mut fresh = TypedReads::new(
+        TypedSource {
+            data,
+            reader: FileReader::Csv,
+            root_table: "tally".into(),
+            steps: Vec::new(),
+            order: None,
+            runner: None,
+            shown: Default::default(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        },
+        TYPED_PAUSE,
+        || {},
+    );
+    answer(&mut fresh, "select count(*) as n from tally");
+    assert_eq!(count(&fresh), "5");
+    let _ = std::fs::remove_dir_all(&dir);
+}
