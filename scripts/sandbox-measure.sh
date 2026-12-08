@@ -13,7 +13,9 @@
 # assets runs BINARY (brightfield-shell, or with --package the package's own
 # Contents/MacOS/brightfield) as arc under the Store entitlements, and pulls,
 # verifies, reads and removes a fixture pack served from 127.0.0.1 in the store
-# the managed edition hands arc. It exits 1 when a row comes out otherwise.
+# the managed edition hands arc. BINARY defaults to the debug build, the only
+# one with the test-only operator the run rows use. It exits 1 when a row comes
+# out otherwise, and 3 when it could not measure the run rows.
 #
 # With --package, the variants are the Mac App Store package's: each carries
 # APP's Contents/Frameworks (Meridian's DuckDB library), Contents/Helpers and
@@ -282,8 +284,9 @@ assets() {
         package="$store_app"
         shift 2
     fi
-    bin="${1:-${bin:-${CARGO_TARGET_DIR:-$root/target}/release/brightfield-shell}}"
-    [ -x "$bin" ] || { echo "no binary at $bin; build with: cargo build --release -p brightfield-shell --bin brightfield-shell" >&2; exit 2; }
+    # A debug build by default: only it has pack_probe, which the run rows need.
+    bin="${1:-${bin:-${CARGO_TARGET_DIR:-$root/target}/debug/brightfield-shell}}"
+    [ -x "$bin" ] || { echo "no binary at $bin; build with: cargo build -p brightfield-shell --bin brightfield-shell" >&2; exit 2; }
     command -v python3 >/dev/null || { echo "python3 is needed to serve the fixture pack" >&2; exit 2; }
     mkdir -p "$apps"
     trap 'assets_cleanup' EXIT
@@ -372,7 +375,10 @@ JSON
 
     # The same length, one byte changed: only a re-hash notices.
     if [ -n "$installed" ]; then
-        printf '\x00' | dd of="$installed" bs=1 seek=4096 conv=notrunc 2>/dev/null
+        python3 -I -c 'import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(4096); b = f.read(1); f.seek(4096); f.write(bytes([b[0] ^ 0xFF]))' "$installed"
+        cmp -s "$installed" "$serve/data.bin" && { echo "the tamper left $installed unchanged" >&2; exit 1; }
     fi
     s="$(arc_in assets-verify-tampered "$app" assets verify fixture --json)"
     out="$(verified assets-verify-tampered)"
@@ -392,8 +398,10 @@ JSON
     elif grep -q 'Operation not permitted' "$work/assets-outside.out"; then out="refused: store I/O at ${outside#$HOME/}: Operation not permitted"
     else out="not refused by the sandbox: $(why assets-outside)"; fi
     row outside-container "$s" "$out" refused
-    [ "$assets_skipped" -eq 0 ] || echo "$assets_skipped run row(s) skipped: give a debug build (target/debug/brightfield-shell) to measure them" >&2
     [ "$assets_failed" -eq 0 ] || { echo "$assets_failed row(s) did not come out as expected; their output is in $work/assets-*.out" >&2; exit 1; }
+    # A release build, the Store package's included, cannot read a pack until a
+    # shipped operator does: its run rows are not measured, and it says so.
+    [ "$assets_skipped" -eq 0 ] || { echo "$assets_skipped run row(s) skipped: this build has no pack_probe; give a debug build to measure them" >&2; exit 3; }
 }
 
 case "${1:-}" in
