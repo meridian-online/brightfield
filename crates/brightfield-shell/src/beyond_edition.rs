@@ -120,7 +120,7 @@ pub const FINETYPE: &str = "finetype";
 /// any. `None` is an operator arc runs itself, or through the DuckDB the app carries.
 ///
 /// A downloaded asset pack an operator reads (weights, tokenisers, reference tables) is data in
-/// the app's own container rather than a program, so an operator whose only need beyond arc is a pack
+/// the app's own container rather than a program, so an operator that needs a pack and no outside program
 /// is listed with `None`: the managed edition downloads its pack and runs it, as the full edition
 /// does ([`crate::asset_confirm`]).
 pub const OPERATORS: &[(&str, Option<&str>)] = &[
