@@ -245,6 +245,7 @@ pub fn body(
     sheet: &mut DownloadedAssetsSheet,
     edition: Edition,
     active_transfer: Option<&DownloadProgress>,
+    run_in_progress: bool,
 ) -> SheetFrameOutput {
     let t = ui.tokens();
     let sem = semantic(ui.visuals().dark_mode);
@@ -316,11 +317,11 @@ pub fn body(
             ui.add_space(t.section_gap);
             ui.separator();
             ui.add_space(t.section_gap);
-            draw_cached_datasets(ui, sheet, &summary, &mut out);
+            draw_cached_datasets(ui, sheet, &summary, run_in_progress, &mut out);
             ui.add_space(t.section_gap);
             ui.separator();
             ui.add_space(t.section_gap);
-            draw_runtime_artefacts(ui, sheet, &summary, edition, &mut out);
+            draw_runtime_artefacts(ui, sheet, &summary, edition, run_in_progress, &mut out);
         });
 
     out
@@ -731,6 +732,7 @@ fn draw_cached_datasets(
     ui: &mut egui::Ui,
     sheet: &mut DownloadedAssetsSheet,
     summary: &StorageSummary,
+    run_in_progress: bool,
     out: &mut SheetFrameOutput,
 ) {
     let t = ui.tokens();
@@ -745,15 +747,32 @@ fn draw_cached_datasets(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut clear = Button::new("Clear").weight(Weight::Quiet).dense();
-            if cached.file_count == 0 && cached.bytes == 0 {
-                clear = clear.unavailable("No cached datasets to clear.");
+            let clear_unavailable = if cached.file_count == 0 && cached.bytes == 0 {
+                Some("No cached datasets to clear.")
+            } else if run_in_progress {
+                Some("Wait for the run to finish.")
             } else if busy {
-                clear = clear.unavailable("Wait for the current action to finish.");
+                Some("Wait for the current action to finish.")
+            } else {
+                None
+            };
+            if let Some(reason) = clear_unavailable {
+                clear = clear.unavailable(reason);
             }
-            if button(ui, clear).clicked {
+            let drawn = button(ui, clear);
+            if drawn.clicked {
                 out.action = Some(DownloadedAssetsAction::ClearCategory(
                     "cached-datasets".to_string(),
                 ));
+            }
+            if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, clear_unavailable) {
+                let _ = Popover::show_reason(
+                    ui.ctx(),
+                    "clear-cached-datasets-reason",
+                    anchor,
+                    reason,
+                    None,
+                );
             }
             let toggle_label = if sheet.cached_datasets_expanded {
                 "Collapse"
@@ -806,6 +825,7 @@ fn draw_runtime_artefacts(
     sheet: &mut DownloadedAssetsSheet,
     summary: &StorageSummary,
     edition: Edition,
+    run_in_progress: bool,
     out: &mut SheetFrameOutput,
 ) {
     let t = ui.tokens();
@@ -862,14 +882,33 @@ fn draw_runtime_artefacts(
                     if let Some(category) = &item.clear_category {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let mut clear = Button::new("Clear").weight(Weight::Quiet).dense();
-                            if item.bytes == 0 {
-                                clear = clear.unavailable("Nothing to clear.");
+                            let clear_unavailable = if item.bytes == 0 {
+                                Some("Nothing to clear.")
+                            } else if run_in_progress {
+                                Some("Wait for the run to finish.")
                             } else if busy {
-                                clear = clear.unavailable("Wait for the current action to finish.");
+                                Some("Wait for the current action to finish.")
+                            } else {
+                                None
+                            };
+                            if let Some(reason) = clear_unavailable {
+                                clear = clear.unavailable(reason);
                             }
-                            if button(ui, clear).clicked {
+                            let drawn = button(ui, clear);
+                            if drawn.clicked {
                                 out.action =
                                     Some(DownloadedAssetsAction::ClearCategory(category.clone()));
+                            }
+                            if let (Some(anchor), Some(reason)) =
+                                (drawn.pointed_unavailable, clear_unavailable)
+                            {
+                                let _ = Popover::show_reason(
+                                    ui.ctx(),
+                                    format!("clear-runtime-{}-reason", item.id),
+                                    anchor,
+                                    reason,
+                                    None,
+                                );
                             }
                         });
                     }

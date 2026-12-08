@@ -493,8 +493,8 @@ impl MeridianApp {
         })
     }
 
-    /// Drop any held runs waiting on a sheet download of `pack_id` that the
-    /// analyst just cancelled, leaving those Protocols unrun and releasing
+    /// Drop any held runs waiting on a sheet download of `pack_id` that was
+    /// cancelled or failed, leaving those Protocols unrun and releasing
     /// waiting previews while leaving unrelated Protocols untouched
     /// (`cancelling_sheet_download_drops_waiting_run_without_restarting_pull`,
     /// `unrelated_protocol_runs_immediately_during_sheet_download_and_survives_cancel`).

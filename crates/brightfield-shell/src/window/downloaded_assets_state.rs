@@ -54,12 +54,19 @@ pub(super) fn draw_downloaded_assets_overlay(
     ctx: &egui::Context,
     sheet: &mut DownloadedAssetsSheet,
     active_transfer: Option<&DownloadProgress>,
+    run_in_progress: bool,
 ) -> (SheetFrameOutput, bool) {
     let chrome = ModalChrome::new()
         .title(crate::downloaded_assets::TITLE)
         .esc_hint("close");
     let shown = ModalLayer::show(ctx, "bf-overlay-downloaded-assets", &chrome, |ui| {
-        crate::downloaded_assets::body(ui, sheet, crate::edition::current(), active_transfer)
+        crate::downloaded_assets::body(
+            ui,
+            sheet,
+            crate::edition::current(),
+            active_transfer,
+            run_in_progress,
+        )
     });
     (shown.inner, shown.dismissed)
 }
@@ -282,6 +289,9 @@ impl MeridianApp {
                 );
             }
             DownloadedAssetsAction::ClearCategory(category) => {
+                if self.run_outstanding() || self.asset_run_outstanding() {
+                    return;
+                }
                 self.start_asset_action_job(
                     ctx,
                     format!("Clearing {category}\u{2026}"),
@@ -535,6 +545,9 @@ impl MeridianApp {
                     self.refresh_downloaded_assets(ctx);
                 }
                 AssetTransferUpdate::Failed(why) => {
+                    if let Some(failed_pack) = finished.as_ref().map(|t| t.pack_id.as_str()) {
+                        self.drop_runs_waiting_for_sheet_transfer(failed_pack);
+                    }
                     if let Some(Overlay::DownloadedAssets(sheet)) = self.overlay.as_mut() {
                         sheet.error = Some(format!("Could not download {name}: {why}"));
                     } else {
