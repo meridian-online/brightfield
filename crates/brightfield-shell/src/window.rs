@@ -11478,7 +11478,7 @@ impl MeridianApp {
             self.cancel_asset_download(&ctx);
         }
         if bar.activity {
-            if self.asset_download().is_some() {
+            if matches!(self.activity(), Some(TitleActivity::Downloading { .. })) {
                 self.open_downloaded_assets(&ctx);
             } else {
                 let dispatch = self.dispatch_context();
@@ -24536,7 +24536,7 @@ impl MeridianApp {
     /// the Protocol has not run; `None` over a document Run cannot act on that has no run to tell
     /// of, as a chart spec is.
     fn activity(&self) -> Option<TitleActivity> {
-        if let Some(download) = self.asset_download() {
+        if let Some(download) = self.held_protocol_asset_download() {
             return Some(TitleActivity::Downloading {
                 label: download.label(),
                 percent: download.percent(),
@@ -24547,6 +24547,12 @@ impl MeridianApp {
                 step: progress.running,
                 done: progress.done,
                 total: progress.total,
+            });
+        }
+        if let Some(download) = self.sheet_transfer_progress() {
+            return Some(TitleActivity::Downloading {
+                label: download.label(),
+                percent: download.percent(),
             });
         }
         if let Some(last) = self.last_run() {

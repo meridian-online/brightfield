@@ -487,8 +487,15 @@ fn downloaded_assets_sheet_renders_three_categories_with_operator_packs_expanded
         "Operator packs expanded by default with pack row"
     );
     assert!(win.shows("Not downloaded"), "pack status shown");
-    assert!(win.shows("Download"), "primary Download action shown");
-    assert!(win.shows("..."), "per-pack overflow menu shown");
+    assert!(
+        win.frame_text.iter().any(|t| t == "Download"),
+        "primary Download button shown; drew: {:?}",
+        win.frame_text
+    );
+    assert!(
+        win.frame_text.iter().any(|t| t == "..."),
+        "per-pack overflow menu shown"
+    );
     assert!(
         win.shows("Cached datasets"),
         "Cached datasets section shown"
@@ -1018,6 +1025,14 @@ fn sheet_sees_in_flight_run_download_after_switching_protocols() {
         DownloadedAssetsAction::Download("moved".into()),
     );
     win.frame();
+    assert!(
+        win.app.asset_download().is_none(),
+        "Protocol B must not have acquired a new sheet transfer while Protocol A is downloading"
+    );
+    assert!(
+        !win.app.downloaded_assets_work_pending(),
+        "start_sheet_transfer must refuse to spawn a sheet transfer while a run download is active"
+    );
     assert_eq!(
         server.requests(),
         1,
@@ -1032,4 +1047,91 @@ fn sheet_sees_in_flight_run_download_after_switching_protocols() {
     win.until("background run download cancelled", |app| {
         !app.asset_work_pending() && !app.run_outstanding()
     });
+}
+
+#[test]
+fn unrelated_protocol_runs_immediately_during_sheet_download_and_survives_cancel() {
+    let slow_x = vec![b'X'; 64 * 1024];
+    let fast_y = vec![b'Y'; 512];
+    let server = Server::start(vec![
+        ("/pack_x.bin".into(), slow_x.clone(), true),
+        ("/pack_y.bin".into(), fast_y.clone(), false),
+    ]);
+    let catalogue = json!([
+        pack_with_revisions(
+            "pack-x",
+            "Pack X",
+            "rolling",
+            vec![revision(
+                server.url("/pack_x.bin"),
+                "2026-01",
+                "2026-01-01",
+                &slow_x
+            )],
+        ),
+        pack_with_revisions(
+            "pack-y",
+            "Pack Y",
+            "rolling",
+            vec![revision(
+                server.url("/pack_y.bin"),
+                "2026-01",
+                "2026-01-01",
+                &fast_y
+            )],
+        ),
+    ]);
+    let manifest = "name: packs\nengine: duckdb\nsteps:\n  - name: probe\n    op: pack_probe@1\n    with:\n      packs: [pack-y]\n      out: build/probe.tsv\n  - name: tally\n    sql: models/tally.sql\n";
+    let fixture = Fixture::new(&catalogue, manifest, None);
+
+    // Pre-install `pack-y` so this Protocol needs only an already-installed pack
+    // (unrelated to `pack-x`).
+    let mut pre = brightfield_shell::assets::AssetTransfer::pull(&runner(), "pack-y", false, || {});
+    let deadline = Instant::now() + PATIENCE;
+    while pre.is_active() {
+        assert!(Instant::now() < deadline, "pre-install pack-y timed out");
+        let _ = pre.poll();
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut win = Window::open(&fixture);
+    win.until("open pack check", |app| !app.asset_work_pending());
+
+    // Start a slow sheet download of unrelated `pack-x` and close the sheet.
+    win.app.open_downloaded_assets(&win.ctx);
+    win.until("summary loaded", |app| {
+        app.downloaded_assets_sheet()
+            .is_some_and(|s| s.summary.is_some() && !s.loading)
+    });
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::Download("pack-x".into()),
+    );
+    win.until("sheet download of pack-x started", |app| {
+        app.asset_download()
+            .is_some_and(|d| d.pack_id == "pack-x" && d.downloaded > 0)
+    });
+    win.escape();
+
+    // Press Run on the Protocol needing only `pack-y`: it must run immediately
+    // while `pack-x` is still downloading, and finish before `pack-x` is cancelled.
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until(
+        "unrelated Protocol finishes while pack-x still downloads",
+        |app| !app.asset_work_pending() && !app.run_outstanding(),
+    );
+    assert!(
+        fixture.proto.join("build/probe.tsv").is_file(),
+        "Protocol needing pack-y ran without waiting for unrelated sheet download pack-x"
+    );
+    assert!(
+        win.app
+            .asset_download()
+            .is_some_and(|d| d.pack_id == "pack-x"),
+        "pack-x sheet download is still in flight"
+    );
+
+    // Cancel `pack-x` cleanly.
+    win.app.cancel_asset_download(&win.ctx);
+    win.until("pack-x cancelled", |app| app.asset_download().is_none());
 }

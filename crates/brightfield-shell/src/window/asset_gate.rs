@@ -53,14 +53,21 @@ pub(super) struct GatedRun {
     /// The URLs its `http_fetch` steps fetch, read when it was asked for: what the panel tiles
     /// name while it is held, as they do for a run under way.
     pub(super) fetching: Vec<String>,
+    /// Pack ids whose sheet-initiated downloads were cancelled while this run's
+    /// preflight was in flight: if the preflight turns out to need one of them,
+    /// the run is dropped unrun rather than restarting the cancelled download
+    /// (`cancelling_sheet_download_drops_waiting_run_without_restarting_pull`).
+    pub(super) cancelled_sheet_packs: Vec<String>,
 }
 
 /// Where a held run stands.
 pub(super) enum Stage {
-    /// Waiting for an active Downloaded assets sheet transfer to settle before
-    /// preflighting, so a Run never spawns a concurrent `arc assets pull` for
-    /// the same pack (`run_waits_for_active_sheet_download_without_duplicating_pull`).
-    WaitingForSheetTransfer,
+    /// Waiting for an active Downloaded assets sheet transfer of `pack_id` to
+    /// settle before preflighting again, so a Run never spawns a concurrent
+    /// `arc assets pull` for the same pack while unrelated runs go straight
+    /// ahead (`run_waits_for_active_sheet_download_without_duplicating_pull`,
+    /// `unrelated_protocol_runs_immediately_during_sheet_download_and_survives_cancel`).
+    WaitingForSheetTransfer { pack_id: String },
     /// `arc run --preflight-assets` is answering which packs it needs.
     Preflight(PreflightJob),
     /// The Download confirmation sheet asks, or will once the modal slot is free.
@@ -137,19 +144,15 @@ impl MeridianApp {
             return true;
         }
         let fetching = super::fetch_urls_in(&dir);
-        let stage = if self.has_sheet_transfer() {
-            Stage::WaitingForSheetTransfer
-        } else {
-            let wake = ctx.clone();
-            let job = PreflightJob::begin(&runner, &dir, move || wake.request_repaint());
-            Stage::Preflight(job)
-        };
+        let wake = ctx.clone();
+        let job = PreflightJob::begin(&runner, &dir, move || wake.request_repaint());
         self.asset_runs.push(GatedRun {
             dir,
             protocol,
             kind,
-            stage,
+            stage: Stage::Preflight(job),
             fetching,
+            cancelled_sheet_packs: Vec::new(),
         });
         ctx.request_repaint();
         true
@@ -173,12 +176,12 @@ impl MeridianApp {
     /// Move the held run at `at` on. Answers whether it is still held at `at`.
     fn step_asset_run(&mut self, ctx: &egui::Context, at: usize) -> bool {
         let held = self.step_values_dir();
-        let has_sheet_transfer = self.has_sheet_transfer();
+        let sheet_pack_id = self.sheet_transfer_pack_id().map(str::to_string);
         let runner = self.runner.clone();
         let gated = &mut self.asset_runs[at];
         match &mut gated.stage {
-            Stage::WaitingForSheetTransfer => {
-                if has_sheet_transfer {
+            Stage::WaitingForSheetTransfer { pack_id } => {
+                if sheet_pack_id.as_deref() == Some(pack_id.as_str()) {
                     return true;
                 }
                 let Some(runner) = runner else {
@@ -205,6 +208,42 @@ impl MeridianApp {
                         return false;
                     }
                 };
+                // If a sheet download of a pack this run needs was cancelled
+                // while preflight was in flight, honour Cancel and leave the
+                // Protocol unrun rather than immediately pulling it again.
+                if !gated.cancelled_sheet_packs.is_empty() {
+                    let needed_cancelled = report
+                        .confirm_required
+                        .iter()
+                        .chain(&report.auto_download)
+                        .chain(&report.corrupt)
+                        .any(|p| gated.cancelled_sheet_packs.contains(&p.pack_id));
+                    if needed_cancelled {
+                        let gated = self.asset_runs.remove(at);
+                        self.release_waiting_preview();
+                        self.restore_missing_packs(gated.dir, report.confirm_required);
+                        ctx.request_repaint();
+                        return false;
+                    }
+                }
+                // If the Downloaded assets sheet is already downloading one of
+                // the missing packs this run needs, wait for that transfer
+                // rather than prompting or pulling the same pack concurrently.
+                if let Some(active_pack) = sheet_pack_id.as_deref() {
+                    let needs_active = report
+                        .confirm_required
+                        .iter()
+                        .chain(&report.auto_download)
+                        .chain(&report.corrupt)
+                        .any(|p| p.pack_id == active_pack);
+                    if needs_active {
+                        gated.stage = Stage::WaitingForSheetTransfer {
+                            pack_id: active_pack.to_string(),
+                        };
+                        ctx.request_repaint();
+                        return true;
+                    }
+                }
                 match needed(&report) {
                     Needed::Nothing => {
                         let gated = self.asset_runs.remove(at);
@@ -325,8 +364,14 @@ impl MeridianApp {
         force: bool,
         large: Vec<PreflightPack>,
     ) {
-        if self.has_sheet_transfer() {
-            self.asset_runs[at].stage = Stage::WaitingForSheetTransfer;
+        if let Some(active_pack) = self
+            .sheet_transfer_pack_id()
+            .filter(|id| packs.iter().any(|p| p.pack_id == *id))
+            .map(str::to_string)
+        {
+            self.asset_runs[at].stage = Stage::WaitingForSheetTransfer {
+                pack_id: active_pack,
+            };
             ctx.request_repaint();
             return;
         }
@@ -410,25 +455,27 @@ impl MeridianApp {
         }
     }
 
+    /// The download under way for the Protocol the window holds (without
+    /// falling back to a sheet-initiated transfer).
+    #[must_use]
+    pub(super) fn held_protocol_asset_download(&self) -> Option<&DownloadProgress> {
+        let held = self.step_values_dir()?;
+        self.asset_runs
+            .iter()
+            .filter(|gated| gated.dir == held)
+            .find_map(|gated| match &gated.stage {
+                Stage::Downloading { progress, .. } => Some(progress),
+                _ => None,
+            })
+    }
+
     /// The download under way for the Protocol the window holds (or a
     /// sheet-initiated pack transfer), as the title band says it; `None` while
     /// no download is.
     #[must_use]
     pub fn asset_download(&self) -> Option<&DownloadProgress> {
-        if let Some(held) = self.step_values_dir() {
-            if let Some(progress) = self
-                .asset_runs
-                .iter()
-                .filter(|gated| gated.dir == held)
-                .find_map(|gated| match &gated.stage {
-                    Stage::Downloading { progress, .. } => Some(progress),
-                    _ => None,
-                })
-            {
-                return Some(progress);
-            }
-        }
-        self.sheet_transfer_progress()
+        self.held_protocol_asset_download()
+            .or_else(|| self.sheet_transfer_progress())
     }
 
     /// Any pack download currently in flight across the whole window — a held
@@ -446,13 +493,26 @@ impl MeridianApp {
         })
     }
 
-    /// Drop any held runs waiting on a sheet download that the analyst just
-    /// cancelled, leaving those Protocols unrun and releasing waiting previews
-    /// (`cancelling_sheet_download_drops_waiting_run_without_restarting_pull`).
-    pub(super) fn drop_runs_waiting_for_sheet_transfer(&mut self) {
+    /// Drop any held runs waiting on a sheet download of `pack_id` that the
+    /// analyst just cancelled, leaving those Protocols unrun and releasing
+    /// waiting previews while leaving unrelated Protocols untouched
+    /// (`cancelling_sheet_download_drops_waiting_run_without_restarting_pull`,
+    /// `unrelated_protocol_runs_immediately_during_sheet_download_and_survives_cancel`).
+    pub(super) fn drop_runs_waiting_for_sheet_transfer(&mut self, pack_id: &str) {
         let before = self.asset_runs.len();
-        self.asset_runs
-            .retain(|gated| !matches!(gated.stage, Stage::WaitingForSheetTransfer));
+        self.asset_runs.retain(|gated| {
+            !matches!(
+                &gated.stage,
+                Stage::WaitingForSheetTransfer { pack_id: waiting } if waiting == pack_id
+            )
+        });
+        for gated in &mut self.asset_runs {
+            if matches!(gated.stage, Stage::Preflight(_))
+                && !gated.cancelled_sheet_packs.iter().any(|p| p == pack_id)
+            {
+                gated.cancelled_sheet_packs.push(pack_id.to_string());
+            }
+        }
         if self.asset_runs.len() != before {
             self.release_waiting_preview();
             self.invalidate_open_asset_check();

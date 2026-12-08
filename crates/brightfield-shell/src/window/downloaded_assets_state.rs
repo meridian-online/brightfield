@@ -84,11 +84,12 @@ impl MeridianApp {
             .map(|t| &t.progress)
     }
 
-    /// Whether a Downloaded assets sheet transfer is currently in flight.
-    pub(super) fn has_sheet_transfer(&self) -> bool {
+    /// The pack id of the active Downloaded assets sheet transfer, if any.
+    pub(super) fn sheet_transfer_pack_id(&self) -> Option<&str> {
         self.assets_manager
             .as_deref()
-            .is_some_and(|m| m.sheet_transfer.is_some())
+            .and_then(|m| m.sheet_transfer.as_ref())
+            .map(|t| t.pack_id.as_str())
     }
 
     pub(super) fn cancel_sheet_transfer(&mut self) -> bool {
@@ -528,7 +529,9 @@ impl MeridianApp {
                     }
                 }
                 AssetTransferUpdate::Cancelled => {
-                    self.drop_runs_waiting_for_sheet_transfer();
+                    if let Some(cancelled_pack) = finished.as_ref().map(|t| t.pack_id.as_str()) {
+                        self.drop_runs_waiting_for_sheet_transfer(cancelled_pack);
+                    }
                     self.refresh_downloaded_assets(ctx);
                 }
                 AssetTransferUpdate::Failed(why) => {
