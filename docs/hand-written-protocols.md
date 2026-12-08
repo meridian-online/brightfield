@@ -95,7 +95,7 @@ Once trusted, a hand-written Protocol takes new steps as any other does, and onl
 - **No step is marked edited on this route**, with a table held or without one.
 - **A table whose copy does not open under the Protocol's own name for it is refused with a banner**, since arc records the step on that name.
 - **Run works before a table is held.** Once trusted, a hand-written Protocol opened through arc's reading with no table held counts as a Protocol Run acts on, and its folder counts as the one the window holds (so Untrust and the folder-gone check see it). Run starts `arc run` on the folder as written without writing the manifest first, reloads the Protocol through arc's reading when the run lands, and lets the grid of any table the run made open.
-- **After a run lands, the held table's rows are read again**, unless the chart document holds unsaved work.
+- **After a run lands, the held table's rows are read again**, unless the chart document holds unsaved work. If the rows cannot be read again, or the run no longer makes the table, a banner says so while the grid keeps the previous run's rows.
 
 Tables of such a Protocol show their `grid` row before one is held, restricted or not, so there is a place to say why a grid has no rows. The grid then says one of:
 
@@ -111,7 +111,6 @@ The editing offered is what the window offers for its own Protocols and no more.
 ### What is not there yet
 
 - **A refusal on the agent-panels route is not shown.** When arc refuses the manifest of a Protocol that opens as agent-written panels, the panels open with no steps beside them and arc's words go only to the error stream.
-- **A failed re-read after a run is silent.** If the held table's rows cannot be read again when a run lands, or the run no longer makes the table, the grid keeps the earlier rows with no message.
 
 ## What this leaves out
 

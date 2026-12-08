@@ -5993,6 +5993,8 @@ impl MeridianApp {
         self.moved = None;
         self.unreached = None;
         self.move_refused = None;
+        self.notifications
+            .dismiss(NotificationId::new(node_move::MOVE_BANNER));
         self.pending_foot_ask = None;
         self.node_preview.document_changed();
         self.bump_step_values_revision();
