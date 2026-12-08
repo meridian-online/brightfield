@@ -980,7 +980,7 @@ fn clicking_a_tile_selects_the_column_that_plot_draws_and_the_inspector_shows_it
 /// label, and put through the real generator and the real inspector.
 ///
 /// Four claims, because the rail and the inspector deliberately show different
-/// amounts of one string: the rail's note is the label's **leaf** (240 logical
+/// amounts of one string: the rail's note is the label's **leaf** (248 logical
 /// points do not hold `representation.numeric.decimal_number` beside a column
 /// name), the inspector's `finetype` row is the **whole** label, `storage`
 /// stays the DuckDB type, and the tile's reason names the semantic type rather

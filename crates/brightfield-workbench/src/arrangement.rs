@@ -138,10 +138,10 @@ pub const RIBBON_BAND_HEIGHT: f32 = TITLE_BAND_HEIGHT;
 pub const NAVIGATOR_THIN_WIDTH: f32 =
     meridian_design::control::STEP_MARK_CELL + 2.0 * meridian_design::spacing::SPACE_2;
 /// The navigator rail's default width (list width), outer, in logical points.
-pub const NAVIGATOR_RAIL_WIDTH: f32 = 240.0;
+pub const NAVIGATOR_RAIL_WIDTH: f32 = 248.0;
 /// The navigator rail's graph width, outer, in logical points: ten rungs of
-/// [`SPACE_9`](meridian_design::spacing::SPACE_9), twice the list width, so
-/// the asset DAG reads comfortably inside the rail.
+/// [`SPACE_9`](meridian_design::spacing::SPACE_9) (480 points), so the asset
+/// DAG reads comfortably inside the rail.
 pub const NAVIGATOR_GRAPH_WIDTH: f32 = 10.0 * meridian_design::spacing::SPACE_9;
 /// The navigator rail's floor: the width past which `Panel::resizable` refuses
 /// to narrow it.

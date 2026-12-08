@@ -50,7 +50,7 @@
 //! It is the file's anyway, for two reasons that are about the product rather
 //! than the loader. The navigator rail draws the file asset's label, and that
 //! label is whatever string the spec spells the path as: an absolute path is
-//! unreadable in a 240-point rail and is different on every machine, which
+//! unreadable in a 248-point rail and is different on every machine, which
 //! makes it unphotographable — a committed baseline of the rails would encode
 //! the checkout it was recorded in. And a Protocol saved beside its data is
 //! one `arc run` away from being real, where one saved elsewhere carries an
@@ -117,7 +117,7 @@ pub struct ColumnFacts {
     /// DuckDB type decided instead, which is what a session with no FineType
     /// bundle behind it gets.
     pub label: Option<String>,
-    /// What the 240-point navigator rail draws beside the column name: the
+    /// What the 248-point navigator rail draws beside the column name: the
     /// **leaf** of [`Self::label`] (`decimal_number`), or the storage type when
     /// there is no label. The whole of it is the inspector's to show.
     pub leaf: String,
