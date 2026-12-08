@@ -671,10 +671,43 @@ pub struct WarmPreview {
     /// The last table the open made, which a chain read's first step reads,
     /// with the step that made it (`None` for the root table).
     top: (String, Option<PreviewOp>),
-    /// The steps chain reads have made after the open and not dropped, in
-    /// order, each over the one before it: a later chain read that starts
-    /// with the same steps reads their tables as they are.
-    extras: Vec<(String, PreviewOp)>,
+    /// The tables chain reads have made after the open and not dropped, in
+    /// the order they were made: a later chain read that asks for one of
+    /// them, made the same way over the same table, reads it as it is.
+    extras: Vec<Extra>,
+}
+
+/// A table a chain read made after the open: its name, the step that made it,
+/// and the table that step read.
+#[derive(Debug)]
+struct Extra {
+    name: String,
+    op: PreviewOp,
+    previous: String,
+}
+
+impl Extra {
+    /// Whether this table may have been made from `table`: the step read it,
+    /// or the step's text names it (a statement or a model reads tables by
+    /// name, so a mention is read as a use, which may remake a table that
+    /// did not need it but never keeps one that did). A name of letters,
+    /// digits and underscores is a mention where it stands as a whole word;
+    /// any other name, wherever its text appears.
+    fn may_read(&self, table: &str) -> bool {
+        if self.previous.eq_ignore_ascii_case(table) {
+            return true;
+        }
+        let (PreviewOp::Statement(text) | PreviewOp::Model(text)) = &self.op else {
+            return false;
+        };
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if table.chars().all(word) {
+            text.split(|c: char| !word(c))
+                .any(|w| w.eq_ignore_ascii_case(table))
+        } else {
+            text.to_lowercase().contains(&table.to_lowercase())
+        }
+    }
 }
 
 impl std::fmt::Debug for WarmPreview {
@@ -775,16 +808,18 @@ impl WarmPreview {
     /// `steps` reads the last table the open made, and each other the one
     /// before it. Only the steps are run; the file is not loaded again.
     ///
-    /// The tables a chain read makes stay until a later read needs other
-    /// steps, so a read that starts with the steps the last one made reads
-    /// their tables as they are and runs only the steps after them
+    /// The tables a chain read makes stay until a step of the same name is
+    /// made another way, when that table and every table made from it go. A
+    /// later read of a step made the same way over the same table reads it as
+    /// it is, so two chains under names of their own, such as a statement and
+    /// a filter beside it, are each made once
     /// (`a_chain_read_reuses_the_steps_the_last_one_made` in
     /// `tests/warm_preview.rs`).
     ///
     /// # Errors
     ///
     /// As [`WarmPreview::read`]: a step named for a table the open made, or a
-    /// [`PreviewOp::ReadFile`], is refused before any step runs
+    /// [`PreviewOp::ReadFile`], is refused
     /// (`a_chain_read_refuses_a_table_the_open_made_and_a_file` in
     /// `tests/warm_preview.rs`).
     pub fn chain_page(
@@ -879,9 +914,9 @@ impl WarmPreview {
         }
     }
 
-    /// Makes the steps of `steps` the last chain read did not, after dropping
-    /// the tables of those it made that `steps` does not start with, and
-    /// returns the last table's name.
+    /// Makes each step of `steps` that is not already made the same way over
+    /// the same table, after dropping the table of its name and the tables
+    /// made from it, and returns the last table's name.
     fn make_extras(
         &mut self,
         steps: &[(String, PreviewOp)],
@@ -895,39 +930,63 @@ impl WarmPreview {
                 .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&last)))
                 .map_err(refused)?;
         }
-        let kept = self
-            .extras
-            .iter()
-            .zip(steps)
-            .take_while(|(made, asked)| made == asked)
-            .count();
-        self.drop_extras_after(kept, refused)?;
-        let mut previous = self
-            .extras
-            .last()
-            .map_or_else(|| self.top.0.clone(), |(name, _)| name.clone());
-        for (name, op) in &steps[kept..] {
-            // A table a failed read left under this name goes first.
-            self.conn
-                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(name)))
-                .map_err(refused)?;
-            make_step(&self.conn, &previous, name, op, refused)?;
-            self.extras.push((name.clone(), op.clone()));
+        let mut previous = self.top.0.clone();
+        for (name, op) in steps {
+            let made = self.extras.iter().any(|extra| {
+                extra.name.eq_ignore_ascii_case(name)
+                    && extra.op == *op
+                    && extra.previous.eq_ignore_ascii_case(&previous)
+            });
+            if !made {
+                self.drop_extra(name, refused)?;
+                make_step(&self.conn, &previous, name, op, refused)?;
+                self.extras.push(Extra {
+                    name: name.clone(),
+                    op: op.clone(),
+                    previous: previous.clone(),
+                });
+            }
             previous.clone_from(name);
         }
         Ok(previous)
     }
 
-    /// Drops the tables of the chain steps after the first `kept`, last first.
-    fn drop_extras_after(
+    /// Drops the table `name`, whether or not a chain read made it (a failed
+    /// read may have left one), and every table chain reads made from it.
+    fn drop_extra(
         &mut self,
-        kept: usize,
+        name: &str,
         refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
     ) -> Result<(), PreviewRefusal> {
-        while self.extras.len() > kept {
-            let (name, _) = self.extras.pop().expect("a step past the kept ones");
+        let mut gone = vec![name.to_owned()];
+        let mut next = 0;
+        while let Some(table) = gone.get(next).cloned() {
+            for extra in &self.extras {
+                let dropped = gone.iter().any(|g| g.eq_ignore_ascii_case(&extra.name));
+                if !dropped && extra.may_read(&table) {
+                    gone.push(extra.name.clone());
+                }
+            }
+            next += 1;
+        }
+        self.extras
+            .retain(|extra| !gone.iter().any(|g| g.eq_ignore_ascii_case(&extra.name)));
+        for table in gone.iter().rev() {
             self.conn
-                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&name)))
+                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(table)))
+                .map_err(refused)?;
+        }
+        Ok(())
+    }
+
+    /// Drops every table chain reads made.
+    fn drop_extras(
+        &mut self,
+        refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+    ) -> Result<(), PreviewRefusal> {
+        for extra in std::mem::take(&mut self.extras).iter().rev() {
+            self.conn
+                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&extra.name)))
                 .map_err(refused)?;
         }
         Ok(())
@@ -1009,7 +1068,7 @@ impl WarmPreview {
         refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
     ) -> Result<WarmPage, PreviewRefusal> {
         self.may_make(name, op)?;
-        self.drop_extras_after(0, refused)?;
+        self.drop_extras(refused)?;
         if let Some(last) = self.drafted.take() {
             self.conn
                 .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&last)))

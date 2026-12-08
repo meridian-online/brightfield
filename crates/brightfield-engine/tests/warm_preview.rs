@@ -354,6 +354,40 @@ fn a_chain_read_reuses_the_steps_the_last_one_made() {
     );
     assert_ne!(fresh, first, "changed text runs again");
     assert_eq!(warm.chain_row_count(&on_it[1..], &stop), Ok(2));
+
+    // A chain under a name of its own leaves the statement's table standing:
+    // the statement read after it is not run again.
+    let beside = [("g".to_owned(), PreviewOp::Where("a > 2".to_owned()))];
+    assert_eq!(warm.chain_row_count(&beside, &stop), Ok(1));
+    let after = first_column(&warm.chain_page(&other, 10, &stop).expect("it reads again"));
+    assert_eq!(
+        after, fresh,
+        "the statement's table was kept beside the filter's"
+    );
+
+    // A filter made over the statement goes when the statement is remade.
+    let over = [
+        other[0].clone(),
+        ("h".to_owned(), PreviewOp::Where("a > 1".to_owned())),
+    ];
+    let before = first_column(&warm.chain_page(&over, 10, &stop).expect("over it"));
+    let changed = [(
+        "s".to_owned(),
+        statement("SELECT random() AS r, a FROM t ORDER BY a  "),
+    )];
+    warm.chain_page(&changed, 10, &stop)
+        .expect("the statement is remade");
+    let mut remade = changed.to_vec();
+    remade.push(over[1].clone());
+    let now = first_column(
+        &warm
+            .chain_page(&remade, 10, &stop)
+            .expect("over the new one"),
+    );
+    assert_ne!(
+        now, before,
+        "the filter over the old statement was not kept"
+    );
 }
 
 #[test]

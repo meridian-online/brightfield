@@ -1001,8 +1001,11 @@ fn read_typed(
     }
     let (filter_rows, filter_page) = match &recognised {
         Recognised::FilterRows { on, condition } if on.eq_ignore_ascii_case(&source.root_table) => {
+            // Named apart from the statement's own step, so the warm
+            // connection keeps the statement's table beside the filter's for
+            // the profile to read.
             let mut filter = vec![(
-                free_step_name(&source.root_table, &[]),
+                free_step_name(&source.root_table, &of.chain),
                 PreviewOp::Where(condition.clone()),
             )];
             let (root, counted) = source.read_over(filter.clone());
@@ -1017,8 +1020,9 @@ fn read_typed(
             // The page ends in the window SQL the applied grid reads through:
             // ordered when an order is pending, `ORDER BY ALL` when not.
             if let Some(order) = &source.order {
+                let taken: Vec<_> = of.chain.iter().chain(&filter).cloned().collect();
                 filter.push((
-                    free_step_name(&source.root_table, &filter),
+                    free_step_name(&source.root_table, &taken),
                     PreviewOp::OrderBy(order.clone()),
                 ));
             }
