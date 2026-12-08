@@ -284,6 +284,18 @@ A file opens with each value written the way its type is read: money as money, r
 
 Each chart file Brightfield saves, including each panel file, is recorded in arcform's local history (`~/.arcform/history`, or `$ARCFORM_HISTORY_DIR`): the text a Save replaces, the text it writes, and the text a window closes without saving. A panel's Versions list joins that store with `arcform-log.txt`, the log arc keeps in the Protocol's folder, which names each version, when it was made and by which route. The WHO column shows that route: Brightfield, arc (command line), or arc (agent tool) for arc's MCP server. The log travels with the folder and the store's text does not, and the store keeps only a file's newest versions, so a version the log names whose text the store does not hold is listed with its text marked as not kept on this machine, dimmed, and cannot be shown or stepped back to.
 
+### The chrome
+
+The chrome is what the window draws around the content: the menu bar, the title band, the ribbon, the spine, the pane headers, the inspector, the console and the status band. Its job is context, so that a glance away from the content hands back what ran, where the analyst is and what can be done next, with every command's key shown where the command is. `docs/chrome.md` says what each region is for and the rulings behind them.
+
+- **The title band** is the window's top edge: the mark, the document's name, the ribbon's tabs, what the Protocol's runs have done, where the Protocol is kept, Share and Run.
+- **The ribbon's command row** is a band under it for the selected tab, which collapses to the tabs (`docs/ribbon.md`). Open, the header is two rows, and collapsed it is one.
+- **The navigator rail** lists the open places above the spine of the Protocol's steps (`docs/open-places.md`). ⇧⌘B takes the spine between a thin column of state marks, a list and the graph, and ⌘P opens any table or view by name.
+- **The canvas** shows one node in one activity. Its pane header names the node and the step that made it and switches between Grid, Chart and Model, and ⌘\ splits it into a chart and the rows it reads.
+- **The inspector** is the right rail, one stack of sections describing the selection (`docs/inspector.md`).
+- **The console** is the bottom rail (below).
+- **The status band** names the focused node, activity and column at its left end and the count and the engine's state at its right. After a command is chosen with the pointer, its centre names the command's key for four seconds.
+
 ### The console
 
 The bottom rail is the console, with four tabs: Run log, Problems, Versions and Editor.

@@ -7,6 +7,10 @@
 //! command a tab shows, in groups, each with its Tabler icon. No operation verb
 //! is listed here (`the_ribbons_own_lists_hold_no_operation_verb`), and every
 //! command listed is built (`the_ribbon_lists_only_built_commands`).
+//!
+//! `docs/ribbon.md` says what the window draws from these lists, and
+//! `docs/chrome.md` says why the stages are Connect, Shape, Model and Publish
+//! and why Brightfield holds the mapping of commands to stages.
 
 /// A stage of the work, and the ribbon tab that holds its commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
