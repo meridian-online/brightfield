@@ -789,7 +789,7 @@ pub struct ColumnDrawn {
 /// What it is: its name and the table it is in, then its FineType type, the
 /// type DuckDB stores it as, the step that made the table and where that step
 /// stands, and the tile it was given and why. The **whole** semantic label is
-/// here, not its leaf: the navigator draws the leaf because 240 points do not
+/// here, not its leaf: the navigator draws the leaf because 248 points do not
 /// hold `representation.numeric.decimal_number` beside a long column name.
 ///
 /// Its values: the distribution bar, with a line under it saying what the bar

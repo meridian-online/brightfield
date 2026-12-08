@@ -317,7 +317,7 @@ fn the_drawn_regions_match_the_declared_arrangement() {
 fn each_rail_draws_at_its_declared_extent() {
     let app = settled();
     for (id, want) in [
-        (arrangement::NAVIGATOR_RAIL, 240.0_f32),
+        (arrangement::NAVIGATOR_RAIL, 248.0_f32),
         (arrangement::INSPECTOR_RAIL, 280.0),
         (arrangement::LEDGER_RAIL, 180.0),
     ] {
@@ -342,7 +342,7 @@ fn each_rail_draws_at_its_declared_extent() {
 /// closure did not claim the space would come back at whatever its content
 /// happened to want.
 /// **What this reaches, measured.** A `Panel` is laid out at its default
-/// whatever room is left, so on this window the three rails draw at 240, 280
+/// whatever room is left, so on this window the three rails draw at 248, 280
 /// and 180 and the assertion below is those numbers being at or above 160,
 /// 200 and 120. It holds that a rail is not drawn *narrower* than its floor;
 /// it does not read the floor, and it stays green when a rail is handed the
@@ -353,8 +353,8 @@ fn each_rail_refuses_to_narrow_past_its_declared_floor() {
     let boot = both();
     let mut app = MeridianApp::headless(boot, Mode::Light);
     let ctx = egui::Context::default();
-    // Tight enough that the rails cannot all have their defaults: 240 + 280
-    // across is already 520 of these 620.
+    // Tight enough that the rails cannot all have their defaults: 248 + 280
+    // across is already 528 of these 620.
     let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,

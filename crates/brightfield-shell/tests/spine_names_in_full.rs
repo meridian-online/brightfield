@@ -2,10 +2,12 @@
 //! rail's default width, before the Protocol has run.
 //!
 //! Each step row keeps a timeline column and a duration once a step has a
-//! timing to put in them. Before a run the empty columns took half of a 240
+//! timing to put in them. Before a run the empty columns took half of the
 //! rail's row: the table `california_housing_sample` was drawn as
-//! `californi…`. A spine with no timings now draws no timeline
-//! column, so the names take that room.
+//! `californi…`. A spine with no timings draws no timeline column, file rows
+//! drop their leading `./` prefix for display, and the navigator rail defaults
+//! to 248pt so both the bundled start's and the baseline fixture's file and
+//! table names read whole.
 //!
 //! Read off the frame's own text shapes, as cut, rather than off a document
 //! field, because the claim is about what a person reads.
@@ -106,33 +108,51 @@ fn collect(shape: &egui::epaint::Shape, into: &mut Vec<(egui::Pos2, String)>) {
     }
 }
 
-/// The row named `label` drew `label` whole.
-fn reads_in_full(rows: &[(SpineRole, String, String)], label: &str, mode: Mode) {
+/// The row identified by `label` drew `expected` whole (with no ellipsis).
+fn reads_in_full(rows: &[(SpineRole, String, String)], label: &str, expected: &str, mode: Mode) {
     let (_, _, drawn) = rows
         .iter()
         .find(|(_, l, _)| l == label)
         .unwrap_or_else(|| panic!("{mode:?}: no spine row named {label:?}: {rows:?}"));
     assert_eq!(
-        drawn, label,
-        "{mode:?}: the spine row for {label:?} drew {drawn:?} at the rail's default width"
+        drawn, expected,
+        "{mode:?}: the spine row for {label:?} drew {drawn:?} instead of {expected:?} at the rail's default width"
     );
 }
 
-/// The bundled start's file: both the file row and the table row read whole.
+/// The bundled start's file: both the file row (without `./`) and the table
+/// row read whole.
 #[test]
 fn the_bundled_starts_file_and_table_read_in_full_before_a_run() {
     for mode in MODES {
         let rows = spine_text("california_housing.parquet", mode);
-        reads_in_full(&rows, "./california_housing.parquet", mode);
-        reads_in_full(&rows, "california_housing", mode);
+        reads_in_full(
+            &rows,
+            "./california_housing.parquet",
+            "california_housing.parquet",
+            mode,
+        );
+        reads_in_full(&rows, "california_housing", "california_housing", mode);
     }
 }
 
-/// The baseline's fixture: the table row reads whole.
+/// The baseline's fixture: both the file row (without `./`) and the table row
+/// read whole.
 #[test]
-fn the_baseline_fixtures_table_reads_in_full_before_a_run() {
+fn the_baseline_fixtures_file_and_table_read_in_full_before_a_run() {
     for mode in MODES {
         let rows = spine_text("california_housing_sample.csv", mode);
-        reads_in_full(&rows, "california_housing_sample", mode);
+        reads_in_full(
+            &rows,
+            "./california_housing_sample.csv",
+            "california_housing_sample.csv",
+            mode,
+        );
+        reads_in_full(
+            &rows,
+            "california_housing_sample",
+            "california_housing_sample",
+            mode,
+        );
     }
 }

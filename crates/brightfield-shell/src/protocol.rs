@@ -1171,11 +1171,20 @@ pub struct SpineRow {
     /// that is not a step and on a step that meets the standard.
     pub marks: Vec<String>,
     /// The words the list draws for the row's name, when they are not
-    /// [`Self::label`]. On a step row whose name is the name of the table it
-    /// makes, as a typed SQL step's is, this is the step's kind (`sql`), the
-    /// way the load step reads `load` above its table: the step and its table
-    /// otherwise read as one name listed twice. [`Self::label`] stays the
-    /// step's name, which is what identifies it.
+    /// [`Self::label`].
+    ///
+    /// Used in two cases:
+    /// - A step row whose name is the name of the table it makes, as a typed
+    ///   SQL step's is, draws the step's kind (`sql`), the way the load step
+    ///   reads `load` above its table, so the step and its table do not read
+    ///   as one name listed twice.
+    /// - A file row whose label starts with `./` (the prefix a manifest adds
+    ///   to mark a path-like `depends_on` entry) drops that leading `./` for
+    ///   display so long file names fit the navigator rail without spending
+    ///   two characters on syntax.
+    ///
+    /// [`Self::label`] stays the step's or asset's own name, which is what
+    /// identifies it.
     pub shown: Option<String>,
 }
 
@@ -1219,6 +1228,14 @@ impl SpineRow {
             shown: None,
         }
     }
+}
+
+/// Display text for a file row whose label starts with `./`, dropping the
+/// manifest's leading `./` prefix so long file names fit the navigator rail.
+/// Returns `None` when `label` has no leading `./` or nothing after it.
+fn file_row_shown(label: &str) -> Option<String> {
+    let plain = label.trim_start_matches("./");
+    (!plain.is_empty() && plain.len() < label.len()).then(|| plain.to_string())
 }
 
 /// `n` rows, written as a spine row's output: `1 row`, `19,028 rows`.
@@ -3191,6 +3208,9 @@ impl ProtocolModel {
                 None,
                 struck,
             );
+            if row.kind == AssetKind::File {
+                asset_row.shown = file_row_shown(&row.label);
+            }
             asset_row.output = match typed {
                 Some(typed_rows) => typed_rows.map(rows_output),
                 None => self
@@ -3369,7 +3389,7 @@ impl ProtocolModel {
     ///
     /// **It does not name the table, and that is a measurement rather than a
     /// preference.** `OUTLINE · california_housing_sample · 9 columns` does
-    /// not fit the mono caption face inside this pane's declared 240-point
+    /// not fit the mono caption face inside this pane's declared 248-point
     /// rail — `the_spines_measurements_hold_at_both_windows` holds each
     /// caption's galley rect inside the pane at two window sizes, so a
     /// caption too wide fails there rather than being cropped quietly by the
@@ -10752,5 +10772,69 @@ mod marked_step_staleness {
             edits.apply("summarise_orders", RunState::Fresh),
             RunState::StaleUpstream
         );
+    }
+}
+
+#[cfg(test)]
+mod file_row_label_tests {
+    use super::*;
+
+    #[test]
+    fn file_rows_drop_leading_dot_slash_for_display_only() {
+        let yaml = "\
+name: files
+engine: duckdb
+steps:
+  - name: load_local
+    sql: models/load_local.sql
+    depends_on: [./california_housing_sample.csv]
+    produces: [local_tbl]
+  - name: load_nested
+    sql: models/load_nested.sql
+    depends_on: [./data/sales.csv]
+    produces: [nested_tbl]
+  - name: load_parent
+    sql: models/load_parent.sql
+    depends_on: [../outside.csv]
+    produces: [parent_tbl]
+  - name: load_rel
+    sql: models/load_rel.sql
+    depends_on: [raw/items.csv]
+    produces: [rel_tbl]
+";
+        let models = [
+            (
+                "models/load_local.sql",
+                "CREATE TABLE local_tbl AS SELECT 1;",
+            ),
+            (
+                "models/load_nested.sql",
+                "CREATE TABLE nested_tbl AS SELECT 1;",
+            ),
+            (
+                "models/load_parent.sql",
+                "CREATE TABLE parent_tbl AS SELECT 1;",
+            ),
+            ("models/load_rel.sql", "CREATE TABLE rel_tbl AS SELECT 1;"),
+        ];
+        let inputs = load_protocol_str(yaml, &models).expect("parse manifest");
+        let model = ProtocolModel::new(inputs, Flow::Vertical);
+        let spine = model.spine();
+        let by_label = |label: &str| {
+            spine
+                .iter()
+                .find(|r| r.role == SpineRole::Asset && r.label == label)
+                .unwrap_or_else(|| panic!("no asset row for {label:?}: {spine:?}"))
+        };
+
+        assert_eq!(
+            by_label("./california_housing_sample.csv").shown(),
+            "california_housing_sample.csv"
+        );
+        assert_eq!(by_label("./data/sales.csv").shown(), "data/sales.csv");
+        assert_eq!(by_label("../outside.csv").shown(), "../outside.csv");
+        assert_eq!(by_label("raw/items.csv").shown(), "raw/items.csv");
+        assert_eq!(file_row_shown("./"), None);
+        assert_eq!(file_row_shown("././a.csv").as_deref(), Some("a.csv"));
     }
 }
