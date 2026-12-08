@@ -2526,6 +2526,8 @@ struct TopBar {
     activity_rect: Option<egui::Rect>,
     /// Whether the activity area was clicked.
     activity: bool,
+    /// Whether the activity area's Cancel was pressed while packs download.
+    download_cancel: bool,
     /// What the activity area said and how wide it drew, on a frame that drew it, seen or only
     /// measured.
     activity_said: Option<(TitleActivity, f32)>,
@@ -2621,6 +2623,10 @@ enum Overlay {
     /// A menu rather than a modal, so it draws no scrim, but it holds the
     /// modal slot so no bare key reaches the grammar under it.
     ShareMenu(crate::share_menu::ShareMenu),
+    /// The Download confirmation sheet a Run raises when its Protocol needs a large downloaded
+    /// pack this machine lacks: every pack the run would download, and Download & run or Cancel
+    /// ([`crate::asset_confirm`]).
+    AssetConfirm(crate::asset_confirm::AssetConfirmSheet),
 }
 
 /// Where the first launch's default-app question stands in this launch.
@@ -4411,6 +4417,17 @@ pub struct MeridianApp {
     /// The runs this window started and has not landed, at most one per
     /// Protocol folder — see [`PendingRun`] and [`MeridianApp::run_protocol`].
     running: Vec<PendingRun>,
+    /// Runs asked for and held back while the downloaded packs their steps read are checked,
+    /// asked about or downloaded: at most one per Protocol folder. Each goes on to
+    /// [`Self::running`] once every pack it needs is in ([`asset_gate`]).
+    asset_runs: Vec<asset_gate::GatedRun>,
+    /// The check, made when a Protocol with an operator step is opened, of the downloaded packs
+    /// it needs: what the canvas banner reads ([`asset_gate`]).
+    asset_check: asset_gate::OpenCheck,
+    /// The large packs the Protocol in this folder needs and this machine lacks, as the last
+    /// check found them: the canvas banner, drawn while the window holds that folder and no
+    /// download for it is under way.
+    missing_packs: Option<(PathBuf, Vec<crate::assets::PreflightPack>)>,
     /// When the last run of each Protocol folder ended, for a folder whose last run ended without
     /// a record: refused before `arc` reached its steps, or not started. No record says it
     /// happened, so the window keeps it, for [`MeridianApp::last_run`] to say the run failed
@@ -5290,6 +5307,9 @@ impl MeridianApp {
             opens_on_a_worker: false,
             shelf_pages_on_a_worker: false,
             running: Vec::new(),
+            asset_runs: Vec::new(),
+            asset_check: asset_gate::OpenCheck::default(),
+            missing_packs: None,
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
             landing: None,
@@ -8855,6 +8875,10 @@ impl MeridianApp {
         // reloads the Protocol document, and a frame should draw the state the
         // run left rather than one frame of the state before it.
         self.poll_run(&ctx);
+        // A run held back for its packs, and the open's check of them, for the same reason: a
+        // run they let go starts on this frame.
+        self.poll_asset_runs(&ctx);
+        self.check_assets_on_open(&ctx);
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
         // A close that waited for those runs, now they have landed.
@@ -10022,8 +10046,11 @@ impl MeridianApp {
             let mut tile_back = false;
             // What the tiles say while this window runs their Protocol: the
             // URLs its run fetches, for a tiles view that has no panels yet.
-            let tiles_running: Option<Vec<String>> =
-                self.running_here().map(|pending| pending.fetching.clone());
+            // A run held for its packs is under way to them too.
+            let tiles_running: Option<Vec<String>> = self
+                .running_here()
+                .map(|pending| pending.fetching.clone())
+                .or_else(|| self.asset_run_fetching());
             let (ws, charts, protocol, affordances, tiles) = (
                 self.layout.workspace_mut(),
                 &mut self.charts,
@@ -11345,6 +11372,23 @@ impl MeridianApp {
                 }
             }
         }
+        // The calm band over a Protocol that needs a large pack it does not have: what it
+        // needs, and Download & run, which asks first. Drawn over the canvas as the restricted
+        // band is.
+        if !door {
+            if let Some(packs) = self.missing_packs_shown().map(<[_]>::to_vec) {
+                if let Some(rect) = self
+                    .regions
+                    .iter()
+                    .find(|(id, _)| *id == canvas.id)
+                    .map(|(_, rect)| *rect)
+                {
+                    if crate::asset_confirm::banner_ui(&ctx, rect, &packs, self.mode.is_dark()) {
+                        self.download_and_run(&ctx);
+                    }
+                }
+            }
+        }
         if let Some(scope) = self.trust_asked.take() {
             self.trust_restricted(&ctx, scope);
         }
@@ -11395,6 +11439,9 @@ impl MeridianApp {
                 self.open_share_menu(&ctx);
                 self.teach_for_verb(&ctx, crate::share_menu::SHARE, dispatch);
             }
+        }
+        if bar.download_cancel {
+            self.cancel_asset_download(&ctx);
         }
         if bar.activity {
             let dispatch = self.dispatch_context();
@@ -14688,6 +14735,7 @@ impl MeridianApp {
         let mut browser_effect = None;
         let mut organise_apply = None;
         let mut default_app_answer = None;
+        let mut asset_answer = None;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
         let mut share_managed_datasets = false;
@@ -15016,6 +15064,19 @@ impl MeridianApp {
                 // the offer is made once.
                 close = shown.dismissed;
             }
+            Overlay::AssetConfirm(sheet) => {
+                let chrome = ModalChrome::new()
+                    .title(crate::asset_confirm::CONFIRM_TITLE)
+                    .esc_hint("cancel");
+                let shown = ModalLayer::show(ctx, "bf-overlay-asset-confirm", &chrome, |ui| {
+                    crate::asset_confirm::body(ui, sheet)
+                });
+                // Esc and a click on the backdrop are Cancel: nothing downloads unasked.
+                asset_answer = shown.inner.or(shown
+                    .dismissed
+                    .then_some(crate::asset_confirm::AssetConfirmAction::Cancel));
+                close = false;
+            }
             Overlay::DefaultApp => {
                 // Enter is Make Brightfield the default, read before the card draws so no button
                 // takes the press as well; Esc and a click on the backdrop are Not now.
@@ -15216,6 +15277,9 @@ impl MeridianApp {
         }
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
+        }
+        if let Some(answer) = asset_answer {
+            self.answer_asset_confirm(ctx, answer);
         }
         if share_managed_datasets {
             self.apply(
@@ -16762,6 +16826,7 @@ impl MeridianApp {
             Overlay::DefaultApp => "default-app",
             Overlay::ShareProtocol(_) => "share-protocol",
             Overlay::ShareMenu(_) => "share-menu",
+            Overlay::AssetConfirm(_) => "asset-confirm",
         })
     }
 
@@ -16972,7 +17037,7 @@ impl MeridianApp {
         let activity_width = self
             .activity_measured
             .as_ref()
-            .filter(|(said, _)| Some(said) == activity.as_ref())
+            .filter(|(said, _)| activity.as_ref().is_some_and(|a| a.measured_as() == *said))
             .map(|(_, width)| *width);
         // The ribbon's tabs, after the name, on every Protocol: the front door draws no ribbon.
         let tabs = (!door).then(|| TitleTabs {
@@ -17210,15 +17275,17 @@ impl MeridianApp {
                     // their width alone, and placed when the pass runs again.
                     None => {
                         let drawn = title_activity_ui(ui, band, gap_left, activity, false);
-                        bar.activity_said = Some((activity.clone(), drawn.rect.width()));
+                        bar.activity_said =
+                            Some((activity.measured_as(), drawn.response.rect.width()));
                     }
                     Some(width) if gap_right - gap_left >= width => {
                         let left = (gap_left + gap_right - width) / 2.0;
-                        let drawn = title_activity_ui(ui, band, left, activity, true)
-                            .on_hover_text(ACTIVITY_CONTROL_NAME);
+                        let drawn = title_activity_ui(ui, band, left, activity, true);
+                        bar.download_cancel = drawn.cancel;
+                        let drawn = drawn.response.on_hover_text(ACTIVITY_CONTROL_NAME);
                         bar.activity_rect = Some(drawn.rect);
-                        bar.activity = drawn.clicked();
-                        bar.activity_said = Some((activity.clone(), drawn.rect.width()));
+                        bar.activity = drawn.clicked() && !bar.download_cancel;
+                        bar.activity_said = Some((activity.measured_as(), drawn.rect.width()));
                         bar.controls.push(chrome::NamedControl::hovered(
                             drawn.rect,
                             ACTIVITY_CONTROL_NAME,
@@ -23902,7 +23969,7 @@ impl MeridianApp {
         if self.run_in_progress() || self.runs_folder(&dir) {
             return true;
         }
-        let Some(runner) = self.runner.as_ref() else {
+        if self.runner.is_none() {
             eprintln!("could not run the Protocol: no runner");
             self.note_run_not_started();
             self.notifications.raise(
@@ -23910,19 +23977,40 @@ impl MeridianApp {
                     .body("this window was started without a runner to hand the run to"),
             );
             return false;
-        };
-        self.notifications.dismiss(banner);
-        if let Some(tiles) = self.tiles.as_mut() {
-            tiles.cancel_reload();
         }
-        self.landing_reload = None;
+        self.notifications.dismiss(banner);
+        self.gate_run(ctx, dir, name, asset_gate::RunKind::Panel)
+    }
+
+    /// Hand the Protocol `protocol` in `dir` to the runner on a worker the private `poll_run`
+    /// lands, once [`asset_gate`] has every downloaded pack its steps read: the end of
+    /// [`Self::run_protocol`], [`Self::run_as_it_stands`] and a panel Protocol's Run. A window
+    /// with no runner starts nothing; the caller checked for one.
+    fn launch_run(
+        &mut self,
+        ctx: &egui::Context,
+        dir: PathBuf,
+        protocol: String,
+        kind: asset_gate::RunKind,
+    ) {
+        let Some(runner) = self.runner.as_ref() else {
+            return;
+        };
+        self.notifications
+            .dismiss(NotificationId::new("run-protocol"));
+        if kind == asset_gate::RunKind::Panel {
+            if let Some(tiles) = self.tiles.as_mut() {
+                tiles.cancel_reload();
+            }
+            self.landing_reload = None;
+        }
         self.protocol.doc.model.begin_run_log();
         let wake = ctx.clone();
         let fetching = fetch_urls_in(&dir);
         let earlier = crate::run::streams_in(&dir);
         self.running.push(PendingRun {
             run: crate::run::Run::begin(runner, &dir, move || wake.request_repaint()),
-            protocol: name,
+            protocol,
             fetching,
             shipped: false,
             stream: None,
@@ -23931,7 +24019,6 @@ impl MeridianApp {
             step_lines: Vec::new(),
         });
         ctx.request_repaint();
-        true
     }
 
     /// **Run the Protocol this window holds** — the `run-protocol` verb, and
@@ -24117,11 +24204,12 @@ impl MeridianApp {
     }
 
     /// Start `runner` on `source`'s folder as it is on disk, on a worker the
-    /// private `poll_run` lands: the end of [`Self::run_protocol`] and of
-    /// [`Self::run_as_it_stands`]. Answers whether it started.
+    /// private `poll_run` lands, once the downloaded packs its steps read are in
+    /// ([`asset_gate`]): the end of [`Self::run_protocol`] and of
+    /// [`Self::run_as_it_stands`]. Answers whether it started or is held for its packs.
     fn start_run(&mut self, ctx: &egui::Context, source: crate::one_step::OneStepProtocol) -> bool {
         let banner = NotificationId::new("run-protocol");
-        let Some(runner) = self.runner.as_ref() else {
+        if self.runner.is_none() {
             let body = "this window was started without a runner to hand the run to";
             eprintln!("could not run the Protocol: {body}");
             self.note_run_not_started();
@@ -24131,24 +24219,9 @@ impl MeridianApp {
             );
             ctx.request_repaint();
             return false;
-        };
+        }
         self.notifications.dismiss(banner);
-        self.protocol.doc.model.begin_run_log();
-        let wake = ctx.clone();
-        let fetching = fetch_urls_in(&source.dir);
-        let earlier = crate::run::streams_in(&source.dir);
-        self.running.push(PendingRun {
-            run: crate::run::Run::begin(runner, &source.dir, move || wake.request_repaint()),
-            protocol: source.name,
-            fetching,
-            shipped: false,
-            stream: None,
-            earlier,
-            reported: BTreeSet::new(),
-            step_lines: Vec::new(),
-        });
-        ctx.request_repaint();
-        true
+        self.gate_run(ctx, source.dir, source.name, asset_gate::RunKind::Document)
     }
 
     /// Run the whole Protocol the model pane is over, from Run in its window: through arc, as a
@@ -24238,9 +24311,11 @@ impl MeridianApp {
     ///
     /// `false` while a run of some other Protocol is outstanding: that run is
     /// not this document's, and the control over this document can be taken.
+    /// A run held while its downloaded packs are checked or downloaded is under
+    /// way; one waiting on the Download confirmation sheet's answer is not.
     #[must_use]
     pub fn run_in_progress(&self) -> bool {
-        self.running_here().is_some()
+        self.running_here().is_some() || self.asset_run_here()
     }
 
     /// The run under way for the document this window holds now, if one is.
@@ -24262,19 +24337,23 @@ impl MeridianApp {
     /// document open now; this one stays `true` after the reader opens
     /// something else, until the private `poll_run` has taken the runs that
     /// finished (`coming_back_to_a_start_whose_run_another_start_interrupted_keeps_its_run`).
+    /// A run held while its packs are checked or downloaded counts.
     #[must_use]
     pub fn run_outstanding(&self) -> bool {
-        !self.running.is_empty()
+        !self.running.is_empty() || self.asset_run_outstanding()
     }
 
-    /// Whether a close waits: a run this window started has yet to land
-    /// ([`Self::run_outstanding`]), or a worker is still making a Protocol or running one
+    /// Whether a close waits: a run this window started has yet to land, or a
+    /// held run's check of its packs ([`asset_gate`]) has yet to answer, or a worker is still making a Protocol or running one
     /// through arc for an open, whether or not the window still wants what it opens. Ending the
     /// process under such a worker would leave a Protocol half made in the Protocols folder, or
-    /// a run half written.
+    /// a run half written. A download of packs does not hold a close: the close stops it, and
+    /// `arc` clears what it left half downloaded.
     #[must_use]
     pub fn work_outstanding(&self) -> bool {
-        self.run_outstanding() || self.open_writers.iter().any(|w| !w.is_finished())
+        !self.running.is_empty()
+            || self.asset_preflight_outstanding()
+            || self.open_writers.iter().any(|w| !w.is_finished())
     }
 
     /// How far the run under way for the document open now has got, read from the live stream
@@ -24351,6 +24430,12 @@ impl MeridianApp {
     /// the Protocol has not run; `None` over a document Run cannot act on that has no run to tell
     /// of, as a chart spec is.
     fn activity(&self) -> Option<TitleActivity> {
+        if let Some(download) = self.asset_download() {
+            return Some(TitleActivity::Downloading {
+                label: download.label(),
+                percent: download.percent(),
+            });
+        }
         if let Some(progress) = self.run_progress() {
             return Some(TitleActivity::Running {
                 step: progress.running,
@@ -32035,6 +32120,32 @@ enum TitleActivity {
     },
     /// The Protocol has not run.
     NotRun,
+    /// Downloaded packs its run reads are downloading: what is under way, and how much of it
+    /// has arrived.
+    Downloading { label: String, percent: Option<u8> },
+}
+
+impl TitleActivity {
+    /// What the activity area's measured width is kept against: itself, but for a download's
+    /// percentage, which changes every few frames and leaves the width all but the same.
+    fn measured_as(&self) -> Self {
+        match self {
+            Self::Downloading { label, .. } => Self::Downloading {
+                label: label.clone(),
+                percent: None,
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+/// The Cancel the activity area offers while packs download.
+pub const CANCEL_DOWNLOAD_LABEL: &str = "Cancel";
+
+/// What the activity area drew: its response, and whether its Cancel was pressed.
+struct ActivityDrawn {
+    response: egui::Response,
+    cancel: bool,
 }
 
 /// What the activity area offers on hover, and its name among the band's controls: what a click
@@ -32064,7 +32175,7 @@ fn title_activity_ui(
     left: f32,
     activity: &TitleActivity,
     seen: bool,
-) -> egui::Response {
+) -> ActivityDrawn {
     let mut builder = egui::UiBuilder::new()
         .max_rect(egui::Rect::from_min_max(
             egui::pos2(left, band.top()),
@@ -32075,6 +32186,30 @@ fn title_activity_ui(
         builder = builder.invisible();
     }
     let mut child = ui.new_child(builder);
+    if let TitleActivity::Downloading { label, percent } = activity {
+        let words = match percent {
+            Some(pct) => format!("{label} · {pct}%"),
+            None => label.clone(),
+        };
+        let start = child.cursor().left();
+        child.add(egui::Spinner::new().size(12.0));
+        let said = child.add(egui::Label::new(words).sense(egui::Sense::click()));
+        let cancel = meridian_egui::button(
+            &mut child,
+            meridian_egui::Button::new(CANCEL_DOWNLOAD_LABEL)
+                .weight(meridian_egui::Weight::Quiet)
+                .dense(),
+        );
+        let mut response = said;
+        response.rect = egui::Rect::from_min_max(
+            egui::pos2(start, band.top()),
+            egui::pos2(cancel.response.rect.right(), band.bottom()),
+        );
+        return ActivityDrawn {
+            response,
+            cancel: cancel.clicked,
+        };
+    }
     let status = match activity {
         TitleActivity::Running { step, done, total } => meridian_egui::RunStatus::Running {
             step: step.as_deref(),
@@ -32087,8 +32222,12 @@ fn title_activity_ui(
             mark: *mark,
         },
         TitleActivity::NotRun => meridian_egui::RunStatus::NotRun { label: NOT_RUN_YET },
+        TitleActivity::Downloading { .. } => unreachable!("drawn above"),
     };
-    meridian_egui::run_status(&mut child, status)
+    ActivityDrawn {
+        response: meridian_egui::run_status(&mut child, status),
+        cancel: false,
+    }
 }
 
 /// The width `text` lays out to in `font`, unwrapped.
@@ -32104,6 +32243,7 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 // through its private entry points.
 // ---------------------------------------------------------------------------
 
+mod asset_gate;
 mod chart_choice;
 mod chart_rename_sheet;
 mod draft_chart;

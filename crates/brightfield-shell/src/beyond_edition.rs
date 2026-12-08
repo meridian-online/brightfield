@@ -118,6 +118,11 @@ pub const FINETYPE: &str = "finetype";
 
 /// Each operator in arc's catalog, by name, and the program it starts from outside the app, if
 /// any. `None` is an operator arc runs itself, or through the DuckDB the app carries.
+///
+/// A downloaded asset pack an operator reads (weights, tokenisers, reference tables) is data in
+/// the app's own container, never a program, so an operator whose only need beyond arc is a pack
+/// is listed with `None`: the managed edition downloads its pack and runs it, as the full edition
+/// does ([`crate::asset_confirm`]).
 pub const OPERATORS: &[(&str, Option<&str>)] = &[
     ("parquet_export", None),
     ("archive_extract", None),
