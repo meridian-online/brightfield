@@ -43,6 +43,8 @@ Check these recurring Brightfield failure modes before committing:
 
 ## Docs
 
+`docs/chrome.md` says what the window's chrome is for, its regions as they stand (the title band, the ribbon's row, the navigator rail, the canvas's pane header and split, the inspector, the console and the status band), the five things that would make it a failure, and the rulings behind it; read it before adding, moving or removing a region, changing what a band or rail carries, or adding a command's key.
+
 `docs/operation-forms.md` says how arc's operations are started, made, previewed, kept and saved in the window, what each needs and why; read it before changing an operation, its slot or key, the shared preview and keep path, or adding one.
 
 `docs/palette-search.md` says how the palette finds an operation by its title, long name or another tool's word, where those words come from, its six ranking tiers, what a row's detail reads, its frecency and history file, and the rulings behind them; read it before changing the palette's matching or ranking, a row's detail, its history, or how the window names an operation.

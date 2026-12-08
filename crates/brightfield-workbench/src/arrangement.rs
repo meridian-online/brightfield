@@ -90,6 +90,13 @@
 //! answers [`spine_left`]. Reaching a second one is that function growing a
 //! parameter and those two call sites being given something to pass it; until
 //! then a `static` added here is declared and unread.
+//!
+//! # What each region is for
+//!
+//! This module says where the regions are and how much room each takes.
+//! `docs/chrome.md` says what each one carries and why: the title band, the
+//! ribbon's command row, the navigator and inspector rails, the console in
+//! the ledger rail, and the status band.
 
 use crate::chrome;
 use crate::item::ItemId;

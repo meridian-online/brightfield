@@ -43,6 +43,12 @@
 //! already correct and adding the set is a paint change rather than a reflow.
 //! The shell-level `top_bar`, the modal card, and the list/grid row primitives
 //! land with their first callers rather than being written speculatively here.
+//!
+//! # What the chrome is for
+//!
+//! `docs/chrome.md` says what the window's chrome is for and what each region
+//! carries. Its rule for this file is that Brightfield draws no stand-in for a
+//! component the design system does not have yet.
 
 use meridian_design::{
     control, focus, radius, semantic, spacing, typography, viz, Elevation, Rgba,
