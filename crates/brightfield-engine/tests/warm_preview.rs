@@ -537,5 +537,6 @@ fn a_table_four_reads_in_a_row_did_not_ask_for_is_dropped() {
     let refused = warm
         .chain_row_count(&reads_g, &stop)
         .expect_err("the filter's table was dropped");
-    assert!(engine(refused).contains("g"));
+    let why = engine(refused);
+    assert!(why.contains("Table with name g does not exist"), "{why}");
 }
