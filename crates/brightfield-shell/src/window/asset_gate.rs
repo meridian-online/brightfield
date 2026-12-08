@@ -478,9 +478,10 @@ impl MeridianApp {
             .or_else(|| self.sheet_transfer_progress())
     }
 
-    /// Every pack download currently in flight across the whole window: each
-    /// held run in `Stage::Downloading` (for the current or any other Protocol)
-    /// plus any transfer started from the Downloaded assets sheet.
+    /// Pack downloads currently in flight across the window: held runs in
+    /// `Stage::Downloading` (for the current or another Protocol) plus any
+    /// transfer started from the Downloaded assets sheet
+    /// (`sheet_sees_in_flight_run_download_after_switching_protocols`).
     #[must_use]
     pub(super) fn all_active_asset_downloads(&self) -> Vec<DownloadProgress> {
         let mut active: Vec<DownloadProgress> = self
