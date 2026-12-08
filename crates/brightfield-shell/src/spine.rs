@@ -15,6 +15,48 @@ use brightfield_workbench::subject::RunState;
 use crate::protocol::NodeView;
 use crate::window::CanvasHolds;
 
+/// The three widths the navigator's spine cycles through.
+///
+/// - [`SpineWidth::Thin`] is the collapsed extent: a column of state marks,
+///   one per step, with the focused step marked.
+/// - [`SpineWidth::List`] is the default width: open places above the list of
+///   steps, tables and views.
+/// - [`SpineWidth::Graph`] is the wide extent: open places above the asset
+///   DAG drawn inside the rail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SpineWidth {
+    /// A column of step state marks in the collapsed extent.
+    Thin,
+    /// The step and table list (the width the window opens in).
+    #[default]
+    List,
+    /// The asset DAG in the rail.
+    Graph,
+}
+
+impl SpineWidth {
+    /// The next width in the cycle: `Thin -> List -> Graph -> Thin`.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Thin => Self::List,
+            Self::List => Self::Graph,
+            Self::Graph => Self::Thin,
+        }
+    }
+
+    /// The state suffix that gives each width its own panel id, so egui keeps
+    /// each width's dragged extent apart from the others.
+    #[must_use]
+    pub const fn panel_state(self) -> &'static str {
+        match self {
+            Self::Thin => "thin",
+            Self::List => "list",
+            Self::Graph => "graph",
+        }
+    }
+}
+
 /// The state a step row shows.
 ///
 /// Five, as the spine's marks have five. A skip is not a state of its own: a

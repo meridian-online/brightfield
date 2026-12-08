@@ -67,10 +67,11 @@
 //! drift this module exists to end.
 //!
 //! What stays behind is declared per region rather than taken from one
-//! constant. Each rail collapses to [`chrome::rail_selector_height`] along its
-//! own axis: a side rail leaves a stub with room for the control that reopens
-//! it, and the bottom ledger rail leaves its selector strip whole — names drawn
-//! and live — sitting above the fixed bottom status band.
+//! constant. The navigator collapses to [`NAVIGATOR_THIN_WIDTH`] — room for
+//! its thin column of step marks — while the inspector collapses to
+//! [`chrome::rail_selector_height`] as a side stub and the bottom ledger rail
+//! leaves its selector strip whole — names drawn and live — sitting above the
+//! fixed bottom status band.
 //! `the_collapsed_ledger_keeps_its_selector_strip_and_reopens_from_it` and
 //! `the_navigator_rail_collapses_from_its_strip_and_reopens` are the two ends
 //! of that, drawn.
@@ -131,8 +132,17 @@ pub const RIBBON_BAND_HEIGHT: f32 = TITLE_BAND_HEIGHT;
 // The rail measures
 // ---------------------------------------------------------------------------
 
-/// The navigator rail's default width, outer, in logical points.
+/// The navigator rail's thin width, outer, in logical points: one step-mark
+/// cell with [`SPACE_2`](meridian_design::spacing::SPACE_2) of breathing room
+/// either side.
+pub const NAVIGATOR_THIN_WIDTH: f32 =
+    meridian_design::control::STEP_MARK_CELL + 2.0 * meridian_design::spacing::SPACE_2;
+/// The navigator rail's default width (list width), outer, in logical points.
 pub const NAVIGATOR_RAIL_WIDTH: f32 = 240.0;
+/// The navigator rail's graph width, outer, in logical points: ten rungs of
+/// [`SPACE_9`](meridian_design::spacing::SPACE_9), twice the list width, so
+/// the asset DAG reads comfortably inside the rail.
+pub const NAVIGATOR_GRAPH_WIDTH: f32 = 10.0 * meridian_design::spacing::SPACE_9;
 /// The navigator rail's floor: the width past which `Panel::resizable` refuses
 /// to narrow it.
 ///
@@ -624,7 +634,7 @@ static SPINE_LEFT: Arrangement = Arrangement {
                 min: NAVIGATOR_RAIL_MIN_WIDTH,
             },
             occupant: Occupant::Panes(NAVIGATOR_PANES),
-            collapse: Collapse::To(chrome::rail_selector_height()),
+            collapse: Collapse::To(NAVIGATOR_THIN_WIDTH),
             frame: RegionFrame::Rail,
         },
         Region {

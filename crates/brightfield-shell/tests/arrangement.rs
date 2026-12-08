@@ -548,7 +548,7 @@ fn the_navigator_rail_collapses_from_its_strip_and_reopens() {
         "the navigator rail opened at {open}pt against the {declared}pt declared"
     );
 
-    let name = win
+    let _name = win
         .app
         .rail_pane_title(arrangement::NAVIGATOR_RAIL)
         .expect("the navigator rail is a rail of panes");
@@ -565,12 +565,16 @@ fn the_navigator_rail_collapses_from_its_strip_and_reopens() {
         "the collapsed navigator rail drew at {drawn}pt against the {collapsed}pt \
          the arrangement declares it collapses to"
     );
-    // The stub names what it hides with the title its open strip read, and
-    // marks no selection.
+    // Thin replaces the rotated stub label with a column of step marks when
+    // the Protocol holds steps.
+    assert!(
+        !win.app.thin_marks().is_empty(),
+        "the collapsed navigator drew no step marks"
+    );
     assert_eq!(
         win.stub_words(arrangement::NAVIGATOR_RAIL),
-        (vec![name], true, false),
-        "the collapsed navigator stub does not name its rail"
+        (Vec::new(), false, false),
+        "the thin navigator drew a rotated stub label over its step marks"
     );
 
     win.click_collapse(arrangement::NAVIGATOR_RAIL);
@@ -667,7 +671,10 @@ fn each_rail_collapses_to_the_measure_it_declares() {
     let mut win = Live::open();
     win.settle();
     for (id, want) in [
-        (arrangement::NAVIGATOR_RAIL, 24.0_f32),
+        (
+            arrangement::NAVIGATOR_RAIL,
+            arrangement::NAVIGATOR_THIN_WIDTH,
+        ),
         (arrangement::INSPECTOR_RAIL, 24.0),
         (arrangement::LEDGER_RAIL, 24.0),
     ] {

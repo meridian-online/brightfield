@@ -140,6 +140,7 @@ fn keys_read_ctrl_on_a_host_with_no_menu_bar() {
         window,
         [
             "toggle-outline-rail",
+            "cycle-spine-width",
             "toggle-inspector-rail",
             "split-canvas",
             "toggle-console",

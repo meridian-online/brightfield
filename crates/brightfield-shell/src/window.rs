@@ -3450,7 +3450,12 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "cmd-shift-r" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R))
         }
-        "cmd-b" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)),
+        "cmd-shift-b" => {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::B))
+        }
+        "cmd-b" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::COMMAND, Key::B)
+        }),
         // The ribbon's keys: ⌥ and the tab's initial, X for the contextual tab.
         "alt-s" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::S)),
         "alt-m" => ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::M)),
@@ -4033,6 +4038,14 @@ struct ModelSpine {
     caption: String,
     /// Which row stands for each of the model's tables, the rows a click opens a table from.
     tables: crate::protocol::SpineTables,
+    /// The Protocol's graph, statuses and step marks, used when the navigator
+    /// rail is in [`crate::spine::SpineWidth::Graph`] width.
+    graph: brightfield_protocol::graph::AssetGraph,
+    statuses: std::collections::BTreeMap<
+        brightfield_protocol::graph::StepId,
+        brightfield_protocol::contract_graph::SeamStatus,
+    >,
+    marks: std::collections::BTreeMap<brightfield_protocol::graph::StepId, meridian_egui::StepMark>,
     /// The pane's model generation, the id of the last run the pane started when it has, and the
     /// manifest's modification time. A save from a table's grid writes a step into the manifest
     /// without moving either of the first two.
@@ -4076,10 +4089,16 @@ impl ModelDoc {
                 .map(|d| d.name.clone())
                 .filter(|name| crate::model_inspector::materialised(&self.doc.model, name))
                 .collect();
+            let marks = model.step_marks();
+            let graph = model.displayed_graph().clone();
+            let statuses = model.statuses().clone();
             self.spine = Some(ModelSpine {
                 tables: crate::protocol::SpineTables::of(&spine, &tables),
                 spine,
                 caption: model.spine_caption(),
+                graph,
+                statuses,
+                marks,
                 key,
             });
         }
@@ -4195,6 +4214,13 @@ pub struct MeridianApp {
     ///
     /// [`LAYOUT_VERSION`]: brightfield_workbench::persist::LAYOUT_VERSION
     collapsed: BTreeSet<RegionId>,
+    /// The navigator spine's active width: Thin (the collapsed extent), List
+    /// (the default), or Graph. Kept in lockstep with
+    /// `self.collapsed.contains(&NAVIGATOR_RAIL)`.
+    spine_width: crate::spine::SpineWidth,
+    /// The last expanded width (`List` or `Graph`), so clicking the navigator's
+    /// collapse caret and clicking it again restores whichever width was open.
+    spine_open_width: crate::spine::SpineWidth,
     /// What each rail's strip drew in the last frame this window drew — the
     /// names and the collapse control, in window-space logical points.
     ///
@@ -4787,6 +4813,9 @@ pub struct MeridianApp {
     /// boot — same rule as [`Self::home_binding`]: the shell wires whichever
     /// binding the registry declares, and does not invent one of its own.
     navigator_binding: Option<&'static str>,
+    /// The `cycle-spine-width` keystroke token, read off the registry at boot
+    /// as the navigator's is.
+    cycle_spine_width_binding: Option<&'static str>,
     /// The `toggle-inspector-rail` keystroke token, read off the registry at
     /// boot as the navigator's is.
     inspector_binding: Option<&'static str>,
@@ -5259,6 +5288,8 @@ impl MeridianApp {
             closing: false,
             regions: Vec::new(),
             collapsed: BTreeSet::new(),
+            spine_width: crate::spine::SpineWidth::List,
+            spine_open_width: crate::spine::SpineWidth::List,
             strips: Vec::new(),
             // An index into the arrangement's declared projections, of which
             // there is one: the drawn reading. The tabular one is a pane of
@@ -5440,6 +5471,10 @@ impl MeridianApp {
             navigator_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == NAVIGATOR_TOGGLE)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            cycle_spine_width_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == CYCLE_SPINE_WIDTH)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             inspector_binding: brightfield_keys::registry()
                 .iter()
@@ -5950,6 +5985,7 @@ impl MeridianApp {
         // `sync_places` opens the arriving one's from its canvas
         // (`opening_another_file_closes_the_places_of_the_one_before`).
         self.places.clear();
+        self.protocol.doc.invalidate_rail_graph();
         self.teaching = None;
         // A document arriving holds the table it opened as. A preview under
         // way runs on, and lands on nothing.
@@ -6789,12 +6825,12 @@ impl MeridianApp {
                     self.collapsed.insert(arrangement::INSPECTOR_RAIL);
                 }
                 if !self.rails_shut_for_tiles {
-                    self.collapsed.insert(arrangement::NAVIGATOR_RAIL);
+                    self.set_spine_width(crate::spine::SpineWidth::Thin);
                 }
                 self.rails_shut_for_tiles = true;
             }
             None if self.rails_shut_for_tiles => {
-                self.collapsed.remove(&arrangement::NAVIGATOR_RAIL);
+                self.set_spine_width(self.spine_open_width);
                 self.rails_shut_for_tiles = false;
             }
             None => {}
@@ -7065,6 +7101,77 @@ impl MeridianApp {
     #[must_use]
     pub fn rail_is_collapsed(&self, id: RegionId) -> bool {
         self.collapsed.contains(&id)
+    }
+
+    /// The navigator spine's current width: Thin, List, or Graph.
+    #[must_use]
+    pub fn spine_width(&self) -> crate::spine::SpineWidth {
+        self.spine_width
+    }
+
+    /// The step marks drawn in the navigator's Thin width on the last frame.
+    #[must_use]
+    pub fn thin_marks(&self) -> &[crate::protocol::ThinMarkDrawn] {
+        &self.protocol.doc.thin_marks
+    }
+
+    /// The node cards drawn in the navigator's Graph width on the last frame.
+    #[must_use]
+    pub fn rail_graph_nodes(&self) -> &[crate::protocol::RailGraphNodeDrawn] {
+        &self.protocol.doc.rail_graph_nodes
+    }
+
+    /// Where the rail DAG image landed on screen on the last frame.
+    #[must_use]
+    pub fn rail_graph_rect(&self) -> Option<egui::Rect> {
+        self.protocol.doc.rail_graph_rect
+    }
+
+    /// The texture id presented into the rail DAG's canvas slot, if any.
+    #[must_use]
+    pub fn rail_graph_texture(&self) -> Option<egui::TextureId> {
+        self.protocol.doc.rail_graph_texture()
+    }
+
+    /// Put the navigator rail at `width`, keeping `self.collapsed` and the
+    /// rail DAG cache in sync.
+    pub(super) fn set_spine_width(&mut self, width: crate::spine::SpineWidth) {
+        if self.spine_width == crate::spine::SpineWidth::Graph
+            && width != crate::spine::SpineWidth::Graph
+        {
+            self.protocol.doc.invalidate_rail_graph();
+        }
+        self.spine_width = width;
+        match width {
+            crate::spine::SpineWidth::Thin => {
+                self.collapsed.insert(arrangement::NAVIGATOR_RAIL);
+            }
+            crate::spine::SpineWidth::List | crate::spine::SpineWidth::Graph => {
+                self.spine_open_width = width;
+                self.collapsed.remove(&arrangement::NAVIGATOR_RAIL);
+            }
+        }
+    }
+
+    /// Toggle a rail's collapsed state, keeping the navigator's `SpineWidth` in
+    /// sync when the rail is the navigator.
+    fn toggle_rail_collapsed(&mut self, id: RegionId) {
+        if id == arrangement::NAVIGATOR_RAIL {
+            if self.spine_width == crate::spine::SpineWidth::Thin {
+                self.set_spine_width(self.spine_open_width);
+            } else {
+                self.set_spine_width(crate::spine::SpineWidth::Thin);
+            }
+        } else if !self.collapsed.remove(&id) {
+            self.collapsed.insert(id);
+        }
+    }
+
+    /// Cycle the navigator spine through `Thin -> List -> Graph -> Thin`.
+    fn cycle_spine_width(&mut self, ctx: &egui::Context) {
+        let next = self.spine_width.next();
+        self.set_spine_width(next);
+        ctx.request_repaint();
     }
 
     /// Where the collapse control of rail `id` drew in the last frame this
@@ -9010,6 +9117,10 @@ impl MeridianApp {
         self.protocol.doc.spine_drawn.clear();
         self.protocol.doc.spine_curves.clear();
         self.protocol.doc.spine_body = None;
+        self.protocol.doc.thin_marks.clear();
+        self.protocol.doc.rail_graph_nodes.clear();
+        self.protocol.doc.rail_graph_rect = None;
+        self.protocol.doc.spine_width = self.spine_width;
         // …and the canvas's record of the chips it drew, for the same reason.
         self.protocol.doc.canvas_chips.clear();
         // …and the Outline's column verbs, which a frame that draws its list,
@@ -9250,7 +9361,7 @@ impl MeridianApp {
         if !menu_keys.is_empty() {
             ctx.input_mut(|i| i.events.append(&mut menu_keys));
         }
-        let drawn = Panel::top(panel_id(title, false))
+        let drawn = Panel::top(panel_id(title, "open"))
             .resizable(false)
             .exact_size(band_extent(title))
             .frame(chrome::region_frame(title.frame, ui, mode))
@@ -9335,7 +9446,7 @@ impl MeridianApp {
                 brightfield_keys::KeyPlatform::host(),
             );
             let mut row = RibbonRowDrawn::default();
-            let drawn = Panel::top(panel_id(ribbon_band, false))
+            let drawn = Panel::top(panel_id(ribbon_band, "open"))
                 .resizable(false)
                 .exact_size(band_extent(ribbon_band))
                 .frame(chrome::region_frame(ribbon_band.frame, ui, mode))
@@ -9393,12 +9504,15 @@ impl MeridianApp {
             self.model.as_mut().and_then(|model| {
                 let selected_table = model.grid_table.clone()?;
                 let held = model.spine();
-                Some(crate::protocol::SpineOverride {
+                Some(Box::new(crate::protocol::SpineOverride {
                     spine: held.spine.clone(),
                     caption: held.caption.clone(),
                     selected_table,
                     tables: held.tables.clone(),
-                })
+                    graph: held.graph.clone(),
+                    statuses: held.statuses.clone(),
+                    marks: held.marks.clone(),
+                }))
             })
         } else {
             None
@@ -9411,7 +9525,7 @@ impl MeridianApp {
         // one-frame lag.
         let status_slot = if !door {
             let status = plan.expect_region(arrangement::STATUS_BAND);
-            let drawn = Panel::bottom(panel_id(status, false))
+            let drawn = Panel::bottom(panel_id(status, "open"))
                 .resizable(false)
                 .exact_size(band_extent(status))
                 .frame(chrome::region_frame(status.frame, ui, mode))
@@ -9441,17 +9555,9 @@ impl MeridianApp {
             // one, and it invites nothing — it carries no button. Hugh's look
             // of 2026-09-05, on the built app.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
-            let navigator_collapsed = self.collapsed.contains(&navigator.id);
-            let navigator_widget = if navigator_collapsed {
-                Panel::left(panel_id(navigator, true))
-                    .resizable(false)
-                    .exact_size(rail_collapsed(navigator))
-            } else {
-                Panel::left(panel_id(navigator, false))
-                    .default_size(rail_default(navigator))
-                    .min_size(rail_min(navigator))
-                    .resizable(true)
-            };
+            let spine_width = self.spine_width;
+            let navigator_collapsed = spine_width == crate::spine::SpineWidth::Thin;
+            let navigator_widget = navigator_panel(navigator, spine_width);
             let mut door_strip = None;
             let drawn = navigator_widget
                 .frame(chrome::region_frame(navigator.frame, ui, mode))
@@ -9459,9 +9565,8 @@ impl MeridianApp {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
                         // The door draws no document, so its navigator stub
-                        // has no selection to mark and no dot, but it still
-                        // names the rail it hides, with the word its open
-                        // strip reads.
+                        // has no step marks to show and keeps the rail name
+                        // its open strip reads.
                         door_strip = Some(chrome::rail_stub(
                             ui,
                             ui.max_rect(),
@@ -9496,13 +9601,12 @@ impl MeridianApp {
             }
             self.regions.push((navigator.id, drawn.response.rect));
             // Applied after the panel's closure has returned, exactly as the
-            // other branch applies `picks.collapse` — the set is read to decide
-            // which id and which size the panel draws under, so toggling it
-            // inside the closure would leave the two disagreeing for a frame.
+            // other branch applies `picks.collapse` — the width is read to
+            // decide which id and which size the panel draws under, so
+            // toggling it inside the closure would leave the two disagreeing
+            // for a frame.
             if let Some(id) = door_collapse {
-                if !self.collapsed.remove(&id) {
-                    self.collapsed.insert(id);
-                }
+                self.toggle_rail_collapsed(id);
             }
 
             // The front door, instead of every region below the title band: a
@@ -9547,104 +9651,15 @@ impl MeridianApp {
             // ids and sizes the dock's navigator takes, so the rail keeps its width and its
             // collapsed state from one arrangement to the other.
             let navigator = plan.expect_region(arrangement::NAVIGATOR_RAIL);
-            let navigator_collapsed = self.collapsed.contains(&navigator.id);
-            let navigator_widget = if navigator_collapsed {
-                Panel::left(panel_id(navigator, true))
-                    .resizable(false)
-                    .exact_size(rail_collapsed(navigator))
-            } else {
-                Panel::left(panel_id(navigator, false))
-                    .default_size(rail_default(navigator))
-                    .min_size(rail_min(navigator))
-                    .resizable(true)
-            };
-            let (mut spine, caption, tables) = {
-                let held = model.spine();
-                (
-                    held.spine.clone(),
-                    held.caption.clone(),
-                    held.tables.clone(),
-                )
-            };
-            for row in &mut spine.rows {
-                row.selected = row.role == SpineRole::Model;
-            }
-            let mut rail_strip = None;
-            let mut rail_clicked: Option<String> = None;
-            let protocol_doc = &mut self.protocol.doc;
-            let drawn = navigator_widget
-                .frame(chrome::region_frame(navigator.frame, ui, mode))
-                .show(ui, |ui| {
-                    let collapse = rail_collapse(navigator, navigator_collapsed);
-                    if navigator_collapsed {
-                        // Named with the word the open strip reads, as the
-                        // dock's navigator stub is.
-                        rail_strip = Some(chrome::rail_stub(
-                            ui,
-                            ui.max_rect(),
-                            collapse,
-                            mode,
-                            Some(chrome::StubLabel {
-                                name: "Protocol".to_string(),
-                                selection: None,
-                            }),
-                        ));
-                        return;
-                    }
-                    ui.set_min_width(ui.available_width());
-                    let (strip, body) = chrome::rail_split(ui.max_rect());
-                    rail_strip = Some(chrome::rail_selector(
-                        ui,
-                        strip,
-                        &["Protocol"],
-                        0,
-                        Some(collapse),
-                        chrome::Trailing::default(),
-                        mode,
-                    ));
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(body)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                    );
-                    child.shrink_clip_rect(body);
-                    // The model's open places stand above its spine, as a
-                    // Protocol's stand above its own.
-                    if protocol_doc.places.is_empty() {
-                        protocol_doc.spine_body = Some(body);
-                        protocol_doc.places_drawn.clear();
-                    } else {
-                        let (drawn, ask) =
-                            crate::protocol::places_ui(&mut child, &protocol_doc.places);
-                        protocol_doc.spine_body = Some(child.available_rect_before_wrap());
-                        protocol_doc.places_drawn = drawn;
-                        if let Some(ask) = ask {
-                            protocol_doc.ask_place(ask);
-                        }
-                    }
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(&mut child, |ui| {
-                            ui.add_space(spacing::SPACE_1);
-                            let style = crate::protocol::SpineListStyle {
-                                caption: &caption,
-                                holds_graph: false,
-                                chip_live: false,
-                                shows: &|row| row.role == SpineRole::Model,
-                                senses_click: &|row| tables.table(row).is_some(),
-                                muted: &|_| false,
-                                folds: false,
-                            };
-                            let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
-                            protocol_doc.spine_drawn = listed.rows;
-                            protocol_doc.spine_curves = listed.curves;
-                            rail_clicked = listed
-                                .clicked
-                                .and_then(|i| spine.rows.get(i))
-                                .and_then(|row| tables.table(row))
-                                .map(str::to_string);
-                        });
-                });
+            let spine_width = self.spine_width;
+            let (rail_strip, rail_rect, rail_clicked) = draw_model_navigator_rail(
+                ui,
+                navigator,
+                spine_width,
+                model,
+                &mut self.protocol.doc,
+                mode,
+            );
             let mut rail_collapse_toggled = None;
             if let Some(strip) = rail_strip {
                 if strip.toggled {
@@ -9652,12 +9667,7 @@ impl MeridianApp {
                 }
                 self.strips.push((navigator.id, strip));
             }
-            self.regions.push((navigator.id, drawn.response.rect));
-            if let Some(id) = rail_collapse_toggled {
-                if !self.collapsed.remove(&id) {
-                    self.collapsed.insert(id);
-                }
-            }
+            self.regions.push((navigator.id, rail_rect));
 
             let drawn = CentralPanel::default()
                 .frame(chrome::region_frame(canvas.frame, ui, mode))
@@ -9667,6 +9677,9 @@ impl MeridianApp {
             self.regions.push((canvas.id, drawn.response.rect));
             model_actions = model.doc.take_actions();
             model_table_clicked = rail_clicked;
+            if let Some(id) = rail_collapse_toggled {
+                self.toggle_rail_collapsed(id);
+            }
         } else if let Some(name) = self.empty_protocol.as_ref().map(|p| display_name(&p.dir)) {
             // A Protocol with no sources, across the canvas region in place of the dock, with no
             // rail beside it: both documents are empty, so every rail would draw its empty state.
@@ -10094,11 +10107,11 @@ impl MeridianApp {
             // egui's own `Panel::show_switched` carries the same rule as a
             // `debug_assert`.
             let ledger_panel_widget = if ledger_collapsed {
-                Panel::bottom(panel_id(ledger, true))
+                Panel::bottom(panel_id(ledger, "collapsed"))
                     .resizable(false)
                     .exact_size(rail_collapsed(ledger))
             } else {
-                Panel::bottom(panel_id(ledger, false))
+                Panel::bottom(panel_id(ledger, "open"))
                     .default_size(rail_default(ledger))
                     .min_size(rail_min(ledger))
                     .resizable(true)
@@ -10188,40 +10201,45 @@ impl MeridianApp {
             }
             regions.push((ledger.id, drawn.response.rect));
 
-            // ---- the navigator rail: the protocol, as an ordered spine.
+            // ---- the navigator rail: the protocol, as thin marks, a list, or the graph.
             //
-            // Two ids for the two states, as the ledger's block explains.
-            let navigator_panel_widget = if navigator_collapsed {
-                Panel::left(panel_id(navigator, true))
-                    .resizable(false)
-                    .exact_size(rail_collapsed(navigator))
-            } else {
-                Panel::left(panel_id(navigator, false))
-                    .default_size(rail_default(navigator))
-                    .min_size(rail_min(navigator))
-                    .resizable(true)
-            };
+            // One id per width, so each width keeps its own dragged extent.
+            let spine_width = self.spine_width;
+            let navigator_panel_widget = navigator_panel(navigator, spine_width);
             let mut navigator_strip = None;
             let drawn = navigator_panel_widget
                 .frame(chrome::region_frame(navigator.frame, ui, mode))
                 .show(ui, |ui| {
                     let collapse = rail_collapse(navigator, navigator_collapsed);
                     if navigator_collapsed {
-                        // The stub names the rail it hides, with the title its
-                        // open strip reads, so a collapsed navigator does not
-                        // read as empty space. It marks no selection: the
-                        // spine's selected row is the canvas's own, and the
-                        // canvas already shows it.
-                        navigator_strip = Some(chrome::rail_stub(
-                            ui,
-                            ui.max_rect(),
-                            collapse,
-                            mode,
-                            Some(chrome::StubLabel {
-                                name: navigator_stub_name.clone(),
-                                selection: None,
-                            }),
-                        ));
+                        if protocol.doc.has_thin_steps() {
+                            let (strip, body) =
+                                chrome::rail_thin_head(ui, ui.max_rect(), collapse, mode);
+                            navigator_strip = Some(strip);
+                            let mut child = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(body)
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            child.shrink_clip_rect(body);
+                            if protocol.doc.draw_thin_spine(&mut child, mode) {
+                                ui.ctx().request_repaint();
+                            }
+                        } else {
+                            // A bare chart or empty Protocol has no step marks
+                            // to draw in the thin column, so keep the rail
+                            // name its open strip reads.
+                            navigator_strip = Some(chrome::rail_stub(
+                                ui,
+                                ui.max_rect(),
+                                collapse,
+                                mode,
+                                Some(chrome::StubLabel {
+                                    name: navigator_stub_name.clone(),
+                                    selection: None,
+                                }),
+                            ));
+                        }
                         return;
                     }
                     ui.set_min_width(ui.available_width());
@@ -10261,11 +10279,11 @@ impl MeridianApp {
             //
             // Two ids for the two states, as the ledger's block explains.
             let inspector_panel_widget = if inspector_collapsed {
-                Panel::right(panel_id(inspector, true))
+                Panel::right(panel_id(inspector, "collapsed"))
                     .resizable(false)
                     .exact_size(rail_collapsed(inspector))
             } else {
-                Panel::right(panel_id(inspector, false))
+                Panel::right(panel_id(inspector, "open"))
                     .default_size(rail_default(inspector))
                     .min_size(rail_min(inspector))
                     .resizable(true)
@@ -11170,9 +11188,7 @@ impl MeridianApp {
                 self.back_to_panel_tiles_with(Some(&ctx));
             }
             for id in picks.collapse {
-                if !self.collapsed.remove(&id) {
-                    self.collapsed.insert(id);
-                }
+                self.toggle_rail_collapsed(id);
             }
         }
 
@@ -11809,6 +11825,16 @@ impl MeridianApp {
     /// holding the keyboard.
     fn navigator_key(&mut self, ctx: &egui::Context) {
         if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // ⇧⌘B before ⌘B: egui matches a key with Shift held against the bare
+        // Command binding too, so reading ⌘B first would swallow ⇧⌘B.
+        if self
+            .cycle_spine_width_binding
+            .is_some_and(|t| consume_token(ctx, t))
+        {
+            self.answered(CYCLE_SPINE_WIDTH);
+            self.cycle_spine_width(ctx);
             return;
         }
         if self
@@ -13614,7 +13640,7 @@ impl MeridianApp {
     /// next frame: [`Self::shelf_apply`].
     fn shelf_card(&mut self, ctx: &egui::Context, graph_on_canvas: bool) {
         self.charts.shelf.card = None;
-        if graph_on_canvas || !self.collapsed.contains(&arrangement::NAVIGATOR_RAIL) {
+        if graph_on_canvas || self.spine_width == crate::spine::SpineWidth::List {
             return;
         }
         let Some(band) = self.charts.shelf.drawn.as_ref() else {
@@ -17754,6 +17780,14 @@ impl MeridianApp {
         for place in &self.protocol.doc.places_drawn {
             controls.push(chrome::NamedControl::labelled(place.rect, &place.label));
         }
+        for mark in self.protocol.doc.thin_marks.iter().filter(|m| m.visible) {
+            let label = format!(
+                "{} ({})",
+                mark.shown,
+                meridian_design::marks::word(mark.mark)
+            );
+            controls.push(chrome::NamedControl::hovered(mark.rect, label));
+        }
         for row in &self.protocol.doc.spine_drawn {
             // A spine row is drawn by the step row, which senses a click on the
             // whole row whether or not the row answers one, and on its fold
@@ -17976,6 +18010,9 @@ impl MeridianApp {
                 // silently no-ops an unknown verb.
                 Request::Verb(verb) if verb.as_str() == NAVIGATOR_TOGGLE => {
                     self.toggle_navigator_focus(ctx);
+                }
+                Request::Verb(verb) if verb.as_str() == CYCLE_SPINE_WIDTH => {
+                    self.cycle_spine_width(ctx);
                 }
                 // The inspector rail is the window's, as the navigator's is.
                 Request::Verb(verb) if verb.as_str() == INSPECTOR_TOGGLE => {
@@ -26390,6 +26427,9 @@ impl MeridianApp {
         if let Some(square) = &self.charts.four_square {
             panes.extend(square.raster_keys());
         }
+        if self.spine_width == crate::spine::SpineWidth::Graph {
+            panes.insert(crate::protocol::RAIL_GRAPH_PANE);
+        }
         self.charts.doc.sweep(&panes);
         self.protocol.doc.sweep(&panes);
     }
@@ -26850,6 +26890,9 @@ fn relative_time(now: u64, then: u64) -> String {
 /// test that presses it.
 pub const NAVIGATOR_TOGGLE: &str = "toggle-outline-rail";
 
+/// The verb that cycles the navigator spine between Thin, List, and Graph.
+pub const CYCLE_SPINE_WIDTH: &str = "cycle-spine-width";
+
 /// The verb that hides the inspector rail and brings it back.
 pub const INSPECTOR_TOGGLE: &str = "toggle-inspector-rail";
 
@@ -26883,16 +26926,163 @@ fn console_tab_of(verb: &str) -> Option<ItemId> {
 /// `every_panel_this_shell_draws_is_addressed_by_a_declared_region` in
 /// `tests/region_gate.rs` refuses one.
 ///
-/// `collapsed` asks for a second id for the same region, deliberately: egui
-/// stores a panel's size per id, so drawing the open rail's id at the
-/// collapsed measure would overwrite the extent the user dragged it to and
-/// reopening would come back at that measure.
-fn panel_id(region: &Region, collapsed: bool) -> egui::Id {
-    if collapsed {
-        egui::Id::new(format!("bf-{}-collapsed", region.id))
-    } else {
-        egui::Id::new(format!("bf-{}", region.id))
+/// `state` names the panel's layout state (`"open"` / `"collapsed"` for other
+/// rails, or `"thin"` / `"list"` / `"graph"` for the navigator), deliberately:
+/// egui stores a panel's size per id, so giving each width its own id keeps
+/// its dragged extent apart from the others.
+fn panel_id(region: &Region, state: &str) -> egui::Id {
+    egui::Id::new(format!("bf-{}-{state}", region.id))
+}
+
+/// Build the left `Panel` for the navigator rail at `width`, with a distinct
+/// panel id per width so `List` and `Graph` each keep their dragged extent.
+fn navigator_panel(navigator: &Region, width: crate::spine::SpineWidth) -> Panel {
+    match width {
+        crate::spine::SpineWidth::Thin => Panel::left(panel_id(navigator, width.panel_state()))
+            .resizable(false)
+            .exact_size(rail_collapsed(navigator)),
+        crate::spine::SpineWidth::List => Panel::left(panel_id(navigator, width.panel_state()))
+            .default_size(rail_default(navigator))
+            .min_size(rail_min(navigator))
+            .resizable(true),
+        crate::spine::SpineWidth::Graph => Panel::left(panel_id(navigator, width.panel_state()))
+            .default_size(arrangement::NAVIGATOR_GRAPH_WIDTH)
+            .min_size(rail_min(navigator))
+            .resizable(true),
     }
+}
+
+/// Draw the navigator rail beside the model pane in Thin, List, or Graph width.
+///
+/// Kept out of `MeridianApp::draw`'s stack frame (`#[inline(never)]`) so the
+/// model branch's graph and map clones stay off `draw`'s frame on other
+/// branches.
+#[inline(never)]
+fn draw_model_navigator_rail(
+    ui: &mut egui::Ui,
+    navigator: &Region,
+    spine_width: crate::spine::SpineWidth,
+    model: &mut ModelDoc,
+    protocol_doc: &mut ProtocolDoc,
+    mode: Mode,
+) -> (Option<chrome::StripDrawn>, egui::Rect, Option<String>) {
+    let navigator_collapsed = spine_width == crate::spine::SpineWidth::Thin;
+    let navigator_widget = navigator_panel(navigator, spine_width);
+    let (mut spine, caption, tables, model_graph, model_statuses, model_marks) = {
+        let held = model.spine();
+        (
+            held.spine.clone(),
+            held.caption.clone(),
+            held.tables.clone(),
+            held.graph.clone(),
+            held.statuses.clone(),
+            held.marks.clone(),
+        )
+    };
+    for row in &mut spine.rows {
+        row.selected = row.role == SpineRole::Model;
+    }
+    let mut rail_strip = None;
+    let mut rail_clicked: Option<String> = None;
+    let drawn = navigator_widget
+        .frame(chrome::region_frame(navigator.frame, ui, mode))
+        .show(ui, |ui| {
+            let collapse = rail_collapse(navigator, navigator_collapsed);
+            if navigator_collapsed {
+                let (strip, body) = chrome::rail_thin_head(ui, ui.max_rect(), collapse, mode);
+                rail_strip = Some(strip);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(body)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                child.shrink_clip_rect(body);
+                let focused_model = spine.rows.iter().position(|r| r.role == SpineRole::Model);
+                let (marks, clicked_idx) =
+                    crate::protocol::spine_thin_ui(&mut child, &spine, focused_model, mode);
+                protocol_doc.thin_marks = marks;
+                if let Some(idx) = clicked_idx {
+                    rail_clicked = crate::protocol::step_target_table(&spine, idx, &tables);
+                }
+                return;
+            }
+            ui.set_min_width(ui.available_width());
+            let (strip, body) = chrome::rail_split(ui.max_rect());
+            rail_strip = Some(chrome::rail_selector(
+                ui,
+                strip,
+                &["Protocol"],
+                0,
+                Some(collapse),
+                chrome::Trailing::default(),
+                mode,
+            ));
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(body)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            child.shrink_clip_rect(body);
+            // The model's open places stand above its spine, as a
+            // Protocol's stand above its own.
+            if protocol_doc.places.is_empty() {
+                protocol_doc.spine_body = Some(body);
+                protocol_doc.places_drawn.clear();
+            } else {
+                let (drawn, ask) = crate::protocol::places_ui(&mut child, &protocol_doc.places);
+                protocol_doc.spine_body = Some(child.available_rect_before_wrap());
+                protocol_doc.places_drawn = drawn;
+                if let Some(ask) = ask {
+                    protocol_doc.ask_place(ask);
+                }
+            }
+            if spine_width == crate::spine::SpineWidth::Graph {
+                let input = crate::protocol::RailGraphInput {
+                    graph: &model_graph,
+                    statuses: &model_statuses,
+                    marks: &model_marks,
+                    override_hash: crate::protocol::hash_graph(&model_graph),
+                };
+                let clicked = protocol_doc.draw_rail_graph_over(&mut child, &input, None, mode);
+                if let Some(id) = clicked {
+                    rail_clicked = model_graph
+                        .nodes
+                        .get(&id)
+                        .and_then(|n| {
+                            spine.rows.iter().find_map(|r| {
+                                (r.id.as_ref() == Some(&id) || r.label == n.label)
+                                    .then(|| tables.table(r))
+                                    .flatten()
+                            })
+                        })
+                        .map(str::to_string);
+                }
+            } else {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(&mut child, |ui| {
+                        ui.add_space(spacing::SPACE_1);
+                        let style = crate::protocol::SpineListStyle {
+                            caption: &caption,
+                            holds_graph: false,
+                            chip_live: false,
+                            shows: &|row| row.role == SpineRole::Model,
+                            senses_click: &|row| tables.table(row).is_some(),
+                            muted: &|_| false,
+                            folds: false,
+                        };
+                        let listed = crate::protocol::spine_list_ui(ui, &spine, &style, mode);
+                        protocol_doc.spine_drawn = listed.rows;
+                        protocol_doc.spine_curves = listed.curves;
+                        rail_clicked = listed
+                            .clicked
+                            .and_then(|i| spine.rows.get(i))
+                            .and_then(|row| tables.table(row))
+                            .map(str::to_string);
+                    });
+            }
+        });
+    (rail_strip, drawn.response.rect, rail_clicked)
 }
 
 /// The extent a band was declared at.

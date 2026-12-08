@@ -192,6 +192,7 @@ pub fn menu_bar() -> Vec<Menu> {
                 Native(NativeItem::Zoom),
                 Separator,
                 acts("toggle-outline-rail"),
+                acts("cycle-spine-width"),
                 acts("toggle-inspector-rail"),
                 acts("split-canvas"),
                 acts("toggle-console"),
@@ -365,6 +366,7 @@ mod tests {
             items_without_native(&window),
             [
                 acts("toggle-outline-rail"),
+                acts("cycle-spine-width"),
                 acts("toggle-inspector-rail"),
                 acts("split-canvas"),
                 acts("toggle-console"),

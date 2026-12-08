@@ -54,6 +54,7 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `share` | `cmd-alt-s` | 2 / 4 / 2 | cmd-alt-s = share; no common convention binds Share, `cmd-s` is `save-protocol`'s and `cmd-shift-s` stays the platform's Save As; global, as `run-protocol` is, so it opens the Share menu from any pane |
 | `cycle-colour-scheme` | `c` | 3 / 5 / 3 | `c` = colour (mnemonic); view-scoped, transient preview |
 | `toggle-outline-rail` | `cmd-b` | 4 / 2 / 5 | cmd-b = the left dock (Zed `workspace::ToggleLeftDock`, VS Code `toggleSidebarVisibility`); round-trip focus, never a numeric |
+| `cycle-spine-width` | `cmd-shift-b` | 4 / 3 / 4 | ⇧⌘B = Shift over ⌘B's left-rail key: cycles the spine between thin marks, the step list, and the graph |
 | `toggle-inspector-rail` | `cmd-alt-b` | 3 / 3 / 4 | cmd-b is the left rail, so ⌘⌥B is the right one, as VS Code's secondary side bar is ⌘⌥B: hides the inspector and brings it back |
 | `split-canvas` | `cmd-\` | 3 / 4 / 5 | ⌘\ splits an editor in two in VS Code and Zed: splits the canvas into the node in focus and its other activity, and closes the pane without focus |
 | `toggle-console` | `cmd-j` | 4 / 2 / 5 | ⌘J is the bottom panel in VS Code and Zed: opens the console and puts it away to its one line |

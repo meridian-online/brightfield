@@ -1185,6 +1185,16 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} did not take focus to the Outline"
                 );
             }
+            "cycle-spine-width" => {
+                let mut at = Window::crosswalk();
+                let before = at.app.spine_width();
+                at.confirm(verb);
+                assert_eq!(
+                    at.app.spine_width(),
+                    before.next(),
+                    "{verb} did not cycle the spine width"
+                );
+            }
             "toggle-inspector-rail" => {
                 let mut at = Window::crosswalk();
                 let rail = brightfield_workbench::arrangement::INSPECTOR_RAIL;

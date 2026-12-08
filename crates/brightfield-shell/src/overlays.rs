@@ -131,6 +131,7 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
 /// entries it may draw, and these are the window's intercepts, not a pane's.
 const WINDOW_CHART_VERBS: &[&str] = &[
     crate::window::NAVIGATOR_TOGGLE,
+    crate::window::CYCLE_SPINE_WIDTH,
     crate::window::INSPECTOR_TOGGLE,
     crate::window::TOGGLE_CONSOLE,
     "open-run-log",
