@@ -2198,6 +2198,7 @@ impl Boot {
         // a marker brightfield writes into its own specs.
         let dir = std::path::Path::new(spec)
             .parent()
+            .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."))
             .to_path_buf();
         // **A Protocol an agent drew panels for opens as those panels**, ahead
@@ -14164,12 +14165,36 @@ impl MeridianApp {
         self.protocol.doc.model.source().is_some()
     }
 
+    /// The folder and manifest name of a trusted Protocol opened through arc's
+    /// reading ([`crate::protocol::load_protocol_through_arc`]) when the window
+    /// holds no table, panel tiles or model pane for it.
+    fn reading_protocol(&self) -> Option<(PathBuf, String)> {
+        if self.front_door_is_live()
+            || self.tiles.is_some()
+            || self.model.is_some()
+            || self.restricted.is_some()
+        {
+            return None;
+        }
+        let model = &self.protocol.doc.model;
+        if model.source().is_some() || model.reading().is_none() {
+            return None;
+        }
+        let dir = model
+            .manifest_dir()
+            .filter(|dir| !dir.as_os_str().is_empty())?
+            .to_path_buf();
+        Some((dir, model.protocol.clone()))
+    }
+
     /// Whether the window holds a Protocol of the kind Run acts on: one a data file or a folder
-    /// made, one whose panels it holds as tiles, or the one the model pane is over.
+    /// made, one whose panels it holds as tiles, the one the model pane is over, or a trusted one
+    /// opened through arc's reading with no table held yet.
     fn holds_protocol_to_run(&self) -> bool {
         self.has_protocol_to_save()
             || self.tiles.is_some()
             || self.model.as_ref().is_some_and(|m| m.shown())
+            || self.reading_protocol().is_some()
     }
 
     /// **What the window holds**, as far as a command's declared needs can ask:
@@ -14295,10 +14320,11 @@ impl MeridianApp {
         );
         when(self.anything_to_save(), Condition::UnsavedWork);
         // What Run acts on: a Protocol a data file or a folder made, one whose
-        // panels the window holds as tiles, and the model pane's. A Protocol
-        // held back by a step this edition or this Brightfield cannot run is
-        // none, panels or not: trust would not let it run, so Run says why
-        // in the restriction's words below rather than asking for trust.
+        // panels the window holds as tiles, the model pane's, or a trusted one
+        // opened through arc's reading with no table held yet. A Protocol held
+        // back by a step this edition or this Brightfield cannot run is none,
+        // panels or not: trust would not let it run, so Run says why in the
+        // restriction's words below rather than asking for trust.
         when(
             self.holds_protocol_to_run()
                 && self
@@ -21813,8 +21839,9 @@ impl MeridianApp {
     /// The folder of the Protocol this window holds, of whichever kind: one made from the
     /// analyst's own files or its model pane, an agent's Protocol drawn as panel tiles, a
     /// Protocol of one step opened from its manifest, whose folder is the one its source's Save
-    /// writes, and a restricted Protocol however it is drawn. `None` on the door and for a
-    /// document with no Protocol folder behind it.
+    /// writes, a trusted Protocol opened through arc's reading with no table held, and a
+    /// restricted Protocol however it is drawn. `None` on the door and for a document with no
+    /// Protocol folder behind it.
     ///
     /// The folder a move of the Protocols folder's Protocols asks about and opens again, and the
     /// one the folder-gone guard watches, so the two agree on what the window holds
@@ -21825,6 +21852,7 @@ impl MeridianApp {
             .or_else(|| self.tiles.as_ref().map(|t| t.dir().to_path_buf()))
             .or_else(|| self.restricted.as_ref().map(|r| r.dir.clone()))
             .or_else(|| self.protocol.doc.model.source().map(|s| s.dir.clone()))
+            .or_else(|| self.reading_protocol().map(|(dir, _)| dir))
             .filter(|dir| !dir.as_os_str().is_empty())
     }
 
@@ -23960,6 +23988,35 @@ impl MeridianApp {
         self.bump_step_values_revision();
     }
 
+    /// [`Self::run_protocol`] over a trusted Protocol opened through arc's
+    /// reading with no table held: `arc run` on its folder as written, since
+    /// Brightfield has no data-file source or pending steps to write first.
+    /// The landed run reloads the Protocol through arc's reading.
+    fn run_reading_protocol(&mut self, ctx: &egui::Context, dir: PathBuf, name: String) -> bool {
+        if self.run_in_progress() || self.runs_folder(&dir) {
+            return true;
+        }
+        if self.node_preview.runs_in(&dir) {
+            self.node_preview
+                .run_after_it(&dir, preview_run::DeferredRun::Run);
+            return true;
+        }
+        let banner = NotificationId::new("run-protocol");
+        if self.runner.is_none() {
+            let body = "this window was started without a runner to hand the run to";
+            eprintln!("could not run the Protocol: {body}");
+            self.note_run_not_started();
+            self.notifications.raise(
+                Notification::new(banner, Severity::Error, "Could not run this Protocol")
+                    .body(body),
+            );
+            ctx.request_repaint();
+            return false;
+        }
+        self.notifications.dismiss(banner);
+        self.gate_run(ctx, dir, name, asset_gate::RunKind::Document)
+    }
+
     /// [`Self::run_protocol`] over a Protocol whose panels the window holds
     /// as tiles: `arc run` on its folder as written, since the agent wrote
     /// the folder and the window does not write its spec first, as it does
@@ -24071,6 +24128,9 @@ impl MeridianApp {
         let Some(source) = self.protocol.doc.model.source().cloned() else {
             if self.model.as_ref().is_some_and(ModelDoc::shown) {
                 return self.run_model_protocol(ctx);
+            }
+            if let Some((dir, name)) = self.reading_protocol() {
+                return self.run_reading_protocol(ctx, dir, name);
             }
             return self.run_panel_protocol(ctx);
         };
@@ -24508,6 +24568,13 @@ impl MeridianApp {
                 .tiles
                 .as_ref()
                 .is_some_and(|tiles| tiles.dir() == dir && tiles.name() == protocol)
+            || (!self.front_door_is_live()
+                && self.tiles.is_none()
+                && self.model.is_none()
+                && self.restricted.is_none()
+                && self.protocol.doc.model.reading().is_some()
+                && self.protocol.doc.model.manifest_dir() == Some(dir)
+                && self.protocol.doc.model.protocol == protocol)
     }
 
     /// Land each run that has finished.
@@ -24517,7 +24584,10 @@ impl MeridianApp {
     /// on nothing: its record is on disk, and opening that file reads it.
     ///
     /// **The document is reloaded, not patched.** The reload goes through
-    /// [`OneStepProtocol::inputs_with_last_run`](crate::one_step::OneStepProtocol::inputs_with_last_run),
+    /// [`OneStepProtocol::inputs_with_last_run`](crate::one_step::OneStepProtocol::inputs_with_last_run)
+    /// when the window holds a data-file source, or through
+    /// [`crate::protocol::load_protocol_through_arc`] for a Protocol opened
+    /// through arc's reading with no table held,
     /// so the strip, the spine's step row and the Log and Quality panes read
     /// the record exactly as they will on the next launch. Only the protocol
     /// document is replaced — the chart half, the rails' collapsed state and
@@ -24634,11 +24704,16 @@ impl MeridianApp {
             ctx.request_repaint();
             return;
         }
-        let Some(source) = self.protocol.doc.model.source().cloned() else {
+        let reloaded = if let Some(source) = self.protocol.doc.model.source().cloned() {
+            // The statements kept and not yet saved stay laid out after the run.
+            source.inputs_with_typed(self.charts.doc.typed_steps())
+        } else if self.reading_protocol().is_some() {
+            let duckdb = crate::run::reading_duckdb();
+            crate::protocol::load_protocol_through_arc(&dir, duckdb.as_deref())
+        } else {
             return;
         };
-        // The statements kept and not yet saved stay laid out after the run.
-        match source.inputs_with_typed(self.charts.doc.typed_steps()) {
+        match reloaded {
             Ok(inputs) => {
                 self.protocol.doc.open(inputs);
                 // What the folder holds has changed, so a node whose preview
@@ -24647,6 +24722,7 @@ impl MeridianApp {
                 let keep = self.moved_rows().map(|(path, _)| path.to_path_buf());
                 self.table_sessions.drop_except(keep.as_deref());
                 self.sync_table_sessions_type_source();
+                self.rows_unread = None;
                 self.hold_moved_node(true);
                 self.read_run_table_again();
                 self.say_folder_refused();

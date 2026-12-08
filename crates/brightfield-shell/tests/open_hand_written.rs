@@ -1066,6 +1066,176 @@ fn a_run_from_the_window_reads_the_held_table_again() {
     assert!(!win.app.protocol_model().is_typed(name));
 }
 
+#[test]
+fn a_trusted_never_run_hand_written_protocol_runs_from_the_window() {
+    let (_held, _root) = isolate("a_trusted_never_run_runs_from_the_window");
+    let dir = hand_written::fixture("create_then_upsert");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(win.held_table(), None);
+    assert_eq!(win.app.held_protocol_dir().as_deref(), Some(dir.path()));
+    assert_eq!(
+        win.app.availability_of("run-protocol"),
+        Some(brightfield_keys::Availability::Available),
+        "Run must be available on a trusted hand-written Protocol before a table is held"
+    );
+    let before_states: Vec<(String, Option<SpineState>)> = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| (row.label, row.state))
+        .collect();
+    assert_eq!(
+        before_states,
+        vec![
+            ("create_orders".to_string(), Some(SpineState::NotRun)),
+            ("upsert_orders".to_string(), Some(SpineState::NotRun)),
+        ]
+    );
+
+    let ctx = win.ctx.clone();
+    assert!(
+        win.app.run_protocol(&ctx),
+        "Run must start on a trusted never-run hand-written Protocol: {:?}",
+        win.error_banners()
+    );
+    wait_for_the_run(&mut win);
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert!(win.app.protocol_model().reading().is_some());
+    let after_states: Vec<(String, Option<SpineState>)> = win
+        .app
+        .protocol_model()
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| (row.label, row.state))
+        .collect();
+    assert_eq!(
+        after_states,
+        vec![
+            ("create_orders".to_string(), Some(SpineState::Ok)),
+            ("upsert_orders".to_string(), Some(SpineState::Ok)),
+        ],
+        "the landed run must reload through arc's reading and show each step's state"
+    );
+
+    // The grid of a table the run made now opens and holds its rows.
+    win.show_grid_of("orders");
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(grid_rows(&win), Some(4));
+}
+
+#[test]
+fn running_from_an_unheld_grid_opens_the_table_when_the_run_lands() {
+    let (_held, _root) = isolate("running_from_an_unheld_grid_opens_the_table");
+    let dir = hand_written::fixture("create_then_upsert");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table(), None);
+    assert_eq!(
+        win.app.unheld_grid_said(),
+        Some(brightfield_shell::window::UNHELD_NOT_RUN),
+    );
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+
+    assert!(win.error_banners().is_empty(), "{:?}", win.error_banners());
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(grid_rows(&win), Some(4));
+}
+
+#[test]
+fn untrust_and_folder_gone_see_a_trusted_hand_written_protocol_with_no_table_held() {
+    let (_held, _root) = isolate("untrust_and_folder_gone_without_held_table");
+
+    // Untrust sees the folder, revokes trust and reopens restricted.
+    let dir = hand_written::fixture("create_then_upsert");
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    assert_eq!(win.held_table(), None);
+    assert_eq!(win.app.held_protocol_dir().as_deref(), Some(dir.path()));
+    assert_eq!(
+        win.app.availability_of("untrust-protocol"),
+        Some(brightfield_keys::Availability::Available)
+    );
+    let ctx = win.ctx.clone();
+    assert!(win.app.untrust_open_protocol(&ctx));
+    win.settle();
+    assert!(
+        win.app.restricted().is_some(),
+        "Untrust must reopen the hand-written Protocol restricted"
+    );
+    assert_eq!(
+        win.app
+            .availability_of("run-protocol")
+            .as_ref()
+            .and_then(brightfield_keys::Availability::missing),
+        Some("Run needs the Protocol trusted: trust it from the band over its canvas.")
+    );
+
+    // Folder-gone check sees the folder and refuses Run without recreating it.
+    let gone = hand_written::fixture("create_then_upsert");
+    let gone_path = gone.path().to_path_buf();
+    trust::Store::current()
+        .trust(&gone_path)
+        .expect("trust create_then_upsert");
+    let mut gone_win = Window::new();
+    gone_win.settle();
+    gone_win.open_protocol(&gone_path);
+    assert_eq!(gone_win.held_table(), None);
+    assert_eq!(
+        gone_win.app.held_protocol_dir().as_deref(),
+        Some(gone_path.as_path())
+    );
+    std::fs::remove_dir_all(&gone_path).expect("remove the open Protocol folder");
+    gone_win.settle();
+    assert!(
+        gone_win
+            .app
+            .notifications()
+            .iter()
+            .any(|n| n.title == brightfield_shell::window::FOLDER_GONE_TITLE),
+        "expected folder-gone banner, got: {:?}",
+        gone_win
+            .app
+            .notifications()
+            .iter()
+            .map(|n| &n.title)
+            .collect::<Vec<_>>()
+    );
+    let gone_ctx = gone_win.ctx.clone();
+    assert!(
+        !gone_win.app.run_protocol(&gone_ctx),
+        "Run must refuse when the open hand-written Protocol folder is gone"
+    );
+    assert!(
+        !gone_path.exists(),
+        "refusing Run must not recreate the removed folder"
+    );
+}
+
 /// In the managed edition a Protocol with a `command:` step opens restricted
 /// however it is trusted, and its band offers no trust: the grid and the
 /// operations send the analyst to the full edition, not to a Trust that is

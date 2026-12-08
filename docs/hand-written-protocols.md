@@ -94,6 +94,7 @@ Once trusted, a hand-written Protocol takes new steps as any other does, and onl
 - **Only steps carrying arc's generated header are read back as steps the window made.** Every other step is its author's and is drawn from arc's reading alone, whatever its SQL reads.
 - **No step is marked edited on this route**, with a table held or without one.
 - **A table whose copy does not open under the Protocol's own name for it is refused with a banner**, since arc records the step on that name.
+- **Run works before a table is held.** Once trusted, a hand-written Protocol opened through arc's reading with no table held counts as a Protocol Run acts on, and its folder counts as the one the window holds (so Untrust and the folder-gone check see it). Run starts `arc run` on the folder as written without writing the manifest first, reloads the Protocol through arc's reading when the run lands, and lets the grid of any table the run made open.
 - **After a run lands, the held table's rows are read again**, unless the chart document holds unsaved work.
 
 Tables of such a Protocol show their `grid` row before one is held, restricted or not, so there is a place to say why a grid has no rows. The grid then says one of:
@@ -109,7 +110,6 @@ The editing offered is what the window offers for its own Protocols and no more.
 
 ### What is not there yet
 
-- **Run from the window needs a held table.** Run is greyed on a trusted hand-written Protocol until the window holds one of its tables, and a table is held only from the grid of a table a run made. So a hand-written Protocol that has never run is first run with `arc run` outside the window.
 - **A refusal on the agent-panels route is not shown.** When arc refuses the manifest of a Protocol that opens as agent-written panels, the panels open with no steps beside them and arc's words go only to the error stream.
 - **A failed re-read after a run is silent.** If the held table's rows cannot be read again when a run lands, or the run no longer makes the table, the grid keeps the earlier rows with no message.
 
@@ -121,6 +121,6 @@ The editing offered is what the window offers for its own Protocols and no more.
 
 ## Tests and fixtures
 
-`crates/brightfield-shell/tests/data/hand-written/` holds one Protocol in each shape the standard names: SQL steps of several statements, operator steps that fetch and export, a `command:` step that declares its data, one that declares none between data steps, an explicit empty declaration, a table created then upserted, a change before any create, two creators, and a manifest arc refuses. `crates/brightfield-shell/tests/open_hand_written.rs` opens each, and covers the refusal's words, that opening runs and writes nothing, the open with no DuckDB reachable, adopting the newest run, the restricted and agent-panels routes, the marks, and holding a table and recording a step. The marks' own tests are in `marks.rs`.
+`crates/brightfield-shell/tests/data/hand-written/` holds one Protocol in each shape the standard names: SQL steps of several statements, operator steps that fetch and export, a `command:` step that declares its data, one that declares none between data steps, an explicit empty declaration, a table created then upserted, a change before any create, two creators, and a manifest arc refuses. `crates/brightfield-shell/tests/open_hand_written.rs` opens each, and covers the refusal's words, that opening runs and writes nothing, the open with no DuckDB reachable, adopting the newest run, the restricted and agent-panels routes, the marks, running a never-run Protocol from the window (with Untrust and the folder-gone check), and holding a table and recording a step. The marks' own tests are in `marks.rs`.
 
 The gate tests these fixtures only. Which Protocols on open-analytics' `main` the pinned arc refuses is the nightly's `sibling-manifests` report, outside the gate's verdict.
