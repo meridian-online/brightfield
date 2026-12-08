@@ -20,7 +20,6 @@ use brightfield_shell::downloaded_assets::{
     visible_runtime_bytes, visible_runtime_items, DownloadedAssetsAction,
 };
 use brightfield_shell::edition::Edition;
-use brightfield_shell::preferences::PreferencesAction;
 use brightfield_shell::run::Runner;
 use brightfield_shell::window::{Boot, MeridianApp, OPEN_DOWNLOADED_ASSETS};
 use serde_json::{json, Value};
@@ -264,6 +263,7 @@ struct Fixture {
     _root: tempfile::TempDir,
     _env: ScopedEnv,
     proto: PathBuf,
+    assets: PathBuf,
     fetch_cache: PathBuf,
     db_dir: PathBuf,
 }
@@ -309,6 +309,7 @@ impl Fixture {
             _root: root,
             _env: env,
             proto,
+            assets,
             fetch_cache,
             db_dir,
         }
@@ -348,6 +349,8 @@ struct Window {
     ctx: egui::Context,
     /// Text drawn on the most recent frame.
     frame_text: Vec<String>,
+    /// Visual bounding rect + text drawn on the most recent frame.
+    frame_rects: Vec<(egui::Rect, String)>,
 }
 
 impl Window {
@@ -356,6 +359,7 @@ impl Window {
             app: MeridianApp::headless(Boot::empty(), Mode::Light).running_with(Some(runner())),
             ctx: egui::Context::default(),
             frame_text: Vec::new(),
+            frame_rects: Vec::new(),
         };
         win.frame();
         win.app
@@ -370,6 +374,7 @@ impl Window {
 
     fn frame_with(&mut self, events: Vec<egui::Event>) {
         self.frame_text.clear();
+        self.frame_rects.clear();
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -380,8 +385,22 @@ impl Window {
         };
         let out = self.ctx.run_ui(raw, |ui| self.app.draw(ui));
         for clipped in &out.shapes {
-            collect_text(&clipped.shape, &mut self.frame_text);
+            collect_text(&clipped.shape, &mut self.frame_text, &mut self.frame_rects);
         }
+    }
+
+    fn rect_of(&self, exact: &str) -> egui::Rect {
+        self.frame_rects
+            .iter()
+            .rev()
+            .find(|(_, text)| text == exact)
+            .map(|(rect, _)| *rect)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected drawn label {exact:?}; drew: {:?}",
+                    self.frame_text
+                )
+            })
     }
 
     fn click(&mut self, pos: egui::Pos2) {
@@ -436,12 +455,20 @@ impl Window {
     }
 }
 
-fn collect_text(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+fn collect_text(
+    shape: &egui::epaint::Shape,
+    out: &mut Vec<String>,
+    rects: &mut Vec<(egui::Rect, String)>,
+) {
     match shape {
-        egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_string()),
+        egui::epaint::Shape::Text(text) => {
+            let s = text.galley.text().to_string();
+            rects.push((text.visual_bounding_rect(), s.clone()));
+            out.push(s);
+        }
         egui::epaint::Shape::Vec(shapes) => {
             for s in shapes {
-                collect_text(s, out);
+                collect_text(s, out, rects);
             }
         }
         _ => {}
@@ -740,7 +767,7 @@ fn all_entry_points_open_downloaded_assets_sheet() {
         !app.asset_work_pending() && app.missing_packs_banner().is_some()
     });
 
-    // 1. Preferences sheet `Manage…`
+    // 1. Preferences sheet `Manage…` (clicked directly by pointer)
     win.app.open_preferences();
     win.frame();
     win.frame();
@@ -750,25 +777,27 @@ fn all_entry_points_open_downloaded_assets_sheet() {
         "Preferences shows Downloaded assets summary and Manage… button; drew: {:?}",
         win.frame_text
     );
-    win.app
-        .perform_preferences_action(&win.ctx, PreferencesAction::OpenDownloadedAssets);
-    win.frame();
-    win.frame();
+    let manage_rect = win.rect_of("Manage\u{2026}");
+    win.click(manage_rect.center());
     assert_eq!(
         win.app.open_overlay(),
         Some("downloaded-assets"),
-        "Preferences Manage… opens Downloaded assets sheet"
+        "Clicking Preferences Manage… opens Downloaded assets sheet"
     );
     win.escape();
     assert_eq!(win.app.open_overlay(), None);
 
-    // Missing-pack canvas banner also offers Manage downloaded assets.
+    // Missing-pack canvas banner `Manage downloaded assets` (clicked directly by pointer)
     win.frame();
-    assert!(
-        win.shows("Manage downloaded assets"),
-        "Missing-pack canvas banner offers Manage downloaded assets; drew: {:?}",
-        win.frame_text
+    let banner_manage_rect = win.rect_of("Manage downloaded assets");
+    win.click(banner_manage_rect.center());
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("downloaded-assets"),
+        "Clicking missing-pack banner Manage downloaded assets opens Downloaded assets sheet"
     );
+    win.escape();
+    assert_eq!(win.app.open_overlay(), None);
 
     // 2. Command palette verb `open-downloaded-assets`
     win.app.open_queue().ask_verb(OPEN_DOWNLOADED_ASSETS);
@@ -1138,4 +1167,139 @@ fn unrelated_protocol_runs_immediately_during_sheet_download_and_survives_cancel
         requests_before_cancel,
         "cancelling pack-x must not trigger another download"
     );
+}
+
+#[test]
+fn remove_and_clear_are_refused_while_a_run_is_in_progress() {
+    let installed_bytes = vec![b'I'; 2048];
+    let slow_bytes = vec![b'R'; 64 * 1024];
+    let server = Server::start(vec![
+        ("/installed.bin".into(), installed_bytes.clone(), false),
+        ("/slow_run.bin".into(), slow_bytes.clone(), true),
+    ]);
+    let catalogue = json!([
+        pack_with_revisions(
+            "installed-pack",
+            "Installed pack",
+            "rolling",
+            vec![revision(
+                server.url("/installed.bin"),
+                "2026-01",
+                "2026-01-01",
+                &installed_bytes
+            )],
+        ),
+        pack_with_revisions(
+            "slow-run",
+            "Slow run pack",
+            "rolling",
+            vec![revision(
+                server.url("/slow_run.bin"),
+                "2026-01",
+                "2026-01-01",
+                &slow_bytes
+            )],
+        ),
+    ]);
+    let manifest = "name: packs\nengine: duckdb\nsteps:\n  - name: probe\n    op: pack_probe@1\n    with:\n      packs: [slow-run]\n      out: build/probe.tsv\n  - name: tally\n    sql: models/tally.sql\n";
+    let fixture = Fixture::new(&catalogue, manifest, None);
+    fixture.seed_fetch_cache(2, 1024);
+
+    // Pre-install `installed-pack` before starting the run.
+    let mut pre =
+        brightfield_shell::assets::AssetTransfer::pull(&runner(), "installed-pack", false, || {});
+    let deadline = Instant::now() + PATIENCE;
+    while pre.is_active() {
+        assert!(
+            Instant::now() < deadline,
+            "pre-install installed-pack timed out"
+        );
+        let _ = pre.poll();
+        thread::sleep(Duration::from_millis(10));
+    }
+    let installed_dir = fixture.assets.join("packs").join("installed-pack");
+    assert!(installed_dir.is_dir(), "pre-installed pack exists on disk");
+
+    let mut win = Window::open(&fixture);
+    win.until("open pack check", |app| !app.asset_work_pending());
+
+    // Start a Run whose auto-download holds the run in progress.
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until("held run downloading", |app| {
+        app.asset_download()
+            .is_some_and(|d| d.pack_id == "slow-run" && d.downloaded > 0)
+    });
+
+    // Open Downloaded assets while the run is in progress.
+    win.app.open_downloaded_assets(&win.ctx);
+    win.until("summary loaded during run", |app| {
+        app.downloaded_assets_sheet()
+            .is_some_and(|s| s.summary.is_some() && !s.loading)
+    });
+    let installed_rev_path = win
+        .app
+        .downloaded_assets_sheet()
+        .and_then(|s| s.summary.as_ref())
+        .and_then(|sum| sum.operator_packs.iter().find(|p| p.id == "installed-pack"))
+        .and_then(|p| p.installed_revisions.first())
+        .map(|r| r.path.clone())
+        .expect("pre-installed revision path present in summary");
+    assert!(
+        installed_rev_path.is_dir(),
+        "pre-installed revision dir exists on disk: {}",
+        installed_rev_path.display()
+    );
+
+    // All destructive actions must be refused while a run is outstanding.
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::RemovePack("installed-pack".into()),
+    );
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::RemoveRevision {
+            pack_id: "installed-pack".into(),
+            rev: "2026-01".into(),
+        },
+    );
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::ClearCategory("cached-datasets".into()),
+    );
+    win.frame();
+
+    assert!(
+        !win.app.downloaded_assets_work_pending(),
+        "no remove or clear job must start while a run is outstanding"
+    );
+    assert!(
+        installed_rev_path.is_dir(),
+        "installed pack files must stay intact on disk: {}",
+        installed_rev_path.display()
+    );
+    assert!(
+        fixture.fetch_cache.join("index.json").is_file(),
+        "cached datasets must stay intact on disk"
+    );
+    let summary = win
+        .app
+        .downloaded_assets_sheet()
+        .and_then(|s| s.summary.as_ref())
+        .expect("summary present");
+    assert_eq!(
+        summary
+            .operator_packs
+            .iter()
+            .find(|p| p.id == "installed-pack")
+            .unwrap()
+            .installed_revisions
+            .len(),
+        1
+    );
+
+    // Cancel the held run cleanly.
+    win.app.cancel_asset_download(&win.ctx);
+    win.until("held run cancelled", |app| {
+        app.asset_download().is_none() && !app.asset_work_pending() && !app.run_outstanding()
+    });
 }

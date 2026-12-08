@@ -845,15 +845,30 @@ fn draw_cached_datasets(
             .max_height(160.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                let font = egui::TextStyle::Small.resolve(ui.style());
                 for entry in &cached.entries {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&entry.url).small());
+                        let size_text = human_bytes(entry.bytes);
+                        let size_w = ui
+                            .painter()
+                            .layout_no_wrap(size_text.clone(), font.clone(), secondary)
+                            .size()
+                            .x;
+                        let url_room = (ui.available_width() - size_w - t.control_gap).max(40.0);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(url_room, ui.spacing().interact_size.y * 0.8),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_max_width(url_room);
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&entry.url).small())
+                                        .truncate(),
+                                )
+                                .on_hover_text(&entry.url);
+                            },
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(human_bytes(entry.bytes))
-                                    .small()
-                                    .color(secondary),
-                            );
+                            ui.label(egui::RichText::new(size_text).small().color(secondary));
                         });
                     });
                 }
@@ -1125,5 +1140,68 @@ mod tests {
         sheet.summary = Some(summary);
         assert_eq!(sheet.request_remove_pack("libpostal"), None);
         assert_eq!(sheet.confirm_remove_pack.as_deref(), Some("libpostal"));
+    }
+
+    #[test]
+    fn expanded_cached_datasets_bounds_long_urls_so_size_stays_inside_sheet() {
+        let mut summary = sample_summary();
+        let long_url = format!(
+            "https://data.example.invalid/{}/very-long-dataset-name.parquet",
+            "segment-".repeat(25)
+        );
+        assert!(long_url.len() > 150);
+        summary.cached_datasets.file_count = 1;
+        summary.cached_datasets.bytes = 4096;
+        summary.cached_datasets.entries = vec![crate::assets::CachedFetchEntry {
+            url: long_url,
+            sha256: "c".repeat(64),
+            bytes: 4096,
+            fetched_at: None,
+        }];
+        let mut sheet = DownloadedAssetsSheet {
+            summary: Some(summary),
+            cached_datasets_expanded: true,
+            ..DownloadedAssetsSheet::default()
+        };
+
+        let ctx = egui::Context::default();
+        crate::design::apply(&ctx, crate::design::Mode::Light);
+        let sheet_width = 500.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(sheet_width, 600.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(sheet_width - 24.0);
+                let _ = body(ui, &mut sheet, Edition::Full, &[], false);
+            });
+        });
+
+        let mut size_rect = None;
+        fn find_text(shape: &egui::epaint::Shape, needle: &str, out: &mut Option<egui::Rect>) {
+            match shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == needle => {
+                    *out = Some(text.visual_bounding_rect());
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        find_text(s, needle, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            find_text(&clipped.shape, "4.0 KB", &mut size_rect);
+        }
+        let rect = size_rect.expect("expanded cached dataset row drew its size label");
+        assert!(
+            rect.right() <= sheet_width,
+            "byte size label clipped past sheet width ({sheet_width}): {rect:?}"
+        );
     }
 }
