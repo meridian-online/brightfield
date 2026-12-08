@@ -1232,7 +1232,8 @@ impl SpineRow {
 
 /// Display text for a file row whose label starts with `./`, dropping the
 /// manifest's leading `./` prefix so long file names fit the navigator rail.
-/// Returns `None` when `label` has no leading `./` or nothing after it.
+/// Returns `None` when `label` has no leading `./` or is empty after stripping
+/// it (`file_rows_drop_leading_dot_slash_for_display_only`).
 fn file_row_shown(label: &str) -> Option<String> {
     let plain = label.trim_start_matches("./");
     (!plain.is_empty() && plain.len() < label.len()).then(|| plain.to_string())
