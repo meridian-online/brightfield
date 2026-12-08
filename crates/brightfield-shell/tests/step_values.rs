@@ -284,8 +284,8 @@ fn a_sql_steps_section_is_unchanged() {
 
 #[test]
 fn an_operator_this_arc_does_not_know_shows_arcs_sentence() {
-    // 1. Opening a manifest naming an unknown operator is refused at load with
-    //    the window's load banner, without panicking.
+    // 1. Opening a manifest naming an unknown operator opens restricted naming
+    //    the step and operator (with no load error banner and no panic).
     let bad_dir = tempfile::Builder::new()
         .prefix("bf-unknown-op-")
         .tempdir()
@@ -293,7 +293,7 @@ fn an_operator_this_arc_does_not_know_shows_arcs_sentence() {
     let bad_manifest = bad_dir.path().join("arcform.yaml");
     std::fs::write(
         &bad_manifest,
-        "name: unknown-op\nengine: duckdb\nsteps:\n  - name: x\n    op: not_an_operator@1\n",
+        "name: unknown_op\nengine: duckdb\nsteps:\n  - name: x\n    op: not_an_operator@1\n",
     )
     .expect("bad manifest writes");
 
@@ -315,8 +315,37 @@ fn an_operator_this_arc_does_not_know_shows_arcs_sentence() {
     draw_once(&mut app);
     draw_once(&mut app);
     assert!(
-        !app.notifications().is_empty(),
-        "opening a manifest with an unknown operator should raise the load banner"
+        app.notifications().is_empty(),
+        "opening a manifest with an unknown operator should open restricted, not raise a load banner: {:?}",
+        app.notifications()
+            .iter()
+            .map(|n| (n.title.as_str(), n.body.as_deref()))
+            .collect::<Vec<_>>()
+    );
+    let restricted = app
+        .restricted()
+        .expect("opening a manifest with an unknown operator should open restricted");
+    let beyond = restricted
+        .beyond
+        .as_ref()
+        .expect("the restricted Protocol should name the unknown-operator step");
+    assert_eq!(
+        beyond,
+        &brightfield_shell::beyond_edition::BeyondEdition {
+            step: "x".into(),
+            reason: brightfield_shell::beyond_edition::Reason::UnknownOperator(
+                "not_an_operator@1".into()
+            ),
+        }
+    );
+    assert!(beyond.wants_newer());
+    assert!(!restricted.offers_trust());
+    let said = restricted.said();
+    assert!(
+        said.contains("Step x uses the operator not_an_operator@1")
+            && said.contains("which this Brightfield does not know")
+            && said.contains("A newer Brightfield may run it."),
+        "restricted sentence should name the step, operator, and a newer Brightfield: {said:?}"
     );
 
     // 2. When arc refuses a step describe for an already-open operator node,
@@ -334,6 +363,10 @@ fn an_operator_this_arc_does_not_know_shows_arcs_sentence() {
 
     let expected_err = operation::describe_step(&runner(), win.dir(), "project")
         .expect_err("arc refuses unknown operator");
+    assert!(
+        expected_err.contains("not_an_operator"),
+        "expected unknown-operator refusal from arc, got {expected_err:?}"
+    );
     let texts = wait_for_step_values(&mut win, |t| t.iter().any(|s| s == &expected_err));
     assert!(
         texts.iter().any(|t| t == "project"),
