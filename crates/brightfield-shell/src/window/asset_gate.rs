@@ -57,6 +57,10 @@ pub(super) struct GatedRun {
 
 /// Where a held run stands.
 pub(super) enum Stage {
+    /// Waiting for an active Downloaded assets sheet transfer to settle before
+    /// preflighting, so a Run never spawns a concurrent `arc assets pull` for
+    /// the same pack (`run_waits_for_active_sheet_download_without_duplicating_pull`).
+    WaitingForSheetTransfer,
     /// `arc run --preflight-assets` is answering which packs it needs.
     Preflight(PreflightJob),
     /// The Download confirmation sheet asks, or will once the modal slot is free.
@@ -132,14 +136,19 @@ impl MeridianApp {
             self.launch_run(ctx, dir, protocol, kind);
             return true;
         }
-        let wake = ctx.clone();
-        let job = PreflightJob::begin(&runner, &dir, move || wake.request_repaint());
         let fetching = super::fetch_urls_in(&dir);
+        let stage = if self.has_sheet_transfer() {
+            Stage::WaitingForSheetTransfer
+        } else {
+            let wake = ctx.clone();
+            let job = PreflightJob::begin(&runner, &dir, move || wake.request_repaint());
+            Stage::Preflight(job)
+        };
         self.asset_runs.push(GatedRun {
             dir,
             protocol,
             kind,
-            stage: Stage::Preflight(job),
+            stage,
             fetching,
         });
         ctx.request_repaint();
@@ -164,8 +173,24 @@ impl MeridianApp {
     /// Move the held run at `at` on. Answers whether it is still held at `at`.
     fn step_asset_run(&mut self, ctx: &egui::Context, at: usize) -> bool {
         let held = self.step_values_dir();
+        let has_sheet_transfer = self.has_sheet_transfer();
+        let runner = self.runner.clone();
         let gated = &mut self.asset_runs[at];
         match &mut gated.stage {
+            Stage::WaitingForSheetTransfer => {
+                if has_sheet_transfer {
+                    return true;
+                }
+                let Some(runner) = runner else {
+                    self.asset_runs.remove(at);
+                    return false;
+                };
+                let wake = ctx.clone();
+                let job = PreflightJob::begin(&runner, &gated.dir, move || wake.request_repaint());
+                gated.stage = Stage::Preflight(job);
+                ctx.request_repaint();
+                true
+            }
             Stage::Preflight(job) => {
                 let Some(answer) = job.take() else {
                     return true;
@@ -300,6 +325,11 @@ impl MeridianApp {
         force: bool,
         large: Vec<PreflightPack>,
     ) {
+        if self.has_sheet_transfer() {
+            self.asset_runs[at].stage = Stage::WaitingForSheetTransfer;
+            ctx.request_repaint();
+            return;
+        }
         let Some(runner) = self.runner.clone() else {
             self.asset_runs.remove(at);
             return;

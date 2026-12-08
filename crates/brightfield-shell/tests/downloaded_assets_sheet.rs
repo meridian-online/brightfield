@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -107,6 +107,7 @@ fn pack_with_revisions(id: &str, name: &str, policy: &str, revisions: Vec<Value>
 
 struct Server {
     base: String,
+    requests: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -117,13 +118,15 @@ impl Server {
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&stop);
+        let requests = Arc::new(AtomicUsize::new(0));
+        let (flag, count) = (Arc::clone(&stop), Arc::clone(&requests));
         let routes = Arc::new(routes);
         let handle = thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nonblocking(false);
+                        count.fetch_add(1, Ordering::SeqCst);
                         let (routes, flag) = (Arc::clone(&routes), Arc::clone(&flag));
                         thread::spawn(move || serve(stream, &routes, &flag));
                     }
@@ -136,6 +139,7 @@ impl Server {
         });
         Self {
             base: format!("http://{addr}"),
+            requests,
             stop,
             handle: Some(handle),
         }
@@ -143,6 +147,10 @@ impl Server {
 
     fn url(&self, route: &str) -> String {
         format!("{}{route}", self.base)
+    }
+
+    fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
     }
 }
 
@@ -822,4 +830,65 @@ fn all_entry_points_open_downloaded_assets_sheet() {
     // Cancel the slow transfer cleanly before dropping.
     win.app.cancel_asset_download(&win.ctx);
     win.until("transfer cancelled", |app| app.asset_download().is_none());
+}
+
+#[test]
+fn run_waits_for_active_sheet_download_without_duplicating_pull() {
+    // Small enough to finish quickly, large enough to be in flight while Run is pressed.
+    let bytes = vec![b'W'; 12 * 1024];
+    let server = Server::start(vec![("/wait.bin".into(), bytes.clone(), true)]);
+    let catalogue = json!([pack_with_revisions(
+        "wait",
+        "Wait pack",
+        "rolling",
+        vec![revision(
+            server.url("/wait.bin"),
+            "2026-01",
+            "2026-01-01",
+            &bytes
+        )],
+    )]);
+    let manifest = "name: packs\nengine: duckdb\nsteps:\n  - name: probe\n    op: pack_probe@1\n    with:\n      packs: [wait]\n      out: build/probe.tsv\n  - name: tally\n    sql: models/tally.sql\n";
+    let fixture = Fixture::new(&catalogue, manifest, Some(1024));
+    let mut win = Window::open(&fixture);
+    win.until("open pack check", |app| !app.asset_work_pending());
+
+    // Start a download from the Downloaded assets sheet and close the sheet with Esc.
+    win.app.open_downloaded_assets(&win.ctx);
+    win.until("summary loaded", |app| {
+        app.downloaded_assets_sheet()
+            .is_some_and(|s| s.summary.is_some() && !s.loading)
+    });
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::Download("wait".into()),
+    );
+    win.until("sheet download started", |app| {
+        app.asset_download().is_some()
+    });
+    win.escape();
+    assert_eq!(win.app.open_overlay(), None);
+
+    // Press Run while the sheet download is still in flight: Run must wait for
+    // the sheet download rather than popping a confirm sheet or spawning a
+    // second `arc assets pull`.
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until("run completes after single download", |app| {
+        assert_ne!(
+            app.open_overlay(),
+            Some("asset-confirm"),
+            "Run must not ask to download a pack already downloading from the sheet"
+        );
+        !app.asset_work_pending() && !app.downloaded_assets_work_pending() && !app.run_outstanding()
+    });
+
+    assert_eq!(
+        server.requests(),
+        1,
+        "only one HTTP pull must be issued for the pack"
+    );
+    assert!(
+        fixture.proto.join("build/probe.tsv").is_file(),
+        "Protocol ran cleanly once the sheet download landed"
+    );
 }

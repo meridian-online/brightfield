@@ -84,6 +84,13 @@ impl MeridianApp {
             .map(|t| &t.progress)
     }
 
+    /// Whether a Downloaded assets sheet transfer is currently in flight.
+    pub(super) fn has_sheet_transfer(&self) -> bool {
+        self.assets_manager
+            .as_deref()
+            .is_some_and(|m| m.sheet_transfer.is_some())
+    }
+
     pub(super) fn cancel_sheet_transfer(&mut self) -> bool {
         if let Some(active) = self
             .assets_manager
@@ -105,7 +112,12 @@ impl MeridianApp {
                 .assets_manager
                 .as_deref()
                 .and_then(|m| m.summary.clone());
-            let sheet = DownloadedAssetsSheet::opening(cached);
+            let mut sheet = DownloadedAssetsSheet::opening(cached);
+            sheet.busy_action = self
+                .assets_manager
+                .as_deref()
+                .and_then(|m| m.action_job.as_ref())
+                .map(|(label, _)| label.clone());
             self.overlay = Some(Overlay::DownloadedAssets(Box::new(sheet)));
         }
         self.refresh_downloaded_assets(ctx);
@@ -565,5 +577,9 @@ impl MeridianApp {
             .spawn();
         #[cfg(target_os = "linux")]
         let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+        #[cfg(target_os = "windows")]
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
     }
 }

@@ -38,7 +38,7 @@ The Downloaded assets sheet (`crates/brightfield-shell/src/downloaded_assets.rs`
 - **Cached datasets** (collapsed by default): aggregate file count and byte total with Expand and Clear (`cached-datasets`).
 - **Runtime artefacts** (collapsed by default): aggregate byte total with Expand showing the runtime stores and Clear on safe disposable categories (`working-dbs`). In the managed edition, `uv_cache` and `duckdb_extensions` rows are omitted from both the expanded list and the displayed totals.
 
-A transfer started from the sheet lives on `MeridianApp` rather than inside the modal overlay, so closing the sheet with Esc lets the download continue with title-band progress and Cancel.
+A transfer started from the sheet lives on `MeridianApp` rather than inside the modal overlay, so closing the sheet with Esc lets the download continue with title-band progress and Cancel. A Run started on an operator Protocol while a sheet transfer is in flight waits for that transfer before preflighting, so the same pack is never downloaded twice concurrently.
 
 Five entry points open the sheet:
 

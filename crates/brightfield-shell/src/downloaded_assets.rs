@@ -671,12 +671,18 @@ fn draw_inspect_detail(
                             rev: rev.rev.clone(),
                         });
                     }
-                    #[cfg(target_os = "macos")]
-                    let reveal_label = "Reveal in Finder";
-                    #[cfg(not(target_os = "macos"))]
-                    let reveal_label = "Reveal folder";
-                    if button(ui, Button::new(reveal_label).weight(Weight::Quiet).dense()).clicked {
-                        out.action = Some(DownloadedAssetsAction::RevealInFinder(rev.path.clone()));
+                    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+                    {
+                        #[cfg(target_os = "macos")]
+                        let reveal_label = "Reveal in Finder";
+                        #[cfg(not(target_os = "macos"))]
+                        let reveal_label = "Reveal folder";
+                        if button(ui, Button::new(reveal_label).weight(Weight::Quiet).dense())
+                            .clicked
+                        {
+                            out.action =
+                                Some(DownloadedAssetsAction::RevealInFinder(rev.path.clone()));
+                        }
                     }
                 });
             });
