@@ -110,8 +110,10 @@ fn in_recents(app: &MeridianApp, dir: &Path) -> bool {
 
 /// The file a held runner waits on: dropping it lets the run go, a failed assertion included,
 /// so no runner is left waiting after its test.
+#[cfg(unix)]
 struct HeldRuns(PathBuf);
 
+#[cfg(unix)]
 impl Drop for HeldRuns {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -156,6 +158,7 @@ impl Window {
     /// [`Self::hold_runs`]'s hold is up. Opening a Protocol runs its loads through the runner and
     /// waits for them on the window's thread, so the hold is taken only once the Protocols are
     /// open; a hold up through an open would never be let go.
+    #[cfg(unix)]
     fn opened_with_holdable_runs(name: &str) -> Self {
         let wrapper = scratch().join("held-runner.sh");
         std::fs::write(
@@ -178,12 +181,14 @@ impl Window {
     }
 
     /// The file whose being there holds back a run of [`Self::opened_with_holdable_runs`].
+    #[cfg(unix)]
     fn hold_file() -> PathBuf {
         scratch().join("hold-runs")
     }
 
     /// Hold back each whole run started from now until the returned hold drops, so a run stays
     /// under way through every step the test takes, however long the window takes to draw them.
+    #[cfg(unix)]
     fn hold_runs(&self) -> HeldRuns {
         let hold = Self::hold_file();
         std::fs::write(&hold, "").expect("write the hold");
@@ -311,19 +316,8 @@ impl Window {
 
     /// Run the whole Protocol with Cmd+Enter, wait for it to land, and assert it succeeded.
     fn run_and_succeed(&mut self) {
-        self.run(vec![press(egui::Key::Enter, command())]);
-        assert!(
-            self.app.run_in_progress(),
-            "cmd-enter started a run: {}",
-            self.said()
-        );
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while self.app.run_outstanding() {
-            assert!(Instant::now() < deadline, "the run did not land");
-            self.run(Vec::new());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.settle();
+        self.start_run();
+        self.wait_for_runs();
         let run = self.app.protocol_model().run();
         assert!(
             run.is_some_and(|r| r.outcome == brightfield_protocol::contract::Outcome::Success),
@@ -702,6 +696,7 @@ fn default_root() -> PathBuf {
         .join("Protocols")
 }
 
+#[cfg(unix)]
 #[test]
 fn a_protocol_a_run_is_writing_into_is_left_and_named_while_the_others_move() {
     let _serial = serial();
