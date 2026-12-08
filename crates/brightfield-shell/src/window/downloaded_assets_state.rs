@@ -1,9 +1,10 @@
 //! Window-side state and background jobs for the Downloaded assets
 //! sheet ([`crate::downloaded_assets`]).
 //!
-//! All mutating operations (`Download`, `Update`, `RemovePack`, `RemoveRevision`,
+//! Mutating operations (`Download`, `Update`, `RemovePack`, `RemoveRevision`,
 //! `ClearCategory`) drive `arc assets` via [`crate::assets`] on background
-//! workers and never edit open `arcform.yaml` files. A transfer started from the
+//! workers and leave open `arcform.yaml` files untouched
+//! (`downloaded_assets_never_edits_open_protocol_yaml`). A transfer started from the
 //! sheet lives on [`MeridianApp`] rather than inside [`Overlay::DownloadedAssets`]
 //! so closing the sheet with Esc lets the download finish in the background with
 //! title-band progress and Cancel.
@@ -201,8 +202,9 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
-    /// Execute one [`DownloadedAssetsAction`] on a background worker (never
-    /// mutating any open `arcform.yaml`).
+    /// Execute one [`DownloadedAssetsAction`] on a background worker, leaving
+    /// open `arcform.yaml` files untouched
+    /// (`downloaded_assets_never_edits_open_protocol_yaml`).
     pub fn perform_downloaded_assets_action(
         &mut self,
         ctx: &egui::Context,
