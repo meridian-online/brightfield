@@ -177,7 +177,7 @@ jobs:
     # The shards start once `warm-cache` has saved this lockfile's cache, so
     # each one restores a full match.
     needs: warm-cache
-    # The ceiling is the `timeout` in the matrix below, the same 45 minutes for
+    # The ceiling is the `timeout` in the matrix below, the same 75 minutes for
     # every shard, because the `target-seconds:` figures further down pack the
     # shards to within a minute of each other's test time on the runs they
     # were measured from. A shard's time is about 5 minutes the shards all
@@ -213,6 +213,17 @@ jobs:
     #     default-4's tests took 1.6 times the figures' estimate; it passed
     #     every test and was cancelled at 36 minutes in the Protocol step
     #     after them. 1.25 times 36 is 45.
+    #   - On run 47949765101 (December 2026, with brightfield-shell grown to
+    #     307 integration tests) every default shard paid about 5 minutes of
+    #     setup and 17 to 23 building, most of it compiling the vendored
+    #     DuckDB, which as a path dependency no cache keeps, and linking its
+    #     share of the tests. The shards that met no failing test were
+    #     cancelled at 45 with 30 to 63 per cent of their tests run; the two
+    #     furthest along would have taken about 60 minutes at the rate they
+    #     ran. 1.25 times 60 is 75. Twice the shards
+    #     would have kept each under 45 at about 70 per cent more runner time,
+    #     since each shard pays the build again, on a workflow that now runs
+    #     only by hand.
     #
     # A run with no cache at all compiles every dependency in `warm-cache`,
     # not here. When a shard is cancelled at the ceiling, measure the targets again from
@@ -232,21 +243,21 @@ jobs:
       matrix:
         include:
           - name: one-thread-1
-            timeout: 45
+            timeout: 75
           - name: one-thread-2
-            timeout: 45
+            timeout: 75
           - name: default-1
-            timeout: 45
+            timeout: 75
           - name: default-2
-            timeout: 45
+            timeout: 75
           - name: default-3
-            timeout: 45
+            timeout: 75
           - name: default-4
-            timeout: 45
+            timeout: 75
           - name: default-5
-            timeout: 45
+            timeout: 75
           - name: default-6
-            timeout: 45
+            timeout: 75
 
     # The shard names itself to the command in these four variables; with
     # none of them set, as on a person's machine, a test step runs its whole

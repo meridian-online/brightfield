@@ -578,7 +578,7 @@ fn duckdb_managed(ctx: &Ctx) -> Result<(), String> {
 /// linking the whole app, and was cancelled at its 80-minute ceiling still
 /// linking, 57 minutes after its last dependency compiled.
 fn warm_cache(ctx: &Ctx) -> Result<(), String> {
-    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+    if hosted() {
         ctx.run_cargo(WARM_DEPENDENCIES)?;
     } else if ctx.whole_suite {
         build_tests(ctx)?;
@@ -780,8 +780,20 @@ pub(crate) fn host_triple() -> Result<String, String> {
         .ok_or_else(|| "rustc -vV printed no host line".to_owned())
 }
 
+/// True on a hosted runner. A hosted run is started by hand to answer a
+/// question about GitHub's runner, so its test steps run every test and report
+/// every failure instead of stopping at the first. Stopping also hid a shard's
+/// timing: on run 47949765101 four shards stopped at their first failure, with
+/// most of their targets unrun.
+fn hosted() -> bool {
+    std::env::var_os("GITHUB_ACTIONS").is_some()
+}
+
 fn cargo_test(ctx: &Ctx, engine: &Path, args: &[String], threads_one: bool) -> Result<(), String> {
     let mut all: Vec<&str> = vec!["test", "--locked", "--workspace"];
+    if hosted() {
+        all.push("--no-fail-fast");
+    }
     all.extend(args.iter().map(String::as_str));
     if threads_one {
         all.extend(["--", "--test-threads=1"]);
@@ -829,6 +841,9 @@ fn cargo_nextest(ctx: &Ctx, engine: &Path, args: &[String]) -> Result<(), String
         .ok()
         .filter(|value| value.parse::<usize>().is_ok_and(|n| n > 0));
     let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
+    if hosted() {
+        all.push("--no-fail-fast");
+    }
     all.extend(args.iter().map(String::as_str));
     if let Some(threads) = &threads {
         all.extend(["--test-threads", threads]);
