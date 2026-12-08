@@ -3683,6 +3683,18 @@ impl ProtocolModel {
             .map(|n| n.label.as_str())
     }
 
+    /// The label `node` carries in the full graph when it is a tabular node:
+    /// `None` if the Protocol no longer produces or reads it as a table or
+    /// view.
+    #[must_use]
+    pub fn tabular_label_of(&self, node: &AssetId) -> Option<&str> {
+        self.graph_full
+            .nodes
+            .get(node)
+            .filter(|n| n.kind.is_tabular())
+            .map(|n| n.label.as_str())
+    }
+
     /// The columns of the table this Protocol produces, in the table's own
     /// order — empty for a Protocol with no profiled table behind it.
     #[must_use]

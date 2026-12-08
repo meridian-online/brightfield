@@ -170,6 +170,14 @@ impl Window {
             .map(|n| n.body.clone().unwrap_or_else(|| n.title.clone()))
             .collect()
     }
+
+    fn all_banners(&self) -> Vec<String> {
+        self.app
+            .notifications()
+            .iter()
+            .map(|n| format!("{:?} {}: {:?}", n.severity, n.title, n.body))
+            .collect()
+    }
 }
 
 fn spine_step_names(win: &Window) -> Vec<String> {
@@ -1234,6 +1242,222 @@ fn untrust_and_folder_gone_see_a_trusted_hand_written_protocol_with_no_table_hel
         !gone_path.exists(),
         "refusing Run must not recreate the removed folder"
     );
+}
+
+#[test]
+fn a_run_that_no_longer_makes_the_held_table_raises_a_banner() {
+    let (_held, _root) = isolate("run_no_longer_makes_held_table");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+    let original_manifest =
+        std::fs::read_to_string(dir.path().join("arcform.yaml")).expect("manifest reads");
+    let original_create = std::fs::read_to_string(dir.path().join("models/create_orders.sql"))
+        .expect("create_orders.sql reads");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(grid_rows(&win), Some(4));
+
+    // Change the Protocol so it creates `other_orders` instead of `orders`,
+    // without touching the old `orders` table in DuckDB.
+    std::fs::write(
+        dir.path().join("models/create_other.sql"),
+        "CREATE OR REPLACE TABLE other_orders AS SELECT 1 AS id;\n",
+    )
+    .expect("create_other.sql writes");
+    std::fs::write(
+        dir.path().join("arcform.yaml"),
+        "name: create_then_upsert\nengine: duckdb\nsteps:\n  - name: create_other\n    sql: models/create_other.sql\n",
+    )
+    .expect("arcform.yaml writes");
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+
+    let warning = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "The last run did not make orders")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a warning banner naming orders, got: {:?}",
+                win.all_banners()
+            )
+        });
+    assert_eq!(warning.severity, Severity::Warning);
+    assert!(
+        warning
+            .body
+            .as_deref()
+            .is_some_and(|b| b.contains("previous run")),
+        "banner body should note the grid shows earlier rows: {:?}",
+        warning.body
+    );
+    assert_eq!(grid_rows(&win), Some(4), "the grid keeps the earlier rows");
+
+    // A subsequent repaint must not clear the banner.
+    win.settle();
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "The last run did not make orders"),
+        "the banner stayed up across repaints"
+    );
+
+    // Keep `orders` in the Protocol's graph, but have the run drop it so the
+    // database no longer holds it (`take_run_table` returns `Ok(false)`).
+    std::fs::write(
+        dir.path().join("models/create_orders.sql"),
+        "CREATE OR REPLACE TABLE orders AS SELECT 1 AS id;\nDROP TABLE orders;\n",
+    )
+    .expect("create_orders.sql writes");
+    std::fs::write(
+        dir.path().join("arcform.yaml"),
+        "name: create_then_upsert\nengine: duckdb\nsteps:\n  - name: create_orders\n    sql: models/create_orders.sql\n",
+    )
+    .expect("arcform.yaml writes");
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+
+    let dropped_warning = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "The last run did not make orders")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a warning banner after dropping orders, got: {:?}",
+                win.all_banners()
+            )
+        });
+    assert_eq!(dropped_warning.severity, Severity::Warning);
+    assert_eq!(grid_rows(&win), Some(4));
+
+    // Restoring the Protocol so it makes `orders` again clears the banner and
+    // refreshes the grid.
+    std::fs::write(dir.path().join("models/create_orders.sql"), original_create)
+        .expect("create_orders.sql restores");
+    std::fs::write(dir.path().join("arcform.yaml"), original_manifest)
+        .expect("arcform.yaml restores");
+    let csv = dir.path().join("data/orders.csv");
+    let mut text = std::fs::read_to_string(&csv).expect("orders.csv reads");
+    text.push_str("105,Eli,12.75\n");
+    std::fs::write(&csv, text).expect("orders.csv writes");
+
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+    assert!(
+        win.app.notifications().is_empty(),
+        "a successful re-read must dismiss the banner: {:?}",
+        win.all_banners()
+    );
+    assert_eq!(grid_rows(&win), Some(5));
+}
+
+#[test]
+fn a_run_whose_held_table_cannot_be_read_again_raises_an_error_banner() {
+    let (_held, _root) = isolate("run_held_table_read_error");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(grid_rows(&win), Some(4));
+
+    // Turn `orders` into a view whose base table is dropped, so the run
+    // succeeds while copying `orders` back out of DuckDB fails with an error.
+    std::fs::write(
+        dir.path().join("models/create_orders.sql"),
+        "CREATE OR REPLACE TABLE scratch AS SELECT 1 AS id;\n\
+         DROP TABLE IF EXISTS orders;\n\
+         CREATE OR REPLACE VIEW orders AS SELECT * FROM scratch;\n\
+         DROP TABLE scratch;\n",
+    )
+    .expect("create_orders.sql writes");
+    std::fs::write(
+        dir.path().join("arcform.yaml"),
+        "name: create_then_upsert\nengine: duckdb\nsteps:\n  - name: create_orders\n    sql: models/create_orders.sql\n",
+    )
+    .expect("arcform.yaml writes");
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+
+    let err = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| n.title == "The rows of orders could not be read")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected an error banner for orders, got: {:?}",
+                win.all_banners()
+            )
+        });
+    assert_eq!(err.severity, Severity::Error);
+    let body = err.body.as_deref().unwrap_or("");
+    assert!(
+        body.contains("previous run") && body.contains("copying it"),
+        "expected previous-run note and DuckDB copy error in banner body, got: {body:?}"
+    );
+    assert_eq!(grid_rows(&win), Some(4), "the grid keeps the earlier rows");
+}
+
+#[test]
+fn a_run_leaves_the_held_document_alone_while_it_has_unsaved_work() {
+    let (_held, _root) = isolate("run_leaves_unsaved_held_document_alone");
+    let dir = ran_create_then_upsert();
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust create_then_upsert");
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    win.show_grid_of("orders");
+    assert_eq!(win.held_table().as_deref(), Some("orders"));
+    assert_eq!(grid_rows(&win), Some(4));
+
+    // Mark unsaved chart work on the held document, then change the Protocol
+    // so it no longer makes `orders` and run it.
+    win.app.chart_doc_mut().mark_draft_edited();
+    assert!(win.app.chart_doc().has_unsaved_work());
+    std::fs::write(
+        dir.path().join("models/create_other.sql"),
+        "CREATE OR REPLACE TABLE other_orders AS SELECT 1 AS id;\n",
+    )
+    .expect("create_other.sql writes");
+    std::fs::write(
+        dir.path().join("arcform.yaml"),
+        "name: create_then_upsert\nengine: duckdb\nsteps:\n  - name: create_other\n    sql: models/create_other.sql\n",
+    )
+    .expect("arcform.yaml writes");
+
+    let ctx = win.ctx.clone();
+    assert!(win.app.run_protocol(&ctx), "{:?}", win.error_banners());
+    wait_for_the_run(&mut win);
+
+    assert!(
+        win.app.notifications().is_empty(),
+        "unsaved work must skip the re-read without raising a banner: {:?}",
+        win.all_banners()
+    );
+    assert!(win.app.chart_doc().has_unsaved_work());
+    assert_eq!(grid_rows(&win), Some(4));
 }
 
 /// In the managed edition a Protocol with a `command:` step opens restricted

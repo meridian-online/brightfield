@@ -97,8 +97,9 @@ impl Drop for RunTableCopy {
     }
 }
 
-/// The banner that says a move could not read a node's rows.
-const MOVE_BANNER: &str = "move-to-node";
+/// The banner that says a move or post-run re-read could not read a node's
+/// rows.
+pub(super) const MOVE_BANNER: &str = "move-to-node";
 /// The banner that says the opened table's saved chart could not be read on
 /// the way back to it.
 const MOVE_CHART_BANNER: &str = "move-chart-unread";
@@ -180,7 +181,11 @@ impl MeridianApp {
         let Some(dir) = model.manifest_dir().map(std::path::Path::to_path_buf) else {
             return Ok(false);
         };
-        let label = model.label_of(node).unwrap_or(node).to_string();
+        let label = model
+            .tabular_label_of(node)
+            .or_else(|| model.label_of(node))
+            .unwrap_or(node)
+            .to_string();
         let copy = RunTableCopy::new()?;
         let rows =
             crate::node_rows::rows_from_run(&dir, std::slice::from_ref(&label), &copy.0, false)?;
@@ -230,6 +235,10 @@ impl MeridianApp {
     /// after a run of it landed, so the grid shows what that run made. Left
     /// as it is while the chart document holds work no file holds, or shows a
     /// saved chart or a draft, and while the window holds another node.
+    ///
+    /// When the rows cannot be read again, or the run no longer makes the
+    /// table, the grid keeps the previous run's rows and the move banner says
+    /// why they are out of date.
     pub(super) fn read_run_table_again(&mut self) {
         let model = &self.protocol.doc.model;
         if self.moved.is_some() || !model.source().is_some_and(|source| source.through_arc) {
@@ -242,14 +251,48 @@ impl MeridianApp {
         let Some(node) = model.table().cloned() else {
             return;
         };
+        let in_protocol = model.tabular_label_of(&node).is_some();
+        let label = model
+            .tabular_label_of(&node)
+            .or_else(|| model.source().map(|source| source.name.as_str()))
+            .unwrap_or(&node)
+            .to_string();
         let canvas = self.canvas_holds.clone();
-        match self.take_run_table(&node) {
+        let banner = NotificationId::new(MOVE_BANNER);
+        let outcome = if in_protocol {
+            self.take_run_table(&node)
+        } else {
+            Ok(false)
+        };
+        match outcome {
             Ok(true) => {
+                self.notifications.dismiss(banner);
                 self.canvas_holds = canvas;
                 self.settled_canvas = self.canvas_holds.clone();
             }
-            Ok(false) => {}
-            Err(e) => eprintln!("the rows of {node} could not be read again: {e}"),
+            Ok(false) => {
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Warning,
+                        format!("The last run did not make {label}"),
+                    )
+                    .body("The grid still shows the rows from the previous run."),
+                );
+            }
+            Err(e) => {
+                eprintln!("the rows of {node} could not be read again: {e}");
+                self.notifications.raise(
+                    Notification::new(
+                        banner,
+                        Severity::Error,
+                        format!("The rows of {label} could not be read"),
+                    )
+                    .body(format!(
+                        "The grid still shows the rows from the previous run. {e}"
+                    )),
+                );
+            }
         }
     }
 
@@ -578,7 +621,11 @@ impl MeridianApp {
         if !dir.join(arc::spec::MANIFEST_FILENAME).is_file() {
             return Ok(false);
         }
-        let label = model.label_of(node).unwrap_or(node).to_string();
+        let label = model
+            .tabular_label_of(node)
+            .or_else(|| model.label_of(node))
+            .unwrap_or(node)
+            .to_string();
         let confined = self.restricted.is_some() || self.held_untrusted().is_some();
         let landed = self.node_preview.take_landed(node);
         let mut rows = if let Some((ref landed_run, _)) = landed {
