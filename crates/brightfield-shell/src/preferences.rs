@@ -17,6 +17,12 @@ use brightfield_workbench::chrome;
 pub struct PreferencesSheet {
     /// The offer made when the Protocols folder was changed, until it is answered.
     pub offer: Option<MoveOffer>,
+    /// Whether the window has already asked `arc assets list` for disk usage
+    /// since this Preferences sheet opened.
+    pub assets_requested: bool,
+    /// Combined disk usage across Operator packs, Cached datasets, and visible
+    /// Runtime artefacts, once loaded.
+    pub assets_total_bytes: Option<u64>,
 }
 
 /// The offer, made once when the Protocols folder changes, to move what the old one holds.
@@ -58,6 +64,8 @@ pub enum PreferencesAction {
     OpenTelemetryDocs,
     /// Open the local plain-text usage log (`telemetry.log`).
     OpenTelemetryLog,
+    /// Open the Downloaded assets sheet.
+    OpenDownloadedAssets,
 }
 
 /// The button that asks macOS to make Brightfield the default app, on the first launch's question
@@ -212,6 +220,25 @@ pub fn body(
             action = Some(PreferencesAction::MakeDefault);
         }
     }
+    ui.add_space(gap);
+    ui.label(egui::RichText::new(crate::downloaded_assets::TITLE).strong());
+    let assets_summary = match sheet.assets_total_bytes {
+        Some(bytes) => format!(
+            "{} used across operator packs, cached datasets and runtime artefacts.",
+            crate::protocol::human_bytes(bytes)
+        ),
+        None => "Operator packs, cached datasets and runtime artefacts stored on this computer."
+            .to_string(),
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(assets_summary).color(chrome::colour(sem.text.secondary)));
+        if ui
+            .button(crate::downloaded_assets::PREFERENCES_MANAGE_LABEL)
+            .clicked()
+        {
+            action = Some(PreferencesAction::OpenDownloadedAssets);
+        }
+    });
     if let Some(pref) = telemetry {
         use crate::telemetry::ui::{
             equal_consent_button, CARD_BODY, DONT_SEND_LABEL, MANAGED_OFF_NOTE, OPEN_LOG_LABEL,

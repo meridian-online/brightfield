@@ -1522,6 +1522,15 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          so its scrim and width are the layer's; what it has is no baseline of its own",
     ),
     (
+        "bf-overlay-downloaded-assets",
+        "the Downloaded assets sheet, opened by `open-downloaded-assets` \
+         (unbound), Preferences Manage…, the app menu, the Download confirmation sheet, \
+         the missing-pack banner, or an active download in the title band. It has no \
+         dedicated keystroke for an OverlayCase to press. Its behaviour is \
+         downloaded_assets_sheet.rs's. It is shown through ModalLayer on the default \
+         rung, so its scrim and width are the layer's; what it has is no baseline of its own",
+    ),
+    (
         "bf-overlay-rename-chart",
         "the Rename chart name field, opened by ⇧F2. It opens only over a draft \
          or a saved chart or dashboard file of a Protocol folder, other than the \

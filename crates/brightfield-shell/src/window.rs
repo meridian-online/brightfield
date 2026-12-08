@@ -2628,6 +2628,9 @@ enum Overlay {
     /// pack this machine lacks: the packs the run would download, and Download & run or Cancel
     /// ([`crate::asset_confirm`]).
     AssetConfirm(crate::asset_confirm::AssetConfirmSheet),
+    /// The Downloaded assets sheet: Operator packs, Cached datasets, and Runtime
+    /// artefacts ([`crate::downloaded_assets`]).
+    DownloadedAssets(Box<crate::downloaded_assets::DownloadedAssetsSheet>),
 }
 
 /// Where the first launch's default-app question stands in this launch.
@@ -3209,6 +3212,10 @@ pub const DEFAULT_APP_BANNER: &str = "default-app";
 /// The `open-preferences` verb's longname: the registry's, spelled once here for the window's key
 /// and the palette.
 pub const OPEN_PREFERENCES: &str = "open-preferences";
+
+/// The `open-downloaded-assets` verb's longname: the registry's, spelled once here for the command
+/// palette and the window's `apply` intercept.
+pub const OPEN_DOWNLOADED_ASSETS: &str = "open-downloaded-assets";
 
 /// The banner that says the YAML editor's buffer was not saved, and why.
 const EDITOR_NOT_SAVED_BANNER: &str = "editor-not-saved";
@@ -4455,6 +4462,8 @@ pub struct MeridianApp {
     /// check found them: the canvas banner, drawn while the window holds that folder and no
     /// download for it is under way.
     missing_packs: Option<(PathBuf, Vec<crate::assets::PreflightPack>)>,
+    /// Heap-allocated Downloaded assets state (list/inspect/action jobs and sheet transfers).
+    assets_manager: Option<Box<downloaded_assets_state::AssetsManager>>,
     /// When the last run of each Protocol folder ended, for a folder whose last run ended without
     /// a record: refused before `arc` reached its steps, or not started. No record says it
     /// happened, so the window keeps it, for [`MeridianApp::last_run`] to say the run failed
@@ -5342,6 +5351,7 @@ impl MeridianApp {
             asset_runs: Vec::new(),
             asset_check: asset_gate::OpenCheck::default(),
             missing_packs: None,
+            assets_manager: None,
             unrecorded_failures: std::collections::BTreeMap::new(),
             run_clock: None,
             landing: None,
@@ -8974,6 +8984,10 @@ impl MeridianApp {
         if self.open_queue.take_preferences() {
             self.open_preferences();
         }
+        // The app menu's Downloaded Assets…, below Preferences….
+        if self.open_queue.take_downloaded_assets() {
+            self.open_downloaded_assets(&ctx);
+        }
         self.raise_default_app_question();
         self.poll_default_app();
         // Before anything is laid out: a fetch that finished since the last
@@ -8988,6 +9002,7 @@ impl MeridianApp {
         // A run held back for its packs, and the open's check of them, for the same reason: a
         // run they let go starts on this frame.
         self.poll_asset_runs(&ctx);
+        self.poll_downloaded_assets(&ctx);
         self.check_assets_on_open(&ctx);
         // A preview of a node no run reached, for the same reason.
         self.poll_node_preview(&ctx);
@@ -11410,12 +11425,19 @@ impl MeridianApp {
                         }
                         _ => None,
                     };
-                    let mut pressed = false;
+                    let mut banner_action = None;
                     canvas_band(&ctx, rect, |ui| {
-                        pressed = crate::asset_confirm::banner_ui(ui, &packs, refused.as_deref());
+                        banner_action =
+                            crate::asset_confirm::banner_ui(ui, &packs, refused.as_deref());
                     });
-                    if pressed {
-                        self.download_and_run(&ctx);
+                    match banner_action {
+                        Some(crate::asset_confirm::BannerAction::DownloadAndRun) => {
+                            self.download_and_run(&ctx);
+                        }
+                        Some(crate::asset_confirm::BannerAction::ManageAssets) => {
+                            self.open_downloaded_assets(&ctx);
+                        }
+                        None => {}
                     }
                 }
             }
@@ -11475,9 +11497,13 @@ impl MeridianApp {
             self.cancel_asset_download(&ctx);
         }
         if bar.activity {
-            let dispatch = self.dispatch_context();
-            self.open_ledger_on(LOG);
-            self.teach_for_verb(&ctx, "open-run-log", dispatch);
+            if matches!(self.activity(), Some(TitleActivity::Downloading { .. })) {
+                self.open_downloaded_assets(&ctx);
+            } else {
+                let dispatch = self.dispatch_context();
+                self.open_ledger_on(LOG);
+                self.teach_for_verb(&ctx, "open-run-log", dispatch);
+            }
         }
         if bar.home {
             self.leave(&ctx, Leaving::Home);
@@ -14802,6 +14828,9 @@ impl MeridianApp {
         let mut organise_apply = None;
         let mut default_app_answer = None;
         let mut asset_answer = None;
+        let mut downloaded_assets_action = None;
+        let mut downloaded_assets_inspect = None;
+        let mut preferences_needs_assets = false;
         let mut share_save: Option<(PathBuf, String)> = None;
         let mut share_bring_in: Option<(PathBuf, Vec<PathBuf>)> = None;
         let mut share_managed_datasets = false;
@@ -15101,6 +15130,10 @@ impl MeridianApp {
                 }
             }
             Overlay::Preferences(sheet) => {
+                if !sheet.assets_requested {
+                    sheet.assets_requested = true;
+                    preferences_needs_assets = true;
+                }
                 let folder = crate::protocols_dir::shown_now();
                 let overridden = protocols_dir_override();
                 trusted_folders = crate::trust::Store::current().folders();
@@ -15113,6 +15146,7 @@ impl MeridianApp {
                         has_log: self.telemetry.cached_has_log(),
                     }
                 });
+                sheet.assets_total_bytes = self.assets_summary_total_bytes();
                 let chrome = ModalChrome::new().title("Preferences").esc_hint("close");
                 let shown = ModalLayer::show(ctx, "bf-overlay-preferences", &chrome, |ui| {
                     crate::preferences::body(
@@ -15142,6 +15176,19 @@ impl MeridianApp {
                     .dismissed
                     .then_some(crate::asset_confirm::AssetConfirmAction::Cancel));
                 close = false;
+            }
+            Overlay::DownloadedAssets(sheet) => {
+                let active_transfers = self.all_active_asset_downloads();
+                let run_in_progress = self.run_outstanding() || self.asset_run_outstanding();
+                let (out, dismissed) = downloaded_assets_state::draw_downloaded_assets_overlay(
+                    ctx,
+                    sheet,
+                    &active_transfers,
+                    run_in_progress,
+                );
+                downloaded_assets_action = out.action;
+                downloaded_assets_inspect = out.inspect_opened;
+                close = dismissed;
             }
             Overlay::DefaultApp => {
                 // Enter is Make Brightfield the default, read before the card draws so no button
@@ -15294,52 +15341,17 @@ impl MeridianApp {
             Some(NewProtocolPlace::Other) => self.new_protocol_pick_requested = true,
             None => {}
         }
-        match preferences_action {
-            Some(crate::preferences::PreferencesAction::Choose) => {
-                self.preferences_pick_requested = true;
-            }
-            Some(crate::preferences::PreferencesAction::Move) => self.answer_move_offer(ctx, true),
-            Some(crate::preferences::PreferencesAction::Leave) => {
-                self.answer_move_offer(ctx, false);
-            }
-            Some(crate::preferences::PreferencesAction::Untrust(index)) => {
-                if let Some(folder) = trusted_folders.get(index) {
-                    self.untrust_folder(ctx, folder);
-                }
-            }
-            Some(crate::preferences::PreferencesAction::MakeDefault) => self.make_default_app(ctx),
-            Some(crate::preferences::PreferencesAction::EnableTelemetry) => {
-                if let Err(why) = self.telemetry.opt_in() {
-                    self.toasts.push(Toast::new(
-                        Severity::Warning,
-                        format!("Could not save usage setting: {why}"),
-                    ));
-                }
-                ctx.request_repaint();
-            }
-            Some(crate::preferences::PreferencesAction::DisableTelemetry) => {
-                let res = if self.telemetry.cached_consent_state()
-                    == crate::telemetry::ConsentState::Undecided
-                {
-                    self.telemetry.decline()
-                } else {
-                    self.telemetry.opt_out()
-                };
-                if let Err(why) = res {
-                    self.toasts.push(Toast::new(
-                        Severity::Warning,
-                        format!("Could not save usage setting: {why}"),
-                    ));
-                }
-                ctx.request_repaint();
-            }
-            Some(crate::preferences::PreferencesAction::OpenTelemetryDocs) => {
-                ctx.open_url(egui::OpenUrl::new_tab(crate::telemetry::TELEMETRY_DOCS_URL));
-            }
-            Some(crate::preferences::PreferencesAction::OpenTelemetryLog) => {
-                self.open_telemetry_log();
-            }
-            None => {}
+        if preferences_needs_assets {
+            self.maybe_refresh_assets_for_preferences(ctx);
+        }
+        if let Some(action) = preferences_action {
+            self.apply_preferences_action(ctx, action, &trusted_folders);
+        }
+        if let Some(pack_id) = downloaded_assets_inspect {
+            self.start_inspect_pack(ctx, &pack_id);
+        }
+        if let Some(action) = downloaded_assets_action {
+            self.perform_downloaded_assets_action(ctx, action);
         }
         if let Some(answer) = default_app_answer {
             self.answer_default_app(ctx, answer);
@@ -16894,6 +16906,7 @@ impl MeridianApp {
             Overlay::ShareProtocol(_) => "share-protocol",
             Overlay::ShareMenu(_) => "share-menu",
             Overlay::AssetConfirm(_) => "asset-confirm",
+            Overlay::DownloadedAssets(_) => "downloaded-assets",
         })
     }
 
@@ -17349,14 +17362,18 @@ impl MeridianApp {
                         let left = (gap_left + gap_right - width) / 2.0;
                         let drawn = title_activity_ui(ui, band, left, activity, true);
                         bar.download_cancel = drawn.cancel;
-                        let drawn = drawn.response.on_hover_text(ACTIVITY_CONTROL_NAME);
+                        let control_name = if matches!(activity, TitleActivity::Downloading { .. })
+                        {
+                            DOWNLOAD_ACTIVITY_CONTROL_NAME
+                        } else {
+                            ACTIVITY_CONTROL_NAME
+                        };
+                        let drawn = drawn.response.on_hover_text(control_name);
                         bar.activity_rect = Some(drawn.rect);
                         bar.activity = drawn.clicked() && !bar.download_cancel;
                         bar.activity_said = Some((activity.measured_as(), drawn.rect.width()));
-                        bar.controls.push(chrome::NamedControl::hovered(
-                            drawn.rect,
-                            ACTIVITY_CONTROL_NAME,
-                        ));
+                        bar.controls
+                            .push(chrome::NamedControl::hovered(drawn.rect, control_name));
                         stretch_ends = vec![
                             (lead_end + spacing::SPACE_2, drawn.rect.left()),
                             (drawn.rect.right(), stretch_end),
@@ -18121,6 +18138,10 @@ impl MeridianApp {
                 // open-preferences is the window's as Cmd+, is.
                 Request::Verb(verb) if verb.as_str() == OPEN_PREFERENCES => {
                     self.open_preferences();
+                }
+                // open-downloaded-assets opens the Downloaded assets sheet from either palette.
+                Request::Verb(verb) if verb.as_str() == OPEN_DOWNLOADED_ASSETS => {
+                    self.open_downloaded_assets(ctx);
                 }
                 Request::Verb(verb) if verb.as_str() == RENAME_PROTOCOL => {
                     self.open_place_field(PlaceField::Name);
@@ -21265,6 +21286,73 @@ impl MeridianApp {
             self.overlay = Some(Overlay::Preferences(
                 crate::preferences::PreferencesSheet::default(),
             ));
+        }
+    }
+
+    /// Perform one [`crate::preferences::PreferencesAction`] chosen in Preferences.
+    pub fn perform_preferences_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::preferences::PreferencesAction,
+    ) {
+        let trusted_folders = crate::trust::Store::current().folders();
+        self.apply_preferences_action(ctx, action, &trusted_folders);
+    }
+
+    fn apply_preferences_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::preferences::PreferencesAction,
+        trusted_folders: &[PathBuf],
+    ) {
+        match action {
+            crate::preferences::PreferencesAction::Choose => {
+                self.preferences_pick_requested = true;
+            }
+            crate::preferences::PreferencesAction::Move => self.answer_move_offer(ctx, true),
+            crate::preferences::PreferencesAction::Leave => {
+                self.answer_move_offer(ctx, false);
+            }
+            crate::preferences::PreferencesAction::Untrust(index) => {
+                if let Some(folder) = trusted_folders.get(index) {
+                    self.untrust_folder(ctx, folder);
+                }
+            }
+            crate::preferences::PreferencesAction::MakeDefault => self.make_default_app(ctx),
+            crate::preferences::PreferencesAction::EnableTelemetry => {
+                if let Err(why) = self.telemetry.opt_in() {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
+                }
+                ctx.request_repaint();
+            }
+            crate::preferences::PreferencesAction::DisableTelemetry => {
+                let res = if self.telemetry.cached_consent_state()
+                    == crate::telemetry::ConsentState::Undecided
+                {
+                    self.telemetry.decline()
+                } else {
+                    self.telemetry.opt_out()
+                };
+                if let Err(why) = res {
+                    self.toasts.push(Toast::new(
+                        Severity::Warning,
+                        format!("Could not save usage setting: {why}"),
+                    ));
+                }
+                ctx.request_repaint();
+            }
+            crate::preferences::PreferencesAction::OpenTelemetryDocs => {
+                ctx.open_url(egui::OpenUrl::new_tab(crate::telemetry::TELEMETRY_DOCS_URL));
+            }
+            crate::preferences::PreferencesAction::OpenTelemetryLog => {
+                self.open_telemetry_log();
+            }
+            crate::preferences::PreferencesAction::OpenDownloadedAssets => {
+                self.open_downloaded_assets(ctx);
+            }
         }
     }
 
@@ -24549,7 +24637,7 @@ impl MeridianApp {
     /// the Protocol has not run; `None` over a document Run cannot act on that has no run to tell
     /// of, as a chart spec is.
     fn activity(&self) -> Option<TitleActivity> {
-        if let Some(download) = self.asset_download() {
+        if let Some(download) = self.held_protocol_asset_download() {
             return Some(TitleActivity::Downloading {
                 label: download.label(),
                 percent: download.percent(),
@@ -24560,6 +24648,12 @@ impl MeridianApp {
                 step: progress.running,
                 done: progress.done,
                 total: progress.total,
+            });
+        }
+        if let Some(download) = self.sheet_transfer_progress() {
+            return Some(TitleActivity::Downloading {
+                label: download.label(),
+                percent: download.percent(),
             });
         }
         if let Some(last) = self.last_run() {
@@ -32448,6 +32542,9 @@ struct ActivityDrawn {
 /// on it does.
 pub const ACTIVITY_CONTROL_NAME: &str = "Open the run log";
 
+/// What the title band's activity area says under the pointer while a pack download is under way.
+pub const DOWNLOAD_ACTIVITY_CONTROL_NAME: &str = "Open Downloaded assets";
+
 /// The activity area's words before any run.
 pub const NOT_RUN_YET: &str = "Not run yet";
 
@@ -32558,6 +32655,7 @@ fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
 mod asset_gate;
 mod chart_choice;
 mod chart_rename_sheet;
+mod downloaded_assets_state;
 mod draft_chart;
 mod draft_save;
 mod node_move;
