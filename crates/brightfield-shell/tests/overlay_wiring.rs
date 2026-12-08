@@ -31,7 +31,7 @@ mod scenes;
 /// A window under test — see `front_door.rs` for why the context lives as
 /// long as the window.
 struct Window {
-    app: MeridianApp,
+    app: Box<MeridianApp>,
     ctx: egui::Context,
     screen: egui::Rect,
     /// Every command the frames asked the platform to carry out, oldest first:
@@ -46,7 +46,11 @@ struct Window {
 impl Window {
     fn open(boot: Boot) -> Self {
         Self {
-            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
+            app: Box::new(MeridianApp::headless_with_layout(
+                boot,
+                default_layout(),
+                Mode::Light,
+            )),
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0)),
             commands: Vec::new(),
@@ -785,10 +789,12 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 .expect("the fixture writes");
                 let boot = Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens");
                 let mut win = Window {
-                    app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-                        .running_with(Some(brightfield_shell::run::Runner::at(env!(
-                            "CARGO_BIN_EXE_brightfield-shell"
-                        )))),
+                    app: Box::new(
+                        MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                            .running_with(Some(brightfield_shell::run::Runner::at(env!(
+                                "CARGO_BIN_EXE_brightfield-shell"
+                            )))),
+                    ),
                     ..Window::open(Boot::empty())
                 };
                 win.settle();
@@ -833,8 +839,10 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 boot.live = Some(live);
                 boot.spec_path = Some(path);
                 let mut win = Window {
-                    app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-                        .exporting_pictures_to(dir.clone()),
+                    app: Box::new(
+                        MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                            .exporting_pictures_to(dir.clone()),
+                    ),
                     ..Window::open(Boot::empty())
                 };
                 win.settle();
@@ -862,11 +870,13 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 .expect("the fixture writes");
                 let boot = Boot::data_file(csv.to_str().expect("utf-8")).expect("the file opens");
                 let mut win = Window {
-                    app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
-                        .running_with(Some(brightfield_shell::run::Runner::at(env!(
-                            "CARGO_BIN_EXE_brightfield-shell"
-                        ))))
-                        .exporting_files_to(exports.clone()),
+                    app: Box::new(
+                        MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light)
+                            .running_with(Some(brightfield_shell::run::Runner::at(env!(
+                                "CARGO_BIN_EXE_brightfield-shell"
+                            ))))
+                            .exporting_files_to(exports.clone()),
+                    ),
                     ..Window::open(Boot::empty())
                 };
                 win.settle();
@@ -953,14 +963,18 @@ fn every_chart_palette_candidate_actually_dispatches() {
                 std::fs::write(&csv, "station,reading\nnorth,12\nsouth,31\n")
                     .expect("the fixture writes");
                 let mut win = Window {
-                    app: MeridianApp::headless_with_layout(
-                        Boot::empty(),
-                        default_layout(),
-                        Mode::Light,
-                    )
-                    .running_with(Some(brightfield_shell::run::Runner::at(env!(
-                        "CARGO_BIN_EXE_brightfield-shell"
-                    )))),
+                    app: Box::new(
+                        MeridianApp::headless_with_layout(
+                            Boot::empty(),
+                            default_layout(),
+                            Mode::Light,
+                        )
+                        .running_with(Some(
+                            brightfield_shell::run::Runner::at(env!(
+                                "CARGO_BIN_EXE_brightfield-shell"
+                            )),
+                        )),
+                    ),
                     ..Window::open(Boot::empty())
                 };
                 win.settle();
@@ -1147,7 +1161,9 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "relate" => relate_brings_the_model_back,
         "next-place" | "prev-place" => place_walk_moves,
         "close-place" => close_place_closes,
-        "quick-open" | "new-protocol" | "open-preferences" => opens_its_overlay,
+        "quick-open" | "new-protocol" | "open-preferences" | "open-downloaded-assets" => {
+            opens_its_overlay
+        }
         "open" => open_raises_the_picker,
         "rename-protocol" => rename_opens_the_name_field,
         "untrust-protocol" => untrust_reopens_restricted,
@@ -1172,7 +1188,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        20,
+        21,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1305,6 +1321,7 @@ fn opens_its_overlay(verb: &str) {
     let mut win = scenes::data_file();
     let want = match verb {
         "open-preferences" => "preferences",
+        "open-downloaded-assets" => "downloaded-assets",
         other => other,
     };
     assert_eq!(

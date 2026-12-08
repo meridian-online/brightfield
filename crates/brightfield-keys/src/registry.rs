@@ -804,6 +804,21 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Open Preferences, where the Protocols folder is chosen",
             scores: Some(Scores { frequency: 1, mnemonic: 3, convention: 5, motor_note: "cmd-, = preferences (universal Mac convention); global" }),
         },
+        // Downloaded assets: manage machine-level operator packs, cached datasets and runtime
+        // artefacts. Unbound; reached from the command palettes, Preferences and the app menu.
+        VerbEntry {
+            longname: "open-downloaded-assets",
+            label: "Downloaded assets",
+            needs: &[],
+            tier: CommandTier::View,
+            binding_specs: Vec::new(),
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::RuntimeDispatch,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Manage downloaded assets: operator packs, cached datasets and runtime artefacts",
+            scores: None,
+        },
         // Quit, asking the close question first over a draft. Global, as Cmd+Q is in every Mac
         // app. On the Mac the app menu's Quit item takes the chord before the window does and
         // reaches the window's same handler; the binding is the route where no menu takes it.
@@ -2863,6 +2878,7 @@ mod tests {
             "open",
             "new-protocol",
             "open-preferences",
+            "open-downloaded-assets",
             "quit",
             "toggle-presentation",
             "save-spec",

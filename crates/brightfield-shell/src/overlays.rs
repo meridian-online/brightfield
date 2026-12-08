@@ -149,6 +149,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     crate::window::RENAME_PROTOCOL,
     crate::window::UNTRUST_PROTOCOL,
     crate::window::OPEN_PREFERENCES,
+    crate::window::OPEN_DOWNLOADED_ASSETS,
     crate::window::QUIT,
 ];
 

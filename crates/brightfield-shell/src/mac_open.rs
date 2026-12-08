@@ -19,9 +19,10 @@
 //! draft. The quit event's handler is replaced with one that asks the window to quit on its queue
 //! ([`OpenQueue::ask_quit`]), and so is the menu item's action once the menu exists
 //! ([`route_menu_quit`]). The window then asks, and closes itself once answered, which ends the
-//! app as closing its one window always has. The same call adds Preferences… on Cmd+, to the app
-//! menu, which asks the window to open Preferences on its queue
-//! ([`OpenQueue::ask_preferences`]).
+//! app as closing its one window always has. The same call adds Preferences… on Cmd+, and
+//! Downloaded Assets… below it to the app menu, which ask the window to open Preferences or
+//! Downloaded assets on its queue ([`OpenQueue::ask_preferences`],
+//! [`OpenQueue::ask_downloaded_assets`]).
 //!
 //! **Becoming the default app comes here too**, since it is the crate's other Objective-C call:
 //! [`ask_default_app`] asks the workspace to make the app the default for a content type, which
@@ -129,6 +130,12 @@ define_class!(
         #[unsafe(method(preferencesFromMenu:))]
         fn preferences_from_menu(&self, _sender: Option<&AnyObject>) {
             self.ivars().queue.ask_preferences();
+            (self.ivars().wake)();
+        }
+
+        #[unsafe(method(downloadedAssetsFromMenu:))]
+        fn downloaded_assets_from_menu(&self, _sender: Option<&AnyObject>) {
+            self.ivars().queue.ask_downloaded_assets();
             (self.ivars().wake)();
         }
 
@@ -313,15 +320,19 @@ pub fn route_menu_quit(
     // inserted, and the handler is kept for the life of the process below.
     unsafe {
         let entries: isize = msg_send![&*app_menu, numberOfItems];
-        let mut present = false;
+        let mut prefs_index: Option<isize> = None;
+        let mut assets_present = false;
         for j in 0..entries {
             let entry: Option<Retained<AnyObject>> = msg_send![&*app_menu, itemAtIndex: j];
             if let Some(entry) = entry {
                 let action: Option<Sel> = msg_send![&*entry, action];
-                present |= action == Some(sel!(preferencesFromMenu:));
+                if action == Some(sel!(preferencesFromMenu:)) {
+                    prefs_index = Some(j);
+                }
+                assets_present |= action == Some(sel!(downloadedAssetsFromMenu:));
             }
         }
-        if !present {
+        if prefs_index.is_none() {
             let title = NSString::from_str("Preferences\u{2026}");
             let key = NSString::from_str(",");
             let preferences: Option<Retained<AnyObject>> = msg_send![class!(NSMenuItem), new];
@@ -336,7 +347,24 @@ pub fn route_menu_quit(
                     msg_send![class!(NSMenuItem), separatorItem];
                 if let Some(separator) = separator {
                     let () = msg_send![&*app_menu, insertItem: &*separator, atIndex: at];
+                    prefs_index = Some(at + 1);
+                } else {
+                    prefs_index = Some(at);
                 }
+            }
+        }
+        if !assets_present {
+            let title = NSString::from_str("Downloaded Assets\u{2026}");
+            let key = NSString::from_str("");
+            let downloaded_assets: Option<Retained<AnyObject>> = msg_send![class!(NSMenuItem), new];
+            if let Some(downloaded_assets) = downloaded_assets {
+                let () = msg_send![&*downloaded_assets, setTitle: &*title];
+                let () = msg_send![&*downloaded_assets, setAction: sel!(downloadedAssetsFromMenu:)];
+                let () = msg_send![&*downloaded_assets, setKeyEquivalent: &*key];
+                let () = msg_send![&*downloaded_assets, setTarget: &*handler];
+                let count: isize = msg_send![&*app_menu, numberOfItems];
+                let at = prefs_index.map_or(count.min(1), |idx| (idx + 1).min(count));
+                let () = msg_send![&*app_menu, insertItem: &*downloaded_assets, atIndex: at];
             }
         }
     }
@@ -874,6 +902,20 @@ mod tests {
         let reply = NSAppleEventDescriptor::nullDescriptor();
         let () = unsafe { msg_send![&*handler, handleGetURL: &*event, withReplyEvent: &*reply] };
         assert_eq!(queue.drain(), vec![OpenRequest::Link(link.to_string())]);
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn downloaded_assets_menu_action_asks_the_window_to_open_downloaded_assets() {
+        let queue = OpenQueue::default();
+        let (woken, wake) = counter();
+        let handler = handler_for_test(queue.clone(), wake);
+        let no_sender: Option<&AnyObject> = None;
+        let () = unsafe { msg_send![&*handler, downloadedAssetsFromMenu: no_sender] };
+        assert!(
+            queue.take_downloaded_assets(),
+            "Downloaded Assets… reached the queue"
+        );
         assert_eq!(woken.load(Ordering::SeqCst), 1);
     }
 

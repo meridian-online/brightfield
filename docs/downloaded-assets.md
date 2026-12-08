@@ -1,6 +1,6 @@
 # Downloaded assets
 
-Some operators read data too large to ship in the app: model weights, tokenisers, address tables, boundary data. arc keeps these as asset packs in a machine-level store and downloads each one once, verified by SHA-256, for every Protocol that needs it. Brightfield never lets arc download during a run. It checks a Protocol's packs before handing the run over, so the window can show a download and ask before a large one. Read this before changing how a Run starts, the canvas banner over a Protocol that needs a pack, the Download confirmation sheet, or the title band's download progress.
+Some operators read data too large to ship in the app: model weights, tokenisers, address tables, boundary data. arc keeps these as asset packs in a machine-level store and downloads each one once, verified by SHA-256, for every Protocol that needs it. Brightfield never lets arc download during a run. It checks a Protocol's packs before handing the run over, so the window can show a download and ask before a large one, and surfaces the machine's store in the Downloaded assets sheet. Read this before changing how a Run starts, the canvas banner over a Protocol that needs a pack, the Download confirmation sheet, the Downloaded assets sheet, or the title band's download progress.
 
 ## Who downloads
 
@@ -30,6 +30,24 @@ When the window shows a Protocol with an operator step, it runs the same preflig
 
 The folder checked is the one the window shows, including a hand-written Protocol opened with no table held. The window cannot run that Protocol, but the band can still say what it needs. The band shares the restricted band's layer at the canvas top, since the two never show together (a restricted Protocol's packs are not checked). The band's Download & run is offered on the terms Run is, greyed with Run's sentence wherever Run cannot act.
 
+## The Downloaded assets sheet
+
+The Downloaded assets sheet (`crates/brightfield-shell/src/downloaded_assets.rs`, window state in `crates/brightfield-shell/src/window/downloaded_assets_state.rs`) manages the machine's local store across three categories without mutating any open `arcform.yaml`:
+
+- **Operator packs** (expanded by default, one row per catalogue pack): shows the pack's name, installed or download size, revision and freshness status, a primary Download / Update / Re-download button (or live inline progress with Cancel while transferring), and a `...` menu for Update, Inspect and Remove. Expanding Inspect shows the operators, licence, policy, per-revision SHA-256 digest and local path (with Reveal in Finder on macOS), and per-revision Remove buttons. Row-level Remove removes a single installed revision immediately and asks inline confirmation when more than one revision is installed.
+- **Cached datasets** (collapsed by default): aggregate file count and byte total with Expand and Clear (`cached-datasets`).
+- **Runtime artefacts** (collapsed by default): aggregate byte total with Expand showing the runtime stores and Clear on safe disposable categories (`working-dbs`). In the managed edition, `uv_cache` and `duckdb_extensions` rows are omitted from both the expanded list and the displayed totals.
+
+A transfer started from the sheet lives on `MeridianApp` rather than inside the modal overlay, so closing the sheet with Esc lets the download continue with title-band progress and Cancel.
+
+Five entry points open the sheet:
+
+1. **Preferences (`Cmd+,`)**: the Downloaded assets section shows combined disk usage and a **Manage…** button.
+2. **Command palette**: the `open-downloaded-assets` ("Downloaded assets") command.
+3. **macOS App menu**: `Brightfield › Downloaded Assets…` below `Preferences…`, queued through `OpenQueue::ask_downloaded_assets`.
+4. **Download confirmation sheet and missing-pack canvas banner**: the **Manage downloaded assets** button.
+5. **Title-band activity area**: clicking an active download progress indicator opens the Downloaded assets sheet instead of the run log.
+
 ## The managed edition
 
 A pack is data in the app's own container, never a program, so the managed edition downloads and runs a pack-reading operator as the full edition does. `beyond_edition::OPERATORS` lists such an operator with no outside program. The managed edition's store is inside its sandbox container (`assets::managed_assets_dir`, handed to arc as `ARCFORM_ASSETS_DIR`).
@@ -39,8 +57,9 @@ A pack is data in the app's own container, never a program, so the managed editi
 - **Only operator steps are preflighted.** An extra arc process before every run of a SQL Protocol would cost time and change nothing, since no other kind of step declares a pack.
 - **The open check bands only large packs.** A band offering to download something a Run downloads without asking would add a step for nothing.
 - **The banner's Download & run asks again.** It runs a fresh preflight rather than trusting the open's answer, since packs may have been downloaded or removed since.
-- **Not yet here:** the sheet does not name the packs' upstream hosts, since the preflight report carries none. The Manage downloaded assets link, and the activity area opening the Downloaded assets sheet while a download runs, arrive with that sheet. Until then a click on the activity area during a download opens the run log, as it does otherwise.
+- **Downloaded assets is a pure machine-store manager.** Updating or removing a pack in the sheet runs `arc assets` only and never edits an open Protocol's `arcform.yaml`.
+- **Not yet here:** the confirmation sheet does not name the packs' upstream hosts, since the preflight report carries none.
 
 ## Tests
 
-`crates/brightfield-shell/tests/assets_preflight_flow.rs` drives a headless window whose runner is the test binary, against a fixture catalogue served from `127.0.0.1`, through arc's test-only `pack_probe` operator. It covers the open's band with no sheet and no download, one sheet for two large packs chaining into the run, a small pack downloading with title-band progress and no sheet, and a Cancel leaving the Protocol unrun with the band back. `crates/brightfield-shell/tests/assets_bridge.rs` covers the bridge underneath, and `asset_confirm.rs`'s unit tests cover the sorting, the band's words and the progress.
+`crates/brightfield-shell/tests/assets_preflight_flow.rs` drives a headless window whose runner is the test binary, against a fixture catalogue served from `127.0.0.1`, through arc's test-only `pack_probe` operator. It covers the open's band with no sheet and no download, one sheet for two large packs chaining into the run, a small pack downloading with title-band progress and no sheet, and a Cancel leaving the Protocol unrun with the band back. `crates/brightfield-shell/tests/downloaded_assets_sheet.rs` covers the three-category sheet (expanded Operator packs and collapsed caches), Inspect details and multi-revision Remove confirmation, byte-identical `arcform.yaml` across updates and removals, and all five entry points. `crates/brightfield-shell/tests/assets_bridge.rs` covers the bridge underneath, and `asset_confirm.rs` and `downloaded_assets.rs` unit tests cover the sorting, edition filtering, copy and progress.

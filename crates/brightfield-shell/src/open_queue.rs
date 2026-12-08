@@ -227,6 +227,8 @@ pub struct OpenQueue {
     quit: Arc<AtomicBool>,
     /// Whether Preferences was asked for from the app menu since the window last looked.
     preferences: Arc<AtomicBool>,
+    /// Whether Downloaded Assets was asked for from the app menu since the window last looked.
+    downloaded_assets: Arc<AtomicBool>,
     /// Whether the app has finished launching, by which the files the launch was asked to open
     /// are on the queue: see [`Self::awaiting_launch`].
     launched: Arc<AtomicBool>,
@@ -244,6 +246,7 @@ impl Default for OpenQueue {
             requests: Arc::default(),
             quit: Arc::default(),
             preferences: Arc::default(),
+            downloaded_assets: Arc::default(),
             launched: Arc::new(AtomicBool::new(true)),
             verbs: Arc::default(),
             wake: Arc::default(),
@@ -355,6 +358,21 @@ impl OpenQueue {
     #[must_use]
     pub fn take_preferences(&self) -> bool {
         self.preferences.swap(false, Ordering::SeqCst)
+    }
+
+    /// Ask the window to open Downloaded assets on its next frame, as the app menu's
+    /// Downloaded Assets… does.
+    pub fn ask_downloaded_assets(&self) {
+        self.downloaded_assets.store(true, Ordering::SeqCst);
+        if let Some(ctx) = self.wake.get() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Whether Downloaded assets was asked for since the last take, clearing the ask.
+    #[must_use]
+    pub fn take_downloaded_assets(&self) -> bool {
+        self.downloaded_assets.swap(false, Ordering::SeqCst)
     }
 
     /// Ask the window to perform the command `longname` on its next frame, as a menu item

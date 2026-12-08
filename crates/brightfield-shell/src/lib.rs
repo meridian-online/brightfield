@@ -72,6 +72,8 @@
 //! - [`asset_confirm`]: what the window says and asks when a run needs a
 //!   downloaded asset pack: the canvas banner, the Download confirmation
 //!   sheet, and the title band's download progress.
+//! - [`downloaded_assets`]: the Downloaded assets sheet across
+//!   Operator packs, Cached datasets, and Runtime artefacts.
 //! - [`run`] — the ledger strip's Run control underneath: `arc` running that
 //!   Protocol in a child process of this binary, on a worker, and the run
 //!   records it leaves beside the spec, read back newest first.
@@ -137,6 +139,7 @@ pub mod default_app;
 pub mod devtools;
 pub mod discovery;
 pub mod door_tree;
+pub mod downloaded_assets;
 pub mod draft;
 pub mod edition;
 pub mod editor;

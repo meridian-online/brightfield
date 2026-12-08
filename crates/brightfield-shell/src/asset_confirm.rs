@@ -29,6 +29,10 @@ use crate::assets::{DownloadEvent, PreflightPack, PreflightReport};
 /// the canvas banner's.
 pub const DOWNLOAD_AND_RUN: &str = "Download & run";
 
+/// The button on the Download confirmation sheet and missing-pack canvas banner that opens the
+/// Downloaded assets sheet.
+pub const MANAGE_DOWNLOADED_ASSETS: &str = crate::downloaded_assets::MANAGE_LABEL;
+
 /// What the sheet says of the checks every downloaded file goes through.
 pub const SHA256_VERIFIED: &str = "SHA-256 verified";
 
@@ -85,8 +89,19 @@ impl AssetConfirmSheet {
 pub enum AssetConfirmAction {
     /// Download every listed pack, then run the Protocol.
     DownloadAndRun,
+    /// Open the Downloaded assets sheet instead of downloading now.
+    ManageAssets,
     /// Download nothing and leave the Protocol unrun.
     Cancel,
+}
+
+/// What the analyst clicked on the missing-pack canvas banner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerAction {
+    /// Start a Run (which opens the Download confirmation sheet).
+    DownloadAndRun,
+    /// Open the Downloaded assets sheet.
+    ManageAssets,
 }
 
 /// What a run needs done about packs before it is handed to `arc`.
@@ -239,7 +254,7 @@ pub fn body(ui: &mut egui::Ui, sheet: &AssetConfirmSheet) -> Option<AssetConfirm
         );
     }
     ui.add_space(gap);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut run =
             meridian_egui::Button::new(DOWNLOAD_AND_RUN).weight(meridian_egui::Weight::Primary);
         if !sheet.fits() {
@@ -251,15 +266,27 @@ pub fn body(ui: &mut egui::Ui, sheet: &AssetConfirmSheet) -> Option<AssetConfirm
         if meridian_egui::button(ui, meridian_egui::Button::new("Cancel")).clicked {
             action = Some(AssetConfirmAction::Cancel);
         }
+        if meridian_egui::button(
+            ui,
+            meridian_egui::Button::new(MANAGE_DOWNLOADED_ASSETS)
+                .weight(meridian_egui::Weight::Quiet),
+        )
+        .clicked
+        {
+            action = Some(AssetConfirmAction::ManageAssets);
+        }
     });
     action
 }
 
 /// Draw the calm band's contents over the canvas of a Protocol that needs the large `packs` it
-/// does not have: what it needs, and Download & run, greyed with `refused` where Run cannot act
-/// on the Protocol. The window places it at the canvas's top. Answers whether Download & run was
-/// pressed.
-pub fn banner_ui(ui: &mut egui::Ui, packs: &[PreflightPack], refused: Option<&str>) -> bool {
+/// does not have: what it needs, Download & run (greyed with `refused` where Run cannot act on
+/// the Protocol), and Manage downloaded assets. The window places it at the canvas's top.
+pub fn banner_ui(
+    ui: &mut egui::Ui,
+    packs: &[PreflightPack],
+    refused: Option<&str>,
+) -> Option<BannerAction> {
     let sem = meridian_design::semantic(ui.visuals().dark_mode);
     ui.label(egui::RichText::new(banner_headline(packs)).strong());
     ui.label(
@@ -269,21 +296,36 @@ pub fn banner_ui(ui: &mut egui::Ui, packs: &[PreflightPack], refused: Option<&st
         )
         .color(chrome::colour(sem.text.secondary)),
     );
-    let mut button = meridian_egui::Button::new(DOWNLOAD_AND_RUN);
-    if let Some(reason) = refused {
-        button = button.unavailable(reason);
-    }
-    let drawn = meridian_egui::button(ui, button);
-    if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, refused) {
-        let _ = meridian_egui::Popover::show_reason(
-            ui.ctx(),
-            "missing-packs-run-reason",
-            anchor,
-            reason,
-            None,
-        );
-    }
-    drawn.clicked
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        let mut button = meridian_egui::Button::new(DOWNLOAD_AND_RUN);
+        if let Some(reason) = refused {
+            button = button.unavailable(reason);
+        }
+        let drawn = meridian_egui::button(ui, button);
+        if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, refused) {
+            let _ = meridian_egui::Popover::show_reason(
+                ui.ctx(),
+                "missing-packs-run-reason",
+                anchor,
+                reason,
+                None,
+            );
+        }
+        if drawn.clicked {
+            action = Some(BannerAction::DownloadAndRun);
+        }
+        if meridian_egui::button(
+            ui,
+            meridian_egui::Button::new(MANAGE_DOWNLOADED_ASSETS)
+                .weight(meridian_egui::Weight::Quiet),
+        )
+        .clicked
+        {
+            action = Some(BannerAction::ManageAssets);
+        }
+    });
+    action
 }
 
 /// Which part of a pack's download is under way.

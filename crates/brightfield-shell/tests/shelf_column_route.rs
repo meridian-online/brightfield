@@ -90,7 +90,7 @@ const STILL_FRAMES: usize = 12;
 
 /// One headless window over a data file.
 struct Window {
-    app: MeridianApp,
+    app: Box<MeridianApp>,
     ctx: egui::Context,
     screen: egui::Rect,
     /// The text the frame before drew.
@@ -102,7 +102,11 @@ struct Window {
 impl Window {
     fn over(boot: Boot) -> Self {
         let mut win = Self {
-            app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
+            app: Box::new(MeridianApp::headless_with_layout(
+                boot,
+                default_layout(),
+                Mode::Light,
+            )),
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             texts: Vec::new(),
@@ -166,7 +170,7 @@ impl Window {
                 "CARGO_BIN_EXE_brightfield-shell"
             ))));
         let mut win = Self {
-            app,
+            app: Box::new(app),
             ctx: egui::Context::default(),
             screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
             texts: Vec::new(),
@@ -1307,6 +1311,14 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     at.confirm_leaving(verb),
                     Some("preferences"),
                     "{verb} opened no Preferences sheet"
+                );
+            }
+            "open-downloaded-assets" => {
+                let mut at = Window::crosswalk();
+                assert_eq!(
+                    at.confirm_leaving(verb),
+                    Some("downloaded-assets"),
+                    "{verb} opened no Downloaded assets sheet"
                 );
             }
             "share-protocol" => {

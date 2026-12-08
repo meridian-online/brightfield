@@ -258,6 +258,9 @@ impl MeridianApp {
                 match ended {
                     AssetTransferUpdate::Finished => {
                         self.forget_missing_packs(&gated.dir);
+                        if matches!(self.overlay, Some(Overlay::DownloadedAssets(_))) {
+                            self.refresh_downloaded_assets(ctx);
+                        }
                         self.launch_run(ctx, gated.dir, gated.protocol, gated.kind);
                     }
                     AssetTransferUpdate::Cancelled => {
@@ -342,6 +345,10 @@ impl MeridianApp {
             AssetConfirmAction::Cancel => {
                 self.asset_runs.remove(at);
             }
+            AssetConfirmAction::ManageAssets => {
+                self.asset_runs.remove(at);
+                self.open_downloaded_assets(ctx);
+            }
         }
     }
 
@@ -352,33 +359,52 @@ impl MeridianApp {
         self.run_protocol(ctx)
     }
 
-    /// Stop the download under way for the Protocol the window holds, leaving it unrun. The
-    /// transfer's worker reports the cancel on a later frame.
+    /// Stop the download under way for the Protocol the window holds, or a
+    /// sheet-initiated download shown in the title band, leaving any held
+    /// Protocol unrun. The transfer's worker reports the cancel on a later frame.
     pub fn cancel_asset_download(&mut self, ctx: &egui::Context) {
         let held = self.step_values_dir();
+        let mut cancelled_run = false;
         for gated in &mut self.asset_runs {
             if Some(&gated.dir) != held.as_ref() {
                 continue;
             }
             if let Stage::Downloading { transfer, .. } = &mut gated.stage {
                 transfer.cancel();
+                cancelled_run = true;
                 ctx.request_repaint();
             }
         }
+        if !cancelled_run && self.cancel_sheet_transfer() {
+            ctx.request_repaint();
+        }
     }
 
-    /// The download under way for the Protocol the window holds, as the title band says it;
-    /// `None` while no download is.
+    /// The download under way for the Protocol the window holds (or a
+    /// sheet-initiated pack transfer), as the title band says it; `None` while
+    /// no download is.
     #[must_use]
     pub fn asset_download(&self) -> Option<&DownloadProgress> {
-        let held = self.step_values_dir()?;
-        self.asset_runs
-            .iter()
-            .filter(|gated| gated.dir == held)
-            .find_map(|gated| match &gated.stage {
-                Stage::Downloading { progress, .. } => Some(progress),
-                _ => None,
-            })
+        if let Some(held) = self.step_values_dir() {
+            if let Some(progress) = self
+                .asset_runs
+                .iter()
+                .filter(|gated| gated.dir == held)
+                .find_map(|gated| match &gated.stage {
+                    Stage::Downloading { progress, .. } => Some(progress),
+                    _ => None,
+                })
+            {
+                return Some(progress);
+            }
+        }
+        self.sheet_transfer_progress()
+    }
+
+    /// Forget the cached open-Protocol pack check so the next frame re-checks
+    /// whether the canvas missing-pack banner should show or hide.
+    pub(super) fn invalidate_open_asset_check(&mut self) {
+        self.asset_check.done = None;
     }
 
     /// The Download confirmation sheet, while it is open — a test hook, like
