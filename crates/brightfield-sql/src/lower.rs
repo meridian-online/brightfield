@@ -684,8 +684,8 @@ impl MarkLower for DensityLowerer {
 /// maximum value (where `(v - lo)/(hi - lo) == 1` ⇒ `floor == bins`) into the top
 /// legitimate bucket instead of a phantom bucket centred half a bin past `hi`.
 fn equiwidth_bin_centre(table: &str, col: &str, bins: i64) -> String {
-    let lo = format!("(SELECT min(\"{col}\") FROM \"{table}\")");
-    let hi = format!("(SELECT max(\"{col}\") FROM \"{table}\")");
+    let lo = format!("(SELECT min(\"{col}\") FROM {})", quoted_name(table));
+    let hi = format!("(SELECT max(\"{col}\") FROM {})", quoted_name(table));
     let index = equiwidth_bin_index(&format!("\"{col}\""), &lo, &hi, bins);
     format!("CAST({lo} + ({index} + 0.5) * ({hi} - {lo}) / {bins} AS DOUBLE)")
 }
@@ -930,10 +930,22 @@ fn build_hexbin_plan(
     let extent_where = filter.map(|f| format!(" WHERE ({f})")).unwrap_or_default();
 
     // Raw-table extents as correlated scalar subqueries (density precedent).
-    let xmin = format!("(SELECT min(\"{x_col}\") FROM \"{table}\"{extent_where})");
-    let xmax = format!("(SELECT max(\"{x_col}\") FROM \"{table}\"{extent_where})");
-    let ymin = format!("(SELECT min(\"{y_col}\") FROM \"{table}\"{extent_where})");
-    let ymax = format!("(SELECT max(\"{y_col}\") FROM \"{table}\"{extent_where})");
+    let xmin = format!(
+        "(SELECT min(\"{x_col}\") FROM {}{extent_where})",
+        quoted_name(table)
+    );
+    let xmax = format!(
+        "(SELECT max(\"{x_col}\") FROM {}{extent_where})",
+        quoted_name(table)
+    );
+    let ymin = format!(
+        "(SELECT min(\"{y_col}\") FROM {}{extent_where})",
+        quoted_name(table)
+    );
+    let ymax = format!(
+        "(SELECT max(\"{y_col}\") FROM {}{extent_where})",
+        quoted_name(table)
+    );
 
     // Point → pixel space over the plot AREA. A DEGENERATE axis (constant value
     // / single row → span 0) maps every point to the plot MIDPOINT rather than
@@ -1521,9 +1533,10 @@ fn bin_spec_query(table: &str, value: &str, steps: i64, kind: ScaleType) -> Stri
          WHEN ceil(span / (s0 * 10)) <= {steps} THEN s0 * 10 ELSE s0 * 100 END AS s1 FROM (\
          SELECT lo, hi, span, pow(10, floor(ln(span) / {JS_LN10} + 0.5) - {level}) AS s0 FROM (\
          SELECT lo, hi, nullif(hi - lo, 0) AS span FROM (\
-         SELECT min({value}) AS lo, max({value}) AS hi FROM \"{table}\"{domain_filter}\
+         SELECT min({value}) AS lo, max({value}) AS hi FROM {table}{domain_filter}\
          ) AS _b0) AS _b1) AS _b2) AS _b3) AS _b4) AS _b5) AS _b6",
         value = bin_space_expr(value, kind),
+        table = quoted_name(table),
         domain_filter = match nonpositive_filter(value, kind).strip_prefix(" AND ") {
             Some(predicate) => format!(" WHERE {predicate}"),
             None => String::new(),

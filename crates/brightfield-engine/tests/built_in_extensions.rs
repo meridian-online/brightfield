@@ -50,7 +50,8 @@ fn built_in() -> LoadOptions {
 /// **A session whose extensions are built in refuses a source that installs
 /// an extension, updates them, or loads one that is not built in, with the
 /// edition's sentence; and a source that reads as a second statement, such as
-/// a `SET` that turns automatic install back on, after a query or in a name.**
+/// a `SET` that turns automatic install back on after a query. A source name
+/// holding the same text loads as one view under that name.**
 #[test]
 fn managed_refuses_install_and_load_of_anything_else() {
     for (sql, sentence) in [
@@ -124,15 +125,16 @@ fn managed_refuses_install_and_load_of_anything_else() {
             Ok(_) => panic!("{sql:?} loaded on a session whose extensions are built in"),
         }
     }
-    // A source name holding a quote reaches past the view it names.
+    // A source name holding a quote stays one identifier: its view loads, and
+    // the `SET` written in the name is part of the name and leaves automatic install off.
     let named = "data:\n  'a\" AS SELECT 1; SET autoinstall_known_extensions = true; CREATE VIEW \"b':\n    - { x: 1 }\nplot:\n  - mark: dot\n    data: { from: a }\n";
-    match load(named, &built_in()) {
-        Err(EngineError::ExtensionRefused { refusal, .. }) => {
-            assert_eq!(refusal, brightfield_engine::extensions::ONE_STATEMENT);
-        }
-        Err(other) => panic!("the quoted name failed, but not as refused: {other}"),
-        Ok(_) => panic!("a name carrying a SET loaded on a built-in session"),
-    }
+    let session = load(named, &built_in()).expect("a quoted name loads as one view");
+    assert_eq!(
+        session
+            .duckdb_setting("autoinstall_known_extensions")
+            .expect("the setting reads"),
+        "false"
+    );
 
     // One query, even one whose text mentions the words, loads.
     load(

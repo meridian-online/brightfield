@@ -17,7 +17,9 @@ use crate::ir::{
     AggregateCall, AggregateExpr, AggregateFunction, Predicate, QueryPlan, SampleRate,
     SelectionPredicate,
 };
-use crate::lower::{compile_selection, default_lowerers, find_lowerer, GeometryKey, LowerCtx};
+use crate::lower::{
+    compile_selection, default_lowerers, find_lowerer, quoted_name, GeometryKey, LowerCtx,
+};
 use crate::passes::apply_passes;
 use crate::render::render_query;
 use crate::source;
@@ -115,13 +117,13 @@ pub fn emit_sources(spec: &Spec, base_dir: Option<&Path>) -> Result<EmitOutput, 
             }
             DataSourceKind::Query(sql) => SourceDdl {
                 view_name: name.clone(),
-                sql: format!("CREATE OR REPLACE VIEW \"{}\" AS {}", name, sql),
+                sql: format!("CREATE OR REPLACE VIEW {} AS {}", quoted_name(name), sql),
                 source_kind: SourceKindTag::Query,
                 remote_location: None,
             },
             DataSourceKind::Shorthand(s) => SourceDdl {
                 view_name: name.clone(),
-                sql: format!("CREATE OR REPLACE VIEW \"{}\" AS {}", name, s),
+                sql: format!("CREATE OR REPLACE VIEW {} AS {}", quoted_name(name), s),
                 source_kind: SourceKindTag::Query,
                 remote_location: None,
             },
@@ -320,7 +322,7 @@ pub(crate) fn spec_value_to_sql_literal(val: &SpecValue) -> String {
         // aggregate call so the output is at least valid SQL rather than a
         // panic. `count` with no column becomes `count(*)`.
         SpecValue::Aggregate { func, column } => match column {
-            Some(col) => format!("{}(\"{}\")", func.wire_name(), col),
+            Some(col) => format!("{}({})", func.wire_name(), quoted_name(col)),
             None => format!("{}(*)", func.wire_name()),
         },
         // A positional bin reaching a kwarg/literal position is likewise
@@ -331,7 +333,7 @@ pub(crate) fn spec_value_to_sql_literal(val: &SpecValue) -> String {
         // A `sort:` reaching a kwarg/literal position is degenerate for the
         // same reason — it is a mark option consumed by `BarLowerer`, not a
         // value. Render the ordered column, which is the one identifier in it.
-        SpecValue::Sort { by, .. } => format!("\"{by}\""),
+        SpecValue::Sort { by, .. } => quoted_name(by),
     }
 }
 
