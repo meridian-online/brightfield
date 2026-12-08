@@ -15124,7 +15124,7 @@ impl MeridianApp {
                 close = false;
             }
             Overlay::DownloadedAssets(sheet) => {
-                let active_transfer = self.asset_download().cloned();
+                let active_transfer = self.any_active_asset_download().cloned();
                 let (out, dismissed) = downloaded_assets_state::draw_downloaded_assets_overlay(
                     ctx,
                     sheet,

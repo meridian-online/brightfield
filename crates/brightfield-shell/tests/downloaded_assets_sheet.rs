@@ -892,3 +892,144 @@ fn run_waits_for_active_sheet_download_without_duplicating_pull() {
         "Protocol ran cleanly once the sheet download landed"
     );
 }
+
+#[test]
+fn cancelling_sheet_download_drops_waiting_run_without_restarting_pull() {
+    // Under the default 100 MB auto-download threshold, so if Cancel failed to
+    // drop the waiting run it would immediately start a second pull unasked.
+    let bytes = vec![b'X'; 64 * 1024];
+    let server = Server::start(vec![("/cancel.bin".into(), bytes.clone(), true)]);
+    let catalogue = json!([pack_with_revisions(
+        "cancel",
+        "Cancel pack",
+        "rolling",
+        vec![revision(
+            server.url("/cancel.bin"),
+            "2026-01",
+            "2026-01-01",
+            &bytes
+        )],
+    )]);
+    let manifest = "name: packs\nengine: duckdb\nsteps:\n  - name: probe\n    op: pack_probe@1\n    with:\n      packs: [cancel]\n      out: build/probe.tsv\n  - name: tally\n    sql: models/tally.sql\n";
+    let fixture = Fixture::new(&catalogue, manifest, None);
+    let mut win = Window::open(&fixture);
+    win.until("open pack check", |app| !app.asset_work_pending());
+
+    // Start a sheet download, close the sheet, press Run while downloading, then Cancel.
+    win.app.open_downloaded_assets(&win.ctx);
+    win.until("summary loaded", |app| {
+        app.downloaded_assets_sheet()
+            .is_some_and(|s| s.summary.is_some() && !s.loading)
+    });
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::Download("cancel".into()),
+    );
+    win.until("sheet download started", |app| {
+        app.asset_download().is_some_and(|d| d.downloaded > 0)
+    });
+    win.escape();
+
+    assert!(win.app.run_protocol(&win.ctx));
+    win.frame();
+    win.app.cancel_asset_download(&win.ctx);
+    win.until("cancel settles", |app| {
+        app.asset_download().is_none()
+            && !app.asset_work_pending()
+            && !app.downloaded_assets_work_pending()
+            && !app.run_outstanding()
+    });
+
+    assert_eq!(
+        server.requests(),
+        1,
+        "cancelling the sheet download must not let the waiting run start a second pull"
+    );
+    assert!(
+        !fixture.proto.join("build/probe.tsv").exists(),
+        "Protocol must stay unrun after Cancel"
+    );
+}
+
+#[test]
+fn sheet_sees_in_flight_run_download_after_switching_protocols() {
+    let bytes = vec![b'M'; 64 * 1024];
+    let server = Server::start(vec![("/moved.bin".into(), bytes.clone(), true)]);
+    let catalogue = json!([pack_with_revisions(
+        "moved",
+        "Moved pack",
+        "rolling",
+        vec![revision(
+            server.url("/moved.bin"),
+            "2026-01",
+            "2026-01-01",
+            &bytes
+        )],
+    )]);
+    let manifest = "name: packs\nengine: duckdb\nsteps:\n  - name: probe\n    op: pack_probe@1\n    with:\n      packs: [moved]\n      out: build/probe.tsv\n  - name: tally\n    sql: models/tally.sql\n";
+    let fixture = Fixture::new(&catalogue, manifest, None);
+
+    // A second trusted Protocol with no operator steps.
+    let other = fixture.proto.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("arcform.yaml"),
+        "name: other\nengine: duckdb\nsteps:\n  - name: tally\n    sql: models/tally.sql\n",
+    )
+    .unwrap();
+    for (path, text) in PROTOCOL_FILES {
+        let file = other.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    brightfield_shell::trust::Store::current()
+        .trust(&other)
+        .unwrap();
+
+    let mut win = Window::open(&fixture);
+    win.until("open pack check", |app| !app.asset_work_pending());
+
+    // Start Run on Protocol A (auto-downloads `moved`), then switch to Protocol B.
+    assert!(win.app.run_protocol(&win.ctx));
+    win.until("run download started", |app| {
+        app.asset_download().is_some_and(|d| d.downloaded > 0)
+    });
+    win.app
+        .open_protocol_path(&win.ctx, &other.to_string_lossy());
+    win.until("switched to Protocol B", |app| {
+        app.held_protocol_dir().as_deref() == Some(other.as_path())
+    });
+
+    // Open Downloaded assets while Protocol A's download is still in flight:
+    // the sheet must show Cancel/inline progress and refuse a duplicate Download.
+    win.app.open_downloaded_assets(&win.ctx);
+    win.until("summary loaded over Protocol B", |app| {
+        app.downloaded_assets_sheet()
+            .is_some_and(|s| s.summary.is_some() && !s.loading)
+    });
+    win.frame();
+    assert!(
+        win.shows("Downloading") && win.shows("Cancel"),
+        "sheet shows the in-flight download even after switching Protocols; drew: {:?}",
+        win.frame_text
+    );
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::Download("moved".into()),
+    );
+    win.frame();
+    assert_eq!(
+        server.requests(),
+        1,
+        "sheet must not start a duplicate pull for a pack already downloading in another Protocol"
+    );
+
+    // Cancel Protocol A's transfer through the sheet's CancelTransfer action.
+    win.app.perform_downloaded_assets_action(
+        &win.ctx,
+        DownloadedAssetsAction::CancelTransfer("moved".into()),
+    );
+    win.until("background run download cancelled", |app| {
+        !app.asset_work_pending() && !app.run_outstanding()
+    });
+}

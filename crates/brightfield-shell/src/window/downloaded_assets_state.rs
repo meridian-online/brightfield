@@ -260,6 +260,9 @@ impl MeridianApp {
                 self.start_sheet_transfer(ctx, &pack_id, true);
             }
             DownloadedAssetsAction::RemovePack(pack_id) => {
+                if self.is_pack_downloading(&pack_id) {
+                    return;
+                }
                 self.start_asset_action_job(
                     ctx,
                     format!("Removing {pack_id}\u{2026}"),
@@ -267,6 +270,9 @@ impl MeridianApp {
                 );
             }
             DownloadedAssetsAction::RemoveRevision { pack_id, rev } => {
+                if self.is_pack_downloading(&pack_id) {
+                    return;
+                }
                 let target = format!("{pack_id}@{rev}");
                 self.start_asset_action_job(
                     ctx,
@@ -284,8 +290,13 @@ impl MeridianApp {
         }
     }
 
+    fn is_pack_downloading(&self, pack_id: &str) -> bool {
+        self.any_active_asset_download()
+            .is_some_and(|p| p.pack_id == pack_id || p.packs.iter().any(|(id, _)| id == pack_id))
+    }
+
     fn start_sheet_transfer(&mut self, ctx: &egui::Context, pack_id: &str, update: bool) {
-        if self.asset_download().is_some() {
+        if self.any_active_asset_download().is_some() {
             return;
         }
         let Some(runner) = self.runner.clone() else {
@@ -517,6 +528,7 @@ impl MeridianApp {
                     }
                 }
                 AssetTransferUpdate::Cancelled => {
+                    self.drop_runs_waiting_for_sheet_transfer();
                     self.refresh_downloaded_assets(ctx);
                 }
                 AssetTransferUpdate::Failed(why) => {

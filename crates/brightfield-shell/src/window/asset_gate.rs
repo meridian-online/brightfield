@@ -431,6 +431,34 @@ impl MeridianApp {
         self.sheet_transfer_progress()
     }
 
+    /// Any pack download currently in flight across the whole window — a held
+    /// run's download for the current or any other Protocol, or a transfer
+    /// started from the Downloaded assets sheet. Used by the Downloaded assets
+    /// sheet so switching Protocols mid-download cannot spawn a duplicate pull.
+    #[must_use]
+    pub(super) fn any_active_asset_download(&self) -> Option<&DownloadProgress> {
+        if let Some(progress) = self.asset_download() {
+            return Some(progress);
+        }
+        self.asset_runs.iter().find_map(|gated| match &gated.stage {
+            Stage::Downloading { progress, .. } => Some(progress),
+            _ => None,
+        })
+    }
+
+    /// Drop any held runs waiting on a sheet download that the analyst just
+    /// cancelled, leaving those Protocols unrun and releasing waiting previews
+    /// (`cancelling_sheet_download_drops_waiting_run_without_restarting_pull`).
+    pub(super) fn drop_runs_waiting_for_sheet_transfer(&mut self) {
+        let before = self.asset_runs.len();
+        self.asset_runs
+            .retain(|gated| !matches!(gated.stage, Stage::WaitingForSheetTransfer));
+        if self.asset_runs.len() != before {
+            self.release_waiting_preview();
+            self.invalidate_open_asset_check();
+        }
+    }
+
     /// Forget the cached open-Protocol pack check so the next frame re-checks
     /// whether the canvas missing-pack banner should show or hide.
     pub(super) fn invalidate_open_asset_check(&mut self) {

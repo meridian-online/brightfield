@@ -9,8 +9,8 @@
 //!   and freshness status, a primary Download/Update action (or live inline
 //!   progress with Cancel), and a `...` menu for Update, Inspect and Remove.
 //!   Expanding Inspect reveals SHA-256 digests, licence, operators using it,
-//!   local path (with Reveal in Finder on macOS), and per-revision Remove when
-//!   several revisions are installed. Row-level Remove removes a single
+//!   local path (with Reveal in Finder on macOS), and a per-revision Remove
+//!   button for each installed revision. Row-level Remove removes a single
 //!   installed revision at once and asks confirmation when several revisions
 //!   would be deleted together.
 //! - **Cached datasets** (collapsed by default): aggregate file count and size
@@ -427,7 +427,8 @@ fn draw_operator_packs(
                             ui.close();
                         }
 
-                        let can_remove = !pack.installed_revisions.is_empty() && !busy;
+                        let can_remove =
+                            !pack.installed_revisions.is_empty() && !busy && !any_transfer;
                         if ui
                             .add_enabled(can_remove, egui::Button::new("Remove"))
                             .clicked()
@@ -515,7 +516,7 @@ fn draw_operator_packs(
             // Inline Inspect detail block.
             if sheet.inspected_pack.as_deref() == Some(pack.id.as_str()) {
                 ui.add_space(t.space[2]);
-                draw_inspect_detail(ui, pack, sheet, out);
+                draw_inspect_detail(ui, pack, sheet, pack_transfer.is_some(), out);
             }
         });
 
@@ -573,6 +574,7 @@ fn draw_inspect_detail(
     ui: &mut egui::Ui,
     pack: &OperatorPackSummary,
     sheet: &DownloadedAssetsSheet,
+    downloading_pack: bool,
     out: &mut SheetFrameOutput,
 ) {
     let t = ui.tokens();
@@ -661,15 +663,33 @@ fn draw_inspect_detail(
                 ui.label(egui::RichText::new(headline).small().strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut remove_btn = Button::new("Remove").weight(Weight::Quiet).dense();
-                    if busy {
-                        remove_btn =
-                            remove_btn.unavailable("Wait for the current action to finish.");
+                    let remove_unavailable = if downloading_pack {
+                        Some("Wait for the current download to finish.")
+                    } else if busy {
+                        Some("Wait for the current action to finish.")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = remove_unavailable {
+                        remove_btn = remove_btn.unavailable(reason);
                     }
-                    if button(ui, remove_btn).clicked {
+                    let drawn = button(ui, remove_btn);
+                    if drawn.clicked {
                         out.action = Some(DownloadedAssetsAction::RemoveRevision {
                             pack_id: pack.id.clone(),
                             rev: rev.rev.clone(),
                         });
+                    }
+                    if let (Some(anchor), Some(reason)) =
+                        (drawn.pointed_unavailable, remove_unavailable)
+                    {
+                        let _ = Popover::show_reason(
+                            ui.ctx(),
+                            format!("rev-remove-busy-{}-{}", pack.id, rev.rev),
+                            anchor,
+                            reason,
+                            None,
+                        );
                     }
                     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                     {
