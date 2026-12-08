@@ -249,12 +249,19 @@ arc_in() {
     echo "$status"
 }
 
-# row CASE EXIT RESULT [EXPECTED]: one tab-separated result row. A RESULT
-# that does not start with EXPECTED counts as a failure, and the probe exits 1.
+# row CASE EXIT RESULT EXPECTED [WANT]: one tab-separated result row. A RESULT
+# that does not start with EXPECTED, or an EXIT other than WANT (0, nonzero, or
+# - for no check), counts as a failure, and the probe exits 1.
 assets_failed=0
 row() {
+    local ok=1
+    case "$3" in "$4"*) ;; *) ok=0 ;; esac
+    case "${5:--}" in
+        0) [ "$2" = 0 ] || ok=0 ;;
+        nonzero) [ "$2" != 0 ] || ok=0 ;;
+    esac
     printf '%s\t%s\t%s\n' "$1" "$2" "$3"
-    case "$3" in "${4:-}"*) ;; *) assets_failed=$((assets_failed + 1)) ;; esac
+    [ "$ok" = 1 ] || assets_failed=$((assets_failed + 1))
 }
 
 # verified NAME: "ok" when NAME's `assets verify --json` report passed every
@@ -264,7 +271,8 @@ verified() {
     python3 -I -c 'import json,sys
 r,_=json.JSONDecoder().raw_decode(open(sys.argv[1]).read().lstrip())
 res=r.get("results") or []
-print("ok" if res and all(x["ok"] for x in res) else "refused: "+str(res[0].get("error") if res else r)[:140])' "$work/$1.out" 2>/dev/null || why "$1"
+bad=[x for x in res if not x["ok"]]
+print("no revisions verified" if not res else "ok" if not bad else "refused: "+str(bad[0].get("error"))[:140])' "$work/$1.out" 2>/dev/null || why "$1"
 }
 
 # A run row's result when the build has no pack_probe, the test-only operator
@@ -346,14 +354,17 @@ JSON
         if [ "$s" != 0 ] && [ ! -d "$store/packs/fixture" ] && grep -q 'needs fixture' "$work/assets-run-missing.out"; then
             out="refused, nothing downloaded: $(grep -m1 'needs fixture' "$work/assets-run-missing.out" | sed 's/^ *//')"
         else out="not refused: $(why assets-run-missing)"; fi
-        row run-missing "$s" "$out" refused
+        row run-missing "$s" "$out" refused nonzero
     fi
 
     s="$(arc_in assets-pull "$app" assets pull fixture --json)"
-    installed="$(find "$store/packs/fixture" -name data.bin -type f 2>/dev/null | head -1)"
+    installed=""
+    if [ -d "$store/packs/fixture" ]; then
+        installed="$(find "$store/packs/fixture" -name data.bin -type f 2>/dev/null | head -1 || true)"
+    fi
     if [ -n "$installed" ] && cmp -s "$installed" "$serve/data.bin"; then out="installed under ${installed#$assets_data/}"
     else out="not installed: $(why assets-pull)"; fi
-    row pull "$s" "$out" installed
+    row pull "$s" "$out" installed 0
 
     if xattr -p com.apple.metadata:com_apple_backup_excludeItem "$store" >/dev/null 2>&1; then
         out="set on ${store#$assets_data/}; tmutil: $(tmutil isexcluded "$store" 2>/dev/null | awk '{print $1}')"
@@ -362,7 +373,7 @@ JSON
 
     s="$(arc_in assets-verify "$app" assets verify fixture --json)"
     out="$(verified assets-verify)"
-    row verify "$s" "$out" ok
+    row verify "$s" "$out" ok 0
 
     s="$(arc_in assets-run "$app" run --no-download-assets)"
     if no_probe assets-run; then
@@ -370,7 +381,7 @@ JSON
     else
         if [ "$s" = 0 ] && grep -q "^fixture" "$assets_cwd/build/probe.tsv" 2>/dev/null; then out="ran; the step read the pack"
         else out="did not run: $(why assets-run)"; fi
-        row run-installed "$s" "$out" ran
+        row run-installed "$s" "$out" ran 0
     fi
 
     # The same length, one byte changed: only a re-hash notices.
@@ -382,12 +393,12 @@ with open(sys.argv[1], "r+b") as f:
     fi
     s="$(arc_in assets-verify-tampered "$app" assets verify fixture --json)"
     out="$(verified assets-verify-tampered)"
-    row verify-tampered "$s" "$out" refused
+    row verify-tampered "$s" "$out" refused nonzero
 
     s="$(arc_in assets-remove "$app" assets remove fixture --json)"
     if [ -z "$(find "$store/packs" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then out="packs/ empty"
     else out="left: $(ls "$store/packs")"; fi
-    row remove "$s" "$out" "packs/ empty"
+    row remove "$s" "$out" "packs/ empty" 0
 
     # The control: a store outside the container, which nothing granted.
     local outside="$work/outside-assets"
@@ -397,7 +408,7 @@ with open(sys.argv[1], "r+b") as f:
     if [ -e "$outside/packs/fixture" ]; then out="installed: the sandbox let it through"
     elif grep -q 'Operation not permitted' "$work/assets-outside.out"; then out="refused: store I/O at ${outside#$HOME/}: Operation not permitted"
     else out="not refused by the sandbox: $(why assets-outside)"; fi
-    row outside-container "$s" "$out" refused
+    row outside-container "$s" "$out" refused nonzero
     [ "$assets_failed" -eq 0 ] || { echo "$assets_failed row(s) did not come out as expected; their output is in $work/assets-*.out" >&2; exit 1; }
     # A release build, the Store package's included, cannot read a pack until a
     # shipped operator does: its run rows are not measured, and it says so.
