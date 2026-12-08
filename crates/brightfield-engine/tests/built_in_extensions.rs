@@ -126,7 +126,7 @@ fn managed_refuses_install_and_load_of_anything_else() {
         }
     }
     // A source name holding a quote stays one identifier: its view loads, and
-    // the `SET` written in the name is part of the name, never run.
+    // the `SET` written in the name is part of the name and leaves automatic install off.
     let named = "data:\n  'a\" AS SELECT 1; SET autoinstall_known_extensions = true; CREATE VIEW \"b':\n    - { x: 1 }\nplot:\n  - mark: dot\n    data: { from: a }\n";
     let session = load(named, &built_in()).expect("a quoted name loads as one view");
     assert_eq!(
