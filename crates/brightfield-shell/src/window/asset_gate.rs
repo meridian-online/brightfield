@@ -199,6 +199,7 @@ impl MeridianApp {
                             shown: false,
                         };
                         self.name_missing_packs(named.0, named.1);
+                        self.release_waiting_preview();
                     }
                 }
                 ctx.request_repaint();
@@ -260,6 +261,7 @@ impl MeridianApp {
                         self.launch_run(ctx, gated.dir, gated.protocol, gated.kind);
                     }
                     AssetTransferUpdate::Cancelled => {
+                        self.release_waiting_preview();
                         self.restore_missing_packs(gated.dir, large);
                     }
                     AssetTransferUpdate::Failed(why) => {
@@ -275,6 +277,7 @@ impl MeridianApp {
                         if held.as_deref() == Some(gated.dir.as_path()) {
                             self.note_run_not_started();
                         }
+                        self.release_waiting_preview();
                         self.restore_missing_packs(gated.dir, large);
                     }
                     AssetTransferUpdate::Event(_) => {}
@@ -539,6 +542,12 @@ impl MeridianApp {
         if self.step_values_dir().as_deref() == Some(dir.as_path()) {
             self.missing_packs = Some((dir, packs));
         }
+    }
+
+    /// Let go of a node preview that waits for a held run which stopped without running: no run
+    /// will land to ask for it again.
+    fn release_waiting_preview(&mut self) {
+        self.node_preview.stop_waiting();
     }
 
     /// Close the Download confirmation sheet when it asks about the Protocol in `dir`: its held

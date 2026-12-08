@@ -202,7 +202,7 @@ pub fn body(ui: &mut egui::Ui, sheet: &AssetConfirmSheet) -> Option<AssetConfirm
         for line in used_by(pack) {
             ui.label(egui::RichText::new(line).color(quiet));
         }
-        ui.add_space(gap / 2.0);
+        ui.add_space(ui.tokens().space[2]);
     }
     if sheet.packs.len() > 1 {
         ui.label(format!(
@@ -255,52 +255,35 @@ pub fn body(ui: &mut egui::Ui, sheet: &AssetConfirmSheet) -> Option<AssetConfirm
     action
 }
 
-/// Draw the calm band over the canvas of a Protocol that needs the large `packs` it does not
-/// have, centred at the canvas's top: what it needs, and Download & run, greyed with `refused`
-/// where Run cannot act on the Protocol. Answers whether Download & run was pressed.
-pub fn banner_ui(
-    ctx: &egui::Context,
-    canvas: egui::Rect,
-    packs: &[PreflightPack],
-    refused: Option<&str>,
-    dark: bool,
-) -> bool {
-    let sem = meridian_design::semantic(dark);
-    let gap = meridian_design::spacing::SECTION_GAP;
-    let mut pressed = false;
-    egui::Area::new(egui::Id::new("bf-missing-packs-band"))
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(canvas.center_top() + egui::vec2(0.0, gap))
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_max_width((canvas.width() - 2.0 * gap).max(240.0));
-                ui.label(egui::RichText::new(banner_headline(packs)).strong());
-                ui.label(
-                    egui::RichText::new(
-                        "Its steps read data this computer has not downloaded yet. Nothing \
-                         downloads until you say so.",
-                    )
-                    .color(chrome::colour(sem.text.secondary)),
-                );
-                let mut button = meridian_egui::Button::new(DOWNLOAD_AND_RUN);
-                if let Some(reason) = refused {
-                    button = button.unavailable(reason);
-                }
-                let drawn = meridian_egui::button(ui, button);
-                if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, refused) {
-                    let _ = meridian_egui::Popover::show_reason(
-                        ui.ctx(),
-                        "missing-packs-run-reason",
-                        anchor,
-                        reason,
-                        None,
-                    );
-                }
-                pressed = drawn.clicked;
-            });
-        });
-    pressed
+/// Draw the calm band's contents over the canvas of a Protocol that needs the large `packs` it
+/// does not have: what it needs, and Download & run, greyed with `refused` where Run cannot act
+/// on the Protocol. The window places it at the canvas's top. Answers whether Download & run was
+/// pressed.
+pub fn banner_ui(ui: &mut egui::Ui, packs: &[PreflightPack], refused: Option<&str>) -> bool {
+    let sem = meridian_design::semantic(ui.visuals().dark_mode);
+    ui.label(egui::RichText::new(banner_headline(packs)).strong());
+    ui.label(
+        egui::RichText::new(
+            "Its steps read data this computer has not downloaded yet. Nothing downloads until \
+             you say so.",
+        )
+        .color(chrome::colour(sem.text.secondary)),
+    );
+    let mut button = meridian_egui::Button::new(DOWNLOAD_AND_RUN);
+    if let Some(reason) = refused {
+        button = button.unavailable(reason);
+    }
+    let drawn = meridian_egui::button(ui, button);
+    if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, refused) {
+        let _ = meridian_egui::Popover::show_reason(
+            ui.ctx(),
+            "missing-packs-run-reason",
+            anchor,
+            reason,
+            None,
+        );
+    }
+    drawn.clicked
 }
 
 /// Which part of a pack's download is under way.

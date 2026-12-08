@@ -1512,6 +1512,16 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          are the layer's; what it has is no baseline of its own",
     ),
     (
+        "bf-overlay-asset-confirm",
+        "the Download confirmation sheet, raised by Run or the canvas band's \
+         Download & run over a trusted Protocol whose steps read a large \
+         downloaded pack the computer lacks. It opens only after arc's check of \
+         that Protocol's packs answers, while an OverlayCase presses a key over a \
+         booted chart or contract fixture with no Protocol folder behind it. Its \
+         behaviour is assets_preflight_flow.rs's. It is shown through ModalLayer, \
+         so its scrim and width are the layer's; what it has is no baseline of its own",
+    ),
+    (
         "bf-overlay-rename-chart",
         "the Rename chart name field, opened by ⇧F2. It opens only over a draft \
          or a saved chart or dashboard file of a Protocol folder, other than the \

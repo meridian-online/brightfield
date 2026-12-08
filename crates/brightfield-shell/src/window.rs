@@ -11391,13 +11391,11 @@ impl MeridianApp {
                         }
                         _ => None,
                     };
-                    if crate::asset_confirm::banner_ui(
-                        &ctx,
-                        rect,
-                        &packs,
-                        refused.as_deref(),
-                        self.mode.is_dark(),
-                    ) {
+                    let mut pressed = false;
+                    canvas_band(&ctx, rect, |ui| {
+                        pressed = crate::asset_confirm::banner_ui(ui, &packs, refused.as_deref());
+                    });
+                    if pressed {
                         self.download_and_run(&ctx);
                     }
                 }
@@ -31425,8 +31423,61 @@ fn restricted_band_ui(
     mode: Mode,
 ) -> Option<TrustScope> {
     let sem = semantic(mode.is_dark());
-    let gap = spacing::SECTION_GAP;
     let mut asked = None;
+    canvas_band(ctx, canvas, |ui| {
+        ui.label(egui::RichText::new(RESTRICTED_TITLE).strong());
+        ui.label(egui::RichText::new(restricted.said()).color(chrome::colour(sem.text.secondary)));
+        if !restricted.offers_trust() {
+            let get = if restricted
+                .beyond
+                .as_ref()
+                .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
+            {
+                "Get the newest Brightfield"
+            } else {
+                "Get the full edition"
+            };
+            ui.hyperlink_to(get, crate::edition::full_edition_url());
+            return;
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .button("Trust this Protocol")
+                .on_hover_text("Let its steps run, and its charts be worked with")
+                .clicked()
+            {
+                asked = Some(TrustScope::Protocol);
+            }
+            let folders = restricted.folders_above();
+            if !folders.is_empty() {
+                ui.menu_button("Trust a folder above it", |ui| {
+                    for folder in folders {
+                        if ui
+                            .button(folder.display().to_string())
+                            .on_hover_text(
+                                "Trust every Protocol in this folder, including ones \
+                                         added later",
+                            )
+                            .clicked()
+                        {
+                            asked = Some(TrustScope::Folder(folder));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        });
+    });
+    asked
+}
+
+/// Draw `add_contents` in the band anchored at the top of the canvas `canvas`, in egui's popup
+/// frame for the window's style: the restricted Protocol's band, and the band over a Protocol
+/// that needs a large downloaded pack it lacks ([`crate::asset_confirm::banner_ui`]). The two
+/// never show together, since a restricted Protocol's packs are not checked, so they share the
+/// one layer.
+fn canvas_band(ctx: &egui::Context, canvas: egui::Rect, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let gap = spacing::SECTION_GAP;
     egui::Area::new(egui::Id::new("bf-restricted-band"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
@@ -31434,54 +31485,9 @@ fn restricted_band_ui(
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width((canvas.width() - 2.0 * gap).max(240.0));
-                ui.label(egui::RichText::new(RESTRICTED_TITLE).strong());
-                ui.label(
-                    egui::RichText::new(restricted.said())
-                        .color(chrome::colour(sem.text.secondary)),
-                );
-                if !restricted.offers_trust() {
-                    let get = if restricted
-                        .beyond
-                        .as_ref()
-                        .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
-                    {
-                        "Get the newest Brightfield"
-                    } else {
-                        "Get the full edition"
-                    };
-                    ui.hyperlink_to(get, crate::edition::full_edition_url());
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Trust this Protocol")
-                        .on_hover_text("Let its steps run, and its charts be worked with")
-                        .clicked()
-                    {
-                        asked = Some(TrustScope::Protocol);
-                    }
-                    let folders = restricted.folders_above();
-                    if !folders.is_empty() {
-                        ui.menu_button("Trust a folder above it", |ui| {
-                            for folder in folders {
-                                if ui
-                                    .button(folder.display().to_string())
-                                    .on_hover_text(
-                                        "Trust every Protocol in this folder, including ones \
-                                         added later",
-                                    )
-                                    .clicked()
-                                {
-                                    asked = Some(TrustScope::Folder(folder));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                });
+                add_contents(ui);
             });
         });
-    asked
 }
 
 /// Where the title band drew the open Protocol's place on the last frame
