@@ -104,6 +104,16 @@ pub(super) enum DeferredRun {
 }
 
 impl NodePreview {
+    /// Stop a pane that waits for a run of its folder from reading as running, when that run
+    /// will not land: a run held for downloaded packs that stopped short. A preview of its own
+    /// under way keeps its pane. The node stays latched, so no preview starts a run that would
+    /// fail on the same missing pack, and its pane says it has no rows.
+    pub(super) fn stop_waiting(&mut self) {
+        if self.job.is_none() && matches!(&self.shown, Some((_, PreviewPane::Running))) {
+            self.shown = None;
+        }
+    }
+
     /// What the pane of `node` says, while the window previews it.
     pub(super) fn pane_of(&self, node: &AssetId) -> Option<&PreviewPane> {
         self.shown
@@ -361,5 +371,33 @@ impl MeridianApp {
             }
         }
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NodePreview, PreviewPane};
+
+    #[test]
+    fn a_pane_waiting_on_a_run_that_will_not_land_stops_reading_as_running() {
+        let mut preview = NodePreview {
+            shown: Some(("tally".into(), PreviewPane::Running)),
+            ..NodePreview::default()
+        };
+        preview.stop_waiting();
+        assert_eq!(preview.pane_of(&"tally".to_string()), None);
+    }
+
+    #[test]
+    fn a_pane_that_says_why_a_preview_failed_keeps_saying_it() {
+        let mut preview = NodePreview {
+            shown: Some(("tally".into(), PreviewPane::Failed("no pack".into()))),
+            ..NodePreview::default()
+        };
+        preview.stop_waiting();
+        assert_eq!(
+            preview.pane_of(&"tally".to_string()),
+            Some(&PreviewPane::Failed("no pack".into()))
+        );
     }
 }

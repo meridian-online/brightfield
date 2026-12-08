@@ -69,6 +69,9 @@
 //! - [`assets`] — the `BRIGHTFIELD_RUN_AS_ARC` bridge for local downloaded
 //!   asset packs (`arc run --preflight-assets`, `arc assets` list/pull/update/
 //!   remove/inspect/clear) and the managed edition's sandbox asset directory.
+//! - [`asset_confirm`]: what the window says and asks when a run needs a
+//!   downloaded asset pack: the canvas banner, the Download confirmation
+//!   sheet, and the title band's download progress.
 //! - [`run`] — the ledger strip's Run control underneath: `arc` running that
 //!   Protocol in a child process of this binary, on a worker, and the run
 //!   records it leaves beside the spec, read back newest first.
@@ -108,6 +111,7 @@
 
 pub mod app;
 pub mod ask_grant;
+pub mod asset_confirm;
 pub mod assets;
 pub mod beyond_edition;
 pub mod boundaries;
