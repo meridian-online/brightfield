@@ -1065,8 +1065,8 @@ impl Engine {
                 let sql = extensions::skip_built_in_installs(&ddl.sql);
                 // Each source's DDL is emitted as one statement, a `CREATE
                 // VIEW` or an `ATTACH`, so a second one is the spec's text
-                // reaching past it: SQL after a query source's query, or a
-                // source name holding a quote. It could turn automatic install
+                // reaching past it: SQL after a query source's query (a source
+                // name is quoted, so it cannot). It could turn automatic install
                 // back on with a `SET` before a reader that is not built in.
                 // Built-in core `INSTALL` statements were blanked out above, so
                 // a source carrying one still reads as one statement here and

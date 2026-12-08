@@ -8,7 +8,7 @@
 //! identifier.
 
 use brightfield_spec::{parse_spec, Format};
-use brightfield_sql::emit::emit_sources;
+use brightfield_sql::emit::{emit_all_queries, emit_sources};
 use duckdb::Connection;
 
 /// A name that, put into `"..."` unescaped, closes the identifier and runs a
@@ -104,4 +104,39 @@ fn a_file_source_with_a_quote_in_its_name_is_one_view() {
         yaml_key(&path.display().to_string())
     ));
     assert_eq!(catalog(&conn), vec![HOSTILE.to_string()]);
+}
+
+/// The marks whose lowering reads the source's extent in a subquery of its
+/// own, naming the source again there rather than through the plan's `FROM`.
+const EXTENT_MARKS: [&str; 4] = [
+    "- mark: densityX\n  data: { from: t }\n  x: x\n",
+    "- mark: density\n  data: { from: t }\n  x: x\n  y: y\n",
+    "- mark: hexbin\n  data: { from: t }\n  x: x\n  y: y\n  fill: { count: }\n",
+    "- mark: rectY\n  data: { from: t }\n  x: { bin: x }\n  y: { count: }\n  fill: steelblue\n",
+];
+
+#[test]
+fn marks_that_read_a_quoted_sources_extent_run_as_one_query() {
+    for mark in EXTENT_MARKS {
+        let mark = mark.replace("from: t", &format!("from: {}", yaml_key(HOSTILE)));
+        let spec_yaml = format!(
+            "data:\n  {}: [{{ x: 1, y: 2 }}, {{ x: 3, y: 5 }}, {{ x: 4, y: 1 }}]\nplot:\n{mark}",
+            yaml_key(HOSTILE)
+        );
+        let conn = load(&spec_yaml);
+        let spec = parse_spec(&spec_yaml, Format::Yaml)
+            .expect("spec parses")
+            .spec;
+        let query = emit_all_queries(&spec, None)
+            .into_iter()
+            .next()
+            .expect("one mark")
+            .unwrap_or_else(|e| panic!("{mark}: lowers: {e}"));
+        let rows = conn
+            .prepare(&query.sql)
+            .and_then(|mut stmt| stmt.query_map([], |_| Ok(())).map(|r| r.count()))
+            .unwrap_or_else(|e| panic!("{mark}: query runs: {e}\n{}", query.sql));
+        assert!(rows > 0, "{mark}: no rows from {}", query.sql);
+        assert_eq!(catalog(&conn), vec![HOSTILE.to_string()], "{mark}");
+    }
 }
