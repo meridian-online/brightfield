@@ -946,6 +946,45 @@ pub fn rail_stub(
     }
 }
 
+/// The top control of the thin navigator rail, centred across the thin width,
+/// and the body rectangle below it where the column of step marks sits.
+///
+/// Replaces [`rail_stub`] in the navigator when the Protocol has steps to show:
+/// the reopen caret stays at the top in the same place, and the rail below it
+/// belongs to the step marks rather than a rotated stub label.
+pub fn rail_thin_head(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    collapse: Collapse<'_>,
+    mode: Mode,
+) -> (StripDrawn, egui::Rect) {
+    let sem = semantic(mode.is_dark());
+    let (head, body) = rail_split(rect);
+    ui.painter()
+        .rect_filled(head, radius::NONE, colour(sem.tabs.bar_background));
+    let side = rail_selector_height().min(head.width()).min(head.height());
+    let square = egui::Rect::from_min_size(
+        egui::pos2(head.center().x - side / 2.0, head.top()),
+        egui::vec2(side, side),
+    );
+    let toggled = collapse_control(ui, square, collapse, mode);
+    let strip = StripDrawn {
+        rect: head,
+        names: Vec::new(),
+        control: Some(square),
+        summary: None,
+        keycap: None,
+        action: None,
+        acted: false,
+        picked: None,
+        toggled,
+        stub_label: None,
+        stub_dot: None,
+        controls: vec![NamedControl::hovered(square, collapse.hint)],
+    };
+    (strip, body)
+}
+
 /// [`rail_stub`]'s dot and rotated label, painted under `square` and reported
 /// back the way [`StripDrawn::stub_label`] and [`StripDrawn::stub_dot`]
 /// promise.

@@ -145,8 +145,8 @@ pub(super) struct Picking {
     columns: ColumnReads,
     /// The pane that held the keys before the rail took them.
     focus_before: Option<PaneKey>,
-    /// Whether the navigator rail was collapsed.
-    rail_was_collapsed: bool,
+    /// The navigator spine's width before the pick opened it to List.
+    width_before: crate::spine::SpineWidth,
     /// What the canvas held when the pick opened: the grid it is made over.
     began_over: CanvasHolds,
 }
@@ -1527,6 +1527,10 @@ impl MeridianApp {
         let rail = PaneKey::new(crate::protocol::OUTLINE);
         let focus_before = self.focused_pane();
         self.ws_mut().set_focus(rail);
+        let width_before = self.spine_width;
+        if self.spine_width != crate::spine::SpineWidth::List {
+            self.set_spine_width(crate::spine::SpineWidth::List);
+        }
         self.operation.picking = Some(Picking {
             spec,
             start,
@@ -1534,9 +1538,7 @@ impl MeridianApp {
             pick,
             columns,
             focus_before,
-            rail_was_collapsed: self
-                .collapsed
-                .remove(&brightfield_workbench::arrangement::NAVIGATOR_RAIL),
+            width_before,
             began_over: self.canvas_holds().clone(),
         });
         ctx.request_repaint();
@@ -1564,9 +1566,10 @@ impl MeridianApp {
                 self.ws_mut().set_focus(before);
             }
         }
-        if picking.rail_was_collapsed {
-            self.collapsed
-                .insert(brightfield_workbench::arrangement::NAVIGATOR_RAIL);
+        if self.spine_width == crate::spine::SpineWidth::List
+            && picking.width_before != crate::spine::SpineWidth::List
+        {
+            self.set_spine_width(picking.width_before);
         }
         self.protocol.doc.spine_pick = None;
         ctx.request_repaint();
@@ -1731,11 +1734,9 @@ impl MeridianApp {
             || self.graph_on_canvas()
             || self.charts.doc.foot_asking().is_some()
             || self.focused_pane() != Some(PaneKey::new(crate::protocol::OUTLINE))
-            // A rail put away draws no spine: the pick's keys would act on a cursor
-            // that is not on screen.
-            || self
-                .collapsed
-                .contains(&brightfield_workbench::arrangement::NAVIGATOR_RAIL);
+            // A rail outside List width draws no spine list: the pick's keys
+            // would act on a cursor that is not on screen.
+            || self.spine_width != crate::spine::SpineWidth::List;
         if moved {
             self.end_pick(ctx);
             return;

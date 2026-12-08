@@ -4875,6 +4875,45 @@ impl ProtocolModel {
         self.layout_key
     }
 
+    /// The seam statuses keyed by step id.
+    #[must_use]
+    pub fn statuses(&self) -> &BTreeMap<StepId, SeamStatus> {
+        &self.statuses
+    }
+
+    /// Each step's [`meridian_egui::StepMark`], combining its seam status,
+    /// recorded run state, pending edits and typed-SQL status — the same rules
+    /// [`Self::make_step_row`] applies to list rows, so the list, the thin
+    /// column and the DAG share one state per step.
+    #[must_use]
+    pub fn step_marks(&self) -> BTreeMap<StepId, meridian_egui::StepMark> {
+        let mut out = BTreeMap::new();
+        let mut steps: BTreeSet<&StepId> = self.statuses.keys().collect();
+        for node in self.displayed_graph().nodes.values() {
+            if let Some(step) = node.step.as_ref() {
+                steps.insert(step);
+            }
+        }
+        for step in steps {
+            let status = self
+                .statuses
+                .get(step)
+                .copied()
+                .unwrap_or(SeamStatus::NotRun);
+            let recorded = self.steps.get(step).map_or(RunState::NeverRun, |s| {
+                run_state_recorded(Some(s.state), s.skip_reason_kind())
+            });
+            let effective = self.edits.apply(step, recorded);
+            let state = if self.typed.contains_key(step) {
+                SpineState::NotRun
+            } else {
+                crate::spine::spine_state(status, effective)
+            };
+            out.insert(step.clone(), spine_state_mark(state));
+        }
+        out
+    }
+
     /// A monotonic counter that changes on every re-layout — the drill/scope
     /// half of the raster cache key (an expand/flow flip alone is not enough to
     /// tell a scope change apart).
@@ -4961,7 +5000,7 @@ pub struct ProtocolDoc {
     place_ask: Option<PlaceAsk>,
     /// The Protocol's spine, to draw in place of this document's own while another document
     /// holds the canvas. Set by the window each frame.
-    pub spine_override: Option<SpineOverride>,
+    pub spine_override: Option<Box<SpineOverride>>,
     /// What a reader asked of the overridden spine this frame. Taken by the window.
     spine_ask: Option<SpineAsk>,
     /// What the spine shows while it picks a table for an operation. Set by the
@@ -4999,6 +5038,119 @@ pub struct ProtocolDoc {
     /// [`crate::operation::StepDescriptions`]; `None` for non-operator steps or
     /// when no Protocol folder or runner backs the document.
     pub step_values: Option<StepValuesView>,
+    /// The navigator spine's active width, mirrored here by the window before
+    /// the pane draws.
+    pub spine_width: crate::spine::SpineWidth,
+    /// The step marks drawn in the navigator's [`SpineWidth::Thin`] width on
+    /// the last frame, top to bottom. Cleared at the head of each frame.
+    pub thin_marks: Vec<ThinMarkDrawn>,
+    /// The node cards drawn in the navigator's [`SpineWidth::Graph`] rail DAG
+    /// on the last frame, in screen coordinates. Cleared at the head of each
+    /// frame.
+    pub rail_graph_nodes: Vec<RailGraphNodeDrawn>,
+    /// Where the rail DAG's image landed on screen in the last frame, when the
+    /// navigator was in [`SpineWidth::Graph`] width. Cleared at the head of
+    /// each frame.
+    pub rail_graph_rect: Option<egui::Rect>,
+    /// The rail DAG's own raster slot and cached vertical layout, keyed apart
+    /// from [`Self::canvas`] under [`RAIL_GRAPH_PANE`].
+    rail_graph: RailGraphSlot,
+}
+
+/// One step's state mark drawn in the navigator's [`SpineWidth::Thin`] width.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThinMarkDrawn {
+    /// The step's name (the step row's `label`).
+    pub step: String,
+    /// The display label shown on hover.
+    pub shown: String,
+    /// The mark passed to [`meridian_egui::step_mark`].
+    pub mark: meridian_egui::StepMark,
+    /// Whether this step was marked as focused.
+    pub focused: bool,
+    /// Where the mark's cell landed on screen.
+    pub rect: egui::Rect,
+}
+
+/// One node drawn in the navigator's [`SpineWidth::Graph`] rail DAG.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RailGraphNodeDrawn {
+    /// The asset id in the graph.
+    pub id: AssetId,
+    /// The node's display label.
+    pub label: String,
+    /// Where the scaled node card landed on screen.
+    pub rect: egui::Rect,
+}
+
+/// Cache key for the navigator rail's DAG texture in [`RAIL_GRAPH_PANE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RailGraphKey {
+    expanded: bool,
+    generation: u64,
+    marks_hash: u64,
+    override_hash: u64,
+    dev_width: u32,
+    dev_height: u32,
+    dark: bool,
+}
+
+/// Borrowed inputs for laying out and rendering the navigator's rail DAG.
+pub(crate) struct RailGraphInput<'a> {
+    pub graph: &'a AssetGraph,
+    pub statuses: &'a BTreeMap<StepId, SeamStatus>,
+    pub marks: &'a BTreeMap<StepId, meridian_egui::StepMark>,
+    pub override_hash: u64,
+}
+
+/// Cached layout and presented texture for the navigator's Graph width.
+#[derive(Default)]
+struct RailGraphSlot {
+    key: Option<RailGraphKey>,
+    texture: Option<egui::TextureId>,
+    /// Cached vertical layout, keyed by `(generation, expanded, override_hash)`.
+    layout: Option<Box<(u64, bool, u64, Layout)>>,
+}
+
+/// Deterministic FNV-1a digest of a step-mark map, so [`CanvasKey`] and
+/// [`RailGraphKey`] stay `Copy` and invalidate whenever any step's mark moves.
+fn hash_step_marks(marks: &BTreeMap<StepId, meridian_egui::StepMark>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (step, mark) in marks {
+        for &b in step.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        let tag: u8 = match mark {
+            meridian_egui::StepMark::NotRun => 1,
+            meridian_egui::StepMark::Running => 2,
+            meridian_egui::StepMark::Ok => 3,
+            meridian_egui::StepMark::Failed => 4,
+            meridian_egui::StepMark::Stale => 5,
+        };
+        h ^= u64::from(tag);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Deterministic FNV-1a digest of an [`AssetGraph`]'s node ids and edge count,
+/// used to key the rail graph cache when an override graph stands in for the
+/// document's own.
+fn hash_graph(graph: &AssetGraph) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (id, node) in &graph.nodes {
+        for &b in id.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        for &b in node.label.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h ^= graph.edges.len() as u64;
+    h.wrapping_mul(0x0100_0000_01b3)
 }
 
 /// The state of arc's `arc step describe` answer for the Step section's
@@ -5160,6 +5312,7 @@ pub struct CanvasKey {
     expanded: bool,
     flow: Flow,
     generation: u64,
+    marks_hash: u64,
     dev_width: u32,
     dev_height: u32,
     dark: bool,
@@ -5202,6 +5355,13 @@ pub struct SpineOverride {
     pub selected_table: String,
     /// Which row stands for each of the model's tables: the rows that answer a click.
     pub tables: SpineTables,
+    /// The overridden Protocol's graph, used when the navigator rail is in
+    /// [`crate::spine::SpineWidth::Graph`] width.
+    pub graph: AssetGraph,
+    /// Seam statuses for [`Self::graph`].
+    pub statuses: BTreeMap<StepId, SeamStatus>,
+    /// Per-step marks for [`Self::graph`].
+    pub marks: BTreeMap<StepId, meridian_egui::StepMark>,
 }
 
 /// **Which row of a Protocol's spine stands for each table of its model**, the row a click on
@@ -5352,6 +5512,11 @@ impl ProtocolDoc {
             canvas_chips: Vec::new(),
             outline_chips: Vec::new(),
             step_values: None,
+            spine_width: crate::spine::SpineWidth::List,
+            thin_marks: Vec::new(),
+            rail_graph_nodes: Vec::new(),
+            rail_graph_rect: None,
+            rail_graph: RailGraphSlot::default(),
         }
     }
 
@@ -5379,6 +5544,11 @@ impl ProtocolDoc {
             canvas_chips: Vec::new(),
             outline_chips: Vec::new(),
             step_values: None,
+            spine_width: crate::spine::SpineWidth::List,
+            thin_marks: Vec::new(),
+            rail_graph_nodes: Vec::new(),
+            rail_graph_rect: None,
+            rail_graph: RailGraphSlot::default(),
         }
     }
 
@@ -5434,7 +5604,292 @@ impl ProtocolDoc {
     pub fn open(&mut self, inputs: ProtocolInputs) {
         self.model = ProtocolModel::new(inputs, self.model.flow());
         self.canvas.invalidate();
+        self.invalidate_rail_graph();
         self.step_values = None;
+    }
+
+    /// Drop the rail DAG's cached key, texture id and vertical layout — called
+    /// on document swaps and when leaving [`crate::spine::SpineWidth::Graph`]
+    /// width so a freed slot's id is never reused.
+    pub fn invalidate_rail_graph(&mut self) {
+        self.rail_graph.key = None;
+        self.rail_graph.texture = None;
+        self.rail_graph.layout = None;
+    }
+
+    /// The texture id last presented into the rail DAG's [`RAIL_GRAPH_PANE`]
+    /// slot, if a GPU host backs this document and Graph width has presented.
+    #[must_use]
+    pub fn rail_graph_texture(&self) -> Option<egui::TextureId> {
+        self.rail_graph.texture
+    }
+
+    /// Lay out and (when backed by a GPU host) present the rail DAG into
+    /// [`RAIL_GRAPH_PANE`], fitted to `avail_w` logical points.
+    ///
+    /// Returns the presented texture id (when GPU-backed), the logical display
+    /// size, the uniform scale factor applied to layout coordinates, and a
+    /// clone of the layout for hit-testing and node-rect reporting.
+    pub(crate) fn present_rail_graph_over(
+        &mut self,
+        input: &RailGraphInput<'_>,
+        ppp: f32,
+        mode: Mode,
+        avail_w: f32,
+    ) -> (Option<egui::TextureId>, egui::Vec2, f32, Layout) {
+        let (expanded, _) = self.model.layout_key();
+        let generation = self.model.layout_gen();
+        let layout_key = (generation, expanded, input.override_hash);
+        let layout = match self.rail_graph.layout.as_deref() {
+            Some((g, e, oh, l)) if (*g, *e, *oh) == layout_key => l.clone(),
+            _ => {
+                let cfg = LayoutConfig {
+                    margin: f64::from(spacing::SPACE_5),
+                    flow: Flow::Vertical,
+                    view_chips: BTreeMap::new(),
+                    ..LayoutConfig::default()
+                };
+                let laid = brightfield_protocol::layout(input.graph, &cfg);
+                self.rail_graph.layout = Some(Box::new((
+                    generation,
+                    expanded,
+                    input.override_hash,
+                    laid.clone(),
+                )));
+                laid
+            }
+        };
+        let lw = (layout.width as f32).max(1.0);
+        let lh = (layout.height as f32).max(1.0);
+        let scale = if avail_w > 0.0 {
+            (avail_w / lw).min(1.0)
+        } else {
+            1.0
+        };
+        let disp = egui::vec2((lw * scale).max(1.0), (lh * scale).max(1.0));
+        let dev = PixelSize {
+            width: (disp.x * ppp).round().max(1.0) as u32,
+            height: (disp.y * ppp).round().max(1.0) as u32,
+        };
+        let marks_hash = hash_step_marks(input.marks);
+        let key = RailGraphKey {
+            expanded,
+            generation,
+            marks_hash,
+            override_hash: input.override_hash,
+            dev_width: dev.width,
+            dev_height: dev.height,
+            dark: mode.is_dark(),
+        };
+        if self.rail_graph.key == Some(key) && self.rail_graph.texture.is_some() {
+            return (self.rail_graph.texture, disp, scale, layout);
+        }
+        let Some(host) = self.canvas.host_mut() else {
+            return (None, disp, scale, layout);
+        };
+        let base = Color::from_token(semantic(mode.is_dark()).surfaces.raised);
+        let scene = {
+            let mut s = vello::Scene::new();
+            brightfield_render::asset_scene::render_asset_graph_with_marks(
+                &mut s,
+                &layout,
+                input.graph,
+                input.statuses,
+                input.marks,
+                None,
+                mode.is_dark(),
+            );
+            let mut scaled = vello::Scene::new();
+            scaled.append(&s, Some(kurbo::Affine::scale(f64::from(scale * ppp))));
+            scaled
+        };
+        let id = host.present_keyed(RAIL_GRAPH_PANE, &scene, dev, base);
+        self.rail_graph.key = Some(key);
+        self.rail_graph.texture = Some(id);
+        (Some(id), disp, scale, layout)
+    }
+
+    /// Draw the rail DAG inside `ui` over `input` (either the document's own or
+    /// an override), painting the texture, focus ring, and returning any
+    /// clicked node id.
+    pub(crate) fn draw_rail_graph_over(
+        &mut self,
+        ui: &mut egui::Ui,
+        input: &RailGraphInput<'_>,
+        focused_node: Option<&AssetId>,
+        mode: Mode,
+    ) -> Option<AssetId> {
+        let ppp = ui.ctx().pixels_per_point();
+        let avail_w = ui.available_width();
+        let (texture, disp, scale, layout) =
+            self.present_rail_graph_over(input, ppp, mode, avail_w);
+        let mut clicked = None;
+        let mut nodes: Vec<RailGraphNodeDrawn> = Vec::new();
+        let mut drawn_rect = None;
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(disp, egui::Sense::click_and_drag());
+                drawn_rect = Some(rect);
+                if let Some(texture) = texture {
+                    egui::Image::new((texture, rect.size()))
+                        .tint(egui::Color32::WHITE)
+                        .paint_at(ui, rect);
+                }
+                for (id, nr) in &layout.positions {
+                    if let Some(node) = input.graph.nodes.get(id) {
+                        let r = egui::Rect::from_min_size(
+                            rect.min + egui::vec2(nr.x as f32 * scale, nr.y as f32 * scale),
+                            egui::vec2(nr.width as f32 * scale, nr.height as f32 * scale),
+                        );
+                        nodes.push(RailGraphNodeDrawn {
+                            id: id.clone(),
+                            label: node.label.clone(),
+                            rect: r,
+                        });
+                        if focused_node == Some(id) {
+                            meridian_egui::widgets::focus_ring(
+                                ui,
+                                r,
+                                meridian_design::radius::CONTROL,
+                            );
+                        }
+                    }
+                }
+                if resp.clicked() {
+                    if let Some(p) = resp.interact_pointer_pos() {
+                        let lx = f64::from((p.x - rect.min.x) / scale);
+                        let ly = f64::from((p.y - rect.min.y) / scale);
+                        if let Some(CanvasHit::Node(id)) = hit_test(&layout, lx, ly) {
+                            clicked = Some(id);
+                        }
+                    }
+                }
+            });
+        self.rail_graph_rect = drawn_rect;
+        self.rail_graph_nodes = nodes;
+        clicked
+    }
+
+    /// Which step row index in `spine.rows` is focused in
+    /// [`crate::spine::SpineWidth::Thin`] width for this document's own spine.
+    fn focused_thin_step(&self, spine: &Spine) -> Option<usize> {
+        let mut current_step: Option<usize> = None;
+        for (idx, row) in spine.rows.iter().enumerate() {
+            if matches!(row.role, SpineRole::Step | SpineRole::Model) {
+                current_step = Some(idx);
+                if row.selected {
+                    return Some(idx);
+                }
+            } else if row.selected || self.canvas_holds.shows(row) {
+                if let Some(step_idx) = current_step {
+                    return Some(step_idx);
+                }
+            }
+        }
+        let find_step = |step: &str| {
+            spine.rows.iter().position(|r| {
+                matches!(r.role, SpineRole::Step | SpineRole::Model) && r.label == step
+            })
+        };
+        let graph = self.model.spine_graph();
+        let step_of = |id: &AssetId, allow_source: bool| -> Option<usize> {
+            let node = graph.nodes.get(id)?;
+            if !allow_source && node.kind == AssetKind::Source {
+                return None;
+            }
+            node.step.as_deref().and_then(find_step)
+        };
+        if let Some(sel) = self.model.selected() {
+            if let Some(idx) = step_of(sel, false) {
+                return Some(idx);
+            }
+        }
+        if let Some(canvas) = self.canvas_holds.node() {
+            if let Some(idx) = step_of(canvas, false) {
+                return Some(idx);
+            }
+        }
+        if let Some(sel) = self.model.selected() {
+            if let Some(idx) = step_of(sel, true) {
+                return Some(idx);
+            }
+            if let Some(idx) = graph
+                .edges
+                .iter()
+                .filter(|e| e.from == *sel)
+                .filter_map(|e| e.via.as_deref())
+                .find_map(find_step)
+            {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    /// Whether this document's spine has at least one step row for the thin
+    /// column of marks to draw.
+    #[must_use]
+    pub fn has_thin_steps(&self) -> bool {
+        if let Some(o) = &self.spine_override {
+            return o
+                .spine
+                .rows
+                .iter()
+                .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model));
+        }
+        self.model
+            .spine_with_joins()
+            .rows
+            .iter()
+            .any(|r| matches!(r.role, SpineRole::Step | SpineRole::Model))
+    }
+
+    /// Draw the thin column of step marks in `ui` (dock branch: either the
+    /// document's own spine or an active model override). Returns `true` when
+    /// a click changed state and asks for a repaint.
+    pub(crate) fn draw_thin_spine(&mut self, ui: &mut egui::Ui, mode: Mode) -> bool {
+        let overridden = self.spine_override.clone();
+        let (spine, focused_step) = match &overridden {
+            Some(o) => {
+                let focused = preceding_step_for_table(&o.spine, &o.tables, &o.selected_table);
+                (o.spine.clone(), focused)
+            }
+            None => {
+                let spine = self.model.spine_with_joins();
+                let focused = self.focused_thin_step(&spine);
+                (spine, focused)
+            }
+        };
+        let (marks, clicked_idx) = spine_thin_ui(ui, &spine, focused_step, mode);
+        self.thin_marks = marks;
+        self.spine_drawn.clear();
+        self.spine_curves.clear();
+        self.places_drawn.clear();
+        let Some(idx) = clicked_idx else {
+            return false;
+        };
+        let Some(row) = spine.rows.get(idx) else {
+            return false;
+        };
+        if let Some(o) = &overridden {
+            if row.role == SpineRole::Model {
+                self.spine_ask = Some(SpineAsk::Model);
+                return true;
+            }
+            if let Some(table) = step_target_table(&spine, idx, &o.tables) {
+                if table != o.selected_table {
+                    self.spine_ask = Some(SpineAsk::Table(table));
+                    return true;
+                }
+            }
+            return false;
+        }
+        if let Some(asset_id) = step_target_asset(&spine, idx, &self.model.spine_graph()) {
+            self.model.select_id(asset_id);
+            return true;
+        }
+        false
     }
 
     /// The identity of the raster this document would present right now.
@@ -5445,11 +5900,13 @@ impl ProtocolDoc {
             width: ((l.width as f32) * ppp).round().max(1.0) as u32,
             height: ((l.height as f32) * ppp).round().max(1.0) as u32,
         };
+        let marks_hash = hash_step_marks(&self.model.step_marks());
         (
             CanvasKey {
                 expanded,
                 flow,
                 generation: self.model.layout_gen(),
+                marks_hash,
                 dev_width: dev.width,
                 dev_height: dev.height,
                 dark: mode.is_dark(),
@@ -5484,6 +5941,7 @@ impl ProtocolDoc {
         if self.canvas.presented(&key) {
             return;
         }
+        let marks = self.model.step_marks();
         let Some(host) = self.canvas.host_mut() else {
             return;
         };
@@ -5501,11 +5959,12 @@ impl ProtocolDoc {
                 Some(crate::window::CanvasHolds::View { node, view }) => Some((node, view.label())),
                 _ => None,
             };
-            brightfield_render::asset_scene::render_asset_graph_with_status(
+            brightfield_render::asset_scene::render_asset_graph_with_marks(
                 &mut s,
                 self.model.layout(),
                 self.model.displayed_graph(),
                 &self.model.statuses,
+                &marks,
                 showing,
                 mode.is_dark(),
             );
@@ -5554,6 +6013,11 @@ pub fn publish_item_ids() {
 
 /// The canvas pane's address — the key its Vello texture slot is filed under.
 const CANVAS_PANE: PaneKey = PaneKey::new(CANVAS);
+
+/// The rail graph's address — a second slot on `ProtocolDoc`'s canvas host,
+/// keyed apart from [`CANVAS_PANE`] so the rail DAG and the main canvas never
+/// evict each other's texture.
+pub const RAIL_GRAPH_PANE: PaneKey = PaneKey::new(ItemId::new("protocol-rail-graph"));
 
 /// The outline rail's share of the window. Declared once and read twice: the
 /// registry lays the dock out with it, and
@@ -5663,6 +6127,65 @@ impl Item<ProtocolDoc> for OutlinePane {
     }
 
     fn ui(&mut self, doc: &mut ProtocolDoc, ui: &mut egui::Ui, cx: &mut ItemCtx<'_>) {
+        if doc.spine_width == crate::spine::SpineWidth::Graph {
+            if doc.places.is_empty() {
+                doc.spine_body = Some(ui.max_rect());
+                doc.places_drawn.clear();
+            } else {
+                let (drawn, place_ask) = places_ui(ui, &doc.places);
+                doc.spine_body = Some(ui.available_rect_before_wrap());
+                doc.places_drawn = drawn;
+                if place_ask.is_some() {
+                    doc.place_ask = place_ask;
+                    cx.request_repaint();
+                }
+            }
+            doc.spine_drawn.clear();
+            doc.spine_curves.clear();
+            doc.thin_marks.clear();
+            let overridden = doc.spine_override.clone();
+            if let Some(o) = overridden {
+                let override_hash = hash_graph(&o.graph);
+                let focused = o
+                    .graph
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label == o.selected_table)
+                    .map(|(id, _)| id.clone());
+                let input = RailGraphInput {
+                    graph: &o.graph,
+                    statuses: &o.statuses,
+                    marks: &o.marks,
+                    override_hash,
+                };
+                let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
+                if let Some(id) = clicked {
+                    if let Some(table) = o.tables.0.get(&id) {
+                        if table != &o.selected_table {
+                            doc.spine_ask = Some(SpineAsk::Table(table.clone()));
+                            cx.request_repaint();
+                        }
+                    }
+                }
+            } else {
+                let graph = doc.model.displayed_graph().clone();
+                let statuses = doc.model.statuses.clone();
+                let marks = doc.model.step_marks();
+                let focused = doc.model.selection_site();
+                let input = RailGraphInput {
+                    graph: &graph,
+                    statuses: &statuses,
+                    marks: &marks,
+                    override_hash: 0,
+                };
+                let clicked = doc.draw_rail_graph_over(ui, &input, focused.as_ref(), cx.mode);
+                if let Some(id) = clicked {
+                    doc.model.select_id(id);
+                    cx.request_repaint();
+                }
+            }
+            return;
+        }
         let overridden = doc.spine_override.clone();
         let spine = match &overridden {
             // The selected table's row is the one marked, and the model's step is a row to go
@@ -6647,6 +7170,116 @@ pub fn spine_state_mark(state: SpineState) -> meridian_egui::StepMark {
         SpineState::Failed => StepMark::Failed,
         SpineState::Stale => StepMark::Stale,
     }
+}
+
+/// Draw the thin column of step marks (`meridian_egui::step_mark`) for every
+/// step row in `spine`, inside a vertical scroll area so tall Protocols never
+/// overflow the rail. Returns the drawn marks and the index in `spine.rows` of
+/// any clicked step.
+pub fn spine_thin_ui(
+    ui: &mut egui::Ui,
+    spine: &Spine,
+    focused_row: Option<usize>,
+    mode: Mode,
+) -> (Vec<ThinMarkDrawn>, Option<usize>) {
+    let _ = mode;
+    let mut drawn = Vec::new();
+    let mut clicked = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space(spacing::SPACE_1);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, spacing::SPACE_1);
+            for (idx, row) in spine.rows.iter().enumerate() {
+                if !matches!(row.role, SpineRole::Step | SpineRole::Model) {
+                    continue;
+                }
+                let mark = row
+                    .state
+                    .map_or_else(|| marker_mark(row.marker), spine_state_mark);
+                let focused = focused_row == Some(idx);
+                let resp = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(spacing::SPACE_2);
+                        meridian_egui::step_mark(ui, mark, focused)
+                    })
+                    .inner;
+                let hover = format!("{} ({})", row.shown(), meridian_design::marks::word(mark));
+                let resp = resp.on_hover_text(hover);
+                if resp.clicked() {
+                    clicked = Some(idx);
+                }
+                drawn.push(ThinMarkDrawn {
+                    step: row.label.clone(),
+                    shown: row.shown().to_string(),
+                    mark,
+                    focused,
+                    rect: resp.rect,
+                });
+            }
+        });
+    (drawn, clicked)
+}
+
+/// The asset id a click on step row `step_idx` focuses: the first asset row
+/// listed under that step in `spine`, or the first non-source node produced by
+/// the step in `graph`.
+fn step_target_asset(spine: &Spine, step_idx: usize, graph: &AssetGraph) -> Option<AssetId> {
+    let step = spine.rows.get(step_idx)?;
+    for row in spine.rows.iter().skip(step_idx + 1) {
+        if matches!(row.role, SpineRole::Step | SpineRole::Model) {
+            break;
+        }
+        if row.role == SpineRole::Asset {
+            if let Some(id) = row.id.as_ref() {
+                return Some(id.clone());
+            }
+        }
+    }
+    graph
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.kind != AssetKind::Source && n.step.as_deref() == Some(step.label.as_str())
+        })
+        .map(|(id, _)| id.clone())
+}
+
+/// The model table opened by clicking step row `step_idx` in an overridden
+/// model spine.
+pub(crate) fn step_target_table(
+    spine: &Spine,
+    step_idx: usize,
+    tables: &SpineTables,
+) -> Option<String> {
+    for row in spine.rows.iter().skip(step_idx + 1) {
+        if matches!(row.role, SpineRole::Step | SpineRole::Model) {
+            break;
+        }
+        if let Some(table) = tables.table(row) {
+            return Some(table.to_string());
+        }
+    }
+    None
+}
+
+/// The step row index preceding `selected_table`'s row in an overridden model
+/// spine.
+fn preceding_step_for_table(
+    spine: &Spine,
+    tables: &SpineTables,
+    selected_table: &str,
+) -> Option<usize> {
+    let mut last_step: Option<usize> = None;
+    for (idx, row) in spine.rows.iter().enumerate() {
+        if matches!(row.role, SpineRole::Step | SpineRole::Model) {
+            last_step = Some(idx);
+        } else if tables.table(row) == Some(selected_table) {
+            return last_step;
+        }
+    }
+    None
 }
 
 /// The step mark a row with no run state draws, from its existence marker: a

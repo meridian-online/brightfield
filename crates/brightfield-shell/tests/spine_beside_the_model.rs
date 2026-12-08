@@ -478,17 +478,26 @@ fn a_collapsed_navigator_beside_the_model_records_no_rows() {
         win.app.spine_rows().is_empty(),
         "rows beside a collapsed rail"
     );
-    let stub = win
+    let thin = win
         .app
         .region_rect(arrangement::NAVIGATOR_RAIL)
-        .expect("the collapsed rail drew its stub");
-    let label = win
-        .app
-        .rail_stub_label_rect(arrangement::NAVIGATOR_RAIL)
-        .expect("the stub beside the model names the rail it hides");
+        .expect("the collapsed rail drew its thin column");
     assert!(
-        stub.contains(label.min),
-        "the stub's label at {label:?} is outside the stub {stub:?}"
+        !win.app.thin_marks().is_empty(),
+        "the thin navigator beside the model drew no step marks"
+    );
+    for mark in win.app.thin_marks() {
+        assert!(
+            thin.contains(mark.rect.center()),
+            "the thin mark for {} at {:?} is outside the thin rail {thin:?}",
+            mark.step,
+            mark.rect
+        );
+    }
+    assert_eq!(
+        win.app.rail_stub_label_rect(arrangement::NAVIGATOR_RAIL),
+        None,
+        "the thin navigator beside the model draws step marks, not a stub label"
     );
     assert_eq!(
         win.app.rail_stub_dot(arrangement::NAVIGATOR_RAIL),

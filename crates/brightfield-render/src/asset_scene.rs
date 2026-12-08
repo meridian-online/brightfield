@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, AssetNode, StepId};
 use brightfield_protocol::layout::{EdgeRoute, Flow, Layout, ViewChip};
+use meridian_design::marks::{MarkShape, StepMark};
 
 use crate::ink::ink;
 use crate::text::{draw_text, TextAnchor, LABEL_SIZE};
@@ -351,12 +352,107 @@ fn draw_edge(
     }
 }
 
+/// Map a seam's execution status onto the design system's [`StepMark`], for
+/// callers that hold seam statuses without a richer per-step run record.
+#[must_use]
+pub const fn seam_status_mark(status: SeamStatus) -> StepMark {
+    match status {
+        SeamStatus::Ok => StepMark::Ok,
+        SeamStatus::Running => StepMark::Running,
+        SeamStatus::Failed => StepMark::Failed,
+        SeamStatus::Skipped | SeamStatus::NotRun => StepMark::NotRun,
+    }
+}
+
+/// Draw one step's state mark centred at `(cx, cy)` from a resolved
+/// [`meridian_design::marks::MarkGlyph`] so the DAG, the thin rail and the
+/// step list share one mark vocabulary.
+fn draw_step_mark(scene: &mut Scene, cx: f64, cy: f64, g: meridian_design::marks::MarkGlyph) {
+    let stroke_ink = ink(g.ink);
+    let fill_ink = ink(g.fill.unwrap_or(g.ink));
+    let r = f64::from(meridian_design::control::STEP_MARK) / 2.0;
+    let stroke = Stroke::new(f64::from(meridian_design::control::STEP_MARK_STROKE));
+    match g.shape {
+        MarkShape::Ring => {
+            scene.stroke(
+                &stroke,
+                Affine::IDENTITY,
+                stroke_ink,
+                None,
+                &Circle::new((cx, cy), r),
+            );
+        }
+        MarkShape::HalfDisc => {
+            scene.stroke(
+                &stroke,
+                Affine::IDENTITY,
+                stroke_ink,
+                None,
+                &Circle::new((cx, cy), r),
+            );
+            // Right half of the circle, clockwise from top to bottom.
+            const STEPS: usize = 16;
+            let mut half = BezPath::new();
+            for i in 0..=STEPS {
+                let a = -std::f64::consts::FRAC_PI_2
+                    + std::f64::consts::PI * (i as f64) / (STEPS as f64);
+                let pt = (cx + r * a.cos(), cy + r * a.sin());
+                if i == 0 {
+                    half.move_to(pt);
+                } else {
+                    half.line_to(pt);
+                }
+            }
+            half.close_path();
+            scene.fill(Fill::NonZero, Affine::IDENTITY, stroke_ink, None, &half);
+        }
+        MarkShape::Disc => {
+            let disc_r = f64::from(meridian_design::control::STEP_MARK_DISC_RADIUS);
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                fill_ink,
+                None,
+                &Circle::new((cx, cy), disc_r),
+            );
+        }
+        MarkShape::Diamond => {
+            let d = f64::from(meridian_design::control::STEP_MARK_DIAMOND_REACH);
+            let mut diamond = BezPath::new();
+            diamond.move_to((cx, cy - d));
+            diamond.line_to((cx + d, cy));
+            diamond.line_to((cx, cy + d));
+            diamond.line_to((cx - d, cy));
+            diamond.close_path();
+            scene.fill(Fill::NonZero, Affine::IDENTITY, fill_ink, None, &diamond);
+        }
+        MarkShape::RingWithCentre => {
+            scene.stroke(
+                &stroke,
+                Affine::IDENTITY,
+                stroke_ink,
+                None,
+                &Circle::new((cx, cy), r),
+            );
+            let dot_r = f64::from(meridian_design::control::STEP_MARK_DOT_RADIUS);
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                stroke_ink,
+                None,
+                &Circle::new((cx, cy), dot_r),
+            );
+        }
+    }
+}
+
 fn draw_node(
     scene: &mut Scene,
     node: &AssetNode,
     rect: &brightfield_protocol::layout::Rect,
     chips: &[ViewChip],
     showing: Option<&str>,
+    mark: Option<meridian_design::marks::MarkGlyph>,
     palette: AssetInk,
 ) {
     let (x, y, w, h) = (rect.x, rect.y, rect.width, rect.height);
@@ -532,11 +628,23 @@ fn draw_node(
                     TextAnchor::End,
                 );
             }
-            let label = fit_label(&node.label, w - 24.0);
+            let mark_pad = if let Some(mark) = mark {
+                let mx = x + f64::from(meridian_design::control::STEP_MARK_CELL) / 2.0;
+                draw_step_mark(scene, mx, cy - 2.0, mark);
+                f64::from(meridian_design::control::STEP_MARK_CELL) - 4.0
+            } else {
+                0.0
+            };
+            let label = fit_label(&node.label, (w - 24.0 - mark_pad).max(16.0));
+            let label_cx = if mark_pad > 0.0 {
+                x + mark_pad + (w - mark_pad - 24.0).max(0.0) / 2.0
+            } else {
+                cx - 2.0
+            };
             draw_text(
                 scene,
                 &label,
-                cx - 2.0,
+                label_cx,
                 cy - 2.0 + BASELINE_NUDGE,
                 LABEL_SIZE,
                 palette.label,
@@ -629,11 +737,23 @@ fn draw_node(
             TextAnchor::Middle,
         );
     }
-    let label = fit_label(&node.label, w);
+    let mark_pad = if let Some(mark) = mark {
+        let mx = x + f64::from(meridian_design::control::STEP_MARK_CELL) / 2.0;
+        draw_step_mark(scene, mx, cy, mark);
+        f64::from(meridian_design::control::STEP_MARK_CELL) - 4.0
+    } else {
+        0.0
+    };
+    let label = fit_label(&node.label, (w - mark_pad).max(16.0));
+    let label_cx = if mark_pad > 0.0 {
+        x + mark_pad + (w - mark_pad - 4.0).max(0.0) / 2.0
+    } else {
+        cx
+    };
     draw_text(
         scene,
         &label,
-        cx,
+        label_cx,
         cy + BASELINE_NUDGE,
         LABEL_SIZE,
         label_colour,
@@ -743,6 +863,29 @@ pub fn render_asset_graph_with_status(
     showing: Option<(&AssetId, &str)>,
     dark: bool,
 ) {
+    let marks: BTreeMap<StepId, StepMark> = status
+        .iter()
+        .map(|(step, s)| (step.clone(), seam_status_mark(*s)))
+        .collect();
+    render_asset_graph_with_marks(scene, layout, graph, status, &marks, showing, dark);
+}
+
+/// Draw the laid-out asset graph into `scene`, tinting each seam chevron by
+/// `status` and drawing each step-produced node's state mark from `marks` via
+/// [`meridian_design::marks::glyph`].
+///
+/// A step-produced node whose step has no entry in `marks` falls back to
+/// [`StepMark::NotRun`]. Source nodes and unproduced input files carry no step
+/// mark.
+pub fn render_asset_graph_with_marks(
+    scene: &mut Scene,
+    layout: &Layout,
+    graph: &AssetGraph,
+    status: &BTreeMap<StepId, SeamStatus>,
+    marks: &BTreeMap<StepId, StepMark>,
+    showing: Option<(&AssetId, &str)>,
+    dark: bool,
+) {
     let palette = AssetInk::for_mode(dark);
     let canvas = Rect::new(0.0, 0.0, layout.width, layout.height);
     scene.fill(
@@ -767,7 +910,14 @@ pub fn render_asset_graph_with_status(
             let on = showing
                 .filter(|(node, _)| *node == id)
                 .map(|(_, label)| label);
-            draw_node(scene, node, rect, chips, on, palette);
+            let mark = (node.kind != AssetKind::Source)
+                .then_some(node.step.as_ref())
+                .flatten()
+                .map(|step| {
+                    let m = marks.get(step).copied().unwrap_or(StepMark::NotRun);
+                    meridian_design::marks::glyph(m, dark)
+                });
+            draw_node(scene, node, rect, chips, on, mark, palette);
         }
     }
 }
@@ -1545,5 +1695,41 @@ steps:
              being drawn over the label",
             centre + f64::from(LABEL_SIZE) / 2.0
         );
+    }
+
+    #[test]
+    fn node_marks_read_every_step_mark_from_marks_glyph() {
+        let graph = one_step();
+        let l = compute_layout(&graph, &LayoutConfig::default());
+        for dark in [false, true] {
+            let mut encodings = Vec::new();
+            for mark in meridian_design::marks::STEP_MARKS {
+                let mut marks = BTreeMap::new();
+                marks.insert("load".to_string(), mark);
+                let mut scene = Scene::new();
+                render_asset_graph_with_marks(
+                    &mut scene,
+                    &l,
+                    &graph,
+                    &BTreeMap::new(),
+                    &marks,
+                    None,
+                    dark,
+                );
+                let enc = scene.encoding();
+                encodings.push((enc.path_data.clone(), enc.draw_data.clone()));
+            }
+            for i in 0..encodings.len() {
+                for j in (i + 1)..encodings.len() {
+                    assert_ne!(
+                        encodings[i],
+                        encodings[j],
+                        "{:?} and {:?} produced identical draw data (dark={dark})",
+                        meridian_design::marks::STEP_MARKS[i],
+                        meridian_design::marks::STEP_MARKS[j]
+                    );
+                }
+            }
+        }
     }
 }

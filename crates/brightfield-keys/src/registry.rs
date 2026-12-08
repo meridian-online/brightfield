@@ -1792,6 +1792,19 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Move focus to the protocol spine, or back where it came from",
             scores: Some(Scores { frequency: 4, mnemonic: 2, convention: 5, motor_note: "cmd-b = the left dock (Zed workspace::ToggleLeftDock, VS Code toggleSidebarVisibility); round-trip focus, never a numeric" }),
         },
+        VerbEntry {
+            longname: "cycle-spine-width",
+            label: "Spine width",
+            needs: &[],
+            tier: CommandTier::View,
+            binding_specs: vec![global("cmd-shift-b")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Navigation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Cycle the spine between thin marks, the step list, and the graph",
+            scores: Some(Scores { frequency: 4, mnemonic: 3, convention: 4, motor_note: "cmd-shift-b = Shift over cmd-b's left-rail key, cycling the spine's three widths" }),
+        },
         // The ribbon's tabs and its collapse. Each is ⌥ and the tab's initial,
         // so the keys are learnt as the tabs are read. The contextual tab, whose
         // name changes with the canvas, takes X, and the collapse R. A tab is a
@@ -2934,6 +2947,7 @@ mod tests {
             "take-picked-table",
             "back-out-of-pick",
             "toggle-outline-rail",
+            "cycle-spine-width",
             "show-connect-tab",
             "show-shape-tab",
             "show-model-tab",

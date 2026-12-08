@@ -1139,6 +1139,7 @@ fn every_chart_palette_candidate_actually_dispatches() {
 fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
     Some(match verb {
         "toggle-outline-rail" => outline_toggle_takes_focus,
+        "cycle-spine-width" => spine_width_cycles,
         "toggle-inspector-rail" | "toggle-console" => rail_toggle_folds_or_opens,
         "open-run-log" | "open-run-quality" | "open-chart-versions" => console_tab_opens,
         "show-grid" => grid_takes_the_canvas,
@@ -1172,7 +1173,7 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        20,
+        21,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
@@ -1189,6 +1190,17 @@ fn outline_toggle_takes_focus(verb: &str) {
         win.app.focused_pane(),
         Some(outline),
         "{verb} did not take focus to the Outline"
+    );
+}
+
+fn spine_width_cycles(verb: &str) {
+    let mut win = scenes::data_file();
+    let before = win.app.spine_width();
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert_eq!(
+        win.app.spine_width(),
+        before.next(),
+        "{verb} did not cycle the spine width"
     );
 }
 
