@@ -784,7 +784,9 @@ impl WarmPreview {
     /// # Errors
     ///
     /// As [`WarmPreview::read`]: a step named for a table the open made, or a
-    /// [`PreviewOp::ReadFile`], is refused before anything runs.
+    /// [`PreviewOp::ReadFile`], is refused before any step runs
+    /// (`a_chain_read_refuses_a_table_the_open_made_and_a_file` in
+    /// `tests/warm_preview.rs`).
     pub fn chain_page(
         &mut self,
         steps: &[(String, PreviewOp)],
