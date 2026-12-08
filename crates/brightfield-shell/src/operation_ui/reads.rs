@@ -110,7 +110,8 @@ impl std::fmt::Debug for DraftReads {
 
 /// The warm connection, once it has been asked for: open, or why it is not.
 enum Warm {
-    Open(WarmPreview),
+    /// Boxed, as a connection is much larger than a reason.
+    Open(Box<WarmPreview>),
     /// The table cannot be previewed, and a read answers with no rows and
     /// this reason.
     Unread(String),
@@ -331,7 +332,7 @@ fn open(source: &TypedSource, tables: &[String], file_limit: u64, stop: &Preview
         file_limit,
         stop,
     ) {
-        Ok(warm) => Warm::Open(warm),
+        Ok(warm) => Warm::Open(Box::new(warm)),
         Err(why @ (PreviewRefusal::TooLarge { .. } | PreviewRefusal::TookTooLong { .. })) => {
             Warm::Unread(why.to_string())
         }

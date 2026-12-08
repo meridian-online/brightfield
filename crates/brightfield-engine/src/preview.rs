@@ -56,9 +56,10 @@
 //! **A step being made is read on a connection kept open** ([`WarmPreview`]).
 //! A cold read loads the file and runs the chain again for each page it reads,
 //! which is right for a page read once and too slow for a read at each
-//! keystroke. The warm connection is opened once for a draft, on the same
-//! terms, and each edit then runs the draft alone. It holds the table whole, as
-//! a cache of sampled rows would not, so a preview of an aggregate is exact.
+//! keystroke. The warm connection is opened once for a draft, or for the typed
+//! statement form, on the same terms, and each edit then runs the draft alone,
+//! or the steps after the open a chain read asks for. It holds the table whole,
+//! as a cache of sampled rows would not, so a preview of an aggregate is exact.
 //!
 //! **A second file is a further root** ([`PreviewOp::ReadFile`]): a step that
 //! reads a local file is loaded with the data file, before the connection is
@@ -331,31 +332,78 @@ pub fn preview_first_page_stoppable(
         deadline,
         stop,
         |conn, last, refused, _| {
-            let rows_sql = format!("SELECT * FROM {}", quote(last));
-            let sql = match chain.last() {
-                Some((_, PreviewOp::OrderBy(order))) => {
-                    let width: i64 = conn
-                        .query_row(
-                            &format!("SELECT count(*) FROM (DESCRIBE {rows_sql})"),
-                            [],
-                            |r| r.get(0),
-                        )
-                        .map_err(refused)?;
-                    crate::ordered_window_sql(&rows_sql, order, width, 0, limit)
-                }
-                // The table keeps the order the statement made its rows in.
-                Some((_, PreviewOp::Statement(_) | PreviewOp::Model(_))) => {
-                    format!("{rows_sql} LIMIT {limit}")
-                }
-                _ => crate::unordered_window_sql(&rows_sql, 0, limit),
-            };
-            let mut statement = conn.prepare(&sql).map_err(refused)?;
-            Ok(statement
-                .query_arrow(duckdb::params![])
-                .map_err(refused)?
-                .collect())
+            first_page(conn, last, chain.last().map(|(_, op)| op), limit, refused)
         },
     )
+}
+
+/// The first `limit` rows of the table `last`, which `op` made (`None` for the
+/// root table): in a sort's own order with each column by position after it,
+/// in the order a statement or a model made them, and otherwise in
+/// `ORDER BY ALL`.
+fn first_page(
+    conn: &Connection,
+    last: &str,
+    op: Option<&PreviewOp>,
+    limit: u64,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+    let rows_sql = format!("SELECT * FROM {}", quote(last));
+    let sql = match op {
+        Some(PreviewOp::OrderBy(order)) => {
+            let width: i64 = conn
+                .query_row(
+                    &format!("SELECT count(*) FROM (DESCRIBE {rows_sql})"),
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(refused)?;
+            crate::ordered_window_sql(&rows_sql, order, width, 0, limit)
+        }
+        // The table keeps the order the statement made its rows in.
+        Some(PreviewOp::Statement(_) | PreviewOp::Model(_)) => {
+            format!("{rows_sql} LIMIT {limit}")
+        }
+        _ => crate::unordered_window_sql(&rows_sql, 0, limit),
+    };
+    let mut statement = conn.prepare(&sql).map_err(refused)?;
+    Ok(statement
+        .query_arrow(duckdb::params![])
+        .map_err(refused)?
+        .collect())
+}
+
+/// The rows in the table `table`, counted.
+fn count_rows(
+    conn: &Connection,
+    table: &str,
+    refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+) -> Result<u64, PreviewRefusal> {
+    let count: i64 = conn
+        .query_row(&format!("SELECT count(*) FROM {}", quote(table)), [], |r| {
+            r.get(0)
+        })
+        .map_err(refused)?;
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
+/// The profile of `table` on `conn`, the profile pass's failure read through
+/// `refused_in`.
+fn profile_of_table(
+    conn: &Connection,
+    table: &str,
+    refused_in: &dyn Fn(&str) -> PreviewRefusal,
+) -> Result<(u64, Vec<crate::ColumnProfile>), PreviewRefusal> {
+    match crate::Profiler::plain(conn).profile_table(table) {
+        crate::ProfileOutcome::Profiled { row_count, columns } => Ok((row_count, columns)),
+        // The profile pass speaks in DuckDB's words rather than its
+        // errors, so its failure is read as the other reads' are: the
+        // deadline and the stop first, then running out of memory.
+        crate::ProfileOutcome::Failed(reason) => Err(refused_in(&reason)),
+        crate::ProfileOutcome::Unsupported => Err(PreviewRefusal::Engine(
+            "the table cannot be profiled".to_string(),
+        )),
+    }
 }
 
 /// **The number of rows in the last step of `chain`**, recomputed from the
@@ -382,14 +430,7 @@ pub fn preview_row_count_stoppable(
         file_limit_bytes,
         deadline,
         stop,
-        |conn, last, refused, _| {
-            let count: i64 = conn
-                .query_row(&format!("SELECT count(*) FROM {}", quote(last)), [], |r| {
-                    r.get(0)
-                })
-                .map_err(refused)?;
-            Ok(u64::try_from(count).unwrap_or(0))
-        },
+        |conn, last, refused, _| count_rows(conn, last, refused),
     )
 }
 
@@ -427,16 +468,7 @@ pub fn preview_profile_stoppable(
         file_limit_bytes,
         deadline,
         stop,
-        |conn, _last, _, refused_in| match crate::Profiler::plain(conn).profile_table(table) {
-            crate::ProfileOutcome::Profiled { row_count, columns } => Ok((row_count, columns)),
-            // The profile pass speaks in DuckDB's words rather than its
-            // errors, so its failure is read as the other reads' are: the
-            // deadline and the stop first, then running out of memory.
-            crate::ProfileOutcome::Failed(reason) => Err(refused_in(&reason)),
-            crate::ProfileOutcome::Unsupported => Err(PreviewRefusal::Engine(
-                "the table cannot be profiled".to_string(),
-            )),
-        },
+        |conn, _last, _, refused_in| profile_of_table(conn, table, refused_in),
     )
 }
 
@@ -636,6 +668,13 @@ pub struct WarmPreview {
     bytes: u64,
     /// The table the last read made, dropped before the next.
     drafted: Option<String>,
+    /// The last table the open made, which a chain read's first step reads,
+    /// with the step that made it (`None` for the root table).
+    top: (String, Option<PreviewOp>),
+    /// The steps chain reads have made after the open and not dropped, in
+    /// order, each over the one before it: a later chain read that starts
+    /// with the same steps reads their tables as they are.
+    extras: Vec<(String, PreviewOp)>,
 }
 
 impl std::fmt::Debug for WarmPreview {
@@ -715,13 +754,197 @@ impl WarmPreview {
             .chain(upstream.iter().map(|(name, _)| name.as_str()))
             .map(str::to_lowercase)
             .collect();
+        let top = upstream.last().map_or_else(
+            || (root_table.to_owned(), None),
+            |(name, op)| (name.clone(), Some(op.clone())),
+        );
         Ok(Self {
             conn,
             root_table: root_table.to_owned(),
             made,
             bytes,
             drafted: None,
+            top,
+            extras: Vec::new(),
         })
+    }
+
+    /// **The first `limit` rows of the last step of `steps`**, made on this
+    /// connection after what [`WarmPreview::open`] made, as
+    /// [`preview_first_page_stoppable`] reads them from the file: the first of
+    /// `steps` reads the last table the open made, and each other the one
+    /// before it. Only the steps are run; the file is not loaded again.
+    ///
+    /// The tables a chain read makes stay until a later read needs other
+    /// steps, so a read that starts with the steps the last one made reads
+    /// their tables as they are and runs only the steps after them
+    /// (`a_chain_read_reuses_the_steps_the_last_one_made` in
+    /// `tests/warm_preview.rs`).
+    ///
+    /// # Errors
+    ///
+    /// As [`WarmPreview::read`]: a step named for a table the open made, or a
+    /// [`PreviewOp::ReadFile`], is refused before anything runs.
+    pub fn chain_page(
+        &mut self,
+        steps: &[(String, PreviewOp)],
+        limit: u64,
+        stop: &PreviewStop,
+    ) -> Result<Vec<RecordBatch>, PreviewRefusal> {
+        let op = steps
+            .last()
+            .map(|(_, op)| op.clone())
+            .or_else(|| self.top.1.clone());
+        self.on_chain(steps, stop, |conn, last, refused, _| {
+            first_page(conn, last, op.as_ref(), limit, refused)
+        })
+    }
+
+    /// **The number of rows in the last step of `steps`**, made as
+    /// [`WarmPreview::chain_page`] makes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`WarmPreview::chain_page`].
+    pub fn chain_row_count(
+        &mut self,
+        steps: &[(String, PreviewOp)],
+        stop: &PreviewStop,
+    ) -> Result<u64, PreviewRefusal> {
+        self.on_chain(steps, stop, |conn, last, refused, _| {
+            count_rows(conn, last, refused)
+        })
+    }
+
+    /// **The profile of `table`**, a table the open or `steps` makes, with
+    /// `steps` made as [`WarmPreview::chain_page`] makes them, measured as
+    /// [`preview_profile_stoppable`] measures it.
+    ///
+    /// # Errors
+    ///
+    /// As [`WarmPreview::chain_page`], and as [`preview_profile_stoppable`]
+    /// when `table` cannot be measured.
+    pub fn chain_profile(
+        &mut self,
+        steps: &[(String, PreviewOp)],
+        table: &str,
+        stop: &PreviewStop,
+    ) -> Result<(u64, Vec<crate::ColumnProfile>), PreviewRefusal> {
+        self.on_chain(steps, stop, |conn, _, _, refused_in| {
+            profile_of_table(conn, table, refused_in)
+        })
+    }
+
+    /// Makes `steps` after what the open made, keeping the tables of those
+    /// the last chain read made when `steps` starts with them, then hands
+    /// `read` the connection, the last table's name and the two maps to a
+    /// refusal, under one watch of [`PREVIEW_DEADLINE`] and `stop`. A read
+    /// that fails has any transaction a model left open rolled back, as
+    /// [`WarmPreview::read`] does.
+    fn on_chain<T>(
+        &mut self,
+        steps: &[(String, PreviewOp)],
+        stop: &PreviewStop,
+        read: impl FnOnce(
+            &Connection,
+            &str,
+            &dyn Fn(duckdb::Error) -> PreviewRefusal,
+            &dyn Fn(&str) -> PreviewRefusal,
+        ) -> Result<T, PreviewRefusal>,
+    ) -> Result<T, PreviewRefusal> {
+        let bytes = self.bytes;
+        let (out, fired) = {
+            let watch = Watchdog::start(&self.conn, PREVIEW_DEADLINE, stop.clone());
+            let refused_in = |msg: &str| {
+                watch
+                    .refusal(PREVIEW_DEADLINE)
+                    .unwrap_or_else(|| refusal(msg, bytes))
+            };
+            let refused = |e: duckdb::Error| refused_in(&e.to_string());
+            let out = self
+                .make_extras(steps, &refused)
+                .and_then(|last| read(&self.conn, &last, &refused, &refused_in));
+            (out, watch.refusal(PREVIEW_DEADLINE))
+        };
+        // As in `read`: the watch is over before the rollback.
+        if out.is_err() || fired.is_some() {
+            let _ = self.conn.execute_batch("ROLLBACK;");
+        }
+        let out = out?;
+        match fired {
+            Some(why) => Err(why),
+            None => Ok(out),
+        }
+    }
+
+    /// Makes the steps of `steps` the last chain read did not, after dropping
+    /// the tables of those it made that `steps` does not start with, and
+    /// returns the last table's name.
+    fn make_extras(
+        &mut self,
+        steps: &[(String, PreviewOp)],
+        refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+    ) -> Result<String, PreviewRefusal> {
+        for (name, op) in steps {
+            self.may_make(name, op)?;
+        }
+        if let Some(last) = self.drafted.take() {
+            self.conn
+                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&last)))
+                .map_err(refused)?;
+        }
+        let kept = self
+            .extras
+            .iter()
+            .zip(steps)
+            .take_while(|(made, asked)| made == asked)
+            .count();
+        self.drop_extras_after(kept, refused)?;
+        let mut previous = self
+            .extras
+            .last()
+            .map_or_else(|| self.top.0.clone(), |(name, _)| name.clone());
+        for (name, op) in &steps[kept..] {
+            // A table a failed read left under this name goes first.
+            self.conn
+                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(name)))
+                .map_err(refused)?;
+            make_step(&self.conn, &previous, name, op, refused)?;
+            self.extras.push((name.clone(), op.clone()));
+            previous.clone_from(name);
+        }
+        Ok(previous)
+    }
+
+    /// Drops the tables of the chain steps after the first `kept`, last first.
+    fn drop_extras_after(
+        &mut self,
+        kept: usize,
+        refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
+    ) -> Result<(), PreviewRefusal> {
+        while self.extras.len() > kept {
+            let (name, _) = self.extras.pop().expect("a step past the kept ones");
+            self.conn
+                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&name)))
+                .map_err(refused)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a step this connection does not make after it opens: one that
+    /// reads a file, or one named for a table the open made.
+    fn may_make(&self, name: &str, op: &PreviewOp) -> Result<(), PreviewRefusal> {
+        if matches!(op, PreviewOp::ReadFile { .. }) {
+            return Err(PreviewRefusal::Engine(
+                "a file is read when the preview opens, and not after".to_owned(),
+            ));
+        }
+        if self.made.contains(&name.to_lowercase()) {
+            return Err(PreviewRefusal::Engine(format!(
+                "{name} is a table this step reads from, so the step cannot be previewed under that name"
+            )));
+        }
+        Ok(())
     }
 
     /// Make the step `name` by running `op` over what [`WarmPreview::open`]
@@ -783,16 +1006,8 @@ impl WarmPreview {
         limit: u64,
         refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
     ) -> Result<WarmPage, PreviewRefusal> {
-        if matches!(op, PreviewOp::ReadFile { .. }) {
-            return Err(PreviewRefusal::Engine(
-                "a file is read when the preview opens, and not after".to_owned(),
-            ));
-        }
-        if self.made.contains(&name.to_lowercase()) {
-            return Err(PreviewRefusal::Engine(format!(
-                "{name} is a table this step reads from, so the step cannot be previewed under that name"
-            )));
-        }
+        self.may_make(name, op)?;
+        self.drop_extras_after(0, refused)?;
         if let Some(last) = self.drafted.take() {
             self.conn
                 .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&last)))

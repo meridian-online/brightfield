@@ -290,3 +290,192 @@ fn an_open_that_is_stopped_ends_as_superseded() {
     .expect_err("the open was stopped before it began");
     assert_eq!(refused, PreviewRefusal::Superseded);
 }
+
+fn statement(sql: &str) -> PreviewOp {
+    PreviewOp::Statement(sql.to_owned())
+}
+
+/// The values of the first column of `batches`, as text.
+fn first_column(batches: &[RecordBatch]) -> Vec<String> {
+    batches
+        .iter()
+        .flat_map(|batch| {
+            let column = batch.column(0);
+            (0..batch.num_rows()).map(move |row| {
+                duckdb::arrow::util::display::array_value_to_string(column, row)
+                    .expect("the value prints")
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_chain_read_reuses_the_steps_the_last_one_made() {
+    let dir = TempDir::new("chain-reuse");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n3,z\n");
+    let mut warm = open(&data, &[]);
+    let stop = PreviewStop::default();
+    // `random()` gives other values each time the step runs, so the same
+    // values read again say its table was kept and not made again.
+    let drawn = [(
+        "s".to_owned(),
+        statement("SELECT random() AS r, a FROM t ORDER BY a"),
+    )];
+    let first = first_column(&warm.chain_page(&drawn, 10, &stop).expect("the page reads"));
+    assert_eq!(first.len(), 3);
+    assert_eq!(warm.chain_row_count(&drawn, &stop), Ok(3));
+    let again = first_column(&warm.chain_page(&drawn, 10, &stop).expect("it reads again"));
+    assert_eq!(again, first, "the same steps read the table they made");
+
+    // A step after them reads the kept table.
+    let mut on_it = drawn.to_vec();
+    on_it.push(("f".to_owned(), PreviewOp::Where("a > 1".to_owned())));
+    let filtered = first_column(
+        &warm
+            .chain_page(&on_it, 10, &stop)
+            .expect("the filter reads"),
+    );
+    let mut kept: Vec<String> = first[1..].to_vec();
+    kept.sort();
+    assert_eq!(
+        filtered, kept,
+        "the filter reads the kept rows, in ORDER BY ALL"
+    );
+
+    // Other text is run, and its table replaces the last.
+    let other = [(
+        "s".to_owned(),
+        statement("SELECT random() AS r, a FROM t ORDER BY a "),
+    )];
+    let fresh = first_column(
+        &warm
+            .chain_page(&other, 10, &stop)
+            .expect("the new text reads"),
+    );
+    assert_ne!(fresh, first, "changed text runs again");
+    assert_eq!(warm.chain_row_count(&on_it[1..], &stop), Ok(2));
+}
+
+#[test]
+fn a_chain_page_is_the_page_a_cold_read_gives() {
+    let stop = PreviewStop::default();
+    let chains = [
+        vec![(
+            "o".to_owned(),
+            PreviewOp::OrderBy("\"order\" DESC".to_owned()),
+        )],
+        vec![(
+            "w".to_owned(),
+            PreviewOp::Where("house_age > 20".to_owned()),
+        )],
+        vec![
+            (
+                "w".to_owned(),
+                PreviewOp::Where("house_age IS NULL OR house_age > 20".to_owned()),
+            ),
+            ("o".to_owned(), PreviewOp::OrderBy("city".to_owned())),
+        ],
+        vec![(
+            "s".to_owned(),
+            statement("SELECT city, count(*) AS n FROM t GROUP BY city ORDER BY city"),
+        )],
+    ];
+    let mut warm = open(Path::new(WITH_NULLS), &[]);
+    for chain in &chains {
+        let cold = brightfield_engine::preview_first_page(
+            Path::new(WITH_NULLS),
+            FileReader::Csv,
+            "t",
+            chain,
+            10,
+        )
+        .expect("the cold read");
+        let warm_page = warm.chain_page(chain, 10, &stop).expect("the warm read");
+        assert_eq!(warm_page, cold, "{chain:?}");
+        let cold_count = brightfield_engine::preview_row_count_stoppable(
+            Path::new(WITH_NULLS),
+            FileReader::Csv,
+            "t",
+            chain,
+            PREVIEW_FILE_LIMIT_BYTES,
+            brightfield_engine::PREVIEW_DEADLINE,
+            &stop,
+        )
+        .expect("the cold count");
+        assert_eq!(
+            warm.chain_row_count(chain, &stop),
+            Ok(cold_count),
+            "{chain:?}"
+        );
+        let (rows, _) = warm
+            .chain_profile(chain, &chain.last().expect("a step").0, &stop)
+            .expect("the profile");
+        assert_eq!(rows, cold_count, "{chain:?}");
+    }
+}
+
+#[test]
+fn a_chain_read_refuses_a_table_the_open_made_and_a_file() {
+    let dir = TempDir::new("chain-refuse");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let upstream = [("kept".to_owned(), PreviewOp::Where("a > 1".to_owned()))];
+    let mut warm = open(&data, &upstream);
+    let stop = PreviewStop::default();
+    let refused = warm
+        .chain_page(&[("KEPT".to_owned(), statement("SELECT 1"))], 10, &stop)
+        .expect_err("the name is a table the open made");
+    assert!(engine(refused).contains("cannot be previewed under that name"));
+    let file = [(
+        "f".to_owned(),
+        PreviewOp::ReadFile {
+            path: data.clone(),
+            reader: FileReader::Csv,
+        },
+    )];
+    let refused = warm
+        .chain_page(&file, 10, &stop)
+        .expect_err("a file is read at the open");
+    assert!(engine(refused).contains("when the preview opens"));
+    // The first step reads the last table the open made.
+    let page = warm
+        .chain_page(
+            &[("w".to_owned(), PreviewOp::Where("true".to_owned()))],
+            10,
+            &stop,
+        )
+        .expect("a step over the upstream");
+    assert_eq!(rows(&page), 1);
+}
+
+#[test]
+fn a_stopped_chain_read_leaves_the_next_one_whole() {
+    let dir = TempDir::new("chain-stopped");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n");
+    let mut warm = open(&data, &[]);
+    let slow = [(
+        "s".to_owned(),
+        statement("SELECT sum(range) AS n FROM range(1000000000000000)"),
+    )];
+    let stop = PreviewStop::default();
+    let stopper = stop.clone();
+    let timer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        stopper.stop();
+    });
+    let refused = warm
+        .chain_page(&slow, 10, &stop)
+        .expect_err("the read was stopped");
+    timer.join().expect("the timer");
+    assert_eq!(refused, PreviewRefusal::Superseded);
+
+    let fresh = PreviewStop::default();
+    let quick = [("s".to_owned(), statement("SELECT a FROM t"))];
+    assert_eq!(warm.chain_row_count(&quick, &fresh), Ok(2));
+    // The stopped step was not kept as made: asked again, it runs again.
+    let stop = PreviewStop::default();
+    stop.stop();
+    assert_eq!(
+        warm.chain_row_count(&slow, &stop),
+        Err(PreviewRefusal::Superseded)
+    );
+}

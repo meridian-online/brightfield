@@ -19,20 +19,31 @@
 //! **The pause and the stop.** [`TypedReads`] holds the text being typed, the
 //! read of it under way, and the last answer whose rows read. A read starts
 //! once the text has rested for [`TYPED_PAUSE`], 300 ms. It parses the
-//! statement, loads the data file, and runs the steps the statement reads,
-//! and the steps those read, and then the statement, on
-//! the isolated connection with external access off and under the preview's
-//! file limit and deadline, and asks arc what it makes of the statement in a
-//! process of its own. So it runs on a worker, and a frame starts, stops and
-//! collects reads without waiting on one. An edit while a read is under way
-//! stops that read, and so does closing the form. A statement that is not
-//! exactly one query that reads rows is refused before it runs, and the row
-//! under the query line gives DuckDB's reason.
+//! statement, runs it on the isolated connection with external access off and
+//! under the preview's file limit and deadline, reads its first page, and asks
+//! arc what it makes of the statement in a process of its own. So it runs on a
+//! worker, and a frame starts, stops and collects reads without waiting on
+//! one. An edit while a read is under way stops that read, and so does closing
+//! the form. A statement that is not exactly one query that reads rows is
+//! refused before it runs, and the row under the query line gives DuckDB's
+//! reason.
+//!
+//! **The file is loaded once for the form.** The reader keeps one preview
+//! connection ([`brightfield_engine::WarmPreview`]) from the form's opening,
+//! when [`TypedReads::warm_up`] loads the data file, until it closes. It holds
+//! the loaded table and the steps the last statement read, and their steps,
+//! made; each read runs only the statement, and the filter's count and page,
+//! on it. A statement that reads other steps' tables drops the connection and
+//! loads the file again with those steps. The table is held whole rather than
+//! a sample of its rows, so an aggregate's preview is the figure a run gives.
+//! A change to the file while the form is open is seen when the form next
+//! opens (`the_file_is_loaded_once_while_the_form_is_open` in
+//! `tests/typed_sql_reads.rs`).
 //!
 //! **The statistics row is the preview's.** Once a read has sent its page, the
-//! same worker profiles every row the statement returns, on a connection of
-//! its own as the page was read, and sends the profile after it: the page does
-//! not wait for the profile. The grid draws the plain header until the profile
+//! same worker profiles every row the statement returns, on the connection the
+//! page was read on and from the table the page was read from, and sends the
+//! profile after it: the page does not wait for the profile. The grid draws the plain header until the profile
 //! lands, then the column band over the preview's own counts, ranges and
 //! histograms, under [`crate::data_grid::PREVIEW_STATISTICS`]. A typed filter
 //! is the statement's rows too, so its band is the filtered rows', never the
@@ -121,13 +132,12 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use brightfield_engine::{
-    preview_first_page_stoppable, preview_profile_stoppable, preview_row_count_stoppable,
-    statement_reading, FileReader, PreviewOp, PreviewRefusal, PreviewStop, StatementReading,
-    PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
+    preview_row_count_stoppable, statement_reading, FileReader, PreviewOp, PreviewRefusal,
+    PreviewStop, StatementReading, WarmPreview, PREVIEW_DEADLINE, PREVIEW_FILE_LIMIT_BYTES,
 };
 
 use crate::data_grid::{GridPage, PreviewHooks, PREVIEW_ROWS};
@@ -400,6 +410,73 @@ struct ProfileOf {
     table: String,
 }
 
+/// **The connection a reader's reads share**, which holds the data file
+/// loaded and the steps a statement reads made, from the first read until the
+/// form closes: the root table and the steps it was opened over, and the
+/// connection, or why it could not be opened.
+struct Warm {
+    root: String,
+    upstream: Vec<(String, PreviewOp)>,
+    preview: Result<WarmPreview, PreviewRefusal>,
+}
+
+/// Where a reader keeps its [`Warm`] connection, shared with its workers. A
+/// worker takes it inside the preview gate, so one read uses it at a time.
+type WarmSlot = Arc<Mutex<Option<Warm>>>;
+
+/// **Run `read` on the warm connection over `root` and `upstream`**, opening it
+/// first when `slot` holds none over them: a statement that reads the tables
+/// the last one read finds them made, and one that reads others drops the
+/// connection and loads the file again. An open refused for any reason but
+/// `stop` is kept, so each read of the same tables answers with it at once.
+fn on_warm<T>(
+    slot: &WarmSlot,
+    source: &TypedSource,
+    root: &str,
+    upstream: &[(String, PreviewOp)],
+    stop: &PreviewStop,
+    read: impl FnOnce(&mut WarmPreview) -> Result<T, PreviewRefusal>,
+) -> Result<T, PreviewRefusal> {
+    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let fits = held
+        .as_ref()
+        .is_some_and(|warm| warm.root == root && warm.upstream == upstream);
+    if !fits {
+        // The old connection's memory goes before the new one loads.
+        *held = None;
+        let preview = WarmPreview::open_stoppable(
+            &source.data,
+            source.reader,
+            root,
+            upstream,
+            PREVIEW_FILE_LIMIT_BYTES,
+            stop,
+        );
+        if preview.as_ref().err() == Some(&PreviewRefusal::Superseded) {
+            return Err(PreviewRefusal::Superseded);
+        }
+        *held = Some(Warm {
+            root: root.to_owned(),
+            upstream: upstream.to_vec(),
+            preview,
+        });
+    }
+    match held.as_mut().map(|warm| &mut warm.preview) {
+        Some(Ok(preview)) => read(preview),
+        Some(Err(why)) => Err(why.clone()),
+        None => unreachable!("the slot was filled above"),
+    }
+}
+
+/// Steps of a previewed chain, each a table's name and what makes it.
+type Chain = [(String, PreviewOp)];
+
+/// `chain` split into the steps the warm connection opens over and the last
+/// `extra` steps, which each read makes on it.
+fn split_chain(chain: &Chain, extra: usize) -> (&Chain, &Chain) {
+    chain.split_at(chain.len().saturating_sub(extra))
+}
+
 /// A wake shared by the reader and each worker it starts.
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -425,6 +502,11 @@ pub struct TypedReads {
     refused: Option<(String, String)>,
     started: usize,
     superseded: usize,
+    /// The connection the reads share, dropped with the reader.
+    warm: WarmSlot,
+    /// Stopped when the reader is dropped: it ends a load [`Self::warm_up`]
+    /// started.
+    over: PreviewStop,
 }
 
 impl TypedReads {
@@ -450,7 +532,31 @@ impl TypedReads {
             refused: None,
             started: 0,
             superseded: 0,
+            warm: WarmSlot::default(),
+            over: PreviewStop::default(),
         }
+    }
+
+    /// **Load the data file now**, on a worker behind the preview gate, so the
+    /// first statement over the root table reads it loaded: what the window
+    /// does as the form opens. A statement that reads a step's table loads
+    /// again with that step's chain.
+    pub fn warm_up(&self) {
+        let (source, hooks, slot, over) = (
+            self.source.clone(),
+            self.hooks.clone(),
+            Arc::clone(&self.warm),
+            self.over.clone(),
+        );
+        std::thread::spawn(move || {
+            let (root, upstream) =
+                source.read_over(source.chain_reading(std::slice::from_ref(&source.root_table)));
+            hooks.read_inside(|| {
+                if !over.is_stopped() {
+                    let _ = on_warm(&slot, &source, &root, &upstream, &over, |_| Ok(()));
+                }
+            });
+        });
     }
 
     /// This reader with its workers behind `hooks`: the gate they read inside
@@ -544,9 +650,10 @@ impl TypedReads {
         );
         let stopped = stop.clone();
         let held = Arc::clone(&self.profiles_held);
+        let warm = Arc::clone(&self.warm);
         std::thread::spawn(move || {
             let Some((result, profile_of)) =
-                hooks.read_inside(|| read_typed(&source, &text, &stopped))
+                hooks.read_inside(|| read_typed(&source, &warm, &text, &stopped))
             else {
                 return;
             };
@@ -558,7 +665,8 @@ impl TypedReads {
             let Some(of) = profile_of else {
                 return;
             };
-            if let Some(profile) = hooks.read_inside(|| profile_rows(&source, of, &held, &stopped))
+            if let Some(profile) =
+                hooks.read_inside(|| profile_rows(&source, &warm, &of, &held, &stopped))
             {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
@@ -664,11 +772,13 @@ impl TypedReads {
         );
         let stopped = stop.clone();
         let held = Arc::clone(&self.profiles_held);
+        let warm = Arc::clone(&self.warm);
         std::thread::spawn(move || {
             if let Some(profile) = hooks.read_inside(|| {
                 profile_rows(
                     &source,
-                    profile_of(&source, &text, statement_reading(&text).as_ref()),
+                    &warm,
+                    &profile_of(&source, &text, statement_reading(&text).as_ref()),
                     &held,
                     &stopped,
                 )
@@ -762,6 +872,7 @@ impl TypedReads {
 /// (`dropping_the_reader_stops_its_read` in `tests/typed_sql_reads.rs`).
 impl Drop for TypedReads {
     fn drop(&mut self) {
+        self.over.stop();
         self.stop();
     }
 }
@@ -819,7 +930,8 @@ fn profile_of<E>(
 /// the applied grid hides, once `held` is off. `None` when it was stopped.
 fn profile_rows(
     source: &TypedSource,
-    of: ProfileOf,
+    warm: &WarmSlot,
+    of: &ProfileOf,
     held: &AtomicBool,
     stop: &PreviewStop,
 ) -> Option<TypedProfile> {
@@ -830,16 +942,10 @@ fn profile_rows(
         std::thread::sleep(Duration::from_millis(1));
     }
     let hidden = source.raw_columns();
-    match preview_profile_stoppable(
-        &source.data,
-        source.reader,
-        &of.root,
-        &of.chain,
-        &of.table,
-        PREVIEW_FILE_LIMIT_BYTES,
-        PREVIEW_DEADLINE,
-        stop,
-    ) {
+    let (upstream, statement) = split_chain(&of.chain, 1);
+    match on_warm(warm, source, &of.root, upstream, stop, |preview| {
+        preview.chain_profile(statement, &of.table, stop)
+    }) {
         Ok((_, columns)) => Some(TypedProfile::Read(
             columns
                 .iter()
@@ -862,6 +968,7 @@ fn profile_rows(
 /// is read after no step, and its preview refuses it in DuckDB's words.
 fn read_typed(
     source: &TypedSource,
+    warm: &WarmSlot,
     text: &str,
     stop: &PreviewStop,
 ) -> Option<(TypedResult, Option<ProfileOf>)> {
@@ -870,16 +977,10 @@ fn read_typed(
         return None;
     }
     let of = profile_of(source, text, parsed.as_ref());
-    let page = match preview_first_page_stoppable(
-        &source.data,
-        source.reader,
-        &of.root,
-        &of.chain,
-        PREVIEW_ROWS,
-        PREVIEW_FILE_LIMIT_BYTES,
-        PREVIEW_DEADLINE,
-        stop,
-    ) {
+    let (upstream, statement) = split_chain(&of.chain, 1);
+    let page = match on_warm(warm, source, &of.root, upstream, stop, |preview| {
+        preview.chain_page(statement, PREVIEW_ROWS, stop)
+    }) {
         Ok(batches) => {
             crate::data_grid::page_of_hiding(&batches, &source.shown, &source.raw_columns())
         }
@@ -905,15 +1006,10 @@ fn read_typed(
                 PreviewOp::Where(condition.clone()),
             )];
             let (root, counted) = source.read_over(filter.clone());
-            let rows = match preview_row_count_stoppable(
-                &source.data,
-                source.reader,
-                &root,
-                &counted,
-                PREVIEW_FILE_LIMIT_BYTES,
-                PREVIEW_DEADLINE,
-                stop,
-            ) {
+            let (upstream, steps) = split_chain(&counted, 1);
+            let rows = match on_warm(warm, source, &root, upstream, stop, |preview| {
+                preview.chain_row_count(steps, stop)
+            }) {
                 Ok(rows) => Some(rows),
                 Err(PreviewRefusal::Superseded) => return None,
                 Err(_) => None,
@@ -926,17 +1022,12 @@ fn read_typed(
                     PreviewOp::OrderBy(order.clone()),
                 ));
             }
+            let ordered = filter.len();
             let (root, filter) = source.read_over(filter);
-            let page = match preview_first_page_stoppable(
-                &source.data,
-                source.reader,
-                &root,
-                &filter,
-                PREVIEW_ROWS,
-                PREVIEW_FILE_LIMIT_BYTES,
-                PREVIEW_DEADLINE,
-                stop,
-            ) {
+            let (upstream, steps) = split_chain(&filter, ordered);
+            let page = match on_warm(warm, source, &root, upstream, stop, |preview| {
+                preview.chain_page(steps, PREVIEW_ROWS, stop)
+            }) {
                 Ok(batches) => Some(crate::data_grid::page_of_hiding(
                     &batches,
                     &source.shown,
