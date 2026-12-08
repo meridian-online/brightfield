@@ -7,6 +7,7 @@ use indexmap::IndexMap;
 
 use crate::emit::{self, SourceDdl, SourceKindTag};
 use crate::error::EmitError;
+use crate::lower::quoted_name;
 
 /// Emit DDL for a `DataSourceKind::File` source, dispatching by extension.
 pub(crate) fn emit_file(
@@ -69,8 +70,8 @@ fn emit_parquet(name: &str, resolved_path: &str) -> SourceDdl {
     SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM read_parquet('{}')",
-            name,
+            "CREATE OR REPLACE VIEW {} AS SELECT * FROM read_parquet('{}')",
+            quoted_name(name),
             emit::sql_path_literal(resolved_path)
         ),
         source_kind: SourceKindTag::Parquet,
@@ -85,8 +86,8 @@ fn emit_csv(name: &str, resolved_path: &str, extras: &IndexMap<String, SpecValue
     SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM read_csv('{}', {})",
-            name,
+            "CREATE OR REPLACE VIEW {} AS SELECT * FROM read_csv('{}', {})",
+            quoted_name(name),
             emit::sql_path_literal(resolved_path),
             kwargs.join(", ")
         ),
@@ -99,8 +100,8 @@ fn emit_json(name: &str, resolved_path: &str) -> SourceDdl {
     SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM read_json_auto('{}', format='auto')",
-            name,
+            "CREATE OR REPLACE VIEW {} AS SELECT * FROM read_json_auto('{}', format='auto')",
+            quoted_name(name),
             emit::sql_path_literal(resolved_path)
         ),
         source_kind: SourceKindTag::Json,
@@ -125,8 +126,8 @@ fn emit_spatial(
     Ok(SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM ST_Read('{}'{})",
-            name,
+            "CREATE OR REPLACE VIEW {} AS SELECT * FROM ST_Read('{}'{})",
+            quoted_name(name),
             emit::sql_path_literal(&resolved),
             layer_kwarg
         ),
@@ -139,9 +140,9 @@ fn emit_duckdb_attach(name: &str, resolved_path: &str) -> SourceDdl {
     SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "ATTACH '{}' AS \"{}\" (READ_ONLY)",
+            "ATTACH '{}' AS {} (READ_ONLY)",
             emit::sql_path_literal(resolved_path),
-            name
+            quoted_name(name)
         ),
         source_kind: SourceKindTag::DuckDb,
         remote_location: emit::remote_location(resolved_path),
@@ -161,9 +162,9 @@ fn emit_ducklake_attach(name: &str, resolved_path: &str) -> SourceDdl {
     SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "ATTACH '{}' AS \"{}\" (READ_ONLY)",
+            "ATTACH '{}' AS {} (READ_ONLY)",
             emit::sql_path_literal(&uri),
-            name
+            quoted_name(name)
         ),
         source_kind: SourceKindTag::DuckLake,
         remote_location: emit::remote_location(&uri),
@@ -245,14 +246,14 @@ pub(crate) fn emit_inline_rows(
         }
     };
 
-    let quoted_cols: Vec<String> = col_names.iter().map(|c| format!("\"{c}\"")).collect();
+    let quoted_cols: Vec<String> = col_names.iter().map(|c| quoted_name(c)).collect();
     let values_clause = value_rows.join(", ");
 
     Ok(SourceDdl {
         view_name: name.to_string(),
         sql: format!(
-            "CREATE OR REPLACE VIEW \"{}\" AS SELECT * FROM (VALUES {}) AS t({})",
-            name,
+            "CREATE OR REPLACE VIEW {} AS SELECT * FROM (VALUES {}) AS t({})",
+            quoted_name(name),
             values_clause,
             quoted_cols.join(", ")
         ),
