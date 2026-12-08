@@ -675,7 +675,16 @@ pub struct WarmPreview {
     /// the order they were made: a later chain read that asks for one of
     /// them, made the same way over the same table, reads it as it is.
     extras: Vec<Extra>,
+    /// The names of the steps each of the last [`KEPT_READS`] chain reads
+    /// asked for, the newest last. A table none of them asked for is
+    /// dropped.
+    asked: std::collections::VecDeque<Vec<String>>,
 }
+
+/// How many chain reads in a row a table may go unasked for and be kept:
+/// enough for the typed statement form's read, which makes the statement,
+/// then its filter's count and page, then profiles the statement.
+const KEPT_READS: usize = 4;
 
 /// A table a chain read made after the open: its name, the step that made it,
 /// and the table that step read.
@@ -799,6 +808,7 @@ impl WarmPreview {
             drafted: None,
             top,
             extras: Vec::new(),
+            asked: std::collections::VecDeque::new(),
         })
     }
 
@@ -808,8 +818,9 @@ impl WarmPreview {
     /// `steps` reads the last table the open made, and each other the one
     /// before it. Only the steps are run; the file is not loaded again.
     ///
-    /// The tables a chain read makes stay until a step of the same name is
-    /// made another way, when that table and every table made from it go. A
+    /// The tables a chain read makes stay while one of the last four chain
+    /// reads asked for them, and until a step of the same name is made another
+    /// way, when that table and every table made from it go. A
     /// later read of a step made the same way over the same table reads it as
     /// it is, so two chains under names of their own, such as a statement and
     /// a filter beside it, are each made once
@@ -872,8 +883,9 @@ impl WarmPreview {
         })
     }
 
-    /// Makes `steps` after what the open made, keeping the tables of those
-    /// the last chain read made when `steps` starts with them, then hands
+    /// Makes `steps` after what the open made, as [`WarmPreview::chain_page`]
+    /// says, reading as it is each table already made the same way over the
+    /// same table, then hands
     /// `read` the connection, the last table's name and the two maps to a
     /// refusal, under one watch of [`PREVIEW_DEADLINE`] and `stop`. A read
     /// that fails has any transaction a model left open rolled back, as
@@ -948,6 +960,29 @@ impl WarmPreview {
             }
             previous.clone_from(name);
         }
+        self.asked
+            .push_back(steps.iter().map(|(name, _)| name.clone()).collect());
+        while self.asked.len() > KEPT_READS {
+            self.asked.pop_front();
+        }
+        let asked = &self.asked;
+        let wanted = |table: &str| {
+            asked
+                .iter()
+                .flatten()
+                .any(|name| name.eq_ignore_ascii_case(table))
+        };
+        // A table made from one dropped here holds its rows still, so only the
+        // unwanted table goes; the tables made from it go when it is remade.
+        let (kept, unwanted): (Vec<Extra>, Vec<Extra>) = std::mem::take(&mut self.extras)
+            .into_iter()
+            .partition(|extra| wanted(&extra.name));
+        self.extras = kept;
+        for extra in unwanted {
+            self.conn
+                .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&extra.name)))
+                .map_err(refused)?;
+        }
         Ok(previous)
     }
 
@@ -984,6 +1019,7 @@ impl WarmPreview {
         &mut self,
         refused: &dyn Fn(duckdb::Error) -> PreviewRefusal,
     ) -> Result<(), PreviewRefusal> {
+        self.asked.clear();
         for extra in std::mem::take(&mut self.extras).iter().rev() {
             self.conn
                 .execute_batch(&format!("DROP TABLE IF EXISTS {};", quote(&extra.name)))

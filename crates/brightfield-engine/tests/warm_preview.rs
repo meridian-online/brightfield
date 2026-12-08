@@ -513,3 +513,29 @@ fn a_stopped_chain_read_leaves_the_next_one_whole() {
         Err(PreviewRefusal::Superseded)
     );
 }
+
+#[test]
+fn a_table_four_reads_in_a_row_did_not_ask_for_is_dropped() {
+    let dir = TempDir::new("chain-dropped");
+    let data = dir.file("t.csv", "a,c\n1,x\n2,y\n3,z\n");
+    let mut warm = open(&data, &[]);
+    let stop = PreviewStop::default();
+    let filter = [("g".to_owned(), PreviewOp::Where("a > 2".to_owned()))];
+    let other = [("s".to_owned(), statement("SELECT a FROM t"))];
+    let reads_g = [("x".to_owned(), statement("SELECT * FROM g"))];
+    assert_eq!(warm.chain_row_count(&filter, &stop), Ok(1));
+    // Three reads that do not ask for it, and the next may still read it, as
+    // the profile after a filter's count and page reads the statement's.
+    for _ in 0..3 {
+        assert_eq!(warm.chain_row_count(&other, &stop), Ok(3));
+    }
+    assert_eq!(warm.chain_row_count(&reads_g, &stop), Ok(1));
+    // Four that do not, and it is gone.
+    for _ in 0..4 {
+        assert_eq!(warm.chain_row_count(&other, &stop), Ok(3));
+    }
+    let refused = warm
+        .chain_row_count(&reads_g, &stop)
+        .expect_err("the filter's table was dropped");
+    assert!(engine(refused).contains("g"));
+}
