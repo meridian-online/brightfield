@@ -24010,9 +24010,10 @@ impl MeridianApp {
         let Some(runner) = self.runner.as_ref() else {
             return;
         };
-        // A run held for its packs may start after the window moved to another document: only
-        // the document of the Protocol being run has its log and reload reset, and `land_run`
-        // lands a run of one the window no longer holds on nothing.
+        // A run held for its packs may start after the window moved to another document, whose
+        // log and reload it leaves alone
+        // (`a_held_run_that_starts_after_another_protocol_opens_leaves_that_protocol_alone`);
+        // `land_run` lands a run of a Protocol the window no longer holds on nothing.
         if self.holds_protocol(&dir, &protocol) {
             self.notifications
                 .dismiss(NotificationId::new("run-protocol"));
