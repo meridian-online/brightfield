@@ -1054,13 +1054,25 @@ fn test_default(ctx: &Ctx) -> Result<(), String> {
     // With no target flag `cargo nextest run --workspace` runs every target,
     // so an empty list runs nothing rather than that. nextest does not run
     // doctests, so cargo test runs them.
+    // A hosted run goes on to the doctests after a failing nextest run, as
+    // its `--no-fail-fast` does within each, and reports both failures.
+    let mut failed = None;
     if !args.is_empty() {
-        cargo_nextest(ctx, &engine, &args)?;
+        if let Err(error) = cargo_nextest(ctx, &engine, &args) {
+            if !hosted() {
+                return Err(error);
+            }
+            failed = Some(error);
+        }
     }
     if part.doc() {
-        cargo_test(ctx, &engine, &["--doc".to_owned()], false)?;
+        let doc = cargo_test(ctx, &engine, &["--doc".to_owned()], false);
+        failed = match (failed, doc) {
+            (Some(first), Err(second)) => Some(format!("{first}; {second}")),
+            (first, doc) => first.or(doc.err()),
+        };
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 /// The sibling open-analytics checkout: OPEN_ANALYTICS_DIR when set, else the

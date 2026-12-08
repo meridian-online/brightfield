@@ -139,7 +139,7 @@ jobs:
           echo "--- disk after reclaiming:"
           df -h /
 
-      - name: build what the shards build
+      - name: build the dependencies the shards build
         if: steps.lookup.outputs.cache-hit != 'true'
         run: cargo xtask ci --step warm-cache
 
@@ -632,7 +632,7 @@ jobs:
         run: cargo xtask ci --step test-default
 
       # THE CONFORMANCE SCOREBOARD runs after the suite on the last of the
-      # default-threads shards, `default-6` today, and on no other: the command
+      # default-threads shards, `default-10` today, and on no other: the command
       # picks that shard from its place in the matrix, so adding or removing a
       # shard moves it to the new last one and it is never left without a
       # shard. On the other shards the step says it does not run there and
