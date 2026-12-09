@@ -76,19 +76,43 @@ impl VelloRenderer {
     ///
     /// # Panics
     ///
-    /// Panics if GPU adapter or device creation fails. The diagnostic
-    /// message includes the failure reason to aid debugging.
+    /// Panics if the Mac's screen is locked (or cannot be probed), or if GPU
+    /// adapter or device creation fails. Callers on shipped app paths should
+    /// use [`Self::try_new`] instead so a sandboxed `ioreg` denial or a GPU
+    /// failure surfaces as an error rather than a panic.
     pub fn new() -> Arc<Mutex<Self>> {
         crate::screen_lock::require_unlocked("VelloRenderer::new");
+        Self::create_dedicated().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Fallible twin of [`Self::new`] for shipped app paths (such as Copy chart
+    /// picture and headless PNG exports).
+    ///
+    /// Allows `PermissionDenied` from the macOS screen-lock probe so Mac App
+    /// Store sandboxed builds continue to render pictures, and returns `Err`
+    /// rather than panicking when the screen is locked or GPU creation fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Mac's screen is locked, the lock probe fails
+    /// outside a sandbox denial, or GPU adapter/device/renderer creation fails.
+    pub fn try_new() -> Result<Arc<Mutex<Self>>, String> {
+        crate::screen_lock::check_unlocked_allowing_sandbox("VelloRenderer::try_new")?;
+        Self::create_dedicated()
+    }
+
+    fn create_dedicated() -> Result<Arc<Mutex<Self>>, String> {
         let instance = wgpu::Instance::default();
 
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect(
-                    "VelloRenderer: failed to find a suitable GPU adapter. \
-             Ensure a Metal-capable GPU is available (macOS) or \
-             Vulkan is supported (Linux/Windows).",
-                );
+                .map_err(|e| {
+                format!(
+                    "VelloRenderer: failed to find a suitable GPU adapter ({e}). \
+                         Ensure a Metal-capable GPU is available (macOS) or \
+                         Vulkan is supported (Linux/Windows)."
+                )
+            })?;
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("brightfield-vello"),
@@ -97,10 +121,12 @@ impl VelloRenderer {
             memory_hints: wgpu::MemoryHints::default(),
             ..Default::default()
         }))
-        .expect(
-            "VelloRenderer: failed to create wgpu device. \
-             GPU adapter was found but device creation failed.",
-        );
+        .map_err(|e| {
+            format!(
+                "VelloRenderer: failed to create wgpu device ({e}). \
+                 GPU adapter was found but device creation failed."
+            )
+        })?;
 
         let renderer = VelloInner::new(
             &device,
@@ -111,13 +137,13 @@ impl VelloRenderer {
                 pipeline_cache: None,
             },
         )
-        .expect("VelloRenderer: failed to create Vello renderer.");
+        .map_err(|e| format!("VelloRenderer: failed to create Vello renderer: {e}"))?;
 
-        Arc::new(Mutex::new(Self {
+        Ok(Arc::new(Mutex::new(Self {
             device,
             queue,
             renderer,
-        }))
+        })))
     }
 
     /// The dedicated wgpu device this renderer owns (a cheap handle clone).

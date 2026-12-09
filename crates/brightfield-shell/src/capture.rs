@@ -891,7 +891,7 @@ pub fn render_composed(composed: &Composed, scale: f32) -> Result<image::RgbaIma
         &composed.scene,
         Some(kurbo::Affine::scale(f64::from(scale))),
     );
-    let renderer = VelloRenderer::new();
+    let renderer = VelloRenderer::try_new()?;
     let pixels = renderer
         .lock()
         .expect("renderer poisoned")

@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use brightfield_protocol::layout::Flow;
 use brightfield_render::screen_lock::SCREEN_LOCKED_ENV;
 use brightfield_shell::app::ChartDoc;
-use brightfield_shell::capture::headless_device;
+use brightfield_shell::capture::{headless_device, render_export};
 use brightfield_shell::design::Mode;
 use brightfield_shell::pipeline::Composed;
 use brightfield_shell::protocol::{ProtocolDoc, ProtocolInputs, ProtocolModel};
@@ -107,6 +107,25 @@ fn headless_gpu_device_and_vello_fail_immediately_when_screen_is_locked() {
     assert!(
         dev_err.contains("CGSSessionScreenIsLocked = Yes"),
         "{dev_err}"
+    );
+
+    let vello_try_err = brightfield_render::VelloRenderer::try_new()
+        .err()
+        .expect("VelloRenderer::try_new must return Err while screen is locked");
+    assert!(
+        vello_try_err.contains("VelloRenderer::try_new"),
+        "{vello_try_err}"
+    );
+    assert!(
+        vello_try_err.contains("CGSSessionScreenIsLocked = Yes"),
+        "{vello_try_err}"
+    );
+
+    let export_err = render_export(&Composed::empty(), 1.0)
+        .expect_err("capture::render_export must return Err (not panic) while screen is locked");
+    assert!(
+        export_err.contains("CGSSessionScreenIsLocked = Yes"),
+        "{export_err}"
     );
 
     let vello_err = std::panic::catch_unwind(brightfield_render::VelloRenderer::new)

@@ -111,14 +111,31 @@ impl Ctx {
 /// build slot overnight.
 const CARGO_TEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// How long a `cargo nextest run` invocation in `xtask` may run as a whole.
-/// Individual tests are already bounded by `.config/nextest.toml`'s
-/// `slow-timeout`; this caps the full step as a backstop.
-const CARGO_NEXTEST_TIMEOUT: Duration = Duration::from_secs(90 * 60);
+/// Whole-step wall-clock backstop for `cargo nextest run`.
+///
+/// Individual hung tests are already terminated by `.config/nextest.toml`'s
+/// `slow-timeout` (12 to 20 minutes) and a locked Mac screen is stopped by the
+/// 2-minute watchdog below. This outer backstop stays safely above a healthy
+/// loaded nightly (`docs/pull-request-gate.md` notes ~375 minutes of summed
+/// shell test time across all end-to-end tests, which takes over an hour at
+/// 6 threads under two-lane contention and up to 3h 19m in recorded loaded
+/// runs), as `nextest_step_timeout_scales_with_suite_and_threads` checks:
+/// - PR gate (`!whole_suite`, leaving out shell-only targets): 60 minutes.
+/// - Full suite (`whole_suite`) at > 8 threads or default (all cores): 120 minutes.
+/// - Full suite (`whole_suite`) at <= 8 threads (session share under load): 240 minutes.
+fn nextest_step_timeout(whole_suite: bool, threads: Option<usize>) -> Duration {
+    if !whole_suite {
+        Duration::from_secs(60 * 60)
+    } else if threads.is_some_and(|n| n <= 8) {
+        Duration::from_secs(240 * 60)
+    } else {
+        Duration::from_secs(120 * 60)
+    }
+}
 
 /// How long the Mac's screen may remain continuously locked while a test step
-/// is already running before `xtask` stops its process group so it does not
-/// hang holding a build slot until unlock.
+/// is already running before `xtask` stops the step and its descendants so it
+/// does not hang holding a build slot until unlock.
 const LOCKED_SCREEN_GRACE: Duration = Duration::from_secs(120);
 
 /// How often `run_monitored` checks whether the child exited.
@@ -139,38 +156,112 @@ fn run(mut command: Command, shown: &str) -> Result<(), String> {
     }
 }
 
-/// Stop `child` and every descendant in its process group (`SIGTERM`, then
-/// `SIGKILL` after two seconds) so a hung test binary spawned by `cargo test`
-/// cannot survive as an orphan after a timeout or screen-lock stop.
-fn terminate_process_group(child: &mut Child) {
+/// Parse `ps -eo pid=,ppid=` output and return the descendants of `root` in
+/// leaves-first order (deepest children first, excluding `root` itself), as
+/// `descendants_of_walks_the_process_tree_leaves_first` checks.
+#[cfg(unix)]
+fn descendants_of(root: u32, ps_output: &str) -> Vec<u32> {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for line in ps_output.lines() {
+        let mut cols = line.split_whitespace();
+        let (Some(pid), Some(ppid)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        if let (Ok(pid), Ok(ppid)) = (pid.parse::<u32>(), ppid.parse::<u32>()) {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut visited = BTreeSet::from([root]);
+    let mut queue = VecDeque::from([root]);
+    let mut order = Vec::new();
+    while let Some(parent) = queue.pop_front() {
+        if let Some(kids) = children.get(&parent) {
+            for &kid in kids {
+                if visited.insert(kid) {
+                    order.push(kid);
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+    order.reverse();
+    order
+}
+
+/// Descendant PIDs currently rooted under `root`, from `ps -eo pid=,ppid=`.
+#[cfg(unix)]
+fn current_descendants(root: u32) -> Vec<u32> {
+    Command::new("ps")
+        .args(["-eo", "pid=,ppid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| descendants_of(root, &String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default()
+}
+
+/// Send `signal` (such as `"-TERM"` or `"-KILL"`) to `pids` if non-empty.
+#[cfg(unix)]
+fn send_signal(signal: &str, pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let mut cmd = Command::new("kill");
+    cmd.arg(signal);
+    for pid in pids {
+        cmd.arg(pid.to_string());
+    }
+    let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Stop `child` and its descendant processes (`SIGTERM`, then `SIGKILL` after
+/// two seconds) so a hung test binary spawned by `cargo test` cannot survive
+/// as an orphan after a timeout or screen-lock stop.
+///
+/// Children stay in `xtask`'s own process group (rather than calling
+/// `process_group(0)`), so an interactive `Ctrl+C` (`SIGINT`) still reaches
+/// `cargo` and its test binaries directly.
+fn terminate_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
-        let pgid = format!("-{}", child.id());
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &pgid])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let root = child.id();
+        let initial = current_descendants(root);
+        let mut targets = initial.clone();
+        targets.push(root);
+        send_signal("-TERM", &targets);
         let grace = Instant::now() + Duration::from_secs(2);
+        let mut child_exited = false;
         while Instant::now() < grace {
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if !child_exited && matches!(child.try_wait(), Ok(Some(_))) {
+                child_exited = true;
+            }
+            if child_exited && !initial.iter().any(|&pid| process_alive(pid)) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &pgid])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let mut survivors = current_descendants(root);
+        for pid in initial {
+            if process_alive(pid) && !survivors.contains(&pid) {
+                survivors.push(pid);
+            }
+        }
+        send_signal("-KILL", &survivors);
+        if child_exited {
+            return;
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
 }
 
-/// Run `command` in its own process group, stopping the whole group if it
-/// exceeds `timeout` or if `is_locked` stays true continuously for
-/// `locked_grace`.
+/// Run `command` in the caller's process group, stopping it and its
+/// descendants if it exceeds `timeout` or if `is_locked` stays true
+/// continuously for `locked_grace`.
 fn run_monitored_with(
     mut command: Command,
     shown: &str,
@@ -180,11 +271,6 @@ fn run_monitored_with(
     lock_poll: Duration,
     mut is_locked: impl FnMut() -> bool,
 ) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
-    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start `{shown}`: {e}"))?;
@@ -202,7 +288,7 @@ fn run_monitored_with(
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    terminate_process_group(&mut child);
+                    terminate_process_tree(&mut child);
                     return Err(format!(
                         "`{shown}` timed out after {} and was stopped",
                         wall(timeout)
@@ -213,7 +299,7 @@ fn run_monitored_with(
                     if is_locked() {
                         let since = *locked_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= locked_grace {
-                            terminate_process_group(&mut child);
+                            terminate_process_tree(&mut child);
                             return Err(format!(
                                 "`{shown}` was stopped after the Mac's screen stayed locked \
                                  (CGSSessionScreenIsLocked = Yes) for {}",
@@ -227,7 +313,7 @@ fn run_monitored_with(
                 std::thread::sleep(poll);
             }
             Err(e) => {
-                terminate_process_group(&mut child);
+                terminate_process_tree(&mut child);
                 return Err(format!("lost `{shown}`: {e}"));
             }
         }
@@ -991,18 +1077,23 @@ fn cargo_nextest(ctx: &Ctx, engine: &Path, args: &[String]) -> Result<(), String
     if let Some(warning) = nextest_version_warning(&version) {
         println!("{warning}");
     }
-    let threads = std::env::var("RUST_TEST_THREADS")
-        .ok()
-        .filter(|value| value.parse::<usize>().is_ok_and(|n| n > 0));
+    let threads = std::env::var("RUST_TEST_THREADS").ok().and_then(|value| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .map(|n| (value, n))
+    });
     let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
     if hosted() {
         all.push("--no-fail-fast");
     }
     all.extend(args.iter().map(String::as_str));
-    if let Some(threads) = &threads {
-        all.extend(["--test-threads", threads]);
+    if let Some((text, _)) = &threads {
+        all.extend(["--test-threads", text]);
     }
-    run_tests(ctx, engine, &all, CARGO_NEXTEST_TIMEOUT)
+    let timeout = nextest_step_timeout(ctx.whole_suite, threads.as_ref().map(|(_, n)| *n));
+    run_tests(ctx, engine, &all, timeout)
 }
 
 /// Run a cargo test command with the pinned DuckDB CLI and a temporary
@@ -1772,9 +1863,37 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn monitored_command_times_out_and_kills_its_process_group() {
+    fn descendants_of_walks_the_process_tree_leaves_first() {
+        let ps = "  100    1\n  200  100\n  201  100\n  300  200\n  400  999\n";
+        assert_eq!(descendants_of(100, ps), vec![300, 201, 200]);
+        assert!(descendants_of(400, ps).is_empty());
+    }
+
+    #[test]
+    fn nextest_step_timeout_scales_with_suite_and_threads() {
+        assert_eq!(
+            nextest_step_timeout(false, Some(6)),
+            Duration::from_secs(60 * 60)
+        );
+        assert_eq!(
+            nextest_step_timeout(true, Some(18)),
+            Duration::from_secs(120 * 60)
+        );
+        assert_eq!(
+            nextest_step_timeout(true, None),
+            Duration::from_secs(120 * 60)
+        );
+        assert_eq!(
+            nextest_step_timeout(true, Some(6)),
+            Duration::from_secs(240 * 60)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_times_out_and_kills_its_descendants() {
         let pid_file =
-            std::env::temp_dir().join(format!("xtask-pgid-test-{}.pid", std::process::id()));
+            std::env::temp_dir().join(format!("xtask-tree-test-{}.pid", std::process::id()));
         let _ = fs::remove_file(&pid_file);
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
@@ -1783,7 +1902,7 @@ mod tests {
             .arg(&pid_file);
         let err = run_monitored_with(
             cmd,
-            "sleep-group",
+            "sleep-tree",
             Duration::from_millis(400),
             Duration::from_secs(60),
             Duration::from_millis(20),
@@ -1805,7 +1924,7 @@ mod tests {
         }
         assert!(
             !process_alive(grandchild),
-            "grandchild {grandchild} survived process-group termination"
+            "grandchild {grandchild} survived process-tree termination"
         );
     }
 
