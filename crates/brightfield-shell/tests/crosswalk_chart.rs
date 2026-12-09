@@ -832,28 +832,13 @@ fn the_crosswalk_chart_start_opens_over_the_network_drawing_every_row() {
         "the two marks disagree about how many rows the table has, so at least \
          one of them is dropping some"
     );
-    // The same property the sibling test reads off the estimate, read here off
-    // the drawn result instead: if the live table has fallen under the
-    // ceiling, the reason both marks aggregate has gone with it.
+    // The table's size against the drawn-primitive ceiling is drift, which
+    // the sibling test reports; here an empty table is the failure a reader
+    // would see.
     assert!(
-        binned > ceiling_as_rows(),
-        "the live table drew {binned} rows, at or under the {MEASURED_INKED_MAX} \
-         ceiling — see the sibling test"
+        binned > 0.0,
+        "the live crosswalk drew no rows, so the start opens on an empty chart"
     );
-}
-
-/// [`MEASURED_INKED_MAX`] in the units [`counted_rows`] answers in.
-///
-/// A widening conversion in one place rather than a narrowing one at each
-/// comparison: `u32::from`/`f64::from` do not reach `u64`, and turning a
-/// summed `f64` back into an integer to compare is the cast this workspace
-/// warns on. The ceiling is six figures, so nothing is lost going this way.
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "MEASURED_INKED_MAX is far inside f64's exact-integer range"
-)]
-fn ceiling_as_rows() -> f64 {
-    MEASURED_INKED_MAX as f64
 }
 
 /// Point brightfield's config directory at this target's scratch, so loading a

@@ -460,6 +460,17 @@ pub static STEPS: &[Step] = &[
         run: |c| c.script("scripts/nightly-network.sh", &[]),
     },
     Step {
+        name: "nightly-drift",
+        runs: "./scripts/nightly-network.sh drift",
+        only_in_ci: None,
+        only_at_night: Some(
+            "it compares committed copies and sizing with the published data, so a red says \
+             the data moved, not the commit; the nightly runs it as a report on its own \
+             status, and --step runs it here",
+        ),
+        run: |c| c.script("scripts/nightly-network.sh", &["drift"]),
+    },
+    Step {
         name: "duckdb-managed",
         runs: "./scripts/build-duckdb.sh unless its inputs are unchanged since the last build, then ./scripts/build-duckdb-selftest.sh",
         only_in_ci: None,
@@ -1424,6 +1435,7 @@ mod tests {
                 "managed-edition",
                 "sibling-manifests",
                 "nightly-network",
+                "nightly-drift",
                 "duckdb-managed",
                 "managed-duckdb-test",
                 "duckdb-parity",

@@ -13,13 +13,16 @@ use serde_json::Value;
 use crate::gate::output_of;
 
 /// One kind of flag: the label that finds its one open issue, the title and
-/// body an issue is opened with, and the line `work.attention_msg` shows.
+/// body an issue is opened with, the line `work.attention_msg` shows, and
+/// whether a raise asks for a person. An alarm does; a report, whose findings
+/// are fixed in batches, opens or comments on its issue and asks for no one.
 #[derive(Debug)]
 pub struct Flag {
     pub label: &'static str,
     pub title: &'static str,
     pub body: &'static str,
     pub attention: &'static str,
+    pub asks_for_a_person: bool,
 }
 
 /// Main's nightly gate failed: main is red.
@@ -28,6 +31,7 @@ pub const MAIN_RED: Flag = Flag {
     title: "main is red",
     body: "The nightly gate on the Mac Studio runs `cargo xtask ci` on main's newest commit and posts its verdict as the `nightly-gate` commit status. Its newest verdict is a failure, so main is red. The nightly and `cargo xtask gate`, which reads that status before each pull request's gate, each comment a red commit here once, and either closes this issue when the newest verdict is a success. A red main does not stop a pull request's gate, since the fix goes forward.",
     attention: "main is red: the nightly gate failed",
+    asks_for_a_person: true,
 };
 
 /// Main has gone too long without a nightly verdict.
@@ -36,17 +40,33 @@ pub const NIGHTLY_MISSING: Flag = Flag {
     title: "main's nightly gate has not given a verdict",
     body: "The nightly gate posts a `success` or `failure` `nightly-gate` status on main each night. Main has gone more than 36 hours without one, or the nightly stopped before its steps, so main's state is unknown. The nightly may not be scheduled, the machine may have been off, or the run may have stopped early; its log says which. `cargo xtask gate` raises this issue but never closes it: only the nightly's next verdict does.",
     attention: "main's nightly gate has not given a verdict",
+    asks_for_a_person: true,
 };
 
-/// Main's nightly network tests failed. They read published data and remote
-/// hosts, so a failure is more often the world moving than a commit breaking
-/// something, and it does not make main red. The nightly gate raises and
+/// Main's nightly network alarm failed: a shipped start that reads the open
+/// lake, the layer under it, or the tests over the pinned FineType bundle. A
+/// reader would see the first two fail, so it asks for a person, though a
+/// host being down does not make main red. The nightly gate raises and
 /// clears it; the pull-request gate does not read the network tests.
 pub const NIGHTLY_NETWORK: Flag = Flag {
     label: "nightly-network",
     title: "main's nightly network tests failed",
-    body: "The nightly gate runs the network tests on main and posts their verdict as the `nightly-network` commit status. They failed. They read published data and remote hosts, so a failure more often means the data moved or a host was down than that a commit broke something, and it does not make main red. The nightly closes this issue when they pass again.",
+    body: "The nightly gate runs the network alarm tests on main and posts their verdict as the `nightly-network` commit status. They failed: a shipped start that reads the open lake, DuckDB's reading of the lake under it, or the grid's tests over the pinned FineType bundle. A reader opening that start would see it fail, or the bundle tests caught a regression. A host being down fails them too, so this does not make main red. The nightly closes this issue when they pass again.",
     attention: "main's nightly network tests failed",
+    asks_for_a_person: true,
+};
+
+/// Main's nightly drift report found the published data has moved away from
+/// what this repo holds: a committed copy no longer matches its source, or a
+/// published table has left the size a chart was sized for. Nothing a reader
+/// sees has failed, so it is a report: the issue is opened or commented on
+/// and asks for no one, and its findings are fixed in a batch.
+pub const NIGHTLY_DRIFT: Flag = Flag {
+    label: "nightly-drift",
+    title: "main's nightly drift report has findings",
+    body: "The nightly runs the drift report on main and posts its verdict as the `nightly-drift` commit status. It compares what this repo holds with the published data: a committed copy against the source it was taken from, and a published table against the size a chart was built for. It found a difference. Nothing a reader opens has failed, so this is a report, not an alarm: it asks for no one and does not make main red, and its findings are fixed in a batch. The nightly closes this issue when the report is clean again.",
+    attention: "main's nightly drift report has findings",
+    asks_for_a_person: false,
 };
 
 /// The key a `MAIN_RED` raise for the commit `sha7` dedups on. The nightly
@@ -89,8 +109,8 @@ pub fn clear(flag: &Flag, sha: &str, note: &str) {
     clear_with(OsStr::new("kata"), flag, sha, note);
 }
 
-/// Find the open issue labelled `flag.label`, or open one, flag it for Hugh,
-/// and add `comment` unless a comment on it already holds `key`. The key names
+/// Find the open issue labelled `flag.label`, or open one, flag it for Hugh
+/// when `flag.asks_for_a_person`, and add `comment` unless a comment on it already holds `key`. The key names
 /// the sighting (a commit, a day) and the comment its details, which can change
 /// from run to run (a wall time, a log path), so a sighting is commented once
 /// however its details vary, as `the_same_key_with_new_details_comments_once`
@@ -130,12 +150,19 @@ fn try_raise(kata: &OsStr, flag: &Flag, key: &str, comment: &str) -> Result<(), 
                 .ok_or_else(|| format!("`kata create` left no open {} issue", flag.label))?
         }
     };
-    // Flag it on every raise, not only when it is opened, so an issue Hugh set
-    // back to `ok` while its condition still holds asks for him again.
-    for (key, value) in [
-        ("work.attention", "needs-human"),
-        ("work.attention_msg", flag.attention),
-    ] {
+    // An alarm is flagged on every raise, not only when it is opened, so an
+    // issue Hugh set back to `ok` while its condition still holds asks for him
+    // again. A report sets neither key, so its finding asks for no one, as
+    // `a_report_raise_asks_for_no_one` checks.
+    let metas: &[(&str, &str)] = if flag.asks_for_a_person {
+        &[
+            ("work.attention", "needs-human"),
+            ("work.attention_msg", flag.attention),
+        ]
+    } else {
+        &[]
+    };
+    for &(key, value) in metas {
         if let Err(e) = kata_with(kata, &["meta", "set", &issue, key, value, "--agent"]) {
             say(&e);
         }
@@ -278,6 +305,40 @@ esac
             !second.iter().any(|c| c.starts_with("comment ")),
             "{second:?}"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_report_raise_asks_for_no_one() {
+        let dir = scratch("report");
+        let kata = shim(&dir, false);
+        let key = "drift found on main at abc1234";
+        raise_with(
+            kata.as_os_str(),
+            &NIGHTLY_DRIFT,
+            key,
+            "the crosswalk shrank",
+        );
+        raise_with(
+            kata.as_os_str(),
+            &NIGHTLY_DRIFT,
+            key,
+            "the crosswalk shrank",
+        );
+        let lines = calls(&dir);
+        let creates: Vec<_> = lines.iter().filter(|c| c.starts_with("create ")).collect();
+        assert_eq!(creates.len(), 1, "{lines:?}");
+        assert!(creates[0].contains("--label nightly-drift"), "{lines:?}");
+        assert!(
+            !creates[0].contains("--priority"),
+            "a report is opened with no priority: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|c| c.starts_with("meta ")),
+            "a report sets no attention: {lines:?}"
+        );
+        let comments: Vec<_> = lines.iter().filter(|c| c.starts_with("comment ")).collect();
+        assert_eq!(comments.len(), 1, "{lines:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
 
