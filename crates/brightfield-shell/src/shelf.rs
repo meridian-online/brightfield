@@ -112,7 +112,7 @@ use brightfield_render::scale::{log_ends_refused, ramp_at, Scale, ScaleSet, Sequ
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, axis_reverse_applies, colour_reverse_applies,
 };
-use brightfield_spec::ast::{Mark, PlotNode, Spec, SpecValue, ValueOrParamRef};
+use brightfield_spec::ast::{Mark, ParamNode, PlotNode, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
     colour_domain, read_colour_scale, read_plot_scales_in, read_tick_format, resolve_axis_ends,
@@ -2177,12 +2177,20 @@ fn colour_rows(
         "linear"
     };
     // A word the file writes that no renderer here draws, such as `symlog`,
-    // draws the linear ramp: the row keeps the file's word and warns.
+    // draws the linear ramp: the row keeps the file's word and warns. A `$param`
+    // is judged by the value it holds now.
     let undrawn = bound
         && files_scale.is_some()
         && plot
             .attributes
             .get("colorScale")
+            .map(|value| match value {
+                SpecValue::Param(param) => match spec.params.get(&param.0) {
+                    Some(ParamNode::Value(held)) => held,
+                    _ => value,
+                },
+                _ => value,
+            })
             .is_some_and(|value| read_colour_scale(value) == ColourScaleReading::Unknown);
     let scale = SettingRow {
         colour: Some(facts.clone()),

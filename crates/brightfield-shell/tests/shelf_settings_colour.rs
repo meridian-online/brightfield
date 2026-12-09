@@ -2208,6 +2208,8 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
         ("colorScale: log", "log", false),
         ("colorScale: quantile", "quantile", false),
         ("colorScale: $scale", "$scale", false),
+        ("params:\n  s: log\ncolorScale: $s", "$s", false),
+        ("params:\n  s: symlog\ncolorScale: $s", "$s", true),
     ] {
         let rows = colour_rows_bound(attrs, Binding::Column("median_income".to_string()));
         let scale = named(&rows, SCALE_ROW);
