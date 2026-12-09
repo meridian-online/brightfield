@@ -117,11 +117,11 @@ const CARGO_TEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// `slow-timeout` (12 to 20 minutes) and a locked Mac screen is stopped by the
 /// 2-minute watchdog below. This outer backstop stays safely above a healthy
 /// loaded nightly (`docs/pull-request-gate.md` notes ~375 minutes of summed
-/// shell test time across all end-to-end tests, which takes over an hour at
-/// 6 threads under two-lane contention and up to 3h 19m in recorded loaded
-/// runs), as `nextest_step_timeout_scales_with_suite_and_threads` checks:
+/// shell end-to-end test time, which takes over an hour at 6 threads under
+/// two-lane contention and up to 3h 19m in recorded loaded runs), as
+/// `nextest_step_timeout_scales_with_suite_and_threads` checks:
 /// - PR gate (`!whole_suite`, leaving out shell-only targets): 60 minutes.
-/// - Full suite (`whole_suite`) at > 8 threads or default (all cores): 120 minutes.
+/// - Full suite (`whole_suite`) at > 8 threads or default core count: 120 minutes.
 /// - Full suite (`whole_suite`) at <= 8 threads (session share under load): 240 minutes.
 fn nextest_step_timeout(whole_suite: bool, threads: Option<usize>) -> Duration {
     if !whole_suite {
