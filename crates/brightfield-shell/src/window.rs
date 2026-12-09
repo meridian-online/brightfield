@@ -5185,6 +5185,7 @@ impl MeridianApp {
     /// directory.
     #[must_use]
     pub fn headless_with_layout(boot: Boot, layout: SavedLayout, mode: Mode) -> Self {
+        brightfield_render::screen_lock::require_unlocked("MeridianApp::headless");
         let opened_id = boot.opened_id.clone();
         let open_panel = boot.open_panel;
         let open_later = boot.open_later;

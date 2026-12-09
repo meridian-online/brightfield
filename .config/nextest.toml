@@ -1,6 +1,19 @@
 # cargo-nextest's settings for `cargo xtask ci --step test-default`, which
 # runs every test in a process of its own.
 
+# Terminate any individual test that hangs (for example, if the Mac's screen
+# locks mid-run while a window test is executing) rather than holding a build
+# slot for hours. The longest single test (`menu_commands`'
+# `every_menu_command_acts_where_it_is_available`) takes about 6 minutes, so
+# normal tests get 12 minutes and the full command and key sweeps get 20
+# minutes.
+[profile.default]
+slow-timeout = { period = "120s", terminate-after = 6 }
+
+[[profile.default.overrides]]
+filter = 'binary(menu_commands) | binary(keys_answered)'
+slow-timeout = { period = "120s", terminate-after = 10 }
+
 # `typed_sql_reads` times the UI thread against a 50 ms budget, and a test
 # beside it that starts a statement DuckDB spreads over every core can hold
 # that thread past the budget. Under cargo test the file's own lock kept the

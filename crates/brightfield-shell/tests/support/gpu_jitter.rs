@@ -33,6 +33,7 @@ pub const HOSTED_RUNNER: &str = "Apple Paravirtual device";
 pub fn adapter_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
+        brightfield_render::screen_lock::require_unlocked("gpu_jitter::adapter_name");
         use std::io::Write;
         use vello::wgpu;
         let instance = wgpu::Instance::default();
@@ -50,6 +51,7 @@ pub fn adapter_name() -> &'static str {
 /// per-OS table there) applies as it does to a direct `image_snapshot` call. A test passes the count a hosted run measured for
 /// it, and zero when that run matched the baseline exactly.
 pub fn options(base: SnapshotOptions, hosted_pixels: usize) -> SnapshotOptions {
+    brightfield_render::screen_lock::require_unlocked("gpu_jitter::options");
     if adapter_name() == HOSTED_RUNNER {
         base.failed_pixel_count_threshold(hosted_pixels)
     } else {
