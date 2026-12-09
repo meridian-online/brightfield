@@ -15,7 +15,7 @@
 #     team identifiers when a provisioning profile is embedded;
 #   - each helper's carries exactly app-sandbox and inherit;
 #   - Contents/Helpers/duckdb is the pinned DuckDB build: its --version prints
-#     what DuckDB v2.0.0's release prints, which arc checks;
+#     what DuckDB v2.0.1's release prints, which arc checks;
 #   - no .duckdb_extension file is anywhere in the bundle;
 #   - Brightfield and its helper copy link Meridian's DuckDB by @rpath and find
 #     it in Contents/Frameworks;
@@ -41,7 +41,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-EXPECTED_VERSION="v2.0.0 (Cyanoptera) d54cbbe3df"
+EXPECTED_VERSION="v2.0.1 (Cyanoptera) 8d78114e90"
 APP_KEYS="com.apple.security.app-sandbox com.apple.security.files.bookmarks.app-scope com.apple.security.files.downloads.read-write com.apple.security.files.user-selected.read-write com.apple.security.network.client"
 PROFILE_KEYS="com.apple.application-identifier com.apple.developer.team-identifier"
 HELPER_KEYS="com.apple.security.app-sandbox com.apple.security.inherit"

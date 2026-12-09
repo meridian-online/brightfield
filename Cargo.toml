@@ -55,24 +55,24 @@ brightfield-sql = { path = "crates/brightfield-sql" }
 # two moves in lockstep: this `rev` and Cargo.lock. See README §"The arcform
 # dependency". The package is named `arcform` upstream; `package =` keeps the
 # crate `arc` in this workspace's source.
-arc = { package = "arcform", git = "https://github.com/meridian-online/arcform", rev = "84dff8b59e253fd75f8a9c7a49b280acdc24b15e", default-features = false, features = ["http-fetch"] }
+arc = { package = "arcform", git = "https://github.com/meridian-online/arcform", rev = "ae6bb3bfc74085de0e4711c0570f648b06650eb9", default-features = false, features = ["http-fetch"] }
 # The modelling layer, dovetail: the own-files flow's discoverer. Rev-pinned like `arc`
 # (pre-1.0, so every bump is deliberate). `default-features = false` leaves out its
 # `finetype-guided` typer, the candle ML stack, which this binary does not carry. It pins the
-# same DuckDB as this workspace (`duckdb = "=1.20000.0"`, bundled), so DuckDB stays one build.
+# same DuckDB as this workspace (`duckdb = "=1.20001.0"`, bundled), so DuckDB stays one build.
 # finetype-core arrives through dovetail at a tag (v0.6.64; Cargo.lock records its commit), and
 # brings tokenizers and hf-hub into the binary even with dovetail's ML typer off.
 # Its `cli_main` reads the calling process's argv, so `brightfield-shell` hands a child process
 # of its own binary to it, as it does for `arc`.
-dovetail = { git = "https://github.com/meridian-online/dovetail", rev = "c5c1a4f229d9186feeaa7dd13b7e2d841e9b28b7", default-features = false }
+dovetail = { git = "https://github.com/meridian-online/dovetail", rev = "fb40973e0b7772ec799a4336ab9ffbfc0486061b", default-features = false }
 arrow = { version = "60", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # `bundled` builds DuckDB from source, so no member needs a system libduckdb. One
 # spec here is one `duckdb` build in the graph.
-duckdb = { version = "=1.20000.0", features = ["bundled"] }
+duckdb = { version = "=1.20001.0", features = ["bundled"] }
 # DuckDB's C API crate, named directly only by the managed edition's feature, to
 # switch it to `managed-linked` (vendor/libduckdb-sys). On duckdb's version line.
-libduckdb-sys = { version = "=1.20000.0" }
+libduckdb-sys = { version = "=1.20001.0" }
 # VERSION LOCK — egui 0.35 rides wgpu 29, the same wgpu major Vello 0.9 uses, so
 # `egui_wgpu`'s wgpu and `vello::wgpu` resolve to ONE crate instance and therefore
 # one `wgpu::Device`. That is what lets a Vello scene rasterise onto a texture egui
@@ -139,7 +139,7 @@ pedantic = { level = "allow", priority = -1 }
 [profile.dev]
 debug = "line-tables-only"
 
-# libduckdb-sys as crates.io publishes 1.20000.0, with one feature added,
+# libduckdb-sys as crates.io publishes 1.20001.0, with one feature added,
 # `managed-linked`, which the managed edition turns on to link the DuckDB library
 # scripts/build-duckdb.sh builds instead of compiling the bundled one. Every
 # DuckDB user in the graph (this workspace, arcform and dovetail) asks for

@@ -8,7 +8,7 @@
 #                                      print the output directory and exit
 #
 # Output, under target/duckdb-managed/ (BRIGHTFIELD_DUCKDB_MANAGED_DIR moves it):
-#   lib/libduckdb.dylib   DuckDB v2.0.0 at d54cbbe3df, its install name
+#   lib/libduckdb.dylib   DuckDB v2.0.1 at 8d78114e90, its install name
 #                         @rpath/libduckdb.dylib
 #   lib/libgeos*.dylib    GEOS, which spatial uses, as its own library beside
 #                         it, since GEOS is LGPL-2.1
@@ -42,7 +42,7 @@
 # commit hash is a checksum of its whole tree. The extensions' GIT_TAGs in the
 # configuration are commits too, checked out by hash by DuckDB's build. vcpkg,
 # which builds the C libraries spatial, httpfs and excel need, is pinned to the
-# commit DuckDB v2.0.0's own release builds use. FineType is fetched at the tag
+# commit DuckDB v2.0.1's own release builds use. FineType is fetched at the tag
 # packaging/finetype-pin.env names, and its commit is compared with the one
 # below, so a moved tag fails the build.
 #
@@ -81,18 +81,17 @@ done
 
 # Compiler flags from the environment would go into every C and C++ compile
 # below: CMake takes CFLAGS and CXXFLAGS as its starting flags, and FineType's
-# C dependencies read them too. Run through `cargo xtask`, this script inherits
-# the CXXFLAGS that .cargo/config.toml sets for duckdb-rs's bundled DuckDB, a
-# second DUCKDB_VERSION define without DuckDB's own quoting, which breaks
-# DuckDB's version file. This build sets every flag it needs itself.
+# C dependencies read them too. A DUCKDB_VERSION define among them, for one,
+# would replace the version DuckDB's own build gives itself. This build sets
+# every flag it needs itself.
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
-# The DuckDB release this edition runs: the version libduckdb-sys 1.20000.0
+# The DuckDB release this edition runs: the version libduckdb-sys 1.20001.0
 # links into the full edition, and the shell scripts/fetch-duckdb-cli.sh fetches.
-DUCKDB_VERSION_PIN="v2.0.0"
-DUCKDB_COMMIT="d54cbbe3df17e8e5ce68312f483b4155836112aa"
+DUCKDB_VERSION_PIN="v2.0.1"
+DUCKDB_COMMIT="8d78114e90a53823803660bf821f6073ac87da8c"
 DUCKDB_URL="https://github.com/duckdb/duckdb"
-# vcpkg at the commit DuckDB v2.0.0's release workflows pin ("Release 2026.06.24"
+# vcpkg at the commit DuckDB v2.0.1's release workflows pin ("Release 2026.06.24"
 # in .github/workflows/Main.yml at the DuckDB commit above).
 VCPKG_COMMIT="cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3"
 VCPKG_URL="https://github.com/microsoft/vcpkg"

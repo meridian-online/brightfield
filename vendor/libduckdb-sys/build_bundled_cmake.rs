@@ -1,4 +1,4 @@
-use crate::{is_compiler, link_windows_system_libs, win_target, write_bindings};
+use crate::{build_static_extension_autoregister, is_compiler, link_windows_system_libs, win_target, write_bindings};
 use std::{
     collections::BTreeSet,
     env::{self, VarError},
@@ -23,6 +23,7 @@ pub fn main(out_dir: &str) {
     }
 
     println!("cargo:rerun-if-changed={}", source_dir.display());
+    println!("cargo:rerun-if-env-changed=DUCKDB_VERSION");
     println!("cargo:rerun-if-env-changed=DUCKDB_EXTENSION_CONFIGS");
     println!("cargo:rerun-if-env-changed=DUCKDB_CMAKE_BUILD_TYPE");
     println!("cargo:rerun-if-env-changed=DUCKDB_DISABLE_UNITY");
@@ -38,11 +39,6 @@ pub fn main(out_dir: &str) {
     let include_path = source_dir.join("src/include").canonicalize().unwrap();
     write_bindings(&include_path, out_dir);
 
-    // Publish the include directory so downstream crates that compile
-    // their own C/C++ code can read it from `DEP_DUCKDB_INCLUDE`.
-    // See the matching emission in build_bundled_cc.rs.
-    println!("cargo:include={}", include_path.display());
-
     if let Some(configs) = env_var("DUCKDB_EXTENSION_CONFIGS") {
         if !configs.trim().is_empty() {
             panic!(
@@ -51,6 +47,8 @@ pub fn main(out_dir: &str) {
         }
     }
 
+    let version = crate::build_version::cmake_version(env!("CARGO_PKG_VERSION"), env_var("DUCKDB_VERSION").as_deref());
+    cargo_warning(&format!("bundled-cmake DuckDB version: {version}"));
     let cmake_build_type = cmake_build_type();
     let generator = select_generator(out_dir);
     let mut config = cmake::Config::new(source_dir);
@@ -62,8 +60,10 @@ pub fn main(out_dir: &str) {
         config.define("CMAKE_MAKE_PROGRAM", make_program);
     }
     configure_macos_deployment_target(&mut config);
+    // Always overwrite the cached version, including when an override is removed.
     config
         .profile(&cmake_build_type)
+        .define("DUCKDB_EXPLICIT_VERSION", &version)
         .define("BUILD_UNITTESTS", "0")
         .define("BUILD_SHELL", "0")
         .define("CMAKE_INSTALL_LIBDIR", "lib")
@@ -96,7 +96,16 @@ pub fn main(out_dir: &str) {
     // Always set explicitly so the CMake cache does not keep a stale value when
     // the environment variable changes between builds.
     let disable_extension_load = env_flag_aliases(&["DUCKDB_DISABLE_EXTENSION_LOAD", "DISABLE_EXTENSION_LOAD"]);
-    config.define("DISABLE_EXTENSION_LOAD", if disable_extension_load { "1" } else { "0" });
+    config
+        .define("DISABLE_EXTENSION_LOAD", "0")
+        .define(
+            "ENABLE_EXTENSION_LOAD",
+            if disable_extension_load { "OFF" } else { "ON" },
+        )
+        .define(
+            "ENABLE_BUILTIN_HTTPLIB",
+            if disable_extension_load { "OFF" } else { "ON" },
+        );
 
     // Forward compiler launcher for sccache/ccache integration.
     for var in ["CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER"] {
@@ -139,10 +148,19 @@ pub fn main(out_dir: &str) {
     validate_extension_libraries(&lib_dir, &cmake_build_type, &enabled_extensions);
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     // Emit in dependents-before-dependencies order for single-pass linkers:
-    // loader → extensions → duckdb_static (which satisfies all core symbols).
-    let mut linked_extensions = vec!["core_functions"];
+    // loader → capabilities/extensions → duckdb_static (which satisfies all core symbols).
+    let capabilities: &[&str] = if disable_extension_load {
+        &[]
+    } else {
+        &["httplib", "loadable_extensions"]
+    };
+    let mut linked_extensions = capabilities.to_vec();
+    linked_extensions.push("core_functions");
     linked_extensions.extend(enabled_extensions.iter().copied());
     build_static_extension_loader(source_dir, out_dir, &linked_extensions);
+    for capability in capabilities {
+        link_static_library(&lib_dir, &cmake_build_type, &format!("duckdb_{capability}"));
+    }
     link_static_library(&lib_dir, &cmake_build_type, "core_functions_extension");
     for extension in enabled_extensions {
         link_static_library(&lib_dir, &cmake_build_type, &format!("{extension}_extension"));
@@ -415,7 +433,6 @@ fn render_static_extension_loader(template: &str, extensions: &[&str]) -> String
 fn build_static_extension_loader(source_dir: &Path, out_dir: &str, extensions: &[&str]) {
     let loader_dir = source_dir.join("extension/loader");
     let template_path = loader_dir.join("static_extension_loader.c.in");
-    let autoregister_path = loader_dir.join("static_extension_autoregister.cpp");
     let template = fs::read_to_string(&template_path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", template_path.display()));
 
@@ -424,18 +441,27 @@ fn build_static_extension_loader(source_dir: &Path, out_dir: &str, extensions: &
     fs::write(&loader_path, render_static_extension_loader(&template, extensions))
         .unwrap_or_else(|err| panic!("failed to write {}: {err}", loader_path.display()));
 
+    // The upstream file has no global symbols, which makes ranlib warn about an empty table of contents.
+    let autoregister_wrapper = Path::new(out_dir).join("static_extension_autoregister_rs.cpp");
+    fs::write(
+        &autoregister_wrapper,
+        include_str!("static_extension_autoregister_rs.cpp"),
+    )
+    .unwrap_or_else(|err| panic!("failed to write {}: {err}", autoregister_wrapper.display()));
+
     let lib_name = "duckdb_static_extension_loader";
     cc::Build::new()
         .cpp(true)
         .file(&loader_path)
-        .file(&autoregister_path)
         .include(source_dir.join("src/include"))
         .define("DUCKDB_STATIC_BUILD", None)
         .cargo_metadata(false)
         .compile(lib_name);
-    println!("cargo:rustc-link-search=native={out_dir}");
-    // Nothing references the autoregister object, so keep the linker from dropping its static initializer.
-    println!("cargo:rustc-link-lib=static:+whole-archive={lib_name}");
+
+    build_static_extension_autoregister(&loader_dir, &autoregister_wrapper, out_dir);
+    // Rustc places whole-archive libraries after the rlib, so keep the loader and the extensions it pulls in
+    // inside the rlib, where the reference in src/lib.rs lets single-pass linkers resolve them.
+    println!("cargo:rustc-link-lib=static={lib_name}");
 }
 
 fn link_static_library(lib_dir: &Path, cmake_build_type: &str, name: &str) {
@@ -541,7 +567,7 @@ fn enabled_extensions() -> Vec<&'static str> {
     if cfg!(feature = "httpfs") {
         extensions.push("httpfs");
     }
-    if cfg!(feature = "icu") {
+    if cfg!(feature = "icu") || cfg!(feature = "bundled-icu") {
         extensions.push("icu");
     }
     if cfg!(feature = "tpcds") {

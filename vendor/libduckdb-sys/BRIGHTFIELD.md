@@ -1,6 +1,6 @@
 # libduckdb-sys, vendored
 
-This is libduckdb-sys 1.20000.0 as crates.io publishes it (duckdb-rs commit `1b8f7cca6e28c5ea8c4185aaa266424f25c3dfdc`, recorded in `.cargo_vcs_info.json`), with one feature added. The workspace's `Cargo.toml` puts it in place of the crates.io copy through `[patch.crates-io]`.
+This is libduckdb-sys 1.20001.0 as crates.io publishes it (duckdb-rs commit `e3b2d244c90e9074db5e4af635bad58ab469b672`, recorded in `.cargo_vcs_info.json`), with one feature added. The workspace's `Cargo.toml` puts it in place of the crates.io copy through `[patch.crates-io]`.
 
 ## The change
 
@@ -9,7 +9,7 @@ This is libduckdb-sys 1.20000.0 as crates.io publishes it (duckdb-rs commit `1b8
 The files that differ from the published crate:
 
 - `managed_linked.rs`, new: finds the managed library and hands it to the crate's own linked-library path, `build_linked.rs`, as `DUCKDB_LIB_DIR` would.
-- `build.rs`: `main` runs `managed_linked::main` when the feature is on, and `build_linked` and `build_paths` compile when it is on as well as without `bundled`.
+- `build.rs`: `main` runs `managed_linked::main` when the feature is on, and `build_linked`, `build_paths` and (with `download-lib`, a default feature) `build_version` compile when it is on as well as without `bundled`, since `build_linked` reads the other two.
 - `Cargo.toml`: the `managed-linked` feature.
 - `BRIGHTFIELD.md`, this file, and `BRIGHTFIELD.patch`, the change to `build.rs` and `Cargo.toml` as a diff against the published files. `scripts/check-vendored-libduckdb-sys.sh` applies it to the published crate and requires the result to equal these files byte for byte. `.cargo-ok`, Cargo's unpack marker, is left out.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check that vendor/libduckdb-sys is crates.io's libduckdb-sys 1.20000.0 with
+# Check that vendor/libduckdb-sys is crates.io's libduckdb-sys 1.20001.0 with
 # Brightfield's one change and nothing else.
 #
 #   scripts/check-vendored-libduckdb-sys.sh
@@ -20,8 +20,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 VENDORED="${HERE}/../vendor/libduckdb-sys"
 
-VERSION="1.20000.0"
-CRATE_SHA256="ac1dcdcfde48e11bbd46112ed3b0423acd8c644413b3891e7be8104edce7fdda"
+VERSION="1.20001.0"
+CRATE_SHA256="d1c27e11ec482b43f1e55c782835ec441b3f188a065bfa0d8962b1ba678711ed"
 URL="https://static.crates.io/crates/libduckdb-sys/libduckdb-sys-${VERSION}.crate"
 # Changed, by BRIGHTFIELD.patch: build.rs, Cargo.toml. Added: managed_linked.rs,
 # BRIGHTFIELD.md and the patch itself. Left out: .cargo-ok, Cargo's unpack marker.

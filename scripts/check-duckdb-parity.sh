@@ -11,7 +11,7 @@
 #                                                   normalised, into OUT
 #
 # WHY. The Mac App Store edition cannot ship DuckDB's extension files, so it
-# runs on Meridian's own build of DuckDB v2.0.0 with its extensions compiled in
+# runs on Meridian's own build of DuckDB v2.0.1 with its extensions compiled in
 # (scripts/build-duckdb.sh), where Brightfield Studio runs DuckDB's release. A
 # Protocol is meant to give the same result whichever edition runs it, so the
 # two builds are held to the same outputs, and any difference fails the check.
@@ -333,14 +333,9 @@ arc_cargo_managed() {
       cargo "$@" )
 }
 
-# The release's DuckDB names itself as Brightfield Studio's does: the
-# DUCKDB_VERSION define .cargo/config.toml gives duckdb-rs's bundled build.
-STUDIO_CXXFLAGS=$(sed -n "s/^CXXFLAGS = '\(.*\)'\$/\1/p" "${ROOT}/.cargo/config.toml")
-[ -n "$STUDIO_CXXFLAGS" ] || fail "cannot read the CXXFLAGS .cargo/config.toml gives the bundled DuckDB"
-
 # cargo in the arcform checkout with its bundled DuckDB, which is DuckDB's
-# release source, compiled as Brightfield Studio compiles it: with Studio's
-# DUCKDB_VERSION define, and without debug info, which this workspace's
+# release source, compiled as Brightfield Studio compiles it: with no compiler
+# flags from the environment, and without debug info, which this workspace's
 # Cargo.toml sets for libduckdb-sys so that DuckDB builds with NDEBUG and none
 # of its debug-only checks. arcform's bundled-duckdb feature also compiles in
 # json beside parquet, where Studio's DuckDB loads json from DuckDB's own set;
@@ -348,9 +343,9 @@ STUDIO_CXXFLAGS=$(sed -n "s/^CXXFLAGS = '\(.*\)'\$/\1/p" "${ROOT}/.cargo/config.
 # changes.
 arc_cargo_release() {
   ( cd "$ARC_SRC" && env -u DUCKDB_LIB_DIR -u DUCKDB_INCLUDE_DIR \
+      -u CFLAGS -u CXXFLAGS -u CPPFLAGS \
       RUSTUP_TOOLCHAIN="$TOOLCHAIN" \
       CARGO_TARGET_DIR="${PAR}/arcform-target-release" \
-      CXXFLAGS="$STUDIO_CXXFLAGS" \
       cargo --config 'profile.dev.package.libduckdb-sys.debug=false' "$@" )
 }
 

@@ -1,7 +1,7 @@
 //! The managed edition's DuckDB, as the engine links it.
 //!
 //! Built with `--features managed-duckdb`, the engine runs on the library
-//! `scripts/build-duckdb.sh` builds: DuckDB v2.0.0 with autocomplete, excel,
+//! `scripts/build-duckdb.sh` builds: DuckDB v2.0.1 with autocomplete, excel,
 //! sqlite, httpfs, ducklake, spatial and FineType compiled in, linked by its
 //! install name `@rpath/libduckdb.dylib`. These tests hold the two properties the
 //! Mac App Store build rests on: the extensions are there in process with no

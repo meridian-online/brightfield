@@ -22,7 +22,7 @@
 # it — and the shell's Run control names it to the child in ARC_DUCKDB_BIN
 # (crates/brightfield-shell/src/run.rs, `staged_engine_beside`).
 #
-# WHY THIS VERSION. v2.0.0 is the DuckDB that `libduckdb-sys` 1.20000.0 links
+# WHY THIS VERSION. v2.0.1 is the DuckDB that `libduckdb-sys` 1.20001.0 links
 # into this binary (Cargo.lock), so the engine that writes a run and the
 # engine that reads the result in the window are one version. Moving the
 # embedded DuckDB moves this pin with it: the version, the two assets and all
@@ -30,12 +30,12 @@
 # VERSION here and libduckdb-sys in Cargo.lock disagree.
 #
 # WHAT IS PINNED. Both hashes per target were measured on the official assets
-# at https://github.com/duckdb/duckdb/releases/tag/v2.0.0, and the archive hashes
+# at https://github.com/duckdb/duckdb/releases/tag/v2.0.1, and the archive hashes
 # agree with the digests GitHub publishes for those assets. From 2.0 DuckDB
 # publishes the CLI as a `.tar.gz` named `duckdb-cli-<platform>` (1.5 published
 # `duckdb_cli-<platform>.zip`). The per-architecture archives are used rather than
-# `duckdb-cli-osx-universal.tar.gz`, which carries both slices: 40.6 MB to
-# download against 19.2 MB (arm64) and 21.5 MB (x86_64).
+# `duckdb-cli-osx-universal.tar.gz`, which carries both slices: 41.0 MB to
+# download against 19.3 MB (arm64) and 21.7 MB (x86_64).
 # The executables are signed by the DuckDB Foundation with the hardened runtime
 # and a timestamp; nothing here re-signs them, so the signature a user can
 # check is the upstream one.
@@ -52,17 +52,17 @@ fi
 TARGET="${1:?$usage}"
 DIR="${2:?$usage}"
 
-VERSION="v2.0.0"
+VERSION="v2.0.1"
 case "$TARGET" in
   aarch64-apple-darwin)
     ASSET="duckdb-cli-osx-arm64.tar.gz"
-    ARCHIVE_SHA256="188a36fe8883ef52e69165a0cbb6031ef679c8e6c448a1ce22951964149b7f96"
-    BIN_SHA256="432e9c8012d0259e7c4630fa2136bf59fb832769ca7e0f6e374b8af2d2cebed9"
+    ARCHIVE_SHA256="7809dc1ea9215db53f76bdd539e38186c2310b6a3b5800581bf65876048556aa"
+    BIN_SHA256="509638bcbc80874928959b3e5841d2fc32f9cc0302eec5438b87fdeb3f82f7f3"
     ;;
   x86_64-apple-darwin)
     ASSET="duckdb-cli-osx-amd64.tar.gz"
-    ARCHIVE_SHA256="fbc7013ba09d117396dabf16783281c2add47fc01cdac4855464a03526dc96ee"
-    BIN_SHA256="3abb2f746efe011979290d40448b8ac011b7fd7c55094ac00e7beeb8482c5ac0"
+    ARCHIVE_SHA256="f63131b6e1e69ded1a55e0b96f2f1d77658e4cf5b666346487c927820a4d53c5"
+    BIN_SHA256="53fe478459642df97f890a4a34422c5692f9ee1fe9b32e4a53513f7b01a128c4"
     ;;
   *)
     fail "no pinned DuckDB CLI for target ${TARGET}. The two darwin targets

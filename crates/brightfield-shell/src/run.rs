@@ -1218,10 +1218,10 @@ echo "${PATH:-unset}|${HOME}|$(pwd -P)|$1 $2 $3 $4|$5|$init|${DUCKDB_AGENT_MODE:
     }
 
     /// The linked DuckDB names the release the staged CLI is pinned to, and not
-    /// a development build of it. libduckdb-sys 1.20000.0 compiles DuckDB 2.0.0
-    /// under the version `v2.0.0-dev88614`, which would fetch extensions from a
-    /// path nothing is published under; `.cargo/config.toml` defines the
-    /// release's version for that build.
+    /// a development build of it, which would fetch extensions from a path
+    /// nothing is published under. libduckdb-sys 1.20000.0 compiled DuckDB 2.0.0
+    /// as `v2.0.0-dev88614`, and the workspace defined the release's version for
+    /// that build; 1.20001.0 names its DuckDB correctly.
     #[test]
     fn the_linked_duckdb_is_the_release_the_cli_is_pinned_to() {
         let script = include_str!("../../../scripts/fetch-duckdb-cli.sh");

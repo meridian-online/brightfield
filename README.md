@@ -333,7 +333,7 @@ Every command is one entry in the key registry (`crates/brightfield-keys`): its 
 One native binary, no runtime dependencies beyond the OS graphics stack — no
 server, no webview, no language runtime, and no network required to start,
 render, or open a local protocol. A release artifact carries one more
-executable: the official DuckDB v2.0.0 command-line shell (`engine/duckdb` in
+executable: the official DuckDB v2.0.1 command-line shell (`engine/duckdb` in
 the tarball, `Contents/Helpers/duckdb` in the app), which the Run control hands
 a Protocol's SQL steps to so a run needs nothing installed.
 `scripts/fetch-duckdb-cli.sh` pins it by sha256; `scripts/package.sh` stages it
@@ -494,7 +494,7 @@ process. Treat every bump as potentially breaking and move deliberately.
    fresh resolve can still float its deps), pin it back with
    `cargo update <crate>@<ver> --precise <ok-ver>`.
 
-arc pins `duckdb` exactly, so a bump that moves arc's DuckDB moves the workspace `duckdb` pin and the CLI pin in `scripts/fetch-duckdb-cli.sh` with it, and the version named in the Distribution section above. While `.cargo/config.toml` defines `DUCKDB_VERSION` for the bundled build (libduckdb-sys 1.20000.0 otherwise names DuckDB 2.0.0 a development build), that value moves with them, and the entry goes once a libduckdb-sys release names its DuckDB correctly; `the_linked_duckdb_is_the_release_the_cli_is_pinned_to` fails while the two disagree. The packaging scripts read the CLI version from that pin, and `scripts/check-artifact-engine.sh` refuses a release whose pin and `libduckdb-sys` in `Cargo.lock` name different DuckDBs.
+arc pins `duckdb` exactly, so a bump that moves arc's DuckDB moves the workspace `duckdb` pin and the CLI pin in `scripts/fetch-duckdb-cli.sh` with it, and the version named in the Distribution section above. `the_linked_duckdb_is_the_release_the_cli_is_pinned_to` fails when the linked DuckDB and the CLI pin name different releases, as it would if a libduckdb-sys release compiled its DuckDB under a development version again (1.20000.0 did, and the workspace defined the release's version for its build until 1.20001.0). The packaging scripts read the CLI version from that pin, and `scripts/check-artifact-engine.sh` refuses a release whose pin and `libduckdb-sys` in `Cargo.lock` name different DuckDBs.
 
 **How far the pin lags open-analytics.** open-analytics' Protocols may use arc operators newer than this pin, and that is allowed: the two repositories move at their own pace, and the gate tests Brightfield's own Protocols (the gallery starts, the vendored `examples/protocol` copy and the committed fixtures). Bump the pin when Brightfield needs what the newer arc has. The pin once drifted three weeks behind arcform's operator catalog with no signal but somebody opening a published Protocol in the shell and reading `unknown operator 'text_embed' (not in the operator catalog)`, so the nightly reports the lag: `crates/brightfield-protocol/tests/sibling_manifests.rs` loads every `arcform.yaml` on open-analytics' `main` through the pinned `arc` and lists each one refused, with arc's own diagnostic, and the nightly posts the count as its `nightly-open-analytics` status without failing its verdict. Its two tests are `#[ignore]`d because their input is not in this checkout; the `sibling-manifests` step runs them with `--ignored` and holds libtest's executed count to a floor, so a filter matching nothing cannot pass for coverage. To run it against a sibling clone:
 
