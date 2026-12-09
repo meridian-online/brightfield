@@ -8,9 +8,10 @@
 //! whole group (first `SIGTERM`, then `SIGKILL` after a grace period if a
 //! process in the group still lives) and reaps its child before cleaning up,
 //! posting a failure status and releasing its lane. A [`GroupWatchdog`] in its
-//! own process group holds the read end of a pipe whose write end only the
-//! gate holds, so even an uncatchable `SIGKILL` to the gate or its process
-//! group closes the pipe and stops the child's process group.
+//! own process group holds the read end of a pipe whose write end the gate
+//! holds, so an uncatchable `SIGKILL` to the gate or its process group closes
+//! the pipe and stops the child's process group
+//! (`sigkill_to_gate_process_group_stops_child_group`).
 //!
 //! `cargo xtask nightly` does not use this module: it runs under `launchd`
 //! through two shell stages in `scripts/nightly/run.sh`, and keeping its child
@@ -245,7 +246,8 @@ mod imp {
         }
     }
     /// A lightweight watchdog in its own process group that watches the read
-    /// end of a pipe whose write end only this gate holds. If the gate (or its
+    /// end of a pipe whose write end the gate holds
+    /// (`sigkill_to_gate_process_group_stops_child_group`). If the gate (or its
     /// whole process group) is killed with uncatchable `SIGKILL`, the kernel
     /// closes the write end with EOF and the watchdog tears down `-pgid`
     /// (`SIGTERM`, grace period, then `SIGKILL`). On normal exit or caught-signal
