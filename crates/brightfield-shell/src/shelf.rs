@@ -2954,8 +2954,8 @@ impl ColumnList {
     /// The channels the plot now binds after a keep landed late, and the
     /// settings and marks read from them, as [`Self::rebind`],
     /// [`Self::set_settings`] and [`Self::set_marks`] take them. A cursor
-    /// resting on the row the list held, with nothing typed, goes to the row
-    /// it holds now, as [`Self::rebind`] puts it; one the reader moved off it
+    /// resting on the row the list held, with no query, goes to the row it
+    /// holds now, as [`Self::rebind`] puts it; one the reader moved off it
     /// stays where it is, on the mark cell on the same mark kind, since moving
     /// it would undo the move.
     pub fn rehold(

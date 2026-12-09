@@ -4130,9 +4130,9 @@ impl ProtocolModel {
     }
 
     /// Hand the open list the channels the plot binds after a keep landed
-    /// late, and the settings and marks read from them, moving its cursor only
-    /// if it rested on the row held ([`ColumnList::rehold`]). Nothing when no
-    /// list is open.
+    /// late, and the settings and marks read from them, moving its cursor to
+    /// the row held when it rested on the row held before
+    /// ([`ColumnList::rehold`]). Nothing when no list is open.
     pub fn rehold_column_list(
         &mut self,
         channels: ShelfChannels,
