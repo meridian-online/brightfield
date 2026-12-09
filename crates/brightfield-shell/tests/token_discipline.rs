@@ -40,37 +40,33 @@ const OVERLAY_ALLOW: &[Allow] = &[
     (
         "src/chart_item.rs",
         r#"egui::Area::new(egui::Id::new("chart-hover-readout"))"#,
-        "The hover readout is a panel that follows the pointer, and meridian-egui \
-     offers no layer for one: ModalLayer is a blocking dialog, NotificationLayer \
-     a persistent banner, ToastLayer a transient message that places itself. \
-     None of the three can be anchored to a pixel, which is the whole \
-     requirement here. The rule's own rationale is that a conceptual overlay \
-     must not be re-declared at several treatments; this is a first \
-     declaration, not a second, and it takes its frame and its shadow from \
-     chrome::overlay_frame and Elevation::Overlay rather than inventing either. \
-     The entry is anchored to this Area's id salt, so a second hand-rolled \
-     overlay in this file is still a violation \
-     (a_second_hand_rolled_overlay_in_the_chart_pane_is_still_a_violation). \
-     The standing fix is a pointer-anchored layer in meridian-egui, which is a \
-     different repository and a different lane.",
+        "The hover readout is a non-interactable, non-dismissable multi-line panel \
+         that follows the pointer. meridian-egui's Popover::show is dismissable \
+         (consuming Escape from brushes, modals and the shelf while hovering a mark) \
+         and interactable (stealing pointer hover when clamped near a viewport edge), \
+         while Popover::show_reason is a fixed-240px single-string tooltip. This \
+         readout takes its frame and shadow from chrome::overlay_frame and \
+         Elevation::Overlay rather than inventing either. The entry is anchored to \
+         this Area's id salt, so a second hand-rolled overlay in this file is still \
+         a violation \
+         (a_second_hand_rolled_overlay_in_the_chart_pane_is_still_a_violation). \
+         The standing fix is a non-interactable, non-dismissable pointer-anchored \
+         layer in meridian-egui.",
     ),
     (
         "src/shelf.rs",
         r#"egui::Area::new(egui::Id::new("shelf-column-card"))"#,
-        "The shelf's column list is a card hung from a band cell when the \
-         navigator rail that would draw it is shut, and meridian-egui offers no \
-         layer anchored to a rect: ModalLayer is a centred blocking dialog under \
-         a scrim, NotificationLayer a banner at a corner, ToastLayer a message \
-         that places itself. This is the second caller of the one want the hover \
-         readout's entry names, a layer placed at a point, and it takes its \
-         frame from the same two sources, chrome::overlay_frame and \
-         Elevation::Overlay (shelf::floating_card_frame), rather than inventing \
-         either. The entry is anchored to this Area's id salt, so a second \
-         hand-rolled overlay in this file is still a violation \
-         (a_second_hand_rolled_overlay_in_the_shelf_is_still_a_violation). The \
-         standing fix is the same point-anchored layer in meridian-egui, which \
-         is a different repository and a different lane, and when it lands both \
-         entries go.",
+        "The shelf's column list is a card hung flush from a band cell (0px gap) \
+         when the navigator rail is shut. meridian-egui's Popover::show opens with \
+         a fixed SPACE_2 gap, unconditionally consumes Escape (conflicting with the \
+         list's two-step query-clear Escape and any modal drawn after the shelf card), \
+         and dismisses on pointer-down outside the anchor (whereas this card backs \
+         out on click release including on its own anchor cell). It takes its frame \
+         from chrome::overlay_frame and Elevation::Overlay \
+         (shelf::floating_card_frame) rather than inventing either. The entry is \
+         anchored to this Area's id salt, so a second hand-rolled overlay in this \
+         file is still a violation \
+         (a_second_hand_rolled_overlay_in_the_shelf_is_still_a_violation).",
     ),
     (
         "src/typed_card.rs",
@@ -83,39 +79,6 @@ const OVERLAY_ALLOW: &[Allow] = &[
          treatment and only the scrim is left out. The entry is anchored to that \
          id, so a second hand-rolled overlay in this file is still a violation \
          (a_second_hand_rolled_overlay_beside_the_statement_form_is_still_a_violation).",
-    ),
-    (
-        "src/window.rs",
-        r#"egui::Modal::new(egui::Id::new("bf-overlay-sources-browser"))"#,
-        "The sources browser's sheet. It holds three columns (places, a folder's list, \
-         and a preview that can be a folder's canvas of joins), so it is sized to the \
-         window, and ModalLayer sets a card's width to one of its two rungs, narrow or \
-         default, with no third. The sheet is otherwise ModalLayer's treatment: the \
-         same token scrim behind it, and sources_browser_view::frame, which spells \
-         meridian-egui's card frame (the overlay surface, its default border, the \
-         panel radius, the modal padding and the window shadow) because that frame \
-         is private to the layer. The entry is anchored to this Modal's id salt, so \
-         a second hand-rolled overlay in this file is still a violation \
-         (a_second_hand_rolled_overlay_beside_the_browser_or_the_trust_band_is_still_a_violation). \
-         The standing fix is a sheet width in meridian-egui's ModalLayer, which is a \
-         different repository; when it lands, this entry goes.",
-    ),
-    (
-        "src/window.rs",
-        r#"egui::Area::new(egui::Id::new("bf-restricted-band"))"#,
-        "The band over a restricted Protocol's canvas, which says where the Protocol \
-         came from and carries Trust this Protocol and the folders above it that can \
-         be trusted. The design gives trust no dialog, so it is not ModalLayer's \
-         centred card under a scrim: it is anchored to the canvas's top, and the \
-         Protocol's spine and the pictures of its shipped results stay in reach \
-         beside it. NotificationLayer's banners carry a title and a body but no \
-         buttons. That makes it a third caller of the want the hover \
-         readout's and the shelf card's entries name, a layer placed at a rect, and \
-         it takes its frame from egui's popup frame for the window's style rather \
-         than inventing one. The entry is anchored to this Area's id salt \
-         (a_second_hand_rolled_overlay_beside_the_browser_or_the_trust_band_is_still_a_violation). \
-         The standing fix is that rect-anchored layer, or banners with actions, in \
-         meridian-egui, a different repository; when it lands, this entry goes.",
     ),
 ];
 
@@ -307,34 +270,22 @@ fn a_second_hand_rolled_overlay_beside_the_statement_form_is_still_a_violation()
     );
 }
 
-/// **The browser's sheet and the trust band are sanctioned by their ids, not by their file.**
-/// `window.rs` holds both entries, so the same constructions under other ids, or the two ids in
-/// another file, are still violations.
+/// **`window.rs` has no sanctioned hand-rolled overlays.** The sources browser sheet moved onto
+/// `meridian-egui`'s `ModalLayer` (`ModalWidth::Sheet`), and the restricted-Protocol trust band
+/// and missing-pack band moved inline into the canvas (with the folder list in `Popover::show`),
+/// so neither their retired constructions nor any new hand-rolled overlay in `window.rs` is
+/// admitted by `OVERLAY_ALLOW`.
 #[test]
-fn a_second_hand_rolled_overlay_beside_the_browser_or_the_trust_band_is_still_a_violation() {
-    let sanctioned = [
+fn window_rs_allows_no_hand_rolled_overlays() {
+    for line in [
         r#"                let shown = egui::Modal::new(egui::Id::new("bf-overlay-sources-browser"))"#,
         r#"    egui::Area::new(egui::Id::new("bf-restricted-band"))"#,
-    ];
-    for line in sanctioned {
-        assert!(
-            allowed(OVERLAY_ALLOW, "src/window.rs", line),
-            "the entry does not admit its own line `{line}`"
-        );
-        assert!(
-            !allowed(OVERLAY_ALLOW, "src/overlays.rs", line),
-            "the allowlist admits `{line}` in another file"
-        );
-    }
-    for other in [
         r#"                let shown = egui::Modal::new(egui::Id::new("bf-overlay-other-sheet"))"#,
-        r#"    egui::Area::new(egui::Id::new("bf-restricted-band-2"))"#,
-        r#"    egui::Area::new(egui::Id::new("bf-overlay-sources-browser"))"#,
         r#"    egui::Window::new("bf-restricted-band")"#,
     ] {
         assert!(
-            !allowed(OVERLAY_ALLOW, "src/window.rs", other),
-            "the allowlist admits `{other}` in the window, wider than the two calls it names"
+            !allowed(OVERLAY_ALLOW, "src/window.rs", line),
+            "the allowlist still admits `{line}` in window.rs after migration onto meridian-egui"
         );
     }
 }

@@ -13,9 +13,9 @@
 //! - [`AssetConfirmSheet`] and [`body`] are that sheet: each pack with the steps that read it,
 //!   the combined download and on-disk sizes, that arc checks the files' SHA-256 digests, the
 //!   folder the packs go in and the free space there, and Cancel or Download & run.
-//! - [`banner_headline`] and [`banner_ui`] are the calm band drawn over the canvas when a
-//!   Protocol opened that needs a large pack it does not have: it names the pack and its size,
-//!   and its Download & run asks with the same sheet. Opening a Protocol never downloads and
+//! - [`banner_headline`] and [`banner_ui`] draw the inline calm banner at the top of the canvas
+//!   when a Protocol opened that needs a large pack it does not have: it names the pack and its
+//!   size, and its Download & run asks with the same sheet. Opening a Protocol never downloads and
 //!   never raises a sheet.
 //! - [`DownloadProgress`] is what the title band's activity area says while packs download.
 
@@ -279,9 +279,9 @@ pub fn body(ui: &mut egui::Ui, sheet: &AssetConfirmSheet) -> Option<AssetConfirm
     action
 }
 
-/// Draw the calm band's contents over the canvas of a Protocol that needs the large `packs` it
-/// does not have: what it needs, Download & run (greyed with `refused` where Run cannot act on
-/// the Protocol), and Manage downloaded assets. The window places it at the canvas's top.
+/// Draw the inline banner's contents at the top of the canvas for a Protocol that needs the large
+/// `packs` it does not have: what it needs, Download & run (greyed with `refused` where Run cannot
+/// act on the Protocol), and Manage downloaded assets.
 pub fn banner_ui(
     ui: &mut egui::Ui,
     packs: &[PreflightPack],

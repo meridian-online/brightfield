@@ -99,7 +99,7 @@ Once trusted, a hand-written Protocol takes new steps as any other does, and onl
 
 Tables of such a Protocol show their `grid` row before one is held, restricted or not, so there is a place to say why a grid has no rows. The grid then says one of:
 
-- the Protocol is not trusted, so its tables are not opened, and to trust it from the band over its canvas;
+- the Protocol is not trusted, so its tables are not opened, and to trust it from the restricted Protocol's banner and its Trust actions;
 - this edition cannot run the Protocol, which trust does not lift, and the full edition runs it;
 - no run of the Protocol has made the table yet;
 - the table's rows could not be read from the last run, with the reason.

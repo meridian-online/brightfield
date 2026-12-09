@@ -233,28 +233,33 @@ impl Sheet {
     }
 }
 
-/// The sheet's frame: the floating plane's surface, its hairline, the panel radius and the modal
-/// padding, from the window's theme tokens, as a modal card's.
+/// The sheet's frame: `meridian-egui`'s modal card frame (overlay surface, hairline rule, panel
+/// radius, modal padding and window shadow).
 pub fn frame(ui: &egui::Ui) -> egui::Frame {
-    let sem = semantic(ui.visuals().dark_mode);
-    let t = ui.tokens();
-    egui::Frame::new()
-        .fill(to_color32(sem.surfaces.overlay))
-        .stroke(egui::Stroke::new(1.0, to_color32(sem.borders.default_)))
-        .corner_radius(t.radius_panel)
-        .inner_margin(egui::Margin::same(t.modal_padding as i8))
-        .shadow(ui.visuals().window_shadow)
+    meridian_egui::card_frame(ui.style(), ui.tokens())
 }
 
-/// **Draw the browser into `ui`**, in its frame and the theme of `mode`, and answer what its keys
-/// and clicks asked of the window this frame.
+/// **Draw the browser into `ui`**, wrapped in [`frame`] and the theme of `mode`, and answer what
+/// its keys and clicks asked of the window this frame.
+///
+/// Standalone callers (including the baseline tests) use this entry point so the sheet carries
+/// [`meridian_egui::card_frame`]. Callers inside [`meridian_egui::ModalLayer::show`], which
+/// supplies that frame itself, call [`show_body`] instead.
+pub fn show(ui: &mut egui::Ui, sheet: &mut Sheet, mode: Mode) -> Effect {
+    let shown = frame(ui).show(ui, |ui| show_body(ui, sheet, mode));
+    sheet.drawn.sheet = Some(shown.response.rect);
+    shown.inner
+}
+
+/// **Draw the browser's body into `ui`** without an outer card frame, for callers already inside
+/// [`meridian_egui::ModalLayer::show`].
 ///
 /// The keys are read before the sheet is drawn and taken out of the frame's input, so a `j`
 /// moves the browser's cursor and not the grid's behind the sheet, and `Esc` closes the browser
 /// rather than a layer under it. While the glob's field holds the keys they type into it, and `Enter`
 /// and `Esc` leave it. A key with a modifier held, such as the window's `Cmd+S`, is left in the
 /// input for the window.
-pub fn show(ui: &mut egui::Ui, sheet: &mut Sheet, mode: Mode) -> Effect {
+pub fn show_body(ui: &mut egui::Ui, sheet: &mut Sheet, mode: Mode) -> Effect {
     let dark = mode.is_dark();
     let fs = Disk;
     let wake = ui.ctx().clone();
@@ -278,50 +283,48 @@ pub fn show(ui: &mut egui::Ui, sheet: &mut Sheet, mode: Mode) -> Effect {
     sync_joins(sheet, Some(&wake));
 
     let sem = semantic(dark);
-    let shown = frame(ui).show(ui, |ui| {
-        let t = ui.tokens();
-        let gap = t.section_gap;
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new("Add sources")
-                    .strong()
-                    .color(to_color32(sem.text.primary)),
-            );
-            ui.add_space(t.control_gap);
-            ui.label(
-                egui::RichText::new(where_shown(&sheet.browser))
-                    .font(crate::protocol::mono_font())
-                    .color(to_color32(sem.text.muted)),
-            )
-            .on_hover_text(sheet.browser.dir().display().to_string());
-        });
-        if sheet.browser.glob().is_some() {
-            glob_field(ui, sheet, glob_id, &fs);
-        }
-        ui.add_space(gap);
-
-        let foot_height = 2.0 * t.rows[3] + gap;
-        let body = egui::vec2(
-            ui.available_width(),
-            (ui.available_height() - foot_height).max(t.rows[3] * 4.0),
+    let t = ui.tokens();
+    let gap = t.section_gap;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Add sources")
+                .strong()
+                .color(to_color32(sem.text.primary)),
         );
-        let clicked = ui
-            .allocate_ui_with_layout(body, egui::Layout::left_to_right(egui::Align::Min), |ui| {
-                columns(ui, sheet, body, Some(&wake), &fs)
-            })
-            .inner;
-        if let Some(e) = clicked {
-            effect = e;
-        }
-        ui.add_space(gap);
-        if let Some(note) = &sheet.browser.note {
-            ui.label(egui::RichText::new(note).color(to_color32(sem.text.secondary)));
-        }
-        if let Some(e) = foot(ui, sheet, &fs) {
-            effect = e;
-        }
+        ui.add_space(t.control_gap);
+        ui.label(
+            egui::RichText::new(where_shown(&sheet.browser))
+                .font(crate::protocol::mono_font())
+                .color(to_color32(sem.text.muted)),
+        )
+        .on_hover_text(sheet.browser.dir().display().to_string());
     });
-    sheet.drawn.sheet = Some(shown.response.rect);
+    if sheet.browser.glob().is_some() {
+        glob_field(ui, sheet, glob_id, &fs);
+    }
+    ui.add_space(gap);
+
+    let foot_height = 2.0 * t.rows[3] + gap;
+    let body = egui::vec2(
+        ui.available_width(),
+        (ui.available_height() - foot_height).max(t.rows[3] * 4.0),
+    );
+    let clicked = ui
+        .allocate_ui_with_layout(body, egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            columns(ui, sheet, body, Some(&wake), &fs)
+        })
+        .inner;
+    if let Some(e) = clicked {
+        effect = e;
+    }
+    ui.add_space(gap);
+    if let Some(note) = &sheet.browser.note {
+        ui.label(egui::RichText::new(note).color(to_color32(sem.text.secondary)));
+    }
+    if let Some(e) = foot(ui, sheet, &fs) {
+        effect = e;
+    }
+    sheet.drawn.sheet = Some(ui.min_rect());
     // The browser answers `Tab` and the arrows itself, so egui's own focus is kept off the
     // sheet's rows and buttons, where those keys would move it and `Space` would click it. The
     // glob's field keeps it while the glob is being typed.
