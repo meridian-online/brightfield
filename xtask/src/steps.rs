@@ -9,9 +9,10 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::runner::{wall, Step};
@@ -264,6 +265,85 @@ fn terminate_process_tree(child: &mut Child) {
 /// to inspect its failure blocks on a non-zero exit.
 const CAPTURE_TAIL_BYTES: usize = 2 * 1024 * 1024;
 
+/// Maximum time to wait for a teed command's output pipe to reach EOF after the
+/// command exits. Bounding this wait prevents an orphaned grandchild that
+/// inherited fd 1 or 2 from hanging the step indefinitely
+/// (`monitored_command_does_not_hang_on_orphaned_pipe_holder`).
+const TEE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How a monitored command's output is observed for screen-lock classification.
+#[derive(Clone, Copy)]
+enum OutputCapture<'a> {
+    /// Inherit stdio directly with no pipe or output inspection.
+    Inherit,
+    /// Tee child output live to stdout while retaining its tail in memory.
+    Tee,
+    /// The caller redirected child output to this log file; inspect the bytes
+    /// appended by this command
+    /// (`monitored_command_classifies_only_appended_bytes_from_log_file`).
+    LogFile(&'a Path),
+}
+
+/// Handle to a background thread teeing a monitored child's output to stdout
+/// while keeping a rolling tail in memory.
+struct TeeCapture {
+    tail: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+impl TeeCapture {
+    fn attach(command: &mut Command, shown: &str) -> Result<Self, String> {
+        let (mut reader, writer) =
+            std::io::pipe().map_err(|e| format!("cannot make output pipe for `{shown}`: {e}"))?;
+        let writer_err = writer
+            .try_clone()
+            .map_err(|e| format!("cannot clone output pipe for `{shown}`: {e}"))?;
+        if std::io::stdout().is_terminal() && std::env::var_os("CARGO_TERM_COLOR").is_none() {
+            command.env("CARGO_TERM_COLOR", "always");
+        }
+        command.stdout(writer).stderr(writer_err);
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let tail_bg = Arc::clone(&tail);
+        let (tx, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = std::io::stdout();
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let _ = out.write_all(&buf[..n]);
+                        let _ = out.flush();
+                        if let Ok(mut guard) = tail_bg.lock() {
+                            guard.extend_from_slice(&buf[..n]);
+                            if guard.len() > CAPTURE_TAIL_BYTES {
+                                let drop_n = guard.len() - CAPTURE_TAIL_BYTES;
+                                guard.drain(..drop_n);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(());
+        });
+        Ok(Self { tail, done })
+    }
+
+    /// Wait up to `timeout` for EOF, then return whatever tail bytes arrived
+    /// without blocking on an orphaned pipe holder.
+    fn finish(self, timeout: Duration) -> String {
+        let _ = self.done.recv_timeout(timeout);
+        let bytes = self
+            .tail
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
 /// Read the bytes appended to `path` starting at `offset` (lossily decoded).
 fn read_from_offset(path: &Path, offset: u64) -> std::io::Result<String> {
     let mut file = File::open(path)?;
@@ -376,58 +456,33 @@ fn output_failed_only_by_screen_lock(log: &str) -> bool {
 /// descendants if it exceeds `timeout` or if `is_locked` stays true
 /// continuously for `locked_grace`.
 ///
-/// When `log_path` is `None`, child output is teed live to stdout while
-/// retaining its tail in memory so a non-zero exit caused strictly by an
-/// in-process screen-lock panic is tagged with [`screen_lock::LOCKED_MARKER`]
-/// without ever downgrading real test failures. When `log_path` is `Some`,
-/// the caller has already redirected child output there and that file is read
-/// on failure instead.
+/// Output handling follows `capture`: [`OutputCapture::Inherit`] leaves stdio
+/// untouched, [`OutputCapture::Tee`] tees live to stdout with a bounded
+/// post-exit drain so an orphaned pipe holder cannot hang the step, and
+/// [`OutputCapture::LogFile`] reads the bytes appended during this command.
 #[allow(clippy::too_many_arguments)]
 fn run_monitored_with(
     mut command: Command,
     shown: &str,
-    log_path: Option<&Path>,
+    capture: OutputCapture<'_>,
     timeout: Duration,
     locked_grace: Duration,
     poll: Duration,
     lock_poll: Duration,
+    tee_drain_timeout: Duration,
     mut is_locked: impl FnMut() -> bool,
 ) -> Result<(), String> {
-    let tee_handle = if log_path.is_none() {
-        let (mut reader, writer) =
-            std::io::pipe().map_err(|e| format!("cannot make output pipe for `{shown}`: {e}"))?;
-        let writer_err = writer
-            .try_clone()
-            .map_err(|e| format!("cannot clone output pipe for `{shown}`: {e}"))?;
-        command.stdout(writer).stderr(writer_err);
-        Some(std::thread::spawn(move || {
-            let mut out = std::io::stdout();
-            let mut buf = [0u8; 8192];
-            let mut tail = Vec::new();
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let _ = out.write_all(&buf[..n]);
-                        let _ = out.flush();
-                        tail.extend_from_slice(&buf[..n]);
-                        if tail.len() > CAPTURE_TAIL_BYTES {
-                            let drop_n = tail.len() - CAPTURE_TAIL_BYTES;
-                            tail.drain(..drop_n);
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => break,
-                }
-            }
-            tail
-        }))
-    } else {
-        None
+    let tee = match capture {
+        OutputCapture::Tee => Some(TeeCapture::attach(&mut command, shown)?),
+        OutputCapture::Inherit | OutputCapture::LogFile(_) => None,
     };
-    let log_start = log_path
-        .and_then(|p| fs::metadata(p).ok())
-        .map_or(0, |m| m.len());
+    let log_info = match capture {
+        OutputCapture::LogFile(path) => {
+            let start = fs::metadata(path).map_or(0, |m| m.len());
+            Some((path, start))
+        }
+        OutputCapture::Inherit | OutputCapture::Tee => None,
+    };
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start `{shown}`: {e}"))?;
@@ -440,13 +495,12 @@ fn run_monitored_with(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let captured = match tee_handle {
-                    Some(handle) => {
-                        String::from_utf8_lossy(&handle.join().unwrap_or_default()).into_owned()
+                let captured = match (tee, log_info) {
+                    (Some(tee), _) => tee.finish(tee_drain_timeout),
+                    (None, Some((path, start))) => {
+                        read_from_offset(path, start).unwrap_or_default()
                     }
-                    None => log_path
-                        .and_then(|p| read_from_offset(p, log_start).ok())
-                        .unwrap_or_default(),
+                    (None, None) => String::new(),
                 };
                 return if status.success() {
                     Ok(())
@@ -462,8 +516,8 @@ fn run_monitored_with(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     terminate_process_tree(&mut child);
-                    if let Some(handle) = tee_handle {
-                        let _ = handle.join();
+                    if let Some(tee) = tee {
+                        let _ = tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
                     }
                     return Err(format!(
                         "`{shown}` timed out after {} and was stopped",
@@ -476,8 +530,9 @@ fn run_monitored_with(
                         let since = *locked_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= locked_grace {
                             terminate_process_tree(&mut child);
-                            if let Some(handle) = tee_handle {
-                                let _ = handle.join();
+                            if let Some(tee) = tee {
+                                let _ =
+                                    tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
                             }
                             return Err(format!(
                                 "`{shown}` was stopped after the Mac's screen stayed locked \
@@ -494,8 +549,8 @@ fn run_monitored_with(
             }
             Err(e) => {
                 terminate_process_tree(&mut child);
-                if let Some(handle) = tee_handle {
-                    let _ = handle.join();
+                if let Some(tee) = tee {
+                    let _ = tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
                 }
                 return Err(format!("lost `{shown}`: {e}"));
             }
@@ -511,29 +566,35 @@ fn run_monitored(
     log_path: Option<&Path>,
     timeout: Duration,
 ) -> Result<(), String> {
+    let capture = match log_path {
+        Some(path) => OutputCapture::LogFile(path),
+        None => OutputCapture::Tee,
+    };
     run_monitored_with(
         command,
         shown,
-        log_path,
+        capture,
         timeout,
         LOCKED_SCREEN_GRACE,
         MONITOR_POLL,
         LOCK_POLL,
+        TEE_DRAIN_TIMEOUT,
         screen_lock::is_locked,
     )
 }
 
 /// Run a non-windowed test `command` with the step's wall-clock limit only
-/// (no screen-lock watchdog).
+/// (no screen-lock watchdog or output pipe).
 fn run_with_timeout(command: Command, shown: &str, timeout: Duration) -> Result<(), String> {
     run_monitored_with(
         command,
         shown,
-        None,
+        OutputCapture::Inherit,
         timeout,
         LOCKED_SCREEN_GRACE,
         MONITOR_POLL,
         LOCK_POLL,
+        TEE_DRAIN_TIMEOUT,
         || false,
     )
 }
@@ -2065,11 +2126,12 @@ mod tests {
         let ok = run_monitored_with(
             Command::new("true"),
             "true",
-            None,
+            OutputCapture::Tee,
             Duration::from_secs(5),
             Duration::from_secs(5),
             Duration::from_millis(20),
             Duration::from_millis(50),
+            Duration::from_secs(2),
             || false,
         );
         assert_eq!(ok, Ok(()));
@@ -2077,11 +2139,12 @@ mod tests {
         let err = run_monitored_with(
             Command::new("false"),
             "false",
-            None,
+            OutputCapture::Tee,
             Duration::from_secs(5),
             Duration::from_secs(5),
             Duration::from_millis(20),
             Duration::from_millis(50),
+            Duration::from_secs(2),
             || false,
         )
         .unwrap_err();
@@ -2091,11 +2154,12 @@ mod tests {
         let not_tagged = run_monitored_with(
             Command::new("false"),
             "false",
-            None,
+            OutputCapture::Tee,
             Duration::from_secs(5),
             Duration::from_secs(5),
             Duration::from_millis(20),
             Duration::from_millis(50),
+            Duration::from_secs(2),
             || true,
         )
         .unwrap_err();
@@ -2113,11 +2177,12 @@ mod tests {
         let tagged = run_monitored_with(
             lock_panic,
             "locked-test",
-            None,
+            OutputCapture::Tee,
             Duration::from_secs(5),
             Duration::from_secs(5),
             Duration::from_millis(20),
             Duration::from_millis(50),
+            Duration::from_secs(2),
             || true,
         )
         .unwrap_err();
@@ -2134,17 +2199,129 @@ mod tests {
         let untagged_when_unlocked = run_monitored_with(
             lock_panic_unlocked,
             "locked-test-unlocked",
-            None,
+            OutputCapture::Tee,
             Duration::from_secs(5),
             Duration::from_secs(5),
             Duration::from_millis(20),
             Duration::from_millis(50),
+            Duration::from_secs(2),
             || false,
         )
         .unwrap_err();
         assert!(
             !screen_lock::reason_is_screen_locked(&untagged_when_unlocked),
             "must not tag when the screen is unlocked: {untagged_when_unlocked}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_does_not_hang_on_orphaned_pipe_holder() {
+        let pid_file =
+            std::env::temp_dir().join(format!("xtask-orphan-pipe-{}.pid", std::process::id()));
+        let _ = fs::remove_file(&pid_file);
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("sleep 60 >&1 & echo $! > \"$1\"; exit 1")
+            .arg("sh")
+            .arg(&pid_file);
+        let started = Instant::now();
+        let err = run_monitored_with(
+            cmd,
+            "orphan-pipe",
+            OutputCapture::Tee,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_millis(20),
+            Duration::from_secs(10),
+            Duration::from_millis(200),
+            || false,
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        if let Ok(text) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        let _ = fs::remove_file(&pid_file);
+        assert!(err.contains("exited with"), "{err}");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "orphaned pipe holder delayed return by {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn monitored_command_classifies_only_appended_bytes_from_log_file() {
+        let log_path =
+            std::env::temp_dir().join(format!("xtask-log-offset-test-{}.log", std::process::id()));
+        let _ = fs::remove_file(&log_path);
+
+        // Case 1: earlier passing output followed by a lock-only failure -> tagged.
+        fs::write(&log_path, "test prior ... ok\n").unwrap();
+        let open_append = || {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .unwrap()
+        };
+        let mut lock_cmd = Command::new("sh");
+        lock_cmd
+            .args([
+                "-c",
+                "printf 'failures:\\n---- t1 stdout ----\\nMeridianApp::headless: locked (CGSSessionScreenIsLocked = Yes)\\nfailures:\\n    t1\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\\n'; exit 101",
+            ])
+            .stdout(open_append())
+            .stderr(open_append());
+        let tagged = run_monitored_with(
+            lock_cmd,
+            "log-locked",
+            OutputCapture::LogFile(&log_path),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || true,
+        )
+        .unwrap_err();
+        assert!(
+            screen_lock::reason_is_screen_locked(&tagged),
+            "expected log-file lock panic to be tagged: {tagged}"
+        );
+
+        // Case 2: earlier log already holds a lock-marked block, but THIS command
+        // fails with an ordinary assertion -> must NOT be tagged.
+        let mut ordinary_cmd = Command::new("sh");
+        ordinary_cmd
+            .args([
+                "-c",
+                "printf 'failures:\\n---- t2 stdout ----\\nassertion failed\\nfailures:\\n    t2\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\\n'; exit 101",
+            ])
+            .stdout(open_append())
+            .stderr(open_append());
+        let untagged = run_monitored_with(
+            ordinary_cmd,
+            "log-ordinary",
+            OutputCapture::LogFile(&log_path),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || true,
+        )
+        .unwrap_err();
+        let _ = fs::remove_file(&log_path);
+        assert!(
+            !screen_lock::reason_is_screen_locked(&untagged),
+            "earlier lock block in the same log file must not tag a later ordinary failure: {untagged}"
         );
     }
 
@@ -2190,11 +2367,12 @@ mod tests {
         let err = run_monitored_with(
             cmd,
             "sleep-tree",
-            None,
+            OutputCapture::Tee,
             Duration::from_millis(400),
             Duration::from_secs(60),
             Duration::from_millis(20),
             Duration::from_secs(60),
+            Duration::from_millis(200),
             || false,
         )
         .unwrap_err();
@@ -2225,11 +2403,12 @@ mod tests {
         let err = run_monitored_with(
             cmd,
             "sleep 30",
-            None,
+            OutputCapture::Tee,
             Duration::from_secs(30),
             Duration::from_millis(150),
             Duration::from_millis(20),
             Duration::from_millis(25),
+            Duration::from_millis(200),
             || true,
         )
         .unwrap_err();
@@ -2250,11 +2429,12 @@ mod tests {
         let res = run_monitored_with(
             cmd,
             "sleep 0.25",
-            None,
+            OutputCapture::Tee,
             Duration::from_secs(10),
             Duration::from_millis(400),
             Duration::from_millis(20),
             Duration::from_millis(30),
+            Duration::from_millis(200),
             || {
                 polls += 1;
                 polls <= 2

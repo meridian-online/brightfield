@@ -50,7 +50,7 @@ pub enum ProbeError {
 pub fn locked_message(caller: &str) -> String {
     format!(
         "{caller}: the Mac's screen is locked (CGSSessionScreenIsLocked = Yes); \
-         window and GPU tests hang until the screen unlocks"
+         window and GPU rendering hang until the screen unlocks"
     )
 }
 

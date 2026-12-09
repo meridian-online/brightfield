@@ -327,12 +327,21 @@ fn warn_diagnostics(file: &Path, composed: &crate::pipeline::Composed) {
     }
 }
 
-/// The problem when there is no GPU to draw with: the plain message, then
-/// what wgpu said, so a reader on a machine without one sees why.
+/// The problem when headless export cannot draw: a locked Mac screen (reported
+/// directly, not as a missing GPU) or no GPU device (`require_gpu_distinguishes_locked_screen_from_missing_gpu`).
 fn require_gpu() -> Result<(), Vec<String>> {
-    headless_device()
-        .map(|_| ())
-        .map_err(|e| vec![no_gpu_message(&e)])
+    require_gpu_with(
+        || brightfield_render::screen_lock::check_unlocked_allowing_sandbox("headless export"),
+        || headless_device().map(|_| ()),
+    )
+}
+
+fn require_gpu_with(
+    check_screen: impl FnOnce() -> Result<(), String>,
+    check_device: impl FnOnce() -> Result<(), String>,
+) -> Result<(), Vec<String>> {
+    check_screen().map_err(|e| vec![e])?;
+    check_device().map_err(|e| vec![no_gpu_message(&e)])
 }
 
 fn no_gpu_message(cause: &str) -> String {
@@ -1006,5 +1015,33 @@ mod tests {
             "too_big has 1048576 rows, more than an Excel sheet holds; save it as CSV."
         );
         assert!(!out.exists(), "a refused export leaves no file behind");
+    }
+
+    #[test]
+    fn require_gpu_distinguishes_locked_screen_from_missing_gpu() {
+        let locked = require_gpu_with(
+            || {
+                Err(brightfield_render::screen_lock::locked_message(
+                    "headless export",
+                ))
+            },
+            || unreachable!("device probe must not run when the screen is locked"),
+        )
+        .unwrap_err();
+        assert_eq!(locked.len(), 1);
+        assert!(
+            locked[0].contains("CGSSessionScreenIsLocked = Yes"),
+            "{locked:?}"
+        );
+        assert!(!locked[0].contains("no GPU is available"), "{locked:?}");
+        assert!(!locked[0].contains("tests"), "{locked:?}");
+
+        let missing = require_gpu_with(|| Ok(()), || Err("no adapter".to_owned())).unwrap_err();
+        assert_eq!(missing.len(), 1);
+        assert!(
+            missing[0].starts_with("no GPU is available;"),
+            "{missing:?}"
+        );
+        assert!(missing[0].contains("no adapter"), "{missing:?}");
     }
 }
