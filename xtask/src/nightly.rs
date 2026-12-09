@@ -216,8 +216,8 @@ pub fn gate_failed_only_by_screen_lock(summary: Option<&Verdict>) -> bool {
             .all(|name| verdict.screen_locked_steps.contains(name))
 }
 
-/// Wait for the Mac's screen to unlock before `deadline`, polling every `poll`
-/// without holding a gate lane or build slot, as
+/// Wait for the Mac's screen to unlock before `deadline`, polling at `poll`
+/// intervals without holding a gate lane or build slot, as
 /// `nightly_waits_for_screen_unlock_before_deadline` and
 /// `nightly_stops_when_screen_stays_locked_past_deadline` check.
 fn wait_until_unlocked(
