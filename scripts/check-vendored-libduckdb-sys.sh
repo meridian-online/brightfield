@@ -13,7 +13,7 @@
 # every file byte for byte. The files Brightfield added are listed below; any
 # other difference fails, including an edit to a changed file that the patch
 # does not record, and so does a listed file that is no longer there. A
-# deliberate change to build.rs or Cargo.toml moves the patch with it, so the
+# deliberate change to a file the patch changes moves the patch with it, so the
 # change is always a diff a reviewer reads.
 set -euo pipefail
 
