@@ -3193,6 +3193,11 @@ pub const FOLDER_GONE_BANNER: &str = "protocol-folder-gone";
 /// The title of that banner.
 pub const FOLDER_GONE_TITLE: &str = "This Protocol's folder is no longer there";
 
+/// What a rename, a move or a source added says while a worker makes or runs a Protocol for an
+/// open: it writes into the Protocols folder, at a folder the window does not know until it lands.
+pub const OPEN_WRITING: &str =
+    "A Protocol is still being opened or made in the Protocols folder. Try again once it opens.";
+
 /// The banner that names what is left of a Protocol's old folder after a move to another volume
 /// could not remove all of it.
 const LEFT_BEHIND_BANNER: &str = "move-protocol-left-behind";
@@ -21032,13 +21037,17 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        if self.run_outstanding() || self.open_writing() {
+        if self.run_outstanding() {
             self.say_open_failed(
                 ctx,
                 &chosen,
                 "A run is writing into the Protocol's folder. Add the source once it finishes."
                     .to_string(),
             );
+            return;
+        }
+        if self.open_writing() {
+            self.say_open_failed(ctx, &chosen, OPEN_WRITING.to_string());
             return;
         }
         let Some(runner) = self.runner.clone().or_else(crate::run::Runner::this_binary) else {
@@ -22040,7 +22049,12 @@ impl MeridianApp {
         };
         let to = Move::Rename(name.to_string());
         if self.run_outstanding() || self.open_writing() {
-            self.say_not_moved(&to, DOOR_RENAME_UNDER_A_RUN.to_string());
+            let why = if self.run_outstanding() {
+                DOOR_RENAME_UNDER_A_RUN
+            } else {
+                OPEN_WRITING
+            };
+            self.say_not_moved(&to, why.to_string());
             ctx.request_repaint();
             return;
         }
@@ -22221,11 +22235,15 @@ impl MeridianApp {
         let Some(dir) = self.open_protocol_dir() else {
             return;
         };
-        if self.run_outstanding() || self.open_writing() {
+        if self.run_outstanding() {
             self.say_not_moved(
                 to,
                 "A run is writing into its folder. Try again once it finishes.".to_string(),
             );
+            return;
+        }
+        if self.open_writing() {
+            self.say_not_moved(to, OPEN_WRITING.to_string());
             return;
         }
         let canonical = dir.canonicalize().ok();
@@ -25524,6 +25542,18 @@ impl MeridianApp {
                 return false;
             };
             let Some(then) = then else {
+                // An open of it dropped earlier still runs on its worker: the window's thread does
+                // not wait for that run, and says so.
+                if crate::own_files::reopen_running(&dir) {
+                    self.say_protocol_open_failed(
+                        ctx,
+                        path,
+                        "This Protocol is still opening from an earlier ask. Open it again once \
+                         that finishes."
+                            .to_string(),
+                    );
+                    return false;
+                }
                 if one_source {
                     self.reopen_one_source(ctx, &dir, &runner, telemetry);
                 } else {

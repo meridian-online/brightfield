@@ -765,12 +765,27 @@ pub fn database_locks(a: &Path, b: &Path) -> Vec<std::sync::MutexGuard<'static, 
 /// first to finish, rather than finding arc's database held by it and saying it could not open.
 /// A lock of its own, apart from the database's, which the run inside takes.
 pub fn reopen_lock(dir: &Path) -> std::sync::MutexGuard<'static, ()> {
+    reopen_mutex(dir)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether an open of the own-files Protocol in `dir` holds [`reopen_lock`] now: a caller on the
+/// window's thread asks first, and says the Protocol is still opening rather than wait for it.
+#[must_use]
+pub fn reopen_running(dir: &Path) -> bool {
+    matches!(
+        reopen_mutex(dir).try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    )
+}
+
+/// The mutex [`reopen_lock`] takes for `dir`.
+fn reopen_mutex(dir: &Path) -> &'static std::sync::Mutex<()> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<HashMap<PathBuf, &'static std::sync::Mutex<()>>>,
     > = std::sync::OnceLock::new();
     mutex_in(&LOCKS, dir)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The mutex for the database at `db`, made the first time it is asked for. One is kept per
@@ -2078,6 +2093,20 @@ fn quoted_yaml(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An open of a Protocol holding its reopen lock reads as running to a caller that asks, and
+    /// not once it lets go; another Protocol's open does not.
+    #[test]
+    fn reopen_running_reads_the_folders_lock() {
+        let dir = std::env::temp_dir().join(format!("bf-reopen-running-{}", std::process::id()));
+        let other = dir.with_extension("other");
+        assert!(!reopen_running(&dir));
+        let held = reopen_lock(&dir);
+        assert!(reopen_running(&dir), "an open holds it");
+        assert!(!reopen_running(&other), "another folder's lock is its own");
+        drop(held);
+        assert!(!reopen_running(&dir), "let go once the open finishes");
+    }
 
     /// Whether a thread taking `take`'s lock gets it within half a second while `held` is held.
     fn taken_while_held(held: &Path, take: &Path) -> bool {
