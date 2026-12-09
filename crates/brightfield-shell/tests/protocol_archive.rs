@@ -2289,32 +2289,51 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
     );
     assert!(Store::current().is_trusted(&single));
 
-    // 2. Clicking "Trust a folder above it" opens a Popover menu and trusting a folder works.
-    let parent = input("notify-trust-folder").join("workspace");
-    let nested = parent.join("nested_proto");
+    // 2. Clicking "Trust a folder above it" opens a Popover menu with distinct full/home-relative
+    // paths (even when two ancestors share a basename), and clicking a folder trusts it.
+    let outer_work = input("notify-trust-folder").join("work");
+    let inner_work = outer_work.join("sub").join("work");
+    let nested = inner_work.join("nested_proto");
     shipped_protocol(&nested, "nested_proto");
     let mut app2 = self::app();
     let ctx2 = egui::Context::default();
     frame(&mut app2, &ctx2);
     app2.open_queue().push(OpenRequest::Path(nested.clone()));
     let texts2 = run(&mut app2, &ctx2, Vec::new());
-    let expected_parent = app2
+    let folders_above = app2
         .restricted()
         .expect("nested Protocol opens restricted")
-        .folders_above()
-        .into_iter()
-        .next()
-        .expect("nested Protocol has a parent folder above it");
+        .folders_above();
+    let expected_inner = folders_above
+        .iter()
+        .find(|p| p.ends_with("work/sub/work"))
+        .expect("nested Protocol lists inner work ancestor")
+        .clone();
+    let expected_outer = folders_above
+        .iter()
+        .find(|p| p.ends_with("notify-trust-folder/work"))
+        .expect("nested Protocol lists outer work ancestor")
+        .clone();
+    let label_for = |path: &std::path::Path| -> String {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            if let Ok(rel) = path.strip_prefix(&home) {
+                return format!("~/{}", rel.display());
+            }
+        }
+        path.display().to_string()
+    };
     let folder_btn = text_rect(&texts2, "Trust a folder above it");
     click(&mut app2, &ctx2, folder_btn.center());
-    // Settle a frame so Popover finishes its sizing pass and draws the folder menu item.
+    // Settle a frame so Popover finishes its sizing pass and draws the folder menu items.
     let menu_texts = run(&mut app2, &ctx2, Vec::new());
-    let folder_label = expected_parent
-        .file_name()
-        .expect("parent folder has a name")
-        .to_string_lossy()
-        .into_owned();
-    let item_rect = text_rect(&menu_texts, &folder_label);
+    let inner_label = label_for(&expected_inner);
+    let outer_label = label_for(&expected_outer);
+    assert_ne!(
+        inner_label, outer_label,
+        "ancestors sharing a basename must render with distinct path labels"
+    );
+    let _ = text_rect(&menu_texts, &outer_label);
+    let item_rect = text_rect(&menu_texts, &inner_label);
     click(&mut app2, &ctx2, item_rect.center());
     frame(&mut app2, &ctx2);
     assert!(
@@ -2324,6 +2343,10 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
     );
     assert!(
         Store::current().is_trusted(&nested),
-        "trusting the parent folder trusts the nested Protocol"
+        "trusting the inner parent folder trusts the nested Protocol"
+    );
+    assert!(
+        !Store::current().is_trusted(&outer_work.join("sibling_proto")),
+        "trusting the inner work folder did not also trust the wider outer work folder"
     );
 }

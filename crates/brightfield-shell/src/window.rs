@@ -17250,35 +17250,63 @@ impl MeridianApp {
             self.trust_folder_menu = None;
             return;
         }
+        use meridian_egui::MeridianUi as _;
+        let labels: Vec<String> = folders.iter().map(|f| trust_folder_label(f)).collect();
+        let t = ctx.tokens();
+        let text_w = ctx.fonts_mut(|fonts| {
+            labels
+                .iter()
+                .map(|label| {
+                    fonts
+                        .layout_no_wrap(label.clone(), ui_font(), egui::Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                })
+                .fold(0.0_f32, f32::max)
+        });
+        // `menu_item` pads each row with `space[4]` leading and `space[2]` trailing; add room for
+        // a vertical scrollbar when the list overflows `max_menu_h`.
+        let max_w = (ctx.content_rect().width() - 2.0 * t.section_gap).max(t.popover_width);
+        let menu_w = (text_w + 3.0 * t.space[4]).clamp(t.popover_width, max_w);
         let max_menu_h = (ctx.content_rect().height() * 0.5).max(160.0);
-        let shown = meridian_egui::Popover::show_menu(
+        let shown = meridian_egui::Popover::show(
             ctx,
             "bf-trust-folder-menu",
             anchor,
             meridian_egui::Anchor::Below,
             |ui| {
-                egui::ScrollArea::vertical()
+                ui.set_width(menu_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(t.space[2]);
+                let chosen = egui::ScrollArea::vertical()
                     .max_height(max_menu_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let mut chosen = None;
-                        for folder in folders {
-                            let label = display_name(&folder);
+                        for (folder, label) in folders.into_iter().zip(labels.iter()) {
                             let item =
-                                meridian_egui::menu_item(ui, meridian_egui::MenuItem::new(&label));
+                                meridian_egui::menu_item(ui, meridian_egui::MenuItem::new(label));
                             let clicked = item.clicked;
-                            item.response.on_hover_text(format!(
-                                "{}\nTrust every Protocol in this folder, including ones added \
-                                 later",
-                                folder.display()
-                            ));
+                            let tip = if label.starts_with('~') {
+                                format!(
+                                    "{}\nTrust every Protocol in this folder, including ones \
+                                     added later",
+                                    folder.display()
+                                )
+                            } else {
+                                "Trust every Protocol in this folder, including ones added later"
+                                    .to_owned()
+                            };
+                            item.response.on_hover_text(tip);
                             if clicked {
                                 chosen = Some(folder);
                             }
                         }
                         chosen
                     })
-                    .inner
+                    .inner;
+                ui.add_space(t.space[2]);
+                chosen
             },
         );
         if let Some(folder) = shown.inner {
@@ -32233,6 +32261,21 @@ fn made_by_brightfield(dir: &std::path::Path) -> bool {
             .ok()
             .flatten()
             .is_some()
+}
+
+/// Format an ancestor folder for the "Trust a folder above it" popover menu: home-relative
+/// (`~/...`) when inside `HOME`, or the full path otherwise, so nested ancestors that share a
+/// final folder name remain unambiguous.
+fn trust_folder_label(folder: &std::path::Path) -> String {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if folder == home {
+            return "~".to_owned();
+        }
+        if let Ok(rel) = folder.strip_prefix(&home) {
+            return format!("~/{}", rel.display());
+        }
+    }
+    folder.display().to_string()
 }
 
 /// Build the persistent non-dismissible [`Notification`] for a restricted Protocol: its headline,
