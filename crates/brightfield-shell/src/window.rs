@@ -8982,6 +8982,13 @@ impl MeridianApp {
             let (request, how) = self.held_for_question.remove(0);
             match (request, how) {
                 (request, Some(how)) => self.take_or_ask_how(&ctx, request, how),
+                // An internal open replayed over unsaved work left by the answer (Keep editing,
+                // a Save that failed) asks as any open does, rather than replacing the work.
+                (request @ crate::open_queue::OpenRequest::Path(_), None)
+                    if self.carries_unsaved_mark() =>
+                {
+                    self.take_or_ask_how(&ctx, request, crate::telemetry::events::OpenHow::Finder);
+                }
                 (crate::open_queue::OpenRequest::Path(path), None) => {
                     self.open_protocol_path_then(
                         &ctx,
@@ -16189,8 +16196,22 @@ impl MeridianApp {
                 Leaving::Landed => {
                     if let Some(landed) = self.landed.take() {
                         self.forget_rest_of_open(&landed.path);
+                        // Named as the open was asked for: a Protocol by its folder, the files
+                        // a new one was being made of by the first and how many more.
+                        let asked = match (
+                            landed.opened,
+                            crate::open_queue::route(std::path::Path::new(&landed.path)),
+                        ) {
+                            (OpenRead::Made(paths, ..), _) if paths.len() > 1 => {
+                                crate::open_queue::OpenRequest::Paths(paths)
+                            }
+                            (_, crate::open_queue::Route::Existing(dir)) => {
+                                crate::open_queue::OpenRequest::Path(dir)
+                            }
+                            _ => crate::open_queue::OpenRequest::Path(PathBuf::from(landed.path)),
+                        };
                         self.say_not_opened(
-                            &crate::open_queue::OpenRequest::Path(PathBuf::from(landed.path)),
+                            &asked,
                             "The window is closing once the run finishes. Open it again after.",
                         );
                     }
@@ -21884,6 +21905,17 @@ impl MeridianApp {
         to: &std::path::Path,
         leave_open: bool,
     ) {
+        // A worker making a Protocol or running one through arc for an open writes into the
+        // Protocols folder, at a folder the window does not know until it lands, so nothing moves
+        // under it.
+        if self.open_writing() {
+            self.say_protocols_stayed(
+                from,
+                "A Protocol is being opened into it. Choose the folder again once it opens.",
+            );
+            ctx.request_repaint();
+            return;
+        }
         let open = self.held_protocol_dir().filter(|dir| is_within(dir, from));
         // A run writing its record into a folder, the open Protocol's or one left running after
         // Home, keeps that folder where it is; the open one is left too for its own draft when
@@ -25655,12 +25687,14 @@ impl MeridianApp {
                     // A Protocol made while it read is in the Protocols folder now, and is asked
                     // for by its folder, so taking it opens it rather than making another.
                     (OpenRead::Made(_, Ok(MadeRead::OneTable(read, _)), _), _) => {
-                        read.protocol.dir.clone()
+                        read.protocol.dir.join(arc::spec::MANIFEST_FILENAME)
                     }
                     (OpenRead::Made(_, Ok(MadeRead::Model(protocol)), _), _) => {
-                        protocol.dir.clone()
+                        protocol.dir.join(arc::spec::MANIFEST_FILENAME)
                     }
-                    (_, crate::open_queue::Route::Existing(dir)) => dir,
+                    (_, crate::open_queue::Route::Existing(dir)) => {
+                        dir.join(arc::spec::MANIFEST_FILENAME)
+                    }
                     _ => PathBuf::from(&path),
                 };
                 let how = match telemetry {
