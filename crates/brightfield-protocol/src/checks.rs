@@ -4,7 +4,7 @@
 //!
 //! arc records them in the run record (`contract_version` `b5/1`): a check
 //! step's entry carries a [`CheckSection`], and a measure step's entry, like
-//! every table-producing step's, carries a [`MeasureSection`]. A check or
+//! a table-producing step's, carries a [`MeasureSection`]. A check or
 //! measure step makes no table, so the window finds the table it is about
 //! through the step's reads ([`StepView::reads`]) and draws it beside the
 //! step that made that table.
@@ -118,7 +118,7 @@ pub struct MeasureMove {
 
 impl MeasureMove {
     /// This run's value as text: a whole number with its thousands grouped,
-    /// anything else to four significant places, `NULL` for SQL `NULL`.
+    /// a fraction to at most four decimal places, `NULL` for SQL `NULL`.
     #[must_use]
     pub fn value_text(&self) -> String {
         number_text(self.value)

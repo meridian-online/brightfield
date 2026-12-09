@@ -9126,17 +9126,6 @@ mod tests {
         out
     }
 
-    /// **Every step of every Protocol the front door opens says why it is in
-    /// the Protocol, and picking it draws that reason in the Step section.**
-    ///
-    /// The getting-started Protocols are there to show a newcomer how an
-    /// analysis is built, so a step that loses its reason, or a Step section
-    /// that stops drawing it, fails here. That holds for the run card too: a
-    /// shipped Protocol's reasons are its manifest's step descriptions, and
-    /// the run's are its record's `narrative.doc`, which is all a record read
-    /// alone has. Each step's table is picked the way a click on its row picks
-    /// it, and the section is drawn in a headless frame and read back as
-    /// painted text.
     /// **The Step section draws a table's checks and measures**: each check's
     /// name, how it fared with its risk line, the failing rows in the grid's
     /// table, and each measure with its value and its move. Two frames, since
@@ -9196,6 +9185,17 @@ mod tests {
         assert!(painted_text(&output.shapes).is_empty());
     }
 
+    /// **Every step of every Protocol the front door opens says why it is in
+    /// the Protocol, and picking it draws that reason in the Step section.**
+    ///
+    /// The getting-started Protocols are there to show a newcomer how an
+    /// analysis is built, so a step that loses its reason, or a Step section
+    /// that stops drawing it, fails here. That holds for the run card too: a
+    /// shipped Protocol's reasons are its manifest's step descriptions, and
+    /// the run's are its record's `narrative.doc`, which is all a record read
+    /// alone has. Each step's table is picked the way a click on its row picks
+    /// it, and the section is drawn in a headless frame and read back as
+    /// painted text.
     #[test]
     fn every_step_of_a_door_protocol_shows_its_reason_when_picked() {
         let ctx = egui::Context::default();

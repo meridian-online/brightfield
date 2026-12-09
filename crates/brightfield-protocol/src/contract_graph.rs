@@ -121,8 +121,8 @@ pub struct StepView {
     /// check or measure step makes nothing, so these are how the window
     /// finds the table it checks or measures.
     pub reads: BTreeSet<AssetId>,
-    /// What a check step found; `None` for any other step and for a check the
-    /// run never reached.
+    /// What a check step found; `None` for other steps and for a check the
+    /// run did not reach.
     pub check: Option<CheckSection>,
     /// What the step measured: a measure step's columns, and the built-in
     /// `table:<t>.row_count` and `table:<t>.bytes` of each table it made.
