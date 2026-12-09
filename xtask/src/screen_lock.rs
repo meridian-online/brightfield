@@ -12,6 +12,11 @@ use std::time::Duration;
 /// other value runs the real macOS probe.
 pub const SCREEN_LOCKED_ENV: &str = "BRIGHTFIELD_TEST_SCREEN_LOCKED";
 
+/// Marker substring carried by screen-lock refusal and watchdog errors so
+/// `gate` and `nightly` can distinguish a locked-screen stop from a code
+/// failure in `summary.json`.
+pub const LOCKED_MARKER: &str = "CGSSessionScreenIsLocked = Yes";
+
 #[cfg(target_os = "macos")]
 const IOREG_PATH: &str = "/usr/sbin/ioreg";
 
@@ -44,9 +49,15 @@ pub fn parse_ioreg_locked(stdout: &str) -> bool {
 /// Format the refusal emitted when a step cannot start because the screen is locked.
 pub fn locked_message(step: &str) -> String {
     format!(
-        "{step}: the Mac's screen is locked (CGSSessionScreenIsLocked = Yes); \
+        "{step}: the Mac's screen is locked ({LOCKED_MARKER}); \
          window and GPU tests hang until the screen unlocks"
     )
+}
+
+/// True when a step failure reason indicates the step stopped because the
+/// Mac's screen was locked.
+pub fn reason_is_screen_locked(reason: &str) -> bool {
+    reason.contains(LOCKED_MARKER)
 }
 
 fn env_forced_locked() -> bool {

@@ -282,6 +282,11 @@ fn run_monitored_with(
             Ok(Some(status)) => {
                 return if status.success() {
                     Ok(())
+                } else if is_locked() {
+                    Err(format!(
+                        "`{shown}` exited with {status} while the Mac's screen was locked ({})",
+                        screen_lock::LOCKED_MARKER
+                    ))
                 } else {
                     Err(format!("`{shown}` exited with {status}"))
                 };
@@ -331,6 +336,20 @@ fn run_monitored(command: Command, shown: &str, timeout: Duration) -> Result<(),
         MONITOR_POLL,
         LOCK_POLL,
         screen_lock::is_locked,
+    )
+}
+
+/// Run a non-windowed test `command` with the step's wall-clock limit only
+/// (no screen-lock watchdog).
+fn run_with_timeout(command: Command, shown: &str, timeout: Duration) -> Result<(), String> {
+    run_monitored_with(
+        command,
+        shown,
+        timeout,
+        LOCKED_SCREEN_GRACE,
+        MONITOR_POLL,
+        LOCK_POLL,
+        || false,
     )
 }
 
@@ -707,7 +726,8 @@ pub static STEPS: &[Step] = &[
              after that step, and --step runs it here once the library is built",
         ),
         run: |c| {
-            screen_lock::check_unlocked("managed-duckdb-test")?;
+            // None of these DuckDB-link targets opens a window or GPU device,
+            // so they keep the wall-clock limit without the screen-lock guard.
             let engine_args = [
                 "test",
                 "--locked",
@@ -720,7 +740,7 @@ pub static STEPS: &[Step] = &[
                 "--test",
                 "built_in_extensions",
             ];
-            run_monitored(
+            run_with_timeout(
                 c.cargo(&engine_args),
                 &format!("cargo {}", engine_args.join(" ")),
                 CARGO_TEST_TIMEOUT,
@@ -735,7 +755,7 @@ pub static STEPS: &[Step] = &[
                 "--test",
                 "managed_duckdb_link",
             ];
-            run_monitored(
+            run_with_timeout(
                 c.cargo(&shell_args),
                 &format!("cargo {}", shell_args.join(" ")),
                 CARGO_TEST_TIMEOUT,
@@ -1859,6 +1879,22 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("exited with"), "{err}");
+        assert!(!screen_lock::reason_is_screen_locked(&err), "{err}");
+
+        let locked_err = run_monitored_with(
+            Command::new("false"),
+            "false",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            || true,
+        )
+        .unwrap_err();
+        assert!(
+            screen_lock::reason_is_screen_locked(&locked_err),
+            "{locked_err}"
+        );
     }
 
     #[cfg(unix)]
