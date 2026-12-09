@@ -399,7 +399,7 @@ fn cube_derivation_and_execution_preserve_quoted_column_names() {
         assert_eq!(cols, direct_cols, "mark {mark_idx} schema matches direct");
     }
 
-    // `pwned` was never created despite `execute_batch` running the cube build.
+    // Confirm `execute_batch` created only the cube tables and no `pwned` table.
     assert_eq!(
         catalog(&conn),
         vec![
