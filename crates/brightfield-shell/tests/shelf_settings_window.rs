@@ -210,12 +210,12 @@ fn left_after_backing_out(
 // AC1: in the Outline.
 // ---------------------------------------------------------------------------
 
-/// **`Tab`, `Tab`, `j` ends on the columns with the cursor moved, so no button
-/// has taken the keyboard.** `egui` reads a bare `Tab` at the head of a pass as a
-/// request to move focus, and the first widget that takes it would hold the
-/// keyboard from then on, so that the `j` went to no list. The window withdraws
-/// the request when the shelf owns the key; this test is what reddens when it
-/// does not.
+/// **`Tab`, `Tab`, `Tab`, `j` ends on the columns with the cursor moved, so no
+/// button has taken the keyboard.** `egui` reads a bare `Tab` at the head of a
+/// pass as a request to move focus, and the first widget that takes it would
+/// hold the keyboard from then on, so that the `j` went to no list. The window
+/// withdraws the request when the shelf owns the key; this test is what reddens
+/// when it does not.
 #[test]
 fn tab_tab_j_ends_on_the_columns_with_the_cursor_moved_and_no_widget_holding_the_keyboard() {
     let mut win = Window::open();
@@ -252,13 +252,24 @@ fn tab_tab_j_ends_on_the_columns_with_the_cursor_moved_and_no_widget_holding_the
     win.press(egui::Key::Tab);
     assert_eq!(
         win.list_tab(),
+        Some(ListTab::Set),
+        "second Tab turned the list to what is set on the chart"
+    );
+    assert!(
+        !win.keyboard_taken(),
+        "after the second Tab a widget holds the keyboard"
+    );
+
+    win.press(egui::Key::Tab);
+    assert_eq!(
+        win.list_tab(),
         Some(ListTab::Columns),
-        "Tab turned the list back"
+        "third Tab turned the list back to columns"
     );
     assert_eq!(win.cursor().as_deref(), Some(held.as_str()));
     assert!(
         !win.keyboard_taken(),
-        "after the second Tab a widget holds the keyboard"
+        "after the third Tab a widget holds the keyboard"
     );
 
     win.type_letter(egui::Key::J, "j");
@@ -432,11 +443,18 @@ fn with_the_rail_shut_tab_turns_the_hung_card_to_the_settings_and_its_keys_act_o
     win.type_letter(egui::Key::J, "j");
     assert_eq!(win.setting_cursor(), Some(SCALE_ROW));
     win.press(egui::Key::Tab);
+    assert_eq!(win.list_tab(), Some(ListTab::Set));
+    assert_eq!(
+        win.card().list.tab,
+        ListTab::Set,
+        "second Tab turns the card to what is set on the chart"
+    );
+    win.press(egui::Key::Tab);
     assert_eq!(win.list_tab(), Some(ListTab::Columns));
     assert_eq!(
         win.card().list.tab,
         ListTab::Columns,
-        "the card is back on its columns"
+        "third Tab turns the card back to its columns"
     );
     win.type_letter(egui::Key::J, "j");
     assert!(!win.keyboard_taken());

@@ -374,6 +374,8 @@ fn a_new_column_puts_a_set_range_back_to_auto_and_one_u_restores_both() {
     assert_eq!(win.attribute("xDomain"), Some(ends(1, 10)));
 
     win.press(egui::Key::Tab);
+    assert_eq!(win.list().tab(), ListTab::Set);
+    win.press(egui::Key::Tab);
     assert_eq!(win.list().tab(), ListTab::Columns);
     assert_eq!(win.list().cursor(), Some("median_income"));
     win.type_letter(egui::Key::J, "j");

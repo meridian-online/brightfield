@@ -349,9 +349,10 @@ fn drawn_row<'a>(frame: &'a Frame, name: &str) -> &'a SettingRowDrawn {
 // AC1: Tab turns the list, and the list's head says what it is.
 // ---------------------------------------------------------------------------
 
-/// **`Tab` turns x's list to its settings and `Tab` again turns it back.** The
-/// turn to the settings reports it, so the window can back out a preview; the
-/// turn back puts the cursor on the column the channel holds.
+/// **`Tab` turns x's list from its columns to its settings, to what is set on
+/// the chart, and back to its columns.** The turn away from columns reports it,
+/// so the window can back out a preview; the turn back puts the cursor on the
+/// column the channel holds.
 #[test]
 fn tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back() {
     let mut list = list(ShelfChannel::X);
@@ -366,8 +367,13 @@ fn tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back() {
     assert_eq!(list.tab(), ListTab::Settings);
     assert_eq!(list.channel(), ShelfChannel::X, "the channel is kept");
 
-    // Move off the first row, so the way back is not the way it came.
+    // Move off the first row, so the way through set and back is not the way it came.
     list.feed_events(&typed(egui::Key::J, "j"));
+    let reports = list.feed_events(&tab());
+    assert_eq!(reports, [ListReport::Turned(ListTab::Set)]);
+    assert_eq!(list.tab(), ListTab::Set);
+    assert_eq!(list.channel(), ShelfChannel::X, "the channel is kept");
+
     let reports = list.feed_events(&tab());
     assert_eq!(
         reports,
@@ -383,19 +389,21 @@ fn tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back() {
 }
 
 /// **The list's head names the channel and the tile, and a strip under it reads
-/// *columns · settings*, the open tab underlined in the channel's hue.**
+/// *columns · settings · set N*, the open tab underlined in the channel's hue.**
 #[test]
-fn the_settings_list_is_headed_with_the_channel_and_the_tile_and_a_strip_of_two_tabs() {
+fn the_settings_list_is_headed_with_the_channel_and_the_tile_and_a_strip_of_three_tabs() {
     for mode in [Mode::Light, Mode::Dark] {
         let stage = Stage::new(mode);
         let hue = categorical(mode, TEAL);
 
+        // The fixture binds colour without a legend node, so colour's legend
+        // reads `none` (set = true), giving a chart-wide set count of 1.
         let mut list = list(ShelfChannel::X);
         let columns = stage.draw(&mut list);
         let strip = columns.drawn.tabs.as_ref().expect("x's list draws a strip");
         assert_eq!(
             texts_in(&columns, strip.rect),
-            ["columns", "\u{b7}", "settings"],
+            ["columns", "\u{b7}", "settings", "\u{b7}", "set 1"],
             "{mode:?}: the strip's words"
         );
         let open: Vec<ListTab> = strip
@@ -424,8 +432,8 @@ fn the_settings_list_is_headed_with_the_channel_and_the_tile_and_a_strip_of_two_
             .expect("the settings tab draws the strip");
         assert_eq!(
             texts_in(&settings, strip.rect),
-            ["columns", "\u{b7}", "settings"],
-            "{mode:?}: the strip's words are the same on either tab"
+            ["columns", "\u{b7}", "settings", "\u{b7}", "set 1"],
+            "{mode:?}: the strip's words are the same on every tab"
         );
         let under: Vec<_> = strip.tabs.iter().filter(|t| t.bar.is_some()).collect();
         assert_eq!(under.len(), 1, "{mode:?}: one tab is underlined");
@@ -447,6 +455,27 @@ fn the_settings_list_is_headed_with_the_channel_and_the_tile_and_a_strip_of_two_
         assert!(
             strip.rect.top() >= settings.drawn.heading.bottom() - 0.01,
             "{mode:?}: the strip is under the heading"
+        );
+
+        list.feed_events(&tab());
+        let set = stage.draw(&mut list);
+        let strip = set
+            .drawn
+            .tabs
+            .as_ref()
+            .expect("the set tab draws the strip");
+        assert_eq!(
+            texts_in(&set, strip.rect),
+            ["columns", "\u{b7}", "settings", "\u{b7}", "set 1"],
+            "{mode:?}: the strip's words stay the same on the set tab"
+        );
+        let under: Vec<_> = strip.tabs.iter().filter(|t| t.bar.is_some()).collect();
+        assert_eq!(under.len(), 1, "{mode:?}: one tab is underlined");
+        assert_eq!(under[0].tab, ListTab::Set, "{mode:?}: it is set");
+        let bar = under[0].bar.expect("filtered on it");
+        assert!(
+            fills(&set).contains(&(bar, hue)),
+            "{mode:?}: the set tab bar is painted in x's hue {hue:?}"
         );
     }
 }

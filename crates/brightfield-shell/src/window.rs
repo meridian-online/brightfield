@@ -13681,11 +13681,11 @@ impl MeridianApp {
                     moved = None;
                     undo = true;
                 }
-                // A preview belongs to the columns: turned to the settings, the
-                // chart is drawn as it was kept, and the settings read that
-                // chart. Turned back, the list reports the column its cursor
-                // lands on, which is drawn as a preview as any move is.
-                ListReport::Turned(ListTab::Settings) => {
+                // A preview belongs to the columns: turned to the settings or
+                // set tab, the chart is drawn as it was kept, and those tabs
+                // read that chart. Turned back, the list reports the column its
+                // cursor lands on, which is drawn as a preview as any move is.
+                ListReport::Turned(ListTab::Settings | ListTab::Set) => {
                     moved = None;
                     self.charts.doc.drop_shelf_preview();
                 }
