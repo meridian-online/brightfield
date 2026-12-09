@@ -4,10 +4,10 @@
 //! A gate run spawns the tree's `cargo xtask ci` in its own process group
 //! (`process_group(0)`), so every child and grandchild (`cargo`, `rustc`,
 //! `cargo-nextest`, C/C++ compilers) shares that group. While the run is under
-//! way, [`StopGuard`] catches `SIGTERM` and `SIGINT`, so the gate signals the
-//! whole group (first `SIGTERM`, then `SIGKILL` after a grace period if any
-//! process in the group still lives) and reaps its child before cleaning up,
-//! posting a failure status and releasing its lane.
+//! way, [`StopGuard`] catches `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`, so
+//! the gate signals the whole group (first `SIGTERM`, then `SIGKILL` after a
+//! grace period if a process in the group still lives) and reaps its child
+//! before cleaning up, posting a failure status and releasing its lane.
 
 use std::fmt;
 use std::time::Duration;
@@ -23,6 +23,8 @@ pub const STOP_GRACE: Duration = Duration::from_secs(5);
 pub enum StopSignal {
     Term,
     Int,
+    Hup,
+    Quit,
 }
 
 impl fmt::Display for StopSignal {
@@ -30,6 +32,8 @@ impl fmt::Display for StopSignal {
         match self {
             StopSignal::Term => f.write_str("SIGTERM"),
             StopSignal::Int => f.write_str("SIGINT"),
+            StopSignal::Hup => f.write_str("SIGHUP"),
+            StopSignal::Quit => f.write_str("SIGQUIT"),
         }
     }
 }
@@ -61,12 +65,22 @@ mod imp {
         command.process_group(0);
     }
 
-    /// Installed `SIGTERM` and `SIGINT` handlers that record the signal in
-    /// [`RECEIVED`] and restore the prior dispositions on drop.
+    /// The signals that used to reach both the gate and its child through a
+    /// shared process group and can be caught: terminal hangup (`SIGHUP`),
+    /// interrupt (`SIGINT`), quit (`SIGQUIT`) and termination (`SIGTERM`).
+    const STOP_SIGNALS: [(libc::c_int, &str); 4] = [
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGHUP, "SIGHUP"),
+        (libc::SIGQUIT, "SIGQUIT"),
+    ];
+
+    /// Installed `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` handlers that
+    /// record the signal in [`RECEIVED`] and restore the prior dispositions on
+    /// drop.
     pub struct StopGuard {
         _lock: MutexGuard<'static, ()>,
-        prev_term: libc::sigaction,
-        prev_int: libc::sigaction,
+        previous: [(libc::c_int, libc::sigaction); STOP_SIGNALS.len()],
     }
 
     impl StopGuard {
@@ -85,42 +99,42 @@ mod imp {
                 libc::sigemptyset(&mut action.sa_mask);
             }
 
-            // SAFETY: `prev_term` is an out-parameter populated by `sigaction`.
-            let mut prev_term: libc::sigaction = unsafe { std::mem::zeroed() };
-            if unsafe { libc::sigaction(libc::SIGTERM, &action, &mut prev_term) } != 0 {
-                return Err(format!(
-                    "could not install SIGTERM handler: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
+            // SAFETY: `libc::sigaction` is valid when zeroed as an out-parameter.
+            let mut previous: [(libc::c_int, libc::sigaction); STOP_SIGNALS.len()] =
+                [(0, unsafe { std::mem::zeroed() }); STOP_SIGNALS.len()];
 
-            // SAFETY: `prev_int` is an out-parameter populated by `sigaction`.
-            let mut prev_int: libc::sigaction = unsafe { std::mem::zeroed() };
-            if unsafe { libc::sigaction(libc::SIGINT, &action, &mut prev_int) } != 0 {
-                let err = std::io::Error::last_os_error();
-                // Restore SIGTERM before returning the error.
-                // SAFETY: `prev_term` was returned by the `sigaction` call above.
-                unsafe {
-                    libc::sigaction(libc::SIGTERM, &prev_term, std::ptr::null_mut());
+            for (index, &(sig, name)) in STOP_SIGNALS.iter().enumerate() {
+                // SAFETY: `prev` is an out-parameter populated by `sigaction`.
+                let mut prev: libc::sigaction = unsafe { std::mem::zeroed() };
+                if unsafe { libc::sigaction(sig, &action, &mut prev) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    // Restore every signal installed before this failure.
+                    for &(installed_sig, ref installed_prev) in &previous[..index] {
+                        // SAFETY: `installed_prev` was returned by `sigaction` above.
+                        unsafe {
+                            libc::sigaction(installed_sig, installed_prev, std::ptr::null_mut());
+                        }
+                    }
+                    return Err(format!("could not install {name} handler: {err}"));
                 }
-                return Err(format!("could not install SIGINT handler: {err}"));
+                previous[index] = (sig, prev);
             }
 
             Ok(Self {
                 _lock: lock,
-                prev_term,
-                prev_int,
+                previous,
             })
         }
     }
 
     impl Drop for StopGuard {
         fn drop(&mut self) {
-            // SAFETY: `prev_term` and `prev_int` were obtained from `sigaction`
-            // in `install` and restore the dispositions active beforehand.
-            unsafe {
-                libc::sigaction(libc::SIGTERM, &self.prev_term, std::ptr::null_mut());
-                libc::sigaction(libc::SIGINT, &self.prev_int, std::ptr::null_mut());
+            for &(sig, ref prev) in &self.previous {
+                // SAFETY: `prev` was obtained from `sigaction` in `install` and
+                // restores the disposition active beforehand.
+                unsafe {
+                    libc::sigaction(sig, prev, std::ptr::null_mut());
+                }
             }
             RECEIVED.store(0, Ordering::SeqCst);
         }
@@ -131,6 +145,8 @@ mod imp {
         match RECEIVED.load(Ordering::SeqCst) {
             libc::SIGTERM => Some(StopSignal::Term),
             libc::SIGINT => Some(StopSignal::Int),
+            libc::SIGHUP => Some(StopSignal::Hup),
+            libc::SIGQUIT => Some(StopSignal::Quit),
             _ => None,
         }
     }

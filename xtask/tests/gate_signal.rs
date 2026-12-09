@@ -1,6 +1,6 @@
-//! End-to-end tests that stopping `cargo xtask gate` with `SIGTERM` or
-//! `SIGINT` terminates its child `cargo xtask ci` and every process in the
-//! child's process group, leaves the lane lock free and the DuckDB build
+//! End-to-end tests that stopping `cargo xtask gate` with `SIGTERM`,
+//! `SIGINT`, `SIGHUP` or `SIGQUIT` terminates its child `cargo xtask ci` and
+//! the child's process group, leaves the lane lock free and the DuckDB build
 //! record unfinished, cleans up the worktree, and posts a `failure` status on
 //! the pull request's head.
 
@@ -399,4 +399,14 @@ fn sigterm_to_gate_stops_child_group_and_posts_failure() {
 #[test]
 fn sigint_to_gate_stops_child_group_and_posts_failure() {
     assert_signal_stops_gate_and_child_group("sigint", "-INT");
+}
+
+#[test]
+fn sighup_to_gate_stops_child_group_and_posts_failure() {
+    assert_signal_stops_gate_and_child_group("sighup", "-HUP");
+}
+
+#[test]
+fn sigquit_to_gate_stops_child_group_and_posts_failure() {
+    assert_signal_stops_gate_and_child_group("sigquit", "-QUIT");
 }

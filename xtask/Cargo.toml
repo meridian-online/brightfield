@@ -14,9 +14,9 @@ description = "The repository's gate as one command: `cargo xtask ci` runs what 
 serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-# Installs `SIGTERM`/`SIGINT` handlers (`sigaction`) and signals a child run's
-# process group (`kill(-pgid, ...)`), so stopping the gate stops its run's
-# builds too. Already in the lock.
+# Installs `SIGTERM`/`SIGINT`/`SIGHUP`/`SIGQUIT` handlers (`sigaction`) and
+# signals a child run's process group (`kill(-pgid, ...)`), so stopping the
+# gate stops its run's builds too. Already in the lock.
 libc = "0.2"
 
 # The workspace's lints, restated so `unsafe_code` is `deny` rather than

@@ -221,8 +221,8 @@ pub fn isolated_ci(
 }
 
 /// How [`run_teed`] ended: either the child exited on its own, or this process
-/// caught a stop signal (`SIGTERM` or `SIGINT`) and stopped the child's
-/// process group.
+/// caught a stop signal (`SIGTERM`, `SIGINT`, `SIGHUP` or `SIGQUIT`) and
+/// stopped the child's process group.
 #[derive(Debug)]
 pub enum RunOutcome {
     Exited(ExitStatus),
@@ -283,8 +283,9 @@ impl Drop for GroupGuard {
 /// Run `command` in its own process group with its output and errors copied to
 /// the terminal and to `log`, and return how it ended. `first` heads the log,
 /// a line the caller has already said on the terminal, such as how many cores
-/// the run takes. While the child runs, `SIGTERM` and `SIGINT` stop the
-/// child's entire process group before returning [`RunOutcome::Stopped`].
+/// the run takes. While the child runs, `SIGTERM`, `SIGINT`, `SIGHUP` and
+/// `SIGQUIT` stop the child's process group before returning
+/// [`RunOutcome::Stopped`].
 pub fn run_teed(command: Command, log: &Path, first: &str) -> Result<RunOutcome, String> {
     run_teed_with_grace(command, log, first, STOP_GRACE)
 }
