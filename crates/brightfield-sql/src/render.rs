@@ -222,7 +222,9 @@ pub fn render_query(plan: &QueryPlan, bindings: &mut Vec<Binding>) -> String {
         } => {
             let inner = render_query(input, bindings);
             format!(
-                "SELECT *, width_bucket(\"{column}\", {width}) AS \"{alias}\" FROM ({inner}) AS _b"
+                "SELECT *, width_bucket({}, {width}) AS {} FROM ({inner}) AS _b",
+                quoted_name(column),
+                quoted_name(alias),
             )
         }
         QueryPlan::Order { input, keys } => {
@@ -550,6 +552,25 @@ mod tests {
                 position: 0,
             }
         );
+    }
+
+    #[test]
+    fn render_bin_escapes_quotes_in_column_and_alias() {
+        let plan = QueryPlan::Bin {
+            input: Box::new(QueryPlan::Source {
+                table: "t".to_string(),
+            }),
+            column: "x\"col".to_string(),
+            width: "10".to_string(),
+            alias: "x\"bin".to_string(),
+        };
+        let mut bindings = Vec::new();
+        let sql = render_query(&plan, &mut bindings);
+        assert_eq!(
+            sql,
+            "SELECT *, width_bucket(\"x\"\"col\", 10) AS \"x\"\"bin\" FROM (SELECT * FROM \"t\") AS _b"
+        );
+        assert_valid_sql(&sql);
     }
 
     #[test]

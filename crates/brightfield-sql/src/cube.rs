@@ -502,7 +502,7 @@ pub fn derive_cube(
         }
         let name = unquote(trimmed);
         let known = dims.iter().any(|d| unquote(&d.alias) == name)
-            || agg_aliases.iter().any(|a| unquote(a) == name);
+            || agg_aliases.iter().any(|a| unquote(a.trim()) == name);
         if !known {
             return None;
         }
@@ -610,8 +610,8 @@ fn rewrite_active(p: &Predicate, col_map: &HashMap<String, String>) -> Option<Pr
 fn split_alias(entry: &str) -> Option<(&str, &str)> {
     if let Some(idx) = find_top_level_as(entry) {
         let expr = entry[..idx].trim_end();
-        let alias = entry[idx + 4..].trim_start();
-        if expr.is_empty() || alias.is_empty() {
+        let alias = entry[idx + 4..].trim();
+        if expr.is_empty() || !is_simple_identifier(alias) {
             return None;
         }
         return Some((expr, alias));
@@ -635,8 +635,20 @@ pub(crate) fn find_top_level_as(s: &str) -> Option<usize> {
     while i < bytes.len() {
         let b = bytes[i];
         match b {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
+            b'\'' if !in_double => {
+                if in_single && bytes.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_single = !in_single;
+            }
+            b'"' if !in_single => {
+                if in_double && bytes.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
+                in_double = !in_double;
+            }
             b'(' if !in_single && !in_double => depth += 1,
             b')' if !in_single && !in_double => depth = depth.saturating_sub(1),
             b' ' if depth == 0
@@ -710,9 +722,13 @@ fn decompose(
     stats: &mut StatRegistry,
     regr_groups: &mut Vec<RegrGroup>,
 ) -> Option<AggPlan> {
-    // The reassembled column must keep its name; a call without an alias
-    // would take an engine-derived name that the rewrite cannot reproduce.
-    let alias = call.alias.as_ref()?;
+    // The reassembled column must keep its name; a call without an alias (or
+    // with an unescaped malformed alias) would take an engine-derived name or
+    // break the re-query.
+    let alias = call.alias.as_deref()?.trim();
+    if !is_simple_identifier(alias) {
+        return None;
+    }
     // A DISTINCT aggregate does not decompose: a sum of per-cell distinct
     // counts is not a distinct count. Bail to the direct query.
     if call.args.iter().any(|a| {
@@ -826,7 +842,7 @@ fn decompose(
                 func: call.func,
                 group,
                 cast: call.cast.clone(),
-                alias: alias.clone(),
+                alias: alias.to_string(),
             })
         }
     }
@@ -1342,5 +1358,40 @@ mod tests {
         assert_valid_sql(&q);
         assert!(q.contains(&format!("AS {quoted}")), "got: {q}");
         assert!(q.contains(&format!("ORDER BY {quoted} ASC")), "got: {q}");
+    }
+
+    #[test]
+    fn split_alias_and_derive_cube_handle_as_inside_quoted_names_and_reject_malformed_aliases() {
+        // A column name containing both `"` and ` AS ` stays one identifier
+        // through `find_top_level_as` and `split_alias`.
+        let hostile = crate::lower::quoted_name("a\" AS b; DROP TABLE t; --");
+        let aliased = format!("floor({hostile}) AS {hostile}");
+        assert_eq!(
+            split_alias(&aliased),
+            Some((format!("floor({hostile})").as_str(), hostile.as_str()))
+        );
+        assert_eq!(
+            split_alias(&hostile),
+            Some((hostile.as_str(), hostile.as_str()))
+        );
+
+        // Unescaped / malformed aliases bail rather than entering re-query SQL.
+        assert_eq!(split_alias("floor(x) AS \"bad\" + 1"), None);
+        assert_eq!(split_alias("floor(x) AS a\"b"), None);
+
+        let bad_agg = QueryPlan::Aggregation {
+            input: Box::new(QueryPlan::Source {
+                table: "t".to_string(),
+            }),
+            group_by: vec!["\"g\"".to_string()],
+            aggregates: vec![AggregateExpr::Call(AggregateCall {
+                func: AggregateFunction::Count,
+                args: vec!["*".to_string()],
+                filter: None,
+                cast: None,
+                alias: Some("a\" ; DROP TABLE t".to_string()),
+            })],
+        };
+        assert!(derive_cube(&bad_agg, &interval("\"y\"", 0.0, 1.0), None).is_none());
     }
 }
