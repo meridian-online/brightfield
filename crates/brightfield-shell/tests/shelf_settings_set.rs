@@ -1,5 +1,5 @@
-//! **A second `Tab` turns a channel's list to *set N*, listing every setting
-//! set on the chart under its channel's name, the open channel's first.**
+//! **A second `Tab` turns a channel's list to *set N*, listing the chart's set
+//! rows under their channels' names, the open channel's first.**
 //!
 //! Each row reads as it does in its own channel's settings list, wearing that
 //! channel's hue, and `⌫` or a click on its filled dot resets it back to auto
@@ -204,7 +204,7 @@ fn fills(frame: &Frame) -> Vec<(egui::Rect, egui::Color32)> {
 // List-level tests: ordering, count, empty state, query, hues, reset & edit.
 // ---------------------------------------------------------------------------
 
-/// **With nothing set on the chart, a second `Tab` turns to *set 0* and reads
+/// **On an unedited chart, a second `Tab` turns to *set 0* and reads
 /// *nothing set on this chart*.**
 #[test]
 fn empty_chart_shows_set_0_and_nothing_set_on_this_chart() {
@@ -683,8 +683,8 @@ impl Window {
 }
 
 /// **In the window, setting values across x and y, turning to *set 2* with a
-/// second `Tab`, resetting each with `⌫` until *nothing set on this chart*
-/// shows, and undoing with `u` all update the live plot and list together.**
+/// second `Tab`, resetting each with `⌫` until the empty message shows, and
+/// undoing with `u` all update the live plot and list together.**
 #[test]
 fn window_set_tab_lists_resets_and_undoes_across_channels() {
     for shut_rail in [false, true] {

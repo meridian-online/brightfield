@@ -2865,7 +2865,8 @@ impl ColumnList {
     /// Hand the list what the settings of x, y and colour read. The cursor's row stays where
     /// it is, as an index, and moves to the first row if the rows are fewer. On the set tab,
     /// the cursor stays on the same `(channel, row)` if still set, else lands on the same
-    /// visual position among the remaining set rows (or `None` when none are set).
+    /// visual position among the remaining set rows (or clears to `None` once the list empties,
+    /// as `window_set_tab_lists_resets_and_undoes_across_channels` checks).
     pub fn set_settings(&mut self, settings: ChannelSettings) {
         let prev_set_order = self.set_order();
         let prev_set_pos = self
@@ -3308,7 +3309,8 @@ impl ColumnList {
     }
 
     /// `Tab`: turn the list from the channel's columns to its settings, to
-    /// every setting set on the chart, and back to its columns.
+    /// the chart's set rows, and back to its columns
+    /// (`tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back`).
     ///
     /// A channel with no settings rows — the mark's, and any channel the list was
     /// handed none for — stays on its columns. The query is kept across each turn
@@ -4954,15 +4956,18 @@ impl ColumnList {
     /// steps it, and one on the dot of a row that applies puts it back to auto,
     /// as `⌫` does.
     ///
-    /// **On [`ListTab::Set`] every set row on the chart is grouped under its
-    /// channel's name, the open channel's first**, each row rendered identically
-    /// to how it reads in its own channel's list and wearing its channel's hue.
-    /// When nothing is set on the chart, the list reads [`NOTHING_SET`].
+    /// **On [`ListTab::Set`] the chart's set rows are grouped under their
+    /// channels' names, the open channel's first**
+    /// (`set_rows_are_grouped_under_channel_names_with_open_channel_first`),
+    /// each row rendered as it reads in its own channel's list and wearing its
+    /// channel's hue. With an empty set list, the view reads [`NOTHING_SET`]
+    /// (`empty_chart_shows_set_0_and_nothing_set_on_this_chart`).
     ///
     /// **A row that does not apply to the axis is in muted ink throughout**, set
     /// or not, and says why on a line of its own under the name and the value. A
-    /// row found by name is drawn on [`ListTab::Settings`] only where the query
-    /// names it, and on [`ListTab::Set`] whenever it is set.
+    /// row found by name appears on [`ListTab::Settings`] when the query names it
+    /// (`typing_a_name_lists_its_row_and_each_reads_auto_while_the_plot_sets_nothing`),
+    /// and on [`ListTab::Set`] whenever it is set.
     fn show_settings_or_set(
         &mut self,
         ui: &mut egui::Ui,
