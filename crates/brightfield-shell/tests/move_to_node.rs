@@ -28,12 +28,14 @@ fn ran_folder(stem: &str, files: &[(&str, &str)]) -> PathBuf {
         .join(format!("move-{stem}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a folder");
-    std::fs::write(dir.join("prices.csv"), "price,beds\n10,1\n20,2\n30,3\n").expect("the table");
+    // `beds` skips a number: 1, 2, 3 would number the rows and be omitted,
+    // leaving the table with one tile and no stacked generated dashboard.
+    std::fs::write(dir.join("prices.csv"), "price,beds\n10,1\n20,2\n30,4\n").expect("the table");
     std::fs::write(dir.join("arcform.yaml"), "name: prices\ndb: local.duckdb\n")
         .expect("the manifest");
     let conn = duckdb::Connection::open(dir.join("local.duckdb")).expect("the database");
     conn.execute_batch(
-        "CREATE TABLE prices AS SELECT * FROM (VALUES (10, 1), (20, 2), (30, 3)) t(price, beds);
+        "CREATE TABLE prices AS SELECT * FROM (VALUES (10, 1), (20, 2), (30, 4)) t(price, beds);
          CREATE TABLE price_bands AS SELECT * FROM (VALUES ('low', 7001), ('high', 7002)) t(band, total);",
     )
     .expect("the run's tables");
