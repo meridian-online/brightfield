@@ -67,6 +67,7 @@ by the provenance test; scores mirror `VerbEntry.scores` (frequency / mnemonic /
 | `show-publish-tab` | `alt-p` | 3 / 5 / 4 | ⌥ and the tab's initial, the Office KeyTip move: selects the ribbon's Publish tab |
 | `show-context-tab` | `alt-x` | 3 / 5 / 4 | ⌥ and X, since the contextual tab's name changes with the canvas: selects the ribbon's contextual tab |
 | `toggle-ribbon` | `alt-r` | 3 / 5 / 4 | ⌥ and R, beside the tabs' keys in the Office KeyTip move: collapses the ribbon to its tabs and opens it again |
+| `show-stored-values` | `` ctrl-` `` | 2 / 3 / 5 | ⌃` is the key spreadsheets on the Mac show each cell's underlying value on, and ⌘` cycles a Mac's windows, so Control rather than Command: shows every grid cell's stored value in place of its formatted one, and back |
 | `show-grid` | `cmd-alt-g` | 4 / 5 / 3 | ⌘⌥ and G for grid, since a bare g is the chart grammar's broadcast: shows the rows of the table or view in focus |
 | `show-chart` | `cmd-alt-c` | 4 / 5 / 3 | ⌘⌥ and C for chart, since a bare c is the chart grammar's and ⌥C the Connect tab: shows the chart that reads the table or view in focus |
 | `new-chart` | `cmd-alt-n` | 3 / 4 / 3 | ⌘⌥ and N for new, beside ⌘⌥C's Chart, since ⌘N alone is New Protocol: starts a new chart over the table or view in focus on the suggestion four-square |

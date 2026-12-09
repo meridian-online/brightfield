@@ -197,6 +197,37 @@ impl GridColumn {
     pub fn header_text(&self) -> String {
         crate::one_step::header_name(&self.name, self.unit.as_deref())
     }
+
+    /// The header text over the column's cells as they are drawn: the name
+    /// alone while the grid shows stored values, since the unit names how the
+    /// formatted values read (`rate · %` over a stored `0.45` would read as
+    /// under half a percent), and [`GridColumn::header_text`] otherwise.
+    #[must_use]
+    pub fn header_text_shown(&self, stored: bool) -> String {
+        if stored {
+            self.name.clone()
+        } else {
+            self.header_text()
+        }
+    }
+}
+
+fn stored_id() -> egui::Id {
+    egui::Id::new("grid-show-stored-values")
+}
+
+/// Whether the grid shows each cell's stored value in place of the text its
+/// column's type formats it as. One choice for the window, shared by every
+/// grid, held for the session and never saved, as the column lists' example
+/// values are.
+#[must_use]
+pub fn showing_stored(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(stored_id()).unwrap_or(false))
+}
+
+/// Set whether the grid shows stored values in place of formatted ones.
+pub fn set_showing_stored(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(stored_id(), on));
 }
 
 /// How each column of a table is shown, by column name: what [`fetch_page_shown`] prints the
@@ -265,6 +296,17 @@ impl CellText {
     #[must_use]
     pub fn full(&self) -> &str {
         self.exact.as_deref().unwrap_or(&self.text)
+    }
+
+    /// The text the grid draws: the stored value, [`CellText::full`], while
+    /// the grid shows stored values, and the formatted text otherwise.
+    #[must_use]
+    pub fn drawn(&self, stored: bool) -> &str {
+        if stored {
+            self.full()
+        } else {
+            &self.text
+        }
     }
 }
 
@@ -710,7 +752,11 @@ pub fn show_table_sized(
     cursor: Option<TableCursor>,
 ) -> TableDrawn {
     let binding = control::binding(spacing::ROW_DENSE);
-    let frame = header.frame(mode);
+    let stored = showing_stored(ui.ctx());
+    let frame = header.frame(mode).map(|mut frame| {
+        frame.stored = stored;
+        frame
+    });
     // The one place the widget is told how tall its header is. The dense rung
     // for the plain header; the band's own summed extent otherwise.
     let header_height = frame
@@ -737,39 +783,42 @@ pub fn show_table_sized(
                     .resizable(true)
             })
             .collect(),
-        ColumnWidths::Natural => natural_widths(ui, source, binding, &header, frame.as_ref())
-            .into_iter()
-            .zip(source.columns())
-            .map(|(natural, column)| {
-                set.get(&column.name)
-                    .map_or(natural, |w| w.clamp(min_column_width(), MAX_COLUMN_WIDTH))
-            })
-            .map(|w| {
-                // Pinned rather than seeded, and **the column-resize drag is
-                // the price**. `egui_table` stores a resizable column's width
-                // per table id and reads it back over whatever it is handed
-                // next frame, so a natural width offered as a starting point
-                // would be overwritten by the first frame's and stop tracking
-                // the content — and the content moves, because a brush
-                // re-queries the rows the width is measured over. A range of
-                // one value is what makes the drawn width the measured width on
-                // every frame, and `resizable(false)` follows from it: the
-                // widget draws no resize handle and no vertical separator
-                // between columns where one cannot be dragged. A width a
-                // person set is therefore kept by the caller rather than by
-                // the widget — `set`, above — and dragged at the header cell's
-                // trailing edge by `drag_column_edges`.
-                egui_table::Column::new(w)
-                    .range(egui::Rangef::new(w, w))
-                    .resizable(false)
-            })
-            .collect(),
+        ColumnWidths::Natural => {
+            natural_widths(ui, source, binding, &header, frame.as_ref(), stored)
+                .into_iter()
+                .zip(source.columns())
+                .map(|(natural, column)| {
+                    set.get(&column.name)
+                        .map_or(natural, |w| w.clamp(min_column_width(), MAX_COLUMN_WIDTH))
+                })
+                .map(|w| {
+                    // Pinned rather than seeded, and **the column-resize drag is
+                    // the price**. `egui_table` stores a resizable column's width
+                    // per table id and reads it back over whatever it is handed
+                    // next frame, so a natural width offered as a starting point
+                    // would be overwritten by the first frame's and stop tracking
+                    // the content — and the content moves, because a brush
+                    // re-queries the rows the width is measured over. A range of
+                    // one value is what makes the drawn width the measured width on
+                    // every frame, and `resizable(false)` follows from it: the
+                    // widget draws no resize handle and no vertical separator
+                    // between columns where one cannot be dragged. A width a
+                    // person set is therefore kept by the caller rather than by
+                    // the widget — `set`, above — and dragged at the header cell's
+                    // trailing edge by `drag_column_edges`.
+                    egui_table::Column::new(w)
+                        .range(egui::Rangef::new(w, w))
+                        .resizable(false)
+                })
+                .collect()
+        }
     };
     let at = cursor.and_then(|c| c.at);
     let mut delegate = MeridianTableDelegate {
         source,
         mode,
         binding,
+        stored,
         header,
         frame,
         pointable: cursor.is_some(),
@@ -921,6 +970,7 @@ fn natural_widths(
     binding: control::Binding,
     header: &HeaderStyle<'_>,
     frame: Option<&ColumnHeaderFrame>,
+    stored: bool,
 ) -> Vec<f32> {
     let font = cell_font();
     let width_of = |text: &str| -> f32 {
@@ -933,12 +983,12 @@ fn natural_widths(
     let mut widths: Vec<f32> = source
         .columns()
         .iter()
-        .map(|c| width_of(&c.header_text()))
+        .map(|c| width_of(&c.header_text_shown(stored)))
         .collect();
     for row in held {
         for (col, width) in widths.iter_mut().enumerate() {
             if let Some(cell) = source.cell_text(row, col) {
-                *width = width.max(width_of(&cell.text));
+                *width = width.max(width_of(cell.drawn(stored)));
             }
         }
     }
@@ -968,6 +1018,9 @@ struct MeridianTableDelegate<'a> {
     source: &'a mut dyn RowSource,
     mode: Mode,
     binding: control::Binding,
+    /// Whether the cells draw their stored values ([`showing_stored`]), read
+    /// once per table draw.
+    stored: bool,
     /// Which header this table draws.
     header: HeaderStyle<'a>,
     /// The band's style, resolved once per table draw so two columns of one
@@ -1094,7 +1147,7 @@ impl egui_table::TableDelegate for MeridianTableDelegate<'_> {
         // before it does.
         if let Some(name) = value
             .as_ref()
-            .map(|v| v.text.clone())
+            .map(|v| v.drawn(self.stored).to_owned())
             .filter(|_| self.pointable)
             .filter(|text| !text.trim().is_empty())
         {
@@ -1157,7 +1210,7 @@ impl MeridianTableDelegate<'_> {
             return;
         };
         let (name, numeric) = (column.name.clone(), column.numeric);
-        let text = column.header_text();
+        let text = column.header_text_shown(self.stored);
         // The band, where this table has one and the table's column is one the
         // profile knows. Painted against the cell's own box rather than laid
         // out, because `egui_table` gives a header cell a centred
@@ -1200,7 +1253,7 @@ impl MeridianTableDelegate<'_> {
         };
         self.cell_layout(ui, numeric, |ui| {
             ui.label(
-                egui::RichText::new(value.text)
+                egui::RichText::new(value.drawn(self.stored))
                     .font(cell_font())
                     .color(chrome::colour(ink)),
             );
@@ -3980,6 +4033,27 @@ mod tests {
 
         assert_eq!(rows[0][1], CellText::primary("2026-10-16"));
         assert_eq!(rows[0][2], CellText::primary("2024"), "an integer is exact");
+    }
+
+    /// With stored values showing, a rounded cell draws its stored value and a
+    /// cell already whole draws as it did; a column's header drops the unit
+    /// that names how its formatted values read.
+    #[test]
+    fn stored_values_draw_the_full_value_and_a_header_without_its_unit() {
+        let mut rounded = CellText::primary("45%");
+        rounded.exact = Some("0.45".to_owned());
+        assert_eq!(rounded.drawn(false), "45%");
+        assert_eq!(rounded.drawn(true), "0.45");
+        let whole = CellText::primary("2024");
+        assert_eq!(whole.drawn(true), "2024");
+
+        let share = GridColumn {
+            name: "share".to_owned(),
+            numeric: true,
+            unit: Some("%".to_owned()),
+        };
+        assert_eq!(share.header_text_shown(false), "share · %");
+        assert_eq!(share.header_text_shown(true), "share");
     }
 
     fn column(name: &str, storage: &str, rows: u64, nulls: u64) -> crate::one_step::ColumnFacts {

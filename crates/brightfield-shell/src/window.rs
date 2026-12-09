@@ -3560,6 +3560,11 @@ fn consume_token(ctx: &egui::Context, token: &str) -> bool {
         "f2" => ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::F2)),
         "shift-f2" => ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)),
         "cmd-j" => ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::J)),
+        // Control, not the command key, on every host: ⌘` cycles a Mac's
+        // windows, and ⌃` is the key a Mac spreadsheet shows stored values on.
+        "ctrl-`" => ctx.input_mut(|i| {
+            !i.modifiers.shift && !i.modifiers.alt && i.consume_key(Modifiers::CTRL, Key::Backtick)
+        }),
         // The console's tabs.
         "cmd-shift-l" => {
             ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L))
@@ -4867,6 +4872,9 @@ pub struct MeridianApp {
     /// The `split-canvas` keystroke token, read off the registry at boot as
     /// the navigator's is.
     split_binding: Option<&'static str>,
+    /// The `show-stored-values` keystroke token, read off the registry at boot
+    /// as the navigator's is.
+    stored_values_binding: Option<&'static str>,
     /// The `toggle-console` keystroke token, read off the registry at boot as
     /// the navigator's is.
     console_binding: Option<&'static str>,
@@ -5531,6 +5539,10 @@ impl MeridianApp {
             split_binding: brightfield_keys::registry()
                 .iter()
                 .find(|v| v.longname == SPLIT_CANVAS)
+                .and_then(brightfield_keys::VerbEntry::primary_key),
+            stored_values_binding: brightfield_keys::registry()
+                .iter()
+                .find(|v| v.longname == SHOW_STORED_VALUES)
                 .and_then(brightfield_keys::VerbEntry::primary_key),
             console_binding: brightfield_keys::registry()
                 .iter()
@@ -9297,6 +9309,7 @@ impl MeridianApp {
         // without it, so the spine's ⌘B read first would take ⌘⌥B.
         self.inspector_key(&ctx);
         self.navigator_key(&ctx);
+        self.stored_values_key(&ctx);
         // The run, on the same gate: a window verb, wherever focus is.
         self.run_key(&ctx);
         self.share_key(&ctx);
@@ -11967,6 +11980,37 @@ impl MeridianApp {
             self.answered(INSPECTOR_TOGGLE);
             self.toggle_inspector_rail(ctx);
         }
+    }
+
+    /// Show the grid's stored values, or its formatted ones again, if the
+    /// registry's `show-stored-values` keystroke is down this frame. Gated
+    /// exactly as [`Self::home_key`] is.
+    fn stored_values_key(&mut self, ctx: &egui::Context) {
+        if self.overlay.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self
+            .stored_values_binding
+            .is_some_and(|t| consume_token(ctx, t))
+            && !self.refuse_key(ctx, SHOW_STORED_VALUES)
+        {
+            self.answered(SHOW_STORED_VALUES);
+            self.toggle_stored_values(ctx);
+        }
+    }
+
+    /// Turn the grid between its stored and its formatted values, where the
+    /// verb is available. Answers whether the grid changed.
+    fn toggle_stored_values(&mut self, ctx: &egui::Context) -> bool {
+        if !matches!(
+            self.availability_of(SHOW_STORED_VALUES),
+            Some(brightfield_keys::Availability::Available)
+        ) {
+            return false;
+        }
+        crate::data_grid::set_showing_stored(ctx, !crate::data_grid::showing_stored(ctx));
+        ctx.request_repaint();
+        true
     }
 
     /// Open the console, or put it away to its one line, if the registry's
@@ -18216,6 +18260,11 @@ impl MeridianApp {
                 // the panes are both documents', and the rail is the window's.
                 Request::Verb(verb) if verb.as_str() == TOGGLE_CONSOLE => {
                     taken = self.toggle_console(ctx);
+                }
+                // The grid's stored values are the window's: one view for
+                // every grid, as the column list's example values are.
+                Request::Verb(verb) if verb.as_str() == SHOW_STORED_VALUES => {
+                    taken = self.toggle_stored_values(ctx);
                 }
                 Request::Verb(verb) if console_tab_of(verb.as_str()).is_some() => {
                     taken = self.open_console_tab(ctx, verb.as_str());
@@ -27335,6 +27384,10 @@ pub const INSPECTOR_TOGGLE: &str = "toggle-inspector-rail";
 
 /// The console's verb: open it, or put it away to its one line.
 pub const TOGGLE_CONSOLE: &str = "toggle-console";
+
+/// The verb that shows the grid's stored values in place of its formatted
+/// ones, and back.
+pub const SHOW_STORED_VALUES: &str = "show-stored-values";
 
 /// The pane of the console a tab's verb opens it on, for each of the console's
 /// tabs that has a verb. The Editor has none: it is the chart's, opened where

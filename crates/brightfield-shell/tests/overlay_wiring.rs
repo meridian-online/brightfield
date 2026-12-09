@@ -1169,12 +1169,13 @@ fn window_verb_proof(verb: &str) -> Option<fn(&str)> {
         "rename-protocol" => rename_opens_the_name_field,
         "untrust-protocol" => untrust_reopens_restricted,
         "quit" => quit_closes,
+        "show-stored-values" => stored_values_show,
         _ => return None,
     })
 }
 
 /// **Each of the window's own verbs on the chart palette acts when chosen
-/// there**: the rails, the console and its tabs, the open places, the node's
+/// there**: the rails, the console and its tabs, the grid's stored values, the open places, the node's
 /// activities and New chart, quick open, and the Protocol's open, new, rename,
 /// untrust, Preferences and Quit. Each is chosen through the palette's keys on
 /// a window where it has work, and the state it is documented to change is
@@ -1189,12 +1190,22 @@ fn every_window_verb_on_the_chart_palette_acts_from_it() {
         .collect();
     assert_eq!(
         proved.len(),
-        21,
+        23,
         "the chart palette lists another set of the window's verbs: {proved:?}"
     );
     for verb in proved {
         window_verb_proof(verb).expect("filtered above")(verb);
     }
+}
+
+fn stored_values_show(verb: &str) {
+    let mut win = scenes::data_file();
+    assert!(!brightfield_shell::data_grid::showing_stored(&win.ctx));
+    assert_eq!(choose_on_chart_palette(&mut win, verb), None);
+    assert!(
+        brightfield_shell::data_grid::showing_stored(&win.ctx),
+        "{verb} did not turn the grid to its stored values"
+    );
 }
 
 fn outline_toggle_takes_focus(verb: &str) {
