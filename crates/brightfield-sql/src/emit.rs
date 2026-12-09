@@ -264,13 +264,18 @@ pub(crate) fn format_kwargs(
         .collect()
 }
 
-/// Convert a `SpecValue` to a SQL literal for use in kwargs.
+/// Render a string as a single-quoted SQL literal, doubling embedded `'`.
+fn sql_string_literal(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Convert a `SpecValue` to a SQL literal for use in kwargs and inline rows.
 pub(crate) fn spec_value_to_sql_literal(val: &SpecValue) -> String {
     match val {
         // Escape embedded single quotes (SQL-standard doubling) so string
         // literals — including interpolated param values and
         // inline data — are injection-safe.
-        SpecValue::String(s) => format!("'{}'", s.replace('\'', "''")),
+        SpecValue::String(s) => sql_string_literal(s),
         SpecValue::Integer(n) => format!("{n}"),
         // A finite float is a bare numeric literal; non-finite values are
         // emitted as DuckDB's quoted specials (castable to DOUBLE) so this never
@@ -295,10 +300,19 @@ pub(crate) fn spec_value_to_sql_literal(val: &SpecValue) -> String {
             format!("[{}]", items.join(", "))
         }
         SpecValue::Object(map) => {
-            // Objects as kwargs are unusual — render as a struct literal
+            // Render as a DuckDB struct literal with single-quoted keys (and
+            // embedded `'` doubled) so keys carrying spaces, punctuation, or
+            // SQL syntax stay inside the literal rather than breaking out of
+            // CSV `columns:`/`types:` kwargs or inline row cells.
             let pairs: Vec<String> = map
                 .iter()
-                .map(|(k, v)| format!("{k}: {}", spec_value_to_sql_literal(v)))
+                .map(|(k, v)| {
+                    format!(
+                        "{}: {}",
+                        sql_string_literal(k),
+                        spec_value_to_sql_literal(v)
+                    )
+                })
                 .collect();
             format!("{{{}}}", pairs.join(", "))
         }

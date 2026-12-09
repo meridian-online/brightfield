@@ -194,6 +194,79 @@ fn dfsql_csv_emission_with_extras() {
 }
 
 #[test]
+fn dfsql_csv_columns_and_types_struct_keys_are_single_quoted_and_escaped() {
+    let mut columns = IndexMap::new();
+    columns.insert(
+        "first col".to_string(),
+        SpecValue::String("VARCHAR".to_string()),
+    );
+    columns.insert(
+        "user's id".to_string(),
+        SpecValue::String("INTEGER".to_string()),
+    );
+    columns.insert(
+        "x'}); CREATE TABLE pwned AS SELECT 1; --".to_string(),
+        SpecValue::String("VARCHAR".to_string()),
+    );
+
+    let mut types = IndexMap::new();
+    types.insert(
+        "code-id's".to_string(),
+        SpecValue::String("VARCHAR".to_string()),
+    );
+
+    let mut extras = IndexMap::new();
+    extras.insert("columns".to_string(), SpecValue::Object(columns));
+    extras.insert("types".to_string(), SpecValue::Object(types));
+
+    let spec = spec_with_source("data", DataSourceKind::File("data.csv".to_string()), extras);
+    let output = emit_sources(&spec, None).unwrap();
+    let sql = &output.statements[0].sql;
+
+    assert!(
+        sql.contains(
+            "columns={'first col': 'VARCHAR', 'user''s id': 'INTEGER', 'x''}); CREATE TABLE pwned AS SELECT 1; --': 'VARCHAR'}"
+        ),
+        "expected quoted/escaped columns struct keys, got: {sql}"
+    );
+    assert!(
+        sql.contains("types={'code-id''s': 'VARCHAR'}"),
+        "expected quoted/escaped types struct keys, got: {sql}"
+    );
+}
+
+#[test]
+fn dfsql_inline_nested_object_keys_are_single_quoted_and_escaped() {
+    let mut inner = IndexMap::new();
+    inner.insert("nested's key".to_string(), SpecValue::Integer(42));
+
+    let mut nested = IndexMap::new();
+    nested.insert("a b".to_string(), SpecValue::String("ok".to_string()));
+    nested.insert(
+        "k'}); CREATE TABLE pwned AS SELECT 1; --".to_string(),
+        SpecValue::Object(inner),
+    );
+
+    let mut row = IndexMap::new();
+    row.insert("meta".to_string(), SpecValue::Object(nested));
+
+    let spec = spec_with_source(
+        "items",
+        DataSourceKind::InlineRows(vec![SpecValue::Object(row)]),
+        IndexMap::new(),
+    );
+    let output = emit_sources(&spec, None).unwrap();
+    let sql = &output.statements[0].sql;
+
+    assert!(
+        sql.contains(
+            "{'a b': 'ok', 'k''}); CREATE TABLE pwned AS SELECT 1; --': {'nested''s key': 42}}"
+        ),
+        "expected quoted/escaped nested struct keys, got: {sql}"
+    );
+}
+
+#[test]
 fn dfsql_csv_unknown_extra_warns() {
     // Unknown extras like 'encoding' produce a ParseWarning::UnknownOption
     let mut extras = IndexMap::new();
