@@ -18757,6 +18757,17 @@ impl MeridianApp {
         if self.front_door_is_live() {
             return;
         }
+        self.empty_documents();
+        // On the door, the next launch starts on the door too.
+        self.layout.live_mut().reopen_nothing();
+        self.retitle(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Empty both documents and everything that belongs to the one the window held, leaving the
+    /// door: what [`Self::open_home`] does before it records the door as where the next launch
+    /// starts, and what a rename or move does before its reopen runs on a worker.
+    fn empty_documents(&mut self) {
         self.restricted = None;
         self.tiles = None;
         self.landing_reload = None;
@@ -18775,10 +18786,6 @@ impl MeridianApp {
         // one, rather than here and at each of the other openers.
         self.remote_files = None;
         self.documents_changed();
-        // On the door, the next launch starts on the door too.
-        self.layout.live_mut().reopen_nothing();
-        self.retitle(ctx);
-        ctx.request_repaint();
     }
 
     /// What **this window** calls itself — the noun a Protocols row draws, and
@@ -22052,11 +22059,7 @@ impl MeridianApp {
                 .find(|(was, _)| was == open || open.canonicalize().ok().as_ref() == Some(was))
                 .map(|(_, now)| now.clone());
             if let Some(now) = moved_to {
-                self.open_protocol_path_with(
-                    ctx,
-                    &now.to_string_lossy(),
-                    ProtocolOpenTelemetry::Internal,
-                );
+                self.reopen_moved(ctx, &now);
             }
         }
         self.forget_door_listing();
@@ -22374,11 +22377,7 @@ impl MeridianApp {
                 if let Some(canonical) = canonical.filter(|c| *c != dir) {
                     layout.repoint(&canonical, &new);
                 }
-                self.open_protocol_path_with(
-                    ctx,
-                    &new.to_string_lossy(),
-                    ProtocolOpenTelemetry::Internal,
-                );
+                self.reopen_moved(ctx, &new);
                 let said = match to {
                     Move::Rename(_) => format!("Renamed to {}", display_name(&new)),
                     Move::Relocate(_) => format!("Moved to {}", new.display()),
@@ -22388,6 +22387,29 @@ impl MeridianApp {
             Err(why) => self.say_not_moved(to, why),
         }
         ctx.request_repaint();
+    }
+
+    /// **Open the Protocol the window held again at `new`, where a rename or move has just put
+    /// its folder**, on a worker when the window opens on one.
+    ///
+    /// The document the window holds names the folder's old path, which is gone, so it is not
+    /// drawn while the worker reads: the window empties to the door under the `Opening` banner,
+    /// as a first open from the door shows, rather than leaving a Protocol whose folder-gone
+    /// guard would say it was deleted. Any unsaved work was already agreed to by the close
+    /// question the move asked first, and the reopen would have replaced it. A Protocol of the
+    /// analyst's own files runs through arc on this open, which on a larger file held the window.
+    fn reopen_moved(&mut self, ctx: &egui::Context, new: &std::path::Path) {
+        if self.opens_on_a_worker {
+            self.empty_documents();
+            self.forget_door_listing();
+            self.retitle(ctx);
+        }
+        self.open_protocol_path_then(
+            ctx,
+            &new.to_string_lossy(),
+            ProtocolOpenTelemetry::Internal,
+            Some(AfterOpen::Nothing),
+        );
     }
 
     /// Open the own-files Protocol in `dir` again into the model pane, with the model its folder
