@@ -152,8 +152,8 @@ fn try_raise(kata: &OsStr, flag: &Flag, key: &str, comment: &str) -> Result<(), 
     };
     // An alarm is flagged on every raise, not only when it is opened, so an
     // issue Hugh set back to `ok` while its condition still holds asks for him
-    // again. A report sets neither key, so its finding never asks for anyone,
-    // as `a_report_raise_asks_for_no_one` checks.
+    // again. A report sets neither key, so its finding asks for no one, as
+    // `a_report_raise_asks_for_no_one` checks.
     let metas: &[(&str, &str)] = if flag.asks_for_a_person {
         &[
             ("work.attention", "needs-human"),
