@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::gate::{output_within, CALL_TIMEOUT};
-use crate::signal::{self, StopGuard, StopSignal, STOP_GRACE};
+use crate::signal::{self, GroupWatchdog, StopGuard, StopSignal, STOP_GRACE};
 use crate::steps::{self, Ctx};
 
 /// A run's temporary directory, and its worktree when it made one, removed
@@ -231,22 +231,26 @@ pub enum RunOutcome {
 }
 
 /// Ensures a spawned child's process group is stopped and reaped if the wait
-/// loop unwinds or is asked to stop.
+/// loop unwinds or is asked to stop, and holds a [`GroupWatchdog`] so an
+/// uncatchable `SIGKILL` to the gate also stops `-pgid`.
 struct GroupGuard {
     child: Option<Child>,
     pgid: u32,
     grace: Duration,
     stopped: bool,
+    watchdog: Option<GroupWatchdog>,
 }
 
 impl GroupGuard {
     fn new(child: Child, grace: Duration) -> Self {
         let pgid = child.id();
+        let watchdog = GroupWatchdog::spawn(pgid, grace);
         Self {
             child: Some(child),
             pgid,
             grace,
             stopped: false,
+            watchdog,
         }
     }
 
@@ -263,21 +267,41 @@ impl GroupGuard {
 
     fn disarm(&mut self) {
         self.stopped = true;
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.dismiss();
+        }
     }
 
     fn stop_now(&mut self) {
-        if self.stopped {
-            return;
+        if !self.stopped {
+            self.stopped = true;
+            let mut child = self.child.take();
+            signal::terminate_group(child.as_mut(), self.pgid, self.grace);
         }
-        self.stopped = true;
-        let mut child = self.child.take();
-        signal::terminate_group(child.as_mut(), self.pgid, self.grace);
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.dismiss();
+        }
     }
 }
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
         self.stop_now();
+    }
+}
+
+/// How long to wait for the tee thread to drain after stopping the child
+/// process group, so a rogue descendant outside `-pgid` holding the pipe open
+/// cannot block the gate from posting its failure status and exiting.
+const STOP_TEE_DRAIN: Duration = Duration::from_secs(1);
+
+fn join_tee_bounded(tee: std::thread::JoinHandle<()>, done: &AtomicBool, budget: Duration) {
+    let deadline = Instant::now() + budget;
+    while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if done.load(Ordering::Acquire) {
+        let _ = tee.join();
     }
 }
 
@@ -383,7 +407,8 @@ pub fn run_teed_isolated(
     let outcome = loop {
         if let Some(sig) = signal::received() {
             guard.stop_now();
-            break RunOutcome::Stopped(sig);
+            join_tee_bounded(tee, &tee_done, STOP_TEE_DRAIN);
+            return Ok(RunOutcome::Stopped(sig));
         }
         match guard.try_wait() {
             Ok(Some(status)) => {
@@ -392,7 +417,7 @@ pub fn run_teed_isolated(
                 while !tee_done.load(Ordering::Acquire) {
                     if let Some(sig) = signal::received() {
                         guard.stop_now();
-                        let _ = tee.join();
+                        join_tee_bounded(tee, &tee_done, STOP_TEE_DRAIN);
                         return Ok(RunOutcome::Stopped(sig));
                     }
                     std::thread::sleep(Duration::from_millis(10));
@@ -403,7 +428,7 @@ pub fn run_teed_isolated(
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
             Err(e) => {
                 guard.stop_now();
-                let _ = tee.join();
+                join_tee_bounded(tee, &tee_done, STOP_TEE_DRAIN);
                 return Err(format!("lost the tree's `cargo xtask ci`: {e}"));
             }
         }

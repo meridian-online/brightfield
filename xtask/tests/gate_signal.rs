@@ -9,6 +9,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -541,5 +542,88 @@ fn ignored_sighup_is_preserved_while_sigterm_still_stops_the_group() {
         gh_log.contains("state=failure")
             && gh_log.contains("description=the gate was stopped before its run finished"),
         "gate posted failure after SIGTERM:\n{gh_log}"
+    );
+}
+
+#[test]
+fn sigkill_to_gate_process_group_stops_child_group() {
+    let harness = GateHarness::new("sigkill");
+    let base_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{base_path}", harness.bin.display());
+    // Put the gate in its own process group, as a supervisor using setsid does.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    cmd.args(["gate", "99999"])
+        .env("HOME", &harness.home)
+        .env("TMPDIR", &harness.tmp)
+        .env("MERIDIAN_GATE_LANES_DIR", &harness.lanes)
+        .env("MERIDIAN_GATE_LANES", "1")
+        .env("MERIDIAN_BUILD_SLOTS_DIR", &harness.slots)
+        .env("ARC_DUCKDB_BIN", &harness.duckdb)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut cleanup = ProcessCleanup {
+        gate: Some(cmd.spawn().expect("xtask gate spawns in its own group")),
+        child_pgid: None,
+    };
+    let gate_pid = cleanup.gate.as_ref().unwrap().id();
+    let gate_pgid = pgid_of(gate_pid);
+    assert_eq!(gate_pgid, gate_pid, "gate leads its own process group");
+
+    let line = wait_for_ready(&mut cleanup, &harness.ready, Duration::from_secs(15));
+    let nums: Vec<u32> = line
+        .split_whitespace()
+        .map(|part| part.parse().expect("numeric pid/pgid"))
+        .collect();
+    let (child_pid, child_pgid, grandchild_pid) = (nums[0], nums[1], nums[2]);
+    cleanup.child_pgid = Some(child_pgid);
+    assert_ne!(child_pgid, gate_pgid);
+    assert!(group_alive(child_pgid));
+
+    // Kill the gate's entire process group with uncatchable SIGKILL.
+    let sent = Command::new("kill")
+        .args(["-KILL", &format!("-{gate_pgid}")])
+        .status()
+        .expect("kill -KILL sends signal");
+    assert!(sent.success());
+    let _ = cleanup.gate.as_mut().unwrap().wait();
+    cleanup.gate = None;
+
+    // The pipe-EOF watchdog must tear down the child's process group promptly.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while group_alive(child_pgid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        !group_alive(child_pgid),
+        "no process remains in child group {child_pgid} after SIGKILL to gate group"
+    );
+    assert!(
+        !process_alive(child_pid),
+        "child {child_pid} is no longer running"
+    );
+    assert!(
+        !process_alive(grandchild_pid),
+        "grandchild {grandchild_pid} is no longer running"
+    );
+
+    let lock_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(harness.lanes.join("1/gate.lock"))
+        .expect("lane gate.lock exists");
+    lock_file
+        .try_lock()
+        .expect("lane gate.lock is free after SIGKILL");
+    drop(lock_file);
+
+    let times = fs::read_to_string(harness.lanes.join("1/libduckdb-sys.times"))
+        .expect("libduckdb-sys.times was written before the run");
+    assert_eq!(
+        times.split_whitespace().count(),
+        3,
+        "SIGKILLed gate left no end time in libduckdb-sys.times: {times:?}"
     );
 }

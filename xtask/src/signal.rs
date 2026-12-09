@@ -7,7 +7,10 @@
 //! `SIGQUIT` (unless the caller ignored the signal), so the gate signals the
 //! whole group (first `SIGTERM`, then `SIGKILL` after a grace period if a
 //! process in the group still lives) and reaps its child before cleaning up,
-//! posting a failure status and releasing its lane.
+//! posting a failure status and releasing its lane. A [`GroupWatchdog`] in its
+//! own process group holds the read end of a pipe whose write end only the
+//! gate holds, so even an uncatchable `SIGKILL` to the gate or its process
+//! group closes the pipe and stops the child's process group.
 //!
 //! `cargo xtask nightly` does not use this module: it runs under `launchd`
 //! through two shell stages in `scripts/nightly/run.sh`, and keeping its child
@@ -241,6 +244,71 @@ mod imp {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+    /// A lightweight watchdog in its own process group that watches the read
+    /// end of a pipe whose write end only this gate holds. If the gate (or its
+    /// whole process group) is killed with uncatchable `SIGKILL`, the kernel
+    /// closes the write end with EOF and the watchdog tears down `-pgid`
+    /// (`SIGTERM`, grace period, then `SIGKILL`). On normal exit or caught-signal
+    /// stop, [`GroupWatchdog::dismiss`] writes `"ok\n"`, closes the pipe and
+    /// reaps the watchdog cleanly.
+    pub struct GroupWatchdog {
+        child: Child,
+        writer: Option<std::io::PipeWriter>,
+    }
+
+    impl GroupWatchdog {
+        pub fn spawn(pgid: u32, grace: Duration) -> Option<Self> {
+            use std::process::Stdio;
+            if libc::pid_t::try_from(pgid).is_err() || pgid == 0 {
+                return None;
+            }
+            let (reader, writer) = std::io::pipe().ok()?;
+            let ticks = (grace.as_millis() / 250).max(1);
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "if read -r _ok; then exit 0; fi\n\
+                 kill -TERM -\"$1\" 2>/dev/null || exit 0\n\
+                 i=0\n\
+                 while [ \"$i\" -lt \"$2\" ] && kill -0 -\"$1\" 2>/dev/null; do\n\
+                   sleep 0.25\n\
+                   i=$((i + 1))\n\
+                 done\n\
+                 kill -KILL -\"$1\" 2>/dev/null || true",
+                "--",
+                &pgid.to_string(),
+                &ticks.to_string(),
+            ])
+            .stdin(Stdio::from(reader))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            isolate_process_group(&mut cmd);
+            let child = cmd.spawn().ok()?;
+            Some(Self {
+                child,
+                writer: Some(writer),
+            })
+        }
+
+        pub fn dismiss(mut self) {
+            use std::io::Write;
+            if let Some(mut writer) = self.writer.take() {
+                let _ = writer.write_all(b"ok\n");
+            }
+            let _ = self.child.wait();
+        }
+    }
+
+    impl Drop for GroupWatchdog {
+        fn drop(&mut self) {
+            use std::io::Write;
+            if let Some(mut writer) = self.writer.take() {
+                let _ = writer.write_all(b"ok\n");
+                drop(writer);
+                let _ = self.child.wait();
+            }
+        }
+    }
 }
 
 #[cfg(not(unix))]
@@ -270,9 +338,19 @@ mod imp {
             let _ = child.wait();
         }
     }
+
+    pub struct GroupWatchdog;
+
+    impl GroupWatchdog {
+        pub fn spawn(_pgid: u32, _grace: Duration) -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn dismiss(self) {}
+    }
 }
 
-pub use imp::{isolate_process_group, received, terminate_group, StopGuard};
+pub use imp::{isolate_process_group, received, terminate_group, GroupWatchdog, StopGuard};
 
 #[cfg(all(test, unix))]
 mod tests {
