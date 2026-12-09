@@ -282,8 +282,8 @@ fn read_from_offset(path: &Path, offset: u64) -> std::io::Result<String> {
 /// downgraded.
 fn output_failed_only_by_screen_lock(log: &str) -> bool {
     let lines: Vec<&str> = log.lines().collect();
-    // Nextest format: check only when a Summary line is followed by at least
-    // one failed-status summary row (matching `nextest_excerpt`).
+    // Nextest format: inspect runs whose Summary line is followed by at least
+    // one failed-status summary row, mirroring `nextest_excerpt`.
     if let Some(summary) = lines
         .iter()
         .rposition(|line| nextest_status(line) == Some("Summary"))
