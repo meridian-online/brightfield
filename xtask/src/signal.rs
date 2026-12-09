@@ -1,0 +1,348 @@
+//! Signal handling and process-group teardown for `cargo xtask gate` and
+//! `cargo xtask nightly`.
+//!
+//! A gate run spawns the tree's `cargo xtask ci` in its own process group
+//! (`process_group(0)`), so every child and grandchild (`cargo`, `rustc`,
+//! `cargo-nextest`, C/C++ compilers) shares that group. While the run is under
+//! way, [`StopGuard`] catches `SIGTERM` and `SIGINT`, so the gate signals the
+//! whole group (first `SIGTERM`, then `SIGKILL` after a grace period if any
+//! process in the group still lives) and reaps its child before cleaning up,
+//! posting a failure status and releasing its lane.
+
+use std::fmt;
+use std::time::Duration;
+
+/// How long to wait after sending `SIGTERM` to the child's process group
+/// before escalating to `SIGKILL`. Gives `cargo`, compilers and `cargo-nextest`
+/// time to tear down cleanly (including nextest's per-test child groups) while
+/// bounding how long a stubborn process can hold the lane.
+pub const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Which stop signal the gate received.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopSignal {
+    Term,
+    Int,
+}
+
+impl fmt::Display for StopSignal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StopSignal::Term => f.write_str("SIGTERM"),
+            StopSignal::Int => f.write_str("SIGINT"),
+        }
+    }
+}
+
+#[cfg(unix)]
+mod imp {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::{Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    use super::StopSignal;
+
+    /// The first stop signal received while a [`StopGuard`] is active, or `0`.
+    static RECEIVED: AtomicI32 = AtomicI32::new(0);
+
+    /// Serialises handler installation and restoration in-process (production
+    /// runs one gate per process; tests in one binary do not clash).
+    static GUARD_LOCK: Mutex<()> = Mutex::new(());
+
+    extern "C" fn handle_stop_signal(sig: libc::c_int) {
+        // Async-signal-safe: lock-free atomic CAS on a 32-bit integer.
+        let _ = RECEIVED.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    /// Put `command` in a new process group led by its own PID (`pgid == pid`).
+    pub fn isolate_process_group(command: &mut Command) {
+        command.process_group(0);
+    }
+
+    /// Installed `SIGTERM` and `SIGINT` handlers that record the signal in
+    /// [`RECEIVED`] and restore the prior dispositions on drop.
+    pub struct StopGuard {
+        _lock: MutexGuard<'static, ()>,
+        prev_term: libc::sigaction,
+        prev_int: libc::sigaction,
+    }
+
+    impl StopGuard {
+        pub fn install() -> Result<Self, String> {
+            let lock = GUARD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            RECEIVED.store(0, Ordering::SeqCst);
+
+            // SAFETY: `sigaction` is a C struct that is valid when zeroed and
+            // populated with `sigemptyset` and our async-signal-safe `extern "C"`
+            // handler function pointer.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = handle_stop_signal as *const () as usize;
+            action.sa_flags = 0;
+            // SAFETY: `action.sa_mask` is a valid aligned `sigset_t`.
+            unsafe {
+                libc::sigemptyset(&mut action.sa_mask);
+            }
+
+            // SAFETY: `prev_term` is an out-parameter populated by `sigaction`.
+            let mut prev_term: libc::sigaction = unsafe { std::mem::zeroed() };
+            if unsafe { libc::sigaction(libc::SIGTERM, &action, &mut prev_term) } != 0 {
+                return Err(format!(
+                    "could not install SIGTERM handler: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+
+            // SAFETY: `prev_int` is an out-parameter populated by `sigaction`.
+            let mut prev_int: libc::sigaction = unsafe { std::mem::zeroed() };
+            if unsafe { libc::sigaction(libc::SIGINT, &action, &mut prev_int) } != 0 {
+                let err = std::io::Error::last_os_error();
+                // Restore SIGTERM before returning the error.
+                // SAFETY: `prev_term` was returned by the `sigaction` call above.
+                unsafe {
+                    libc::sigaction(libc::SIGTERM, &prev_term, std::ptr::null_mut());
+                }
+                return Err(format!("could not install SIGINT handler: {err}"));
+            }
+
+            Ok(Self {
+                _lock: lock,
+                prev_term,
+                prev_int,
+            })
+        }
+    }
+
+    impl Drop for StopGuard {
+        fn drop(&mut self) {
+            // SAFETY: `prev_term` and `prev_int` were obtained from `sigaction`
+            // in `install` and restore the dispositions active beforehand.
+            unsafe {
+                libc::sigaction(libc::SIGTERM, &self.prev_term, std::ptr::null_mut());
+                libc::sigaction(libc::SIGINT, &self.prev_int, std::ptr::null_mut());
+            }
+            RECEIVED.store(0, Ordering::SeqCst);
+        }
+    }
+
+    /// The stop signal caught since [`StopGuard::install`], if any.
+    pub fn received() -> Option<StopSignal> {
+        match RECEIVED.load(Ordering::SeqCst) {
+            libc::SIGTERM => Some(StopSignal::Term),
+            libc::SIGINT => Some(StopSignal::Int),
+            _ => None,
+        }
+    }
+
+    /// Send `sig` to every process in process group `pgid`. Returns `false` if
+    /// `pgid` is non-positive or no process exists in the group (`ESRCH`).
+    fn signal_group(pgid: u32, sig: libc::c_int) -> bool {
+        let Ok(pgid) = libc::pid_t::try_from(pgid) else {
+            return false;
+        };
+        if pgid <= 0 {
+            // Guard against `kill(0, ...)` (own process group) or `kill(-1, ...)`
+            // (all user processes).
+            return false;
+        }
+        // SAFETY: `pgid > 0`, so `-pgid < 0` addresses process group `pgid`.
+        if unsafe { libc::kill(-pgid, sig) } == 0 {
+            return true;
+        }
+        let err = std::io::Error::last_os_error().raw_os_error();
+        err != Some(libc::ESRCH)
+    }
+
+    /// True while at least one process (including a zombie) exists in process
+    /// group `pgid`, checked with `kill(-pgid, 0)`.
+    pub fn group_alive(pgid: u32) -> bool {
+        let Ok(pgid) = libc::pid_t::try_from(pgid) else {
+            return false;
+        };
+        if pgid <= 0 {
+            return false;
+        }
+        // SAFETY: `pgid > 0`, so `-pgid < 0` addresses process group `pgid`
+        // with signal 0 (existence check only).
+        if unsafe { libc::kill(-pgid, 0) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    /// Stop every process in `pgid` and reap `child` (if not already reaped):
+    /// send `SIGTERM` to the group, wait up to `grace` for `child` to be
+    /// reaped and the whole group to vanish, and escalate to `SIGKILL` on
+    /// `-pgid` if anything remains.
+    pub fn terminate_group(mut child: Option<&mut Child>, pgid: u32, grace: Duration) {
+        let _ = signal_group(pgid, libc::SIGTERM);
+        let deadline = Instant::now() + grace;
+        let mut reaped = child.is_none();
+        loop {
+            if !reaped {
+                if let Some(c) = &mut child {
+                    if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
+                        reaped = true;
+                    }
+                }
+            }
+            if reaped && !group_alive(pgid) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let _ = signal_group(pgid, libc::SIGKILL);
+        if !reaped {
+            if let Some(c) = child {
+                let _ = c.wait();
+            }
+        }
+        // Wait briefly for the kernel to finish tearing down reparented
+        // grandchildren so no process in the group outlives this call.
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        while group_alive(pgid) && Instant::now() < kill_deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod imp {
+    use std::process::{Child, Command};
+    use std::time::Duration;
+
+    use super::StopSignal;
+
+    pub fn isolate_process_group(_command: &mut Command) {}
+
+    pub struct StopGuard;
+
+    impl StopGuard {
+        pub fn install() -> Result<Self, String> {
+            Ok(Self)
+        }
+    }
+
+    pub fn received() -> Option<StopSignal> {
+        None
+    }
+
+    pub fn terminate_group(child: Option<&mut Child>, _pgid: u32, _grace: Duration) {
+        if let Some(child) = child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub use imp::{isolate_process_group, received, terminate_group, StopGuard};
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("xtask-signal-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn wait_for_file(path: &std::path::Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(text) = fs::read_to_string(path) {
+                if text.ends_with('\n') {
+                    return text;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {}", path.display());
+    }
+
+    #[test]
+    fn terminate_group_stops_child_and_grandchild_on_sigterm() {
+        let dir = scratch("term");
+        let ready = dir.join("ready");
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                &format!(
+                    "sleep 60 & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > '{}'; wait",
+                    ready.display()
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        isolate_process_group(&mut command);
+
+        let mut child = command.spawn().unwrap();
+        let pgid = child.id();
+        let text = wait_for_file(&ready);
+        let pids: Vec<u32> = text
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        assert_eq!(pids[0], pgid, "child leads its own process group");
+        assert!(imp::group_alive(pgid), "group is alive before termination");
+
+        terminate_group(Some(&mut child), pgid, Duration::from_secs(2));
+        assert!(
+            !imp::group_alive(pgid),
+            "no process remains in group {pgid} after SIGTERM"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn terminate_group_escalates_to_sigkill_when_sigterm_is_ignored() {
+        let dir = scratch("kill");
+        let ready = dir.join("ready");
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                &format!(
+                    "trap '' TERM; (trap '' TERM; sleep 60) & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > '{}'; sleep 60",
+                    ready.display()
+                ),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        isolate_process_group(&mut command);
+
+        let mut child = command.spawn().unwrap();
+        let pgid = child.id();
+        let _ = wait_for_file(&ready);
+        assert!(imp::group_alive(pgid), "group is alive before termination");
+
+        let started = Instant::now();
+        terminate_group(Some(&mut child), pgid, Duration::from_millis(200));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(180),
+            "SIGTERM was ignored and waited for the grace period before SIGKILL (took {elapsed:?})"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "SIGKILL escalation finished promptly (took {elapsed:?})"
+        );
+        assert!(
+            !imp::group_alive(pgid),
+            "no process remains in group {pgid} after SIGKILL escalation"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

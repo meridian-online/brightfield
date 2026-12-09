@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::flags::{self, MAIN_RED, NIGHTLY_DRIFT, NIGHTLY_MISSING, NIGHTLY_NETWORK};
 use crate::gate::{output_of, read_summary, Verdict};
-use crate::isolate::{isolated_ci, run_teed, Lock, Scratch, Unready};
+use crate::isolate::{isolated_ci, run_teed, Lock, RunOutcome, Scratch, Unready};
 use crate::nightly_status;
 use crate::runner::wall;
 
@@ -84,6 +84,7 @@ pub enum NightStage {
     Lock,
     DuckDb,
     Start,
+    Stopped,
     NoSummary,
     Tree,
 }
@@ -96,6 +97,7 @@ impl NightStage {
             NightStage::Lock => "every gate lane was still held at 05:30",
             NightStage::DuckDb => "the pinned DuckDB CLI is missing",
             NightStage::Start => "could not start the nightly's run",
+            NightStage::Stopped => "the nightly was stopped before its steps gave a verdict",
             NightStage::NoSummary => "the nightly's run left no summary",
             NightStage::Tree => "the nightly's tree did not match the commit it was asked to gate",
         }
@@ -357,7 +359,13 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     ));
     let started = Instant::now();
     let status = match run_teed(command, &log, &format!("cargo xtask nightly: {chose}")) {
-        Ok(status) => status,
+        Ok(RunOutcome::Exited(status)) => status,
+        Ok(RunOutcome::Stopped(sig)) => {
+            return stopped(
+                NightStage::Stopped,
+                &format!("the nightly received {sig} and stopped its run"),
+            );
+        }
         Err(e) => return stopped(NightStage::Start, &e),
     };
     let took = started.elapsed();
@@ -459,7 +467,12 @@ fn backstop() -> Option<Lock> {
 fn stop(kata: &OsStr, trial: bool, day: &str, stage: NightStage, detail: &str) -> ExitCode {
     say(detail);
     let phrase = stage.phrase();
-    println!("the nightly stopped before its steps: {phrase}");
+    let heading = if stage == NightStage::Stopped {
+        "the nightly stopped"
+    } else {
+        "the nightly stopped before its steps"
+    };
+    println!("{heading}: {phrase}");
     if !trial {
         let key = format!("the nightly stopped on {day}");
         flags::raise_with(kata, &NIGHTLY_MISSING, &key, &format!("{key}: {phrase}"));
@@ -917,6 +930,44 @@ mod tests {
         );
         let asked = calls(&dir, "kata");
         assert!(asked.contains("--label nightly-missing"), "{asked}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_signal_stop_raises_missing_unless_a_trial() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("signal-stop");
+        let kata = dir.join("kata");
+        let log = dir.join("kata.calls");
+        fs::write(
+            &kata,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = list ]; then echo '{{\"issues\":[{{\"short_id\":\"nm1\",\"status\":\"open\"}}]}}'; else echo '{{}}'; fi\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&kata, fs::Permissions::from_mode(0o755)).unwrap();
+        let code = stop(
+            kata.as_os_str(),
+            true,
+            "20261210",
+            NightStage::Stopped,
+            "the nightly received SIGTERM and stopped its run",
+        );
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(calls(&dir, "kata"), "", "a trial touches no flag");
+        let code = stop(
+            kata.as_os_str(),
+            false,
+            "20261210",
+            NightStage::Stopped,
+            "the nightly received SIGTERM and stopped its run",
+        );
+        assert_eq!(code, ExitCode::FAILURE);
+        let asked = calls(&dir, "kata");
+        assert!(asked.contains("--label nightly-missing"), "{asked}");
+        assert!(asked.contains(NightStage::Stopped.phrase()), "{asked}");
         fs::remove_dir_all(&dir).unwrap();
     }
 

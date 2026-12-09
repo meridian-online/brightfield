@@ -21,7 +21,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::flags::{self, MAIN_RED, NIGHTLY_MISSING};
-use crate::isolate::{isolated_ci, run_teed, tree_beside_target, Lock, Scratch, Unready};
+use crate::isolate::{
+    isolated_ci, run_teed, tree_beside_target, Lock, RunOutcome, Scratch, Unready,
+};
 use crate::nightly_status::{self, is_missing, read_newest_verdict, Seen, VerdictState};
 use crate::runner::wall;
 
@@ -46,6 +48,7 @@ pub enum Stage {
     Merge,
     DuckDb,
     Start,
+    Stopped,
     NoSummary,
     ExitedNonZero,
     Unexpected,
@@ -62,6 +65,7 @@ impl Stage {
             Stage::Merge => "merge main into the branch first",
             Stage::DuckDb => "the pinned DuckDB CLI is missing",
             Stage::Start => "could not start the gate's run",
+            Stage::Stopped => "the gate was stopped before its run finished",
             Stage::NoSummary => "the gate's run left no summary",
             Stage::ExitedNonZero => "the gate's run failed though no step did",
             Stage::Unexpected => "the gate stopped unexpectedly",
@@ -182,14 +186,25 @@ pub fn run(pr: u64) -> ExitCode {
         &scratch,
         &tree,
     );
-    // Read before the drop removes the tree; the tree's own names, since a
-    // pull request may add a crate main does not have.
-    let workspace = crate::prune::first_workspace(&[&tree, &root]);
-    drop(scratch);
-    if let Err(e) = crate::duckdb_times::finish(&lane.dir) {
-        say(&format!("the next run will compile DuckDB again: {e}"));
+    // A stopped or panicked run leaves its DuckDB build unvouched for (no end
+    // time in `libduckdb-sys.times`) and skips pruning, which the next run
+    // does by name anyway.
+    let interrupted = matches!(
+        &verdict,
+        Err(Stop::Fail(failure)) if matches!(failure.stage, Stage::Stopped | Stage::Unexpected)
+    );
+    if interrupted {
+        drop(scratch);
+    } else {
+        // Read before the drop removes the tree; the tree's own names, since a
+        // pull request may add a crate main does not have.
+        let workspace = crate::prune::first_workspace(&[&tree, &root]);
+        drop(scratch);
+        if let Err(e) = crate::duckdb_times::finish(&lane.dir) {
+            say(&format!("the next run will compile DuckDB again: {e}"));
+        }
+        crate::prune::after_run(&lane.target(), workspace, say);
     }
-    crate::prune::after_run(&lane.target(), workspace, say);
     let posted = match verdict {
         Ok(posted) => posted,
         Err(Stop::Unposted(e)) => {
@@ -478,8 +493,17 @@ fn run_and_read(
     // A kept log from an earlier run of this head would read as this run's.
     let _ = fs::remove_file(paths.kept);
     let started = Instant::now();
-    let status = run_teed(command, paths.log, &format!("cargo xtask gate: {chose}"))
-        .map_err(fail(Stage::Start))?;
+    let status = match run_teed(command, paths.log, &format!("cargo xtask gate: {chose}"))
+        .map_err(fail(Stage::Start))?
+    {
+        RunOutcome::Exited(status) => status,
+        RunOutcome::Stopped(sig) => {
+            return Err(Stop::Fail(Failure::new(
+                Stage::Stopped,
+                format!("the gate received {sig} and stopped its run"),
+            )));
+        }
+    };
     let took = started.elapsed();
 
     let kept = if own_log.is_file() {
