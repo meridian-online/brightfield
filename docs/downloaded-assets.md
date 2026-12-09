@@ -28,7 +28,7 @@ While a held run checks or downloads, Run reads as under way and a second press 
 
 When the window shows a Protocol with an operator step, it runs the same preflight on a worker (`check_assets_on_open`). It checks again when the window shows another folder or the manifest's modification time or length changes. If a large pack is missing, a calm band over the canvas says `Needs <pack> (<size>)` and offers Download & run, which is a Run and so asks with the sheet. Nothing is raised and nothing is downloaded on open. A missing small pack draws no band, since a Run downloads it without asking. The band hides while a download for that Protocol is under way, and comes back if the download is cancelled or fails before the large packs are in. A restricted Protocol is not checked: it runs nothing until it is trusted.
 
-The folder checked is the one the window shows, including a hand-written Protocol opened with no table held. The window cannot run that Protocol, but the band can still say what it needs. The band shares the restricted band's layer at the canvas top, since the two never show together (a restricted Protocol's packs are not checked). The band's Download & run is offered on the terms Run is, greyed with Run's sentence wherever Run cannot act.
+The folder checked is the one the window shows, including a hand-written Protocol opened with no table held. The window cannot run that Protocol, but the banner can still say what it needs. The banner is shown through `NotificationLayer` as a non-dismissible info banner with actions (`Download & run` and `Manage downloaded assets`). Where Run cannot act, `Download & run` is omitted and Run's refusal sentence is included in the banner's body.
 
 ## The Downloaded assets sheet
 

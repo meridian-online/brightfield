@@ -2189,3 +2189,141 @@ fn an_archive_with_an_operator_this_brightfield_does_not_know_unpacks() {
     let refused = protocol_archive::unpack(&both, &into).expect_err("it is refused");
     assert!(refused.contains("not a Protocol arc reads"), "{refused}");
 }
+
+#[test]
+fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
+    use brightfield_shell::text_ink;
+    use brightfield_shell::window::RESTRICTED_TITLE;
+
+    let run = |app: &mut MeridianApp,
+               ctx: &egui::Context,
+               events: Vec<egui::Event>|
+     -> Vec<text_ink::DrawnText> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        let _ = ctx.run_ui(raw, |ui| {
+            app.draw(ui);
+            texts = text_ink::frame_text(ui.ctx());
+        });
+        texts
+    };
+    let click = |app: &mut MeridianApp, ctx: &egui::Context, pos: egui::Pos2| {
+        run(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+        run(
+            app,
+            ctx,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run(
+            app,
+            ctx,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run(app, ctx, Vec::new());
+    };
+    let text_rect = |texts: &[text_ink::DrawnText], label: &str| -> egui::Rect {
+        texts
+            .iter()
+            .find(|t| t.text == label)
+            .unwrap_or_else(|| {
+                let seen: Vec<&str> = texts.iter().map(|t| t.text.as_str()).collect();
+                panic!("did not draw {label:?}; drew {seen:?}");
+            })
+            .visible
+    };
+
+    // 1. Clicking "Trust this Protocol" on the NotificationLayer banner trusts it and clears it.
+    let single = input("notify-trust-single").join("single");
+    shipped_protocol(&single, "single");
+    let mut app = app();
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx);
+    app.open_queue().push(OpenRequest::Path(single.clone()));
+    let texts = run(&mut app, &ctx, Vec::new());
+    assert!(app.restricted().is_some(), "{}", said(&app));
+    let banner = app
+        .notifications()
+        .iter()
+        .find(|n| n.title == RESTRICTED_TITLE)
+        .expect("restricted Protocol raises a NotificationLayer banner");
+    assert!(!banner.dismissible, "trust banner is non-dismissible");
+    assert!(
+        banner
+            .actions
+            .iter()
+            .any(|a| a.label == "Trust this Protocol"),
+        "trust banner carries Trust this Protocol action: {:?}",
+        banner.actions
+    );
+    let trust_btn = text_rect(&texts, "Trust this Protocol");
+    click(&mut app, &ctx, trust_btn.center());
+    frame(&mut app, &ctx);
+    assert!(
+        app.restricted().is_none(),
+        "clicking Trust this Protocol trusted and reopened: {}",
+        said(&app)
+    );
+    assert!(
+        app.notifications()
+            .iter()
+            .all(|n| n.title != RESTRICTED_TITLE),
+        "trust banner dismissed once trusted: {}",
+        said(&app)
+    );
+    assert!(Store::current().is_trusted(&single));
+
+    // 2. Clicking "Trust a folder above it" opens a Popover menu and trusting a folder works.
+    let parent = input("notify-trust-folder").join("workspace");
+    let nested = parent.join("nested_proto");
+    shipped_protocol(&nested, "nested_proto");
+    let mut app2 = self::app();
+    let ctx2 = egui::Context::default();
+    frame(&mut app2, &ctx2);
+    app2.open_queue().push(OpenRequest::Path(nested.clone()));
+    let texts2 = run(&mut app2, &ctx2, Vec::new());
+    let expected_parent = app2
+        .restricted()
+        .expect("nested Protocol opens restricted")
+        .folders_above()
+        .into_iter()
+        .next()
+        .expect("nested Protocol has a parent folder above it");
+    let folder_btn = text_rect(&texts2, "Trust a folder above it");
+    click(&mut app2, &ctx2, folder_btn.center());
+    // Settle a frame so Popover finishes its sizing pass and draws the folder menu item.
+    let menu_texts = run(&mut app2, &ctx2, Vec::new());
+    let folder_label = expected_parent
+        .file_name()
+        .expect("parent folder has a name")
+        .to_string_lossy()
+        .into_owned();
+    let item_rect = text_rect(&menu_texts, &folder_label);
+    click(&mut app2, &ctx2, item_rect.center());
+    frame(&mut app2, &ctx2);
+    assert!(
+        app2.restricted().is_none(),
+        "clicking a folder in the popover trusted and reopened: {}",
+        said(&app2)
+    );
+    assert!(
+        Store::current().is_trusted(&nested),
+        "trusting the parent folder trusts the nested Protocol"
+    );
+}

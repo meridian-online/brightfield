@@ -13,10 +13,10 @@
 //! - [`AssetConfirmSheet`] and [`body`] are that sheet: each pack with the steps that read it,
 //!   the combined download and on-disk sizes, that arc checks the files' SHA-256 digests, the
 //!   folder the packs go in and the free space there, and Cancel or Download & run.
-//! - [`banner_headline`] and [`banner_ui`] are the calm band drawn over the canvas when a
-//!   Protocol opened that needs a large pack it does not have: it names the pack and its size,
-//!   and its Download & run asks with the same sheet. Opening a Protocol never downloads and
-//!   never raises a sheet.
+//! - [`banner_headline`] and [`banner_notification`] build the calm persistent banner shown via
+//!   `meridian-egui`'s `NotificationLayer` when a Protocol opened that needs a large pack it does
+//!   not have: it names the pack and its size, and its Download & run asks with the same sheet.
+//!   Opening a Protocol never downloads and never raises a sheet.
 //! - [`DownloadProgress`] is what the title band's activity area says while packs download.
 
 use std::path::PathBuf;
@@ -279,53 +279,55 @@ pub fn body(ui: &mut egui::Ui, sheet: &AssetConfirmSheet) -> Option<AssetConfirm
     action
 }
 
-/// Draw the calm band's contents over the canvas of a Protocol that needs the large `packs` it
-/// does not have: what it needs, Download & run (greyed with `refused` where Run cannot act on
-/// the Protocol), and Manage downloaded assets. The window places it at the canvas's top.
-pub fn banner_ui(
-    ui: &mut egui::Ui,
+/// Action id for Download & run on the missing-pack notification banner.
+pub const BANNER_ACTION_DOWNLOAD_AND_RUN: &str = "download-and-run";
+
+/// Action id for Manage downloaded assets on the missing-pack notification banner.
+pub const BANNER_ACTION_MANAGE_ASSETS: &str = "manage-assets";
+
+/// Build the persistent [`meridian_egui::Notification`] for a Protocol that needs the large
+/// `packs` it does not have: what it needs, Download & run when Run can act on the Protocol
+/// (otherwise Run's refusal sentence is appended to the body so no inert button is offered), and
+/// Manage downloaded assets.
+#[must_use]
+pub fn banner_notification(
+    id: meridian_egui::NotificationId,
     packs: &[PreflightPack],
     refused: Option<&str>,
-) -> Option<BannerAction> {
-    let sem = meridian_design::semantic(ui.visuals().dark_mode);
-    ui.label(egui::RichText::new(banner_headline(packs)).strong());
-    ui.label(
-        egui::RichText::new(
-            "Its steps read data this computer has not downloaded yet. Nothing downloads until \
-             you say so.",
+) -> meridian_egui::Notification {
+    let base_body = "Its steps read data this computer has not downloaded yet. Nothing downloads \
+                     until you say so.";
+    let body = match refused {
+        Some(reason) => format!("{base_body}\n{reason}"),
+        None => base_body.to_owned(),
+    };
+    let mut note =
+        meridian_egui::Notification::new(id, meridian_egui::Severity::Info, banner_headline(packs))
+            .body(body)
+            .dismissible(false);
+    if refused.is_none() {
+        note = note.action(meridian_egui::NotificationAction::new(
+            BANNER_ACTION_DOWNLOAD_AND_RUN,
+            DOWNLOAD_AND_RUN,
+        ));
+    }
+    note.action(
+        meridian_egui::NotificationAction::new(
+            BANNER_ACTION_MANAGE_ASSETS,
+            MANAGE_DOWNLOADED_ASSETS,
         )
-        .color(chrome::colour(sem.text.secondary)),
-    );
-    let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        let mut button = meridian_egui::Button::new(DOWNLOAD_AND_RUN);
-        if let Some(reason) = refused {
-            button = button.unavailable(reason);
-        }
-        let drawn = meridian_egui::button(ui, button);
-        if let (Some(anchor), Some(reason)) = (drawn.pointed_unavailable, refused) {
-            let _ = meridian_egui::Popover::show_reason(
-                ui.ctx(),
-                "missing-packs-run-reason",
-                anchor,
-                reason,
-                None,
-            );
-        }
-        if drawn.clicked {
-            action = Some(BannerAction::DownloadAndRun);
-        }
-        if meridian_egui::button(
-            ui,
-            meridian_egui::Button::new(MANAGE_DOWNLOADED_ASSETS)
-                .weight(meridian_egui::Weight::Quiet),
-        )
-        .clicked
-        {
-            action = Some(BannerAction::ManageAssets);
-        }
-    });
-    action
+        .weight(meridian_egui::Weight::Quiet),
+    )
+}
+
+/// Map a clicked action id from [`banner_notification`] back to its [`BannerAction`].
+#[must_use]
+pub fn banner_action(action_id: &str) -> Option<BannerAction> {
+    match action_id {
+        BANNER_ACTION_DOWNLOAD_AND_RUN => Some(BannerAction::DownloadAndRun),
+        BANNER_ACTION_MANAGE_ASSETS => Some(BannerAction::ManageAssets),
+        _ => None,
+    }
 }
 
 /// Which part of a pack's download is under way.
@@ -528,6 +530,47 @@ mod tests {
         assert_eq!(
             banner_headline(&[pack("a", 2048), pack("b", 10), pack("c", 3 * 1024 * 1024)]),
             "Needs Pack a (2.0 KB), Pack b (10 B) and Pack c (3.0 MB)"
+        );
+    }
+
+    #[test]
+    fn banner_notification_omits_download_when_run_is_refused() {
+        let id = meridian_egui::NotificationId::new("test-missing-packs");
+        let packs = [pack("large", 4096)];
+
+        let open = banner_notification(id, &packs, None);
+        assert!(!open.dismissible, "missing-pack banner is non-dismissible");
+        assert_eq!(open.severity, meridian_egui::Severity::Info);
+        assert_eq!(open.title, "Needs Pack large (4.0 KB)");
+        let open_ids: Vec<&str> = open.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            open_ids,
+            [BANNER_ACTION_DOWNLOAD_AND_RUN, BANNER_ACTION_MANAGE_ASSETS]
+        );
+        assert_eq!(
+            banner_action(BANNER_ACTION_DOWNLOAD_AND_RUN),
+            Some(BannerAction::DownloadAndRun)
+        );
+        assert_eq!(
+            banner_action(BANNER_ACTION_MANAGE_ASSETS),
+            Some(BannerAction::ManageAssets)
+        );
+        assert_eq!(banner_action("unknown"), None);
+
+        let refused = banner_notification(id, &packs, Some("Run needs a saved Protocol."));
+        let refused_ids: Vec<&str> = refused.actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            refused_ids,
+            [BANNER_ACTION_MANAGE_ASSETS],
+            "Download & run is omitted when Run cannot act"
+        );
+        assert!(
+            refused
+                .body
+                .as_deref()
+                .is_some_and(|b| b.contains("Run needs a saved Protocol.")),
+            "Run's refusal sentence is carried in the banner body: {:?}",
+            refused.body
         );
     }
 

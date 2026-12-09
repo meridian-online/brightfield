@@ -80,8 +80,8 @@ use brightfield_workbench::{
     ToolbarEntry, Verb, WindowGeometry, Workspace,
 };
 use meridian_egui::{
-    ModalChrome, ModalLayer, Notification, NotificationId, NotificationLayer, Picker, PickerEvent,
-    Severity, Toast, ToastLayer,
+    ModalChrome, ModalLayer, Notification, NotificationAction, NotificationId, NotificationLayer,
+    Picker, PickerEvent, Severity, Toast, ToastLayer,
 };
 
 use meridian_design::{radius, semantic, spacing};
@@ -3356,6 +3356,17 @@ struct ArchiveJob {
 /// The banner that says a restricted Protocol was not run, or could not be trusted.
 const RESTRICTED_BANNER: &str = "restricted-protocol";
 
+/// The persistent non-dismissible banner over a restricted Protocol carrying its Trust actions.
+const RESTRICTED_TRUST_BANNER: &str = "bf-restricted-band";
+
+/// The persistent non-dismissible banner over a Protocol missing large downloaded asset packs.
+const MISSING_PACKS_BANNER: &str = "bf-missing-packs-band";
+
+/// Action ids on [`RESTRICTED_TRUST_BANNER`].
+const TRUST_ACTION_PROTOCOL: &str = "trust-protocol";
+const TRUST_ACTION_FOLDER_MENU: &str = "trust-folder-menu";
+const TRUST_ACTION_EDITION_URL: &str = "open-edition-url";
+
 /// The headline of the band over a restricted Protocol's canvas.
 pub const RESTRICTED_TITLE: &str = "This Protocol is restricted";
 
@@ -4639,8 +4650,10 @@ pub struct MeridianApp {
     /// Said when that folder opens, and dropped when its open is cancelled or replaced by another
     /// way out, so it is never said of a later, unrelated open.
     rest_not_opened: Vec<(PathBuf, String, usize)>,
-    /// What a click on the restricted band asked to trust, taken after the frame.
-    trust_asked: Option<TrustScope>,
+    /// Where the restricted banner's "Trust a folder above it" action button drew while its
+    /// folder popover menu is open. Cleared when a folder is picked, dismissed, or the document
+    /// changes.
+    trust_folder_menu: Option<egui::Rect>,
     /// The Protocol a lone table's grid and dashboard were opened from: the one-source Protocol
     /// an open made in the Protocols folder. `None` for any other document.
     own_protocol: Option<crate::own_files::OwnProtocol>,
@@ -5430,7 +5443,7 @@ impl MeridianApp {
             archive_hosts: crate::protocol_archive::check_address,
             archive_gate: None,
             rest_not_opened: Vec::new(),
-            trust_asked: None,
+            trust_folder_menu: None,
             own_protocol: None,
             empty_protocol: None,
             browser_requested: false,
@@ -6053,6 +6066,11 @@ impl MeridianApp {
         self.move_refused = None;
         self.notifications
             .dismiss(NotificationId::new(node_move::MOVE_BANNER));
+        self.notifications
+            .dismiss(NotificationId::new(RESTRICTED_TRUST_BANNER));
+        self.notifications
+            .dismiss(NotificationId::new(MISSING_PACKS_BANNER));
+        self.trust_folder_menu = None;
         self.pending_foot_ask = None;
         self.node_preview.document_changed();
         self.bump_step_values_revision();
@@ -11475,61 +11493,6 @@ impl MeridianApp {
         if self.picker_asked && self.dialogs_allowed {
             crate::data_file::pick(&self.open_queue, crate::open_queue::OpenRequest::of_paths);
         }
-        // The band over a restricted Protocol's canvas: where it came from, and Trust. Drawn over
-        // the canvas rather than in the arrangement, so it takes no room from what it is about.
-        if !door {
-            if let Some(restricted) = self.restricted.clone() {
-                if let Some(rect) = self
-                    .regions
-                    .iter()
-                    .find(|(id, _)| *id == canvas.id)
-                    .map(|(_, rect)| *rect)
-                {
-                    if let Some(scope) = restricted_band_ui(&ctx, rect, &restricted, self.mode) {
-                        self.trust_asked = Some(scope);
-                    }
-                }
-            }
-        }
-        // The calm band over a Protocol that needs a large pack it does not have: what it
-        // needs, and Download & run, which asks first. Drawn over the canvas as the restricted
-        // band is.
-        if !door {
-            if let Some(packs) = self.missing_packs_shown().map(<[_]>::to_vec) {
-                if let Some(rect) = self
-                    .regions
-                    .iter()
-                    .find(|(id, _)| *id == canvas.id)
-                    .map(|(_, rect)| *rect)
-                {
-                    // Download & run is a Run, so it is offered on the terms Run is: greyed with
-                    // Run's sentence where Run cannot act on the Protocol shown.
-                    let refused = match self.availability_of(RUN_PROTOCOL) {
-                        Some(brightfield_keys::Availability::Missing(reason)) => {
-                            Some(reason.to_string())
-                        }
-                        _ => None,
-                    };
-                    let mut banner_action = None;
-                    canvas_band(&ctx, rect, |ui| {
-                        banner_action =
-                            crate::asset_confirm::banner_ui(ui, &packs, refused.as_deref());
-                    });
-                    match banner_action {
-                        Some(crate::asset_confirm::BannerAction::DownloadAndRun) => {
-                            self.download_and_run(&ctx);
-                        }
-                        Some(crate::asset_confirm::BannerAction::ManageAssets) => {
-                            self.open_downloaded_assets(&ctx);
-                        }
-                        None => {}
-                    }
-                }
-            }
-        }
-        if let Some(scope) = self.trust_asked.take() {
-            self.trust_restricted(&ctx, scope);
-        }
         // An open held back for folders to grant, asked for now the frame is drawn.
         self.answer_grant_ask(&ctx);
         // The Protocols folder, which the managed edition's first launch and New Protocol ask for.
@@ -11604,7 +11567,12 @@ impl MeridianApp {
         // pixel-identical to one drawn before they existed.
         self.shelf_card(&ctx, graph_on_canvas);
         self.overlay_ui(&ctx, graph_on_canvas);
-        self.notifications.show(&ctx);
+        self.sync_persistent_banners(door);
+        let notify = self.notifications.show(&ctx);
+        if let Some(click) = notify.activated {
+            self.handle_notification_action(&ctx, click);
+        }
+        self.trust_folder_menu_ui(&ctx, door);
         self.toasts.show(&ctx);
 
         self.keyboard_held = ctx.memory(|m| m.focused().is_some());
@@ -15236,21 +15204,15 @@ impl MeridianApp {
                 close = self.rename_chart_ui(ctx, sheet);
             }
             Overlay::SourcesBrowser(open) => {
-                // A sheet wider than the modal rungs, for its three columns, on the same scrim
-                // and in the same frame a modal card takes from the theme. Its keys, Esc among
-                // them, are the browser's; a click on the backdrop closes it, adding nothing.
-                let size = sources_browser_size(ctx);
-                let scrim = crate::design::to_color32(semantic(self.mode.is_dark()).surfaces.scrim);
+                // A viewport-sized sheet for its three columns, through ModalLayer's sheet rung
+                // (scrim, card frame, and click-outside dismissal); its keys, Esc among them, are
+                // read by the browser itself.
+                let chrome = ModalChrome::new().sheet().without_esc_hint();
                 let mode = self.mode;
-                let shown = egui::Modal::new(egui::Id::new("bf-overlay-sources-browser"))
-                    .backdrop_color(scrim)
-                    .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| {
-                        ui.set_width(size.x);
-                        ui.set_height(size.y);
-                        crate::sources_browser_view::show(ui, &mut open.sheet, mode)
-                    });
-                close = shown.should_close()
+                let shown = ModalLayer::show(ctx, "bf-overlay-sources-browser", &chrome, |ui| {
+                    crate::sources_browser_view::show_body(ui, &mut open.sheet, mode)
+                });
+                close = shown.dismissed
                     || matches!(
                         shown.inner,
                         crate::sources_browser::Effect::Add(..)
@@ -17185,6 +17147,146 @@ impl MeridianApp {
     #[must_use]
     pub fn notifications(&self) -> &NotificationLayer {
         &self.notifications
+    }
+
+    /// Keep the non-dismissible restricted-Protocol and missing-packs banners in sync with the
+    /// window's state before `NotificationLayer::show` draws.
+    fn sync_persistent_banners(&mut self, door: bool) {
+        let restricted_id = NotificationId::new(RESTRICTED_TRUST_BANNER);
+        if !door {
+            if let Some(restricted) = self.restricted.as_ref() {
+                self.notifications
+                    .raise(restricted_notification(restricted));
+            } else {
+                self.notifications.dismiss(restricted_id);
+                self.trust_folder_menu = None;
+            }
+        } else {
+            self.notifications.dismiss(restricted_id);
+            self.trust_folder_menu = None;
+        }
+
+        let missing_id = NotificationId::new(MISSING_PACKS_BANNER);
+        if !door {
+            if let Some(packs) = self.missing_packs_shown().map(<[_]>::to_vec) {
+                let refused = match self.availability_of(RUN_PROTOCOL) {
+                    Some(brightfield_keys::Availability::Missing(reason)) => {
+                        Some(reason.to_string())
+                    }
+                    _ => None,
+                };
+                self.notifications
+                    .raise(crate::asset_confirm::banner_notification(
+                        missing_id,
+                        &packs,
+                        refused.as_deref(),
+                    ));
+            } else {
+                self.notifications.dismiss(missing_id);
+            }
+        } else {
+            self.notifications.dismiss(missing_id);
+        }
+    }
+
+    /// Dispatch a click on a `NotificationLayer` action button.
+    fn handle_notification_action(
+        &mut self,
+        ctx: &egui::Context,
+        click: meridian_egui::NotificationActionClick,
+    ) {
+        if click.notification == NotificationId::new(RESTRICTED_TRUST_BANNER) {
+            match click.action.as_str() {
+                TRUST_ACTION_PROTOCOL => {
+                    self.trust_folder_menu = None;
+                    self.trust_restricted(ctx, TrustScope::Protocol);
+                }
+                TRUST_ACTION_FOLDER_MENU => {
+                    self.trust_folder_menu = if self.trust_folder_menu.is_some() {
+                        None
+                    } else {
+                        Some(click.rect)
+                    };
+                    ctx.request_repaint();
+                }
+                TRUST_ACTION_EDITION_URL => {
+                    ctx.open_url(egui::OpenUrl::new_tab(crate::edition::full_edition_url()));
+                }
+                _ => {}
+            }
+        } else if click.notification == NotificationId::new(MISSING_PACKS_BANNER) {
+            match crate::asset_confirm::banner_action(&click.action) {
+                Some(crate::asset_confirm::BannerAction::DownloadAndRun) => {
+                    self.download_and_run(ctx);
+                }
+                Some(crate::asset_confirm::BannerAction::ManageAssets) => {
+                    self.open_downloaded_assets(ctx);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Draw the "Trust a folder above it" popover menu anchored to the restricted banner's action
+    /// button while it is open.
+    fn trust_folder_menu_ui(&mut self, ctx: &egui::Context, door: bool) {
+        if door || self.overlay.is_some() {
+            self.trust_folder_menu = None;
+            return;
+        }
+        let Some(anchor) = self.trust_folder_menu else {
+            return;
+        };
+        let Some(restricted) = self.restricted.clone() else {
+            self.trust_folder_menu = None;
+            return;
+        };
+        if !restricted.offers_trust() {
+            self.trust_folder_menu = None;
+            return;
+        }
+        let folders = restricted.folders_above();
+        if folders.is_empty() {
+            self.trust_folder_menu = None;
+            return;
+        }
+        let max_menu_h = (ctx.content_rect().height() * 0.5).max(160.0);
+        let shown = meridian_egui::Popover::show_menu(
+            ctx,
+            "bf-trust-folder-menu",
+            anchor,
+            meridian_egui::Anchor::Below,
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(max_menu_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        let mut chosen = None;
+                        for folder in folders {
+                            let label = display_name(&folder);
+                            let item =
+                                meridian_egui::menu_item(ui, meridian_egui::MenuItem::new(&label));
+                            let clicked = item.clicked;
+                            item.response.on_hover_text(format!(
+                                "{}\nTrust every Protocol in this folder, including ones added \
+                                 later",
+                                folder.display()
+                            ));
+                            if clicked {
+                                chosen = Some(folder);
+                            }
+                        }
+                        chosen
+                    })
+                    .inner
+            },
+        );
+        if let Some(folder) = shown.inner {
+            self.trust_folder_menu = None;
+            self.trust_restricted(ctx, TrustScope::Folder(folder));
+        } else if shown.dismissed {
+            self.trust_folder_menu = None;
+        }
     }
 
     /// Say, while `unrouted`, that the app menu's Quit could not be routed to this window, so
@@ -25519,6 +25621,9 @@ impl MeridianApp {
         }
         self.notifications
             .dismiss(NotificationId::new(RESTRICTED_BANNER));
+        self.notifications
+            .dismiss(NotificationId::new(RESTRICTED_TRUST_BANNER));
+        self.trust_folder_menu = None;
         self.take_or_ask(ctx, crate::open_queue::OpenRequest::Path(restricted.dir));
         true
     }
@@ -31917,19 +32022,6 @@ fn subject_icon(
     }
 }
 
-/// The sources browser's sheet in a window whose content is `ctx`'s: the window less the widest
-/// margin on the spacing ladder each side, between a modal card's width and a wide reading width.
-fn sources_browser_size(ctx: &egui::Context) -> egui::Vec2 {
-    use meridian_egui::MeridianUi as _;
-    let t = ctx.tokens();
-    let margins = 2.0 * t.space[9];
-    let room = ctx.content_rect().size() - egui::Vec2::splat(margins);
-    egui::vec2(
-        room.x.clamp(t.modal_width_default, 1280.0),
-        room.y.clamp(t.modal_width_narrow * 0.75, 820.0),
-    )
-}
-
 /// The canvas of a Protocol with no sources, into the whole of `ui`: `said`, how to add one,
 /// over Add source…, in the window's theme. Answers whether Add source… was clicked.
 fn draw_empty_canvas(ui: &mut egui::Ui, said: &str, mode: Mode) -> bool {
@@ -32143,82 +32235,43 @@ fn made_by_brightfield(dir: &std::path::Path) -> bool {
             .is_some()
 }
 
-/// Draw the band over a restricted Protocol's canvas, centred at the canvas's top: its headline,
-/// where the Protocol came from, Trust, and the folders above it that can be trusted with
-/// everything beneath them. Answers what a click asked to trust. It is drawn in the window's
-/// theme, in the popup frame its style gives.
-fn restricted_band_ui(
-    ctx: &egui::Context,
-    canvas: egui::Rect,
-    restricted: &Restricted,
-    mode: Mode,
-) -> Option<TrustScope> {
-    let sem = semantic(mode.is_dark());
-    let mut asked = None;
-    canvas_band(ctx, canvas, |ui| {
-        ui.label(egui::RichText::new(RESTRICTED_TITLE).strong());
-        ui.label(egui::RichText::new(restricted.said()).color(chrome::colour(sem.text.secondary)));
-        if !restricted.offers_trust() {
-            let get = if restricted
-                .beyond
-                .as_ref()
-                .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
-            {
-                "Get the newest Brightfield"
-            } else {
-                "Get the full edition"
-            };
-            ui.hyperlink_to(get, crate::edition::full_edition_url());
-            return;
-        }
-        ui.horizontal(|ui| {
-            if ui
-                .button("Trust this Protocol")
-                .on_hover_text("Let its steps run, and its charts be worked with")
-                .clicked()
-            {
-                asked = Some(TrustScope::Protocol);
-            }
-            let folders = restricted.folders_above();
-            if !folders.is_empty() {
-                ui.menu_button("Trust a folder above it", |ui| {
-                    for folder in folders {
-                        if ui
-                            .button(folder.display().to_string())
-                            .on_hover_text(
-                                "Trust every Protocol in this folder, including ones \
-                                         added later",
-                            )
-                            .clicked()
-                        {
-                            asked = Some(TrustScope::Folder(folder));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-        });
-    });
-    asked
-}
-
-/// Draw `add_contents` in the band anchored at the top of the canvas `canvas`, in egui's popup
-/// frame for the window's style: the restricted Protocol's band, and the band over a Protocol
-/// that needs a large downloaded pack it lacks ([`crate::asset_confirm::banner_ui`]). The two
-/// never show together, since a restricted Protocol's packs are not checked, so they share the
-/// one layer.
-fn canvas_band(ctx: &egui::Context, canvas: egui::Rect, add_contents: impl FnOnce(&mut egui::Ui)) {
-    let gap = spacing::SECTION_GAP;
-    egui::Area::new(egui::Id::new("bf-restricted-band"))
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(canvas.center_top() + egui::vec2(0.0, gap))
-        .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_max_width((canvas.width() - 2.0 * gap).max(240.0));
-                add_contents(ui);
-            });
-        });
+/// Build the persistent non-dismissible [`Notification`] for a restricted Protocol: its headline,
+/// where the Protocol came from, Trust this Protocol and Trust a folder above it (or a link to
+/// the full / newest Brightfield when trust cannot lift the restriction).
+fn restricted_notification(restricted: &Restricted) -> Notification {
+    let mut note = Notification::new(
+        NotificationId::new(RESTRICTED_TRUST_BANNER),
+        Severity::Warning,
+        RESTRICTED_TITLE,
+    )
+    .body(restricted.said())
+    .dismissible(false);
+    if !restricted.offers_trust() {
+        let label = if restricted
+            .beyond
+            .as_ref()
+            .is_some_and(crate::beyond_edition::BeyondEdition::wants_newer)
+        {
+            "Get the newest Brightfield"
+        } else {
+            "Get the full edition"
+        };
+        return note.action(
+            NotificationAction::primary(TRUST_ACTION_EDITION_URL, label)
+                .hover_text(crate::edition::full_edition_url()),
+        );
+    }
+    note = note.action(
+        NotificationAction::primary(TRUST_ACTION_PROTOCOL, "Trust this Protocol")
+            .hover_text("Let its steps run, and its charts be worked with"),
+    );
+    if !restricted.folders_above().is_empty() {
+        note = note.action(NotificationAction::new(
+            TRUST_ACTION_FOLDER_MENU,
+            "Trust a folder above it",
+        ));
+    }
+    note
 }
 
 /// Where the title band drew the open Protocol's place on the last frame

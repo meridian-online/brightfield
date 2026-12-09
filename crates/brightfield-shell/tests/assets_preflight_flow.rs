@@ -631,7 +631,11 @@ fn cancelling_active_download_stops_transfer_and_leaves_protocol_unrun() {
         "the banner comes back"
     );
     assert!(
-        win.app.notifications().is_empty(),
+        win.app
+            .notifications()
+            .iter()
+            .all(|n| n.severity != meridian_egui::Severity::Error
+                && n.severity != meridian_egui::Severity::Warning),
         "a cancel is not an error: {:?}",
         win.notes()
     );

@@ -1483,6 +1483,14 @@ const UNCHECKED_MODALS: &[(&str, &str)] = &[
          no baseline of its own",
     ),
     (
+        "bf-overlay-sources-browser",
+        "the sources browser sheet, opened on ModalLayer's viewport-sized Sheet rung \
+         rather than the fixed default rung the overlay-case width check expects. \
+         Its four baselines (CSV and folder canvas, light and dark) live in \
+         sources_browser_view.rs; it floats on ModalLayer with the token scrim and \
+         card_frame",
+    ),
+    (
         "bf-overlay-organise-joins",
         "the organise sheet over a Protocol's joins, opened by `o`. It opens only \
          over a model pane of two tables or more, which only a folder opened and \

@@ -1151,3 +1151,103 @@ fn a_folder_made_on_a_worker_over_a_draft_still_opens_the_browser_on_its_joins()
     );
     assert_eq!(win.browser().canvas_folder(), Some(folder.as_path()));
 }
+
+#[test]
+fn sources_browser_modal_uses_sheet_rung_and_card_frame() {
+    use meridian_egui::MeridianUi as _;
+
+    // `sources_browser_view::frame` delegates directly to `meridian_egui::card_frame`.
+    for mode in [Mode::Light, Mode::Dark] {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 760.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| {
+            design::apply(ui.ctx(), mode);
+            let actual = view::frame(ui);
+            let expected = meridian_egui::card_frame(ui.style(), ui.tokens());
+            assert_eq!(
+                actual.fill, expected.fill,
+                "{mode:?}: fill matches card_frame"
+            );
+            assert_eq!(
+                actual.stroke, expected.stroke,
+                "{mode:?}: stroke matches card_frame"
+            );
+            assert_eq!(
+                actual.corner_radius, expected.corner_radius,
+                "{mode:?}: corner_radius matches card_frame"
+            );
+            assert_eq!(
+                actual.inner_margin, expected.inner_margin,
+                "{mode:?}: inner_margin matches card_frame"
+            );
+            assert_eq!(
+                actual.shadow, expected.shadow,
+                "{mode:?}: shadow matches card_frame"
+            );
+        });
+    }
+
+    // In MeridianApp, the sources browser renders through ModalLayer with ModalWidth::Sheet
+    // dimensions and closes when its scrim backdrop is clicked.
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    win.app
+        .make_new_protocol_in(&ctx, &scratch().join("protocols"));
+    win.settle();
+    assert_eq!(win.app.open_overlay(), Some("sources-browser"));
+    let drawn = win
+        .app
+        .sources_browser()
+        .expect("sources browser is open")
+        .drawn()
+        .sheet
+        .expect("sheet body drew inside ModalLayer");
+    let tokens = win.ctx.tokens();
+    let expected_w = meridian_egui::ModalWidth::Sheet.width_for(tokens, 1440.0);
+    let expected_h = meridian_egui::ModalWidth::sheet_height_for(tokens, 900.0);
+    // `drawn` is the inner body rect (ModalLayer applies modal_padding + 1px hairline each side).
+    let inset = 2.0 * (tokens.modal_padding + meridian_design::control::HAIRLINE);
+    assert!(
+        (drawn.width() - (expected_w - inset)).abs() <= 2.0,
+        "sheet width {} does not match ModalWidth::Sheet inner width {}",
+        drawn.width(),
+        expected_w - inset
+    );
+    assert!(
+        (drawn.height() - (expected_h - inset)).abs() <= 2.0,
+        "sheet height {} does not match ModalWidth::Sheet inner height {}",
+        drawn.height(),
+        expected_h - inset
+    );
+
+    // Clicking the backdrop outside the sheet closes it via ModalLayer::show's dismissed flag.
+    let backdrop = egui::pos2(8.0, 8.0);
+    assert!(!drawn.contains(backdrop));
+    win.run(vec![egui::Event::PointerMoved(backdrop)]);
+    win.run(vec![
+        egui::Event::PointerButton {
+            pos: backdrop,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: backdrop,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        None,
+        "clicking the ModalLayer backdrop closes the sources browser"
+    );
+}
