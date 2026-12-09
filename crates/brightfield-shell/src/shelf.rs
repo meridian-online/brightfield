@@ -115,12 +115,12 @@ use brightfield_render::scene::{
 use brightfield_spec::ast::{Mark, PlotNode, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
-    colour_domain, read_plot_scales_in, read_tick_format, resolve_axis_ends, resolve_axis_reverse,
-    resolve_axis_titles, resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
-    resolve_colour_scale_diverging, resolve_colour_scale_quantize, resolve_colour_scheme_name,
-    resolve_colour_steps, resolve_grid_lines, resolve_tick_counts, tick_count_target, AxisTitle,
-    ColourDomain, ScaleReading, ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS,
-    DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS, MAX_TICK_COUNT,
+    colour_domain, read_colour_scale, read_plot_scales_in, read_tick_format, resolve_axis_ends,
+    resolve_axis_reverse, resolve_axis_titles, resolve_colour_pivot, resolve_colour_range,
+    resolve_colour_reverse, resolve_colour_scale_diverging, resolve_colour_scale_quantize,
+    resolve_colour_scheme_name, resolve_colour_steps, resolve_grid_lines, resolve_tick_counts,
+    tick_count_target, AxisTitle, ColourDomain, ColourScaleReading, ScaleReading, ScaleType,
+    TickFormatReading, DEFAULT_COLOUR_STEPS, DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS, MAX_TICK_COUNT,
 };
 use brightfield_spec::layout::{read_domains_in, DomainReading};
 use brightfield_spec::number_format::NumberFormat;
@@ -1154,7 +1154,9 @@ const SCALE_UNBOUND: &str = "nothing is on colour, so there is no scale to set";
 const DOMAIN_UNBOUND: &str = "nothing is on colour, so there are no ends to set";
 
 /// Why the scale row leaves a scale the file writes that the shelf does not
-/// offer, such as `symlog` or a `$param`.
+/// offer, such as `log`, `quantile` or a `$param`. A word no renderer here
+/// draws, such as `symlog`, is left as written too, and the row warns by its
+/// [`SettingRow::drawn_instead`].
 const SCALE_THE_FILES: &str =
     "the file writes this scale itself, and the shelf leaves it as written";
 
@@ -1163,8 +1165,9 @@ const SCALE_THE_FILES: &str =
 const DOMAIN_THE_FILES: &str =
     "the file writes this domain itself, and the shelf leaves it as written";
 
-/// The reasons of a row the shelf leaves as the file writes it, which the chart
-/// draws: such a row is muted, and does not warn ([`SettingRow::warns`]).
+/// The reasons of a row the shelf leaves as the file writes it: such a row is
+/// muted, and warns only where the chart cannot draw the file's word
+/// ([`SettingRow::warns`]).
 const LEFT_AS_WRITTEN: [&str; 2] = [SCALE_THE_FILES, DOMAIN_THE_FILES];
 
 /// A colour key's value the file writes as a word the shelf neither offers nor
@@ -1615,7 +1618,8 @@ impl SettingRow {
     ///
     /// A row muted only because the shelf leaves the file's own word as written
     /// (`colorScale: log`, a `$param`) does not warn: the chart draws what the
-    /// file asks, and the shelf just does not offer that word.
+    /// file asks, and the shelf just does not offer that word. One whose word the
+    /// chart cannot draw (`colorScale: symlog`) warns by its `drawn_instead`.
     #[must_use]
     pub fn warns(&self) -> bool {
         self.drawn_instead.is_some()
@@ -2172,8 +2176,17 @@ fn colour_rows(
     } else {
         "linear"
     };
+    // A word the file writes that no renderer here draws, such as `symlog`,
+    // draws the linear ramp: the row keeps the file's word and warns.
+    let undrawn = bound
+        && files_scale.is_some()
+        && plot
+            .attributes
+            .get("colorScale")
+            .is_some_and(|value| read_colour_scale(value) == ColourScaleReading::Unknown);
     let scale = SettingRow {
         colour: Some(facts.clone()),
+        drawn_instead: undrawn.then_some("linear"),
         ..row(
             SCALE_ROW,
             scale_word.to_string(),
@@ -5498,7 +5511,7 @@ fn sentence_case(reason: &str) -> String {
 pub fn foot_sentence(row: &SettingRow) -> String {
     if let Some(drawn) = row.drawn_instead {
         return format!(
-            "The file sets {}, which brightfield cannot draw, so the axis draws {drawn}. {}",
+            "The file sets {}, which brightfield cannot draw, so the chart draws {drawn}. {}",
             row.value, row.says
         );
     }
