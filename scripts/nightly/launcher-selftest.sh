@@ -243,6 +243,13 @@ leftovers=$(find "$(dirname "$INSTALLED")" -maxdepth 1 -type f ! -name run.sh)
 if [ -z "$leftovers" ]; then pass "no temporary file is left beside the installed copy"
 else fail "left beside it: $leftovers"; fi
 
+echo "== stage two runs inside its own tree when called directly"
+: > "$STUB_LOG"
+bash "$ORIGIN/scripts/nightly/run.sh" --in-tree "$MAIN_SHA" >"$TMP/run.out" 2>&1; status=$?
+if [ "$status" -eq 0 ] && grep -qxF "args=+9.9.9 xtask nightly --sha $MAIN_SHA" "$STUB_LOG"; then
+  pass "direct --in-tree ran cargo from its tree"
+else fail "direct --in-tree exited $status: $(cat "$TMP/run.out"); stub saw: $(cat "$STUB_LOG")"; fi
+
 echo "== the worktree is removed, and the exit code passed on, when the build fails"
 : > "$STUB_LOG"
 reset_kata
