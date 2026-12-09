@@ -1988,6 +1988,7 @@ impl Boot {
         dir: &std::path::Path,
         runner: &crate::run::Runner,
     ) -> Result<OneSourceRead, String> {
+        let _reopening = crate::own_files::reopen_lock(dir);
         let reopened = crate::own_files::reopen_one_source(dir, runner)?;
         let opened = crate::data_file::open_one_table(&reopened.protocol)?;
         Self::of_one_source(opened, reopened.protocol, reopened.refused)
@@ -2916,6 +2917,10 @@ pub enum Leaving {
     },
     /// Closing the place of a draft that holds edits, which drops the draft.
     CloseDraft,
+    /// Taking a Protocol a worker finished opening over unsaved work made while it read: the
+    /// document it read lands as it would have had no work been made, the open's own telemetry
+    /// and extras with it.
+    Landed,
 }
 
 /// Whether a reading of the open Protocol's refusals may ask for the refused folders: an open
@@ -3061,6 +3066,20 @@ struct OpeningProtocol {
     then: AfterOpen,
     /// Where what the worker read, or the reason it could not, arrives.
     answer: std::sync::mpsc::Receiver<OpenRead>,
+    /// What arrived while a test held the landing ([`MeridianApp::hold_worker_opens`]).
+    arrived: Option<OpenRead>,
+}
+
+/// A worker's open that finished over unsaved work made while it read, waiting on the close
+/// question's answer ([`Leaving::Landed`]). It carries what the worker read, so agreeing takes
+/// it as the open would have been taken: an internal open stays internal, a Protocol just made
+/// lands as a first open, and nothing is read again.
+struct LandedOpen {
+    /// The path the open was asked for.
+    path: String,
+    telemetry: ProtocolOpenTelemetry,
+    then: AfterOpen,
+    opened: OpenRead,
 }
 
 /// The document of an own-files Protocol of one source, read and ready for the window to take
@@ -4447,6 +4466,12 @@ pub struct MeridianApp {
     /// [`MeridianApp::poll_opening`]. Cleared when another document arrives first
     /// ([`Self::documents_changed`]), so an open the analyst moved on from does not land.
     opening: Option<OpeningProtocol>,
+    /// A worker's open that landed over unsaved work, waiting on the close question
+    /// ([`Leaving::Landed`]), and dropped with the question or when another document arrives.
+    landed: Option<LandedOpen>,
+    /// Whether a worker's finished open waits to land until a test lets it
+    /// ([`Self::hold_worker_opens`]).
+    holding_opens: bool,
     /// Whether a saved Protocol's open, asked for in a frame, runs on a worker
     /// ([`Self::opening_protocols_on_a_worker`]).
     opens_on_a_worker: bool,
@@ -5350,6 +5375,8 @@ impl MeridianApp {
             door_help: None,
             fetching: None,
             opening: None,
+            landed: None,
+            holding_opens: false,
             opens_on_a_worker: false,
             shelf_pages_on_a_worker: false,
             running: Vec::new(),
@@ -5980,12 +6007,10 @@ impl MeridianApp {
         // those files for the life of the document that just arrived.
         self.fetching = None;
         // A Protocol opening on a worker is dropped the same way: its channel goes with it, and
-        // the document the worker builds is dropped on that thread.
-        if let Some(dropped) = self.opening.take() {
-            self.notifications
-                .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
-            self.forget_rest_of_open(&dropped.path);
-        }
+        // the document the worker builds is dropped on that thread. So is one that landed and
+        // waits on the close question: the window has moved on from the question it asked.
+        self.drop_opening();
+        self.drop_landed();
         // The statement form has no scrim, so an opener can be clicked while
         // it stands, and what was typed was read against the old file. The
         // form closes and its reads and counts go with it
@@ -7773,8 +7798,10 @@ impl MeridianApp {
     /// it is kept and lands over them, as it would have had it opened in the frame that asked.
     fn documents_changed_within(&mut self) {
         let opening = self.opening.take();
+        let landed = self.landed.take();
         self.documents_changed();
         self.opening = opening;
+        self.landed = landed;
     }
 
     /// Run a saved Protocol's open on a worker when a frame asks for it: from the door, the open
@@ -16159,6 +16186,16 @@ impl MeridianApp {
                     );
                     self.say_waiting_for_runs(ctx);
                 }
+                Leaving::Landed => {
+                    if let Some(landed) = self.landed.take() {
+                        self.forget_rest_of_open(&landed.path);
+                        self.say_not_opened(
+                            &crate::open_queue::OpenRequest::Path(PathBuf::from(landed.path)),
+                            "The window is closing once the run finishes. Open it again after.",
+                        );
+                    }
+                    self.say_waiting_for_runs(ctx);
+                }
             }
             return;
         }
@@ -16232,8 +16269,13 @@ impl MeridianApp {
     /// Drop what an archive's open would say of the files handed over with it, when `to` is that
     /// open and it is not going ahead.
     fn forget_rest_not_opened_for(&mut self, to: &Leaving) {
-        if let Leaving::Open(crate::open_queue::OpenRequest::Path(asked)) = to {
-            self.rest_not_opened.retain(|(dir, ..)| dir != asked);
+        match to {
+            Leaving::Open(crate::open_queue::OpenRequest::Path(asked)) => {
+                self.rest_not_opened.retain(|(dir, ..)| dir != asked);
+            }
+            // The document a worker read goes with the open, and what it would have said too.
+            Leaving::Landed => self.drop_landed(),
+            _ => {}
         }
     }
 
@@ -16263,6 +16305,7 @@ impl MeridianApp {
                     | Leaving::MoveAll { .. }
                     | Leaving::Make(_)
                     | Leaving::Reload
+                    | Leaving::Landed
             )
         {
             self.drop_the_draft();
@@ -16296,6 +16339,17 @@ impl MeridianApp {
             Leaving::CloseDraft => {
                 self.drop_the_draft();
                 self.close_the_draft_place(ctx);
+            }
+            Leaving::Landed => {
+                if let Some(LandedOpen {
+                    path,
+                    telemetry,
+                    then,
+                    opened,
+                }) = self.landed.take()
+                {
+                    self.land_opened(ctx, &path, telemetry, opened, then);
+                }
             }
         }
     }
@@ -19996,6 +20050,8 @@ impl MeridianApp {
             );
             return;
         }
+        // Made on this thread, as the last asked for: a worker's open still reading is dropped.
+        self.drop_opening();
         let read = Boot::make_protocol_of(&paths, &runner);
         self.land_made(ctx, &paths, read, runner);
     }
@@ -20955,7 +21011,7 @@ impl MeridianApp {
         if self.refuse_if_the_folder_is_gone(ctx) {
             return;
         }
-        if self.run_outstanding() {
+        if self.run_outstanding() || self.open_writing() {
             self.say_open_failed(
                 ctx,
                 &chosen,
@@ -21951,7 +22007,7 @@ impl MeridianApp {
             return;
         };
         let to = Move::Rename(name.to_string());
-        if self.run_outstanding() {
+        if self.run_outstanding() || self.open_writing() {
             self.say_not_moved(&to, DOOR_RENAME_UNDER_A_RUN.to_string());
             ctx.request_repaint();
             return;
@@ -22133,7 +22189,7 @@ impl MeridianApp {
         let Some(dir) = self.open_protocol_dir() else {
             return;
         };
-        if self.run_outstanding() {
+        if self.run_outstanding() || self.open_writing() {
             self.say_not_moved(
                 to,
                 "A run is writing into its folder. Try again once it finishes.".to_string(),
@@ -24587,9 +24643,15 @@ impl MeridianApp {
     /// `arc` clears what it left half downloaded.
     #[must_use]
     pub fn work_outstanding(&self) -> bool {
-        !self.running.is_empty()
-            || self.asset_preflight_outstanding()
-            || self.open_writers.iter().any(|w| !w.is_finished())
+        !self.running.is_empty() || self.asset_preflight_outstanding() || self.open_writing()
+    }
+
+    /// Whether a worker is still making a Protocol or running one through arc for an open,
+    /// whether or not the window still wants what it opens. Either writes into the Protocols
+    /// folder, so a rename, a move or a source added waits for it as it waits for a run.
+    #[must_use]
+    pub fn open_writing(&self) -> bool {
+        self.open_writers.iter().any(|w| !w.is_finished())
     }
 
     /// How far the run under way for the document open now has got, read from the live stream
@@ -25408,6 +25470,12 @@ impl MeridianApp {
         // be replaced with it, unasked and unkept. So a worker's open begins over saved work, and
         // unsaved work it lands over was made since ([`Self::poll_opening`]).
         let then = then.filter(|_| self.opens_on_a_worker && !self.carries_unsaved_mark());
+        // An open on this thread is the last asked for, so a worker's open still reading is
+        // dropped for it here, before it lands or fails: one that fails leaves its own banner
+        // standing, not the earlier open landing over it.
+        if then.is_none() {
+            self.drop_opening();
+        }
         // An own-files Protocol opens into the model pane over the model its folder holds, or, of
         // one source, on its table's grid and dashboard. Either runs its Protocol through arc
         // first, which reads every source file again.
@@ -25534,6 +25602,7 @@ impl MeridianApp {
             telemetry,
             then,
             answer,
+            arrived: None,
         });
         ctx.request_repaint();
         true
@@ -25543,24 +25612,30 @@ impl MeridianApp {
     /// [`MeridianApp::draw`] on each frame.
     ///
     /// Work made in the window while the open ran is not replaced unasked: a worker's open begins
-    /// over no unsaved work, and one that lands over some is taken again as an open asked for
-    /// now would be, through the close question, and a window closing once its runs land
+    /// over no unsaved work, and one that lands over some asks the close question, carrying what
+    /// it read to land once agreed ([`Leaving::Landed`]). A window closing once its runs land
     /// refuses it.
     fn poll_opening(&mut self, ctx: &egui::Context) {
-        let Some(opening) = self.opening.as_ref() else {
+        let Some(opening) = self.opening.as_mut() else {
             return;
         };
-        let opened = match opening.answer.try_recv() {
-            Ok(opened) => opened,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                OpenRead::Saved(Err("the open stopped before it finished".to_string()))
-            }
-        };
+        if opening.arrived.is_none() {
+            opening.arrived = match opening.answer.try_recv() {
+                Ok(opened) => Some(opened),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(OpenRead::Saved(Err(
+                    "the open stopped before it finished".to_string(),
+                ))),
+            };
+        }
+        if opening.arrived.is_none() || self.holding_opens {
+            return;
+        }
         let Some(OpeningProtocol {
             path,
             telemetry,
             then,
+            arrived: Some(opened),
             ..
         }) = self.opening.take()
         else {
@@ -25569,31 +25644,85 @@ impl MeridianApp {
         if opened.is_ok() && (self.close_after_runs || self.carries_unsaved_mark()) {
             self.notifications
                 .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
-            let how = match telemetry {
-                ProtocolOpenTelemetry::User(how) => how,
-                ProtocolOpenTelemetry::Internal => crate::telemetry::events::OpenHow::Finder,
-            };
-            // Asked for by its folder, as what was handed over with it is kept
-            // ([`Self::rest_not_opened`]), so an open the analyst turns down forgets that too.
-            let asked = match (
-                &opened,
-                crate::open_queue::route(std::path::Path::new(&path)),
-            ) {
-                // A Protocol made while it read is in the Protocols folder now, and is asked for
-                // by its folder, so agreeing opens it rather than making another.
-                (OpenRead::Made(_, Ok(MadeRead::OneTable(read, _)), _), _) => {
-                    read.protocol.dir.clone()
-                }
-                (OpenRead::Made(_, Ok(MadeRead::Model(protocol)), _), _) => protocol.dir.clone(),
-                (_, crate::open_queue::Route::Existing(dir)) => dir,
-                _ => PathBuf::from(path),
-            };
-            // Taken as a request made now is: asked about over the unsaved work, held behind a
-            // close question that is already up, refused while the window waits to close.
-            self.take_or_ask_how(ctx, crate::open_queue::OpenRequest::Path(asked), how);
+            // A close question already up for another way out is not replaced: the open is held
+            // behind it as a request, by its folder, as any open asked for then is, and read
+            // again once taken. An internal open is held as one.
+            if matches!(self.overlay, Some(Overlay::CloseQuestion(_))) {
+                let asked = match (
+                    &opened,
+                    crate::open_queue::route(std::path::Path::new(&path)),
+                ) {
+                    // A Protocol made while it read is in the Protocols folder now, and is asked
+                    // for by its folder, so taking it opens it rather than making another.
+                    (OpenRead::Made(_, Ok(MadeRead::OneTable(read, _)), _), _) => {
+                        read.protocol.dir.clone()
+                    }
+                    (OpenRead::Made(_, Ok(MadeRead::Model(protocol)), _), _) => {
+                        protocol.dir.clone()
+                    }
+                    (_, crate::open_queue::Route::Existing(dir)) => dir,
+                    _ => PathBuf::from(&path),
+                };
+                let how = match telemetry {
+                    ProtocolOpenTelemetry::User(how) => Some(how),
+                    ProtocolOpenTelemetry::Internal => None,
+                };
+                self.held_for_question
+                    .push((crate::open_queue::OpenRequest::Path(asked), how));
+                return;
+            }
+            // Otherwise the close question asks about the unsaved work, and agreeing takes what
+            // the worker read: refused while the window waits to close.
+            self.landed = Some(LandedOpen {
+                path,
+                telemetry,
+                then,
+                opened,
+            });
+            self.leave(ctx, Leaving::Landed);
             return;
         }
         self.land_opened(ctx, &path, telemetry, opened, then);
+    }
+
+    /// Drop the open running on a worker, if one is: its channel goes with it, and the document
+    /// the worker builds is dropped on that thread.
+    fn drop_opening(&mut self) {
+        if let Some(dropped) = self.opening.take() {
+            self.notifications
+                .dismiss(NotificationId::new(OPEN_PROTOCOL_BANNER));
+            self.forget_rest_of_open(&dropped.path);
+        }
+    }
+
+    /// Drop the worker's open waiting on the close question, if one is.
+    fn drop_landed(&mut self) {
+        if let Some(dropped) = self.landed.take() {
+            self.forget_rest_of_open(&dropped.path);
+        }
+    }
+
+    /// Hold each worker's open, once it has read, from landing until this is called again with
+    /// `false`: a test's way to put a frame, or work made in one, between an open's read and its
+    /// landing.
+    #[doc(hidden)]
+    pub fn hold_worker_opens(&mut self, hold: bool) {
+        self.holding_opens = hold;
+    }
+
+    /// Whether the open on a worker has finished reading and waits to land, held by
+    /// [`Self::hold_worker_opens`]. Read at the head of each frame.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn worker_open_read(&self) -> bool {
+        self.opening.as_ref().is_some_and(|o| o.arrived.is_some())
+    }
+
+    /// The path of a worker's open that landed over unsaved work and waits on the close
+    /// question, while one does.
+    #[must_use]
+    pub fn landed_open(&self) -> Option<&str> {
+        self.landed.as_ref().map(|landed| landed.path.as_str())
     }
 
     /// Land an open a worker was asked for, then do what its caller does after one.

@@ -758,18 +758,43 @@ pub fn database_locks(a: &Path, b: &Path) -> Vec<std::sync::MutexGuard<'static, 
     vec![database_lock(first), database_lock(second)]
 }
 
+/// Held by an open of the own-files Protocol in `dir` for the whole of it: its run through arc,
+/// then the profile of its tables and the grid copy, which read arc's database after the run
+/// lets [`protocol_database_lock`] go. An open dropped for another document runs on to the end
+/// on its worker, so a second open of the same Protocol asked for meanwhile waits here for the
+/// first to finish, rather than finding arc's database held by it and saying it could not open.
+/// A lock of its own, apart from the database's, which the run inside takes.
+pub fn reopen_lock(dir: &Path) -> std::sync::MutexGuard<'static, ()> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, &'static std::sync::Mutex<()>>>,
+    > = std::sync::OnceLock::new();
+    mutex_in(&LOCKS, dir)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The mutex for the database at `db`, made the first time it is asked for. One is kept per
 /// database for the life of the process, which is a handful in the app.
 fn lock_of(db: &Path) -> &'static std::sync::Mutex<()> {
     static LOCKS: std::sync::OnceLock<
         std::sync::Mutex<HashMap<PathBuf, &'static std::sync::Mutex<()>>>,
     > = std::sync::OnceLock::new();
-    let mut locks = LOCKS
+    mutex_in(&LOCKS, db)
+}
+
+/// The mutex `locks` keeps for `path`, made the first time it is asked for.
+fn mutex_in(
+    locks: &'static std::sync::OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, &'static std::sync::Mutex<()>>>,
+    >,
+    path: &Path,
+) -> &'static std::sync::Mutex<()> {
+    let mut locks = locks
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     locks
-        .entry(lock_key(db))
+        .entry(lock_key(path))
         .or_insert_with(|| Box::leak(Box::new(std::sync::Mutex::new(()))))
 }
 
@@ -1773,6 +1798,7 @@ pub fn listed() -> Vec<PathBuf> {
 /// source file it names is missing, a step cannot be written, the run fails for another reason,
 /// or the raw tables cannot be profiled.
 pub fn reopen(dir: &Path, runner: &Runner) -> Result<Reopened, String> {
+    let _reopening = reopen_lock(dir);
     let sources = read_sources(dir)?;
     sources_present(dir, &sources)?;
     let model_path = dir.join(MODEL_FILE);

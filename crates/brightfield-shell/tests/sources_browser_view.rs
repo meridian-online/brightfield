@@ -1096,3 +1096,58 @@ fn the_sources_browser_on_a_folders_canvas_light_baseline() {
 fn the_sources_browser_on_a_folders_canvas_dark_baseline() {
     canvas_baseline(Mode::Dark, "sources_browser_canvas_dark");
 }
+
+/// A folder whose Protocol a worker made while a draft was made over the table open before it
+/// asks about the draft, and agreeing opens the Protocol the worker made as its first open: the
+/// browser opens on the folder's proposed joins, as it does for the folder opened over no draft.
+#[test]
+fn a_folder_made_on_a_worker_over_a_draft_still_opens_the_browser_on_its_joins() {
+    let folder = retail(&input("proposed-over-draft"));
+    let csv = input("proposed-over-draft-table").join("over_draft_housing.csv");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/california_housing_sample.csv"),
+        &csv,
+    )
+    .expect("the housing sample copies");
+    let mut win = Window::new();
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.open_queue().push(OpenRequest::Path(csv));
+    win.until("the table opens", 120, |w| {
+        w.app.opening_protocol().is_none() && w.app.open_protocol_dir().is_some()
+    });
+
+    win.app.hold_worker_opens(true);
+    win.app.open_queue().push(OpenRequest::Path(folder.clone()));
+    win.until("the folder's Protocol is made", 120, |w| {
+        w.app.worker_open_read()
+    });
+    win.app
+        .chart_doc_mut()
+        .apply_grid_view(brightfield_engine::RowsView {
+            condition: Some("house_age = 28".to_string()),
+            order: None,
+        });
+    win.settle();
+    assert!(win.app.carries_unsaved_mark(), "the filter is a draft");
+    win.app.hold_worker_opens(false);
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "{}",
+        win.said()
+    );
+    let ctx = win.ctx.clone();
+    win.app.answer_close_question(
+        &ctx,
+        brightfield_shell::overlays::CloseAnswer::CloseWithoutSaving,
+    );
+    win.settle();
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("sources-browser"),
+        "the browser opens on the folder: {}",
+        win.said()
+    );
+    assert_eq!(win.browser().canvas_folder(), Some(folder.as_path()));
+}
