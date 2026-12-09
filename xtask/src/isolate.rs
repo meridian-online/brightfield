@@ -221,9 +221,9 @@ pub fn isolated_ci(
     Ok(command)
 }
 
-/// How [`run_teed`] ended: either the child exited on its own, or this process
-/// caught a stop signal (`SIGTERM`, `SIGINT`, `SIGHUP` or `SIGQUIT`) and
-/// stopped the child's process group.
+/// How [`run_teed_isolated`] ended: either the child exited on its own, or
+/// this process caught a stop signal (`SIGTERM`, `SIGINT`, `SIGHUP` or
+/// `SIGQUIT`) and stopped the child's process group.
 #[derive(Debug)]
 pub enum RunOutcome {
     Exited(ExitStatus),
@@ -281,21 +281,57 @@ impl Drop for GroupGuard {
     }
 }
 
+/// Run `command` in the inherited process group with its output and errors
+/// copied to the terminal and to `log`, and return how it exited. `first`
+/// heads the log, a line the caller has already said on the terminal, such as
+/// how many cores the run takes. Used by `cargo xtask nightly`, which runs
+/// under `launchd` so `launchd`'s own job-level process-group teardown still
+/// reaches the child's builds.
+pub fn run_teed(mut command: Command, log: &Path, first: &str) -> Result<ExitStatus, String> {
+    let mut file =
+        fs::File::create(log).map_err(|e| format!("cannot create {}: {e}", log.display()))?;
+    writeln!(file, "{first}").map_err(|e| format!("cannot write {}: {e}", log.display()))?;
+    let (mut reader, writer) = std::io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
+    let writer_copy = writer
+        .try_clone()
+        .map_err(|e| format!("cannot make a pipe: {e}"))?;
+    command
+        .stdin(Stdio::null())
+        .stdout(writer_copy)
+        .stderr(writer);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start the tree's `cargo xtask ci`: {e}"))?;
+    // The command holds the pipe's write ends; drop it so the read ends.
+    drop(command);
+    let mut terminal = std::io::stderr();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                let _ = terminal.write_all(&buffer[..n]);
+                let _ = file.write_all(&buffer[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    child
+        .wait()
+        .map_err(|e| format!("lost the tree's `cargo xtask ci`: {e}"))
+}
+
 /// Run `command` in its own process group with its output and errors copied to
 /// the terminal and to `log`, and return how it ended. `first` heads the log,
 /// a line the caller has already said on the terminal, such as how many cores
 /// the run takes. While the child runs, `SIGTERM`, `SIGINT`, `SIGHUP` and
-/// `SIGQUIT` stop the child's process group before returning
-/// [`RunOutcome::Stopped`].
-pub fn run_teed(command: Command, log: &Path, first: &str) -> Result<RunOutcome, String> {
-    run_teed_with_grace(command, log, first, STOP_GRACE)
-}
-
-fn run_teed_with_grace(
+/// `SIGQUIT` (unless ignored by the caller) stop the child's process group
+/// before returning [`RunOutcome::Stopped`].
+pub fn run_teed_isolated(
     mut command: Command,
     log: &Path,
     first: &str,
-    grace: Duration,
 ) -> Result<RunOutcome, String> {
     let mut file =
         fs::File::create(log).map_err(|e| format!("cannot create {}: {e}", log.display()))?;
@@ -321,7 +357,7 @@ fn run_teed_with_grace(
     // The command holds the pipe's write ends; drop it so the read ends once
     // the child and its descendants close them.
     drop(command);
-    let mut guard = GroupGuard::new(child, grace);
+    let mut guard = GroupGuard::new(child, STOP_GRACE);
 
     // Copy the pipe on its own thread so the main thread stays responsive to
     // stop signals even while the child is silent.
@@ -519,8 +555,8 @@ mod tests {
         let log = dir.join("run.log");
         let mut command = Command::new("sh");
         command.args(["-c", "echo from the run"]);
-        let outcome = run_teed(command, &log, "running at 18 cargo jobs and test threads").unwrap();
-        assert!(matches!(outcome, RunOutcome::Exited(status) if status.success()));
+        let status = run_teed(command, &log, "running at 18 cargo jobs and test threads").unwrap();
+        assert!(status.success());
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
             "running at 18 cargo jobs and test threads\nfrom the run\n"

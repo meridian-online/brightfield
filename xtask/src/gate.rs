@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use crate::flags::{self, MAIN_RED, NIGHTLY_MISSING};
 use crate::isolate::{
-    isolated_ci, run_teed, tree_beside_target, Lock, RunOutcome, Scratch, Unready,
+    isolated_ci, run_teed_isolated, tree_beside_target, Lock, RunOutcome, Scratch, Unready,
 };
 use crate::nightly_status::{self, is_missing, read_newest_verdict, Seen, VerdictState};
 use crate::runner::wall;
@@ -500,7 +500,7 @@ fn run_and_read(
     // A kept log from an earlier run of this head would read as this run's.
     let _ = fs::remove_file(paths.kept);
     let started = Instant::now();
-    let status = match run_teed(command, paths.log, &format!("cargo xtask gate: {chose}"))
+    let status = match run_teed_isolated(command, paths.log, &format!("cargo xtask gate: {chose}"))
         .map_err(fail(Stage::Start))?
     {
         RunOutcome::Exited(status) => status,

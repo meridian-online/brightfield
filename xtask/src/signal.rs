@@ -1,13 +1,18 @@
-//! Signal handling and process-group teardown for `cargo xtask gate` and
-//! `cargo xtask nightly`.
+//! Signal handling and process-group teardown for `cargo xtask gate`.
 //!
-//! A gate run spawns the tree's `cargo xtask ci` in its own process group
-//! (`process_group(0)`), so every child and grandchild (`cargo`, `rustc`,
-//! `cargo-nextest`, C/C++ compilers) shares that group. While the run is under
-//! way, [`StopGuard`] catches `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`, so
-//! the gate signals the whole group (first `SIGTERM`, then `SIGKILL` after a
-//! grace period if a process in the group still lives) and reaps its child
-//! before cleaning up, posting a failure status and releasing its lane.
+//! A pull-request gate run spawns the tree's `cargo xtask ci` in its own
+//! process group (`process_group(0)`), so every child and grandchild (`cargo`,
+//! `rustc`, `cargo-nextest`, C/C++ compilers) shares that group. While the run
+//! is under way, [`StopGuard`] catches `SIGTERM`, `SIGINT`, `SIGHUP` and
+//! `SIGQUIT` (unless the caller ignored the signal), so the gate signals the
+//! whole group (first `SIGTERM`, then `SIGKILL` after a grace period if a
+//! process in the group still lives) and reaps its child before cleaning up,
+//! posting a failure status and releasing its lane.
+//!
+//! `cargo xtask nightly` does not use this module: it runs under `launchd`
+//! through two shell stages in `scripts/nightly/run.sh`, and keeping its child
+//! in the inherited process group lets `launchd`'s own process-group teardown
+//! stop the build tree when the job is unloaded.
 
 use std::fmt;
 use std::time::Duration;
