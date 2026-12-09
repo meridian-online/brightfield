@@ -7,6 +7,7 @@
 #![cfg(unix)]
 
 use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,7 +28,20 @@ fn write_executable(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn wait_for_line(path: &Path, timeout: Duration) -> String {
+fn read_stderr(gate: &mut std::process::Child) -> String {
+    let mut text = String::new();
+    if let Some(mut stderr) = gate.stderr.take() {
+        let _ = stderr.read_to_string(&mut text);
+    }
+    text
+}
+
+/// Wait for the stand-in child to publish its PID/PGID line, failing
+/// immediately with the gate's stderr if the spawned gate exits early (for
+/// example when the Mac's screen is locked and `screen_lock::check_unlocked`
+/// refuses to start, preserving `CGSSessionScreenIsLocked = Yes` in the panic
+/// message for screen-lock classification).
+fn wait_for_ready(cleanup: &mut ProcessCleanup, path: &Path, timeout: Duration) -> String {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if let Ok(text) = fs::read_to_string(path) {
@@ -35,9 +49,29 @@ fn wait_for_line(path: &Path, timeout: Duration) -> String {
                 return text;
             }
         }
+        if let Some(gate) = cleanup.gate.as_mut() {
+            if let Ok(Some(status)) = gate.try_wait() {
+                let stderr = read_stderr(gate);
+                cleanup.gate = None;
+                panic!(
+                    "xtask gate exited early ({status}) before writing {}:\n{stderr}",
+                    path.display()
+                );
+            }
+        }
         std::thread::sleep(Duration::from_millis(25));
     }
-    panic!("timed out waiting for {}", path.display());
+    let stderr = if let Some(mut gate) = cleanup.gate.take() {
+        let _ = gate.kill();
+        let _ = gate.wait();
+        read_stderr(&mut gate)
+    } else {
+        String::new()
+    };
+    panic!(
+        "timed out waiting for {}; xtask gate stderr:\n{stderr}",
+        path.display()
+    );
 }
 
 fn pgid_of(pid: u32) -> u32 {
@@ -277,7 +311,7 @@ fn assert_signal_stops_gate_and_child_group(tag: &str, signal_flag: &str) {
     let gate_pid = cleanup.gate.as_ref().unwrap().id();
     let gate_pgid = pgid_of(gate_pid);
 
-    let line = wait_for_line(&harness.ready, Duration::from_secs(15));
+    let line = wait_for_ready(&mut cleanup, &harness.ready, Duration::from_secs(15));
     let nums: Vec<u32> = line
         .split_whitespace()
         .map(|part| part.parse().expect("numeric pid/pgid"))
@@ -438,7 +472,7 @@ fn ignored_sighup_is_preserved_while_sigterm_still_stops_the_group() {
     };
     let gate_pid = cleanup.gate.as_ref().unwrap().id();
 
-    let line = wait_for_line(&harness.ready, Duration::from_secs(15));
+    let line = wait_for_ready(&mut cleanup, &harness.ready, Duration::from_secs(15));
     let nums: Vec<u32> = line
         .split_whitespace()
         .map(|part| part.parse().expect("numeric pid/pgid"))
