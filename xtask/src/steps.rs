@@ -282,11 +282,6 @@ fn run_monitored_with(
             Ok(Some(status)) => {
                 return if status.success() {
                     Ok(())
-                } else if is_locked() {
-                    Err(format!(
-                        "`{shown}` exited with {status} while the Mac's screen was locked ({})",
-                        screen_lock::LOCKED_MARKER
-                    ))
                 } else {
                     Err(format!("`{shown}` exited with {status}"))
                 };
@@ -1881,7 +1876,7 @@ mod tests {
         assert!(err.contains("exited with"), "{err}");
         assert!(!screen_lock::reason_is_screen_locked(&err), "{err}");
 
-        let locked_err = run_monitored_with(
+        let not_tagged = run_monitored_with(
             Command::new("false"),
             "false",
             Duration::from_secs(5),
@@ -1891,9 +1886,10 @@ mod tests {
             || true,
         )
         .unwrap_err();
+        assert!(not_tagged.contains("exited with"), "{not_tagged}");
         assert!(
-            screen_lock::reason_is_screen_locked(&locked_err),
-            "{locked_err}"
+            !screen_lock::reason_is_screen_locked(&not_tagged),
+            "an immediate non-zero exit must not be downgraded to a screen-lock stop: {not_tagged}"
         );
     }
 

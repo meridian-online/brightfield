@@ -216,6 +216,37 @@ pub fn gate_failed_only_by_screen_lock(summary: Option<&Verdict>) -> bool {
             .all(|name| verdict.screen_locked_steps.contains(name))
 }
 
+/// Wait for the Mac's screen to unlock before `deadline`, polling every `poll`
+/// without holding a gate lane or build slot, as
+/// `nightly_waits_for_screen_unlock_before_deadline` and
+/// `nightly_stops_when_screen_stays_locked_past_deadline` check.
+fn wait_until_unlocked(
+    deadline: SystemTime,
+    poll: Duration,
+    mut check: impl FnMut() -> Result<(), String>,
+    say: impl Fn(&str),
+) -> Result<(), String> {
+    let mut announced = false;
+    loop {
+        match check() {
+            Ok(()) => return Ok(()),
+            Err(detail) => {
+                if SystemTime::now() >= deadline {
+                    return Err(detail);
+                }
+                if !announced {
+                    say("the Mac's screen is locked; waiting for unlock until 05:30 without holding a gate lane");
+                    announced = true;
+                }
+                let remaining = deadline
+                    .duration_since(SystemTime::now())
+                    .unwrap_or(Duration::ZERO);
+                std::thread::sleep(poll.min(remaining));
+            }
+        }
+    }
+}
+
 /// The `nightly-drift` status a run's summary gives: a failure when the drift
 /// step found the published data moved, a success when it passed, and `None`
 /// when the step neither passed nor failed. [`statuses_of`] leaves the step
@@ -285,12 +316,6 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     if let Err(code) = read_tree(&root, sha, |e| stopped(NightStage::Tree, e)) {
         return code;
     }
-    // A locked Mac screen hangs window tests rather than revealing a code
-    // fault; stop before taking a lane and raise `nightly-missing` instead of
-    // posting a false `nightly-gate` failure and `main-red`.
-    if let Err(e) = crate::screen_lock::check_unlocked("nightly") {
-        return stopped(NightStage::ScreenLocked, &e);
-    }
     let Some(home) = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
@@ -317,6 +342,17 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     });
     let sha7: String = sha.chars().take(7).collect();
     let deadline = SystemTime::now() + wait;
+    // Wait for the Mac's screen to unlock up to the same 05:30 deadline
+    // without holding a gate lane or build slot; if it is still locked past
+    // the deadline, stop with `nightly-missing` instead of posting `main-red`.
+    if let Err(e) = wait_until_unlocked(
+        deadline,
+        Duration::from_secs(30),
+        || crate::screen_lock::check_unlocked("nightly"),
+        say,
+    ) {
+        return stopped(NightStage::ScreenLocked, &e);
+    }
     let tickets = crate::share::slots_dir().map(|slots| crate::lanes::tickets_dir(&slots));
     let lane = match crate::lanes::take_ahead_of_gates(
         &crate::lanes::lanes_dir(&home),
@@ -997,5 +1033,39 @@ mod tests {
         assert!(asked.contains("--label nightly-missing"), "{asked}");
         assert!(!asked.contains("--label main-red"), "{asked}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nightly_waits_for_screen_unlock_before_deadline() {
+        let mut calls = 0usize;
+        let mut notes = std::cell::RefCell::new(Vec::new());
+        let res = wait_until_unlocked(
+            SystemTime::now() + Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err("nightly: locked (CGSSessionScreenIsLocked = Yes)".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+            |msg| notes.borrow_mut().push(msg.to_owned()),
+        );
+        assert_eq!(res, Ok(()));
+        assert_eq!(calls, 3);
+        assert_eq!(notes.get_mut().len(), 1);
+    }
+
+    #[test]
+    fn nightly_stops_when_screen_stays_locked_past_deadline() {
+        let res = wait_until_unlocked(
+            SystemTime::now() + Duration::from_millis(60),
+            Duration::from_millis(20),
+            || Err("nightly: locked (CGSSessionScreenIsLocked = Yes)".to_owned()),
+            |_| {},
+        );
+        let err = res.unwrap_err();
+        assert!(err.contains("CGSSessionScreenIsLocked = Yes"), "{err}");
     }
 }
