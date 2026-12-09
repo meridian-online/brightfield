@@ -504,6 +504,157 @@ fn agent_panels_steps_read_through_arc() {
 }
 
 #[test]
+fn agent_panels_refused_manifest_opens_panels_with_warning_banner() {
+    let (_held, _root) = isolate("agent_panels_refused_manifest_opens_panels_with_warning_banner");
+    let fixture = agent_protocol::ran_fixture("co2-per-capita");
+    trust::Store::current()
+        .trust(&fixture.dir)
+        .expect("trust co2-per-capita fixture");
+
+    let manifest_path = fixture.dir.join(arc::spec::MANIFEST_FILENAME);
+    let valid_manifest = std::fs::read_to_string(&manifest_path).expect("valid manifest reads");
+    let mut parsed: serde_yaml::Value =
+        serde_yaml::from_str(&valid_manifest).expect("manifest parses as YAML");
+    let steps = parsed
+        .get_mut("steps")
+        .and_then(serde_yaml::Value::as_sequence_mut)
+        .expect("manifest has steps");
+    assert!(steps.len() >= 2, "fixture must have at least two steps");
+    // Put clean_co2_per_capita ahead of raw_owid_co2 so arc refuses the step
+    // order while the existing database still lets the panels open.
+    steps.swap(0, 1);
+    let refused_manifest = format!(
+        "# reordered for refusal test\n{}",
+        serde_yaml::to_string(&parsed).expect("refused manifest serialises")
+    );
+    assert_ne!(
+        refused_manifest.len(),
+        valid_manifest.len(),
+        "different length guarantees FolderMark sees the restore"
+    );
+    std::fs::write(&manifest_path, &refused_manifest).expect("refused manifest writes");
+
+    let expected = arc::spec::read_protocol(
+        &fixture.dir,
+        &arc::spec::ReadOptions {
+            duckdb: run::reading_duckdb(),
+        },
+    )
+    .expect_err("reordered manifest must be refused by arc")
+    .to_string();
+
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(&fixture.dir);
+
+    let panels = win
+        .app
+        .panel_tiles()
+        .and_then(|tiles| tiles.panels())
+        .expect("panels must still open when arc refuses the manifest");
+    assert!(
+        !panels.tiles.is_empty(),
+        "opened panels must contain the fixture's tiles"
+    );
+    assert!(
+        spine_step_names(&win).is_empty(),
+        "refused manifest leaves the spine empty"
+    );
+    assert!(
+        win.error_banners().is_empty(),
+        "refusal on the agent-panels route is a warning, not an error: {:?}",
+        win.error_banners()
+    );
+    let warning = win
+        .app
+        .notifications()
+        .iter()
+        .find(|n| {
+            n.severity == Severity::Warning
+                && n.title == "Could not read arcform.yaml"
+                && n.body.as_deref() == Some(expected.as_str())
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a warning banner carrying arc's refusal ({expected:?}), got: {:?}",
+                win.all_banners()
+            )
+        });
+    assert!(
+        !warning.body.as_deref().unwrap_or("").contains(OFFLINE_VAR),
+        "refusal must never name {OFFLINE_VAR}: {:?}",
+        warning.body
+    );
+
+    // Subsequent repaints must not clear the warning banner.
+    win.settle();
+    assert!(
+        win.app.notifications().iter().any(|n| {
+            n.severity == Severity::Warning
+                && n.title == "Could not read arcform.yaml"
+                && n.body.as_deref() == Some(expected.as_str())
+        }),
+        "warning banner must stay up across repaints: {:?}",
+        win.all_banners()
+    );
+
+    // Direct boot (MeridianApp::assemble) also raises the warning banner.
+    let booted = MeridianApp::headless(
+        Boot::open(
+            &manifest_path.to_string_lossy(),
+            brightfield_protocol::Flow::Vertical,
+            None,
+        )
+        .expect("Boot::open opens panels even when arc refuses the manifest"),
+        Mode::Light,
+    );
+    assert!(
+        booted
+            .panel_tiles()
+            .and_then(|tiles| tiles.panels())
+            .is_some(),
+        "direct boot must keep panels open"
+    );
+    assert!(
+        booted.notifications().iter().any(|n| {
+            n.severity == Severity::Warning
+                && n.title == "Could not read arcform.yaml"
+                && n.body.as_deref() == Some(expected.as_str())
+        }),
+        "direct boot must raise the warning banner"
+    );
+
+    // Fixing the manifest and reloading panels (refresh_agent_protocol)
+    // dismisses the warning banner and restores the spine.
+    assert!(win.app.open_panel_with_grid(0), "panel tile opens");
+    win.settle();
+    std::fs::write(&manifest_path, &valid_manifest).expect("valid manifest restores");
+    assert!(
+        win.app.back_to_panel_tiles(),
+        "returning to tiles starts a reload"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while win.app.panel_tiles_reloading() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "panel reload never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        win.run();
+    }
+    win.settle();
+    assert!(
+        win.app.notifications().is_empty(),
+        "reloading a valid manifest must dismiss the warning banner: {:?}",
+        win.all_banners()
+    );
+    assert!(
+        !spine_step_names(&win).is_empty(),
+        "restored manifest must repopulate the spine"
+    );
+}
+
+#[test]
 fn a_missing_model_file_reports_a_degrade() {
     let (_held, _root) = isolate("missing_model_degrade");
     let dir = hand_written::fixture("several_statements");

@@ -1008,7 +1008,10 @@ fn fetch_urls_in(dir: &std::path::Path) -> Vec<String> {
 
 /// The Protocol in `dir` as its rails read it: its steps and the tables they
 /// make, read through arc ([`crate::protocol::load_protocol_through_arc`]),
-/// with its newest run record adopted so its steps read as run.
+/// with its newest run record adopted so its steps read as run. When arc
+/// refuses the manifest, returns empty steps carrying arc's refusal in
+/// [`ProtocolInputs::reading_refused`] so the window raises a warning banner
+/// while keeping the panels open.
 fn agent_protocol_inputs(dir: &std::path::Path) -> ProtocolInputs {
     let duckdb = crate::run::reading_duckdb();
     crate::protocol::load_protocol_through_arc(dir, duckdb.as_deref()).unwrap_or_else(|e| {
@@ -1016,7 +1019,9 @@ fn agent_protocol_inputs(dir: &std::path::Path) -> ProtocolInputs {
             "{}: the Protocol's steps could not be laid out: {e}",
             dir.join(arc::spec::MANIFEST_FILENAME).display()
         );
-        ProtocolInputs::empty()
+        let mut inputs = ProtocolInputs::empty();
+        inputs.reading_refused = Some(e);
+        inputs
     })
 }
 
@@ -5626,6 +5631,7 @@ impl MeridianApp {
         // runs on a later document swap.
         app.apply_rail_defaults();
         app.say_folder_refused();
+        app.say_reading_refused();
         app.say_refused(Ask::Now);
         // Say what this document's load found, before its first frame. A
         // diagnostic that waits for the user to go looking is a diagnostic
@@ -6025,6 +6031,7 @@ impl MeridianApp {
         // step to summarise.
         self.apply_rail_defaults();
         self.say_folder_refused();
+        self.say_reading_refused();
         self.say_refused(Ask::Now);
     }
 
@@ -6045,6 +6052,25 @@ impl MeridianApp {
                         "The steps saved beside this file could not be read",
                     )
                     .body(format!("{why}. Only the file's load is shown.")),
+                );
+            }
+            None => {
+                self.notifications.dismiss(banner);
+            }
+        }
+    }
+
+    /// Raise a warning banner carrying arc's refusal when reading the
+    /// manifest was refused on the agent-panels route, or dismiss it when the
+    /// manifest read cleanly (see [`ProtocolInputs::reading_refused`]). Called
+    /// wherever a Protocol document is taken on or refreshed.
+    fn say_reading_refused(&mut self) {
+        let banner = NotificationId::new("protocol-reading-refused");
+        match self.protocol.doc.model.reading_refused() {
+            Some(why) => {
+                self.notifications.raise(
+                    Notification::new(banner, Severity::Warning, "Could not read arcform.yaml")
+                        .body(why.to_string()),
                 );
             }
             None => {
@@ -15912,6 +15938,7 @@ impl MeridianApp {
                     self.apply_rail_defaults();
                 }
                 self.say_folder_refused();
+                self.say_reading_refused();
                 self.say_refused(Ask::Not);
                 self.wire_chart_columns();
             }
@@ -23183,6 +23210,7 @@ impl MeridianApp {
                 }
                 self.apply_rail_defaults();
                 self.say_folder_refused();
+                self.say_reading_refused();
                 self.say_refused(Ask::Not);
                 self.wire_chart_columns();
             }
@@ -24098,6 +24126,7 @@ impl MeridianApp {
         let previous_log = self.protocol.doc.model.run_log().map(str::to_owned);
         let previous_unrecorded = self.protocol.doc.model.last_run_unrecorded();
         self.protocol.doc.open(agent_protocol_inputs(&dir));
+        self.say_reading_refused();
         let same_run =
             self.protocol.doc.model.run().map(|r| r.run_id.as_str()) == previous_run_id.as_deref();
         if same_run {
@@ -24859,6 +24888,7 @@ impl MeridianApp {
                 self.hold_moved_node(true);
                 self.read_run_table_again();
                 self.say_folder_refused();
+                self.say_reading_refused();
                 self.say_refused(Ask::Now);
                 self.wire_chart_columns();
             }
