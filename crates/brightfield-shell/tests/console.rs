@@ -154,6 +154,7 @@ fn problems_lists_the_failed_steps_of_the_last_run_with_their_messages() {
         [protocol::Problem {
             step: "tally".to_owned(),
             message: "not materialised: step tally failed".to_owned(),
+            check: None,
         }]
     );
     win.choose("open-run-quality");

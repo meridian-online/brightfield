@@ -51,7 +51,7 @@ Check these recurring Brightfield failure modes before committing:
 
 `docs/ribbon.md` says what the ribbon's tabs list, how a command reads against the window, and how a greyed command or its refused key says why; read it before changing the ribbon or a Global key handler's refusal.
 
-`docs/inspector.md` says what the right rail's sections are and when each opens, how an operator step's values are drawn in the Step section and why arc works them out, and the rail's key; read it before changing what the rail draws, which section opens when, or how a step's values are asked for or drawn.
+`docs/inspector.md` says what the right rail's sections are and when each opens, how an operator step's values are drawn in the Step section and why arc works them out, the rail's key, and what a table's checks and measures show and which earlier run a measure is compared with; read it before changing what the rail draws, which section opens when, how a step's values are asked for or drawn, or how a run's checks and measures are shown.
 
 `docs/open-places.md` says what a place above the spine is, when one is added or closed, and its keys; read it before changing the navigator's place list.
 

@@ -2981,6 +2981,89 @@ impl RowSource for PreviewRows<'_> {
 }
 
 // ---------------------------------------------------------------------------
+// A check's failing rows — the grid over the rows a run recorded.
+// ---------------------------------------------------------------------------
+
+/// The rows a check's query returned, as the run record keeps them (at most
+/// 20, each cell text cut to 200 characters, `None` for SQL `NULL`), as a
+/// [`RowSource`]: the grid's own table over a page held in memory, so the
+/// analyst reads what was wrong without writing a query.
+pub struct SampleRows {
+    columns: Vec<GridColumn>,
+    rows: Vec<Vec<CellText>>,
+}
+
+impl SampleRows {
+    /// The sample `rows` under the column names `columns`.
+    #[must_use]
+    pub fn new(columns: &[String], rows: &[Vec<Option<String>>]) -> Self {
+        Self {
+            columns: columns
+                .iter()
+                .map(|name| GridColumn {
+                    name: name.clone(),
+                    numeric: false,
+                    unit: None,
+                })
+                .collect(),
+            rows: rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| {
+                            cell.as_ref()
+                                .map_or_else(|| CellText::muted("NULL"), CellText::primary)
+                        })
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+}
+
+impl RowSource for SampleRows {
+    fn prepare(&mut self, _visible: Range<u64>) {}
+
+    fn total_rows(&self) -> u64 {
+        self.rows.len() as u64
+    }
+
+    fn columns(&self) -> &[GridColumn] {
+        &self.columns
+    }
+
+    fn cell_text(&self, row: u64, col: usize) -> Option<CellText> {
+        self.rows.get(usize::try_from(row).ok()?)?.get(col).cloned()
+    }
+}
+
+/// Draw `source` in a band exactly as tall as its header and rows, so a short
+/// sample sits inside a scrolling section rather than taking the rest of it.
+pub fn show_sample(
+    ui: &mut egui::Ui,
+    salt: &str,
+    mode: Mode,
+    source: &mut SampleRows,
+) -> TableDrawn {
+    let row = control::binding(spacing::ROW_DENSE).row;
+    #[allow(clippy::cast_precision_loss)]
+    let height = row * (source.total_rows() as f32 + 1.0) + spacing::SPACE_4;
+    let width = ui.available_width();
+    ui.allocate_ui(egui::vec2(width, height), |ui| {
+        ui.set_min_height(height);
+        show_table(
+            ui,
+            salt,
+            mode,
+            source,
+            ColumnWidths::Natural,
+            HeaderStyle::Plain,
+        )
+    })
+    .inner
+}
+
+// ---------------------------------------------------------------------------
 // The Steps-sheet source — the same chrome over the in-memory sheet.
 // ---------------------------------------------------------------------------
 

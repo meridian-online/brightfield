@@ -109,6 +109,33 @@ pub struct Run {
     pub finished_at: Option<String>,
     /// Overall outcome.
     pub outcome: Outcome,
+    /// How the run's checks fared. A record written before arc ran checks
+    /// reads with every count zero.
+    #[serde(default)]
+    pub checks: ChecksSummary,
+}
+
+/// How many of a run's checks passed, warned and failed, as arc counts them:
+/// a check whose query did not run counts as failed whatever its severity.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct ChecksSummary {
+    /// Checks whose query returned no rows.
+    #[serde(default)]
+    pub passed: u32,
+    /// `warn` checks whose query returned rows.
+    #[serde(default)]
+    pub warned: u32,
+    /// `error` checks whose query returned rows, and checks that did not run.
+    #[serde(default)]
+    pub failed: u32,
+}
+
+impl ChecksSummary {
+    /// The number of checks the run recorded.
+    #[must_use]
+    pub const fn total(self) -> u32 {
+        self.passed + self.warned + self.failed
+    }
 }
 
 /// Identity of the protocol (pipeline definition) that produced the run.
@@ -218,6 +245,12 @@ pub enum StepKind {
     Command,
     /// A lifecycle hook.
     Hook,
+    /// A check: one query that returns the rows that are wrong, and passes
+    /// when it returns none. Its entry carries a [`CheckSection`].
+    Check,
+    /// A measure: one query that returns one row of named numbers. Its entry
+    /// carries a [`MeasureSection`].
+    Measure,
     /// A variant not known to this reader.
     #[serde(other)]
     Unknown,
@@ -283,6 +316,14 @@ pub struct Step {
     /// Narrative annotations for the step-detail panel (deferred → `null`).
     #[serde(default)]
     pub narrative: Option<Narrative>,
+    /// What a check step found. Absent on every other step, and on a check
+    /// the run never reached.
+    #[serde(default)]
+    pub check: Option<CheckSection>,
+    /// What the step measured: a measure step's columns, and each table a
+    /// step produced (`table:<t>.row_count`, `table:<t>.bytes`).
+    #[serde(default)]
+    pub measure: Option<MeasureSection>,
 }
 
 impl Step {
@@ -300,6 +341,91 @@ impl Step {
             .as_ref()
             .and_then(|n| n.label.clone())
             .unwrap_or_else(|| self.name.clone())
+    }
+}
+
+/// What a check step found, in the names OpenLineage's data-quality
+/// assertions use (`name`, `success`, `severity`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CheckSection {
+    /// The check's step name.
+    pub name: String,
+    /// One line on what would go wrong in published data without the check.
+    #[serde(default)]
+    pub risk: String,
+    /// `"error"` (a failure stops the run) or `"warn"` (the run carries on).
+    #[serde(default)]
+    pub severity: String,
+    /// `true` when the query returned no rows.
+    pub success: bool,
+    /// How many rows the query returned.
+    #[serde(default)]
+    pub rows_returned: u64,
+    /// The first rows the query returned, at most 20, each cell as text
+    /// (`None` for SQL `NULL`) cut to 200 characters.
+    #[serde(default)]
+    pub sample: Vec<Vec<Option<String>>>,
+    /// The query's column names, in order.
+    #[serde(default)]
+    pub sample_columns: Vec<String>,
+    /// DuckDB's message when the query did not run; absent when it ran.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// What a step measured, each name with its number (`None` for SQL `NULL`),
+/// in the order the record lists them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MeasureSection {
+    /// `(name, value)` pairs: a measure step's `<step>.<column>` names in
+    /// query order, then each produced table's built-in measures.
+    pub values: Vec<(String, Option<f64>)>,
+}
+
+/// arc refuses an infinity or NaN before it records a measure, so every value
+/// read here equals itself and the section's equality is total.
+impl Eq for MeasureSection {}
+
+impl<'de> Deserialize<'de> for MeasureSection {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        /// The record's `{"values": {...}}` shape; the map keeps its order.
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(default)]
+            values: OrderedValues,
+        }
+        Ok(Self {
+            values: Raw::deserialize(de)?.values.0,
+        })
+    }
+}
+
+/// A JSON object of numbers read into a list in the order it was written:
+/// serde_json's own map sorts its keys, and a measure step's columns read in
+/// query order.
+#[derive(Default)]
+struct OrderedValues(Vec<(String, Option<f64>)>);
+
+impl<'de> Deserialize<'de> for OrderedValues {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = OrderedValues;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of measure names to numbers or null")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<OrderedValues, A::Error> {
+                let mut values = Vec::new();
+                while let Some((name, value)) = map.next_entry::<String, Option<f64>>()? {
+                    values.push((name, value));
+                }
+                Ok(OrderedValues(values))
+            }
+        }
+        de.deserialize_map(Visit)
     }
 }
 

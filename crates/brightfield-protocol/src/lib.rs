@@ -32,6 +32,7 @@ pub mod chain;
 pub mod chart_file;
 pub mod chart_history;
 pub mod chart_text;
+pub mod checks;
 pub mod collapse;
 pub mod contract;
 pub mod contract_graph;

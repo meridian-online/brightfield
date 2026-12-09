@@ -23,7 +23,7 @@ pub struct StepRow {
     pub name: String,
     /// Human label — narrative label when present, else the name.
     pub label: String,
-    /// Kind column: `sql` / `op` / `command` / `hook` / `?`.
+    /// Kind column: `sql` / `op` / `command` / `hook` / `check` / `measure` / `?`.
     pub kind: &'static str,
     /// Detail column: the op name, or the SQL model path.
     pub detail: String,
@@ -154,6 +154,8 @@ fn step_kind_label(kind: crate::contract::StepKind) -> &'static str {
         StepKind::Op => "op",
         StepKind::Command => "command",
         StepKind::Hook => "hook",
+        StepKind::Check => "check",
+        StepKind::Measure => "measure",
         StepKind::Unknown => "?",
     }
 }

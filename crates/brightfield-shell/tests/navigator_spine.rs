@@ -765,6 +765,9 @@ fn housing_with_a_timed_load(status: SeamStatus) -> Boot {
             gate: false,
             start_ms: Some(0),
             duration_ms: Some(2_300),
+            reads: std::collections::BTreeSet::new(),
+            check: None,
+            measure: None,
         },
     );
     boot

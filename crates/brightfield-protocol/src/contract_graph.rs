@@ -37,7 +37,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
-    Asset, Contract, ContractAssetKind, Outcome, SkipReason, Step, StepKind, StepState,
+    Asset, CheckSection, ChecksSummary, Contract, ContractAssetKind, MeasureSection, Outcome,
+    SkipReason, Step, StepKind, StepState,
 };
 use crate::graph::{
     AssetGraph, AssetId, AssetKind, AssetNode, Edge, Seam, SeamKind, StepId, EXPORT_OP, GATE_OP,
@@ -60,6 +61,12 @@ pub struct RunView {
     /// `true` once the run is complete — the contract carries a `finished_at`,
     /// or the live stream folded a `run_complete` event.
     pub complete: bool,
+    /// The run's parameters, each key with its value's JSON text, sorted by
+    /// key: what [`crate::checks::previous_measures`] compares to find an
+    /// earlier run of the same parameters.
+    pub params: Vec<(String, String)>,
+    /// How the run's checks fared, as the record counts them.
+    pub checks: ChecksSummary,
 }
 
 /// The execution-status channel a seam renders — the per-step run
@@ -110,6 +117,16 @@ pub struct StepView {
     /// How long the step took, in milliseconds, as the record measured it.
     /// `None` for a step that did not run.
     pub duration_ms: Option<u64>,
+    /// The assets the step read, as the record's `consumed_by` lists them. A
+    /// check or measure step makes nothing, so these are how the window
+    /// finds the table it checks or measures.
+    pub reads: BTreeSet<AssetId>,
+    /// What a check step found; `None` for any other step and for a check the
+    /// run never reached.
+    pub check: Option<CheckSection>,
+    /// What the step measured: a measure step's columns, and the built-in
+    /// `table:<t>.row_count` and `table:<t>.bytes` of each table it made.
+    pub measure: Option<MeasureSection>,
 }
 
 /// A recorded number of seconds as whole milliseconds: `None` for a missing,
@@ -284,8 +301,28 @@ fn seam_kind(step: &Step) -> SeamKind {
                 .unwrap_or_else(|| step.name.clone()),
         },
         StepKind::Command => SeamKind::Command,
-        StepKind::Hook | StepKind::Unknown => SeamKind::Opaque,
+        StepKind::Hook | StepKind::Check | StepKind::Measure | StepKind::Unknown => {
+            SeamKind::Opaque
+        }
     }
+}
+
+/// A run's parameters as sorted `(key, JSON text of the value)` pairs. A
+/// parameter with no key is left out, since nothing could match it.
+fn run_params(params: &[crate::contract::Param]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = params
+        .iter()
+        .filter_map(|p| {
+            let key = p.key.clone()?;
+            let value = p
+                .value
+                .as_ref()
+                .map_or_else(|| "null".to_string(), ToString::to_string);
+            Some((key, value))
+        })
+        .collect();
+    pairs.sort();
+    pairs
 }
 
 /// A relation is **Internal** when it is produced then read only inside its own
@@ -643,6 +680,14 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
                     gate: step.op_name() == Some(GATE_OP),
                     start_ms: millis(step.start_sec),
                     duration_ms: millis(step.duration_sec),
+                    reads: contract
+                        .assets
+                        .iter()
+                        .filter(|a| a.consumed_by.contains(&step.name))
+                        .map(|a| id_of[a.id.as_str()].clone())
+                        .collect(),
+                    check: step.check.clone(),
+                    measure: step.measure.clone(),
                 },
             )
         })
@@ -664,6 +709,8 @@ pub fn build_contract_view(contract: &Contract) -> ContractView {
         started_at: contract.run.started_at.clone(),
         finished_at: contract.run.finished_at.clone(),
         complete: contract.run.finished_at.is_some(),
+        params: run_params(&contract.run.params),
+        checks: contract.run.checks,
     };
 
     ContractView {

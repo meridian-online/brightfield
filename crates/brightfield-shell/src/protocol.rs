@@ -46,8 +46,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use brightfield_protocol::checks::CheckOutcome;
 use brightfield_protocol::contract::Outcome;
-use brightfield_protocol::contract::{SkipReason, StepState};
+use brightfield_protocol::contract::{CheckSection, SkipReason, StepKind, StepState};
 use brightfield_protocol::contract_graph::{AssetMeta, RunView, SeamStatus, StepView};
 use brightfield_protocol::graph::{AssetGraph, AssetId, AssetKind, SeamKind, StepId};
 use brightfield_protocol::layout::{Flow, Layout, LayoutConfig, Rect};
@@ -136,6 +137,11 @@ pub struct ProtocolInputs {
     /// open, a reload or a model save shows, which [`crate::run::mark_preview`] marked, rather
     /// than a run the analyst asked for.
     pub run_is_preview: bool,
+    /// Each measure's value in the run [`Self::run`] is compared with: the
+    /// newest earlier successful run of the same parameters that recorded it
+    /// ([`brightfield_protocol::checks::previous_measures`]). Empty with no
+    /// run, or when no earlier record is to hand.
+    pub previous_measures: BTreeMap<String, Option<f64>>,
     /// The S-sheet rows in run order.
     pub sheet_rows: Vec<StepRow>,
     /// The columns of the one table this Protocol produces, in the table's own
@@ -223,6 +229,7 @@ impl ProtocolInputs {
             steps: BTreeMap::new(),
             run: None,
             run_is_preview: false,
+            previous_measures: BTreeMap::new(),
             sheet_rows: Vec::new(),
             columns: Vec::new(),
             tiles: Vec::new(),
@@ -343,6 +350,10 @@ impl ProtocolInputs {
         for view in crate::run::records_newest_first(dir, protocol) {
             if self.adopt_run(&view) {
                 self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
+                self.previous_measures = brightfield_protocol::checks::previous_measures(
+                    &view,
+                    crate::run::records_newest_first(dir, protocol),
+                );
                 return;
             }
         }
@@ -407,6 +418,7 @@ impl ProtocolInputs {
         self.steps.clone_from(&view.steps);
         self.run = Some(view.run.clone());
         self.run_is_preview = false;
+        self.previous_measures = BTreeMap::new();
         self.edits = EditOverlay::default();
         // The record's sheet lists the steps it ran; a typed step keeps the
         // declaration's row after them, as the spine keeps it at the foot.
@@ -814,6 +826,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         steps: view.steps.clone(),
         run: Some(view.run.clone()),
         run_is_preview: false,
+        previous_measures: BTreeMap::new(),
         // From the view, not synthesised from the seams: `StepsSheet::from_view`
         // carries the status and live columns a run recorded, where the manifest
         // path's `synth_sheet_rows` leaves both at their unrun default.
@@ -932,6 +945,7 @@ fn inputs_from_graph(
         // loud before the click.
         run: None,
         run_is_preview: false,
+        previous_measures: BTreeMap::new(),
         sheet_rows,
         // A manifest declares relations, not columns: nothing here profiled a
         // table, so the outline lists assets alone. The data-file path fills
@@ -1803,6 +1817,8 @@ pub struct ProtocolModel {
     run: Option<RunView>,
     /// Whether `run` is a preview — see [`ProtocolInputs::run_is_preview`].
     run_is_preview: bool,
+    /// [`ProtocolInputs::previous_measures`], kept as the run is.
+    previous_measures: BTreeMap<String, Option<f64>>,
     /// Each step's line as it finished on the live stream; see
     /// [`ProtocolModel::push_step_line`].
     step_lines: Vec<String>,
@@ -2018,6 +2034,7 @@ impl ProtocolModel {
             steps: inputs.steps,
             run: inputs.run,
             run_is_preview: inputs.run_is_preview,
+            previous_measures: inputs.previous_measures,
             step_lines: Vec::new(),
             run_log: None,
             run_log_unrecorded: false,
@@ -2487,6 +2504,10 @@ impl ProtocolModel {
         self.steps.clone_from(&view.steps);
         self.edits = EditOverlay::default();
         self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
+        self.previous_measures = brightfield_protocol::checks::previous_measures(
+            &view,
+            crate::run::records_newest_first(dir, &self.protocol),
+        );
         self.run = Some(view.run.clone());
         let waiting: Vec<StepRow> = self
             .sheet
@@ -2664,10 +2685,18 @@ impl ProtocolModel {
         if self.run.is_none() || self.last_run_unrecorded() {
             return Vec::new();
         }
+        // A warn check leaves its step succeeded, and is still something the
+        // analyst should read.
         let mut failed: Vec<&StepView> = self
             .steps
             .values()
-            .filter(|step| step.state == StepState::Failed)
+            .filter(|step| {
+                step.state == StepState::Failed
+                    || step
+                        .check
+                        .as_ref()
+                        .is_some_and(|c| CheckOutcome::of(c).flagged())
+            })
             .collect();
         failed.sort_by_key(|step| {
             self.graph_full
@@ -2685,6 +2714,13 @@ impl ProtocolModel {
                     .filter(|node| node.step.as_ref() == Some(&step.name))
                     .filter_map(|node| node.issue.as_deref())
                     .collect();
+                if let Some(check) = &step.check {
+                    return Problem {
+                        step: step.label.clone(),
+                        message: check_message(check),
+                        check: Some(check.clone()),
+                    };
+                }
                 Problem {
                     step: step.label.clone(),
                     message: if issues.is_empty() {
@@ -2692,6 +2728,7 @@ impl ProtocolModel {
                     } else {
                         issues.join("; ")
                     },
+                    check: None,
                 }
             })
             .collect()
@@ -3091,9 +3128,16 @@ impl ProtocolModel {
             .values()
             .filter(|n| n.step.as_ref() == Some(step) && n.kind.is_tabular())
             .count();
+        // A check or measure is read from its manifest as SQL; the record
+        // says which it is.
+        let kind_word = match self.steps.get(step).map(|s| s.kind) {
+            Some(StepKind::Check) => "check",
+            Some(StepKind::Measure) => "measure",
+            _ => seam_kind_word(graph, step),
+        };
         let mut step_row = SpineRow::plain(
             step.clone(),
-            format!("{} \u{b7} {word}", seam_kind_word(graph, step)),
+            format!("{kind_word} \u{b7} {word}"),
             0,
             marker,
             SpineRole::Step,
@@ -3119,8 +3163,18 @@ impl ProtocolModel {
         }
         // A step made from typed SQL says so where a step that ran says
         // what it made, since its mark alone reads as any step not run.
+        // A check makes no table, so it says how it fared, and a measure how
+        // many numbers it took.
+        let recorded = self.steps.get(step);
         step_row.output = if typed.is_some() {
             Some(NOT_RECORDED.to_string())
+        } else if let Some(check) = recorded.and_then(|s| s.check.as_ref()) {
+            Some(brightfield_protocol::checks::outcome_line(check))
+        } else if let Some(measure) = recorded
+            .filter(|s| s.kind == StepKind::Measure)
+            .and_then(|s| s.measure.as_ref())
+        {
+            Some(counted(measure.values.len(), "measure"))
         } else {
             (state == SpineState::Ok && made > 0).then(|| counted(made, "table"))
         };
@@ -4252,6 +4306,30 @@ impl ProtocolModel {
             &self.steps,
             &self.statuses,
             self.selected.as_ref().or(canvas_node),
+        )
+    }
+
+    /// The checks the last run made of the asset `id`, in run order, each
+    /// with what the record says it found
+    /// ([`brightfield_protocol::checks::checks_reading`]).
+    #[must_use]
+    pub fn checks_on(&self, id: &AssetId) -> Vec<CheckSection> {
+        brightfield_protocol::checks::checks_reading(&self.graph_full, &self.steps, id)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The measures the last run took of the asset `id`, each with the value
+    /// the comparison run recorded
+    /// ([`brightfield_protocol::checks::measures_of`]).
+    #[must_use]
+    pub fn measures_on(&self, id: &AssetId) -> Vec<brightfield_protocol::checks::MeasureMove> {
+        brightfield_protocol::checks::measures_of(
+            &self.graph_full,
+            &self.steps,
+            &self.previous_measures,
+            id,
         )
     }
 
@@ -7983,6 +8061,105 @@ impl Item<ProtocolDoc> for InspectorPane {
         let step_values = doc.step_values.as_ref();
         let stale = doc.model.node_stale_state(&facts.address).is_some();
         inspector_body(ui, &facts, step_values, mode, key_grammar_fed, stale);
+        if facts.present {
+            let checks = doc.model.checks_on(&facts.address);
+            let measures = doc.model.measures_on(&facts.address);
+            checks_and_measures_ui(ui, &checks, &measures, mode);
+        }
+    }
+}
+
+/// The heading over the checks that read the picked table.
+pub const CHECKS_LABEL: &str = "Checks";
+
+/// The heading over the picked table's measures.
+pub const MEASURES_LABEL: &str = "Measures";
+
+/// Under the Step section's facts: each check that reads the table with how
+/// it fared, its risk line and any failing rows, then each measure of the
+/// table with its value and how it moved since the comparison run. Draws
+/// nothing for a table the last run neither checked nor measured.
+fn checks_and_measures_ui(
+    ui: &mut egui::Ui,
+    checks: &[CheckSection],
+    measures: &[brightfield_protocol::checks::MeasureMove],
+    mode: Mode,
+) {
+    let sem = semantic(mode.is_dark());
+    if !checks.is_empty() {
+        section_label(ui, mode, CHECKS_LABEL);
+        for check in checks {
+            check_ui(ui, check, mode);
+        }
+    }
+    if !measures.is_empty() {
+        section_label(ui, mode, MEASURES_LABEL);
+        for m in measures {
+            ui.label(
+                egui::RichText::new(&m.name)
+                    .font(mono_font())
+                    .color(chrome::colour(sem.text.secondary)),
+            );
+            ui.label(
+                egui::RichText::new(format!("{} \u{b7} {}", m.value_text(), m.change_text()))
+                    .font(ui_font())
+                    .color(chrome::colour(sem.text.primary)),
+            );
+        }
+    }
+}
+
+/// A field heading in the Step section's muted capitals, as [`field`] draws
+/// its label.
+fn section_label(ui: &mut egui::Ui, mode: Mode, label: &str) {
+    let sem = semantic(mode.is_dark());
+    ui.add_space(spacing::SPACE_4);
+    ui.label(
+        egui::RichText::new(label.to_uppercase())
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+    );
+}
+
+/// One check: its name in the ink of how it fared, [`check_message`] under
+/// it, and the rows the run recorded it returning in the grid's table.
+fn check_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode) {
+    let sem = semantic(mode.is_dark());
+    let ink = match CheckOutcome::of(check) {
+        CheckOutcome::Passed => chrome::tone_colour(Tone::Good, mode),
+        CheckOutcome::Warned => chrome::tone_colour(Tone::Warning, mode),
+        CheckOutcome::Failed | CheckOutcome::DidNotRun => chrome::tone_colour(Tone::Critical, mode),
+    };
+    ui.label(egui::RichText::new(&check.name).font(ui_font()).color(ink));
+    ui.label(
+        egui::RichText::new(check_message(check))
+            .font(ui_font())
+            .color(chrome::colour(sem.text.secondary)),
+    );
+    check_rows_ui(ui, check, mode);
+    ui.add_space(spacing::SPACE_4);
+}
+
+/// The rows a flagged check's query returned, as the run recorded them, with
+/// a line saying how many more it returned than the record keeps.
+fn check_rows_ui(ui: &mut egui::Ui, check: &CheckSection, mode: Mode) {
+    if check.sample.is_empty() || check.sample_columns.is_empty() {
+        return;
+    }
+    let sem = semantic(mode.is_dark());
+    let mut source = crate::data_grid::SampleRows::new(&check.sample_columns, &check.sample);
+    let _ =
+        crate::data_grid::show_sample(ui, &format!("check-rows-{}", check.name), mode, &mut source);
+    let kept = check.sample.len() as u64;
+    if check.rows_returned > kept {
+        ui.label(
+            egui::RichText::new(format!(
+                "First {kept} of {} rows, as the run recorded them.",
+                check.rows_returned
+            ))
+            .font(ui_font())
+            .color(chrome::colour(sem.text.muted)),
+        );
     }
 }
 
@@ -8411,16 +8588,27 @@ impl Item<ProtocolDoc> for QualityPane {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for problem in &problems {
+                    let warned = problem
+                        .check
+                        .as_ref()
+                        .is_some_and(|c| CheckOutcome::of(c) == CheckOutcome::Warned);
                     ui.label(
                         egui::RichText::new(&problem.step)
                             .font(ui_font())
-                            .color(status_colour(SeamStatus::Failed, cx.mode)),
+                            .color(if warned {
+                                chrome::tone_colour(Tone::Warning, cx.mode)
+                            } else {
+                                status_colour(SeamStatus::Failed, cx.mode)
+                            }),
                     );
                     ui.label(
                         egui::RichText::new(&problem.message)
                             .font(mono_font())
                             .color(chrome::colour(sem.text.secondary)),
                     );
+                    if let Some(check) = &problem.check {
+                        check_rows_ui(ui, check, cx.mode);
+                    }
                     ui.add_space(spacing::SPACE_4);
                 }
             });
@@ -8433,8 +8621,25 @@ impl Item<ProtocolDoc> for QualityPane {
 pub struct Problem {
     /// The step's label, as the spine names it.
     pub step: String,
-    /// What the run record says of the failure.
+    /// What the run record says of the failure. For a check, how it fared and
+    /// the risk it guards against ([`check_message`]).
     pub message: String,
+    /// What a check step found, when the problem is a check that failed or
+    /// warned: its failing rows are drawn under the message.
+    pub check: Option<CheckSection>,
+}
+
+/// What Problems and the Step section say of a check: how it fared, then the
+/// risk it guards against, so a failure reads as what it would have let
+/// through. A check whose query did not run gives DuckDB's message instead.
+#[must_use]
+pub fn check_message(check: &CheckSection) -> String {
+    let line = brightfield_protocol::checks::outcome_line(check);
+    match (&check.error, check.risk.trim()) {
+        (Some(error), _) => format!("{line}: {error}"),
+        (None, "") => line,
+        (None, risk) => format!("{line}: {risk}"),
+    }
 }
 
 /// A failed step's message where the run record says nothing of it.
@@ -8932,6 +9137,65 @@ mod tests {
     /// alone has. Each step's table is picked the way a click on its row picks
     /// it, and the section is drawn in a headless frame and read back as
     /// painted text.
+    /// **The Step section draws a table's checks and measures**: each check's
+    /// name, how it fared with its risk line, the failing rows in the grid's
+    /// table, and each measure with its value and its move. Two frames, since
+    /// the table measures its columns on the first.
+    #[test]
+    fn the_step_section_draws_a_tables_checks_and_measures() {
+        let check = CheckSection {
+            name: "unique".into(),
+            risk: "a duplicated code publishes two meanings for one key".into(),
+            severity: "error".into(),
+            success: false,
+            rows_returned: 25,
+            sample: vec![vec![Some("C".into()), None]],
+            sample_columns: vec!["code".into(), "label".into()],
+            error: None,
+        };
+        let measure = brightfield_protocol::checks::MeasureMove {
+            name: "size.codes".into(),
+            value: Some(1012.0),
+            previous: Some(Some(1000.0)),
+        };
+        let ctx = egui::Context::default();
+        let mut painted = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                checks_and_measures_ui(
+                    ui,
+                    std::slice::from_ref(&check),
+                    std::slice::from_ref(&measure),
+                    Mode::Light,
+                );
+            });
+            painted = painted_text(&output.shapes);
+        }
+        for want in [
+            CHECKS_LABEL.to_uppercase().as_str(),
+            "unique",
+            "failed, 25 rows: a duplicated code publishes two meanings for one key",
+            "code",
+            "C",
+            "NULL",
+            "First 1 of 25 rows, as the run recorded them.",
+            MEASURES_LABEL.to_uppercase().as_str(),
+            "size.codes",
+            "1,012 \u{b7} +12 (+1.2%)",
+        ] {
+            assert!(
+                painted.iter().any(|t| t == want),
+                "no {want:?} in {painted:?}"
+            );
+        }
+
+        // A table no check reads and no step measured draws nothing.
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            checks_and_measures_ui(ui, &[], &[], Mode::Light);
+        });
+        assert!(painted_text(&output.shapes).is_empty());
+    }
+
     #[test]
     fn every_step_of_a_door_protocol_shows_its_reason_when_picked() {
         let ctx = egui::Context::default();
