@@ -1590,6 +1590,9 @@ pub struct ChartDoc {
     shelf_preview: Option<ShelfPreview>,
     /// The shelf's page loading on a worker, when one is. See [`ShelfLoad`].
     shelf_load: Option<ShelfLoad>,
+    /// Whether a keep asked for while its page loaded has landed since the
+    /// window last rebound the shelf ([`Self::take_shelf_keep_landed`]).
+    shelf_keep_landed: bool,
     /// Whether the shelf's pages load on a worker
     /// ([`Self::set_shelf_pages_on_a_worker`]).
     shelf_pages_on_a_worker: bool,
@@ -1979,6 +1982,7 @@ impl ChartDoc {
             stepped_back: None,
             shelf_preview: None,
             shelf_load: None,
+            shelf_keep_landed: false,
             shelf_pages_on_a_worker: false,
             shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
@@ -2083,6 +2087,7 @@ impl ChartDoc {
             stepped_back: None,
             shelf_preview: None,
             shelf_load: None,
+            shelf_keep_landed: false,
             shelf_pages_on_a_worker: false,
             shelf_worker: ShelfWorker::default(),
             shelf_undo: ShelfUndo::default(),
@@ -2147,6 +2152,7 @@ impl ChartDoc {
         self.stepped_back = None;
         self.shelf_preview = None;
         self.forget_shelf_load();
+        self.shelf_keep_landed = false;
         self.shelf_undo = ShelfUndo::default();
         // …and the extent described the replaced document's plots.
         self.nav.clear();
@@ -2279,6 +2285,8 @@ impl ChartDoc {
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
         self.forget_shelf_load();
+        // A keep the replaced page settled was that page's, not this one's.
+        self.shelf_keep_landed = false;
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
     }
@@ -3737,6 +3745,16 @@ impl ChartDoc {
         )
     }
 
+    /// The kept page: the one a preview standing replaced, or else the page
+    /// drawn. What the shelf's band and an open list read as the channels the
+    /// plot holds, since a preview is not kept.
+    pub(crate) fn shelf_kept_page(&self) -> Option<(&LiveDashboard, &Composed)> {
+        match &self.shelf_preview {
+            Some(preview) => Some((&preview.kept.0, &preview.kept.1)),
+            None => self.live.as_ref().map(|live| (live, &self.composed)),
+        }
+    }
+
     /// Plot path, kept spec, and column-stack state for the page a shelf
     /// preview edits: `preview.kept` when a preview is already up, or
     /// `self.live` otherwise.
@@ -3963,6 +3981,22 @@ impl ChartDoc {
         true
     }
 
+    /// Whether a keep asked for while its page loaded has landed since the
+    /// last call, by [`Self::poll_shelf_load`] or [`Self::settle_shelf_keep`]:
+    /// the edit kept changed the channels the page binds, and the shelf's band
+    /// and an open list read them before it. The window rebinds them when this
+    /// answers true. Clears what it reports.
+    pub fn take_shelf_keep_landed(&mut self) -> bool {
+        std::mem::take(&mut self.shelf_keep_landed)
+    }
+
+    /// Whether a keep has landed that [`Self::take_shelf_keep_landed`] has
+    /// not yet reported.
+    #[must_use]
+    pub fn shelf_keep_landed(&self) -> bool {
+        self.shelf_keep_landed
+    }
+
     /// Wait for a shelf page whose keep was asked for, and keep it: what Save
     /// and undo need before they read the edits kept.
     pub fn settle_shelf_keep(&mut self) {
@@ -3976,7 +4010,7 @@ impl ChartDoc {
     }
 
     /// Draw `page`, the one [`Self::shelf_load`] asked for, and keep it where a
-    /// keep was asked for.
+    /// keep was asked for, which [`Self::take_shelf_keep_landed`] then reports.
     fn land_shelf_load(&mut self, page: LoadedPage) {
         let Some(load) = self.shelf_load.take() else {
             return;
@@ -4008,7 +4042,9 @@ impl ChartDoc {
         } = load;
         let shown = self.show_shelf_page(page, channel, column.clone(), row, edits);
         if let (true, Some(plot)) = (shown, keep) {
-            self.keep_standing_preview(plot, channel, &column);
+            if self.keep_standing_preview(plot, channel, &column) {
+                self.shelf_keep_landed = true;
+            }
         }
     }
 
