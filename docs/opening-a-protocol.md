@@ -76,7 +76,8 @@ The worker drops its end of the channel before it wakes the window, so a worker 
 
 A test that needs something to happen between a worker's read and its landing holds the landing with `MeridianApp::hold_worker_opens`: the open reads, `worker_open_read` says so, the test makes its draft, opens a tile or asks for another open, and lets the landing go. The unsaved-work question, Keep editing, a failed open on the window's thread, a tile opened while the open reads and a folder made over a draft are tested this way (`tests/open_makes_a_protocol.rs`, `tests/open_gestures.rs`, `tests/sources_browser_view.rs`).
 
+The launch's restore reports a folder the system refused rather than asking for it, and the ask is decided as the document is adopted, which for a worker's open is a later frame than the restore's own call, so `land_opened` puts the restore's rule back around the landing. `a_launch_restore_landing_from_a_worker_reports_a_refused_folder_without_asking` (`tests/refused_access.rs`, run in the managed edition, whose ask it is) holds it: a trusted, granted Protocol whose `models` links to an unreadable folder no grant reaches is restored with its landing held a frame, asks for nothing, and asks for that folder once the analyst opens it.
+
 ## Not covered
 
-- The launch's restore keeps to reporting a refused folder rather than asking for it when it lands from a worker (`land_opened` puts the rule back around the landing), but no test holds it there: the ask is the managed edition's, and needs a run refused a folder the grants do not reach.
 - New data whose open is dropped for another document while its worker runs still leaves the Protocol the worker made in the Protocols folder, unopened.

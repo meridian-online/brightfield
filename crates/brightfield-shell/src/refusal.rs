@@ -163,15 +163,18 @@ pub fn manifest_above(path: &Path) -> Option<PathBuf> {
         .find(|manifest| manifest.is_file())
 }
 
-/// Every model read the graph classes as refused, in node-id order, one per path.
+/// Every model read the graph classes as refused, in node-id order, one per path. A path the
+/// degrade names relative to the Protocol's folder, as arc's reading names a model, is joined to
+/// `dir`, the folder the manifest is in, so the banner names the file and the managed edition can
+/// ask for the folder it sits in.
 #[must_use]
-pub fn refusals_in_graph(graph: &AssetGraph) -> Vec<Refusal> {
+pub fn refusals_in_graph(graph: &AssetGraph, dir: Option<&Path>) -> Vec<Refusal> {
     let mut out: Vec<Refusal> = Vec::new();
     for degrade in degrades(graph) {
         if degrade.class != Degradation::ModelUnreadable {
             continue;
         }
-        let Some(path) = unreadable_path(&degrade.detail) else {
+        let Some(path) = unreadable_path(&degrade.detail, dir) else {
             continue;
         };
         if out.iter().all(|r| r.path != path) {
@@ -185,12 +188,26 @@ pub fn refusals_in_graph(graph: &AssetGraph) -> Vec<Refusal> {
 }
 
 /// The path in an `unreadable:` degrade's text, which the model read writes as
-/// `unreadable: <path>: <io error> — <guidance>`.
-fn unreadable_path(detail: &str) -> Option<PathBuf> {
+/// `unreadable: <path>: <io error> — <guidance>`, its path already joined to the manifest's
+/// folder, and arc's reading of the Protocol as
+/// `unreadable: could not read <path>: <io error> — <guidance>`, its path as the manifest names
+/// it, which is joined to `dir` here.
+fn unreadable_path(detail: &str, dir: Option<&Path>) -> Option<PathBuf> {
     let rest = detail.strip_prefix("unreadable: ")?;
+    let (rest, from_arc) = match rest.strip_prefix("could not read ") {
+        Some(rest) => (rest, true),
+        None => (rest, false),
+    };
     let before_guidance = rest.split_once(" — ").map_or(rest, |(head, _)| head);
     let (path, _io_error) = before_guidance.rsplit_once(": ")?;
-    (!path.is_empty()).then(|| PathBuf::from(path))
+    if path.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(path);
+    Some(match dir {
+        Some(dir) if from_arc && path.is_relative() => dir.join(path),
+        _ => path,
+    })
 }
 
 /// **The refusal a run that ended in `finished` reports**: the path its child's text says the
@@ -289,12 +306,30 @@ mod tests {
         assert_eq!(
             unreadable_path(
                 "unreadable: /p/models/t.sql: Permission denied (os error 13) — the read was \
-                 refused."
+                 refused.",
+                Some(Path::new("/p"))
             ),
             Some(PathBuf::from("/p/models/t.sql"))
         );
         assert_eq!(
-            unreadable_path("absent: /p/models/t.sql: No such file"),
+            unreadable_path(
+                "unreadable: could not read models/t.sql: Permission denied (os error 13) — \
+                 treating as opaque step",
+                Some(Path::new("/p"))
+            ),
+            Some(PathBuf::from("/p/models/t.sql")),
+            "arc's reading names the model as the manifest does, under the Protocol's folder"
+        );
+        assert_eq!(
+            unreadable_path(
+                "unreadable: p/models/t.sql: Permission denied (os error 13)",
+                Some(Path::new("p"))
+            ),
+            Some(PathBuf::from("p/models/t.sql")),
+            "a model read's path already carries the folder, relative or not"
+        );
+        assert_eq!(
+            unreadable_path("absent: /p/models/t.sql: No such file", None),
             None
         );
     }
