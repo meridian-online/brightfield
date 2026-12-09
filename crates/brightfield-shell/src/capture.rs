@@ -42,6 +42,7 @@ pub const DEFAULT_SCALE: f32 = 2.0;
 /// # Errors
 /// Returns a message if no adapter or device is available.
 pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
+    brightfield_render::screen_lock::check_unlocked_allowing_sandbox("capture::headless_device")?;
     let instance = wgpu::Instance::default();
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))

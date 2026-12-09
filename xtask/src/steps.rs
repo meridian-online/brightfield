@@ -10,10 +10,11 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
-use crate::runner::Step;
-use crate::{duckdb_stamp, shard, workflows};
+use crate::runner::{wall, Step};
+use crate::{duckdb_stamp, screen_lock, shard, workflows};
 
 /// What every step runs against: the repository root and the cargo that
 /// started this command.
@@ -104,6 +105,28 @@ impl Ctx {
     }
 }
 
+/// How long a single `cargo test` invocation in `xtask` may run before it is
+/// stopped. The nightly `test-one-thread` step runs in about 16 to 25 minutes;
+/// an hour leaves room for load while preventing a hung test from holding a
+/// build slot overnight.
+const CARGO_TEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// How long a `cargo nextest run` invocation in `xtask` may run as a whole.
+/// Individual tests are already bounded by `.config/nextest.toml`'s
+/// `slow-timeout`; this caps the full step as a backstop.
+const CARGO_NEXTEST_TIMEOUT: Duration = Duration::from_secs(90 * 60);
+
+/// How long the Mac's screen may remain continuously locked while a test step
+/// is already running before `xtask` stops its process group so it does not
+/// hang holding a build slot until unlock.
+const LOCKED_SCREEN_GRACE: Duration = Duration::from_secs(120);
+
+/// How often `run_monitored` checks whether the child exited.
+const MONITOR_POLL: Duration = Duration::from_millis(200);
+
+/// How often `run_monitored` probes the macOS screen lock while a test runs.
+const LOCK_POLL: Duration = Duration::from_secs(5);
+
 /// Run `command` with the terminal inherited; a non-zero exit is the error.
 fn run(mut command: Command, shown: &str) -> Result<(), String> {
     let status = command
@@ -114,6 +137,115 @@ fn run(mut command: Command, shown: &str) -> Result<(), String> {
     } else {
         Err(format!("`{shown}` exited with {status}"))
     }
+}
+
+/// Stop `child` and every descendant in its process group (`SIGTERM`, then
+/// `SIGKILL` after two seconds) so a hung test binary spawned by `cargo test`
+/// cannot survive as an orphan after a timeout or screen-lock stop.
+fn terminate_process_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{}", child.id());
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &pgid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let grace = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < grace {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &pgid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Run `command` in its own process group, stopping the whole group if it
+/// exceeds `timeout` or if `is_locked` stays true continuously for
+/// `locked_grace`.
+fn run_monitored_with(
+    mut command: Command,
+    shown: &str,
+    timeout: Duration,
+    locked_grace: Duration,
+    poll: Duration,
+    lock_poll: Duration,
+    mut is_locked: impl FnMut() -> bool,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start `{shown}`: {e}"))?;
+    let deadline = Instant::now() + timeout;
+    let mut last_lock_check: Option<Instant> = None;
+    let mut locked_since: Option<Instant> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("`{shown}` exited with {status}"))
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_process_group(&mut child);
+                    return Err(format!(
+                        "`{shown}` timed out after {} and was stopped",
+                        wall(timeout)
+                    ));
+                }
+                if last_lock_check.is_none_or(|t| t.elapsed() >= lock_poll) {
+                    last_lock_check = Some(Instant::now());
+                    if is_locked() {
+                        let since = *locked_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= locked_grace {
+                            terminate_process_group(&mut child);
+                            return Err(format!(
+                                "`{shown}` was stopped after the Mac's screen stayed locked \
+                                 (CGSSessionScreenIsLocked = Yes) for {}",
+                                wall(locked_grace)
+                            ));
+                        }
+                    } else {
+                        locked_since = None;
+                    }
+                }
+                std::thread::sleep(poll);
+            }
+            Err(e) => {
+                terminate_process_group(&mut child);
+                return Err(format!("lost `{shown}`: {e}"));
+            }
+        }
+    }
+}
+
+/// Run a test `command` with the step's wall-clock limit and mid-run macOS
+/// screen-lock watchdog.
+fn run_monitored(command: Command, shown: &str, timeout: Duration) -> Result<(), String> {
+    run_monitored_with(
+        command,
+        shown,
+        timeout,
+        LOCKED_SCREEN_GRACE,
+        MONITOR_POLL,
+        LOCK_POLL,
+        screen_lock::is_locked,
+    )
 }
 
 /// Print `message` as an error, as a GitHub annotation when running in CI.
@@ -489,7 +621,8 @@ pub static STEPS: &[Step] = &[
              after that step, and --step runs it here once the library is built",
         ),
         run: |c| {
-            c.run_cargo(&[
+            screen_lock::check_unlocked("managed-duckdb-test")?;
+            let engine_args = [
                 "test",
                 "--locked",
                 "-p",
@@ -500,8 +633,13 @@ pub static STEPS: &[Step] = &[
                 "managed_duckdb",
                 "--test",
                 "built_in_extensions",
-            ])?;
-            c.run_cargo(&[
+            ];
+            run_monitored(
+                c.cargo(&engine_args),
+                &format!("cargo {}", engine_args.join(" ")),
+                CARGO_TEST_TIMEOUT,
+            )?;
+            let shell_args = [
                 "test",
                 "--locked",
                 "-p",
@@ -510,7 +648,12 @@ pub static STEPS: &[Step] = &[
                 "managed-duckdb",
                 "--test",
                 "managed_duckdb_link",
-            ])
+            ];
+            run_monitored(
+                c.cargo(&shell_args),
+                &format!("cargo {}", shell_args.join(" ")),
+                CARGO_TEST_TIMEOUT,
+            )
         },
     },
     Step {
@@ -809,7 +952,7 @@ fn cargo_test(ctx: &Ctx, engine: &Path, args: &[String], threads_one: bool) -> R
     if threads_one {
         all.extend(["--", "--test-threads=1"]);
     }
-    run_tests(ctx, engine, &all)
+    run_tests(ctx, engine, &all, CARGO_TEST_TIMEOUT)
 }
 
 /// The cargo-nextest the step's failure excerpt was written against.
@@ -859,12 +1002,13 @@ fn cargo_nextest(ctx: &Ctx, engine: &Path, args: &[String]) -> Result<(), String
     if let Some(threads) = &threads {
         all.extend(["--test-threads", threads]);
     }
-    run_tests(ctx, engine, &all)
+    run_tests(ctx, engine, &all, CARGO_NEXTEST_TIMEOUT)
 }
 
 /// Run a cargo test command with the pinned DuckDB CLI and a temporary
-/// folder of its own, writing to the step's log when it has one.
-fn run_tests(ctx: &Ctx, engine: &Path, all: &[&str]) -> Result<(), String> {
+/// folder of its own, writing to the step's log when it has one, under the
+/// step's timeout and screen-lock watchdog.
+fn run_tests(ctx: &Ctx, engine: &Path, all: &[&str], timeout: Duration) -> Result<(), String> {
     let mut command = ctx.cargo(all);
     command.env("ARC_DUCKDB_BIN", engine);
     let tmp = RunTmp::make()?;
@@ -880,7 +1024,7 @@ fn run_tests(ctx: &Ctx, engine: &Path, all: &[&str]) -> Result<(), String> {
         };
         command.stdout(open()?).stderr(open()?);
     }
-    run(command, &shown)
+    run_monitored(command, &shown, timeout)
 }
 
 /// The prefix of a test run's temporary folder, in the system's.
@@ -1040,6 +1184,7 @@ fn test_one_thread(ctx: &Ctx) -> Result<(), String> {
         println!("no target was planned for this shard");
         return Ok(());
     }
+    screen_lock::check_unlocked("test-one-thread")?;
     let engine = pinned_duckdb(ctx)?;
     cargo_test(ctx, &engine, &args, true)
 }
@@ -1061,6 +1206,7 @@ fn test_default(ctx: &Ctx) -> Result<(), String> {
         println!("no target was planned for this shard");
         return Ok(());
     }
+    screen_lock::check_unlocked("test-default")?;
     let engine = pinned_duckdb(ctx)?;
     // With no target flag `cargo nextest run --workspace` runs every target,
     // so an empty list runs nothing rather than that. nextest does not run
@@ -1312,6 +1458,7 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
         println!("the managed edition's tests run on the last default-threads shard, not this one");
         return Ok(());
     }
+    screen_lock::check_unlocked("managed-edition")?;
     let feature = [
         "test",
         "--locked",
@@ -1340,7 +1487,11 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
             "protocol_archive",
         ])
         .collect();
-    ctx.run_cargo(&suite)?;
+    run_monitored(
+        ctx.cargo(&suite),
+        &format!("cargo {}", suite.join(" ")),
+        CARGO_TEST_TIMEOUT,
+    )?;
     if !cfg!(target_os = "macos") {
         println!("the grant store's disk-image test attaches a disk image with hdiutil, so it is built and run on macOS only");
         return Ok(());
@@ -1357,22 +1508,15 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
         .copied()
         .chain(["--test", "grants", "--", "--ignored", "--test-threads=1"])
         .collect();
-    let status = ctx
-        .cargo(&ignored)
-        .stdout(log)
-        .stderr(log_err)
-        .status()
-        .map_err(|e| format!("could not start cargo test: {e}"))?;
+    let mut ignored_cmd = ctx.cargo(&ignored);
+    ignored_cmd.stdout(log).stderr(log_err);
+    let shown = format!("cargo {}", ignored.join(" "));
+    let outcome = run_monitored(ignored_cmd, &shown, CARGO_TEST_TIMEOUT);
     let text = fs::read_to_string(&log_path)
         .map_err(|e| format!("cannot read {}: {e}", log_path.display()))?;
     print!("{text}");
+    outcome?;
     let ran = executed_count(&text);
-    if !status.success() {
-        return Err(format!(
-            "`cargo {}` exited with {status}",
-            ignored.join(" ")
-        ));
-    }
     if ran < floor {
         let message = format!("expected at least {floor} ignored test(s) to execute in the grant store's tests, {ran} executed: a covered test was renamed, deleted or un-ignored");
         report_error("executed too few tests", &message);
@@ -1598,5 +1742,115 @@ mod tests {
                 "the pinned arc refuses 1 of 39 Protocol(s): datasets/x/arcform.yaml"
             ]
         );
+    }
+
+    #[test]
+    fn monitored_command_passes_and_reports_nonzero_exit() {
+        let ok = run_monitored_with(
+            Command::new("true"),
+            "true",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            || false,
+        );
+        assert_eq!(ok, Ok(()));
+
+        let err = run_monitored_with(
+            Command::new("false"),
+            "false",
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            || false,
+        )
+        .unwrap_err();
+        assert!(err.contains("exited with"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_times_out_and_kills_its_process_group() {
+        let pid_file =
+            std::env::temp_dir().join(format!("xtask-pgid-test-{}.pid", std::process::id()));
+        let _ = fs::remove_file(&pid_file);
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("sleep 60 & echo $! > \"$1\"; wait")
+            .arg("sh")
+            .arg(&pid_file);
+        let err = run_monitored_with(
+            cmd,
+            "sleep-group",
+            Duration::from_millis(400),
+            Duration::from_secs(60),
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+            || false,
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        let grandchild: u32 = fs::read_to_string(&pid_file)
+            .expect("shell wrote grandchild pid before timeout")
+            .trim()
+            .parse()
+            .expect("grandchild pid is numeric");
+        let _ = fs::remove_file(&pid_file);
+        // Give the kernel a brief moment to reap the killed grandchild.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_alive(grandchild) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            !process_alive(grandchild),
+            "grandchild {grandchild} survived process-group termination"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_stops_after_sustained_screen_lock() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let started = Instant::now();
+        let err = run_monitored_with(
+            cmd,
+            "sleep 30",
+            Duration::from_secs(30),
+            Duration::from_millis(150),
+            Duration::from_millis(20),
+            Duration::from_millis(25),
+            || true,
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "expected fast screen-lock stop, took {:?}",
+            started.elapsed()
+        );
+        assert!(err.contains("CGSSessionScreenIsLocked = Yes"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_ignores_transient_screen_lock() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("0.25");
+        let mut polls = 0usize;
+        let res = run_monitored_with(
+            cmd,
+            "sleep 0.25",
+            Duration::from_secs(10),
+            Duration::from_millis(400),
+            Duration::from_millis(20),
+            Duration::from_millis(30),
+            || {
+                polls += 1;
+                polls <= 2
+            },
+        );
+        assert_eq!(res, Ok(()));
     }
 }

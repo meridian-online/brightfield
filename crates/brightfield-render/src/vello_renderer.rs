@@ -79,6 +79,7 @@ impl VelloRenderer {
     /// Panics if GPU adapter or device creation fails. The diagnostic
     /// message includes the failure reason to aid debugging.
     pub fn new() -> Arc<Mutex<Self>> {
+        crate::screen_lock::require_unlocked("VelloRenderer::new");
         let instance = wgpu::Instance::default();
 
         let adapter =

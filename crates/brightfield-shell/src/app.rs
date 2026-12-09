@@ -2003,6 +2003,7 @@ impl ChartDoc {
     /// A document with no device behind it.
     #[must_use]
     pub fn headless(composed: Composed) -> Self {
+        brightfield_render::screen_lock::require_unlocked("ChartDoc::headless");
         Self {
             keys_answered: Vec::new(),
             composed,

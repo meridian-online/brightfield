@@ -34,6 +34,7 @@ mod nightly;
 mod nightly_status;
 mod prune;
 mod runner;
+mod screen_lock;
 mod shard;
 mod share;
 mod steps;

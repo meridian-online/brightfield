@@ -5679,6 +5679,7 @@ impl ProtocolDoc {
     /// A document with no device behind it — the [`CanvasSlot`] holds no host.
     #[must_use]
     pub fn headless(model: ProtocolModel) -> Self {
+        brightfield_render::screen_lock::require_unlocked("ProtocolDoc::headless");
         Self {
             model,
             canvas: CanvasSlot::headless(),
