@@ -174,8 +174,8 @@ mod imp {
     /// Stop the process group `pgid` and reap `child` (if not already reaped):
     /// send `SIGTERM` to `-pgid`, wait up to `grace` for `child` to be reaped
     /// and the group to vanish (`terminate_group_stops_child_and_grandchild_on_sigterm`),
-    /// and escalate to `SIGKILL` on `-pgid` if anything remains
-    /// (`terminate_group_escalates_to_sigkill_when_sigterm_is_ignored`).
+    /// then escalate to `SIGKILL` on `-pgid` if a process in the group still
+    /// lives (`terminate_group_escalates_to_sigkill_when_sigterm_is_ignored`).
     pub fn terminate_group(mut child: Option<&mut Child>, pgid: u32, grace: Duration) {
         let _ = signal_group(pgid, libc::SIGTERM);
         let deadline = Instant::now() + grace;
