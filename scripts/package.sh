@@ -25,6 +25,8 @@
 # contains:
 #   brightfield     the binary (built from the brightfield-shell crate)
 #   LICENSE
+#   licenses/       third-party licence notices for the Rust crates and
+#                   bundled DuckDB compiled into brightfield, with README.txt
 #   README.txt      what it is, how to open the bundled examples
 #   examples/       the self-contained specs (inline data, no network), the
 #                   vendored Protocol manifests, and examples/remote/ — the
@@ -44,8 +46,9 @@
 # Brightfield.app and an /Applications alias. A notarization ticket cannot be
 # stapled to a `.tar.gz` at any signing state — `stapler` refuses the format —
 # so the bundle is the artifact that can carry one. The bundle keeps its own
-# copy of `examples/` and `LICENSE` under Contents/Resources, because an app
-# launched from /Applications has no sibling directory to read them from.
+# copy of `examples/`, `LICENSE` and `licenses/` under Contents/Resources,
+# because an app launched from /Applications has no sibling directory to read
+# them from.
 #
 # Before either artifact is assembled, the script audits the BUILT
 # EXECUTABLE's linked libraries (otool -L / ldd) against an OS allowlist and
@@ -223,6 +226,7 @@ STAGE="dist/${NAME}"
 # otherwise runs a handful of times a year is exercised at all.
 # ---------------------------------------------------------------------------
 FINETYPE_BUNDLE="${BRIGHTFIELD_FINETYPE_BUNDLE:-}"
+FINETYPE_TAG=""
 if [ -z "$FINETYPE_BUNDLE" ]; then
   echo "== type source: none (BRIGHTFIELD_FINETYPE_BUNDLE unset)"
   echo "   the artifact ships without one; columns report no semantic label"
@@ -263,6 +267,7 @@ fi
 # carries none.
 # ---------------------------------------------------------------------------
 DUCKDB_CLI="${BRIGHTFIELD_DUCKDB_CLI:-}"
+DUCKDB_VERSION=""
 if [ -z "$DUCKDB_CLI" ]; then
   echo "== engine: none (BRIGHTFIELD_DUCKDB_CLI unset)"
   echo "   the artifact ships without one; Run uses a duckdb on the search path"
@@ -270,6 +275,10 @@ else
   echo "== engine: ${DUCKDB_CLI}"
   scripts/fetch-duckdb-cli.sh --check "$TARGET" "$DUCKDB_CLI" \
     || { echo "package.sh: refusing to stage an engine that is not the pinned DuckDB CLI." >&2; exit 1; }
+  # The version fetch-duckdb-cli.sh pins, read from its own VERSION= line.
+  DUCKDB_VERSION="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/fetch-duckdb-cli.sh)"
+  [ -n "$DUCKDB_VERSION" ] \
+    || { echo "package.sh: no VERSION= line in scripts/fetch-duckdb-cli.sh to name the bundled DuckDB by." >&2; exit 1; }
 fi
 
 echo "== build (release, locked): ${TARGET}"
@@ -417,6 +426,27 @@ stage_engine() {
   echo "   staged ${dest#dist/}: $(du -h "$dest" | cut -f1 | tr -d ' ')"
 }
 
+# stage_notices DEST EDITION TITLE: write the third-party licence notices for
+# the compiled Rust crates (including vendored libduckdb-sys, which bundles
+# DuckDB) and an index README.txt tailored to EDITION (`full-tarball` or
+# `full-app`).
+stage_notices() {
+  local dest="$1" edition="$2" title="$3"
+  local index_args=()
+  if [ -n "$DUCKDB_CLI" ]; then
+    index_args+=(--duckdb-cli "$DUCKDB_VERSION")
+  fi
+  if [ -n "$FINETYPE_BUNDLE" ]; then
+    index_args+=(--finetype "$FINETYPE_TAG")
+  fi
+  python3 scripts/duckdb-managed/notices/notices.py rust "$dest/rust-crates/brightfield.txt" \
+    --manifest-path crates/brightfield-shell/Cargo.toml --package brightfield-shell \
+    --target "$TARGET" --home https://github.com/meridian-online/brightfield \
+    --title "$title"
+  python3 scripts/duckdb-managed/notices/notices.py index "$dest" \
+    --edition "$edition" ${index_args[@]+"${index_args[@]}"}
+}
+
 echo "== stage: ${STAGE}"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/examples"
@@ -434,6 +464,7 @@ mkdir -p "$STAGE/examples/data"
 cp crates/brightfield-shell/tests/data/edgar_gleif_reduced.parquet crates/brightfield-shell/tests/data/edgar_gleif_reduced.json "$STAGE/examples/data/"
 stage_finetype "$STAGE/finetype" joined
 stage_engine "$STAGE/engine/duckdb"
+stage_notices "$STAGE/licenses" full-tarball "Brightfield, brightfield"
 cat > "$STAGE/README.txt" <<EOF
 brightfield ${VERSION} (${TARGET})
 
@@ -479,6 +510,10 @@ PNG landed):
 
 Flags: [SPEC.yaml] [--theme light|dark] [--flow vertical|horizontal]
        [--shot-out PATH] [--shot-after N]
+
+licenses/ holds the third-party licence notices for the Rust crates and
+bundled DuckDB compiled into brightfield (licenses/README.txt says what is
+where).
 EOF
 
 # Written only when there is one, so the README never describes a directory the
@@ -497,10 +532,6 @@ EOF
 fi
 
 if [ -n "$DUCKDB_CLI" ]; then
-  # The version fetch-duckdb-cli.sh pins, read from its own VERSION= line.
-  DUCKDB_VERSION="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' scripts/fetch-duckdb-cli.sh)"
-  [ -n "$DUCKDB_VERSION" ] \
-    || { echo "package.sh: no VERSION= line in scripts/fetch-duckdb-cli.sh to name the bundled DuckDB by." >&2; exit 1; }
   cat >> "$STAGE/README.txt" <<EOF
 
 engine/duckdb is the DuckDB command-line shell, ${DUCKDB_VERSION}, the official build as
@@ -555,6 +586,7 @@ case "$TARGET" in
     # nested code there as code, where a Mach-O under Resources/ is sealed as
     # a data file.
     stage_engine "$APP/Contents/Helpers/duckdb"
+    stage_notices "$APP/Contents/Resources/licenses" full-app "Brightfield, Contents/MacOS/brightfield"
 
     # The system floor is read out of the executable rather than declared, so a
     # toolchain that moves its deployment target moves this with it. An empty

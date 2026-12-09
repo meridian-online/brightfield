@@ -49,6 +49,10 @@ The editions may reach FineType by different routes where that makes a channel's
 
 FineType itself loads without the entitlement when its library and the host process share a team. That was measured on 2026-11-20 with a DuckDB host signed by the same Developer ID under the hardened runtime, not yet with Brightfield as the host.
 
+## Third-party licence notices
+
+Both full-edition artefacts carry third-party licence notices written by `scripts/duckdb-managed/notices/notices.py` (`rust` and `index`): `licenses/` at the root of the tarball and `Contents/Resources/licenses/` inside `Brightfield.app` in the disk image. Each directory holds `rust-crates/brightfield.txt`, listing every third-party Rust crate compiled into `brightfield` for that target (including the vendored `libduckdb-sys` crate that bundles DuckDB, pinned to its repository commit), and a `README.txt` tailored to the artefact's layout that notes the staged DuckDB CLI and FineType when present. `scripts/package-artifact-staging-selftest.sh` verifies both artefacts carry these notices and fails when either staging call is removed.
+
 ## Two things this bundle deliberately does not carry
 
 **No App Sandbox.** The sandbox is initialised from the signature's entitlements, and a Developer ID build has no reason to declare its key, so the entitlements file above leaves it out. Declaring it would take file access away from a program whose whole job is to open the files a specification names. This holds for the full edition, the signed download and Homebrew. The managed edition is the sandboxed build, packaged on its own path below.

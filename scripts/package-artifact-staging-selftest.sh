@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prove a REAL scripts/package.sh run puts the type source inside every artifact
-# it produces, at the path that artifact's own reader opens — and the DuckDB CLI
-# the Run control drives, at the path the shell's runner looks for it.
+# it produces, at the path that artifact's own reader opens, the DuckDB CLI the
+# Run control drives, at the path the shell's runner looks for it, and the
+# third-party licence notices for both artifacts.
 #
 # WHAT WAS UNPINNED UNTIL THIS FILE. `stage_finetype` is called twice — once
 # into the tarball's staging tree and once into `Contents/Resources` of the app
@@ -60,7 +61,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
 	exit 0
 fi
 
-for tool in cc otool install_name_tool codesign plutil hdiutil shasum rustc rsync; do
+for tool in cc otool install_name_tool codesign plutil hdiutil shasum rustc cargo git python3 rsync; do
 	command -v "$tool" >/dev/null 2>&1 || {
 		echo "package-artifact-staging-selftest: ${tool} is missing on a Darwin host" >&2
 		exit 1
@@ -170,8 +171,12 @@ int main(int argc, char **argv) {
   return 64;
 }
 C
+REAL_CARGO="$(command -v cargo)"
 cat >"$STUB/cargo" <<SH
 #!/bin/sh
+if [ "\$1" = "metadata" ]; then
+  exec "$REAL_CARGO" "\$@"
+fi
 [ "\$1" = "build" ] || { echo "stub cargo: unexpected \$*" >&2; exit 64; }
 tdir="\${CARGO_TARGET_DIR:-target}"
 mkdir -p "\$tdir/release"
@@ -190,6 +195,11 @@ copy_checkout() {
 	rm -rf "$COPY"
 	mkdir -p "$COPY"
 	rsync -a --exclude .git --exclude target --exclude dist "$ROOT/" "$COPY/"
+	# notices.py pins vendored path dependencies (vendor/libduckdb-sys) to the
+	# checkout's git HEAD commit, so give the throwaway copy a commit of its own.
+	git -C "$COPY" init -q
+	git -C "$COPY" -c user.name=selftest -c user.email=selftest@example.com -c commit.gpgsign=false \
+		commit --allow-empty -qm selftest
 }
 
 SELFTEST_TARGET_DIR=""
@@ -342,6 +352,98 @@ for kind in tar.gz dmg; do
 	fi
 done
 
+# notices_in KIND [EXPECT_ENGINE]: third-party licence notices are staged into
+# KIND with a tailored README.txt and the compiled Rust crates (including
+# vendored libduckdb-sys pinned to a git commit). EXPECT_ENGINE defaults to
+# "with-engine"; pass "no-engine" when BRIGHTFIELD_DUCKDB_CLI was unset.
+notices_in() {
+	local kind="$1" expect_engine="${2:-with-engine}" dir own_lic title duckdb_path finetype_path status=0 count
+	rm -rf "$LOOK"
+	mkdir -p "$LOOK"
+	case "$kind" in
+	tar.gz)
+		tar -xzf "$COPY/dist/${NAME}.tar.gz" -C "$LOOK" || return 1
+		dir="$LOOK/${NAME}/licenses"
+		own_lic="under the licence in LICENSE."
+		title="Brightfield, brightfield"
+		duckdb_path="engine/duckdb"
+		finetype_path="finetype/"
+		;;
+	dmg)
+		attach_image "$COPY/dist/${NAME}.dmg" "$LOOK" || return 1
+		dir="$LOOK/Brightfield.app/Contents/Resources/licenses"
+		own_lic="under the licence in Contents/Resources/LICENSE."
+		title="Brightfield, Contents/MacOS/brightfield"
+		duckdb_path="Contents/Helpers/duckdb"
+		finetype_path="Contents/Resources/finetype/"
+		;;
+	esac
+	if [ ! -s "$dir/README.txt" ]; then
+		echo "the ${kind} carries no notices index at ${dir#"$LOOK"/}/README.txt" >>"$out"
+		status=1
+	else
+		grep -qF "$own_lic" "$dir/README.txt" || {
+			echo "the ${kind}'s notices README.txt does not name '${own_lic}'" >>"$out"
+			status=1
+		}
+		grep -qF "rust-crates/brightfield.txt" "$dir/README.txt" || {
+			echo "the ${kind}'s notices README.txt does not list rust-crates/brightfield.txt" >>"$out"
+			status=1
+		}
+		grep -qF "$finetype_path" "$dir/README.txt" || {
+			echo "the ${kind}'s notices README.txt does not name ${finetype_path}" >>"$out"
+			status=1
+		}
+		if grep -qF "GEOS" "$dir/README.txt"; then
+			echo "the ${kind}'s notices README.txt mentions GEOS, which the full edition does not ship" >>"$out"
+			status=1
+		fi
+		if [ "$expect_engine" = "with-engine" ]; then
+			grep -qF "$duckdb_path" "$dir/README.txt" || {
+				echo "the ${kind}'s notices README.txt does not name ${duckdb_path}" >>"$out"
+				status=1
+			}
+		else
+			if grep -qF "$duckdb_path" "$dir/README.txt"; then
+				echo "the ${kind}'s notices README.txt names ${duckdb_path} though no engine was staged" >>"$out"
+				status=1
+			fi
+		fi
+	fi
+	if [ ! -s "$dir/rust-crates/brightfield.txt" ]; then
+		echo "the ${kind} carries no crate notices at ${dir#"$LOOK"/}/rust-crates/brightfield.txt" >>"$out"
+		status=1
+	else
+		if [ "$(head -1 "$dir/rust-crates/brightfield.txt")" != "$title" ]; then
+			echo "the ${kind}'s rust-crates/brightfield.txt heading is not '${title}'" >>"$out"
+			status=1
+		fi
+		count=$(grep -c '^Licence: ' "$dir/rust-crates/brightfield.txt" || true)
+		if [ "$count" -lt 100 ]; then
+			echo "the ${kind}'s rust-crates/brightfield.txt lists only ${count} crates" >>"$out"
+			status=1
+		fi
+		if ! grep -Eq '^Source: vendor/libduckdb-sys in https://github\.com/meridian-online/brightfield at commit [0-9a-f]{40}' "$dir/rust-crates/brightfield.txt"; then
+			echo "the ${kind}'s rust-crates/brightfield.txt does not pin vendored libduckdb-sys to a commit" >>"$out"
+			status=1
+		fi
+	fi
+	if [ "$kind" = dmg ]; then
+		hdiutil detach "$LOOK" -quiet >/dev/null 2>&1 || hdiutil detach "$LOOK" -force -quiet >/dev/null 2>&1 || true
+	fi
+	return "$status"
+}
+
+for kind in tar.gz dmg; do
+	if notices_in "$kind"; then
+		echo "  ok   the ${kind} carries the third-party licence notices and their README"
+	else
+		echo "  FAIL the ${kind} does not carry the expected third-party licence notices:"
+		sed 's/^/       /' "$out"
+		failures=$((failures + 1))
+	fi
+done
+
 # THE STRUCTURAL PIN OF THIS FILE. Everything above is satisfied by read-backs
 # that decided not to run anything — and then the cases above would be reading
 # a file tree, which is the reading that already existed. The first two
@@ -480,6 +582,47 @@ broken_engine_case "the tarball's engine staging call is deleted" \
 	'stage_engine "$STAGE/engine/duckdb"' \
 	tar.gz "carries no engine at engine/duckdb" dmg
 
+broken_notices_case() {
+	local name="$1" old="$2" bad="$3" needle="$4" good="$5"
+	copy_checkout
+	mutate "$old" ':' || return
+	if ! run_packaging; then
+		echo "  FAIL ${name}: packaging itself broke, so the artifacts were never read:"
+		sed 's/^/       /' "$out"
+		failures=$((failures + 1))
+		return
+	fi
+	if notices_in "$bad"; then
+		echo "  FAIL ${name}: the ${bad} still passed"
+		sed 's/^/       /' "$out"
+		failures=$((failures + 1))
+		return
+	fi
+	if ! grep -qF -- "$needle" "$out"; then
+		echo "  FAIL ${name}: refused without naming ${needle}"
+		sed 's/^/       /' "$out"
+		failures=$((failures + 1))
+		return
+	fi
+	if ! notices_in "$good"; then
+		echo "  FAIL ${name}: the ${good} broke too, so this says nothing about which call is read"
+		sed 's/^/       /' "$out"
+		failures=$((failures + 1))
+		return
+	fi
+	echo "  ok   ${name}"
+}
+
+echo "== packaging with the licence notices dropped from one artifact"
+
+broken_notices_case "the app bundle's notices staging call is deleted" \
+	'    stage_notices "$APP/Contents/Resources/licenses" full-app "Brightfield, Contents/MacOS/brightfield"' \
+	dmg "carries no notices index at Brightfield.app/Contents/Resources/licenses/README.txt" tar.gz
+
+broken_notices_case "the tarball's notices staging call is deleted" \
+	'stage_notices "$STAGE/licenses" full-tarball "Brightfield, brightfield"' \
+	tar.gz "carries no notices index at ${NAME}/licenses/README.txt" dmg
+
 # THE RELEASE'S OWN FAILURE. release.yml without its BRIGHTFIELD_DUCKDB_CLI
 # line: package.sh prints `== engine: none` and exits 0, as it should for a
 # local build, and the read-back the release runs must refuse both artifacts.
@@ -508,8 +651,12 @@ else
 			echo "  FAIL the ${kind} packaged with no engine was refused for another reason:"
 			sed 's/^/       /' "$out"
 			failures=$((failures + 1))
+		elif ! notices_in "$kind" no-engine; then
+			echo "  FAIL the ${kind} packaged with no engine wrote unexpected notices:"
+			sed 's/^/       /' "$out"
+			failures=$((failures + 1))
 		else
-			echo "  ok   the ${kind} packaged with no engine is refused by the release's read-back"
+			echo "  ok   the ${kind} packaged with no engine is refused by the release's read-back, and its notices omit the engine"
 		fi
 	done
 fi
@@ -554,7 +701,7 @@ elif [ ! -f "$ISO_TARGET/release/brightfield-shell" ]; then
 else
 	iso_ok=1
 	for kind in tar.gz dmg; do
-		if ! read_back "$kind" || ! engine_in "$kind"; then
+		if ! read_back "$kind" || ! engine_in "$kind" || ! notices_in "$kind"; then
 			echo "  FAIL isolated-target ${kind} did not pass read-back:"
 			sed 's/^/       /' "$out"
 			failures=$((failures + 1))
@@ -570,4 +717,4 @@ if [ "$failures" -ne 0 ]; then
 	echo "package-artifact-staging-selftest: ${failures} case(s) did not behave as required." >&2
 	exit 1
 fi
-echo "package-artifact-staging-selftest: a real packaging run stages the type source and the engine into both artifacts; dropping any staging call, or handing it a duckdb that is not the pin, is refused."
+echo "package-artifact-staging-selftest: a real packaging run stages the type source, the engine and the third-party licence notices into both artifacts; dropping any staging call, or handing it a duckdb that is not the pin, is refused."
