@@ -1,6 +1,6 @@
 --- Cargo.toml
 +++ Cargo.toml
-@@ -93,6 +93,9 @@ parquet = ["bundled"]
+@@ -98,6 +98,9 @@
  tpcds = ["bundled-cmake"]
  tpch = ["bundled-cmake"]
  winduckdb = []
@@ -12,16 +12,23 @@
  name = "libduckdb_sys"
 --- build.rs
 +++ build.rs
-@@ -3,7 +3,7 @@ use std::{
+@@ -3,10 +3,13 @@
      path::{Path, PathBuf},
  };
  
--#[cfg(not(feature = "bundled"))]
-+#[cfg(any(not(feature = "bundled"), feature = "managed-linked"))]
+-#[cfg(not(feature = "bundled-cmake"))]
++#[cfg(any(not(feature = "bundled-cmake"), feature = "managed-linked"))]
  #[path = "src/build_paths.rs"]
  mod build_paths;
- 
-@@ -27,12 +27,23 @@ fn is_compiler(compiler_name: &str) -> bool {
+-#[cfg(any(feature = "bundled-cmake", all(not(feature = "bundled"), feature = "download-lib")))]
++#[cfg(any(
++    feature = "bundled-cmake",
++    all(any(not(feature = "bundled"), feature = "managed-linked"), feature = "download-lib")
++))]
+ #[path = "src/build_version.rs"]
+ mod build_version;
+ #[cfg(all(feature = "bundled", not(feature = "bundled-cmake")))]
+@@ -33,12 +36,23 @@
  
  fn main() {
      let out_dir = env::var("OUT_DIR").unwrap();
@@ -45,7 +52,7 @@
  /// Which DuckDB C API header a set of bindings is generated from.
  ///
  /// `V1` is `duckdb.h` (or `duckdb_extension.h` for loadable extensions) and is
-@@ -77,7 +88,7 @@ pub(crate) fn write_bindings(header_dir: &Path, out_dir: &str) {
+@@ -100,7 +114,7 @@
  mod build_bundled_cc;
  #[cfg(all(feature = "bundled", feature = "bundled-cmake"))]
  mod build_bundled_cmake;
@@ -54,3 +61,16 @@
  mod build_linked;
  /// Generates the bindings with bindgen from the DuckDB headers.
  #[cfg(feature = "buildtime_bindgen")]
+--- src/lib.rs
++++ src/lib.rs
+@@ -5,7 +5,9 @@
+ #![allow(improper_ctypes)]
+ 
+ // Keep the loader reachable before GNU ld scans the separate constructor archive.
+-#[cfg(feature = "bundled")]
++// Brightfield: not under `managed-linked`, whose library is not the bundled build
++// and keeps this symbol hidden.
++#[cfg(all(feature = "bundled", not(feature = "managed-linked")))]
+ #[used]
+ static STATIC_EXTENSION_LOADER: unsafe extern "C" fn() -> std::ffi::c_int = {
+     unsafe extern "C" {

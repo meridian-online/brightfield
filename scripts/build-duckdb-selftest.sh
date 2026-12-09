@@ -45,7 +45,7 @@ DIR="${1:-$("${HERE}/build-duckdb.sh" --print-dir)}"
 LIB="${DIR}/lib/libduckdb.dylib"
 CLI="${DIR}/bin/duckdb"
 
-EXPECTED_VERSION="v2.0.0 (Cyanoptera) d54cbbe3df"
+EXPECTED_VERSION="v2.0.1 (Cyanoptera) 8d78114e90"
 BUILT_IN="autocomplete excel sqlite_scanner httpfs ducklake spatial finetype"
 
 failures=0

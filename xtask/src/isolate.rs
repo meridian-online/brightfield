@@ -63,8 +63,9 @@ impl Drop for Scratch {
 /// True for a variable the gate's run must not inherit: one that points the
 /// run back into the real HOME, or picks the toolchain over the tree's own
 /// file, or changes what is built (build, per-target and profile settings, and
-/// the C and C++ compilers and flags the `cc` builds read, since a `CXXFLAGS`
-/// here would override the DuckDB version define in `.cargo/config.toml`), so
+/// the C and C++ compilers and flags the `cc` builds read, since a
+/// `DUCKDB_VERSION` define in a `CXXFLAGS` here would replace the version
+/// DuckDB's bundled build gives itself), so
 /// the verdict is CI's. `CARGO_BUILD_JOBS` stays, since it caps the
 /// machine's build slots and changes no output, and `CARGO_TARGET_DIR` is the
 /// gate's own.

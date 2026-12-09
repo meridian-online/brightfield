@@ -8,8 +8,8 @@
 # signature, and DuckDB appends its metadata and signature block to every
 # extension file, as measured on macOS 27.2.
 #
-# The five out-of-tree extensions are pinned to the commits DuckDB v2.0.0 itself
-# pins in .github/config/extensions/<name>.cmake at d54cbbe3df, so this build
+# The five out-of-tree extensions are pinned to the commits DuckDB v2.0.1 itself
+# pins in .github/config/extensions/<name>.cmake at 8d78114e90, so this build
 # compiles the same extension code the DuckDB release published as loadable
 # files. Bumping DuckDB moves these with it: copy the new release's GIT_TAGs.
 #
@@ -26,10 +26,14 @@ duckdb_extension_load(json)
 duckdb_extension_load(icu)
 duckdb_extension_load(autocomplete)
 
+# APPLY_PATCHES applies DuckDB's own patch for this commit, as its release did.
+# It changes only the WebAssembly build's link line, so this build compiles
+# the same code with or without it.
 duckdb_extension_load(excel
     GIT_URL https://github.com/duckdb/duckdb-excel
     GIT_TAG 81bb84b115b97cc4edec4827714cac80da0127e1
     INCLUDE_DIR src/excel/include
+    APPLY_PATCHES
     )
 
 # APPLY_PATCHES here applies Brightfield's own patch, from
@@ -40,21 +44,21 @@ duckdb_extension_load(excel
 # time, and changes none of its code.
 duckdb_extension_load(sqlite_scanner
     GIT_URL https://github.com/duckdb/duckdb-sqlite
-    GIT_TAG e223dc01493414cef6d5960744f1e048d59fc592
+    GIT_TAG ce0987fda4f6393231c6783ee32f72ab873a6d3e
     SUBMODULES database-connector
     APPLY_PATCHES
     )
 
 duckdb_extension_load(httpfs
     GIT_URL https://github.com/duckdb/duckdb-httpfs
-    GIT_TAG 77392a72077a85897db2519fae11e2c0da972b8a
+    GIT_TAG f71cfdb4bff85b9e15b1f3b842d9aa395aff0167
     )
 
 # APPLY_PATCHES applies DuckDB's own patches for this commit, from
 # .github/patches/extensions/ducklake/ in the DuckDB source, as its release did.
 duckdb_extension_load(ducklake
     GIT_URL https://github.com/duckdb/ducklake
-    GIT_TAG 417a9117f590e8141742ac0579d02f6a90162e37
+    GIT_TAG 08089b16dc8a18ce04abb6efd87e25cb4d64803a
     APPLY_PATCHES
     )
 
@@ -63,7 +67,7 @@ duckdb_extension_load(ducklake
 # from it, and GEOS is a shared library in this build, for its LGPL licence.
 duckdb_extension_load(spatial
     GIT_URL https://github.com/duckdb/duckdb-spatial
-    GIT_TAG 4e066c17e2d1f24625baff4c62430d68ceb4e41f
+    GIT_TAG 37bff11aea111375eca0acad7b37a7ac41896af9
     INCLUDE_DIR src/spatial
     TEST_DIR test/sql
     APPLY_PATCHES

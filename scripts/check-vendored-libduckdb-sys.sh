@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check that vendor/libduckdb-sys is crates.io's libduckdb-sys 1.20000.0 with
+# Check that vendor/libduckdb-sys is crates.io's libduckdb-sys 1.20001.0 with
 # Brightfield's one change and nothing else.
 #
 #   scripts/check-vendored-libduckdb-sys.sh
@@ -13,19 +13,19 @@
 # every file byte for byte. The files Brightfield added are listed below; any
 # other difference fails, including an edit to a changed file that the patch
 # does not record, and so does a listed file that is no longer there. A
-# deliberate change to build.rs or Cargo.toml moves the patch with it, so the
+# deliberate change to a file the patch changes moves the patch with it, so the
 # change is always a diff a reviewer reads.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 VENDORED="${HERE}/../vendor/libduckdb-sys"
 
-VERSION="1.20000.0"
-CRATE_SHA256="ac1dcdcfde48e11bbd46112ed3b0423acd8c644413b3891e7be8104edce7fdda"
+VERSION="1.20001.0"
+CRATE_SHA256="d1c27e11ec482b43f1e55c782835ec441b3f188a065bfa0d8962b1ba678711ed"
 URL="https://static.crates.io/crates/libduckdb-sys/libduckdb-sys-${VERSION}.crate"
-# Changed, by BRIGHTFIELD.patch: build.rs, Cargo.toml. Added: managed_linked.rs,
+# Changed, by BRIGHTFIELD.patch: build.rs, Cargo.toml, src/lib.rs. Added: managed_linked.rs,
 # BRIGHTFIELD.md and the patch itself. Left out: .cargo-ok, Cargo's unpack marker.
-CHANGED="build.rs Cargo.toml"
+CHANGED="build.rs Cargo.toml src/lib.rs"
 ADDED="managed_linked.rs BRIGHTFIELD.md BRIGHTFIELD.patch"
 LEFT_OUT=".cargo-ok"
 
