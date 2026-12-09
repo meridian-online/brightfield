@@ -21,7 +21,8 @@ use brightfield_shell::rename;
 use brightfield_shell::run::Runner;
 use brightfield_shell::window::{
     Boot, Leaving, MeridianApp, PlaceField, DOOR_RENAME_UNDER_A_RUN,
-    FINDER_MOVE_NOT_FOLLOWED_TITLE, MOVE_PROTOCOL_BANNER, NOT_FOLLOWED_BANNER, UNSAVED_MARK,
+    FINDER_MOVE_NOT_FOLLOWED_TITLE, FOLDER_GONE_BANNER, MOVE_PROTOCOL_BANNER, NOT_FOLLOWED_BANNER,
+    UNSAVED_MARK,
 };
 
 fn scratch() -> &'static Path {
@@ -263,6 +264,103 @@ fn rename_renames_the_folder_and_the_protocol_still_runs() {
     );
     assert_eq!(rename::moved_since(&new), None, "the new place is recorded");
     win.run_and_succeed();
+}
+
+/// Whether a banner with the id `id` stands in the window.
+fn banner_up(app: &MeridianApp, id: &str) -> bool {
+    app.notifications()
+        .iter()
+        .any(|n| n.id == meridian_egui::NotificationId::new(id))
+}
+
+impl Window {
+    /// Draw frames until the open on a worker has landed.
+    fn land_worker_open(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while self.app.opening_protocol().is_some() {
+            assert!(Instant::now() < deadline, "the reopen did not land");
+            self.run(Vec::new());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.settle();
+    }
+}
+
+#[test]
+fn a_rename_reopens_the_protocol_on_a_worker_and_draws_no_gone_folder_meanwhile() {
+    let mut win = Window::opened("rename_on_worker");
+    let old = win.dir().expect("a Protocol");
+    win.app.set_opening_protocols_on_a_worker(true);
+    win.app.hold_worker_opens(true);
+
+    win.app
+        .rename_protocol(&win.ctx.clone(), "renamed_on_worker");
+    let new = scratch().join("protocols").join("renamed_on_worker");
+    assert!(!old.exists(), "the folder is renamed before the reopen");
+    assert_eq!(
+        win.app.opening_protocol(),
+        Some(new.to_string_lossy().as_ref()),
+        "the reopen runs on a worker: {}",
+        win.said()
+    );
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !win.app.worker_open_read() {
+        assert!(Instant::now() < deadline, "the reopen did not read");
+        win.run(Vec::new());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Frames drawn while the reopen waits to land hold no Protocol at the old path, so the
+    // folder-gone guard has nothing to say.
+    assert_eq!(win.app.held_protocol_dir(), None, "{}", win.said());
+    assert!(win.app.front_door_is_live());
+    assert!(
+        !banner_up(&win.app, FOLDER_GONE_BANNER),
+        "no folder-gone banner while it reopens: {}",
+        win.said()
+    );
+    assert!(
+        banner_up(&win.app, "open-protocol"),
+        "the Opening banner stands: {}",
+        win.said()
+    );
+
+    win.app.hold_worker_opens(false);
+    win.land_worker_open();
+    assert_eq!(win.dir(), Some(new.clone()), "{}", win.said());
+    assert!(!banner_up(&win.app, FOLDER_GONE_BANNER), "{}", win.said());
+    assert!(!banner_up(&win.app, "open-protocol"), "{}", win.said());
+    assert!(
+        win.app
+            .layout()
+            .recents
+            .iter()
+            .any(|r| Path::new(&r.id).starts_with(&new)),
+        "the reopen is remembered at the new path: {:?}",
+        win.app.layout().recents
+    );
+    win.run_and_succeed();
+}
+
+#[test]
+fn a_move_reopens_the_protocol_on_a_worker() {
+    let mut win = Window::opened("relocated_on_worker");
+    let old = win.dir().expect("a Protocol");
+    let to = scratch().join("elsewhere").join("worker_move");
+    std::fs::create_dir_all(&to).expect("the new parent");
+    win.app.set_opening_protocols_on_a_worker(true);
+
+    win.app.relocate_protocol(&win.ctx.clone(), &to);
+    let new = to.join("relocated_on_worker");
+    assert_eq!(
+        win.app.opening_protocol(),
+        Some(new.to_string_lossy().as_ref()),
+        "the reopen runs on a worker: {}",
+        win.said()
+    );
+    win.land_worker_open();
+    assert!(!old.exists(), "the old folder is gone");
+    assert_eq!(win.dir(), Some(new), "{}", win.said());
+    assert!(!banner_up(&win.app, FOLDER_GONE_BANNER), "{}", win.said());
 }
 
 #[test]
