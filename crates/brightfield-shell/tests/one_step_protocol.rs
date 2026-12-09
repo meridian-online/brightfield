@@ -1943,6 +1943,8 @@ fn run_record(outcome: Outcome) -> RunView {
         started_at: Some("2026-09-16T09:00:00Z".to_string()),
         finished_at: Some("2026-09-16T09:04:00Z".to_string()),
         complete: true,
+        params: Vec::new(),
+        checks: brightfield_protocol::contract::ChecksSummary::default(),
     }
 }
 

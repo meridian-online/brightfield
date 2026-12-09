@@ -1744,3 +1744,173 @@ steps:
         brightfield_shell::beyond_edition::Reason::UnknownOperator("opendal_fetch@1".to_string())
     );
 }
+
+/// Write a Protocol into `dir` that loads `codes` from a CSV, measures it, and
+/// checks it twice: a `warn` check for a blank label, then an `error` check
+/// for a duplicated code. The error check is last, so its failure leaves no
+/// step unreached.
+fn write_checked_protocol(dir: &Path, csv: &str) {
+    std::fs::create_dir_all(dir.join("models")).expect("models folder");
+    std::fs::create_dir_all(dir.join("checks")).expect("checks folder");
+    std::fs::create_dir_all(dir.join("data")).expect("data folder");
+    std::fs::write(
+        dir.join(arc::spec::MANIFEST_FILENAME),
+        "name: checked_codes\n\
+         steps:\n\
+         \x20 - name: load\n\
+         \x20   sql: models/load.sql\n\
+         \x20   description: Load the codes\n\
+         \x20 - name: size\n\
+         \x20   measure: checks/size.sql\n\
+         \x20   description: Count the codes\n\
+         \x20 - name: blank_label\n\
+         \x20   check: checks/blank_label.sql\n\
+         \x20   risk: a code with no label publishes a key nobody can read\n\
+         \x20   severity: warn\n\
+         \x20   description: Find codes with no label\n\
+         \x20 - name: unique\n\
+         \x20   check: checks/unique.sql\n\
+         \x20   risk: a duplicated code publishes two meanings for one key\n\
+         \x20   description: Find duplicated codes\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        dir.join("models/load.sql"),
+        "CREATE OR REPLACE TABLE codes AS SELECT * FROM read_csv('data/codes.csv', header = true, all_varchar = true);\n",
+    )
+    .expect("load model");
+    std::fs::write(
+        dir.join("checks/size.sql"),
+        "SELECT count(*) AS codes FROM codes;\n",
+    )
+    .expect("measure");
+    std::fs::write(
+        dir.join("checks/blank_label.sql"),
+        "SELECT code FROM codes WHERE label IS NULL OR trim(label) = '';\n",
+    )
+    .expect("warn check");
+    std::fs::write(
+        dir.join("checks/unique.sql"),
+        "SELECT code, count(*) AS copies FROM codes GROUP BY code HAVING count(*) > 1;\n",
+    )
+    .expect("error check");
+    std::fs::write(dir.join("data/codes.csv"), csv).expect("codes");
+}
+
+/// **A run's checks and measures show in the window.** A first run passes
+/// both checks; a second, over data with a blank label and a duplicated code,
+/// warns on one and fails the other. Opened, the window lists both in
+/// Problems with their risk lines and failing rows, says on each check's spine
+/// row how it fared, and gives the table's measures with their change from
+/// the first run.
+#[test]
+fn a_runs_checks_and_measures_show_beside_the_table_they_check() {
+    let (_held, _root) = isolate("checks_and_measures");
+    let dir = tempfile::TempDir::new().expect("a Protocol folder");
+    let db = tempfile::TempDir::new().expect("temp db dir");
+    write_checked_protocol(dir.path(), "code,label\nA,Alpha\nB,Beta\nC,Gamma\n");
+    let first = run_pinned_arc(dir.path(), db.path(), &["run"]);
+    assert!(
+        first.status.success(),
+        "the clean run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&first.stderr)
+    );
+    // Records are listed newest first by modification time, at a second's
+    // resolution on some file systems.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(
+        dir.path().join("data/codes.csv"),
+        "code,label\nA,Alpha\nB,\nC,Gamma\nC,Gamma again\nD,Delta\n",
+    )
+    .expect("the second run's codes");
+    let second = run_pinned_arc(dir.path(), db.path(), &["run"]);
+    assert_eq!(
+        second.status.code(),
+        Some(2),
+        "the second run should fail its error check:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    trust::Store::current()
+        .trust(dir.path())
+        .expect("trust the Protocol");
+    let mut win = Window::new();
+    win.settle();
+    win.open_protocol(dir.path());
+    let model = win.app.protocol_model();
+
+    // Each check's spine row says how it fared, and the measure's what it took.
+    let outputs: BTreeMap<String, Option<String>> = model
+        .spine()
+        .into_iter()
+        .filter(|row| row.role == SpineRole::Step)
+        .map(|row| (row.label, row.output))
+        .collect();
+    assert_eq!(outputs["blank_label"].as_deref(), Some("warned, 1 row"));
+    assert_eq!(outputs["unique"].as_deref(), Some("failed, 1 row"));
+    assert_eq!(outputs["size"].as_deref(), Some("1 measure"));
+
+    // Problems lists both, each leading with its risk and carrying its rows.
+    let problems = model.problems();
+    let said: Vec<(&str, &str)> = problems
+        .iter()
+        .map(|p| (p.step.as_str(), p.message.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                "blank_label",
+                "warned, 1 row: a code with no label publishes a key nobody can read"
+            ),
+            (
+                "unique",
+                "failed, 1 row: a duplicated code publishes two meanings for one key"
+            ),
+        ]
+    );
+    let unique = problems[1].check.as_ref().expect("the check's record");
+    assert_eq!(unique.sample_columns, ["code", "copies"]);
+    assert_eq!(
+        unique.sample,
+        [vec![Some("C".to_string()), Some("2".to_string())]]
+    );
+
+    // Beside the table both read, the checks and the measures with their move.
+    let codes = model
+        .displayed_graph()
+        .nodes
+        .values()
+        .find(|n| n.label == "codes")
+        .map(|n| n.id.clone())
+        .expect("the codes table");
+    let checks: Vec<String> = model
+        .checks_on(&codes)
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(checks, ["blank_label", "unique"]);
+    let measures: Vec<(String, String, String)> = model
+        .measures_on(&codes)
+        .into_iter()
+        .map(|m| (m.name.clone(), m.value_text(), m.change_text()))
+        .collect();
+    assert!(
+        measures.contains(&(
+            "table:codes.row_count".to_string(),
+            "5".to_string(),
+            "+2 (+66.7%)".to_string()
+        )),
+        "the table's own row count, against the clean run: {measures:?}"
+    );
+    assert!(
+        measures.contains(&(
+            "size.codes".to_string(),
+            "5".to_string(),
+            "+2 (+66.7%)".to_string()
+        )),
+        "the measure step's count, against the clean run: {measures:?}"
+    );
+}
