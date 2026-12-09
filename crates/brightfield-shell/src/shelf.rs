@@ -2951,6 +2951,13 @@ impl ColumnList {
         }
     }
 
+    /// The channels the plot now binds, as [`Self::rebind`] takes them, with
+    /// the cursor left where it is: what a keep landing under a preview the
+    /// cursor asked for leaves, since moving the cursor would undo the move.
+    pub fn rehold(&mut self, channels: ShelfChannels) {
+        self.channels = channels;
+    }
+
     /// The column (or mark, on the mark cell) under the cursor.
     #[must_use]
     pub fn cursor(&self) -> Option<&str> {
@@ -2962,6 +2969,18 @@ impl ColumnList {
             self.cursor
                 .and_then(|i| self.columns.get(i))
                 .map(|c| c.name.as_str())
+        }
+    }
+
+    /// The column (or mark, on the mark cell) the list's channel holds: the
+    /// row the list marks as held, which may differ from the cursor's.
+    #[must_use]
+    pub fn held_name(&self) -> Option<&str> {
+        let i = self.held()?;
+        if self.is_marks() {
+            self.marks.get(i).map(|m| m.kind.wire_name())
+        } else {
+            self.columns.get(i).map(|c| c.name.as_str())
         }
     }
 

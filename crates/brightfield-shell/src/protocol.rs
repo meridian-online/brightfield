@@ -4129,6 +4129,14 @@ impl ProtocolModel {
         }
     }
 
+    /// Hand the open list the channels the plot binds without moving its
+    /// cursor ([`ColumnList::rehold`]). Nothing when no list is open.
+    pub fn rehold_column_list(&mut self, channels: ShelfChannels) {
+        if let Some(list) = self.column_list.as_mut() {
+            list.rehold(channels);
+        }
+    }
+
     /// Hand the open list what the settings of x, y and colour read, which the window reads
     /// from the plot the list belongs to ([`ColumnList::set_settings`]). Nothing
     /// when no list is open.

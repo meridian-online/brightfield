@@ -209,6 +209,42 @@ impl Window {
             .and_then(|l| l.cursor().map(str::to_owned))
     }
 
+    /// The column the open list marks as its channel's.
+    fn held(&self) -> Option<String> {
+        self.app
+            .protocol_model()
+            .column_list()
+            .and_then(|l| l.held_name().map(str::to_owned))
+    }
+
+    /// Keep the column after the cursor while its page loads (`j` and `Enter`
+    /// on one frame), then open colour's list again with `c` before it lands.
+    /// Returns where a list of colour opened before the keep.
+    fn keep_then_reopen(&mut self, column: &str) -> Option<String> {
+        self.open_colour_list();
+        let opened_on = self.cursor();
+        self.walk_to_before(column);
+        let mut events = Self::letter_events(egui::Key::J, "j");
+        events.push(key_down(egui::Key::Enter));
+        self.run(events);
+        assert!(self.loading(), "the page was not loading when it was kept");
+        self.type_letter(egui::Key::C, "c");
+        assert!(
+            self.loading(),
+            "fixture check: the kept page landed before colour's list was opened again"
+        );
+        assert!(
+            self.app.protocol_model().column_list().is_some(),
+            "`c` did not open colour's list again"
+        );
+        assert_eq!(
+            self.cursor(),
+            opened_on,
+            "fixture check: the list opened while the page loaded does not read the page drawn"
+        );
+        opened_on
+    }
+
     /// Move the open list's cursor down by `j` to the row before `column`,
     /// letting each page land, so the next `j` is the one onto `column`.
     fn walk_to_before(&mut self, column: &str) {
@@ -644,30 +680,8 @@ fn a_colour_kept_while_its_page_loads_is_saved_on_the_map_after_a_restack() {
 #[test]
 fn a_list_opened_while_a_kept_columns_page_loads_reads_it_once_it_lands() {
     let mut win = Window::open("reopen");
-    win.open_colour_list();
-    // Where a list of colour opens before the keep: on the column colour holds.
-    let opened_on = win.cursor();
-    win.walk_to_before(DEPTH);
-
-    let mut events = Window::letter_events(egui::Key::J, "j");
-    events.push(key_down(egui::Key::Enter));
     let began = Instant::now();
-    win.run(events);
-    assert!(win.loading(), "the page was not loading when it was kept");
-    win.type_letter(egui::Key::C, "c");
-    assert!(
-        win.loading(),
-        "fixture check: the kept page landed before colour's list was opened again"
-    );
-    assert!(
-        win.app.protocol_model().column_list().is_some(),
-        "`c` did not open colour's list again"
-    );
-    assert_eq!(
-        win.cursor(),
-        opened_on,
-        "fixture check: the list opened while the page loaded does not read the page drawn"
-    );
+    win.keep_then_reopen(DEPTH);
 
     win.drive_until_landed(began, Duration::ZERO);
     win.settle();
@@ -680,5 +694,68 @@ fn a_list_opened_while_a_kept_columns_page_loads_reads_it_once_it_lands() {
         win.cursor().as_deref(),
         Some(DEPTH),
         "the list opened while the kept page loaded was not rebound when it landed"
+    );
+}
+
+/// **A Save asked for while a reopened list's kept page loads rebinds the
+/// list.** The Save lands the keep without waiting for a frame, and the list
+/// still reads the column kept, its cursor on it.
+///
+/// Watched redden, one mutation: `settle_shelf_keep` not recording the keep it
+/// lands, which leaves the list on the column before.
+#[test]
+fn a_save_while_a_reopened_lists_kept_page_loads_rebinds_the_list() {
+    let mut win = Window::open("reopen-save");
+    win.keep_then_reopen(NET);
+    let ctx = win.ctx.clone();
+    win.app
+        .save_protocol(&ctx)
+        .expect("a data file's window has a Protocol to save")
+        .expect("the Protocol saves");
+    assert!(
+        !win.loading(),
+        "fixture check: the Save did not land the keep"
+    );
+    win.run(Vec::new());
+    assert_eq!(
+        win.held().as_deref(),
+        Some(NET),
+        "the list does not hold the column the Save kept"
+    );
+    assert_eq!(
+        win.cursor().as_deref(),
+        Some(NET),
+        "the list's cursor is not on the column the Save kept"
+    );
+}
+
+/// **A column previewed over a kept page still loading leaves the cursor on
+/// the preview.** `j` in the reopened list asks for another column, which
+/// lands the keep first; the list then holds the column kept and its cursor
+/// stays where `j` put it.
+///
+/// Watched redden, one mutation: the rebind after the keep moving the cursor
+/// back to the column kept.
+#[test]
+fn a_column_previewed_over_a_kept_page_keeps_the_cursor_on_the_preview() {
+    let mut win = Window::open("reopen-preview");
+    win.keep_then_reopen(DEPTH);
+    win.type_letter(egui::Key::J, "j");
+    let moved_to = win.cursor().expect("the list has a cursor");
+    win.drive_until_landed(Instant::now(), Duration::ZERO);
+    win.settle();
+    assert_ne!(
+        moved_to, DEPTH,
+        "fixture check: `j` moved onto the column kept"
+    );
+    assert_eq!(
+        win.cursor().as_deref(),
+        Some(moved_to.as_str()),
+        "the rebind after the keep moved the cursor off the column previewed"
+    );
+    assert_eq!(
+        win.held().as_deref(),
+        Some(DEPTH),
+        "the list does not hold the column kept under the preview"
     );
 }
