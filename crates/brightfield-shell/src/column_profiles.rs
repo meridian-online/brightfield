@@ -396,14 +396,9 @@ impl ColumnProfiles {
         self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            if stopped.is_stopped() {
-                return;
-            }
-            let Some(answer): Option<Answer> = hooks.read_inside(|| {
-                if stopped.is_stopped() {
-                    return None;
-                }
-                Some(
+            let Some(answer): Option<Answer> = hooks.read_inside_until(
+                || stopped.is_stopped(),
+                || {
                     brightfield_engine::preview_profile_stoppable(
                         &data,
                         reader,
@@ -433,9 +428,9 @@ impl ColumnProfiles {
                                 | brightfield_engine::PreviewRefusal::Superseded
                         ),
                         sentence: format!("The columns could not be read: {refusal}."),
-                    }),
-                )
-            }) else {
+                    })
+                },
+            ) else {
                 return;
             };
             let _ = tell.send(answer);

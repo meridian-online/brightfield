@@ -2412,25 +2412,41 @@ impl PreviewHooks {
         self.gate.live.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Run `read` on this worker inside the gate: counted from now until it
-    /// returns, after the gate lets this worker in, and once `held` is off.
-    pub(crate) fn read_inside<T>(&self, read: impl FnOnce() -> T) -> T {
+    /// Run `read` on this worker inside the gate, returning `None` without
+    /// entering `read` if `stopped()` becomes true before or while waiting for
+    /// the gate, or once `held` is released.
+    pub(crate) fn read_inside_until<T>(
+        &self,
+        stopped: impl Fn() -> bool,
+        read: impl FnOnce() -> T,
+    ) -> Option<T> {
         use std::sync::atomic::Ordering;
+        if stopped() {
+            return None;
+        }
         let mine = self.live.fetch_add(1, Ordering::SeqCst) + 1;
         self.most_live.fetch_max(mine, Ordering::SeqCst);
-        // A worker that panicked inside the gate poisons it; the gate
-        // guards no data, so the next worker goes in anyway.
-        let gate = self
-            .gate
-            .read
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gate = loop {
+            if stopped() {
+                self.live.fetch_sub(1, Ordering::SeqCst);
+                return None;
+            }
+            match self.gate.read.try_lock() {
+                Ok(guard) => break guard,
+                // A worker that panicked inside the gate poisons it; the gate
+                // guards no data, so the next worker goes in anyway.
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        };
         let live = self.gate.live.fetch_add(1, Ordering::SeqCst) + 1;
         self.gate.most_live.fetch_max(live, Ordering::SeqCst);
         while self.held.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        let answer = read();
+        let answer = (!stopped()).then(read);
         self.gate.live.fetch_sub(1, Ordering::SeqCst);
         drop(gate);
         self.live.fetch_sub(1, Ordering::SeqCst);
@@ -2495,22 +2511,21 @@ impl PreviewReads {
         let hooks = self.hooks.clone();
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            if stopped.is_stopped() {
-                return;
-            }
-            let read = hooks.read_inside(|| {
-                if stopped.is_stopped() {
-                    return None;
-                }
-                if hooks
-                    .panic_next
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-                {
-                    None
-                } else {
-                    Some(read_preview(&asked, limit, &stopped))
-                }
-            });
+            let read = hooks
+                .read_inside_until(
+                    || stopped.is_stopped(),
+                    || {
+                        if hooks
+                            .panic_next
+                            .swap(false, std::sync::atomic::Ordering::SeqCst)
+                        {
+                            None
+                        } else {
+                            Some(read_preview(&asked, limit, &stopped))
+                        }
+                    },
+                )
+                .flatten();
             // A worker told to fail drops its sender unsent, which is what a
             // panic leaves the receiver with.
             if let Some(read) = read {

@@ -179,15 +179,10 @@ impl DraftReads {
         let counted = read_count.clone();
         let worker_hooks = hooks.clone();
         let worker = std::thread::spawn(move || {
-            if dropped.is_stopped() {
-                return;
-            }
-            let Some(mut warm) = worker_hooks.read_inside(|| {
-                if dropped.is_stopped() {
-                    return None;
-                }
-                Some(open(&source, &upstream_of, file_limit, &dropped))
-            }) else {
+            let Some(mut warm) = worker_hooks.read_inside_until(
+                || dropped.is_stopped(),
+                || open(&source, &upstream_of, file_limit, &dropped),
+            ) else {
                 return;
             };
             if dropped.is_stopped() {
@@ -209,12 +204,12 @@ impl DraftReads {
                     return;
                 }
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let answer = worker_hooks.read_inside(|| {
-                    if dropped.is_stopped() || ask.stop.is_stopped() {
-                        return None;
-                    }
-                    read(&source, &mut warm, &ask)
-                });
+                let answer = worker_hooks
+                    .read_inside_until(
+                        || dropped.is_stopped() || ask.stop.is_stopped(),
+                        || read(&source, &mut warm, &ask),
+                    )
+                    .flatten();
                 if let Some(answer) = answer {
                     if tell.send((ask.number, answer)).is_err() {
                         return;

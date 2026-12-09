@@ -564,20 +564,20 @@ impl TypedReads {
             }
             let (root, upstream) =
                 source.read_over(source.chain_reading(std::slice::from_ref(&source.root_table)));
-            hooks.read_inside(|| {
-                if over.is_stopped() {
-                    return;
-                }
-                // A read that went in first has opened the connection it
-                // needs, which this one would only replace.
-                let opened = slot
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some();
-                if !opened {
-                    let _ = on_warm(&slot, &source, &root, &upstream, &over, |_| Ok(()));
-                }
-            });
+            hooks.read_inside_until(
+                || over.is_stopped(),
+                || {
+                    // A read that went in first has opened the connection it
+                    // needs, which this one would only replace.
+                    let opened = slot
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_some();
+                    if !opened {
+                        let _ = on_warm(&slot, &source, &root, &upstream, &over, |_| Ok(()));
+                    }
+                },
+            );
         });
         self.workers.push(worker);
     }
@@ -677,15 +677,13 @@ impl TypedReads {
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            if over.is_stopped() || stopped.is_stopped() {
-                return;
-            }
-            let Some((result, profile_of)) = hooks.read_inside(|| {
-                if over.is_stopped() || stopped.is_stopped() {
-                    return None;
-                }
-                read_typed(&source, &warm, &text, &stopped)
-            }) else {
+            let Some((result, profile_of)) = hooks
+                .read_inside_until(
+                    || over.is_stopped() || stopped.is_stopped(),
+                    || read_typed(&source, &warm, &text, &stopped),
+                )
+                .flatten()
+            else {
                 return;
             };
             let _ = send.send(Landed::Read(Box::new(result)));
@@ -696,15 +694,13 @@ impl TypedReads {
             let Some(of) = profile_of else {
                 return;
             };
-            if over.is_stopped() || stopped.is_stopped() {
-                return;
-            }
-            if let Some(profile) = hooks.read_inside(|| {
-                if over.is_stopped() || stopped.is_stopped() {
-                    return None;
-                }
-                profile_rows(&source, &warm, &of, &held, &stopped)
-            }) {
+            if let Some(profile) = hooks
+                .read_inside_until(
+                    || over.is_stopped() || stopped.is_stopped(),
+                    || profile_rows(&source, &warm, &of, &held, &stopped),
+                )
+                .flatten()
+            {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
             }
@@ -814,21 +810,21 @@ impl TypedReads {
         let warm = Arc::clone(&self.warm);
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            if over.is_stopped() || stopped.is_stopped() {
-                return;
-            }
-            if let Some(profile) = hooks.read_inside(|| {
-                if over.is_stopped() || stopped.is_stopped() {
-                    return None;
-                }
-                profile_rows(
-                    &source,
-                    &warm,
-                    &profile_of(&source, &text, statement_reading(&text).as_ref()),
-                    &held,
-                    &stopped,
+            if let Some(profile) = hooks
+                .read_inside_until(
+                    || over.is_stopped() || stopped.is_stopped(),
+                    || {
+                        profile_rows(
+                            &source,
+                            &warm,
+                            &profile_of(&source, &text, statement_reading(&text).as_ref()),
+                            &held,
+                            &stopped,
+                        )
+                    },
                 )
-            }) {
+                .flatten()
+            {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
             }
@@ -1013,20 +1009,20 @@ pub(crate) fn spawn_row_count_behind(
             return;
         }
         let (root, chain) = source.read_over(chain);
-        let Some(count) = worker_hooks.read_inside(|| {
-            if stopped.is_stopped() {
-                return None;
-            }
-            Some(preview_row_count_stoppable(
-                &source.data,
-                source.reader,
-                &root,
-                &chain,
-                PREVIEW_FILE_LIMIT_BYTES,
-                PREVIEW_DEADLINE,
-                &stopped,
-            ))
-        }) else {
+        let Some(count) = worker_hooks.read_inside_until(
+            || stopped.is_stopped(),
+            || {
+                preview_row_count_stoppable(
+                    &source.data,
+                    source.reader,
+                    &root,
+                    &chain,
+                    PREVIEW_FILE_LIMIT_BYTES,
+                    PREVIEW_DEADLINE,
+                    &stopped,
+                )
+            },
+        ) else {
             return;
         };
         let _ = send.send(count);
@@ -1293,6 +1289,67 @@ mod tests {
             hooks.live_count(),
             0,
             "worker still live after RowCount dropped"
+        );
+    }
+
+    /// Dropping a [`TypedReads`] whose worker is queued behind another reader
+    /// holding the shared preview gate cancels the wait at once rather than
+    /// blocking until the other reader's query ends.
+    #[test]
+    fn dropping_a_queued_typed_read_does_not_wait_for_a_sibling_holding_the_gate() {
+        let hooks = PreviewHooks::isolated();
+        let sibling = hooks.beside_the_grid();
+        let chain = vec![(
+            "slow".to_owned(),
+            PreviewOp::Statement(
+                "select count(*) from range(1000000) a, range(1000000) b".to_owned(),
+            ),
+        )];
+        let count = spawn_row_count_behind(housing_source(), chain, sibling, || {});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hooks.gate_live_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "sibling row count never entered the gate"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let mut reads =
+            TypedReads::new(housing_source(), TYPED_PAUSE, || {}).with_hooks(hooks.clone());
+        reads.edit("select count(*) from california_housing", Instant::now());
+        reads.read_now();
+        while hooks.live_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "queued typed read never started waiting on the gate"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let at = Instant::now();
+        drop(reads);
+        assert!(
+            at.elapsed() < Duration::from_secs(2),
+            "dropping queued TypedReads waited on the sibling holding the gate: {:?}",
+            at.elapsed()
+        );
+        assert_eq!(
+            hooks.live_count(),
+            0,
+            "queued typed worker still live after drop"
+        );
+        assert_eq!(
+            hooks.gate_live_count(),
+            1,
+            "sibling row count still holds the gate until it is dropped"
+        );
+
+        drop(count);
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "sibling row count still inside DuckDB after drop"
         );
     }
 }

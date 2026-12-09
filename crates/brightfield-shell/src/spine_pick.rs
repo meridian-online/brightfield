@@ -443,14 +443,9 @@ pub(crate) fn read_columns(
     let worker = (!asked.is_empty()).then(|| {
         std::thread::spawn(move || {
             for (table, from) in asked {
-                if stop.is_stopped() {
-                    return;
-                }
-                let Some(columns) = worker_hooks.read_inside(|| {
-                    if stop.is_stopped() {
-                        return None;
-                    }
-                    Some(match &from {
+                let Some(columns) = worker_hooks.read_inside_until(
+                    || stop.is_stopped(),
+                    || match &from {
                         CandidateSource::Step => source
                             .as_ref()
                             .map(|source| step_columns(source, &table, &stop))
@@ -459,8 +454,8 @@ pub(crate) fn read_columns(
                             .as_ref()
                             .and_then(|p| crate::own_files::grid_columns(p, &table).ok())
                             .unwrap_or_default(),
-                    })
-                }) else {
+                    },
+                ) else {
                     return;
                 };
                 if tell.send((table, columns)).is_err() {

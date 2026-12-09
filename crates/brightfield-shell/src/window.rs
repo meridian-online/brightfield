@@ -6062,6 +6062,12 @@ impl MeridianApp {
         if matches!(self.overlay, Some(Overlay::Statement(_))) {
             self.overlay = None;
         }
+        if let Some(typed) = &mut self.typed {
+            typed.stop_all();
+        }
+        for count in &self.typed_counts {
+            count.answer.stop();
+        }
         self.typed = None;
         self.typed_in_grid = None;
         self.typed_where_in_grid = None;
