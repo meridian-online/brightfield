@@ -1166,8 +1166,9 @@ const DOMAIN_THE_FILES: &str =
     "the file writes this domain itself, and the shelf leaves it as written";
 
 /// The reasons of a row the shelf leaves as the file writes it: such a row is
-/// muted, and warns only where the chart cannot draw the file's word
-/// ([`SettingRow::warns`]).
+/// muted, and warns where the chart cannot draw the file's word
+/// ([`SettingRow::warns`]), as
+/// `a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files` holds.
 const LEFT_AS_WRITTEN: [&str; 2] = [SCALE_THE_FILES, DOMAIN_THE_FILES];
 
 /// A colour key's value the file writes as a word the shelf neither offers nor
