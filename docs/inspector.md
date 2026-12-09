@@ -23,6 +23,8 @@ The right rail is one inspector. It describes the selection in titled, collapsib
 
    When the node was made by an operator's step, such as the Parquet a UMAP projection writes, the node's facts are followed by that step's values; see "An operator step's values" below.
 
+   Under the facts of a table the last run checked or measured come **Checks** and **Measures**; see "A table's checks and measures" below.
+
 One pane draws the Column, Encoding, Reads, Fields and Parameters bodies, so the window tells it through `SectionHandle` which section it is drawing before each body, and reads back what the chart's sections drew and an Encoding row's click. A chart drawn with no live session, as a still picture is, says so in Encoding and Reads rather than claiming it has no mark or no table.
 
 Every other section is open until the reader closes it. What the reader opened and closed is session state, as which pane a rail showed was, and goes back to the defaults when the window adopts another document.
@@ -64,6 +66,23 @@ Each value's key is in full ink with a "set" tag when the step sets it, in muted
 **Splink.** `splink@1` names its settings in a Splink settings file under `model`, so its panel shows its inputs, `model` as a path, and its thresholds. The owner ruled that a Splink model's settings belong in the Protocol's YAML: what the analyst chooses (link type, blocking rules, comparisons, the prior, training's iterations) goes in `with:`, and what training works out (each level's m and u probabilities) is a file the step writes and keeps, as UMAP keeps `fit`. That is arc's work. When it lands, the settings are drawn here as nested values with no change to this drawing.
 
 **Its tests.** `tests/step_values.rs` drives the window over two committed Protocols, `tests/data/umap-step` (a 48-row input on disk) and `umap-step-unbuilt` (the same with the input not written), with no sibling checkout and no network. `tests/step_values_read.rs` covers the ask and the dropped older revision, and `tests/snapshot.rs` holds the section in light, in dark and at the rail's minimum width.
+
+## A table's checks and measures
+
+A Protocol can ask questions of its own data with two step kinds of arc's: a check, one query returning the rows that are wrong, which passes when it returns none, and a measure, one query returning one row of named numbers. arc records both in the run record (its `b5/1` contract): a check step's entry carries what it found (its name, its `risk:` line, its severity, whether it passed, how many rows it returned, the first 20 of them as text and their column names, and DuckDB's message when its query did not run), and a measure step's entry, like every table-producing step's, carries its numbers, the table's own as `table:<t>.row_count` and `table:<t>.bytes`. arc's architecture document, "Checks and measures", is the contract. The window reads it in three places whenever a Protocol opens or a run lands, because the analyst is who should find out when a check an agent wrote starts warning.
+
+- **The Step section of a table** (`checks_and_measures_ui` in `protocol.rs`). Under **Checks**, each check that reads the table, in run order: its name in the ink of how it fared, then `passed`, `warned, 3 rows`, `failed, 1 row` or `did not run`, and its risk line after a colon, so a failure reads as the harm it guards against. A check whose query did not run gives DuckDB's message in place of the risk. Under that, the rows the run recorded it returning, in the grid's own table (`data_grid::SampleRows`), `NULL` for SQL `NULL`, with a line saying how many more it returned than the record keeps. Under **Measures**, the table's own row count and bytes from the step that made it, then each measure step's numbers where that step reads the table, each with its value and how it moved: `1,012 · +12 (+1.2%)`, `no change`, `was NULL`, or `no earlier run`.
+- **The spine.** A check or measure step makes no table, so its row is one of the step-only rows (`docs/chrome.md`). Its kind reads `check` or `measure`, and where a step says what it made, a check says how it fared (`warned, 3 rows`) and a measure how many numbers it took (`1 measure`).
+- **The console's Problems** lists a warned check beside each failed step, in run order, its name in the warning ink, its message as the Step section gives it, and its rows under it. A failed check was already there as a failed step, with no reason the record gave.
+
+**Which run a measure is compared with** (`brightfield_protocol::checks::previous_measures`). For each measure, the newest record in `build/.arcform/runs/` older than the run shown that succeeded, ran with the same parameters and recorded that measure, looking through at most the 30 runs arc's default window keeps. Only older records count, since a record newer than the one taken on (one whose steps no longer match the Protocol's) was never in that run's history. That is the run arc's own `measure_history` gives a comparison check, `last(value ORDER BY run_at)`, so the window and a check read the same baseline: a run for another release is not one, and a parameter arc recorded redacted matches any value, as arc's history does. The records are read once, in the same newest-first pass that finds the run to take on, not each frame.
+
+**Rulings and their reasons.** The work was briefed with Hugh away, so these are calls made on his behalf, each one undoable:
+
+- *Beside the table, not a step of its own.* The window selects tables, not steps: picking a step-only row selects nothing. A check is about the table it reads, and a reader who picks a table to look at it should see what was found wrong with it, so the checks are drawn in the Step section of the table they read, under the facts of the step that made it.
+- *The failing rows are the record's, in the grid's table.* They are what the run saw, at most 20 rows. A query over the table now could show rows a later edit has since fixed or made. They are drawn with the grid's table chrome, not a second table style.
+- *Problems lists warnings too.* A warning only works if someone reads it, and Problems is where the console gathers what the last run found.
+- *The comparison follows arc's history rule*, rather than "the previous record", so a failed run or a run with other parameters is never a baseline.
 
 ## How it is drawn
 

@@ -100,3 +100,10 @@ jobs:
         env:
           BRIGHTFIELD_FINETYPE_BUNDLE: ${{ runner.temp }}/finetype-bundle
         run: cargo xtask ci --step nightly-network
+
+      # The drift report: comparisons with published data that never make a
+      # reader's start fail. It runs whatever the step above did, as the
+      # nightly runs it.
+      - name: drift report against the published data
+        if: ${{ !cancelled() }}
+        run: cargo xtask ci --step nightly-drift

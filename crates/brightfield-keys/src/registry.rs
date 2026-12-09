@@ -305,6 +305,10 @@ const NEEDS_PICTURE: &[Requirement] = &[Requirement::new(
 )];
 const NEEDS_NODE_ROWS: &[Requirement] = &[Requirement::of(Need::Selected(Selected::NodeRows))];
 const NEEDS_PROTOCOL: &[Requirement] = &[A_PROTOCOL];
+const NEEDS_ROWS_TO_SHOW_STORED: &[Requirement] = &[Requirement::new(
+    Need::Selected(Selected::Rows),
+    "Stored values needs a table's rows in the grid.",
+)];
 const NEEDS_GRAPH: &[Requirement] = &[Requirement::of(Need::Selected(Selected::Graph))];
 const NEEDS_CHART: &[Requirement] = &[A_CHART];
 const NEEDS_SELECTION: &[Requirement] = &[
@@ -1902,6 +1906,22 @@ pub fn registry() -> Vec<VerbEntry> {
             help: "Collapse the ribbon to its tabs, or open it again",
             scores: Some(Scores { frequency: 3, mnemonic: 5, convention: 4, motor_note: "⌥ and the tab's initial, the Office KeyTip move" }),
         },
+        // The grid's cells as they are stored, in place of the text each
+        // column's type formats them as: a view of every column at once, so it
+        // writes nothing and the tiles are drawn as they were.
+        VerbEntry {
+            longname: "show-stored-values",
+            label: "Stored values",
+            needs: NEEDS_ROWS_TO_SHOW_STORED,
+            tier: CommandTier::View,
+            binding_specs: vec![global("ctrl-`")],
+            scope_applicability: vec![Dashboard, View, Protocol],
+            drives: D::Presentation,
+            status: VerbStatus::Built,
+            reserved_reason: None,
+            help: "Show each cell's stored value in place of its formatted one, or go back",
+            scores: Some(Scores { frequency: 2, mnemonic: 3, convention: 5, motor_note: "ctrl-backtick is the key spreadsheets on the Mac show each cell's underlying value on; ctrl leaves cmd-backtick to the system's window cycling" }),
+        },
         // The activities of the node in focus: its rows, the chart that reads
         // it, and the model it is related in. Each is ⌘⌥ and the activity's
         // initial, since the chart grammar answers a bare C and the ribbon's
@@ -2970,6 +2990,7 @@ mod tests {
             "show-publish-tab",
             "show-context-tab",
             "toggle-ribbon",
+            "show-stored-values",
             "show-grid",
             "show-chart",
             "new-chart",

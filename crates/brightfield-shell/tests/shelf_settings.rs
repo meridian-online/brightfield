@@ -720,7 +720,7 @@ fn h_l_and_enter_do_nothing_on_a_settings_row_and_j_k_move_the_cursor_silently()
 /// **A row is *set* by comparing values, and each reading is the one the
 /// resolvers give.** `yScale: linear` is written and is brightfield's own, so it
 /// reads *auto*; `yScale: log` is not; `yScale: sqrt` is a name this build draws
-/// as linear, so it reads the linear it is drawn as, auto; `xLabel: null` takes
+/// as linear, so it reads the file's word, set, and warns; `xLabel: null` takes
 /// the title away, which is not the column's name, so the title row is set and
 /// reads no text.
 #[test]
@@ -737,7 +737,7 @@ fn a_row_is_set_by_value_so_a_written_linear_reads_auto_and_a_log_reads_set() {
         ),
         ("yScale: log", ShelfChannel::Y, SCALE_ROW, "log", true),
         ("yScale: symlog", ShelfChannel::Y, SCALE_ROW, "symlog", true),
-        ("yScale: sqrt", ShelfChannel::Y, SCALE_ROW, "linear", false),
+        ("yScale: sqrt", ShelfChannel::Y, SCALE_ROW, "sqrt", true),
         // The scale of the other axis is its own.
         ("yScale: log", ShelfChannel::X, SCALE_ROW, "linear", false),
         ("xLabel: null", ShelfChannel::X, TITLE_ROW, NO_TITLE, true),

@@ -1,10 +1,47 @@
 #!/usr/bin/env bash
 # The tests the push suites deliberately do not run, because they need the
-# network or a FineType bundle fetched over it. `cargo xtask ci --step
-# nightly-network` runs this; the nightly run and nightly-network.yml both do.
+# network or a FineType bundle fetched over it. It runs in one of two modes,
+# each a step of `cargo xtask ci` that only the nightly runs, and
+# nightly-network.yml runs both:
+#
+#   nightly-network.sh [alarm]   `--step nightly-network`: what a reader would
+#                                see fail, then the pinned bundle tests
+#   nightly-network.sh drift     `--step nightly-drift`: comparisons with
+#                                published data, a report and never an alarm
+#
+# The nightly posts each on its own commit status. An alarm failure flags its
+# Kata issue for Hugh; a drift finding opens or comments on its own issue
+# without asking for anyone, and is fixed in a batch. Neither makes main red.
 #
 # WHAT THIS COVERS: every `#[ignore]`d test in the workspace whose reason is
 # the network, enumerated from the source (`grep -rn '#\[ignore' crates/`):
+#
+# ALARM (a start a reader opens, or the layer under it, failing):
+#
+#   crates/brightfield-shell/tests/crosswalk_chart.rs
+#     the_crosswalk_chart_start_opens_over_the_network_drawing_every_row
+#       - the shipped crosswalk start composes over the network with both
+#         marks accounting for the same number of rows.
+#
+#   crates/brightfield-engine/src/lib.rs  (unit tests)
+#     remote_https_parquet_executes_via_httpfs
+#     ducklake_catalog_attaches_read_only_over_https
+#       - the layer underneath: DuckDB httpfs reads the published parquet the
+#         crosswalk start reads, and the published DuckLake catalog attaches
+#         read-only. Engine red and shell red together points at the host or
+#         the data; shell red alone points at the start.
+#
+# PINNED (inputs fixed by this repo, run in alarm mode whatever the tests
+# above did, so a network failure never hides them):
+#
+#   crates/brightfield-shell/tests/column_header_band.rs
+#     the_full_band_names_what_a_varchar_column_means
+#     one_process_opens_one_file_with_a_type_source_and_without_one
+#       - the grid's header band stating a column's meaning rather than its
+#         storage type, which needs a real FineType bundle, fetched at the
+#         pinned tag and refused unless it is the pinned one.
+#
+# DRIFT (a committed copy or a sizing argument checked against the world):
 #
 #   crates/brightfield-shell/tests/front_door.rs
 #     statlib_still_serves_the_housing_archive_the_fixture_is
@@ -14,25 +51,8 @@
 #
 #   crates/brightfield-shell/tests/crosswalk_chart.rs
 #     the_published_crosswalk_is_still_past_the_drawn_primitive_ceiling
-#     the_crosswalk_chart_start_opens_over_the_network_drawing_every_row
 #       - the published table is still big enough that the chart's aggregating
-#         marks are the right choice, and the start composes over the network
-#         with both marks accounting for the same number of rows.
-#
-#   crates/brightfield-engine/src/lib.rs  (unit tests)
-#     remote_https_parquet_executes_via_httpfs
-#     ducklake_catalog_attaches_read_only_over_https
-#       - the layer underneath: DuckDB httpfs reads a published parquet, and
-#         the published DuckLake catalog attaches read-only. Engine red and
-#         shell red together points at the host or the data; shell red alone
-#         points at the start.
-#
-#   crates/brightfield-shell/tests/column_header_band.rs
-#     the_full_band_names_what_a_varchar_column_means
-#     one_process_opens_one_file_with_a_type_source_and_without_one
-#       - the grid's header band stating a column's meaning rather than its
-#         storage type, which needs a real FineType bundle. They run last, by
-#         name, under their own floor, over the bundle this script fetches.
+#         marks are the right choice: a row-count range, so a shape check.
 #
 # DELIBERATELY NOT COVERED: `vello_bump_ceiling.rs`'s counter ladder. It is an
 # instrument rather than a gate, and ignored for GPU reasons, not network ones.
@@ -44,7 +64,8 @@
 # single total would stay green if one target silently ran nothing while
 # another still ran. The floors are floors, not equalities, so a new network
 # test does not redden the run for being new; a covered test being renamed,
-# deleted or filtered away to nothing does.
+# deleted or filtered away to nothing does. A target that names a test runs it
+# with `--exact`, so a rename executes nothing and trips the floor.
 #
 # THE FLOORS ARE LITERALS and nothing pins them to the source: deleting a test
 # and its floor together would be green.
@@ -84,41 +105,59 @@ executed() {
   awk '/^test result:/ { for (i = 1; i <= NF; i++) if ($i == "passed;") n += $(i - 1) } END { print n + 0 }' "$1"
 }
 
-# label | cargo target selector | how many ignored tests must run
-targets=(
-  "front_door|-p brightfield-shell --test front_door|1"
-  "crosswalk_chart|-p brightfield-shell --test crosswalk_chart|2"
-  "engine_httpfs|-p brightfield-engine --lib|2"
-)
-# The sum of the floors above, stated once so a reader and the log both see
-# what this run expects to have executed.
-expected_total=5
+mode="${1:-alarm}"
+
+# label | cargo target selector | test name filter, empty for every ignored
+# test in the target | how many ignored tests must run
+case "$mode" in
+  alarm)
+    targets=(
+      "crosswalk_start|-p brightfield-shell --test crosswalk_chart|the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
+      "engine_httpfs|-p brightfield-engine --lib||2"
+    )
+    ;;
+  drift)
+    targets=(
+      "front_door|-p brightfield-shell --test front_door|statlib_still_serves_the_housing_archive_the_fixture_is|1"
+      "crosswalk_ceiling|-p brightfield-shell --test crosswalk_chart|the_published_crosswalk_is_still_past_the_drawn_primitive_ceiling|1"
+    )
+    ;;
+  *)
+    error "unknown mode" "usage: scripts/nightly-network.sh [alarm|drift], not ${mode}"
+    exit 2
+    ;;
+esac
 
 failed=0
 total=0
+expected_total=0
 
 for entry in "${targets[@]}"; do
-  IFS='|' read -r label selector expected <<<"$entry"
+  IFS='|' read -r label selector filter expected <<<"$entry"
+  expected_total=$((expected_total + expected))
   log="${tmp}/ignored-${label}.log"
+
+  filter_args=()
+  [ -n "$filter" ] && filter_args=("$filter" --exact)
 
   # The exit code is captured, never masked: no pipe into head/tail, output
   # redirected to a file, the code kept in a variable and the file printed
   # afterwards.
   code=0
   # shellcheck disable=SC2086
-  cargo test --locked $selector -- --ignored --test-threads=1 >"$log" 2>&1 || code=$?
+  cargo test --locked $selector -- ${filter_args[@]+"${filter_args[@]}"} --ignored --test-threads=1 >"$log" 2>&1 || code=$?
   cat "$log"
 
   ran=$(executed "$log")
   echo "--- ${label}: cargo exited ${code}, ${ran} test(s) executed (floor ${expected})"
 
   if [ "$code" -ne 0 ]; then
-    error "${label} failed" "cargo test exited ${code} for ${label} — read the log above"
+    error "${label} failed" "cargo test exited ${code} for ${label} - read the log above"
     failed=1
   fi
 
   if [ "$ran" -lt "$expected" ]; then
-    error "${label} executed too few tests" "expected at least ${expected} ignored test(s) to execute in ${label}, ${ran} executed — the filter matched nothing, or a covered test was renamed, deleted or un-ignored. A green run here would prove nothing."
+    error "${label} executed too few tests" "expected at least ${expected} ignored test(s) to execute in ${label}, ${ran} executed - the filter matched nothing, or a covered test was renamed, deleted or un-ignored. A green run here would prove nothing."
     failed=1
   fi
 
@@ -126,15 +165,21 @@ for entry in "${targets[@]}"; do
 done
 
 if [ "$total" -lt "$expected_total" ]; then
-  error "too few network-gated tests executed" "expected at least ${expected_total} network-gated test(s) across all targets, ${total} executed"
+  error "too few network-gated tests executed" "expected at least ${expected_total} ${mode} test(s) across all targets, ${total} executed"
   failed=1
 fi
 
-if [ "$failed" -ne 0 ]; then
-  exit 1
+if [ "$failed" -eq 0 ]; then
+  echo "${total} ${mode} test(s) executed and passed (floor ${expected_total})"
 fi
 
-echo "${total} network-gated test(s) executed and passed (floor ${expected_total})"
+if [ "$mode" = drift ]; then
+  exit "$failed"
+fi
+
+# A failure above is remembered, not acted on yet: the bundle tests below run
+# whatever the network tests did, so a host being down never hides them.
+network_failed=$failed
 
 # ------------------------------------------------------------------
 # THE BUNDLE-PRESENT CONFIGURATION, which nothing else runs.
@@ -207,7 +252,7 @@ cat "$log"
 ran=$(executed "$log")
 echo "--- column_header_band --ignored: cargo exited ${code}, ${ran} test(s) executed (floor ${floor})"
 
-failed=0
+failed=$network_failed
 if [ "$code" -ne 0 ]; then
   error "the grid does not name what a column means" "cargo test exited ${code} over a real FineType bundle. The failure above names the column and quotes what the band drew; a header reading the storage type in both halves of its leaf-and-storage row is the regression this covers."
   failed=1
@@ -218,8 +263,8 @@ if [ "$ran" -lt "$floor" ]; then
   failed=1
 fi
 
-if [ "$failed" -ne 0 ]; then
-  exit 1
+if [ "$code" -eq 0 ] && [ "$ran" -ge "$floor" ]; then
+  echo "${ran} bundle-present band test(s) executed and passed (floor ${floor})"
 fi
 
-echo "${ran} bundle-present band test(s) executed and passed (floor ${floor})"
+exit "$failed"

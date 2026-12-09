@@ -243,6 +243,14 @@ fn a_preview_page_agrees_with_its_header() {
 
 /// The grid pane over the fixture, drawn the way the window draws it.
 fn pane(mode: Mode) -> egui_kittest::Harness<'static, (ChartDoc, DataGridItem)> {
+    pane_showing(mode, false)
+}
+
+/// [`pane`], with the grid showing stored values where `stored` is set.
+fn pane_showing(
+    mode: Mode,
+    stored: bool,
+) -> egui_kittest::Harness<'static, (ChartDoc, DataGridItem)> {
     let mut opened = open(&fixture(GRID_CSV, LABELS));
     let columns = std::mem::take(&mut opened.protocol.columns);
     let mut doc = ChartDoc::headless(opened.composed);
@@ -270,6 +278,7 @@ fn pane(mode: Mode) -> egui_kittest::Harness<'static, (ChartDoc, DataGridItem)> 
             },
             (doc, DataGridItem::new()),
         );
+    brightfield_shell::data_grid::set_showing_stored(&harness.ctx, stored);
     harness.run();
     harness
 }
@@ -285,6 +294,26 @@ fn the_pane_draws_the_unit_and_the_formatted_cells() {
         assert!(
             harness.query_all_by_label(label).next().is_some(),
             "the grid draws no {label}"
+        );
+    }
+}
+
+/// With stored values showing, the same pane draws each cell's stored value and each header without
+/// its unit, which names how the formatted values read.
+#[test]
+fn the_pane_showing_stored_values_draws_them_under_bare_names() {
+    use egui_kittest::kittest::Queryable;
+    let harness = pane_showing(Mode::Light, true);
+    for label in ["-12.00", "0.45"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "the grid draws no stored {label}"
+        );
+    }
+    for label in ["revenue · £", "share · %", "(£12.00)", "45%"] {
+        assert!(
+            harness.query_all_by_label(label).next().is_none(),
+            "the grid still draws the formatted {label}"
         );
     }
 }

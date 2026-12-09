@@ -269,6 +269,11 @@ pub struct ColumnHeaderFrame {
     /// see [`ColumnHeaderFrame::rug_ink`]. Held as the token rather than as an
     /// `egui::Color32` because alpha is made on the token and converted once.
     mark: Rgba,
+    /// Whether the grid under the band shows stored values
+    /// ([`crate::data_grid::showing_stored`]), so each name is drawn without
+    /// the unit that names how the formatted values read. False as made; the
+    /// grid sets it for the table it draws.
+    pub stored: bool,
 }
 
 /// The band's style at `density` in `mode`, on the token set.
@@ -318,10 +323,22 @@ pub fn column_header_frame(density: GridDensity, mode: Mode) -> ColumnHeaderFram
         bar: chrome::colour(mark),
         tints,
         mark,
+        stored: false,
     }
 }
 
 impl ColumnHeaderFrame {
+    /// The name the band draws for `facts`: with its unit over formatted
+    /// values, and the column's name alone over stored ones.
+    #[must_use]
+    pub fn name_of(&self, facts: &ColumnFacts) -> String {
+        if self.stored {
+            facts.column.clone()
+        } else {
+            facts.header_name()
+        }
+    }
+
     /// The band's height in logical points: the rows this density stacks, plus
     /// the inset above the first and below the last.
     #[must_use]
@@ -896,7 +913,7 @@ pub fn band_content_width(
                 .x
         }
     };
-    let name = control::ICON_XS + spacing::SPACE_3 + width_of(&facts.header_name(), name_font());
+    let name = control::ICON_XS + spacing::SPACE_3 + width_of(&frame.name_of(facts), name_font());
     let types = if frame.density.is_full() {
         width_of(&facts.leaf, detail_font())
             + spacing::SPACE_4
@@ -971,7 +988,7 @@ pub fn draw_column_band(
     let name_rect = painter.text(
         egui::pos2(text_left, y + NAME_ROW / 2.0),
         egui::Align2::LEFT_CENTER,
-        facts.header_name(),
+        frame.name_of(facts),
         name_font(),
         frame.name,
     );
@@ -1592,6 +1609,27 @@ mod tests {
         assert_eq!(few.by_name.get("n").expect("the column").invalid, 1);
         let none = band.narrowed(&[profile(0)]);
         assert_eq!(none.by_name.get("n").expect("the column").invalid, 0);
+    }
+
+    /// **Over stored values the band names a column without its unit**, and
+    /// claims only the width that bare name needs; over formatted ones it
+    /// names the unit, as the grid's plain header does.
+    #[test]
+    fn over_stored_values_the_band_names_the_column_without_its_unit() {
+        let painter = painter();
+        let mut facts = facts(10);
+        facts.column = "revenue".to_owned();
+        facts.representation.symbol = Some("£".to_owned());
+        let formatted = column_header_frame(GridDensity::Compact, Mode::Light);
+        let mut stored = formatted.clone();
+        stored.stored = true;
+        assert_eq!(formatted.name_of(&facts), "revenue · £");
+        assert_eq!(stored.name_of(&facts), "revenue");
+        assert!(
+            band_content_width(&painter, &facts, &stored)
+                < band_content_width(&painter, &facts, &formatted),
+            "the band claims the unit's width over stored values"
+        );
     }
 
     /// **The band's count is the share of rows holding a valid value**, and

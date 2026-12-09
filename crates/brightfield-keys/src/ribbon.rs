@@ -147,7 +147,7 @@ const PUBLISH: &[Group] = &[
     &[entry("share-protocol", "package")],
 ];
 
-const GRID: &[Group] = &[];
+const GRID: &[Group] = &[&[entry("show-stored-values", "code")]];
 const CHART: &[Group] = &[
     &[
         entry("set-channel", "adjustments"),

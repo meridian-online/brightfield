@@ -119,7 +119,7 @@ const PROTOCOL_CHART_VERBS: &[&str] = &[
 
 /// The chart palette verbs that are the window's own and mean the same over a
 /// chart, a draft, a grid and the graph: the rails, the console and each of
-/// its tabs, the open places, the node's activities and New chart, quick
+/// its tabs, the grid's stored values, the open places, the node's activities and New chart, quick
 /// open, and the Protocol's open, new, rename, untrust, Preferences and Quit.
 /// The Protocol palette lists each of them over the graph, and the window's
 /// `apply` takes each before either document sees it, so it acts from
@@ -134,6 +134,7 @@ const WINDOW_CHART_VERBS: &[&str] = &[
     crate::window::CYCLE_SPINE_WIDTH,
     crate::window::INSPECTOR_TOGGLE,
     crate::window::TOGGLE_CONSOLE,
+    crate::window::SHOW_STORED_VALUES,
     "open-run-log",
     "open-run-quality",
     "open-chart-versions",
