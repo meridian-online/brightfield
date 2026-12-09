@@ -735,8 +735,8 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// True when at least one step failed and every failing step stopped
-    /// because the Mac's screen was locked (`a_screen_locked_summary_is_distinguished_from_a_code_failure`).
+    /// True when at least one step failed and no step failed for a reason other
+    /// than a locked screen, as `a_screen_locked_summary_is_distinguished_from_a_code_failure` checks.
     pub fn failed_only_by_screen_lock(&self) -> bool {
         !self.failed_all.is_empty()
             && self

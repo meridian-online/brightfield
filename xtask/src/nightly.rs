@@ -197,8 +197,8 @@ pub fn statuses_of(summary: Option<&Verdict>, took: Duration) -> (Status, Option
     (gate, network)
 }
 
-/// True when the nightly's gate-relevant failures were all caused by the Mac's
-/// screen being locked (`screen_locked_nightly_stops_without_raising_main_red`),
+/// True when the nightly's gate-relevant failures were caused solely by the
+/// Mac's screen being locked (`screen_locked_nightly_stops_without_raising_main_red`),
 /// so the nightly should raise `nightly-missing` instead of posting a false
 /// `nightly-gate` failure and `main-red`.
 pub fn gate_failed_only_by_screen_lock(summary: Option<&Verdict>) -> bool {
