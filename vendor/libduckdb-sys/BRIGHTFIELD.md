@@ -11,7 +11,8 @@ The files that differ from the published crate:
 - `managed_linked.rs`, new: finds the managed library and hands it to the crate's own linked-library path, `build_linked.rs`, as `DUCKDB_LIB_DIR` would.
 - `build.rs`: `main` runs `managed_linked::main` when the feature is on, and `build_linked`, `build_paths` and (with `download-lib`, a default feature) `build_version` compile when it is on as well as without `bundled`, since `build_linked` reads the other two.
 - `Cargo.toml`: the `managed-linked` feature.
-- `BRIGHTFIELD.md`, this file, and `BRIGHTFIELD.patch`, the change to `build.rs` and `Cargo.toml` as a diff against the published files. `scripts/check-vendored-libduckdb-sys.sh` applies it to the published crate and requires the result to equal these files byte for byte. `.cargo-ok`, Cargo's unpack marker, is left out.
+- `src/lib.rs`: the `bundled` build's reference to `duckdb_register_static_extensions`, which keeps DuckDB's static-extension loader linked in, is left out when the feature is on. The managed library is DuckDB's own CMake build, which gives that symbol hidden visibility, so the reference would leave the binary unable to link.
+- `BRIGHTFIELD.md`, this file, and `BRIGHTFIELD.patch`, the change to `build.rs`, `Cargo.toml` and `src/lib.rs` as a diff against the published files. `scripts/check-vendored-libduckdb-sys.sh` applies it to the published crate and requires the result to equal these files byte for byte. `.cargo-ok`, Cargo's unpack marker, is left out.
 
 ## Why it is vendored
 

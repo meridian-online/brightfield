@@ -5,7 +5,9 @@
 #![allow(improper_ctypes)]
 
 // Keep the loader reachable before GNU ld scans the separate constructor archive.
-#[cfg(feature = "bundled")]
+// Brightfield: not under `managed-linked`, whose library is not the bundled build
+// and keeps this symbol hidden.
+#[cfg(all(feature = "bundled", not(feature = "managed-linked")))]
 #[used]
 static STATIC_EXTENSION_LOADER: unsafe extern "C" fn() -> std::ffi::c_int = {
     unsafe extern "C" {

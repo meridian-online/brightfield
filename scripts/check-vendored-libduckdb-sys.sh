@@ -23,9 +23,9 @@ VENDORED="${HERE}/../vendor/libduckdb-sys"
 VERSION="1.20001.0"
 CRATE_SHA256="d1c27e11ec482b43f1e55c782835ec441b3f188a065bfa0d8962b1ba678711ed"
 URL="https://static.crates.io/crates/libduckdb-sys/libduckdb-sys-${VERSION}.crate"
-# Changed, by BRIGHTFIELD.patch: build.rs, Cargo.toml. Added: managed_linked.rs,
+# Changed, by BRIGHTFIELD.patch: build.rs, Cargo.toml, src/lib.rs. Added: managed_linked.rs,
 # BRIGHTFIELD.md and the patch itself. Left out: .cargo-ok, Cargo's unpack marker.
-CHANGED="build.rs Cargo.toml"
+CHANGED="build.rs Cargo.toml src/lib.rs"
 ADDED="managed_linked.rs BRIGHTFIELD.md BRIGHTFIELD.patch"
 LEFT_OUT=".cargo-ok"
 
