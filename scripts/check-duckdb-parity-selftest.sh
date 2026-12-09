@@ -198,6 +198,23 @@ else
   fail "--expected-skips recorded wrong skips (rel='$(cat "$TMP/rel.skipped")', mgr='$(cat "$TMP/mgr.skipped")')"
 fi
 
+echo "--strip-durations"
+printf '        Ran a -> a (344 rows) in 157ms\n        Ran b -> b (9 rows) in 0.45ms\n        Ran c -> c (1,204 rows) in 1.23s\nFinished 3 steps in 1m 05s\n  + table a (344 rows)\n' \
+  | "$PARITY" --strip-durations > "$TMP/sd-a" 2> "$TMP/out"
+printf '        Ran a -> a (344 rows) in 203ms\n        Ran b -> b (9 rows) in 6ms\n        Ran c -> c (1,204 rows) in 2.07s\nFinished 3 steps in 2m 11s\n  + table a (344 rows)\n' \
+  | "$PARITY" --strip-durations > "$TMP/sd-b" 2>> "$TMP/out"
+if [ "$(grep -c ' in <duration>$' "$TMP/sd-a")" = 4 ] && cmp -s "$TMP/sd-a" "$TMP/sd-b"; then
+  ok "arc's output from two runs differing only in durations strips to the same text"
+else
+  fail "durations are not all taken out: $(tr '\n' '|' < "$TMP/sd-a") against $(tr '\n' '|' < "$TMP/sd-b")"
+fi
+printf '        Ran a -> a (345 rows) in 157ms\n' | "$PARITY" --strip-durations > "$TMP/sd-c" 2>> "$TMP/out"
+if ! cmp -s <(head -1 "$TMP/sd-a") "$TMP/sd-c"; then
+  ok "a row count one apart still differs once durations are taken out"
+else
+  fail "a row count one apart was taken out with the duration"
+fi
+
 echo
 if [ "$failures" -eq 0 ]; then
   echo "self-test passed: a one-byte difference in each kind of output fails the comparison"
