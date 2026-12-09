@@ -1537,7 +1537,7 @@ pub fn registry() -> Vec<VerbEntry> {
             drives: D::Navigation,
             status: VerbStatus::Built,
             reserved_reason: None,
-            help: "Turn the open list of x, y or colour between its columns and its settings; on the mark's list it stays on the columns",
+            help: "Turn the open list of x, y or colour between its columns, its settings and what is set on the chart; on the mark's list it stays on the columns",
             scores: Some(Scores { frequency: 4, mnemonic: 4, convention: 4, motor_note: "Tab = the next tab of the open list (browser tabs, IDE panes, lazygit's panels); the Shelf context keeps it apart from the Workspace's focus-next-sibling, and the list's tab strip prints the word it turns to" }),
         },
         VerbEntry {

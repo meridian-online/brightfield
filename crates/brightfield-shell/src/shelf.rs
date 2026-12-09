@@ -46,7 +46,8 @@
 //! The keys are the registry's, in its Shelf context: `m` `x` `y` `c` go to a
 //! cell, `h` `l` (and the arrows) move to the cell beside and stop at the
 //! mark's cell on the left and at colour on the right, `Tab` turns the list of x,
-//! y or colour between its columns and its settings, and `Esc` leaves the open cell.
+//! y or colour between its columns, its settings and what is set on the chart,
+//! and `Esc` leaves the open cell.
 //! The keycap a cell prints is read from the registry's binding for
 //! the verb that goes to it, so a key moved there moves on the band.
 //! `the_cell_keys_printed_on_the_band_are_the_registrys` holds it. The list of
@@ -2079,6 +2080,11 @@ impl ChannelSettings {
         self
     }
 
+    /// Every channel that has a settings list, in the order the band draws
+    /// them: x, y, colour.
+    pub const CHANNELS: [ShelfChannel; 3] =
+        [ShelfChannel::X, ShelfChannel::Y, ShelfChannel::Colour];
+
     /// `channel`'s rows, in the order the list draws them. Empty for a channel
     /// with no settings list.
     #[must_use]
@@ -2089,6 +2095,31 @@ impl ChannelSettings {
             ShelfChannel::Colour => &self.colour,
             ShelfChannel::Mark => &[],
         }
+    }
+
+    /// How many settings are set across the chart.
+    #[must_use]
+    pub fn set_count(&self) -> usize {
+        Self::CHANNELS
+            .into_iter()
+            .map(|ch| self.rows(ch).iter().filter(|r| r.set).count())
+            .sum()
+    }
+
+    /// The channels that hold settings, `open` first and the others in the
+    /// band's order behind it.
+    #[must_use]
+    pub fn set_channels(open: ShelfChannel) -> Vec<ShelfChannel> {
+        let mut order = Vec::with_capacity(Self::CHANNELS.len());
+        if Self::CHANNELS.contains(&open) {
+            order.push(open);
+        }
+        for ch in Self::CHANNELS {
+            if ch != open {
+                order.push(ch);
+            }
+        }
+        order
     }
 }
 
@@ -2771,23 +2802,28 @@ pub enum ListReport {
     Refused(String),
 }
 
-/// Which of its two states a channel's list is in: the table's columns, or
-/// the channel's settings. A third, what is set on the chart, comes behind.
+/// Which of its three states a channel's list is in: the table's columns, the
+/// channel's settings, or every setting set on the chart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListTab {
     /// The table's columns, offered to the channel.
     Columns,
     /// The channel's settings rows.
     Settings,
+    /// Every value set on the chart, under its channel's name, the open
+    /// channel's first.
+    Set,
 }
 
 impl ListTab {
-    /// The word the tab strip prints for this tab.
+    /// The word the tab strip prints for this tab. On [`Self::Set`] the strip
+    /// follows the word with the count of set rows across the chart.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
             Self::Columns => "columns",
             Self::Settings => "settings",
+            Self::Set => "set",
         }
     }
 }
@@ -2859,7 +2895,8 @@ pub struct ColumnList {
     cursor: Option<usize>,
     /// The cursor moved, so the next frame scrolls its row into view.
     scroll: bool,
-    /// Which list is showing: the columns, or the channel's settings.
+    /// Which list is showing: the columns, the channel's settings, or every
+    /// setting set on the chart.
     tab: ListTab,
     /// What the settings of x, y and colour read, handed in by the window, which
     /// holds the plot. Empty until [`Self::set_settings`], and then a channel with no
@@ -2867,8 +2904,18 @@ pub struct ColumnList {
     settings: ChannelSettings,
     /// The settings row under the cursor, as an index into the channel's rows.
     row: Option<usize>,
+    /// The set row under the cursor on [`ListTab::Set`], as `(channel, index)`
+    /// into that channel's rows.
+    set_row: Option<(ShelfChannel, usize)>,
+    /// A row kept visible on [`ListTab::Set`] after a step or scheme pick put
+    /// it back to auto, so a second `h` or `l` acts on that row rather than
+    /// jumping to whichever row shifted into its slot
+    /// (`stepping_a_set_row_to_auto_keeps_it_under_the_cursor_until_moved`).
+    set_pinned: Option<(ShelfChannel, &'static str)>,
     /// The open field of a typed row, which has the keys while it is open.
     field: Option<RowField>,
+    /// The channel that owns the row whose field is open.
+    field_channel: Option<ShelfChannel>,
 }
 
 impl ColumnList {
@@ -2889,7 +2936,10 @@ impl ColumnList {
             tab: ListTab::Columns,
             settings: ChannelSettings::default(),
             row: None,
+            set_row: None,
+            set_pinned: None,
             field: None,
+            field_channel: None,
         };
         list.cursor = list.held();
         list
@@ -2932,16 +2982,47 @@ impl ColumnList {
     }
 
     /// Hand the list what the settings of x, y and colour read. The cursor's row stays where
-    /// it is, as an index, and moves to the first row if the rows are fewer.
+    /// it is, as an index, and moves to the first row if the rows are fewer. On the set tab,
+    /// the cursor stays on the same `(channel, row)` if still set, else lands on the same
+    /// visual position among the remaining set rows (or clears to `None` once the list empties,
+    /// as `window_set_tab_lists_resets_and_undoes_across_channels` checks).
     pub fn set_settings(&mut self, settings: ChannelSettings) {
+        let prev_set_order = self.set_order();
+        let prev_set_pos = self
+            .set_row
+            .and_then(|cur| prev_set_order.iter().position(|item| *item == cur));
+        let prev_set_target = self
+            .set_row
+            .and_then(|(ch, i)| self.settings.rows(ch).get(i).map(|r| (ch, r.name)));
         self.settings = settings;
         let rows = self.settings.rows(self.channel).len();
-        if self.tab == ListTab::Settings && rows == 0 {
+        if self.tab != ListTab::Columns && rows == 0 {
             self.tab = ListTab::Columns;
+        }
+        if self.tab != ListTab::Set {
+            self.set_pinned = None;
         }
         self.row = self.row.filter(|r| *r < rows);
         if self.tab == ListTab::Settings && self.row.is_none() {
             self.row = self.setting_order().first().copied();
+        }
+        let new_set_order = self.set_order();
+        self.set_row = prev_set_target
+            .and_then(|(ch, name)| {
+                new_set_order
+                    .iter()
+                    .copied()
+                    .find(|&(c, i)| c == ch && self.settings.rows(c)[i].name == name)
+            })
+            .or_else(|| {
+                prev_set_pos
+                    .filter(|_| !new_set_order.is_empty())
+                    .map(|pos| new_set_order[pos.min(new_set_order.len() - 1)])
+            })
+            .or_else(|| new_set_order.first().copied());
+        if self.field.is_some() && self.active_setting().is_none() {
+            self.field = None;
+            self.field_channel = None;
         }
     }
 
@@ -2958,6 +3039,8 @@ impl ColumnList {
         self.query.clear();
         self.querying = false;
         self.field = None;
+        self.field_channel = None;
+        self.set_pinned = None;
         self.tab = ListTab::Settings;
         self.row = Some(at);
         self.scroll = true;
@@ -2976,10 +3059,31 @@ impl ColumnList {
         self.settings.rows(self.channel)
     }
 
-    /// The settings row under the cursor.
+    /// The channel and settings row under the cursor, on either the settings
+    /// tab or the set tab.
+    fn active_setting(&self) -> Option<(ShelfChannel, &SettingRow)> {
+        match self.tab {
+            ListTab::Set => self
+                .set_row
+                .and_then(|(ch, i)| self.settings.rows(ch).get(i).map(|r| (ch, r))),
+            ListTab::Settings | ListTab::Columns => self
+                .row
+                .and_then(|i| self.settings().get(i).map(|r| (self.channel, r))),
+        }
+    }
+
+    /// The settings row under the cursor, on either the settings tab or the set
+    /// tab.
     #[must_use]
     pub fn setting_cursor(&self) -> Option<&SettingRow> {
-        self.row.and_then(|i| self.settings().get(i))
+        self.active_setting().map(|(_, row)| row)
+    }
+
+    /// The channel of the settings row under the cursor, on either the settings
+    /// tab or the set tab.
+    #[must_use]
+    pub fn setting_cursor_channel(&self) -> Option<ShelfChannel> {
+        self.active_setting().map(|(ch, _)| ch)
     }
 
     /// Whether the list has a settings tab: the channel has rows to show.
@@ -3010,6 +3114,42 @@ impl ColumnList {
                 .copied()
                 .filter(|i| !named(i).starts_with(&self.query) && named(i).contains(&self.query)),
         );
+        order
+    }
+
+    /// The set rows across the chart in the order [`ListTab::Set`] draws them:
+    /// grouped under their channels with the open channel first and the others
+    /// in the band's order, narrowed by the query when one is typed. A row
+    /// pinned by a step to auto stays in place until the cursor moves off it.
+    fn set_order(&self) -> Vec<(ShelfChannel, usize)> {
+        let mut order = Vec::new();
+        for channel in ChannelSettings::set_channels(self.channel) {
+            let rows = self.settings.rows(channel);
+            let set_indices: Vec<usize> = (0..rows.len())
+                .filter(|&i| rows[i].set || self.set_pinned == Some((channel, rows[i].name)))
+                .collect();
+            if self.query.is_empty() {
+                order.extend(set_indices.into_iter().map(|i| (channel, i)));
+            } else {
+                let named = |i: &usize| rows[*i].name.to_lowercase();
+                order.extend(
+                    set_indices
+                        .iter()
+                        .copied()
+                        .filter(|i| named(i).starts_with(&self.query))
+                        .map(|i| (channel, i)),
+                );
+                order.extend(
+                    set_indices
+                        .iter()
+                        .copied()
+                        .filter(|i| {
+                            !named(i).starts_with(&self.query) && named(i).contains(&self.query)
+                        })
+                        .map(|i| (channel, i)),
+                );
+            }
+        }
         order
     }
 
@@ -3231,12 +3371,19 @@ impl ColumnList {
     }
 
     /// Move the cursor `by` rows through the rows as drawn, and stop at the ends.
-    /// On the settings the cursor moves and nothing is reported: a settings row
-    /// has no column to preview.
+    /// On the settings and set tabs the cursor moves and nothing is reported: a
+    /// settings row has no column to preview.
     fn step(&mut self, by: isize, out: &mut Vec<ListReport>) {
-        if self.tab == ListTab::Settings {
-            self.step_setting(by);
-            return;
+        match self.tab {
+            ListTab::Settings => {
+                self.step_setting(by);
+                return;
+            }
+            ListTab::Set => {
+                self.step_set(by);
+                return;
+            }
+            ListTab::Columns => {}
         }
         let (order, _) = self.order();
         let Some(last) = order.len().checked_sub(1) else {
@@ -3268,17 +3415,47 @@ impl ColumnList {
         self.scroll = true;
     }
 
-    /// `Tab`: turn the list between the channel's columns and its settings.
+    /// Move the set tab's cursor `by` rows through the set rows as drawn, and
+    /// stop at the ends. Leaving a row pinned after a step to auto drops its
+    /// pin so it leaves the list cleanly.
+    fn step_set(&mut self, by: isize) {
+        let order = self.set_order();
+        let Some(last) = order.len().checked_sub(1) else {
+            return;
+        };
+        let at = self
+            .set_row
+            .and_then(|r| order.iter().position(|i| *i == r));
+        let next = match at {
+            None if by > 0 => 0,
+            None => last,
+            Some(i) => i.saturating_add_signed(by).min(last),
+        };
+        let target = order[next];
+        if self.set_row != Some(target) {
+            let (ch, i) = target;
+            if self.set_pinned != Some((ch, self.settings.rows(ch)[i].name)) {
+                self.set_pinned = None;
+            }
+        }
+        self.set_row = Some(target);
+        self.scroll = true;
+    }
+
+    /// `Tab`: turn the list from the channel's columns to its settings, to
+    /// the chart's set rows, and back to its columns
+    /// (`tab_turns_the_x_list_to_its_settings_and_tab_again_turns_it_back`).
     ///
     /// A channel with no settings rows — the mark's, and any channel the list was
-    /// handed none for — stays on its columns. The query is kept across the turn and narrows the rows of the
-    /// tab it turns to. Turning to the settings reports [`ListReport::Turned`],
-    /// so the window backs out a preview that belongs to the columns; turning
-    /// back, the cursor goes where the columns' own rule puts it (the column the
-    /// channel holds, or the best match for a query still typed), and a column
-    /// that is not the held one is reported as a move, so the chart previews it
-    /// again.
+    /// handed none for — stays on its columns. The query is kept across each turn
+    /// and narrows the rows of the tab it turns to. Turning away from the columns
+    /// reports [`ListReport::Turned`], so the window backs out a preview that
+    /// belongs to the columns; turning back, the cursor goes where the columns'
+    /// own rule puts it (the column the channel holds, or the best match for a
+    /// query still typed), and a column that is not the held one is reported as
+    /// a move, so the chart previews it again.
     fn turn(&mut self, out: &mut Vec<ListReport>) {
+        self.set_pinned = None;
         match self.tab {
             ListTab::Columns if self.has_settings() => {
                 self.tab = ListTab::Settings;
@@ -3288,6 +3465,12 @@ impl ColumnList {
             }
             ListTab::Columns => {}
             ListTab::Settings => {
+                self.tab = ListTab::Set;
+                self.set_row = self.set_order().first().copied();
+                self.scroll = true;
+                out.push(ListReport::Turned(ListTab::Set));
+            }
+            ListTab::Set => {
                 self.tab = ListTab::Columns;
                 self.cursor = self.held();
                 self.scroll = true;
@@ -3300,10 +3483,19 @@ impl ColumnList {
     /// The query changed: the cursor goes to the best match, and with an empty
     /// query back to the column the channel holds.
     fn requery(&mut self, out: &mut Vec<ListReport>) {
-        if self.tab == ListTab::Settings {
-            self.row = self.setting_order().first().copied();
-            self.scroll = true;
-            return;
+        match self.tab {
+            ListTab::Settings => {
+                self.row = self.setting_order().first().copied();
+                self.scroll = true;
+                return;
+            }
+            ListTab::Set => {
+                self.set_pinned = None;
+                self.set_row = self.set_order().first().copied();
+                self.scroll = true;
+                return;
+            }
+            ListTab::Columns => {}
         }
         let to = if self.query.is_empty() {
             self.held()
@@ -3317,11 +3509,11 @@ impl ColumnList {
     /// `Enter`, or a click on a row: keep the row under the cursor. A greyed-out
     /// mark on the mark cell cannot be kept and reports nothing.
     fn keep(&mut self, out: &mut Vec<ListReport>) {
-        // On a settings row `Enter` sets no value of its own, since a step is
-        // kept as it is made; it ends the query's typing and leaves the rows it
+        // On a settings or set row `Enter` sets no value of its own, since a step
+        // is kept as it is made; it ends the query's typing and leaves the rows it
         // narrowed to, so `h` `l` and `⌫` reach the row it found. With no query
         // typing it opens the field of a row that takes typed text.
-        if self.tab == ListTab::Settings {
+        if matches!(self.tab, ListTab::Settings | ListTab::Set) {
             if !std::mem::take(&mut self.querying) {
                 self.open_field();
             }
@@ -3347,7 +3539,7 @@ impl ColumnList {
     /// opens on brightfield's own, the column's name, or on nothing where the
     /// channel holds no column to name it from.
     fn open_field(&mut self) {
-        let Some(row) = self.setting_cursor() else {
+        let Some((channel, row)) = self.active_setting() else {
             return;
         };
         if !row.takes_field() {
@@ -3374,6 +3566,7 @@ impl ColumnList {
                     other: high,
                 }),
             });
+            self.field_channel = Some(channel);
             return;
         }
         if row.name == SCALE_ROW {
@@ -3393,6 +3586,7 @@ impl ColumnList {
                     refusal: None,
                     ends: None,
                 });
+                self.field_channel = Some(channel);
                 return;
             }
         }
@@ -3412,7 +3606,7 @@ impl ColumnList {
                 .map(end_text)
                 .unwrap_or_default()
         } else if row.name == TITLE_ROW && row.value == NO_TITLE {
-            match self.channels.binding(self.channel) {
+            match self.channels.binding(channel) {
                 Some(Binding::Column(name)) => name.clone(),
                 _ => String::new(),
             }
@@ -3426,6 +3620,7 @@ impl ColumnList {
             refusal: None,
             ends: None,
         });
+        self.field_channel = Some(channel);
     }
 
     /// What the open field holds, as the edit it would keep: the title's trimmed
@@ -3470,7 +3665,7 @@ impl ColumnList {
             }
         };
         Ok(Some(RowEdit {
-            channel: self.channel,
+            channel: self.field_channel.unwrap_or(self.channel),
             row: field.row,
             value,
         }))
@@ -3520,7 +3715,7 @@ impl ColumnList {
             return Err(log_refusal(lo));
         }
         Ok(Ends::new(lo, hi).map(|ends| RowEdit {
-            channel: self.channel,
+            channel: self.field_channel.unwrap_or(self.channel),
             row: field.row,
             value: SettingValue::Ends(ends),
         }))
@@ -3588,6 +3783,8 @@ impl ColumnList {
         match self.field_edit() {
             Ok(Some(edit)) => {
                 self.field = None;
+                self.field_channel = None;
+                self.set_pinned = None;
                 out.push(ListReport::Set(edit));
             }
             Ok(None) => {
@@ -3630,6 +3827,7 @@ impl ColumnList {
             egui::Key::Enter => self.keep_field(out),
             egui::Key::Escape => {
                 self.field = None;
+                self.field_channel = None;
                 out.push(ListReport::Preview(None));
             }
             egui::Key::Backspace => {
@@ -3658,18 +3856,21 @@ impl ColumnList {
         self.refresh_field(out);
     }
 
-    /// `h` or `l` on the settings: step the row under the cursor `by` values and
-    /// report the write. A row that does not apply, one that takes typed text,
-    /// and a scale at the end of its values report nothing.
+    /// `h` or `l` on the settings or set tab: step the row under the cursor `by`
+    /// values and report the write. A row that does not apply, one that takes
+    /// typed text, and a scale at the end of its values report nothing.
     fn step_row(&mut self, by: isize, out: &mut Vec<ListReport>) {
-        let Some(row) = self.setting_cursor() else {
+        let Some((channel, row)) = self.active_setting() else {
             return;
         };
         let (name, step) = (row.name, row.step_to(by));
         match step {
             Some(RowStep::Set(value)) => {
+                if self.tab == ListTab::Set {
+                    self.set_pinned = Some((channel, name));
+                }
                 out.push(ListReport::Set(RowEdit {
-                    channel: self.channel,
+                    channel,
                     row: name,
                     value,
                 }));
@@ -3679,29 +3880,40 @@ impl ColumnList {
         }
     }
 
-    /// `⌫` on the settings: put the row under the cursor back to auto. A row that
-    /// does not apply reports nothing.
+    /// `⌫` on the settings or set tab: put the row under the cursor back to
+    /// auto. A row that does not apply reports nothing.
     fn row_to_auto(&mut self, out: &mut Vec<ListReport>) {
-        if let Some(edit) = self.setting_cursor().and_then(|row| self.auto_edit(row)) {
+        if let Some(edit) = self
+            .active_setting()
+            .and_then(|(channel, row)| self.auto_edit_for(channel, row))
+        {
+            if self.tab == ListTab::Set {
+                self.set_pinned = None;
+                // If the row was already pinned at auto (so the write is a
+                // no-op on the spec), drop it from the cursor right away.
+                if self.active_setting().is_some_and(|(_, r)| !r.set) {
+                    self.set_row = self.set_order().first().copied();
+                }
+            }
             out.push(ListReport::Set(edit));
         }
     }
 
-    /// The edit that puts `row` back to auto, or `None` where the row does not
-    /// apply or has no key to write.
-    fn auto_edit(&self, row: &SettingRow) -> Option<RowEdit> {
+    /// The edit that puts `row` on `channel` back to auto, or `None` where the
+    /// row does not apply or has no key to write.
+    fn auto_edit_for(&self, channel: ShelfChannel, row: &SettingRow) -> Option<RowEdit> {
         // Colour's scale row has no key of its own: it takes three out, and the
         // window answers it by writing linear. Its legend row has none either,
         // and the window answers it by placing the legend at the right.
-        let writes = row_key(self.channel, row.name).is_some()
-            || (self.channel == ShelfChannel::Colour && matches!(row.name, SCALE_ROW | LEGEND_ROW));
+        let writes = row_key(channel, row.name).is_some()
+            || (channel == ShelfChannel::Colour && matches!(row.name, SCALE_ROW | LEGEND_ROW));
         if row.reason.is_some() || !writes {
             return None;
         }
         // The pivot and the count are written as soon as their scale is chosen,
         // since Mosaic's defaults differ from brightfield's, so their auto is
         // auto's value written by name rather than the key taken out.
-        let value = match (self.channel, row.name) {
+        let value = match (channel, row.name) {
             (ShelfChannel::Colour, PIVOT_ROW) => SettingValue::Number(
                 row.colour
                     .as_ref()
@@ -3720,7 +3932,7 @@ impl ColumnList {
             _ => SettingValue::Auto,
         };
         Some(RowEdit {
-            channel: self.channel,
+            channel,
             row: row.name,
             value,
         })
@@ -3748,15 +3960,26 @@ impl ColumnList {
         self.querying = false;
         self.cursor = self.held();
         self.scroll = true;
-        // The tab is kept where the channel has it: x's settings to y's, and to
-        // colour's; a channel the list holds no rows for (the mark's) is left on
-        // its items.
-        if self.tab == ListTab::Settings {
-            if self.has_settings() {
-                self.row = self.setting_order().first().copied();
-            } else {
-                self.tab = ListTab::Columns;
+        // The tab is kept where the channel has it: x's settings or set tab to
+        // y's, and to colour's; a channel the list holds no rows for (the mark's)
+        // is left on its items.
+        match self.tab {
+            ListTab::Settings => {
+                if self.has_settings() {
+                    self.row = self.setting_order().first().copied();
+                } else {
+                    self.tab = ListTab::Columns;
+                }
             }
+            ListTab::Set => {
+                self.set_pinned = None;
+                if self.has_settings() {
+                    self.set_row = self.set_order().first().copied();
+                } else {
+                    self.tab = ListTab::Columns;
+                }
+            }
+            ListTab::Columns => {}
         }
         out.push(if beside {
             ListReport::Beside(to)
@@ -3783,13 +4006,21 @@ impl ColumnList {
         match verb {
             "move-shelf-next-row" => self.step(1, out),
             "move-shelf-prev-row" => self.step(-1, out),
-            // On a settings row `h` and `l` step the value, and on the columns
-            // they name the channel beside.
-            "move-shelf-left" if self.tab == ListTab::Settings => self.step_row(-1, out),
-            "move-shelf-right" if self.tab == ListTab::Settings => self.step_row(1, out),
+            // On a settings or set row `h` and `l` step the value, and on the
+            // columns they name the channel beside.
+            "move-shelf-left" if matches!(self.tab, ListTab::Settings | ListTab::Set) => {
+                self.step_row(-1, out);
+            }
+            "move-shelf-right" if matches!(self.tab, ListTab::Settings | ListTab::Set) => {
+                self.step_row(1, out);
+            }
             "move-shelf-left" => self.go_beside(-1, out),
             "move-shelf-right" => self.go_beside(1, out),
-            "set-shelf-setting-to-auto" if self.tab != ListTab::Settings => return false,
+            "set-shelf-setting-to-auto"
+                if !matches!(self.tab, ListTab::Settings | ListTab::Set) =>
+            {
+                return false;
+            }
             "set-shelf-setting-to-auto" => self.row_to_auto(out),
             "narrow-shelf-list" => self.querying = true,
             "turn-shelf-list" => self.turn(out),
@@ -3861,9 +4092,11 @@ impl ColumnList {
             | egui::Key::ArrowUp
             | egui::Key::ArrowDown
             | egui::Key::Tab => self.resolve(key, out),
-            // The arrows step a settings row from the query, where `h` and `l`
-            // are text.
-            egui::Key::ArrowLeft | egui::Key::ArrowRight if self.tab == ListTab::Settings => {
+            // The arrows step a settings or set row from the query, where `h`
+            // and `l` are text.
+            egui::Key::ArrowLeft | egui::Key::ArrowRight
+                if matches!(self.tab, ListTab::Settings | ListTab::Set) =>
+            {
                 self.resolve(key, out);
             }
             _ => {}
@@ -3990,12 +4223,26 @@ pub struct ListDrawn {
     pub tabs: Option<TabsDrawn>,
     /// Each settings row, in the order drawn. Empty on the columns tab.
     pub settings: Vec<SettingRowDrawn>,
+    /// Each channel heading on the set tab, in the order drawn. Empty on the
+    /// columns and settings tabs.
+    pub groups: Vec<SetGroupDrawn>,
     /// The rule after the head rows, which a query typed takes away. `None` on
-    /// the columns tab.
+    /// the columns and set tabs.
     pub rule: Option<egui::Rect>,
     /// The foot's sentence for the row under the cursor, where the ink was
     /// laid out. `None` on the columns tab, and with no row under the cursor.
     pub sentence: Option<egui::Rect>,
+}
+
+/// One channel's heading on the set tab, as it was drawn.
+#[derive(Clone, Debug)]
+pub struct SetGroupDrawn {
+    /// The channel whose set rows follow this heading.
+    pub channel: ShelfChannel,
+    /// The heading's row.
+    pub rect: egui::Rect,
+    /// Where the channel's name was laid out.
+    pub name_rect: egui::Rect,
 }
 
 /// One tab of the strip as it was drawn.
@@ -4021,6 +4268,8 @@ pub struct TabsDrawn {
 /// One settings row as it was drawn.
 #[derive(Clone, Debug)]
 pub struct SettingRowDrawn {
+    /// The channel this settings row belongs to.
+    pub channel: ShelfChannel,
     /// The row's name.
     pub name: &'static str,
     /// The whole row.
@@ -4246,13 +4495,28 @@ const ROW_HINTS: [(&str, &str); 5] = [
     ("Esc", "back"),
 ];
 
+/// What the set tab reads when no setting is set on the chart.
+pub const NOTHING_SET: &str = "nothing set on this chart";
+
 /// The keys the foot prints on the settings.
 const SETTINGS_HINTS: [(&str, &str); 4] = [
     ("/", "search"),
     ("j k", "move"),
+    ("Tab", "set"),
+    ("Esc", "back"),
+];
+
+/// The keys the foot prints on the set tab when at least one setting is set.
+const SET_HINTS: [(&str, &str); 5] = [
+    ("/", "search"),
+    ("j k", "move"),
+    ("\u{232b}", "auto"),
     ("Tab", "columns"),
     ("Esc", "back"),
 ];
+
+/// The keys the foot prints on the set tab when nothing is set on the chart.
+const SET_EMPTY_HINTS: [(&str, &str); 2] = [("Tab", "columns"), ("Esc", "back")];
 
 /// The keys the foot prints while a typed row's field is open.
 const FIELD_HINTS: [(&str, &str); 2] = [("Enter", "keep"), ("Esc", "drop")];
@@ -4375,8 +4639,8 @@ impl ColumnList {
             }
         }
 
-        if self.tab == ListTab::Settings {
-            return self.show_settings(
+        if matches!(self.tab, ListTab::Settings | ListTab::Set) {
+            return self.show_settings_or_set(
                 ui,
                 mode,
                 SettingsHead {
@@ -4570,6 +4834,7 @@ impl ColumnList {
             tab: ListTab::Columns,
             tabs,
             settings: Vec::new(),
+            groups: Vec::new(),
             rule: None,
             sentence: None,
         }
@@ -4758,15 +5023,16 @@ impl ColumnList {
             tab: ListTab::Columns,
             tabs: head.tabs,
             settings: Vec::new(),
+            groups: Vec::new(),
             rule: None,
             sentence: said,
         }
     }
 
-    /// The tab strip: *columns · settings*, the open tab's word in the text ink
-    /// over a bar in the channel's hue, the other in a quieter ink, all over one
-    /// rule. It takes no pointer: `Tab` turns the list, and a strip that took the
-    /// pointer would be a control that took the keyboard with it.
+    /// The tab strip: *columns · settings · set N*, the open tab's word in the
+    /// text ink over a bar in the channel's hue, the others in a quieter ink,
+    /// all over one rule. It takes no pointer: `Tab` turns the list, and a strip
+    /// that took the pointer would be a control that took the keyboard with it.
     fn show_tabs(&self, ui: &mut egui::Ui, mode: Mode) -> TabsDrawn {
         let sem = semantic(mode.is_dark());
         let painter = ui.painter().clone();
@@ -4784,33 +5050,78 @@ impl ColumnList {
         let primary = chrome::colour(sem.text.primary);
         let secondary = chrome::colour(sem.text.secondary);
         let muted = chrome::colour(sem.text.muted);
-        let mut x = strip.left() + spacing::SPACE_4;
-        let mut tabs = Vec::new();
-        for (n, tab) in [ListTab::Columns, ListTab::Settings]
-            .into_iter()
-            .enumerate()
-        {
+        let set_count = self.settings.set_count();
+        let dot = painter.layout_no_wrap(TAB_SEPARATOR.to_string(), ui_font(), muted);
+        let texts: [(ListTab, String, egui::Color32); 3] =
+            [ListTab::Columns, ListTab::Settings, ListTab::Set].map(|tab| {
+                let open = tab == self.tab;
+                let ink = if open { primary } else { secondary };
+                let text = match tab {
+                    ListTab::Set => format!("{} {set_count}", tab.word()),
+                    _ => tab.word().to_string(),
+                };
+                (tab, text, ink)
+            });
+        let full: Vec<_> = texts
+            .iter()
+            .map(|(_, text, ink)| painter.layout_no_wrap(text.clone(), ui_font(), *ink))
+            .collect();
+        let words_width: f32 = full.iter().map(|g| g.size().x).sum::<f32>() + 2.0 * dot.size().x;
+        let wide_avail = (strip.width() - 2.0 * spacing::SPACE_4).max(0.0);
+        let (inset, gap, galleys) = if words_width + 4.0 * spacing::SPACE_3 <= wide_avail {
+            (spacing::SPACE_4, spacing::SPACE_3, full)
+        } else if words_width + 4.0 * spacing::SPACE_1 <= wide_avail {
+            let gap = ((wide_avail - words_width) / 4.0).clamp(spacing::SPACE_1, spacing::SPACE_3);
+            (spacing::SPACE_4, gap, full)
+        } else {
+            // At the narrowest rail width (160 pt) with a two-digit set count,
+            // tighten the side inset first so each word fits whole, and if
+            // still tight, elide the earlier words so the set count stays
+            // readable (`three_tab_strip_fits_at_narrow_rail_width`).
+            let tight_inset = spacing::SPACE_2;
+            let tight_avail = (strip.width() - 2.0 * tight_inset).max(0.0);
+            let gap = ((tight_avail - words_width) / 4.0).clamp(spacing::SPACE_1, spacing::SPACE_3);
+            if words_width + 4.0 * gap <= tight_avail {
+                (tight_inset, gap, full)
+            } else {
+                let fixed = full[2].size().x + 2.0 * dot.size().x + 4.0 * spacing::SPACE_1;
+                let share = ((tight_avail - fixed) / 2.0).max(0.0);
+                let fitted = vec![
+                    text_ink::fit(&painter, &texts[0].1, ui_font(), share, texts[0].2),
+                    text_ink::fit(&painter, &texts[1].1, ui_font(), share, texts[1].2),
+                    full[2].clone(),
+                ];
+                (tight_inset, spacing::SPACE_1, fitted)
+            }
+        };
+        let clipped = painter.with_clip_rect(strip);
+        let mut x = strip.left() + inset;
+        let mut tabs = Vec::with_capacity(texts.len());
+        for (n, ((tab, _, ink), galley)) in texts.into_iter().zip(galleys).enumerate() {
             if n > 0 {
-                let dot = painter.layout_no_wrap(TAB_SEPARATOR.to_string(), ui_font(), muted);
-                x += spacing::SPACE_3;
+                x += gap;
                 let at = egui::pos2(x, strip.center().y - dot.size().y / 2.0);
-                x += dot.size().x + spacing::SPACE_3;
-                painter.galley(at, dot, muted);
+                x += dot.size().x + gap;
+                clipped.galley(at, dot.clone(), muted);
             }
             let open = tab == self.tab;
-            let ink = if open { primary } else { secondary };
-            let galley = painter.layout_no_wrap(tab.word().to_string(), ui_font(), ink);
             let word = egui::Rect::from_min_size(
                 egui::pos2(x, strip.center().y - galley.size().y / 2.0),
                 galley.size(),
             );
-            painter.galley(word.min, galley, ink);
+            clipped.galley(word.min, galley, ink);
             let bar = open.then(|| {
                 let bar = egui::Rect::from_min_max(
-                    egui::pos2(word.left() - spacing::SPACE_2, strip.bottom() - TAB_BAR),
-                    egui::pos2(word.right() + spacing::SPACE_2, strip.bottom()),
+                    egui::pos2(
+                        (word.left() - spacing::SPACE_2).max(strip.left()),
+                        strip.bottom() - TAB_BAR,
+                    ),
+                    egui::pos2(
+                        (word.right() + spacing::SPACE_2).min(strip.right()),
+                        strip.bottom(),
+                    ),
                 );
-                painter.rect_filled(bar, 0.0, hue);
+                clipped.rect_filled(bar, 0.0, hue);
                 bar
             });
             tabs.push(TabDrawn { tab, word, bar });
@@ -4819,9 +5130,9 @@ impl ColumnList {
         TabsDrawn { rect: strip, tabs }
     }
 
-    /// The settings page: the rows of the channel, each with its value and the
-    /// marker that says whether the value is brightfield's own, the foot's
-    /// sentence for the row under the cursor, and the keys.
+    /// The settings page or the chart-wide set page: each row reads its name,
+    /// its value and the marker that says whether the value is brightfield's
+    /// own, with the foot's sentence for the row under the cursor and the keys.
     ///
     /// **A row reads its name, its value and a marker.** A value that is
     /// brightfield's own is in muted ink, with the word *auto* and a hollow ring;
@@ -4830,23 +5141,47 @@ impl ColumnList {
     /// steps it, and one on the dot of a row that applies puts it back to auto,
     /// as `⌫` does.
     ///
+    /// **On [`ListTab::Set`] the chart's set rows are grouped under their
+    /// channels' names, the open channel's first**
+    /// (`set_rows_are_grouped_under_channel_names_with_open_channel_first`),
+    /// each row rendered as it reads in its own channel's list and wearing its
+    /// channel's hue. With an empty set list, the view reads [`NOTHING_SET`]
+    /// (`empty_chart_shows_set_0_and_nothing_set_on_this_chart`).
+    ///
     /// **A row that does not apply to the axis is in muted ink throughout**, set
     /// or not, and says why on a line of its own under the name and the value. A
-    /// row found by name is drawn only where the query names it.
-    fn show_settings(&mut self, ui: &mut egui::Ui, mode: Mode, head: SettingsHead) -> ListDrawn {
+    /// row found by name appears on [`ListTab::Settings`] when the query names it
+    /// (`typing_a_name_lists_its_row_and_each_reads_auto_while_the_plot_sets_nothing`),
+    /// and on [`ListTab::Set`] whenever it is set.
+    fn show_settings_or_set(
+        &mut self,
+        ui: &mut egui::Ui,
+        mode: Mode,
+        head: SettingsHead,
+    ) -> ListDrawn {
         let sem = semantic(mode.is_dark());
         let b = control::binding(spacing::ROW_DENSE);
         let painter = ui.painter().clone();
         let width = ui.available_width();
         let muted = chrome::colour(sem.text.muted);
         let primary = chrome::colour(sem.text.primary);
-        let hue = chrome::colour(channel::hue(self.channel, mode));
-        let rows: Vec<SettingRow> = self.settings().to_vec();
-        let order = self.setting_order();
+        let is_set_tab = self.tab == ListTab::Set;
+        let order: Vec<(ShelfChannel, usize)> = if is_set_tab {
+            self.set_order()
+        } else {
+            self.setting_order()
+                .into_iter()
+                .map(|i| (self.channel, i))
+                .collect()
+        };
 
         if order.is_empty() {
             let (note, _) = ui.allocate_exact_size(egui::vec2(width, b.row), egui::Sense::hover());
-            let text = format!("no setting has \"{}\" in its name", self.query);
+            let text = if is_set_tab && self.settings.set_count() == 0 {
+                NOTHING_SET.to_string()
+            } else {
+                format!("no setting has \"{}\" in its name", self.query)
+            };
             let galley = text_ink::fit(
                 &painter,
                 &text,
@@ -4861,18 +5196,31 @@ impl ColumnList {
             painter.galley(at, galley, muted);
         }
 
-        // The names share a column as wide as the longest of the channel's, those
-        // found by name included, so the values stand in one line whichever rows
-        // a query leaves.
-        let name_column = rows
-            .iter()
-            .map(|r| {
-                painter
-                    .layout_no_wrap(r.name.to_string(), ui_font(), primary)
-                    .size()
-                    .x
-            })
-            .fold(0.0_f32, f32::max);
+        // The names share a column as wide as the longest of the channel's (or
+        // the chart's on the set tab), those found by name included, so the
+        // values stand in one line whichever rows a query or a reset leaves.
+        let name_column = if is_set_tab {
+            ChannelSettings::CHANNELS
+                .into_iter()
+                .flat_map(|ch| self.settings.rows(ch).iter())
+                .map(|r| {
+                    painter
+                        .layout_no_wrap(r.name.to_string(), ui_font(), primary)
+                        .size()
+                        .x
+                })
+                .fold(0.0_f32, f32::max)
+        } else {
+            self.settings()
+                .iter()
+                .map(|r| {
+                    painter
+                        .layout_no_wrap(r.name.to_string(), ui_font(), primary)
+                        .size()
+                        .x
+                })
+                .fold(0.0_f32, f32::max)
+        };
         let moving = ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
         // What one chip of the `←` `→` pair measures, laid out unseen, so the pair
         // is placed at the row's trailing edge before it is drawn.
@@ -4887,19 +5235,64 @@ impl ColumnList {
             key_chip(&mut unseen, "\u{2190}").rect.size()
         };
         let mut drawn = Vec::with_capacity(order.len());
-        let mut clicked = None;
-        let mut pointed = None;
-        let mut stepped: Option<(usize, isize)> = None;
+        let mut groups = Vec::new();
+        let mut prev_channel: Option<ShelfChannel> = None;
+        let mut clicked: Option<(ShelfChannel, usize)> = None;
+        let mut pointed: Option<(ShelfChannel, usize)> = None;
+        let mut stepped: Option<(ShelfChannel, usize, isize)> = None;
         // The row whose dot a click landed on, which the click puts back to auto.
-        let mut reset: Option<usize> = None;
+        let mut reset: Option<(ShelfChannel, usize)> = None;
         // The ramp of the strip a click landed on, with the row it belongs to.
-        let mut picked: Option<(usize, &'static str)> = None;
-        for &i in &order {
-            let row = &rows[i];
+        let mut picked: Option<(ShelfChannel, usize, &'static str)> = None;
+        for &(row_channel, i) in &order {
+            if is_set_tab && prev_channel != Some(row_channel) {
+                if prev_channel.is_some() {
+                    let gap = 2.0 * spacing::SPACE_2 + 1.0;
+                    let (sep, _) =
+                        ui.allocate_exact_size(egui::vec2(width, gap), egui::Sense::hover());
+                    painter.line_segment(
+                        [
+                            egui::pos2(sep.left() + spacing::SPACE_4, sep.center().y),
+                            egui::pos2(sep.right() - spacing::SPACE_4, sep.center().y),
+                        ],
+                        egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
+                    );
+                }
+                let (group_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(width, b.row), egui::Sense::hover());
+                let group_galley = text_ink::fit(
+                    &painter,
+                    row_channel.word(),
+                    caption_font(),
+                    width - 2.0 * spacing::SPACE_4,
+                    muted,
+                );
+                let group_name = egui::Rect::from_min_size(
+                    egui::pos2(
+                        group_rect.left() + spacing::SPACE_4,
+                        group_rect.center().y - group_galley.size().y / 2.0,
+                    ),
+                    group_galley.size(),
+                );
+                painter.galley(group_name.min, group_galley, muted);
+                groups.push(SetGroupDrawn {
+                    channel: row_channel,
+                    rect: group_rect,
+                    name_rect: group_name,
+                });
+                prev_channel = Some(row_channel);
+            }
+            let row = &self.settings.rows(row_channel)[i];
+            let hue = chrome::colour(channel::hue(row_channel, mode));
+            let on = if is_set_tab {
+                self.set_row == Some((row_channel, i))
+            } else {
+                self.row == Some(i)
+            };
             // The field of a typed row, open on this row.
             // The scale row's field names the parameter it keeps.
             let field = self.field.as_ref().filter(|f| {
-                self.row == Some(i)
+                on && self.field_channel == Some(row_channel)
                     && (f.row == row.name
                         || (row.name == SCALE_ROW && matches!(f.row, PIVOT_ROW | STEPS_ROW)))
             });
@@ -4922,7 +5315,6 @@ impl ColumnList {
             let reason_height = reason
                 .as_ref()
                 .map_or(0.0, |g| g.size().y + spacing::SPACE_2);
-            let on = self.row == Some(i);
             // The scheme the scheme row reads, where it applies: drawn as a ramp
             // before its name. While the cursor is on the row, a second line
             // offers each scheme as a ramp and its name, laid out before the row
@@ -4991,9 +5383,9 @@ impl ColumnList {
             // a step.
             if self.field.is_none() {
                 if response.clicked() {
-                    clicked = Some(i);
+                    clicked = Some((row_channel, i));
                 } else if moving && response.hovered() {
-                    pointed = Some(i);
+                    pointed = Some((row_channel, i));
                 }
             }
             let content = egui::Rect::from_min_max(
@@ -5055,14 +5447,14 @@ impl ColumnList {
             if response.clicked() && row.set && applies && self.field.is_none() {
                 let at = response.interact_pointer_pos();
                 if at.is_some_and(|p| marker.contains(p)) {
-                    reset = Some(i);
+                    reset = Some((row_channel, i));
                 }
             }
             if response.clicked() && row.steps() && self.field.is_none() {
                 let at = response.interact_pointer_pos();
                 if at.is_some_and(|p| value_zone.contains(p)) {
                     let back = at.is_some_and(|p| chips.is_some_and(|[back, _]| back.contains(p)));
-                    stepped = Some((i, if back { -1 } else { 1 }));
+                    stepped = Some((row_channel, i, if back { -1 } else { 1 }));
                 }
             }
             // The strip is placed under the line, in the room the row grew by.
@@ -5111,7 +5503,7 @@ impl ColumnList {
                     ramps
                         .iter()
                         .find(|r| r.ramp.union(r.name).expand(RING_GAP).contains(p))
-                        .map(|r| (i, r.word))
+                        .map(|r| (row_channel, i, r.word))
                 });
             }
 
@@ -5308,6 +5700,7 @@ impl ColumnList {
                 at
             });
             drawn.push(SettingRowDrawn {
+                channel: row_channel,
                 name: row.name,
                 rect,
                 name_rect,
@@ -5327,9 +5720,10 @@ impl ColumnList {
         }
         self.scroll = false;
 
-        // A rule follows the head rows. A query typed takes it away: what is
-        // left is what was looked for, and nothing follows it.
-        let rule = self.query.is_empty().then(|| {
+        // A rule follows the head rows on the settings tab. A query typed takes
+        // it away: what is left is what was looked for, and nothing follows it.
+        // The set tab lists every set row directly, so it draws no trailing rule.
+        let rule = (!is_set_tab && self.query.is_empty()).then(|| {
             let gap = 2.0 * spacing::SPACE_2 + 1.0;
             let (rect, _) = ui.allocate_exact_size(egui::vec2(width, gap), egui::Sense::hover());
             painter.line_segment(
@@ -5365,19 +5759,37 @@ impl ColumnList {
         // The pointer moves the cursor and a click leaves it there; a click on
         // the value of a row that steps does what `l` does, the chip of `←`
         // what `h` does, and the dot of a set row what `⌫` does.
-        if let Some(i) = clicked.or(pointed) {
-            if self.row != Some(i) {
+        if let Some((ch, i)) = clicked.or(pointed) {
+            if is_set_tab {
+                if self.set_row != Some((ch, i)) {
+                    let row_name = self.settings.rows(ch)[i].name;
+                    if self.set_pinned != Some((ch, row_name)) {
+                        self.set_pinned = None;
+                    }
+                    self.set_row = Some((ch, i));
+                    self.scroll = true;
+                }
+            } else if self.row != Some(i) {
                 self.row = Some(i);
                 self.scroll = true;
             }
         }
         let mut reports = Vec::new();
-        if let Some(edit) = reset.and_then(|i| self.auto_edit(&rows[i])) {
+        if let Some(edit) =
+            reset.and_then(|(ch, i)| self.auto_edit_for(ch, &self.settings.rows(ch)[i]))
+        {
+            if is_set_tab {
+                self.set_pinned = None;
+            }
             reports.push(ListReport::Set(edit));
-        } else if let Some((i, word)) = picked {
+        } else if let Some((ch, i, word)) = picked {
+            let row_name = self.settings.rows(ch)[i].name;
+            if is_set_tab {
+                self.set_pinned = Some((ch, row_name));
+            }
             reports.push(ListReport::Set(RowEdit {
-                channel: self.channel,
-                row: rows[i].name,
+                channel: ch,
+                row: row_name,
                 // The pair is brightfield's own, which `⌫` also goes back to.
                 value: if word == OWN_PAIR {
                     SettingValue::Auto
@@ -5385,13 +5797,20 @@ impl ColumnList {
                     SettingValue::Word(word.to_string())
                 },
             }));
-        } else if let Some((i, by)) = stepped {
-            match rows[i].step_to(by) {
-                Some(RowStep::Set(value)) => reports.push(ListReport::Set(RowEdit {
-                    channel: self.channel,
-                    row: rows[i].name,
-                    value,
-                })),
+        } else if let Some((ch, i, by)) = stepped {
+            let row = &self.settings.rows(ch)[i];
+            match row.step_to(by) {
+                Some(RowStep::Set(value)) => {
+                    let row_name = row.name;
+                    if is_set_tab {
+                        self.set_pinned = Some((ch, row_name));
+                    }
+                    reports.push(ListReport::Set(RowEdit {
+                        channel: ch,
+                        row: row_name,
+                        value,
+                    }));
+                }
                 Some(RowStep::Field) => self.open_field(),
                 None => {}
             }
@@ -5406,9 +5825,10 @@ impl ColumnList {
             divider: None,
             foot,
             reports,
-            tab: ListTab::Settings,
+            tab: self.tab,
             tabs: head.tabs,
             settings: drawn,
+            groups,
             rule,
             sentence: said,
         }
@@ -5439,6 +5859,12 @@ impl ColumnList {
             &QUERY_HINTS
         } else if self.tab == ListTab::Settings {
             &SETTINGS_HINTS
+        } else if self.tab == ListTab::Set {
+            if self.settings.set_count() > 0 || self.set_pinned.is_some() {
+                &SET_HINTS
+            } else {
+                &SET_EMPTY_HINTS
+            }
         } else {
             &columns_pairs
         };
