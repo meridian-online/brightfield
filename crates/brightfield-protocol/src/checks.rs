@@ -201,6 +201,11 @@ pub fn measures_of(
     moves
 }
 
+/// How many earlier runs arc's `measure_history` keeps by default
+/// (`measure_history: { runs: 30 }`): the runs [`previous_measures`] looks
+/// through before it stops.
+pub const HISTORY_RUNS: usize = 30;
+
 /// Each measure's value in the run the record `latest` is compared with: for
 /// every measure `latest` recorded, the value from the newest of `earlier`
 /// that recorded it, where that run succeeded and ran with the same
@@ -208,10 +213,13 @@ pub fn measures_of(
 /// comparison check as `last(value ORDER BY run_at)`, read from the records
 /// arc keeps in `build/.arcform/runs/`.
 ///
-/// `earlier` is newest first, as the shell lists records; `latest` itself is
-/// passed over wherever it appears. A parameter value arc recorded redacted
-/// matches any value, as arc's history does, since the record no longer says
-/// what it was.
+/// `earlier` is the records older than `latest`, newest first: the rest of
+/// the newest-first list the shell found `latest` in, so a record newer than
+/// the one taken on is never its baseline, as no later run is in arc's
+/// history. Like arc's default window it looks through at most
+/// [`HISTORY_RUNS`] runs that qualify and recorded measures. A parameter
+/// value arc recorded redacted matches any value, as arc's history does,
+/// since the record no longer says what it was.
 #[must_use]
 pub fn previous_measures(
     latest: &ContractView,
@@ -227,6 +235,7 @@ pub fn previous_measures(
     if wanted.is_empty() {
         return found;
     }
+    let mut looked = 0;
     for run in earlier {
         if run.run.run_id == latest.run.run_id
             || run.run.outcome != Outcome::Success
@@ -234,17 +243,22 @@ pub fn previous_measures(
         {
             continue;
         }
+        let mut measured = false;
         for (name, value) in run
             .steps
             .values()
             .filter_map(|s| s.measure.as_ref())
             .flat_map(|m| m.values.iter())
         {
+            measured = true;
             if wanted.contains(&name) && !found.contains_key(name) {
                 found.insert(name.clone(), *value);
             }
         }
-        if found.len() == wanted.len() {
+        if measured {
+            looked += 1;
+        }
+        if found.len() == wanted.len() || looked >= HISTORY_RUNS {
             break;
         }
     }
@@ -379,6 +393,58 @@ mod tests {
         assert_eq!(m(Some(1_234_567.0), None).value_text(), "1,234,567");
         assert_eq!(m(Some(0.25), None).value_text(), "0.25");
         assert_eq!(m(None, None).value_text(), "NULL");
+    }
+
+    /// A run record of one measure step, `size`, that recorded `codes`.
+    fn record(run_id: &str, outcome: &str, year: &str, codes: f64) -> ContractView {
+        let json = format!(
+            r#"{{
+              "contract_version": "b5/1",
+              "run": {{ "run_id": "{run_id}", "protocol": {{ "name": "p" }}, "outcome": "{outcome}",
+                       "params": [{{ "key": "year", "value": "{year}" }}] }},
+              "assets": [],
+              "steps": [{{ "name": "size", "kind": "measure", "status": {{ "state": "success" }},
+                          "measure": {{ "values": {{ "size.codes": {codes} }} }} }}]
+            }}"#
+        );
+        crate::build_contract_view(&crate::parse_contract(json.as_bytes()).expect("parses"))
+    }
+
+    /// The baseline is the newest earlier run that succeeded with the same
+    /// parameters: a failed run and a run for another year are passed over,
+    /// and the record itself is never its own baseline.
+    #[test]
+    fn a_measure_is_compared_with_the_newest_like_run() {
+        let latest = record("r4", "error", "2024", 12.0);
+        let earlier = vec![
+            record("r4", "error", "2024", 12.0),
+            record("r3", "error", "2024", 11.0),
+            record("r2", "success", "2025", 99.0),
+            record("r1", "success", "2024", 10.0),
+            record("r0", "success", "2024", 9.0),
+        ];
+        let previous = previous_measures(&latest, earlier);
+        assert_eq!(previous.get("size.codes"), Some(&Some(10.0)));
+        assert!(previous_measures(&latest, Vec::new()).is_empty());
+    }
+
+    /// Past arc's default window of runs, no baseline is taken.
+    #[test]
+    fn the_comparison_looks_no_further_than_arcs_window() {
+        let latest = record("new", "success", "2024", 1.0);
+        let mut earlier: Vec<ContractView> = (0..HISTORY_RUNS)
+            .map(|i| record(&format!("other-{i}"), "success", "2024", 1.0))
+            .collect();
+        // Each of the window's runs measured something else.
+        for run in &mut earlier {
+            for step in run.steps.values_mut() {
+                if let Some(m) = &mut step.measure {
+                    m.values[0].0 = "size.other".into();
+                }
+            }
+        }
+        earlier.push(record("old", "success", "2024", 7.0));
+        assert!(previous_measures(&latest, earlier).is_empty());
     }
 
     /// A redacted value matches any value; a different value or key does not.

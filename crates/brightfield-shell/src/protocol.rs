@@ -347,13 +347,13 @@ impl ProtocolInputs {
     /// these steps ([`Self::adopt_run`]), noting whether it was a preview
     /// ([`crate::run::preview_ids`]).
     pub fn adopt_newest_run(&mut self, dir: &std::path::Path, protocol: &str) {
-        for view in crate::run::records_newest_first(dir, protocol) {
+        let mut records = crate::run::records_newest_first(dir, protocol);
+        while let Some(view) = records.next() {
             if self.adopt_run(&view) {
                 self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
-                self.previous_measures = brightfield_protocol::checks::previous_measures(
-                    &view,
-                    crate::run::records_newest_first(dir, protocol),
-                );
+                // The records after this one are the older runs, read once.
+                self.previous_measures =
+                    brightfield_protocol::checks::previous_measures(&view, records);
                 return;
             }
         }
@@ -2492,22 +2492,22 @@ impl ProtocolModel {
             .keys()
             .filter(|step| !self.typed.contains_key(*step))
             .collect();
-        let Some(view) = crate::run::records_newest_first(dir, &self.protocol).find(|view| {
+        let mut records = crate::run::records_newest_first(dir, &self.protocol);
+        let Some(view) = records.by_ref().find(|view| {
             view.steps.keys().collect::<BTreeSet<_>>() == declared
                 && view.run.protocol == self.protocol
         }) else {
             return false;
         };
+        // The records after this one are the older runs, read once.
+        let previous_measures = brightfield_protocol::checks::previous_measures(&view, records);
         let held = self.run.as_ref().map(|run| run.run_id.clone());
         self.statuses = view.seam_statuses();
         self.assets.clone_from(&view.assets);
         self.steps.clone_from(&view.steps);
         self.edits = EditOverlay::default();
         self.run_is_preview = crate::run::preview_ids(dir).contains(&view.run.run_id);
-        self.previous_measures = brightfield_protocol::checks::previous_measures(
-            &view,
-            crate::run::records_newest_first(dir, &self.protocol),
-        );
+        self.previous_measures = previous_measures;
         self.run = Some(view.run.clone());
         let waiting: Vec<StepRow> = self
             .sheet
