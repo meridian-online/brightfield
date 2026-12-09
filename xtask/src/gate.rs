@@ -197,7 +197,8 @@ pub fn run(pr: u64) -> ExitCode {
     // does by name anyway.
     let interrupted = matches!(
         &verdict,
-        Err(Stop::Fail(failure)) if matches!(failure.stage, Stage::Stopped | Stage::Unexpected)
+        Err(Stop::Fail(failure))
+            if matches!(failure.stage, Stage::Start | Stage::Stopped | Stage::Unexpected)
     );
     if interrupted {
         drop(scratch);

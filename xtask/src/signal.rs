@@ -75,12 +75,12 @@ mod imp {
         (libc::SIGQUIT, "SIGQUIT"),
     ];
 
-    /// Installed `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT` handlers that
-    /// record the signal in [`RECEIVED`] and restore the prior dispositions on
-    /// drop.
+    /// Installed handlers for the subset of [`STOP_SIGNALS`] that were not
+    /// already ignored (`SIG_IGN`) by the caller, recording caught signals in
+    /// [`RECEIVED`] and restoring those prior dispositions on drop.
     pub struct StopGuard {
         _lock: MutexGuard<'static, ()>,
-        previous: [(libc::c_int, libc::sigaction); STOP_SIGNALS.len()],
+        installed: Vec<(libc::c_int, libc::sigaction)>,
     }
 
     impl StopGuard {
@@ -99,43 +99,53 @@ mod imp {
                 libc::sigemptyset(&mut action.sa_mask);
             }
 
-            // SAFETY: `libc::sigaction` is valid when zeroed as an out-parameter.
-            let mut previous: [(libc::c_int, libc::sigaction); STOP_SIGNALS.len()] =
-                [(0, unsafe { std::mem::zeroed() }); STOP_SIGNALS.len()];
+            let mut installed = Vec::with_capacity(STOP_SIGNALS.len());
 
-            for (index, &(sig, name)) in STOP_SIGNALS.iter().enumerate() {
+            for &(sig, name) in &STOP_SIGNALS {
+                // Read the current disposition first so signals the caller
+                // deliberately ignored (such as `SIGHUP` under `nohup`) stay
+                // ignored.
+                // SAFETY: `current` is an out-parameter populated by `sigaction`.
+                let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+                if unsafe { libc::sigaction(sig, std::ptr::null(), &mut current) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    restore(&installed);
+                    return Err(format!("could not read {name} disposition: {err}"));
+                }
+                if current.sa_sigaction == libc::SIG_IGN {
+                    continue;
+                }
+
                 // SAFETY: `prev` is an out-parameter populated by `sigaction`.
                 let mut prev: libc::sigaction = unsafe { std::mem::zeroed() };
                 if unsafe { libc::sigaction(sig, &action, &mut prev) } != 0 {
                     let err = std::io::Error::last_os_error();
-                    // Restore every signal installed before this failure.
-                    for &(installed_sig, ref installed_prev) in &previous[..index] {
-                        // SAFETY: `installed_prev` was returned by `sigaction` above.
-                        unsafe {
-                            libc::sigaction(installed_sig, installed_prev, std::ptr::null_mut());
-                        }
-                    }
+                    restore(&installed);
                     return Err(format!("could not install {name} handler: {err}"));
                 }
-                previous[index] = (sig, prev);
+                installed.push((sig, prev));
             }
 
             Ok(Self {
                 _lock: lock,
-                previous,
+                installed,
             })
+        }
+    }
+
+    fn restore(installed: &[(libc::c_int, libc::sigaction)]) {
+        for &(sig, ref prev) in installed {
+            // SAFETY: `prev` was obtained from `sigaction` in `install` and
+            // restores the disposition active beforehand.
+            unsafe {
+                libc::sigaction(sig, prev, std::ptr::null_mut());
+            }
         }
     }
 
     impl Drop for StopGuard {
         fn drop(&mut self) {
-            for &(sig, ref prev) in &self.previous {
-                // SAFETY: `prev` was obtained from `sigaction` in `install` and
-                // restores the disposition active beforehand.
-                unsafe {
-                    libc::sigaction(sig, prev, std::ptr::null_mut());
-                }
-            }
+            restore(&self.installed);
             RECEIVED.store(0, Ordering::SeqCst);
         }
     }

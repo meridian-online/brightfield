@@ -410,3 +410,102 @@ fn sighup_to_gate_stops_child_group_and_posts_failure() {
 fn sigquit_to_gate_stops_child_group_and_posts_failure() {
     assert_signal_stops_gate_and_child_group("sigquit", "-QUIT");
 }
+
+#[test]
+fn ignored_sighup_is_preserved_while_sigterm_still_stops_the_group() {
+    let harness = GateHarness::new("nohup");
+    let base_path = std::env::var("PATH").unwrap_or_default();
+    let path = format!("{}:{base_path}", harness.bin.display());
+    // Start the gate with SIGHUP set to SIG_IGN (as `nohup` does).
+    let gate = Command::new("sh")
+        .args(["-c", "trap '' HUP; exec \"$1\" gate 99999", "--"])
+        .arg(env!("CARGO_BIN_EXE_xtask"))
+        .env("HOME", &harness.home)
+        .env("TMPDIR", &harness.tmp)
+        .env("MERIDIAN_GATE_LANES_DIR", &harness.lanes)
+        .env("MERIDIAN_GATE_LANES", "1")
+        .env("MERIDIAN_BUILD_SLOTS_DIR", &harness.slots)
+        .env("ARC_DUCKDB_BIN", &harness.duckdb)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("xtask gate spawns with SIGHUP ignored");
+    let mut cleanup = ProcessCleanup {
+        gate: Some(gate),
+        child_pgid: None,
+    };
+    let gate_pid = cleanup.gate.as_ref().unwrap().id();
+
+    let line = wait_for_line(&harness.ready, Duration::from_secs(15));
+    let nums: Vec<u32> = line
+        .split_whitespace()
+        .map(|part| part.parse().expect("numeric pid/pgid"))
+        .collect();
+    let child_pgid = nums[1];
+    cleanup.child_pgid = Some(child_pgid);
+
+    // Send SIGHUP: because the caller ignored SIGHUP, the gate and its child
+    // must keep running and post no failure.
+    let sent = Command::new("kill")
+        .args(["-HUP", &gate_pid.to_string()])
+        .status()
+        .expect("kill sends SIGHUP");
+    assert!(sent.success());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        cleanup
+            .gate
+            .as_mut()
+            .unwrap()
+            .try_wait()
+            .expect("try_wait")
+            .is_none(),
+        "gate kept running after ignored SIGHUP"
+    );
+    assert!(
+        group_alive(child_pgid),
+        "child process group kept running after ignored SIGHUP"
+    );
+    let gh_after_hup = fs::read_to_string(&harness.gh_calls).unwrap_or_default();
+    assert!(
+        !gh_after_hup.contains("state=failure"),
+        "no failure posted after ignored SIGHUP:\n{gh_after_hup}"
+    );
+
+    // SIGTERM was not ignored and must still stop the gate and child group.
+    let sent = Command::new("kill")
+        .args(["-TERM", &gate_pid.to_string()])
+        .status()
+        .expect("kill sends SIGTERM");
+    assert!(sent.success());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = cleanup
+            .gate
+            .as_mut()
+            .unwrap()
+            .try_wait()
+            .expect("try_wait on gate")
+        {
+            cleanup.gate = None;
+            break status;
+        }
+        if Instant::now() >= deadline {
+            panic!("xtask gate did not exit promptly after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(!status.success());
+    assert!(
+        !group_alive(child_pgid),
+        "no process remains in child group {child_pgid} after SIGTERM"
+    );
+    let gh_log = fs::read_to_string(&harness.gh_calls).unwrap_or_default();
+    assert!(
+        gh_log.contains("state=failure")
+            && gh_log.contains("description=the gate was stopped before its run finished"),
+        "gate posted failure after SIGTERM:\n{gh_log}"
+    );
+}
