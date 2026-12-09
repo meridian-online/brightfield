@@ -1650,12 +1650,24 @@ pub struct GridCache {
     error: Option<String>,
     /// The window being read ahead of the scroll on a worker, if one is.
     ahead: Option<ReadAhead>,
+    /// Each read-ahead worker started and not yet seen to finish, so dropping
+    /// the cache can wait for them after interrupting the active query.
+    ahead_workers: Vec<std::thread::JoinHandle<()>>,
     /// Whether a read ahead failed under this key, so none is tried again
     /// until the key changes and the frame reads for itself as before.
     ahead_failed: bool,
     /// How many times a frame waited on a read because the rows it showed
     /// were not held: a jump, or a scroll that outran the read ahead.
     waits: u64,
+}
+
+/// Dropping the cache interrupts any active read-ahead query and waits, with a
+/// bound, for its workers to leave DuckDB before the process tears down.
+impl Drop for GridCache {
+    fn drop(&mut self) {
+        self.ahead = None;
+        join_preview_workers(self.ahead_workers.drain(..));
+    }
 }
 
 /// A window read on a worker thread, through a second connection, while the
@@ -1895,10 +1907,12 @@ impl<'a> EngineRows<'a> {
                 // The grid may have moved on and dropped the receiver.
                 let _ = send.send(page);
             });
-        if spawned.is_err() {
+        let Ok(worker) = spawned else {
             self.cache.ahead_failed = true;
             return;
-        }
+        };
+        self.cache.ahead_workers.retain(|w| !w.is_finished());
+        self.cache.ahead_workers.push(worker);
         self.cache.ahead = Some(ReadAhead {
             window: start..end,
             landed,
@@ -2231,6 +2245,27 @@ impl PreviewKey {
 /// The answer a preview worker sends back.
 type PreviewAnswer = Result<GridPage, brightfield_engine::PreviewRefusal>;
 
+/// How long dropping a preview reader waits for its stopped workers to finish
+/// before leaving them. A stopped read ends at its next check of the stop, so
+/// this is a bound for a worker held behind the preview gate, not the wait a
+/// read normally takes.
+pub(crate) const PREVIEW_WORKERS_AWAITED: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Wait, up to [`PREVIEW_WORKERS_AWAITED`] in total, for each worker in
+/// `workers` to finish and join it, so no worker is left inside DuckDB when
+/// the process tears down.
+pub(crate) fn join_preview_workers(workers: impl IntoIterator<Item = std::thread::JoinHandle<()>>) {
+    let until = std::time::Instant::now() + PREVIEW_WORKERS_AWAITED;
+    for worker in workers {
+        while !worker.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if worker.is_finished() {
+            let _ = worker.join();
+        }
+    }
+}
+
 /// **The document's preview reads**: the pages read so far, the newest last,
 /// the one read under way on a worker, and the one request waiting behind it.
 ///
@@ -2253,13 +2288,20 @@ type PreviewAnswer = Result<GridPage, brightfield_engine::PreviewRefusal>;
 #[derive(Default)]
 pub(crate) struct PreviewReads {
     kept: Vec<(PreviewKey, PreviewRead)>,
-    in_flight: Option<(PreviewKey, std::sync::mpsc::Receiver<PreviewAnswer>)>,
+    in_flight: Option<(
+        PreviewKey,
+        brightfield_engine::PreviewStop,
+        std::sync::mpsc::Receiver<PreviewAnswer>,
+    )>,
     queued: Option<(PreviewKey, PreviewRequest)>,
     /// A read the worker under way ended without an answer for, handed to the
     /// visit that asked for it once and then forgotten.
     lost: Option<PreviewKey>,
     started: usize,
     hooks: PreviewHooks,
+    /// Each worker started and not yet seen to finish, so dropping the preview
+    /// reads can wait for them after stopping the active read.
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// **The one preview read that runs at a time.** A worker holds `read` from
@@ -2346,6 +2388,30 @@ impl PreviewHooks {
         }
     }
 
+    /// Whether a test hold is currently pausing workers inside these hooks
+    /// before they enter DuckDB.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated() -> Self {
+        Self {
+            gate: std::sync::Arc::default(),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_count(&self) -> usize {
+        self.live.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gate_live_count(&self) -> usize {
+        self.gate.live.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Run `read` on this worker inside the gate: counted from now until it
     /// returns, after the gate lets this worker in, and once `held` is off.
     pub(crate) fn read_inside<T>(&self, read: impl FnOnce() -> T) -> T {
@@ -2378,7 +2444,7 @@ impl PreviewReads {
     /// lost only when `visited` is the step it was reading; then start the
     /// request waiting behind it.
     fn poll(&mut self, ctx: &egui::Context, visited: Option<&PreviewKey>) {
-        if let Some((key, answer)) = &self.in_flight {
+        if let Some((key, _, answer)) = &self.in_flight {
             match answer.try_recv() {
                 Ok(read) => {
                     let key = key.clone();
@@ -2399,6 +2465,14 @@ impl PreviewReads {
         }
     }
 
+    /// Signal any in-flight preview read to stop without waiting for it.
+    pub(crate) fn stop(&mut self) {
+        if let Some((_, stop, _)) = self.in_flight.take() {
+            stop.stop();
+        }
+        self.queued = None;
+    }
+
     fn is_kept(&self, key: &PreviewKey) -> bool {
         self.kept.iter().any(|(k, _)| k == key)
     }
@@ -2413,19 +2487,28 @@ impl PreviewReads {
     /// Start reading `request` under `key` on a worker.
     fn start(&mut self, key: PreviewKey, request: &PreviewRequest, ctx: &egui::Context) {
         let (send, answer) = std::sync::mpsc::channel();
+        let stop = brightfield_engine::PreviewStop::default();
+        let stopped = stop.clone();
         let asked = request.clone();
         let limit = key.limit;
         let wake = ctx.clone();
         let hooks = self.hooks.clone();
-        std::thread::spawn(move || {
+        self.workers.retain(|worker| !worker.is_finished());
+        let worker = std::thread::spawn(move || {
+            if stopped.is_stopped() {
+                return;
+            }
             let read = hooks.read_inside(|| {
+                if stopped.is_stopped() {
+                    return None;
+                }
                 if hooks
                     .panic_next
                     .swap(false, std::sync::atomic::Ordering::SeqCst)
                 {
                     None
                 } else {
-                    Some(read_preview(&asked, limit))
+                    Some(read_preview(&asked, limit, &stopped))
                 }
             });
             // A worker told to fail drops its sender unsent, which is what a
@@ -2435,7 +2518,8 @@ impl PreviewReads {
             }
             wake.request_repaint();
         });
-        self.in_flight = Some((key, answer));
+        self.workers.push(worker);
+        self.in_flight = Some((key, stop, answer));
         self.started += 1;
     }
 
@@ -2464,11 +2548,25 @@ impl PreviewReads {
         match &self.in_flight {
             // The step on screen is the one being read: a request queued
             // before the visit came back to it is no longer wanted.
-            Some((reading, _)) if reading == key => self.queued = None,
+            Some((reading, _, _)) if reading == key => self.queued = None,
             Some(_) => self.queued = Some((key.clone(), request.clone())),
             None => self.start(key.clone(), request, ctx),
         }
         PreviewShown::Reading
+    }
+}
+
+/// Dropping the preview reads stops any read under way and waits for every
+/// worker to finish: a worker still inside DuckDB when the process exits
+/// crashes it on the way out. When a test hold is pausing the worker before
+/// DuckDB, the stop is still set so releasing the hold exits immediately
+/// without entering DuckDB.
+impl Drop for PreviewReads {
+    fn drop(&mut self) {
+        self.stop();
+        if !self.hooks.is_held() {
+            join_preview_workers(self.workers.drain(..));
+        }
     }
 }
 
@@ -2746,10 +2844,12 @@ impl GridPreview {
     }
 }
 
-/// Read the preview `request` asks for, under a file-size limit of `limit`.
+/// Read the preview `request` asks for, under a file-size limit of `limit`,
+/// stopping when `stop` is signalled.
 fn read_preview(
     request: &PreviewRequest,
     limit: u64,
+    stop: &brightfield_engine::PreviewStop,
 ) -> Result<GridPage, brightfield_engine::PreviewRefusal> {
     let reader = brightfield_engine::FileReader::for_path(&request.data).ok_or_else(|| {
         brightfield_engine::PreviewRefusal::Engine(format!(
@@ -2757,13 +2857,15 @@ fn read_preview(
             request.data.display()
         ))
     })?;
-    let batches = brightfield_engine::preview_first_page_with_limit(
+    let batches = brightfield_engine::preview_first_page_stoppable(
         &request.data,
         reader,
         &request.root_table,
         &request.chain,
         PREVIEW_ROWS,
         limit,
+        brightfield_engine::PREVIEW_DEADLINE,
+        stop,
     )?;
     Ok(page_of(&batches, &request.shown))
 }
@@ -2887,6 +2989,12 @@ impl ChartDoc {
     /// are handed them too, so they take turns with this document's own.
     pub(crate) fn preview_hooks(&self) -> &PreviewHooks {
         &self.preview_reads.hooks
+    }
+
+    /// Signal this document's active grid preview read to stop without waiting
+    /// for its worker.
+    pub(crate) fn stop_preview_reads(&mut self) {
+        self.preview_reads.stop();
     }
 
     /// How many preview reads this document has started — what a test reads to
@@ -4149,6 +4257,55 @@ mod tests {
         assert_eq!(
             failed.line(),
             format!("{PREVIEW_STATISTICS_FAILED}: too slow")
+        );
+    }
+
+    /// Dropping [`PreviewReads`] mid-query stops its worker and waits for it
+    /// to leave the preview gate (and DuckDB) before `drop` returns.
+    #[test]
+    fn dropping_preview_reads_waits_for_its_worker_to_leave_the_gate() {
+        let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing.parquet");
+        let hooks = PreviewHooks::isolated();
+        let mut reads = PreviewReads::default();
+        reads.hooks = hooks.clone();
+        let request = PreviewRequest {
+            step: "slow".to_owned(),
+            data,
+            root_table: "california_housing".to_owned(),
+            chain: vec![(
+                "slow".to_owned(),
+                brightfield_engine::PreviewOp::Statement(
+                    "select count(*) from range(1000000) a, range(1000000) b".to_owned(),
+                ),
+            )],
+            fields: [String::new(), String::new()],
+            ran: false,
+            recorded: true,
+            run_key: None,
+            shown: Shown::new(),
+        };
+        let key = PreviewKey::of(&request, brightfield_engine::PREVIEW_FILE_LIMIT_BYTES);
+        let ctx = egui::Context::default();
+        reads.start(key, &request, &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hooks.gate_live_count() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "preview worker never entered the gate"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(reads);
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "worker still inside DuckDB after PreviewReads dropped"
+        );
+        assert_eq!(
+            hooks.live_count(),
+            0,
+            "worker still live after PreviewReads dropped"
         );
     }
 }

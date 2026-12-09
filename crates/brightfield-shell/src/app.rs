@@ -756,6 +756,22 @@ struct ShelfWorker {
     /// How many loads have begun, for a test that holds requests made during a
     /// load to one more.
     begun: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Each worker started and not yet seen to finish, so dropping the worker
+    /// waits for any in-flight DuckDB load to finish.
+    workers: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl Drop for ShelfWorker {
+    fn drop(&mut self) {
+        self.withdraw();
+        let workers = std::mem::take(
+            &mut *self
+                .workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        crate::data_grid::join_preview_workers(workers);
+    }
 }
 
 impl ShelfWorker {
@@ -775,13 +791,23 @@ impl ShelfWorker {
         let spawned = std::thread::Builder::new()
             .name("shelf-page".to_string())
             .spawn(move || Self::serve(&next, &busy, &begun));
-        if let Err(e) = spawned {
-            self.next
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            self.busy.store(false, Ordering::Release);
-            return Err(e);
+        match spawned {
+            Ok(worker) => {
+                let mut workers = self
+                    .workers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                workers.retain(|w| !w.is_finished());
+                workers.push(worker);
+            }
+            Err(e) => {
+                self.next
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                self.busy.store(false, Ordering::Release);
+                return Err(e);
+            }
         }
         Ok(())
     }

@@ -83,7 +83,7 @@ type Told = (u64, Result<Box<DraftAnswer>, String>);
 /// **The reads of one draft**, from its start to its being kept or dropped.
 /// Dropping it ends the worker and closes the preview connection.
 pub struct DraftReads {
-    asks: Sender<Ask>,
+    asks: Option<Sender<Ask>>,
     told: Receiver<Told>,
     /// The number of the newest request sent; 0 before the first.
     newest: u64,
@@ -96,6 +96,8 @@ pub struct DraftReads {
     /// Stopped when the reads are dropped: it ends the open, if the table is
     /// still loading, and tells the worker to read no more.
     over: PreviewStop,
+    hooks: PreviewHooks,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for DraftReads {
@@ -175,8 +177,22 @@ impl DraftReads {
         let dropped = over.clone();
         let read_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = read_count.clone();
-        std::thread::spawn(move || {
-            let mut warm = hooks.read_inside(|| open(&source, &upstream_of, file_limit, &dropped));
+        let worker_hooks = hooks.clone();
+        let worker = std::thread::spawn(move || {
+            if dropped.is_stopped() {
+                return;
+            }
+            let Some(mut warm) = worker_hooks.read_inside(|| {
+                if dropped.is_stopped() {
+                    return None;
+                }
+                Some(open(&source, &upstream_of, file_limit, &dropped))
+            }) else {
+                return;
+            };
+            if dropped.is_stopped() {
+                return;
+            }
             while let Ok(mut ask) = asked.recv() {
                 // The newest request waiting is the one read; the ones before
                 // it are for text since changed.
@@ -193,7 +209,12 @@ impl DraftReads {
                     return;
                 }
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let answer = hooks.read_inside(|| read(&source, &mut warm, &ask));
+                let answer = worker_hooks.read_inside(|| {
+                    if dropped.is_stopped() || ask.stop.is_stopped() {
+                        return None;
+                    }
+                    read(&source, &mut warm, &ask)
+                });
                 if let Some(answer) = answer {
                     if tell.send((ask.number, answer)).is_err() {
                         return;
@@ -203,7 +224,7 @@ impl DraftReads {
             }
         });
         Self {
-            asks,
+            asks: Some(asks),
             told,
             newest: 0,
             asked: None,
@@ -212,6 +233,8 @@ impl DraftReads {
             refusal: None,
             read_count,
             over,
+            hooks,
+            worker: Some(worker),
         }
     }
 
@@ -233,12 +256,14 @@ impl DraftReads {
         self.asked = Some((name.to_string(), request.clone(), stop.clone()));
         // A worker that has gone leaves the request unanswered, which the
         // window shows as a read still under way.
-        let _ = self.asks.send(Ask {
-            number: self.newest,
-            name: name.to_string(),
-            request,
-            stop,
-        });
+        if let Some(asks) = &self.asks {
+            let _ = asks.send(Ask {
+                number: self.newest,
+                name: name.to_string(),
+                request,
+                stop,
+            });
+        }
     }
 
     /// Take what the worker has answered. `true` when what [`Self::current`],
@@ -303,6 +328,16 @@ impl DraftReads {
     pub fn reads_started(&self) -> usize {
         self.read_count.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// Signal the worker to stop and close its request channel without waiting
+    /// for it.
+    pub(crate) fn stop(&mut self) {
+        self.over.stop();
+        if let Some((_, _, stop)) = &self.asked {
+            stop.stop();
+        }
+        self.asks.take();
+    }
 }
 
 impl Drop for DraftReads {
@@ -310,10 +345,11 @@ impl Drop for DraftReads {
         // The open and the read under way are of no more use, and the gate
         // they hold is another preview's to take
         // (`dropping_the_reads_ends_the_work_under_way` in
-        // `tests/operation_reads.rs`).
-        self.over.stop();
-        if let Some((_, _, stop)) = &self.asked {
-            stop.stop();
+        // `tests/operation_reads.rs`). Waiting for the worker keeps it out of
+        // DuckDB at process exit.
+        self.stop();
+        if !self.hooks.is_held() {
+            crate::data_grid::join_preview_workers(self.worker.take());
         }
     }
 }
@@ -420,5 +456,59 @@ fn read(
             answer(empty(), 0, 0, Vec::new(), Some(why.to_string()))
         }
         Err(why) => Some(Err(why.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Dropping [`DraftReads`] while its worker is opening a warm connection
+    /// over a slow upstream step stops the open and joins the worker before
+    /// `drop` returns.
+    #[test]
+    fn dropping_draft_reads_waits_for_its_worker_to_leave_the_gate() {
+        let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing.parquet");
+        let source = TypedSource {
+            data,
+            reader: brightfield_engine::FileReader::Parquet,
+            root_table: "california_housing".to_owned(),
+            steps: vec![crate::generated::GeneratedStep {
+                name: "slow".to_owned(),
+                effect: crate::generated::StepEffect::Sql,
+                on: "california_housing".to_owned(),
+                reads: vec!["california_housing".to_owned()],
+                argument: "select count(*) as n from range(1000000) a, range(1000000) b".to_owned(),
+            }],
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        };
+        let hooks = PreviewHooks::isolated();
+        let reads = DraftReads::start_behind(source, vec!["slow".to_owned()], hooks.clone(), || {});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hooks.gate_live_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "draft worker never entered the gate"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(reads);
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "worker still inside DuckDB after DraftReads dropped"
+        );
+        assert_eq!(
+            hooks.live_count(),
+            0,
+            "worker still live after DraftReads dropped"
+        );
     }
 }

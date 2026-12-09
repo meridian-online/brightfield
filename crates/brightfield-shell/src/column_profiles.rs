@@ -177,14 +177,11 @@ pub struct ColumnProfiles {
     /// Each worker started and not yet seen to finish, the stopped ones
     /// among them, so dropping the profiles can wait for them.
     workers: Vec<std::thread::JoinHandle<()>>,
+    /// The preview hooks passed to the most recent read, so dropping while a
+    /// test hold is active stops the read without blocking on the hold.
+    last_hooks: Option<crate::data_grid::PreviewHooks>,
     started: usize,
 }
-
-/// How long dropping the profiles waits for its stopped workers to finish
-/// before leaving them. A stopped read ends at its next check of the stop,
-/// so this is a bound for a worker held at the preview gate, not the wait
-/// a read normally takes.
-const WORKERS_AWAITED: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl ColumnProfiles {
     /// Set the FineType schema catalogue inherited from the open document.
@@ -313,6 +310,13 @@ impl ColumnProfiles {
         }
     }
 
+    /// Signal any read under way to stop without waiting for its worker.
+    pub(crate) fn stop_all(&mut self) {
+        if let Some(reading) = self.reading.take() {
+            reading.stop.stop();
+        }
+    }
+
     /// The kept columns `read` holds, borrowed from the cache.
     #[must_use]
     pub fn kept(&self, read: &Rc<[ColumnFacts]>) -> Option<&[ColumnFacts]> {
@@ -389,40 +393,51 @@ impl ColumnProfiles {
         let hidden = source.raw_columns();
         let catalogue = self.catalogue.clone();
         let stopped = stop.clone();
+        self.last_hooks = Some(hooks.clone());
         self.workers.retain(|worker| !worker.is_finished());
         let worker = std::thread::spawn(move || {
-            let answer: Answer = hooks.read_inside(|| {
-                brightfield_engine::preview_profile_stoppable(
-                    &data,
-                    reader,
-                    &root,
-                    &chain,
-                    &table,
-                    brightfield_engine::PREVIEW_FILE_LIMIT_BYTES,
-                    brightfield_engine::PREVIEW_DEADLINE,
-                    &stopped,
+            if stopped.is_stopped() {
+                return;
+            }
+            let Some(answer): Option<Answer> = hooks.read_inside(|| {
+                if stopped.is_stopped() {
+                    return None;
+                }
+                Some(
+                    brightfield_engine::preview_profile_stoppable(
+                        &data,
+                        reader,
+                        &root,
+                        &chain,
+                        &table,
+                        brightfield_engine::PREVIEW_FILE_LIMIT_BYTES,
+                        brightfield_engine::PREVIEW_DEADLINE,
+                        &stopped,
+                    )
+                    .map(|(_, columns)| {
+                        let profiles: Vec<ColumnProfile> = columns
+                            .into_iter()
+                            .filter(|column| !hidden.contains(&column.name))
+                            .collect();
+                        let facts: Vec<ColumnFacts> = profiles
+                            .iter()
+                            .map(crate::one_step::facts_of_column)
+                            .collect();
+                        let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
+                        (facts, preview)
+                    })
+                    .map_err(|refusal| Refused {
+                        passing: matches!(
+                            refusal,
+                            brightfield_engine::PreviewRefusal::TookTooLong { .. }
+                                | brightfield_engine::PreviewRefusal::Superseded
+                        ),
+                        sentence: format!("The columns could not be read: {refusal}."),
+                    }),
                 )
-                .map(|(_, columns)| {
-                    let profiles: Vec<ColumnProfile> = columns
-                        .into_iter()
-                        .filter(|column| !hidden.contains(&column.name))
-                        .collect();
-                    let facts: Vec<ColumnFacts> = profiles
-                        .iter()
-                        .map(crate::one_step::facts_of_column)
-                        .collect();
-                    let preview = preview_table_profile(&data, profiles, catalogue.as_deref());
-                    (facts, preview)
-                })
-                .map_err(|refusal| Refused {
-                    passing: matches!(
-                        refusal,
-                        brightfield_engine::PreviewRefusal::TookTooLong { .. }
-                            | brightfield_engine::PreviewRefusal::Superseded
-                    ),
-                    sentence: format!("The columns could not be read: {refusal}."),
-                })
-            });
+            }) else {
+                return;
+            };
             let _ = tell.send(answer);
             if let Some(ctx) = wake {
                 ctx.request_repaint();
@@ -486,17 +501,13 @@ fn is_fresh_ask(viewing: Option<&ProfileKey>, key: &ProfileKey, for_inspector: b
 /// crashes it on the way out.
 impl Drop for ColumnProfiles {
     fn drop(&mut self) {
-        if let Some(reading) = self.reading.take() {
-            reading.stop.stop();
-        }
-        let until = std::time::Instant::now() + WORKERS_AWAITED;
-        for worker in self.workers.drain(..) {
-            while !worker.is_finished() && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            if worker.is_finished() {
-                let _ = worker.join();
-            }
+        self.stop_all();
+        if !self
+            .last_hooks
+            .as_ref()
+            .is_some_and(crate::data_grid::PreviewHooks::is_held)
+        {
+            crate::data_grid::join_preview_workers(self.workers.drain(..));
         }
     }
 }

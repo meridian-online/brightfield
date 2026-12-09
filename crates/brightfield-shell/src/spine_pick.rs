@@ -385,6 +385,8 @@ impl SpinePick {
 pub struct ColumnReads {
     told: Receiver<(String, Vec<String>)>,
     over: PreviewStop,
+    hooks: crate::data_grid::PreviewHooks,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ColumnReads {
@@ -392,12 +394,21 @@ impl ColumnReads {
     pub fn poll(&mut self) -> Vec<(String, Vec<String>)> {
         self.told.try_iter().collect()
     }
+
+    /// Signal the worker to stop without waiting for it.
+    pub(crate) fn stop(&self) {
+        self.over.stop();
+    }
 }
 
 impl Drop for ColumnReads {
     fn drop(&mut self) {
-        // The pick is over: the read under way is of no more use.
+        // The pick is over: the read under way is of no more use, and waiting
+        // for its worker keeps it out of DuckDB at process exit.
         self.over.stop();
+        if !self.hooks.is_held() {
+            crate::data_grid::join_preview_workers(self.worker.take());
+        }
     }
 }
 
@@ -423,33 +434,48 @@ pub(crate) fn read_columns(
     let (tell, told) = channel();
     let over = PreviewStop::default();
     let stop = over.clone();
+    let worker_hooks = hooks.clone();
     let asked: Vec<(String, CandidateSource)> = candidates
         .iter()
         .filter(|c| c.columns.is_none())
         .map(|c| (c.table.clone(), c.source.clone()))
         .collect();
-    std::thread::spawn(move || {
-        for (table, from) in asked {
-            if stop.is_stopped() {
-                return;
+    let worker = (!asked.is_empty()).then(|| {
+        std::thread::spawn(move || {
+            for (table, from) in asked {
+                if stop.is_stopped() {
+                    return;
+                }
+                let Some(columns) = worker_hooks.read_inside(|| {
+                    if stop.is_stopped() {
+                        return None;
+                    }
+                    Some(match &from {
+                        CandidateSource::Step => source
+                            .as_ref()
+                            .map(|source| step_columns(source, &table, &stop))
+                            .unwrap_or_default(),
+                        CandidateSource::ModelTable { .. } => copies
+                            .as_ref()
+                            .and_then(|p| crate::own_files::grid_columns(p, &table).ok())
+                            .unwrap_or_default(),
+                    })
+                }) else {
+                    return;
+                };
+                if tell.send((table, columns)).is_err() {
+                    return;
+                }
+                wake();
             }
-            let columns = hooks.read_inside(|| match &from {
-                CandidateSource::Step => source
-                    .as_ref()
-                    .map(|source| step_columns(source, &table, &stop))
-                    .unwrap_or_default(),
-                CandidateSource::ModelTable { .. } => copies
-                    .as_ref()
-                    .and_then(|p| crate::own_files::grid_columns(p, &table).ok())
-                    .unwrap_or_default(),
-            });
-            if tell.send((table, columns)).is_err() {
-                return;
-            }
-            wake();
-        }
+        })
     });
-    ColumnReads { told, over }
+    ColumnReads {
+        told,
+        over,
+        hooks,
+        worker,
+    }
 }
 
 /// The columns of the step `table` of `source`, without the columns the casts
@@ -724,5 +750,59 @@ mod tests {
         );
         assert!(!plain.candidates()[0].disjoint);
         assert!(!plain.none_shares_a_column());
+    }
+
+    /// Dropping [`ColumnReads`] while its worker is reading a slow step stops
+    /// the query and joins the worker before `drop` returns.
+    #[test]
+    fn dropping_column_reads_waits_for_its_worker_to_leave_the_gate() {
+        let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing.parquet");
+        let source = TypedSource {
+            data,
+            reader: brightfield_engine::FileReader::Parquet,
+            root_table: "california_housing".to_owned(),
+            steps: vec![crate::generated::GeneratedStep {
+                name: "slow".to_owned(),
+                effect: crate::generated::StepEffect::Sql,
+                on: "california_housing".to_owned(),
+                reads: vec!["california_housing".to_owned()],
+                argument: "select count(*) as n from range(1000000) a, range(1000000) b".to_owned(),
+            }],
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        };
+        let hooks = crate::data_grid::PreviewHooks::isolated();
+        let candidates = [Candidate {
+            table: "slow".to_owned(),
+            source: CandidateSource::Step,
+            columns: None,
+            related: false,
+            shares: None,
+            disjoint: false,
+        }];
+        let reads = read_columns(Some(source), None, &candidates, hooks.clone(), || {});
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hooks.gate_live_count() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "column reader never entered the gate"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(reads);
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "worker still inside DuckDB after ColumnReads dropped"
+        );
+        assert_eq!(
+            hooks.live_count(),
+            0,
+            "worker still live after ColumnReads dropped"
+        );
     }
 }
