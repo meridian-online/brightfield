@@ -447,7 +447,7 @@ fn stand_in_runner(
         format!(
             "#!/bin/sh\n\
              if [ \"$1\" != \"run\" ]; then exec '{real}' \"$@\"; fi\n\
-             while [ ! -e '{release}' ]; do sleep 0.01; done\n\
+             n=0; while [ ! -e '{release}' ] && [ \"$n\" -lt 3000 ]; do sleep 0.01; n=$((n+1)); done\n\
              {write_record}\
              printf '%s\\n' '{stdout_line}'\n",
             real = env!("CARGO_BIN_EXE_brightfield-shell"),

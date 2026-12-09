@@ -94,7 +94,7 @@ fn child(gate: &Path, reads: &[PathBuf]) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script = gate.join("child.sh");
     let mut body = format!(
-        "#!/bin/sh\ntouch '{g}/started'\nwhile [ ! -e '{g}/go' ]; do sleep 0.05; done\n",
+        "#!/bin/sh\ntouch '{g}/started'\nn=0; while [ ! -e '{g}/go' ] && [ \"$n\" -lt 1500 ]; do sleep 0.05; n=$((n+1)); done\n",
         g = gate.display()
     );
     for read in reads {
