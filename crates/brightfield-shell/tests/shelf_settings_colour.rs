@@ -2198,11 +2198,12 @@ fn on_steps_over_the_pair_the_count_is_unread() {
 /// **A scale or domain the file writes that the shelf does not offer is read as
 /// the file's and left alone**: `symlog` and a `$param` read as written, set,
 /// and muted with the reason, so neither a step, `⌫` nor a click on the dot
-/// writes over them.
+/// writes over them. The chart draws what the file asks, so neither warns.
 #[test]
 fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
     for (attrs, word) in [
         ("colorScale: symlog", "symlog"),
+        ("colorScale: log", "log"),
         ("colorScale: $scale", "$scale"),
     ] {
         let rows = colour_rows_bound(attrs, Binding::Column("median_income".to_string()));
@@ -2217,6 +2218,10 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
             !scale.takes_field(),
             "{attrs}: the muted row opens no field"
         );
+        assert!(
+            !scale.warns(),
+            "{attrs}: the chart draws it, so it does not warn"
+        );
     }
 
     let rows = colour_rows_bound(
@@ -2230,6 +2235,7 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
         Some("the file writes this domain itself, and the shelf leaves it as written")
     );
     assert!(!domain.takes_field());
+    assert!(!domain.warns(), "the chart draws the file's domain");
 }
 
 /// **A `$param` scale that holds diverging still shows its pivot's dot**: the

@@ -1163,6 +1163,10 @@ const SCALE_THE_FILES: &str =
 const DOMAIN_THE_FILES: &str =
     "the file writes this domain itself, and the shelf leaves it as written";
 
+/// The reasons of a row the shelf leaves as the file writes it, which the chart
+/// draws: such a row is muted, and does not warn ([`SettingRow::warns`]).
+const LEFT_AS_WRITTEN: [&str; 2] = [SCALE_THE_FILES, DOMAIN_THE_FILES];
+
 /// A colour key's value the file writes as a word the shelf neither offers nor
 /// writes: a `colorScale` other than linear, diverging or quantize, or a
 /// `colorDomain` word other than `Fixed`, a `$param` included. The rows read it
@@ -1608,9 +1612,18 @@ impl SettingRow {
     /// the file sets a value brightfield cannot draw, or sets one that does not
     /// apply to the axis as it is drawn, such as `yZero: true` on a log axis.
     /// Putting the value or the scale back takes the mark away.
+    ///
+    /// A row muted only because the shelf leaves the file's own word as written
+    /// (`colorScale: log`, a `$param`) does not warn: the chart draws what the
+    /// file asks, and the shelf just does not offer that word.
     #[must_use]
     pub fn warns(&self) -> bool {
-        self.drawn_instead.is_some() || (self.set && self.reason.is_some())
+        self.drawn_instead.is_some()
+            || (self.set
+                && self
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| !LEFT_AS_WRITTEN.contains(&reason)))
     }
 
     /// Whether `h` and `l` step this row's value: a scale, a format or a switch
