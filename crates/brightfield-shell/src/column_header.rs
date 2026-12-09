@@ -1611,6 +1611,27 @@ mod tests {
         assert_eq!(none.by_name.get("n").expect("the column").invalid, 0);
     }
 
+    /// **Over stored values the band names a column without its unit**, and
+    /// claims only the width that bare name needs; over formatted ones it
+    /// names the unit, as the grid's plain header does.
+    #[test]
+    fn over_stored_values_the_band_names_the_column_without_its_unit() {
+        let painter = painter();
+        let mut facts = facts(10);
+        facts.column = "revenue".to_owned();
+        facts.representation.symbol = Some("£".to_owned());
+        let formatted = column_header_frame(GridDensity::Compact, Mode::Light);
+        let mut stored = formatted.clone();
+        stored.stored = true;
+        assert_eq!(formatted.name_of(&facts), "revenue · £");
+        assert_eq!(stored.name_of(&facts), "revenue");
+        assert!(
+            band_content_width(&painter, &facts, &stored)
+                < band_content_width(&painter, &facts, &formatted),
+            "the band claims the unit's width over stored values"
+        );
+    }
+
     /// **The band's count is the share of rows holding a valid value**, and
     /// the values that fail the column's type take the invalid segment.
     ///

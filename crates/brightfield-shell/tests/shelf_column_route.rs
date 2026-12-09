@@ -1210,6 +1210,18 @@ fn every_row_the_protocol_palette_offers_as_enabled_does_something_when_chosen()
                     "{verb} did not fold or open the inspector"
                 );
             }
+            "show-stored-values" => {
+                // Over a table's rows, as the sweep's own window holds: a
+                // shipped start's graph holds no table to show.
+                let mut at = Window::fixture();
+                at.graph_to_canvas();
+                assert!(!brightfield_shell::data_grid::showing_stored(&at.ctx));
+                at.confirm(verb);
+                assert!(
+                    brightfield_shell::data_grid::showing_stored(&at.ctx),
+                    "{verb} did not turn the grid to its stored values"
+                );
+            }
             "toggle-console" => {
                 let mut at = Window::crosswalk();
                 let rail = brightfield_workbench::arrangement::LEDGER_RAIL;
