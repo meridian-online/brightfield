@@ -89,8 +89,8 @@ fn env_forced_locked() -> bool {
 
 /// Evaluate the screen-lock guard against an injected probe, for unit tests.
 ///
-/// Fails closed on every [`ProbeError`] unless `allow_permission_denied` is true and the error
-/// is [`ProbeError::PermissionDenied`].
+/// Fails closed on [`ProbeError`] (`check_with_reports_locked_and_probe_errors`) unless
+/// `allow_permission_denied` is true and the error is [`ProbeError::PermissionDenied`].
 ///
 /// # Errors
 ///
