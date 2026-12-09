@@ -6,6 +6,16 @@
 #   scripts/sandbox-measure.sh baseline [--package APP] [BINARY]
 #                                                  a build in .app variants
 #   scripts/sandbox-measure.sh premises [APP]      the bookmark probe
+#   scripts/sandbox-measure.sh assets [--package APP] [BINARY]
+#                                                  downloaded asset packs
+#                                                  in the app's container
+#
+# assets runs BINARY (brightfield-shell, or with --package the package's own
+# Contents/MacOS/brightfield) as arc under the Store entitlements, and pulls,
+# verifies, reads and removes a fixture pack served from 127.0.0.1 in the store
+# the managed edition hands arc. BINARY defaults to the debug build, the only
+# one with the test-only operator the run rows use. It exits 1 when a row comes
+# out otherwise, and 3 when it could not measure the run rows.
 #
 # With --package, the variants are the Mac App Store package's: each carries
 # APP's Contents/Frameworks (Meridian's DuckDB library), Contents/Helpers and
@@ -215,8 +225,199 @@ PLIST
     cat "$data/tmp/probe.log"
 }
 
+assets_cleanup() {
+    if [ -n "${assets_server:-}" ]; then kill "$assets_server" 2>/dev/null || true; fi
+}
+
+# arc_in NAME APP ARGS...: run APP as arc (BRIGHTFIELD_RUN_AS_ARC) under the
+# sandbox, with HOME at the container as launchd sets it for a sandboxed app,
+# and the fixture catalogue. Output goes to $work/NAME.out; prints the exit
+# status. An app sandboxed from its own signature starts in its container's
+# Data folder, whatever directory it was started from, so arc's current
+# directory is the container, where the probe Protocol is written.
+arc_in() {
+    local name="$1" app="$2"; shift 2
+    local status
+    set +e
+    (env -u ARCFORM_OFFLINE -u ARCFORM_ASSETS_DIR \
+        HOME="$assets_data" BRIGHTFIELD_RUN_AS_ARC=1 NO_COLOR=1 \
+        ARCFORM_ASSETS_CATALOGUE="$assets_data/tmp/bf-assets-catalogue.json" \
+        ARCFORM_TEST_PACK_PROBE=1 ARCFORM_ASSETS_DIR="$assets_store" \
+        "$app/Contents/MacOS/brightfield" "$@" >"$work/$name.out" 2>&1 </dev/null)
+    status=$?
+    set -e
+    echo "$status"
+}
+
+# row CASE EXIT RESULT EXPECTED [WANT]: one tab-separated result row. A RESULT
+# that does not start with EXPECTED, or an EXIT other than WANT (0, nonzero, or
+# - for no check), counts as a failure, and the probe exits 1.
+assets_failed=0
+row() {
+    local ok=1
+    case "$3" in "$4"*) ;; *) ok=0 ;; esac
+    case "${5:--}" in
+        0) [ "$2" = 0 ] || ok=0 ;;
+        nonzero) [ "$2" != 0 ] || ok=0 ;;
+    esac
+    printf '%s\t%s\t%s\n' "$1" "$2" "$3"
+    [ "$ok" = 1 ] || assets_failed=$((assets_failed + 1))
+}
+
+# verified NAME: "ok" when NAME's `assets verify --json` report passed every
+# revision, else "refused: <arc's reason>". arc follows a failed report with an
+# error line, so only the first JSON value is read.
+verified() {
+    python3 -I -c 'import json,sys
+r,_=json.JSONDecoder().raw_decode(open(sys.argv[1]).read().lstrip())
+res=r.get("results") or []
+bad=[x for x in res if not x["ok"]]
+print("no revisions verified" if not res else "ok" if not bad else "refused: "+str(bad[0].get("error"))[:140])' "$work/$1.out" 2>/dev/null || why "$1"
+}
+
+# A run row's result when the build has no pack_probe, the test-only operator
+# that reads a pack: only a debug build has it, and no shipped operator reads
+# a pack yet.
+no_probe() { grep -q "unknown operator 'pack_probe'" "$work/$1.out"; }
+assets_skipped=0
+
+# The first line of NAME's output that says why, for a row's result.
+why() { grep -m1 -E 'rror|refused|not permitted|missing|Missing|pull' "$work/$1.out" | cut -c1-160 || true; }
+
+assets() {
+    local bin="" store_app=""
+    if [ "${1:-}" = "--package" ]; then
+        store_app="${2:?--package needs the path of the Store package, Brightfield.app}"
+        bin="$store_app/Contents/MacOS/brightfield"
+        package="$store_app"
+        shift 2
+    fi
+    # A debug build by default: only it has pack_probe, which the run rows need.
+    bin="${1:-${bin:-${CARGO_TARGET_DIR:-$root/target}/debug/brightfield-shell}}"
+    [ -x "$bin" ] || { echo "no binary at $bin; build with: cargo build -p brightfield-shell --bin brightfield-shell" >&2; exit 2; }
+    command -v python3 >/dev/null || { echo "python3 is needed to serve the fixture pack" >&2; exit 2; }
+    mkdir -p "$apps"
+    trap 'assets_cleanup' EXIT
+    trap 'assets_cleanup; exit 130' INT TERM
+
+    # The Store's own entitlements, verbatim: app-sandbox, network.client, the
+    # user-selected and bookmark grants and Downloads, and nothing for the store.
+    local app; app="$(make_app assets "$root/packaging/store/Brightfield.entitlements" "$bin")"
+    assets_data="$(container_of assets)"
+    # A first launch makes the container.
+    BRIGHTFIELD_RUN_AS_ARC=1 "$app/Contents/MacOS/brightfield" --version >/dev/null 2>&1 || true
+    [ -d "$assets_data" ] || { echo "no container at $assets_data after a first launch" >&2; exit 1; }
+    mkdir -p "$assets_data/tmp"
+
+    # The fixture pack: one file of data, served from 127.0.0.1.
+    local serve="$work/assets-serve" port file_sha pack_sha
+    rm -rf "$serve"; mkdir -p "$serve"
+    head -c 262144 /dev/urandom > "$serve/data.bin"
+    port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+    python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$serve" >/dev/null 2>&1 &
+    assets_server=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        curl -sf -o /dev/null "http://127.0.0.1:$port/data.bin" && break
+        sleep 0.3
+    done
+    file_sha="$(shasum -a 256 "$serve/data.bin" | cut -d' ' -f1)"
+    pack_sha="$(printf 'data.bin\0%s\n' "$file_sha" | shasum -a 256 | cut -d' ' -f1)"
+    cat > "$assets_data/tmp/bf-assets-catalogue.json" <<JSON
+[{"id": "fixture", "name": "Sandbox fixture", "description": "Sandbox probe pack",
+  "operators": ["pack_probe"], "policy": "rolling",
+  "revisions": [{"rev": "2026-01", "released_at": "2026-01-01",
+    "source": {"Files": [{"rel_path": "data.bin", "url": "http://127.0.0.1:$port/data.bin",
+      "sha256": "$file_sha", "download_bytes": 262144}]},
+    "pack_sha256": "$pack_sha", "licence": "MIT",
+    "attribution_url": "https://example.invalid/pack"}]}]
+JSON
+
+    # A Protocol at the container's root, where arc starts, whose one operator
+    # step reads the pack.
+    assets_cwd="$assets_data"
+    rm -rf "$assets_cwd/build" "$assets_cwd/.arcform"
+    printf 'name: packs\nengine: duckdb\nsteps:\n  - name: probe\n    op: pack_probe@1\n    with:\n      packs: [fixture]\n      out: build/probe.tsv\n' \
+        > "$assets_cwd/arcform.yaml"
+
+    # The store the managed edition hands arc: assets::managed_assets_dir under
+    # the container's HOME.
+    local store="$assets_data/Library/Application Support/Brightfield/assets"
+    rm -rf "$store"
+    assets_store="$store"
+    local s out installed
+
+    printf 'case\texit\tresult\n'
+    s="$(arc_in assets-run-missing "$app" run --no-download-assets)"
+    if no_probe assets-run-missing; then
+        printf 'run-missing\t%s\tskipped: no pack_probe in this build\n' "$s"; assets_skipped=$((assets_skipped + 1))
+    else
+        if [ "$s" != 0 ] && [ ! -d "$store/packs/fixture" ] && grep -q 'needs fixture' "$work/assets-run-missing.out"; then
+            out="refused, nothing downloaded: $(grep -m1 'needs fixture' "$work/assets-run-missing.out" | sed 's/^ *//')"
+        else out="not refused: $(why assets-run-missing)"; fi
+        row run-missing "$s" "$out" refused nonzero
+    fi
+
+    s="$(arc_in assets-pull "$app" assets pull fixture --json)"
+    installed=""
+    if [ -d "$store/packs/fixture" ]; then
+        installed="$(find "$store/packs/fixture" -name data.bin -type f 2>/dev/null | head -1 || true)"
+    fi
+    if [ -n "$installed" ] && cmp -s "$installed" "$serve/data.bin"; then out="installed under ${installed#$assets_data/}"
+    else out="not installed: $(why assets-pull)"; fi
+    row pull "$s" "$out" installed 0
+
+    if xattr -p com.apple.metadata:com_apple_backup_excludeItem "$store" >/dev/null 2>&1; then
+        out="set on ${store#$assets_data/}; tmutil: $(tmutil isexcluded "$store" 2>/dev/null | awk '{print $1}')"
+    else out="not set"; fi
+    row backup-excluded - "$out" set
+
+    s="$(arc_in assets-verify "$app" assets verify fixture --json)"
+    out="$(verified assets-verify)"
+    row verify "$s" "$out" ok 0
+
+    s="$(arc_in assets-run "$app" run --no-download-assets)"
+    if no_probe assets-run; then
+        printf 'run-installed\t%s\tskipped: no pack_probe in this build\n' "$s"; assets_skipped=$((assets_skipped + 1))
+    else
+        if [ "$s" = 0 ] && grep -q "^fixture" "$assets_cwd/build/probe.tsv" 2>/dev/null; then out="ran; the step read the pack"
+        else out="did not run: $(why assets-run)"; fi
+        row run-installed "$s" "$out" ran 0
+    fi
+
+    # The same length, one byte changed: only a re-hash notices.
+    if [ -n "$installed" ]; then
+        python3 -I -c 'import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(4096); b = f.read(1); f.seek(4096); f.write(bytes([b[0] ^ 0xFF]))' "$installed"
+        cmp -s "$installed" "$serve/data.bin" && { echo "the tamper left $installed unchanged" >&2; exit 1; }
+    fi
+    s="$(arc_in assets-verify-tampered "$app" assets verify fixture --json)"
+    out="$(verified assets-verify-tampered)"
+    row verify-tampered "$s" "$out" refused nonzero
+
+    s="$(arc_in assets-remove "$app" assets remove fixture --json)"
+    if [ -z "$(find "$store/packs" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then out="packs/ empty"
+    else out="left: $(ls "$store/packs")"; fi
+    row remove "$s" "$out" "packs/ empty" 0
+
+    # The control: a store outside the container, which nothing granted.
+    local outside="$work/outside-assets"
+    rm -rf "$outside"
+    assets_store="$outside"
+    s="$(arc_in assets-outside "$app" assets pull fixture --json)"
+    if [ -e "$outside/packs/fixture" ]; then out="installed: the sandbox let it through"
+    elif grep -q 'Operation not permitted' "$work/assets-outside.out"; then out="refused: store I/O at ${outside#$HOME/}: Operation not permitted"
+    else out="not refused by the sandbox: $(why assets-outside)"; fi
+    row outside-container "$s" "$out" refused nonzero
+    [ "$assets_failed" -eq 0 ] || { echo "$assets_failed row(s) did not come out as expected; their output is in $work/assets-*.out" >&2; exit 1; }
+    # A release build, the Store package's included, cannot read a pack until a
+    # shipped operator does: its run rows are not measured, and it says so.
+    [ "$assets_skipped" -eq 0 ] || { echo "$assets_skipped run row(s) skipped: this build has no pack_probe; give a debug build to measure them" >&2; exit 3; }
+}
+
 case "${1:-}" in
     baseline) shift; baseline "$@" ;;
     premises) shift; premises "$@" ;;
-    *) echo "usage: $0 baseline [--package APP] [BINARY] | premises [APP]" >&2; exit 2 ;;
+    assets) shift; assets "$@" ;;
+    *) echo "usage: $0 baseline [--package APP] [BINARY] | premises [APP] | assets [--package APP] [BINARY]" >&2; exit 2 ;;
 esac
