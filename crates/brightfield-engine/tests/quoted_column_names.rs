@@ -399,7 +399,7 @@ fn cube_derivation_and_execution_preserve_quoted_column_names() {
         assert_eq!(cols, direct_cols, "mark {mark_idx} schema matches direct");
     }
 
-    // Confirm `execute_batch` created only the cube tables and no `pwned` table.
+    // Check the catalog holds the cube tables and source view, without `pwned`.
     assert_eq!(
         catalog(&conn),
         vec![
