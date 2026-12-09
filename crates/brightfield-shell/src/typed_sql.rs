@@ -512,6 +512,9 @@ pub struct TypedReads {
     /// Stopped when the reader is dropped: it ends a load [`Self::warm_up`]
     /// started.
     over: PreviewStop,
+    /// Each worker started and not yet seen to finish, so dropping the reader
+    /// can wait for them after stopping active reads.
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl TypedReads {
@@ -539,6 +542,7 @@ impl TypedReads {
             superseded: 0,
             warm: WarmSlot::default(),
             over: PreviewStop::default(),
+            workers: Vec::new(),
         }
     }
 
@@ -546,28 +550,36 @@ impl TypedReads {
     /// first statement over the root table reads it loaded: what the window
     /// does as the form opens. A statement that reads a step's table loads
     /// again with that step's chain.
-    pub fn warm_up(&self) {
+    pub fn warm_up(&mut self) {
         let (source, hooks, slot, over) = (
             self.source.clone(),
             self.hooks.clone(),
             Arc::clone(&self.warm),
             self.over.clone(),
         );
-        std::thread::spawn(move || {
+        self.workers.retain(|worker| !worker.is_finished());
+        let worker = std::thread::spawn(move || {
+            if over.is_stopped() {
+                return;
+            }
             let (root, upstream) =
                 source.read_over(source.chain_reading(std::slice::from_ref(&source.root_table)));
-            hooks.read_inside(|| {
-                // A read that went in first has opened the connection it
-                // needs, which this one would only replace.
-                let opened = slot
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .is_some();
-                if !opened {
-                    let _ = on_warm(&slot, &source, &root, &upstream, &over, |_| Ok(()));
-                }
-            });
+            hooks.read_inside_until(
+                || over.is_stopped(),
+                || {
+                    // A read that went in first has opened the connection it
+                    // needs, which this one would only replace.
+                    let opened = slot
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .is_some();
+                    if !opened {
+                        let _ = on_warm(&slot, &source, &root, &upstream, &over, |_| Ok(()));
+                    }
+                },
+            );
         });
+        self.workers.push(worker);
     }
 
     /// This reader with its workers behind `hooks`: the gate they read inside
@@ -660,11 +672,17 @@ impl TypedReads {
             self.wake.clone(),
         );
         let stopped = stop.clone();
+        let over = self.over.clone();
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
-        std::thread::spawn(move || {
-            let Some((result, profile_of)) =
-                hooks.read_inside(|| read_typed(&source, &warm, &text, &stopped))
+        self.workers.retain(|worker| !worker.is_finished());
+        let worker = std::thread::spawn(move || {
+            let Some((result, profile_of)) = hooks
+                .read_inside_until(
+                    || over.is_stopped() || stopped.is_stopped(),
+                    || read_typed(&source, &warm, &text, &stopped),
+                )
+                .flatten()
             else {
                 return;
             };
@@ -676,13 +694,18 @@ impl TypedReads {
             let Some(of) = profile_of else {
                 return;
             };
-            if let Some(profile) =
-                hooks.read_inside(|| profile_rows(&source, &warm, &of, &held, &stopped))
+            if let Some(profile) = hooks
+                .read_inside_until(
+                    || over.is_stopped() || stopped.is_stopped(),
+                    || profile_rows(&source, &warm, &of, &held, &stopped),
+                )
+                .flatten()
             {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
             }
         });
+        self.workers.push(worker);
         self.in_flight = Some((self.text.clone(), stop, answer));
         self.started += 1;
     }
@@ -782,23 +805,34 @@ impl TypedReads {
             self.wake.clone(),
         );
         let stopped = stop.clone();
+        let over = self.over.clone();
         let held = Arc::clone(&self.profiles_held);
         let warm = Arc::clone(&self.warm);
-        std::thread::spawn(move || {
-            if let Some(profile) = hooks.read_inside(|| {
-                profile_rows(
-                    &source,
-                    &warm,
-                    &profile_of(&source, &text, statement_reading(&text).as_ref()),
-                    &held,
-                    &stopped,
+        self.workers.retain(|worker| !worker.is_finished());
+        let worker = std::thread::spawn(move || {
+            if let Some(profile) = hooks
+                .read_inside_until(
+                    || over.is_stopped() || stopped.is_stopped(),
+                    || {
+                        profile_rows(
+                            &source,
+                            &warm,
+                            &profile_of(&source, &text, statement_reading(&text).as_ref()),
+                            &held,
+                            &stopped,
+                        )
+                    },
                 )
-            }) {
+                .flatten()
+            {
                 let _ = send.send(Landed::Profile(profile));
                 wake();
             }
         });
-        self.profiling = Some((stop, answer));
+        self.workers.push(worker);
+        if let Some((old, _)) = self.profiling.replace((stop, answer)) {
+            old.stop();
+        }
     }
 
     /// Hold every profile of this reader before it reads while `held`, so a
@@ -865,6 +899,13 @@ impl TypedReads {
         self.edited = None;
     }
 
+    /// Signal active reads and [`Self::warm_up`] to stop without waiting for
+    /// them.
+    pub(crate) fn stop_all(&mut self) {
+        self.over.stop();
+        self.stop();
+    }
+
     /// How many reads this reader has started.
     #[must_use]
     pub const fn started(&self) -> usize {
@@ -878,43 +919,121 @@ impl TypedReads {
     }
 }
 
-/// A reader dropped mid-read stops that read, so it lets go of the preview
-/// gate at once rather than at its deadline
+/// A reader dropped mid-read stops every read under way and waits, with a
+/// bound, for its workers to leave DuckDB before the process tears down
 /// (`dropping_the_reader_stops_its_read` in `tests/typed_sql_reads.rs`).
 impl Drop for TypedReads {
     fn drop(&mut self) {
-        self.over.stop();
-        self.stop();
+        self.stop_all();
+        if !self.hooks.is_held() {
+            crate::data_grid::join_preview_workers(self.workers.drain(..));
+        }
+    }
+}
+
+/// A count of a kept step's rows under way on a worker ([`spawn_row_count`]).
+///
+/// Dropping it stops the count and waits, with a bound, for its worker to
+/// leave DuckDB before the process tears down.
+pub struct RowCount {
+    answer: Receiver<Result<u64, PreviewRefusal>>,
+    stop: PreviewStop,
+    hooks: PreviewHooks,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RowCount {
+    /// Take the count if it has arrived without waiting.
+    ///
+    /// # Errors
+    ///
+    /// As [`Receiver::try_recv`].
+    pub fn try_recv(&self) -> Result<Result<u64, PreviewRefusal>, TryRecvError> {
+        self.answer.try_recv()
+    }
+
+    /// Wait up to `timeout` for the count to arrive.
+    ///
+    /// # Errors
+    ///
+    /// As [`Receiver::recv_timeout`].
+    pub fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<Result<u64, PreviewRefusal>, std::sync::mpsc::RecvTimeoutError> {
+        self.answer.recv_timeout(timeout)
+    }
+
+    /// Signal the worker to stop without waiting for it.
+    pub(crate) fn stop(&self) {
+        self.stop.stop();
+    }
+}
+
+impl Drop for RowCount {
+    fn drop(&mut self) {
+        self.stop.stop();
+        if !self.hooks.is_held() {
+            crate::data_grid::join_preview_workers(self.worker.take());
+        }
     }
 }
 
 /// Count the rows of the last step of `chain`, made from `source`'s data
 /// file, on a worker, behind the preview gate, calling `wake` once the count
 /// is sent.
+#[must_use]
 pub fn spawn_row_count(
     source: TypedSource,
     chain: Vec<(String, PreviewOp)>,
     wake: impl Fn() + Send + 'static,
-) -> Receiver<Result<u64, PreviewRefusal>> {
+) -> RowCount {
+    spawn_row_count_behind(source, chain, PreviewHooks::default(), wake)
+}
+
+/// [`spawn_row_count`], reading behind `hooks` so it shares the document's
+/// preview gate and hold state.
+#[must_use]
+pub(crate) fn spawn_row_count_behind(
+    source: TypedSource,
+    chain: Vec<(String, PreviewOp)>,
+    hooks: PreviewHooks,
+    wake: impl Fn() + Send + 'static,
+) -> RowCount {
     let (send, answer) = channel();
-    let hooks = PreviewHooks::default();
-    std::thread::spawn(move || {
+    let stop = PreviewStop::default();
+    let stopped = stop.clone();
+    let worker_hooks = hooks.clone();
+    let worker = std::thread::spawn(move || {
+        if stopped.is_stopped() {
+            return;
+        }
         let (root, chain) = source.read_over(chain);
-        let count = hooks.read_inside(|| {
-            preview_row_count_stoppable(
-                &source.data,
-                source.reader,
-                &root,
-                &chain,
-                PREVIEW_FILE_LIMIT_BYTES,
-                PREVIEW_DEADLINE,
-                &PreviewStop::default(),
-            )
-        });
+        let Some(count) = worker_hooks.read_inside_until(
+            || stopped.is_stopped(),
+            || {
+                preview_row_count_stoppable(
+                    &source.data,
+                    source.reader,
+                    &root,
+                    &chain,
+                    PREVIEW_FILE_LIMIT_BYTES,
+                    PREVIEW_DEADLINE,
+                    &stopped,
+                )
+            },
+        ) else {
+            return;
+        };
         let _ = send.send(count);
         wake();
     });
-    answer
+    RowCount {
+        answer,
+        stop,
+        hooks,
+        worker: Some(worker),
+    }
 }
 
 /// The read that makes `text`'s rows as a table of `source`: the steps it
@@ -1085,4 +1204,152 @@ fn free_step_name(root_table: &str, chain: &[(String, PreviewOp)]) -> String {
         n += 1;
     }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn housing_source() -> TypedSource {
+        let data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/california_housing.parquet");
+        TypedSource {
+            data,
+            reader: brightfield_engine::FileReader::Parquet,
+            root_table: "california_housing".to_owned(),
+            steps: Vec::new(),
+            order: None,
+            runner: None,
+            shown: crate::data_grid::Shown::new(),
+            casts: Vec::new(),
+            file_roots: Vec::new(),
+        }
+    }
+
+    /// Dropping [`TypedReads`] while a slow query is inside DuckDB stops the
+    /// query and waits for the worker to leave the gate before `drop` returns.
+    #[test]
+    fn dropping_typed_reads_waits_for_its_worker_to_leave_the_gate() {
+        let hooks = PreviewHooks::isolated();
+        let mut reads =
+            TypedReads::new(housing_source(), TYPED_PAUSE, || {}).with_hooks(hooks.clone());
+        reads.edit(
+            "select count(*) from range(1000000) a, range(1000000) b",
+            Instant::now(),
+        );
+        reads.read_now();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hooks.gate_live_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "typed read worker never entered the gate"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(reads);
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "worker still inside DuckDB after TypedReads dropped"
+        );
+        assert_eq!(
+            hooks.live_count(),
+            0,
+            "worker still live after TypedReads dropped"
+        );
+    }
+
+    /// Dropping [`RowCount`] while a slow count is inside DuckDB stops the
+    /// query and waits for the worker to leave the gate before `drop` returns.
+    #[test]
+    fn dropping_row_count_waits_for_its_worker_to_leave_the_gate() {
+        let hooks = PreviewHooks::isolated();
+        let chain = vec![(
+            "slow".to_owned(),
+            PreviewOp::Statement(
+                "select count(*) from range(1000000) a, range(1000000) b".to_owned(),
+            ),
+        )];
+        let count = spawn_row_count_behind(housing_source(), chain, hooks.clone(), || {});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hooks.gate_live_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "row-count worker never entered the gate"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(count);
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "worker still inside DuckDB after RowCount dropped"
+        );
+        assert_eq!(
+            hooks.live_count(),
+            0,
+            "worker still live after RowCount dropped"
+        );
+    }
+
+    /// Dropping a [`TypedReads`] whose worker is queued behind another reader
+    /// holding the shared preview gate cancels the wait at once rather than
+    /// blocking until the other reader's query ends.
+    #[test]
+    fn dropping_a_queued_typed_read_does_not_wait_for_a_sibling_holding_the_gate() {
+        let hooks = PreviewHooks::isolated();
+        let sibling = hooks.beside_the_grid();
+        let chain = vec![(
+            "slow".to_owned(),
+            PreviewOp::Statement(
+                "select count(*) from range(1000000) a, range(1000000) b".to_owned(),
+            ),
+        )];
+        let count = spawn_row_count_behind(housing_source(), chain, sibling, || {});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while hooks.gate_live_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "sibling row count never entered the gate"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let mut reads =
+            TypedReads::new(housing_source(), TYPED_PAUSE, || {}).with_hooks(hooks.clone());
+        reads.edit("select count(*) from california_housing", Instant::now());
+        reads.read_now();
+        while hooks.live_count() == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "queued typed read never started waiting on the gate"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let at = Instant::now();
+        drop(reads);
+        assert!(
+            at.elapsed() < Duration::from_secs(2),
+            "dropping queued TypedReads waited on the sibling holding the gate: {:?}",
+            at.elapsed()
+        );
+        assert_eq!(
+            hooks.live_count(),
+            0,
+            "queued typed worker still live after drop"
+        );
+        assert_eq!(
+            hooks.gate_live_count(),
+            1,
+            "sibling row count still holds the gate until it is dropped"
+        );
+
+        drop(count);
+        assert_eq!(
+            hooks.gate_live_count(),
+            0,
+            "sibling row count still inside DuckDB after drop"
+        );
+    }
 }

@@ -68,10 +68,10 @@ impl Drop for Scratch {
 /// file, or changes what is built (build, per-target and profile settings, and
 /// the C and C++ compilers and flags the `cc` builds read, since a
 /// `DUCKDB_VERSION` define in a `CXXFLAGS` here would replace the version
-/// DuckDB's bundled build gives itself), so
-/// the verdict is CI's. `CARGO_BUILD_JOBS` stays, since it caps the
-/// machine's build slots and changes no output, and `CARGO_TARGET_DIR` is the
-/// gate's own.
+/// DuckDB's bundled build gives itself), or belongs to the outer nightly
+/// launcher (`BRIGHTFIELD_NIGHTLY_*`), so the verdict is CI's.
+/// `CARGO_BUILD_JOBS` stays, since it caps the machine's build slots and
+/// changes no output, and `CARGO_TARGET_DIR` is the gate's own.
 pub fn removed_from_child(key: &str) -> bool {
     matches!(
         key,
@@ -93,6 +93,7 @@ pub fn removed_from_child(key: &str) -> bool {
         || (key.starts_with("CARGO_BUILD_") && key != "CARGO_BUILD_JOBS")
         || (key.starts_with("CARGO_TARGET_") && key != "CARGO_TARGET_DIR")
         || key.starts_with("CARGO_PROFILE_")
+        || key.starts_with("BRIGHTFIELD_NIGHTLY_")
 }
 
 /// The C and C++ compiler and flag variables the `cc` crate reads, in each
@@ -680,6 +681,8 @@ mod tests {
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
             "CARGO_PROFILE_DEV_OPT_LEVEL",
             "CARGO_PROFILE_RELEASE_LTO",
+            "BRIGHTFIELD_NIGHTLY_REF",
+            "BRIGHTFIELD_NIGHTLY_STAGE_FILE",
         ] {
             assert!(removed_from_child(key), "{key} should not reach the run");
         }

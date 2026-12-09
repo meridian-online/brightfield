@@ -63,7 +63,9 @@ fn csv(test: &str, name: &str, text: &str) -> PathBuf {
 
 const QUAKES: &str = "id,magnitude,region\n1,4.5,north\n2,5.1,south\n3,3.9,north\n";
 const CUSTOMERS: &str = "id,name\n1,Ada\n2,Bo\n3,Cy\n";
-const ORDERS: &str = "id,customer_id\n10,1\n11,2\n12,3\n";
+// `amount` gives `orders` a measure beside its sequential keys: `id` (10, 11, 12)
+// and `customer_id` (1, 2, 3) both number the rows and get no tile on their own.
+const ORDERS: &str = "id,customer_id,amount\n10,1,42\n11,2,18\n12,3,65\n";
 
 fn runner() -> Runner {
     Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))

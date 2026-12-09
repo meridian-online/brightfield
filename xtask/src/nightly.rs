@@ -82,6 +82,7 @@ fn say(message: &str) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NightStage {
     Lock,
+    ScreenLocked,
     DuckDb,
     Start,
     Stopped,
@@ -95,6 +96,9 @@ impl NightStage {
     pub fn phrase(self) -> &'static str {
         match self {
             NightStage::Lock => "every gate lane was still held at 05:30",
+            NightStage::ScreenLocked => {
+                "the Mac's screen was locked; window tests hang until unlock"
+            }
             NightStage::DuckDb => "the pinned DuckDB CLI is missing",
             NightStage::Start => "could not start the nightly's run",
             NightStage::Stopped => "the nightly was stopped before its steps gave a verdict",
@@ -195,6 +199,56 @@ pub fn statuses_of(summary: Option<&Verdict>, took: Duration) -> (Status, Option
     (gate, network)
 }
 
+/// True when the nightly's gate-relevant failures were caused solely by the
+/// Mac's screen being locked (`screen_locked_nightly_stops_without_raising_main_red`),
+/// so the nightly should raise `nightly-missing` instead of posting a false
+/// `nightly-gate` failure and `main-red`.
+pub fn gate_failed_only_by_screen_lock(summary: Option<&Verdict>) -> bool {
+    let Some(verdict) = summary else {
+        return false;
+    };
+    let gate_failed: Vec<&String> = verdict
+        .failed_all
+        .iter()
+        .filter(|name| ![NETWORK_STEP, DRIFT_STEP, REPORT_STEP].contains(&name.as_str()))
+        .collect();
+    !gate_failed.is_empty()
+        && gate_failed
+            .iter()
+            .all(|name| verdict.screen_locked_steps.contains(name))
+}
+
+/// Wait for the Mac's screen to unlock before `deadline`, polling at `poll`
+/// intervals without holding a gate lane or build slot, as
+/// `nightly_waits_for_screen_unlock_before_deadline` and
+/// `nightly_stops_when_screen_stays_locked_past_deadline` check.
+fn wait_until_unlocked(
+    deadline: SystemTime,
+    poll: Duration,
+    mut check: impl FnMut() -> Result<(), String>,
+    say: impl Fn(&str),
+) -> Result<(), String> {
+    let mut announced = false;
+    loop {
+        match check() {
+            Ok(()) => return Ok(()),
+            Err(detail) => {
+                if SystemTime::now() >= deadline {
+                    return Err(detail);
+                }
+                if !announced {
+                    say("the Mac's screen is locked; waiting for unlock until 05:30 without holding a gate lane");
+                    announced = true;
+                }
+                let remaining = deadline
+                    .duration_since(SystemTime::now())
+                    .unwrap_or(Duration::ZERO);
+                std::thread::sleep(poll.min(remaining));
+            }
+        }
+    }
+}
+
 /// The `nightly-drift` status a run's summary gives: a failure when the drift
 /// step found the published data moved, a success when it passed, and `None`
 /// when the step neither passed nor failed. [`statuses_of`] leaves the step
@@ -290,6 +344,17 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
     });
     let sha7: String = sha.chars().take(7).collect();
     let deadline = SystemTime::now() + wait;
+    // Wait for the Mac's screen to unlock up to the same 05:30 deadline
+    // without holding a gate lane or build slot; if it is still locked past
+    // the deadline, stop with `nightly-missing` instead of posting `main-red`.
+    if let Err(e) = wait_until_unlocked(
+        deadline,
+        Duration::from_secs(30),
+        || crate::screen_lock::check_unlocked("nightly"),
+        say,
+    ) {
+        return stopped(NightStage::ScreenLocked, &e);
+    }
     let tickets = crate::share::slots_dir().map(|slots| crate::lanes::tickets_dir(&slots));
     let lane = match crate::lanes::take_ahead_of_gates(
         &crate::lanes::lanes_dir(&home),
@@ -384,6 +449,12 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         say(&format!("the next run will compile DuckDB again: {e}"));
     }
     crate::prune::after_run(&target, crate::prune::workspace_of(&root), say);
+    if gate_failed_only_by_screen_lock(verdict.as_ref()) {
+        return stopped(
+            NightStage::ScreenLocked,
+            "the Mac's screen locked during the nightly; re-run once unlocked",
+        );
+    }
     let (mut gate, network) = statuses_of(verdict.as_ref(), took);
     let report_text = fs::read_to_string(&log).unwrap_or_else(|e| {
         say(&format!("cannot read {}: {e}", log.display()));
@@ -977,5 +1048,75 @@ mod tests {
         assert_eq!(gate.0, "failure");
         assert_eq!(gate.1, NightStage::NoSummary.phrase());
         assert_eq!(network, None, "no network verdict is known");
+    }
+
+    #[test]
+    fn screen_locked_nightly_stops_without_raising_main_red() {
+        let locked_only = Verdict {
+            passed: 30,
+            failed: Some("test-one-thread".into()),
+            passed_all: vec!["fmt".into()],
+            failed_all: vec!["test-one-thread".into(), "test-default".into()],
+            screen_locked_steps: vec!["test-one-thread".into(), "test-default".into()],
+        };
+        assert!(gate_failed_only_by_screen_lock(Some(&locked_only)));
+
+        let with_code_failure = Verdict {
+            passed: 30,
+            failed: Some("clippy".into()),
+            passed_all: vec!["fmt".into()],
+            failed_all: vec!["clippy".into(), "test-one-thread".into()],
+            screen_locked_steps: vec!["test-one-thread".into()],
+        };
+        assert!(!gate_failed_only_by_screen_lock(Some(&with_code_failure)));
+
+        let dir = scratch("screen-locked");
+        let kata = shim(&dir, "kata");
+        let code = stop(
+            kata.as_os_str(),
+            false,
+            "20261210",
+            NightStage::ScreenLocked,
+            "screen locked",
+        );
+        assert_eq!(code, ExitCode::FAILURE);
+        let asked = calls(&dir, "kata");
+        assert!(asked.contains("--label nightly-missing"), "{asked}");
+        assert!(!asked.contains("--label main-red"), "{asked}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nightly_waits_for_screen_unlock_before_deadline() {
+        let mut calls = 0usize;
+        let mut notes = std::cell::RefCell::new(Vec::new());
+        let res = wait_until_unlocked(
+            SystemTime::now() + Duration::from_secs(5),
+            Duration::from_millis(20),
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err("nightly: locked (CGSSessionScreenIsLocked = Yes)".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+            |msg| notes.borrow_mut().push(msg.to_owned()),
+        );
+        assert_eq!(res, Ok(()));
+        assert_eq!(calls, 3);
+        assert_eq!(notes.get_mut().len(), 1);
+    }
+
+    #[test]
+    fn nightly_stops_when_screen_stays_locked_past_deadline() {
+        let res = wait_until_unlocked(
+            SystemTime::now() + Duration::from_millis(60),
+            Duration::from_millis(20),
+            || Err("nightly: locked (CGSSessionScreenIsLocked = Yes)".to_owned()),
+            |_| {},
+        );
+        let err = res.unwrap_err();
+        assert!(err.contains("CGSSessionScreenIsLocked = Yes"), "{err}");
     }
 }

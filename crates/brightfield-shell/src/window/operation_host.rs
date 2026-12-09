@@ -268,6 +268,17 @@ impl OperationHost {
     pub(super) const fn is_picking(&self) -> bool {
         self.picking.is_some()
     }
+
+    /// Signal every preview worker under this host to stop without waiting, so
+    /// teardown unblocks siblings waiting behind the shared preview gate.
+    pub(super) fn stop_preview_workers(&mut self) {
+        if let Some(reads) = &mut self.reads {
+            reads.stop();
+        }
+        if let Some(picking) = &self.picking {
+            picking.columns.stop();
+        }
+    }
 }
 
 impl MeridianApp {

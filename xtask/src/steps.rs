@@ -9,11 +9,14 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use crate::runner::Step;
-use crate::{duckdb_stamp, shard, workflows};
+use crate::runner::{wall, Step};
+use crate::{duckdb_stamp, screen_lock, shard, workflows};
 
 /// What every step runs against: the repository root and the cargo that
 /// started this command.
@@ -104,6 +107,45 @@ impl Ctx {
     }
 }
 
+/// How long a single `cargo test` invocation in `xtask` may run before it is
+/// stopped. The nightly `test-one-thread` step runs in about 16 to 25 minutes;
+/// an hour leaves room for load while preventing a hung test from holding a
+/// build slot overnight.
+const CARGO_TEST_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// Whole-step wall-clock backstop for `cargo nextest run`.
+///
+/// Individual hung tests are already terminated by `.config/nextest.toml`'s
+/// `slow-timeout` (12 to 20 minutes) and a locked Mac screen is stopped by the
+/// 2-minute watchdog below. This outer backstop stays safely above a healthy
+/// loaded nightly (`docs/pull-request-gate.md` notes ~375 minutes of summed
+/// shell end-to-end test time, which takes over an hour at 6 threads under
+/// two-lane contention and up to 3h 19m in recorded loaded runs), as
+/// `nextest_step_timeout_scales_with_suite_and_threads` checks:
+/// - PR gate (`!whole_suite`, leaving out shell-only targets): 60 minutes.
+/// - Full suite (`whole_suite`) at > 8 threads or default core count: 120 minutes.
+/// - Full suite (`whole_suite`) at <= 8 threads (session share under load): 240 minutes.
+fn nextest_step_timeout(whole_suite: bool, threads: Option<usize>) -> Duration {
+    if !whole_suite {
+        Duration::from_secs(60 * 60)
+    } else if threads.is_some_and(|n| n <= 8) {
+        Duration::from_secs(240 * 60)
+    } else {
+        Duration::from_secs(120 * 60)
+    }
+}
+
+/// How long the Mac's screen may remain continuously locked while a test step
+/// is already running before `xtask` stops the step and its descendants so it
+/// does not hang holding a build slot until unlock.
+const LOCKED_SCREEN_GRACE: Duration = Duration::from_secs(120);
+
+/// How often `run_monitored` checks whether the child exited.
+const MONITOR_POLL: Duration = Duration::from_millis(200);
+
+/// How often `run_monitored` probes the macOS screen lock while a test runs.
+const LOCK_POLL: Duration = Duration::from_secs(5);
+
 /// Run `command` with the terminal inherited; a non-zero exit is the error.
 fn run(mut command: Command, shown: &str) -> Result<(), String> {
     let status = command
@@ -114,6 +156,447 @@ fn run(mut command: Command, shown: &str) -> Result<(), String> {
     } else {
         Err(format!("`{shown}` exited with {status}"))
     }
+}
+
+/// Parse `ps -eo pid=,ppid=` output and return the descendants of `root` in
+/// leaves-first order (deepest children first, excluding `root` itself), as
+/// `descendants_of_walks_the_process_tree_leaves_first` checks.
+#[cfg(unix)]
+fn descendants_of(root: u32, ps_output: &str) -> Vec<u32> {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for line in ps_output.lines() {
+        let mut cols = line.split_whitespace();
+        let (Some(pid), Some(ppid)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        if let (Ok(pid), Ok(ppid)) = (pid.parse::<u32>(), ppid.parse::<u32>()) {
+            children.entry(ppid).or_default().push(pid);
+        }
+    }
+    let mut visited = BTreeSet::from([root]);
+    let mut queue = VecDeque::from([root]);
+    let mut order = Vec::new();
+    while let Some(parent) = queue.pop_front() {
+        if let Some(kids) = children.get(&parent) {
+            for &kid in kids {
+                if visited.insert(kid) {
+                    order.push(kid);
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+    order.reverse();
+    order
+}
+
+/// Descendant PIDs currently rooted under `root`, from `ps -eo pid=,ppid=`.
+#[cfg(unix)]
+fn current_descendants(root: u32) -> Vec<u32> {
+    Command::new("ps")
+        .args(["-eo", "pid=,ppid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| descendants_of(root, &String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default()
+}
+
+/// Send `signal` (such as `"-TERM"` or `"-KILL"`) to `pids` if non-empty.
+#[cfg(unix)]
+fn send_signal(signal: &str, pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let mut cmd = Command::new("kill");
+    cmd.arg(signal);
+    for pid in pids {
+        cmd.arg(pid.to_string());
+    }
+    let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+/// Stop `child` and its descendant processes (`SIGTERM`, then `SIGKILL` after
+/// two seconds) so a hung test binary spawned by `cargo test` cannot survive
+/// as an orphan after a timeout or screen-lock stop.
+///
+/// Children stay in `xtask`'s own process group (rather than calling
+/// `process_group(0)`), so an interactive `Ctrl+C` (`SIGINT`) still reaches
+/// `cargo` and its test binaries directly.
+fn terminate_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let root = child.id();
+        let initial = current_descendants(root);
+        let mut targets = initial.clone();
+        targets.push(root);
+        send_signal("-TERM", &targets);
+        let grace = Instant::now() + Duration::from_secs(2);
+        let mut child_exited = false;
+        while Instant::now() < grace {
+            if !child_exited && matches!(child.try_wait(), Ok(Some(_))) {
+                child_exited = true;
+            }
+            if child_exited && !initial.iter().any(|&pid| process_alive(pid)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut survivors = current_descendants(root);
+        for pid in initial {
+            if process_alive(pid) && !survivors.contains(&pid) {
+                survivors.push(pid);
+            }
+        }
+        send_signal("-KILL", &survivors);
+        if child_exited {
+            return;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Maximum bytes kept in memory when teeing a monitored test command's output
+/// to inspect its failure blocks on a non-zero exit.
+const CAPTURE_TAIL_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum time to wait for a teed command's output pipe to reach EOF after the
+/// command exits. Bounding this wait prevents an orphaned grandchild that
+/// inherited fd 1 or 2 from hanging the step indefinitely
+/// (`monitored_command_does_not_hang_on_orphaned_pipe_holder`).
+const TEE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How a monitored command's output is observed for screen-lock classification.
+#[derive(Clone, Copy)]
+enum OutputCapture<'a> {
+    /// Inherit stdio directly with no pipe or output inspection.
+    Inherit,
+    /// Tee child output live to stdout while retaining its tail in memory.
+    Tee,
+    /// The caller redirected child output to this log file; inspect the bytes
+    /// appended by this command
+    /// (`monitored_command_classifies_only_appended_bytes_from_log_file`).
+    LogFile(&'a Path),
+}
+
+/// Handle to a background thread teeing a monitored child's output to stdout
+/// while keeping a rolling tail in memory.
+struct TeeCapture {
+    tail: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+impl TeeCapture {
+    fn attach(command: &mut Command, shown: &str) -> Result<Self, String> {
+        let (mut reader, writer) =
+            std::io::pipe().map_err(|e| format!("cannot make output pipe for `{shown}`: {e}"))?;
+        let writer_err = writer
+            .try_clone()
+            .map_err(|e| format!("cannot clone output pipe for `{shown}`: {e}"))?;
+        if std::io::stdout().is_terminal() && std::env::var_os("CARGO_TERM_COLOR").is_none() {
+            command.env("CARGO_TERM_COLOR", "always");
+        }
+        command.stdout(writer).stderr(writer_err);
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let tail_bg = Arc::clone(&tail);
+        let (tx, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut out = std::io::stdout();
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let _ = out.write_all(&buf[..n]);
+                        let _ = out.flush();
+                        if let Ok(mut guard) = tail_bg.lock() {
+                            guard.extend_from_slice(&buf[..n]);
+                            if guard.len() > CAPTURE_TAIL_BYTES {
+                                let drop_n = guard.len() - CAPTURE_TAIL_BYTES;
+                                guard.drain(..drop_n);
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = tx.send(());
+        });
+        Ok(Self { tail, done })
+    }
+
+    /// Wait up to `timeout` for EOF, then return whatever tail bytes arrived
+    /// without blocking on an orphaned pipe holder.
+    fn finish(self, timeout: Duration) -> String {
+        let _ = self.done.recv_timeout(timeout);
+        let bytes = self
+            .tail
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// Read the bytes appended to `path` starting at `offset` (lossily decoded).
+fn read_from_offset(path: &Path, offset: u64) -> std::io::Result<String> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// True when `log` shows at least one failed test and each failed test block
+/// carries [`screen_lock::LOCKED_MARKER`], covering both `cargo-nextest` and
+/// `libtest` output (`output_failed_only_by_screen_lock_classifies_nextest_and_libtest`).
+///
+/// Build errors, aborts with no test failure block, and mixed runs containing
+/// any non-screen-lock failure return `false`, so real regressions are never
+/// downgraded.
+fn output_failed_only_by_screen_lock(log: &str) -> bool {
+    let lines: Vec<&str> = log.lines().collect();
+    // Nextest format: inspect runs whose Summary line is followed by at least
+    // one failed-status summary row, mirroring `nextest_excerpt`.
+    if let Some(summary) = lines
+        .iter()
+        .rposition(|line| nextest_status(line) == Some("Summary"))
+    {
+        let failed_summary_rows = lines[summary + 1..]
+            .iter()
+            .filter(|line| nextest_status(line).is_some_and(nextest_failed))
+            .count();
+        if failed_summary_rows > 0 {
+            let mut blocks: Vec<String> = Vec::new();
+            let mut current: Option<String> = None;
+            for line in &lines[..summary] {
+                match nextest_status(line) {
+                    Some(word) => {
+                        if let Some(done) = current.take() {
+                            blocks.push(done);
+                        }
+                        if nextest_failed(word) {
+                            current = Some((*line).to_owned());
+                        }
+                    }
+                    None if line.starts_with("    ")
+                        || line.starts_with("  std")
+                        || line.is_empty() =>
+                    {
+                        if let Some(buf) = current.as_mut() {
+                            buf.push('\n');
+                            buf.push_str(line);
+                        }
+                    }
+                    None => {
+                        if let Some(done) = current.take() {
+                            blocks.push(done);
+                        }
+                    }
+                }
+            }
+            if let Some(done) = current.take() {
+                blocks.push(done);
+            }
+            return blocks.len() == failed_summary_rows
+                && blocks
+                    .iter()
+                    .all(|block| screen_lock::reason_is_screen_locked(block));
+        }
+    }
+
+    // Libtest format: collect each `---- <test> stdout ----` block and verify
+    // it accounts for the reported `N failed;` total with the lock marker in
+    // every block.
+    let mut blocks: Vec<String> = Vec::new();
+    let mut current: Option<String> = None;
+    let mut reported_failed = 0usize;
+    for line in &lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with("----") && trimmed.ends_with("stdout ----") {
+            if let Some(done) = current.take() {
+                blocks.push(done);
+            }
+            current = Some((*line).to_owned());
+        } else if trimmed == "failures:" || line.starts_with("test result:") {
+            if let Some(done) = current.take() {
+                blocks.push(done);
+            }
+            if line.starts_with("test result:") {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                reported_failed += words
+                    .windows(2)
+                    .filter(|pair| pair[1] == "failed;")
+                    .filter_map(|pair| pair[0].parse::<usize>().ok())
+                    .sum::<usize>();
+            }
+        } else if let Some(buf) = current.as_mut() {
+            buf.push('\n');
+            buf.push_str(line);
+        }
+    }
+    if let Some(done) = current.take() {
+        blocks.push(done);
+    }
+    !blocks.is_empty()
+        && reported_failed > 0
+        && blocks.len() == reported_failed
+        && blocks
+            .iter()
+            .all(|block| screen_lock::reason_is_screen_locked(block))
+}
+
+/// Run `command` in the caller's process group, stopping it and its
+/// descendants if it exceeds `timeout` or if `is_locked` stays true
+/// continuously for `locked_grace`.
+///
+/// Output handling follows `capture`: [`OutputCapture::Inherit`] leaves stdio
+/// untouched, [`OutputCapture::Tee`] tees live to stdout with a bounded
+/// post-exit drain so an orphaned pipe holder cannot hang the step, and
+/// [`OutputCapture::LogFile`] reads the bytes appended during this command.
+#[allow(clippy::too_many_arguments)]
+fn run_monitored_with(
+    mut command: Command,
+    shown: &str,
+    capture: OutputCapture<'_>,
+    timeout: Duration,
+    locked_grace: Duration,
+    poll: Duration,
+    lock_poll: Duration,
+    tee_drain_timeout: Duration,
+    mut is_locked: impl FnMut() -> bool,
+) -> Result<(), String> {
+    let tee = match capture {
+        OutputCapture::Tee => Some(TeeCapture::attach(&mut command, shown)?),
+        OutputCapture::Inherit | OutputCapture::LogFile(_) => None,
+    };
+    let log_info = match capture {
+        OutputCapture::LogFile(path) => {
+            let start = fs::metadata(path).map_or(0, |m| m.len());
+            Some((path, start))
+        }
+        OutputCapture::Inherit | OutputCapture::Tee => None,
+    };
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start `{shown}`: {e}"))?;
+    // Drop the parent's copy of the pipe write ends so the tee reader reaches
+    // EOF once the child exits.
+    drop(command);
+    let deadline = Instant::now() + timeout;
+    let mut last_lock_check: Option<Instant> = None;
+    let mut locked_since: Option<Instant> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let captured = match (tee, log_info) {
+                    (Some(tee), _) => tee.finish(tee_drain_timeout),
+                    (None, Some((path, start))) => {
+                        read_from_offset(path, start).unwrap_or_default()
+                    }
+                    (None, None) => String::new(),
+                };
+                return if status.success() {
+                    Ok(())
+                } else if is_locked() && output_failed_only_by_screen_lock(&captured) {
+                    Err(format!(
+                        "`{shown}` exited with {status} after window tests stopped on a locked Mac screen ({})",
+                        screen_lock::LOCKED_MARKER
+                    ))
+                } else {
+                    Err(format!("`{shown}` exited with {status}"))
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_process_tree(&mut child);
+                    if let Some(tee) = tee {
+                        let _ = tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
+                    }
+                    return Err(format!(
+                        "`{shown}` timed out after {} and was stopped",
+                        wall(timeout)
+                    ));
+                }
+                if last_lock_check.is_none_or(|t| t.elapsed() >= lock_poll) {
+                    last_lock_check = Some(Instant::now());
+                    if is_locked() {
+                        let since = *locked_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= locked_grace {
+                            terminate_process_tree(&mut child);
+                            if let Some(tee) = tee {
+                                let _ =
+                                    tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
+                            }
+                            return Err(format!(
+                                "`{shown}` was stopped after the Mac's screen stayed locked \
+                                 ({}) for {}",
+                                screen_lock::LOCKED_MARKER,
+                                wall(locked_grace)
+                            ));
+                        }
+                    } else {
+                        locked_since = None;
+                    }
+                }
+                std::thread::sleep(poll);
+            }
+            Err(e) => {
+                terminate_process_tree(&mut child);
+                if let Some(tee) = tee {
+                    let _ = tee.finish(tee_drain_timeout.min(Duration::from_millis(200)));
+                }
+                return Err(format!("lost `{shown}`: {e}"));
+            }
+        }
+    }
+}
+
+/// Run a test `command` with the step's wall-clock limit and mid-run macOS
+/// screen-lock watchdog.
+fn run_monitored(
+    command: Command,
+    shown: &str,
+    log_path: Option<&Path>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let capture = match log_path {
+        Some(path) => OutputCapture::LogFile(path),
+        None => OutputCapture::Tee,
+    };
+    run_monitored_with(
+        command,
+        shown,
+        capture,
+        timeout,
+        LOCKED_SCREEN_GRACE,
+        MONITOR_POLL,
+        LOCK_POLL,
+        TEE_DRAIN_TIMEOUT,
+        screen_lock::is_locked,
+    )
+}
+
+/// Run a non-windowed test `command` with the step's wall-clock limit only
+/// (no screen-lock watchdog or output pipe).
+fn run_with_timeout(command: Command, shown: &str, timeout: Duration) -> Result<(), String> {
+    run_monitored_with(
+        command,
+        shown,
+        OutputCapture::Inherit,
+        timeout,
+        LOCKED_SCREEN_GRACE,
+        MONITOR_POLL,
+        LOCK_POLL,
+        TEE_DRAIN_TIMEOUT,
+        || false,
+    )
 }
 
 /// Print `message` as an error, as a GitHub annotation when running in CI.
@@ -489,7 +972,9 @@ pub static STEPS: &[Step] = &[
              after that step, and --step runs it here once the library is built",
         ),
         run: |c| {
-            c.run_cargo(&[
+            // None of these DuckDB-link targets opens a window or GPU device,
+            // so they keep the wall-clock limit without the screen-lock guard.
+            let engine_args = [
                 "test",
                 "--locked",
                 "-p",
@@ -500,8 +985,13 @@ pub static STEPS: &[Step] = &[
                 "managed_duckdb",
                 "--test",
                 "built_in_extensions",
-            ])?;
-            c.run_cargo(&[
+            ];
+            run_with_timeout(
+                c.cargo(&engine_args),
+                &format!("cargo {}", engine_args.join(" ")),
+                CARGO_TEST_TIMEOUT,
+            )?;
+            let shell_args = [
                 "test",
                 "--locked",
                 "-p",
@@ -510,7 +1000,12 @@ pub static STEPS: &[Step] = &[
                 "managed-duckdb",
                 "--test",
                 "managed_duckdb_link",
-            ])
+            ];
+            run_with_timeout(
+                c.cargo(&shell_args),
+                &format!("cargo {}", shell_args.join(" ")),
+                CARGO_TEST_TIMEOUT,
+            )
         },
     },
     Step {
@@ -809,7 +1304,7 @@ fn cargo_test(ctx: &Ctx, engine: &Path, args: &[String], threads_one: bool) -> R
     if threads_one {
         all.extend(["--", "--test-threads=1"]);
     }
-    run_tests(ctx, engine, &all)
+    run_tests(ctx, engine, &all, CARGO_TEST_TIMEOUT)
 }
 
 /// The cargo-nextest the step's failure excerpt was written against.
@@ -848,23 +1343,29 @@ fn cargo_nextest(ctx: &Ctx, engine: &Path, args: &[String]) -> Result<(), String
     if let Some(warning) = nextest_version_warning(&version) {
         println!("{warning}");
     }
-    let threads = std::env::var("RUST_TEST_THREADS")
-        .ok()
-        .filter(|value| value.parse::<usize>().is_ok_and(|n| n > 0));
+    let threads = std::env::var("RUST_TEST_THREADS").ok().and_then(|value| {
+        value
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .map(|n| (value, n))
+    });
     let mut all: Vec<&str> = vec!["nextest", "run", "--locked", "--workspace"];
     if hosted() {
         all.push("--no-fail-fast");
     }
     all.extend(args.iter().map(String::as_str));
-    if let Some(threads) = &threads {
-        all.extend(["--test-threads", threads]);
+    if let Some((text, _)) = &threads {
+        all.extend(["--test-threads", text]);
     }
-    run_tests(ctx, engine, &all)
+    let timeout = nextest_step_timeout(ctx.whole_suite, threads.as_ref().map(|(_, n)| *n));
+    run_tests(ctx, engine, &all, timeout)
 }
 
 /// Run a cargo test command with the pinned DuckDB CLI and a temporary
-/// folder of its own, writing to the step's log when it has one.
-fn run_tests(ctx: &Ctx, engine: &Path, all: &[&str]) -> Result<(), String> {
+/// folder of its own, writing to the step's log when it has one, under the
+/// step's timeout and screen-lock watchdog.
+fn run_tests(ctx: &Ctx, engine: &Path, all: &[&str], timeout: Duration) -> Result<(), String> {
     let mut command = ctx.cargo(all);
     command.env("ARC_DUCKDB_BIN", engine);
     let tmp = RunTmp::make()?;
@@ -880,7 +1381,7 @@ fn run_tests(ctx: &Ctx, engine: &Path, all: &[&str]) -> Result<(), String> {
         };
         command.stdout(open()?).stderr(open()?);
     }
-    run(command, &shown)
+    run_monitored(command, &shown, ctx.log.as_deref(), timeout)
 }
 
 /// The prefix of a test run's temporary folder, in the system's.
@@ -1040,6 +1541,7 @@ fn test_one_thread(ctx: &Ctx) -> Result<(), String> {
         println!("no target was planned for this shard");
         return Ok(());
     }
+    screen_lock::check_unlocked("test-one-thread")?;
     let engine = pinned_duckdb(ctx)?;
     cargo_test(ctx, &engine, &args, true)
 }
@@ -1061,6 +1563,7 @@ fn test_default(ctx: &Ctx) -> Result<(), String> {
         println!("no target was planned for this shard");
         return Ok(());
     }
+    screen_lock::check_unlocked("test-default")?;
     let engine = pinned_duckdb(ctx)?;
     // With no target flag `cargo nextest run --workspace` runs every target,
     // so an empty list runs nothing rather than that. nextest does not run
@@ -1312,6 +1815,7 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
         println!("the managed edition's tests run on the last default-threads shard, not this one");
         return Ok(());
     }
+    screen_lock::check_unlocked("managed-edition")?;
     let feature = [
         "test",
         "--locked",
@@ -1340,7 +1844,12 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
             "protocol_archive",
         ])
         .collect();
-    ctx.run_cargo(&suite)?;
+    run_monitored(
+        ctx.cargo(&suite),
+        &format!("cargo {}", suite.join(" ")),
+        None,
+        CARGO_TEST_TIMEOUT,
+    )?;
     if !cfg!(target_os = "macos") {
         println!("the grant store's disk-image test attaches a disk image with hdiutil, so it is built and run on macOS only");
         return Ok(());
@@ -1357,22 +1866,15 @@ fn managed_edition(ctx: &Ctx) -> Result<(), String> {
         .copied()
         .chain(["--test", "grants", "--", "--ignored", "--test-threads=1"])
         .collect();
-    let status = ctx
-        .cargo(&ignored)
-        .stdout(log)
-        .stderr(log_err)
-        .status()
-        .map_err(|e| format!("could not start cargo test: {e}"))?;
+    let mut ignored_cmd = ctx.cargo(&ignored);
+    ignored_cmd.stdout(log).stderr(log_err);
+    let shown = format!("cargo {}", ignored.join(" "));
+    let outcome = run_monitored(ignored_cmd, &shown, Some(&log_path), CARGO_TEST_TIMEOUT);
     let text = fs::read_to_string(&log_path)
         .map_err(|e| format!("cannot read {}: {e}", log_path.display()))?;
     print!("{text}");
+    outcome?;
     let ran = executed_count(&text);
-    if !status.success() {
-        return Err(format!(
-            "`cargo {}` exited with {status}",
-            ignored.join(" ")
-        ));
-    }
     if ran < floor {
         let message = format!("expected at least {floor} ignored test(s) to execute in the grant store's tests, {ran} executed: a covered test was renamed, deleted or un-ignored");
         report_error("executed too few tests", &message);
@@ -1598,5 +2100,346 @@ mod tests {
                 "the pinned arc refuses 1 of 39 Protocol(s): datasets/x/arcform.yaml"
             ]
         );
+    }
+
+    #[test]
+    fn output_failed_only_by_screen_lock_classifies_nextest_and_libtest() {
+        let nextest_locked = "        FAIL [   0.1s] (1/2) shell::one_window t1\n  stdout ───\n    MeridianApp::headless: the Mac's screen is locked (CGSSessionScreenIsLocked = Yes)\n────────────\n     Summary [   0.2s] 1 test run: 0 passed, 1 failed, 0 skipped\n        FAIL [   0.1s] (1/2) shell::one_window t1\n";
+        assert!(output_failed_only_by_screen_lock(nextest_locked));
+
+        let nextest_mixed = "        FAIL [   0.1s] (1/2) shell::one_window t1\n  stdout ───\n    MeridianApp::headless: the Mac's screen is locked (CGSSessionScreenIsLocked = Yes)\n        FAIL [   0.1s] (2/2) engine::sql t2\n  stdout ───\n    assertion failed: left == right\n────────────\n     Summary [   0.2s] 2 tests run: 0 passed, 2 failed, 0 skipped\n        FAIL [   0.1s] (1/2) shell::one_window t1\n        FAIL [   0.1s] (2/2) engine::sql t2\n";
+        assert!(!output_failed_only_by_screen_lock(nextest_mixed));
+
+        let libtest_locked = "running 1 test\ntest t1 ... FAILED\n\nfailures:\n\n---- t1 stdout ----\nMeridianApp::headless: the Mac's screen is locked (CGSSessionScreenIsLocked = Yes)\n\nfailures:\n    t1\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n";
+        assert!(output_failed_only_by_screen_lock(libtest_locked));
+
+        let libtest_mixed = "running 2 tests\ntest t1 ... FAILED\ntest t2 ... FAILED\n\nfailures:\n\n---- t1 stdout ----\nMeridianApp::headless: the Mac's screen is locked (CGSSessionScreenIsLocked = Yes)\n\n---- t2 stdout ----\nassertion failed\n\nfailures:\n    t1\n    t2\n\ntest result: FAILED. 0 passed; 2 failed; 0 ignored;\n";
+        assert!(!output_failed_only_by_screen_lock(libtest_mixed));
+
+        assert!(!output_failed_only_by_screen_lock(
+            "error[E0425]: cannot find value `x`\n"
+        ));
+    }
+
+    #[test]
+    fn monitored_command_passes_and_reports_nonzero_exit() {
+        let ok = run_monitored_with(
+            Command::new("true"),
+            "true",
+            OutputCapture::Tee,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || false,
+        );
+        assert_eq!(ok, Ok(()));
+
+        let err = run_monitored_with(
+            Command::new("false"),
+            "false",
+            OutputCapture::Tee,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || false,
+        )
+        .unwrap_err();
+        assert!(err.contains("exited with"), "{err}");
+        assert!(!screen_lock::reason_is_screen_locked(&err), "{err}");
+
+        let not_tagged = run_monitored_with(
+            Command::new("false"),
+            "false",
+            OutputCapture::Tee,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || true,
+        )
+        .unwrap_err();
+        assert!(not_tagged.contains("exited with"), "{not_tagged}");
+        assert!(
+            !screen_lock::reason_is_screen_locked(&not_tagged),
+            "an immediate non-zero exit without a screen-lock panic must not be downgraded: {not_tagged}"
+        );
+
+        let mut lock_panic = Command::new("sh");
+        lock_panic.args([
+            "-c",
+            "printf 'failures:\\n---- t1 stdout ----\\nMeridianApp::headless: the Mac screen is locked (CGSSessionScreenIsLocked = Yes)\\nfailures:\\n    t1\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\\n'; exit 101",
+        ]);
+        let tagged = run_monitored_with(
+            lock_panic,
+            "locked-test",
+            OutputCapture::Tee,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || true,
+        )
+        .unwrap_err();
+        assert!(
+            screen_lock::reason_is_screen_locked(&tagged),
+            "expected screen-lock panic exit while locked to be tagged: {tagged}"
+        );
+
+        let mut lock_panic_unlocked = Command::new("sh");
+        lock_panic_unlocked.args([
+            "-c",
+            "printf 'failures:\\n---- t1 stdout ----\\nMeridianApp::headless: the Mac screen is locked (CGSSessionScreenIsLocked = Yes)\\nfailures:\\n    t1\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\\n'; exit 101",
+        ]);
+        let untagged_when_unlocked = run_monitored_with(
+            lock_panic_unlocked,
+            "locked-test-unlocked",
+            OutputCapture::Tee,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || false,
+        )
+        .unwrap_err();
+        assert!(
+            !screen_lock::reason_is_screen_locked(&untagged_when_unlocked),
+            "must not tag when the screen is unlocked: {untagged_when_unlocked}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_does_not_hang_on_orphaned_pipe_holder() {
+        let pid_file =
+            std::env::temp_dir().join(format!("xtask-orphan-pipe-{}.pid", std::process::id()));
+        let _ = fs::remove_file(&pid_file);
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("sleep 60 >&1 & echo $! > \"$1\"; exit 1")
+            .arg("sh")
+            .arg(&pid_file);
+        let started = Instant::now();
+        let err = run_monitored_with(
+            cmd,
+            "orphan-pipe",
+            OutputCapture::Tee,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_millis(20),
+            Duration::from_secs(10),
+            Duration::from_millis(200),
+            || false,
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        if let Ok(text) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                let _ = Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        let _ = fs::remove_file(&pid_file);
+        assert!(err.contains("exited with"), "{err}");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "orphaned pipe holder delayed return by {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn monitored_command_classifies_only_appended_bytes_from_log_file() {
+        let log_path =
+            std::env::temp_dir().join(format!("xtask-log-offset-test-{}.log", std::process::id()));
+        let _ = fs::remove_file(&log_path);
+
+        // Case 1: earlier passing output followed by a lock-only failure -> tagged.
+        fs::write(&log_path, "test prior ... ok\n").unwrap();
+        let open_append = || {
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .unwrap()
+        };
+        let mut lock_cmd = Command::new("sh");
+        lock_cmd
+            .args([
+                "-c",
+                "printf 'failures:\\n---- t1 stdout ----\\nMeridianApp::headless: locked (CGSSessionScreenIsLocked = Yes)\\nfailures:\\n    t1\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\\n'; exit 101",
+            ])
+            .stdout(open_append())
+            .stderr(open_append());
+        let tagged = run_monitored_with(
+            lock_cmd,
+            "log-locked",
+            OutputCapture::LogFile(&log_path),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || true,
+        )
+        .unwrap_err();
+        assert!(
+            screen_lock::reason_is_screen_locked(&tagged),
+            "expected log-file lock panic to be tagged: {tagged}"
+        );
+
+        // Case 2: earlier log already holds a lock-marked block, but THIS command
+        // fails with an ordinary assertion -> must NOT be tagged.
+        let mut ordinary_cmd = Command::new("sh");
+        ordinary_cmd
+            .args([
+                "-c",
+                "printf 'failures:\\n---- t2 stdout ----\\nassertion failed\\nfailures:\\n    t2\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\\n'; exit 101",
+            ])
+            .stdout(open_append())
+            .stderr(open_append());
+        let untagged = run_monitored_with(
+            ordinary_cmd,
+            "log-ordinary",
+            OutputCapture::LogFile(&log_path),
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+            || true,
+        )
+        .unwrap_err();
+        let _ = fs::remove_file(&log_path);
+        assert!(
+            !screen_lock::reason_is_screen_locked(&untagged),
+            "earlier lock block in the same log file must not tag a later ordinary failure: {untagged}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendants_of_walks_the_process_tree_leaves_first() {
+        let ps = "  100    1\n  200  100\n  201  100\n  300  200\n  400  999\n";
+        assert_eq!(descendants_of(100, ps), vec![300, 201, 200]);
+        assert!(descendants_of(400, ps).is_empty());
+    }
+
+    #[test]
+    fn nextest_step_timeout_scales_with_suite_and_threads() {
+        assert_eq!(
+            nextest_step_timeout(false, Some(6)),
+            Duration::from_secs(60 * 60)
+        );
+        assert_eq!(
+            nextest_step_timeout(true, Some(18)),
+            Duration::from_secs(120 * 60)
+        );
+        assert_eq!(
+            nextest_step_timeout(true, None),
+            Duration::from_secs(120 * 60)
+        );
+        assert_eq!(
+            nextest_step_timeout(true, Some(6)),
+            Duration::from_secs(240 * 60)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_times_out_and_kills_its_descendants() {
+        let pid_file =
+            std::env::temp_dir().join(format!("xtask-tree-test-{}.pid", std::process::id()));
+        let _ = fs::remove_file(&pid_file);
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("sleep 60 & echo $! > \"$1\"; wait")
+            .arg("sh")
+            .arg(&pid_file);
+        let err = run_monitored_with(
+            cmd,
+            "sleep-tree",
+            OutputCapture::Tee,
+            Duration::from_millis(400),
+            Duration::from_secs(60),
+            Duration::from_millis(20),
+            Duration::from_secs(60),
+            Duration::from_millis(200),
+            || false,
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        let grandchild: u32 = fs::read_to_string(&pid_file)
+            .expect("shell wrote grandchild pid before timeout")
+            .trim()
+            .parse()
+            .expect("grandchild pid is numeric");
+        let _ = fs::remove_file(&pid_file);
+        // Give the kernel a brief moment to reap the killed grandchild.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_alive(grandchild) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(
+            !process_alive(grandchild),
+            "grandchild {grandchild} survived process-tree termination"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_stops_after_sustained_screen_lock() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let started = Instant::now();
+        let err = run_monitored_with(
+            cmd,
+            "sleep 30",
+            OutputCapture::Tee,
+            Duration::from_secs(30),
+            Duration::from_millis(150),
+            Duration::from_millis(20),
+            Duration::from_millis(25),
+            Duration::from_millis(200),
+            || true,
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "expected fast screen-lock stop, took {:?}",
+            started.elapsed()
+        );
+        assert!(err.contains("CGSSessionScreenIsLocked = Yes"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitored_command_ignores_transient_screen_lock() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("0.25");
+        let mut polls = 0usize;
+        let res = run_monitored_with(
+            cmd,
+            "sleep 0.25",
+            OutputCapture::Tee,
+            Duration::from_secs(10),
+            Duration::from_millis(400),
+            Duration::from_millis(20),
+            Duration::from_millis(30),
+            Duration::from_millis(200),
+            || {
+                polls += 1;
+                polls <= 2
+            },
+        );
+        assert_eq!(res, Ok(()));
     }
 }

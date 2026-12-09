@@ -509,3 +509,67 @@ fn a_profile_past_its_deadline_took_too_long() {
     .expect_err("one millisecond is too short to load and profile the file");
     assert_eq!(refused, PreviewRefusal::TookTooLong { deadline });
 }
+
+/// **A preview whose stop is already set returns `Superseded` before touching
+/// the filesystem or DuckDB.** Passing a missing path verifies that the
+/// stoppable entry points return before checking file size or opening a
+/// connection once stopped.
+#[test]
+fn an_already_stopped_preview_returns_superseded_without_opening_duckdb() {
+    let missing = std::path::Path::new("no_such_preview_file_for_stopped_check.parquet");
+    let stopped = PreviewStop::default();
+    stopped.stop();
+    assert_eq!(
+        preview_first_page_stoppable(
+            missing,
+            FileReader::Parquet,
+            ROOT,
+            &[],
+            10,
+            PREVIEW_FILE_LIMIT_BYTES,
+            PREVIEW_DEADLINE,
+            &stopped,
+        )
+        .expect_err("stopped first-page read"),
+        PreviewRefusal::Superseded
+    );
+    assert_eq!(
+        preview_row_count_stoppable(
+            missing,
+            FileReader::Parquet,
+            ROOT,
+            &[],
+            PREVIEW_FILE_LIMIT_BYTES,
+            PREVIEW_DEADLINE,
+            &stopped,
+        )
+        .expect_err("stopped row-count read"),
+        PreviewRefusal::Superseded
+    );
+    assert_eq!(
+        preview_profile_stoppable(
+            missing,
+            FileReader::Parquet,
+            ROOT,
+            &[],
+            ROOT,
+            PREVIEW_FILE_LIMIT_BYTES,
+            PREVIEW_DEADLINE,
+            &stopped,
+        )
+        .expect_err("stopped profile read"),
+        PreviewRefusal::Superseded
+    );
+    assert_eq!(
+        brightfield_engine::WarmPreview::open_stoppable(
+            missing,
+            FileReader::Parquet,
+            ROOT,
+            &[],
+            PREVIEW_FILE_LIMIT_BYTES,
+            &stopped,
+        )
+        .expect_err("stopped warm open"),
+        PreviewRefusal::Superseded
+    );
+}

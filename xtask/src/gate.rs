@@ -107,6 +107,12 @@ struct Posted {
 
 /// Run the gate on pull request `pr` and post its verdict.
 pub fn run(pr: u64) -> ExitCode {
+    if let Err(e) = crate::screen_lock::check_unlocked("gate") {
+        // Refuse before taking a lane or posting a status so `local-gate` stays
+        // `pending` rather than recording a false failure while the screen is locked.
+        say(&e);
+        return ExitCode::FAILURE;
+    }
     let gh = OsStr::new("gh");
     let root = crate::repo_root();
     let Some(home) = std::env::var_os("HOME")
@@ -536,6 +542,13 @@ fn run_and_read(
             "the gate's run exited with {status} though no step failed"
         )));
     }
+    if verdict.failed_only_by_screen_lock() {
+        return Ok(Posted {
+            state: "error",
+            text: "the Mac's screen locked during the gate; re-run once unlocked".to_owned(),
+            kept,
+        });
+    }
     let state = if verdict.failed.is_none() {
         "success"
     } else {
@@ -741,6 +754,20 @@ pub struct Verdict {
     pub failed: Option<String>,
     pub passed_all: Vec<String>,
     pub failed_all: Vec<String>,
+    /// Failed steps whose recorded `reason` indicates the Mac's screen was locked.
+    pub screen_locked_steps: Vec<String>,
+}
+
+impl Verdict {
+    /// True when at least one step failed and no step failed for a reason other
+    /// than a locked screen, as `a_screen_locked_summary_is_distinguished_from_a_code_failure` checks.
+    pub fn failed_only_by_screen_lock(&self) -> bool {
+        !self.failed_all.is_empty()
+            && self
+                .failed_all
+                .iter()
+                .all(|name| self.screen_locked_steps.contains(name))
+    }
 }
 
 /// Read the summary file `ci --summary-json` writes:
@@ -753,12 +780,22 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
         .ok_or("summary has no `steps` list")?;
     let mut passed_all = Vec::new();
     let mut failed_all = Vec::new();
+    let mut screen_locked_steps = Vec::new();
     for step in steps {
         let name = step.get("name").and_then(Value::as_str);
         let outcome = step.get("outcome").and_then(Value::as_str);
         match (name, outcome) {
             (Some(name), Some("passed")) => passed_all.push(name.to_owned()),
-            (Some(name), Some("failed")) => failed_all.push(name.to_owned()),
+            (Some(name), Some("failed")) => {
+                failed_all.push(name.to_owned());
+                if step
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .is_some_and(crate::screen_lock::reason_is_screen_locked)
+                {
+                    screen_locked_steps.push(name.to_owned());
+                }
+            }
             // The runner writes a step only the nightly runs as `skipped`
             // with `"nightly_only":true`, which counts the same as any other
             // skip; the literal `nightly-only` is the earlier spelling, still
@@ -775,6 +812,7 @@ pub fn read_summary(json: &str) -> Result<Verdict, String> {
         failed: failed_all.first().cloned(),
         passed_all,
         failed_all,
+        screen_locked_steps,
     })
 }
 
@@ -930,6 +968,7 @@ mod tests {
                 failed: None,
                 passed_all: vec!["fmt".into(), "clippy".into(), "doc".into()],
                 failed_all: vec![],
+                screen_locked_steps: vec![],
             })
         );
         let bad = rows(&[
@@ -944,6 +983,7 @@ mod tests {
                 failed: Some("test-default".into()),
                 passed_all: vec!["fmt".into()],
                 failed_all: vec!["test-default".into()],
+                screen_locked_steps: vec![],
             })
         );
         assert!(read_summary("nope").is_err());
@@ -1003,6 +1043,7 @@ mod tests {
                 failed: None,
                 passed_all: vec!["fmt".into()],
                 failed_all: vec![],
+                screen_locked_steps: vec![],
             })
         );
     }
@@ -1304,5 +1345,24 @@ mod tests {
             "scripts/package.sh",
             "scripts/package.sh.bak"
         ));
+    }
+
+    #[test]
+    fn a_screen_locked_summary_is_distinguished_from_a_code_failure() {
+        let locked_only = r#"{"steps":[
+            {"name":"fmt","outcome":"passed"},
+            {"name":"test-one-thread","outcome":"failed","reason":"test-one-thread: the Mac's screen is locked (CGSSessionScreenIsLocked = Yes); window and GPU tests hang until the screen unlocks"}
+        ]}"#;
+        let v = read_summary(locked_only).unwrap();
+        assert_eq!(v.screen_locked_steps, vec!["test-one-thread"]);
+        assert!(v.failed_only_by_screen_lock());
+
+        let mixed = r#"{"steps":[
+            {"name":"clippy","outcome":"failed","reason":"clippy warning"},
+            {"name":"test-one-thread","outcome":"failed","reason":"stopped (CGSSessionScreenIsLocked = Yes)"}
+        ]}"#;
+        let v = read_summary(mixed).unwrap();
+        assert_eq!(v.screen_locked_steps, vec!["test-one-thread"]);
+        assert!(!v.failed_only_by_screen_lock());
     }
 }
