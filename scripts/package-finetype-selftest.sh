@@ -166,9 +166,35 @@ expect_refusal "a pin that does not parse" "is not a v<major>.<minor>.<patch> ta
 	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned" \
 	"BRIGHTFIELD_FINETYPE_PIN=$TMP/bad-pin.env"
 
+# A FineType bundle also requires BRIGHTFIELD_FINETYPE_SRC at the pinned tag so
+# packaging can write FineType's LICENSE and finetype_duckdb's Rust crate notices.
+make_finetype_src() {
+	local dir="$1" version="${2:-${TAG#v}}"
+	rm -rf "$dir"
+	mkdir -p "$dir/crates/finetype-duckdb"
+	printf 'MIT License\n' >"$dir/LICENSE"
+	printf '[workspace]\nmembers = ["crates/finetype-duckdb"]\n[workspace.package]\nversion = "%s"\n' "$version" >"$dir/Cargo.toml"
+	printf '[package]\nname = "finetype_duckdb"\nversion.workspace = true\n' >"$dir/crates/finetype-duckdb/Cargo.toml"
+}
+
+expect_refusal "a bundle with no FineType source checkout for its notices" "BRIGHTFIELD_FINETYPE_SRC must name" \
+	aarch64-apple-darwin \
+	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned" \
+	"BRIGHTFIELD_FINETYPE_SRC="
+
+make_finetype_src "$TMP/ft-src-wrong-ver" "0.0.1"
+expect_refusal "a FineType source checkout at another version" "declares version '0.0.1'" \
+	aarch64-apple-darwin \
+	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned" \
+	"BRIGHTFIELD_FINETYPE_SRC=$TMP/ft-src-wrong-ver"
+
+make_finetype_src "$TMP/ft-src-ok"
+
 echo "== a bundle packaging must accept"
 expect_reaches_build "a bundle matching the target and the pin" \
-	aarch64-apple-darwin "BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned"
+	aarch64-apple-darwin \
+	"BRIGHTFIELD_FINETYPE_BUNDLE=$TMP/pinned" \
+	"BRIGHTFIELD_FINETYPE_SRC=$TMP/ft-src-ok"
 
 # The supported build with no type source: a message, not a failure. This is
 # what a contributor's local run produces, and a guard that refused it would

@@ -116,6 +116,52 @@ printf 'weights' >"$BUNDLE/model/value_model2vec/model.safetensors"
 printf '{}' >"$BUNDLE/model/value_model2vec/tokenizer.json"
 printf '[]' >"$BUNDLE/taxonomy-schemas.json"
 
+# ── the fixture FineType source checkout ────────────────────────────────────
+# A self-contained offline Cargo workspace matching the pinned FineType tag,
+# with one vendored path dependency so notices.py rust exercises real cargo
+# metadata --locked and licence extraction without touching the network.
+FINETYPE_SRC="$TMP/finetype-src"
+mkdir -p "$FINETYPE_SRC/crates/finetype-duckdb/src" "$FINETYPE_SRC/vendor/fixture-dep/src"
+printf 'MIT License\n\nCopyright (c) 2026 Meridian\n' >"$FINETYPE_SRC/LICENSE"
+cat >"$FINETYPE_SRC/Cargo.toml" <<TOML
+[workspace]
+resolver = "2"
+members = ["crates/finetype-duckdb"]
+exclude = ["vendor/fixture-dep"]
+
+[workspace.package]
+version = "${TAG#v}"
+edition = "2021"
+license = "MIT"
+TOML
+cat >"$FINETYPE_SRC/crates/finetype-duckdb/Cargo.toml" <<'TOML'
+[package]
+name = "finetype_duckdb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fixture-dep = { path = "../../vendor/fixture-dep" }
+TOML
+printf 'pub fn stub() {}\n' >"$FINETYPE_SRC/crates/finetype-duckdb/src/lib.rs"
+cat >"$FINETYPE_SRC/vendor/fixture-dep/Cargo.toml" <<'TOML'
+[package]
+name = "fixture-dep"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+TOML
+printf 'MIT License\n\nCopyright (c) 2026 Fixture Author\n' >"$FINETYPE_SRC/vendor/fixture-dep/LICENSE"
+printf 'pub fn dep() {}\n' >"$FINETYPE_SRC/vendor/fixture-dep/src/lib.rs"
+(cd "$FINETYPE_SRC" && cargo generate-lockfile --offline >/dev/null 2>&1) || {
+	echo "package-artifact-staging-selftest: could not generate Cargo.lock for fixture FineType workspace" >&2
+	exit 1
+}
+git -C "$FINETYPE_SRC" init -q
+git -C "$FINETYPE_SRC" -c user.name=selftest -c user.email=selftest@example.com -c commit.gpgsign=false \
+	commit --allow-empty -qm selftest
+
 # ── the compiler stub ───────────────────────────────────────────────────────
 # A real Mach-O, because three things downstream read one: the linkage audit
 # (otool -L), the bundle's version floor (otool -l LC_BUILD_VERSION) and
@@ -214,6 +260,7 @@ run_packaging() { # run_packaging -> exit status, log in $out
 			unset CARGO_TARGET_DIR
 		fi
 		PATH="$STUB:$PATH" BRIGHTFIELD_FINETYPE_BUNDLE="$BUNDLE" \
+			BRIGHTFIELD_FINETYPE_SRC="$FINETYPE_SRC" \
 			BRIGHTFIELD_DUCKDB_CLI="$ENGINE_ARG" \
 			./scripts/package.sh "v${CRATE_VERSION}" "$TARGET"
 	) >"$out" 2>&1
@@ -353,11 +400,13 @@ for kind in tar.gz dmg; do
 done
 
 # notices_in KIND [EXPECT_ENGINE]: third-party licence notices are staged into
-# KIND with a tailored README.txt and the compiled Rust crates (including
-# vendored libduckdb-sys pinned to a git commit). EXPECT_ENGINE defaults to
-# "with-engine"; pass "no-engine" when BRIGHTFIELD_DUCKDB_CLI was unset.
+# KIND with a tailored README.txt, DuckDB's core and third-party licences,
+# Brightfield's compiled Rust crates (including vendored libduckdb-sys pinned
+# to a git commit), and FineType's LICENSE plus extension crates. EXPECT_ENGINE
+# defaults to "with-engine"; pass "no-engine" when BRIGHTFIELD_DUCKDB_CLI was
+# unset.
 notices_in() {
-	local kind="$1" expect_engine="${2:-with-engine}" dir own_lic title duckdb_path finetype_path status=0 count
+	local kind="$1" expect_engine="${2:-with-engine}" dir own_lic duckdb_path finetype_ext status=0 count
 	rm -rf "$LOOK"
 	mkdir -p "$LOOK"
 	case "$kind" in
@@ -365,17 +414,15 @@ notices_in() {
 		tar -xzf "$COPY/dist/${NAME}.tar.gz" -C "$LOOK" || return 1
 		dir="$LOOK/${NAME}/licenses"
 		own_lic="under the licence in LICENSE."
-		title="Brightfield, brightfield"
 		duckdb_path="engine/duckdb"
-		finetype_path="finetype/"
+		finetype_ext="finetype/finetype.duckdb_extension"
 		;;
 	dmg)
 		attach_image "$COPY/dist/${NAME}.dmg" "$LOOK" || return 1
 		dir="$LOOK/Brightfield.app/Contents/Resources/licenses"
 		own_lic="under the licence in Contents/Resources/LICENSE."
-		title="Brightfield, Contents/MacOS/brightfield"
 		duckdb_path="Contents/Helpers/duckdb"
-		finetype_path="Contents/Resources/finetype/"
+		finetype_ext="Contents/Resources/finetype/finetype.dylib"
 		;;
 	esac
 	if [ ! -s "$dir/README.txt" ]; then
@@ -386,12 +433,24 @@ notices_in() {
 			echo "the ${kind}'s notices README.txt does not name '${own_lic}'" >>"$out"
 			status=1
 		}
+		grep -qF "duckdb/" "$dir/README.txt" || {
+			echo "the ${kind}'s notices README.txt does not list duckdb/" >>"$out"
+			status=1
+		}
 		grep -qF "rust-crates/brightfield.txt" "$dir/README.txt" || {
 			echo "the ${kind}'s notices README.txt does not list rust-crates/brightfield.txt" >>"$out"
 			status=1
 		}
-		grep -qF "$finetype_path" "$dir/README.txt" || {
-			echo "the ${kind}'s notices README.txt does not name ${finetype_path}" >>"$out"
+		grep -qF "finetype/" "$dir/README.txt" || {
+			echo "the ${kind}'s notices README.txt does not list finetype/" >>"$out"
+			status=1
+		}
+		grep -qF "rust-crates/finetype-extension.txt" "$dir/README.txt" || {
+			echo "the ${kind}'s notices README.txt does not list rust-crates/finetype-extension.txt" >>"$out"
+			status=1
+		}
+		grep -qF "$finetype_ext" "$dir/README.txt" || {
+			echo "the ${kind}'s notices README.txt does not name ${finetype_ext}" >>"$out"
 			status=1
 		}
 		if grep -qF "GEOS" "$dir/README.txt"; then
@@ -410,12 +469,33 @@ notices_in() {
 			fi
 		fi
 	fi
+	for rel in duckdb/LICENSE duckdb/third_party/re2/LICENSE duckdb/third_party/zstd/LICENSE finetype/LICENSE; do
+		if [ ! -s "$dir/$rel" ]; then
+			echo "the ${kind} carries no notice at ${dir#"$LOOK"/}/${rel}" >>"$out"
+			status=1
+		fi
+	done
+	if [ "$expect_engine" = "with-engine" ]; then
+		for rel in duckdb/third_party/jemalloc/LICENSE duckdb/tools/shell/linenoise/LICENSE; do
+			if [ ! -s "$dir/$rel" ]; then
+				echo "the ${kind} carries no CLI notice at ${dir#"$LOOK"/}/${rel}" >>"$out"
+				status=1
+			fi
+		done
+	else
+		for rel in duckdb/third_party/jemalloc/LICENSE duckdb/tools/shell/linenoise/LICENSE; do
+			if [ -e "$dir/$rel" ]; then
+				echo "the ${kind} carries CLI notice ${rel} though no engine was staged" >>"$out"
+				status=1
+			fi
+		done
+	fi
 	if [ ! -s "$dir/rust-crates/brightfield.txt" ]; then
 		echo "the ${kind} carries no crate notices at ${dir#"$LOOK"/}/rust-crates/brightfield.txt" >>"$out"
 		status=1
 	else
-		if [ "$(head -1 "$dir/rust-crates/brightfield.txt")" != "$title" ]; then
-			echo "the ${kind}'s rust-crates/brightfield.txt heading is not '${title}'" >>"$out"
+		if [ "$(head -1 "$dir/rust-crates/brightfield.txt")" != "Brightfield" ]; then
+			echo "the ${kind}'s rust-crates/brightfield.txt heading is not 'Brightfield'" >>"$out"
 			status=1
 		fi
 		count=$(grep -c '^Licence: ' "$dir/rust-crates/brightfield.txt" || true)
@@ -427,6 +507,13 @@ notices_in() {
 			echo "the ${kind}'s rust-crates/brightfield.txt does not pin vendored libduckdb-sys to a commit" >>"$out"
 			status=1
 		fi
+	fi
+	if [ ! -s "$dir/rust-crates/finetype-extension.txt" ]; then
+		echo "the ${kind} carries no FineType crate notices at ${dir#"$LOOK"/}/rust-crates/finetype-extension.txt" >>"$out"
+		status=1
+	elif ! grep -qF "fixture-dep 0.1.0" "$dir/rust-crates/finetype-extension.txt"; then
+		echo "the ${kind}'s rust-crates/finetype-extension.txt does not list fixture-dep 0.1.0" >>"$out"
+		status=1
 	fi
 	if [ "$kind" = dmg ]; then
 		hdiutil detach "$LOOK" -quiet >/dev/null 2>&1 || hdiutil detach "$LOOK" -force -quiet >/dev/null 2>&1 || true
@@ -616,11 +703,11 @@ broken_notices_case() {
 echo "== packaging with the licence notices dropped from one artifact"
 
 broken_notices_case "the app bundle's notices staging call is deleted" \
-	'    stage_notices "$APP/Contents/Resources/licenses" full-app "Brightfield, Contents/MacOS/brightfield"' \
+	'    stage_notices "$APP/Contents/Resources/licenses" full-app' \
 	dmg "carries no notices index at Brightfield.app/Contents/Resources/licenses/README.txt" tar.gz
 
 broken_notices_case "the tarball's notices staging call is deleted" \
-	'stage_notices "$STAGE/licenses" full-tarball "Brightfield, brightfield"' \
+	'stage_notices "$STAGE/licenses" full-tarball' \
 	tar.gz "carries no notices index at ${NAME}/licenses/README.txt" dmg
 
 # THE RELEASE'S OWN FAILURE. release.yml without its BRIGHTFIELD_DUCKDB_CLI

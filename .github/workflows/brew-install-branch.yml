@@ -68,12 +68,18 @@ jobs:
       - name: Fetch the FineType bundle
         run: scripts/fetch-finetype-bundle.sh aarch64-apple-darwin "${RUNNER_TEMP}/finetype-bundle"
 
+      - name: Fetch FineType source at the pinned tag (for extension licence notices)
+        run: |
+          TAG=$(scripts/finetype-pin.sh)
+          git clone --depth 1 --branch "$TAG" https://github.com/meridian-online/finetype "${RUNNER_TEMP}/finetype-src"
+
       - name: Fetch the DuckDB CLI
         run: scripts/fetch-duckdb-cli.sh aarch64-apple-darwin "${RUNNER_TEMP}/duckdb-cli"
 
       - name: Package
         env:
           BRIGHTFIELD_FINETYPE_BUNDLE: ${{ runner.temp }}/finetype-bundle
+          BRIGHTFIELD_FINETYPE_SRC: ${{ runner.temp }}/finetype-src
           BRIGHTFIELD_DUCKDB_CLI: ${{ runner.temp }}/duckdb-cli
           TAG: ${{ steps.version.outputs.tag }}
         run: scripts/package.sh "$TAG" aarch64-apple-darwin
