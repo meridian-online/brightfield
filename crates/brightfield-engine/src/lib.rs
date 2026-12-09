@@ -6475,15 +6475,18 @@ plot:
     ///
     /// Network-gated: exercises the live published lake, so it is opt-in
     /// (`cargo test -- --ignored`) rather than part of the hermetic suite.
+    /// It reads the file the shipped crosswalk start reads
+    /// (`examples/remote/edgar-gleif-crosswalk.yaml`), so it goes red only
+    /// when a reader's start would, not when an unread file moves.
     #[test]
     #[ignore = "network: fetches a published parquet over https"]
     fn remote_https_parquet_executes_via_httpfs() {
         let yaml = r#"
 data:
-  naics: { file: "https://openlake.meridian.online/census/naics_2022.parquet" }
+  crosswalk: { file: "https://openlake.meridian.online/library/edgar_lei.parquet" }
 plot:
   - mark: dot
-    data: { from: naics }
+    data: { from: crosswalk }
 "#;
         let (spec, analysis) = parse_and_analyse(yaml);
         let mut session = Engine::new()

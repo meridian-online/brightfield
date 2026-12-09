@@ -1,15 +1,16 @@
 //! The nightly gate: `cargo xtask nightly --sha <sha>` runs the tree's own
 //! `cargo xtask ci --nightly` on main's head, under the pull-request gate's
 //! lock and isolated environment, and posts its verdict on that commit as the
-//! `nightly-gate` and `nightly-network` commit statuses, and its report on
-//! open-analytics as the `nightly-open-analytics` status.
+//! `nightly-gate` and `nightly-network` commit statuses, its drift report as
+//! the `nightly-drift` status, and its report on open-analytics as the
+//! `nightly-open-analytics` status.
 //!
 //! The order of a run: wait for a free gate lane until 05:30 local time, ahead
 //! of every gate queued in the cargo wrapper; find the
 //! pinned DuckDB CLI and the open-analytics checkout, going on without the
 //! checkout when it is missing; run the tree's `cargo xtask ci --nightly` with
-//! its output teed to a log; post the statuses; keep the `main-red`, `nightly-network` and `nightly-missing`
-//! issues in step. The run is started from the tree it gates, a worktree the
+//! its output teed to a log; post the statuses; keep the `main-red`,
+//! `nightly-network`, `nightly-drift` and `nightly-missing` issues in step. The run is started from the tree it gates, a worktree the
 //! launcher made at main's head, so it makes no worktree of its own.
 //!
 //! Nothing is posted before the verdict: GitHub keeps one status per context
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::flags::{self, MAIN_RED, NIGHTLY_MISSING, NIGHTLY_NETWORK};
+use crate::flags::{self, MAIN_RED, NIGHTLY_DRIFT, NIGHTLY_MISSING, NIGHTLY_NETWORK};
 use crate::gate::{output_of, read_summary, Verdict};
 use crate::isolate::{isolated_ci, run_teed, Lock, Scratch, Unready};
 use crate::nightly_status;
@@ -39,6 +40,13 @@ const NETWORK_CONTEXT: &str = "nightly-network";
 /// The `cargo xtask ci` step whose verdict is posted as `NETWORK_CONTEXT`
 /// rather than as part of the gate's.
 const NETWORK_STEP: &str = "nightly-network";
+/// The commit status context for the drift report: whether what this repo
+/// holds still matches the published data. A finding is fixed in a batch, so
+/// it never fails the gate's verdict or the run's exit code, and its flag asks
+/// for no one.
+const DRIFT_CONTEXT: &str = "nightly-drift";
+/// The `cargo xtask ci` step whose verdict is posted as `DRIFT_CONTEXT`.
+const DRIFT_STEP: &str = "nightly-drift";
 /// The commit status context for the report on open-analytics: whether the
 /// arc Brightfield pins opens the Protocols on open-analytics' main. Its
 /// operators may run ahead of the pin, so the report says how far and never
@@ -147,7 +155,7 @@ pub fn statuses_of(summary: Option<&Verdict>, took: Duration) -> (Status, Option
     let failed: Vec<&String> = verdict
         .failed_all
         .iter()
-        .filter(|name| *name != NETWORK_STEP && *name != REPORT_STEP)
+        .filter(|name| ![NETWORK_STEP, DRIFT_STEP, REPORT_STEP].contains(&name.as_str()))
         .collect();
     let gate = match failed.split_first() {
         None => (
@@ -183,6 +191,25 @@ pub fn statuses_of(summary: Option<&Verdict>, took: Duration) -> (Status, Option
         None
     };
     (gate, network)
+}
+
+/// The `nightly-drift` status a run's summary gives: a failure when the drift
+/// step found the published data moved, a success when it passed, and `None`
+/// when the step neither passed nor failed. [`statuses_of`] leaves the step
+/// out of the gate's verdict, as `drift_posts_its_own_status_and_leaves_the_gate_green`
+/// checks.
+pub fn drift_status(summary: Option<&Verdict>) -> Option<Status> {
+    let verdict = summary?;
+    if verdict.failed_all.iter().any(|name| name == DRIFT_STEP) {
+        Some((
+            "failure",
+            "the drift report found the published data moved; fix it in a batch".to_owned(),
+        ))
+    } else if verdict.passed_all.iter().any(|name| name == DRIFT_STEP) {
+        Some(("success", "the drift report found nothing".to_owned()))
+    } else {
+        None
+    }
 }
 
 /// The `nightly-open-analytics` status a run's summary and log give: the
@@ -355,6 +382,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         String::new()
     });
     let open_analytics = report_status(verdict.as_ref(), &report_text);
+    let drift = drift_status(verdict.as_ref());
     if verdict.as_ref().is_some_and(|v| v.failed_all.is_empty()) && !status.success() {
         say(&format!(
             "the nightly's run exited with {status} though no step failed"
@@ -370,6 +398,7 @@ pub fn run(sha: &str, trial: bool) -> ExitCode {
         trial,
         &gate,
         network.as_ref(),
+        drift.as_ref(),
         open_analytics.as_ref(),
         &log,
     )
@@ -443,9 +472,10 @@ fn stop(kata: &OsStr, trial: bool, day: &str, stage: NightStage, detail: &str) -
 /// posted status, so it never says what no reader of the commit can see; a
 /// `nightly-gate` that could not be posted raises `nightly-missing` instead,
 /// as `a_verdict_that_could_not_be_posted_moves_no_flag_but_missing` checks.
-/// The report on open-analytics is posted when the run gave one and moves no
-/// flag. Exits 0 only on the gate's and the network's successes, both posted,
-/// whatever the report says.
+/// The drift report is posted when the run gave one and keeps its own flag,
+/// which asks for no one; the report on open-analytics is posted when the run
+/// gave one and moves no flag. Exits 0 only on the gate's and the network's
+/// successes, both posted, whatever either report says.
 #[allow(clippy::too_many_arguments)]
 fn report(
     gh: &OsStr,
@@ -455,6 +485,7 @@ fn report(
     trial: bool,
     gate: &Status,
     network: Option<&Status>,
+    drift: Option<&Status>,
     open_analytics: Option<&Status>,
     log: &Path,
 ) -> ExitCode {
@@ -473,6 +504,7 @@ fn report(
     };
     let gate_posted = post(GATE_CONTEXT, gate);
     let network_posted = network.map(|status| post(NETWORK_CONTEXT, status));
+    let drift_posted = drift.map(|status| post(DRIFT_CONTEXT, status));
     if let Some(status) = open_analytics {
         post(REPORT_CONTEXT, status);
     }
@@ -511,6 +543,19 @@ fn report(
             (Some(_), Some(true)) => {
                 let key = format!("the network tests failed on main at {sha7}");
                 flags::raise_with(kata, &NIGHTLY_NETWORK, &key, &format!("{key}; log {log}"));
+            }
+            _ => {}
+        }
+        match (drift, drift_posted) {
+            (Some(("success", _)), Some(true)) => flags::clear_with(
+                kata,
+                &NIGHTLY_DRIFT,
+                sha,
+                &format!("the drift report found nothing on main at {sha7}"),
+            ),
+            (Some(_), Some(true)) => {
+                let key = format!("the drift report had findings on main at {sha7}");
+                flags::raise_with(kata, &NIGHTLY_DRIFT, &key, &format!("{key}; log {log}"));
             }
             _ => {}
         }
@@ -571,6 +616,57 @@ mod tests {
         let (gate, network) = statuses_of(Some(&verdict), Duration::from_secs(60));
         assert_eq!(gate.0, "success", "{gate:?}");
         assert_eq!(network.map(|(state, _)| state), Some("failure"));
+    }
+
+    #[test]
+    fn drift_posts_its_own_status_and_leaves_the_gate_green() {
+        let found = read_summary(&rows(&[
+            ("fmt", "passed"),
+            ("nightly-network", "passed"),
+            ("nightly-drift", "failed"),
+        ]))
+        .unwrap();
+        let (gate, network) = statuses_of(Some(&found), Duration::from_secs(60));
+        assert_eq!(gate.0, "success", "{gate:?}");
+        assert_eq!(network.map(|(state, _)| state), Some("success"));
+        assert_eq!(drift_status(Some(&found)).map(|(s, _)| s), Some("failure"));
+        let clean = read_summary(&rows(&[("fmt", "passed"), ("nightly-drift", "passed")])).unwrap();
+        assert_eq!(drift_status(Some(&clean)).map(|(s, _)| s), Some("success"));
+        let without = read_summary(&rows(&[("fmt", "passed")])).unwrap();
+        assert_eq!(drift_status(Some(&without)), None);
+        assert_eq!(drift_status(None), None);
+    }
+
+    #[test]
+    fn a_drift_finding_alone_leaves_the_run_green_and_opens_its_own_issue() {
+        let dir = scratch("drift");
+        let (gh, kata) = (shim(&dir, "gh"), shim(&dir, "kata"));
+        let code = report(
+            gh.as_os_str(),
+            kata.as_os_str(),
+            "0123456789abcdef0123456789abcdef01234567",
+            "20261118",
+            false,
+            &("success", "passed 30 steps in 50m 00s".to_owned()),
+            Some(&("success", "the network tests passed".to_owned())),
+            Some(&(
+                "failure",
+                "the drift report found the data moved".to_owned(),
+            )),
+            None,
+            Path::new("nightly.log"),
+        );
+        assert_eq!(code, ExitCode::SUCCESS, "drift does not fail the run");
+        let posted = calls(&dir, "gh");
+        assert!(posted.contains("context=nightly-drift"), "{posted}");
+        assert!(posted.contains("state=failure"), "{posted}");
+        let asked = calls(&dir, "kata");
+        assert!(asked.contains("--label nightly-drift"), "{asked}");
+        assert!(
+            asked.contains("create main's nightly drift report has findings"),
+            "{asked}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -663,6 +759,7 @@ mod tests {
             true,
             &gate,
             Some(&network),
+            Some(&("success", "the drift report found nothing".to_owned())),
             Some(&("success", "the pinned arc refuses 1 of 25".to_owned())),
             Path::new("nightly.log"),
         );
@@ -670,6 +767,7 @@ mod tests {
         let posted = calls(&dir, "gh");
         assert!(posted.contains("context=nightly-gate"), "{posted}");
         assert!(posted.contains("context=nightly-network"), "{posted}");
+        assert!(posted.contains("context=nightly-drift"), "{posted}");
         assert!(
             posted.contains("context=nightly-open-analytics"),
             "{posted}"
@@ -693,6 +791,10 @@ mod tests {
             false,
             &gate,
             Some(&network),
+            Some(&(
+                "failure",
+                "the drift report found the data moved".to_owned(),
+            )),
             None,
             Path::new("nightly.log"),
         );
@@ -702,7 +804,12 @@ mod tests {
             "a red network run is not two successes"
         );
         let asked = calls(&dir, "kata");
-        for label in ["main-red", "nightly-network", "nightly-missing"] {
+        for label in [
+            "main-red",
+            "nightly-network",
+            "nightly-drift",
+            "nightly-missing",
+        ] {
             assert!(
                 asked.contains(&format!("--label {label}")),
                 "{label}: {asked}"
@@ -729,12 +836,17 @@ mod tests {
             false,
             &("success", "passed 30 steps in 50m 00s".to_owned()),
             Some(&("failure", "the network tests failed".to_owned())),
+            Some(&(
+                "failure",
+                "the drift report found the data moved".to_owned(),
+            )),
             None,
             Path::new("nightly.log"),
         );
         assert_eq!(code, ExitCode::FAILURE);
         let asked = calls(&dir, "kata");
         assert!(asked.contains("--label nightly-missing"), "{asked}");
+        assert!(!asked.contains("--label nightly-drift"), "{asked}");
         assert!(!asked.contains("--label main-red"), "{asked}");
         assert!(!asked.contains("--label nightly-network"), "{asked}");
         assert!(!asked.lines().any(|c| c.starts_with("close ")), "{asked}");

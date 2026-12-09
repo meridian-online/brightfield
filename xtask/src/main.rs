@@ -61,7 +61,7 @@ usage:
   cargo xtask gate --prune       take each gate lane in turn and prune the workspace's own artifacts from its target directory, as every run does for its lane when it ends
   cargo xtask nightly --sha <sha> [--trial]
                                  run the full gate with the nightly-only steps on this tree, whose head is the 40-character <sha>,
-                                 and post the nightly-gate and nightly-network statuses; --trial raises and clears no Kata flag";
+                                 and post the nightly-gate, nightly-network and nightly-drift statuses; --trial raises and clears no Kata flag";
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq)]
