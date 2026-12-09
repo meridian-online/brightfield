@@ -2794,6 +2794,11 @@ pub struct ColumnList {
     /// The set row under the cursor on [`ListTab::Set`], as `(channel, index)`
     /// into that channel's rows.
     set_row: Option<(ShelfChannel, usize)>,
+    /// A row kept visible on [`ListTab::Set`] after a step or scheme pick put
+    /// it back to auto, so a second `h` or `l` acts on that row rather than
+    /// jumping to whichever row shifted into its slot
+    /// (`stepping_a_set_row_to_auto_keeps_it_under_the_cursor_until_moved`).
+    set_pinned: Option<(ShelfChannel, &'static str)>,
     /// The open field of a typed row, which has the keys while it is open.
     field: Option<RowField>,
     /// The channel that owns the row whose field is open.
@@ -2819,6 +2824,7 @@ impl ColumnList {
             settings: ChannelSettings::default(),
             row: None,
             set_row: None,
+            set_pinned: None,
             field: None,
             field_channel: None,
         };
@@ -2880,6 +2886,9 @@ impl ColumnList {
         if self.tab != ListTab::Columns && rows == 0 {
             self.tab = ListTab::Columns;
         }
+        if self.tab != ListTab::Set {
+            self.set_pinned = None;
+        }
         self.row = self.row.filter(|r| *r < rows);
         if self.tab == ListTab::Settings && self.row.is_none() {
             self.row = self.setting_order().first().copied();
@@ -2918,6 +2927,7 @@ impl ColumnList {
         self.querying = false;
         self.field = None;
         self.field_channel = None;
+        self.set_pinned = None;
         self.tab = ListTab::Settings;
         self.row = Some(at);
         self.scroll = true;
@@ -2996,12 +3006,15 @@ impl ColumnList {
 
     /// The set rows across the chart in the order [`ListTab::Set`] draws them:
     /// grouped under their channels with the open channel first and the others
-    /// in the band's order, narrowed by the query when one is typed.
+    /// in the band's order, narrowed by the query when one is typed. A row
+    /// pinned by a step to auto stays in place until the cursor moves off it.
     fn set_order(&self) -> Vec<(ShelfChannel, usize)> {
         let mut order = Vec::new();
         for channel in ChannelSettings::set_channels(self.channel) {
             let rows = self.settings.rows(channel);
-            let set_indices: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].set).collect();
+            let set_indices: Vec<usize> = (0..rows.len())
+                .filter(|&i| rows[i].set || self.set_pinned == Some((channel, rows[i].name)))
+                .collect();
             if self.query.is_empty() {
                 order.extend(set_indices.into_iter().map(|i| (channel, i)));
             } else {
@@ -3290,7 +3303,8 @@ impl ColumnList {
     }
 
     /// Move the set tab's cursor `by` rows through the set rows as drawn, and
-    /// stop at the ends.
+    /// stop at the ends. Leaving a row pinned after a step to auto drops its
+    /// pin so it leaves the list cleanly.
     fn step_set(&mut self, by: isize) {
         let order = self.set_order();
         let Some(last) = order.len().checked_sub(1) else {
@@ -3304,7 +3318,14 @@ impl ColumnList {
             None => last,
             Some(i) => i.saturating_add_signed(by).min(last),
         };
-        self.set_row = Some(order[next]);
+        let target = order[next];
+        if self.set_row != Some(target) {
+            let (ch, i) = target;
+            if self.set_pinned != Some((ch, self.settings.rows(ch)[i].name)) {
+                self.set_pinned = None;
+            }
+        }
+        self.set_row = Some(target);
         self.scroll = true;
     }
 
@@ -3321,6 +3342,7 @@ impl ColumnList {
     /// query still typed), and a column that is not the held one is reported as
     /// a move, so the chart previews it again.
     fn turn(&mut self, out: &mut Vec<ListReport>) {
+        self.set_pinned = None;
         match self.tab {
             ListTab::Columns if self.has_settings() => {
                 self.tab = ListTab::Settings;
@@ -3355,6 +3377,7 @@ impl ColumnList {
                 return;
             }
             ListTab::Set => {
+                self.set_pinned = None;
                 self.set_row = self.set_order().first().copied();
                 self.scroll = true;
                 return;
@@ -3648,6 +3671,7 @@ impl ColumnList {
             Ok(Some(edit)) => {
                 self.field = None;
                 self.field_channel = None;
+                self.set_pinned = None;
                 out.push(ListReport::Set(edit));
             }
             Ok(None) => {
@@ -3729,6 +3753,9 @@ impl ColumnList {
         let (name, step) = (row.name, row.step_to(by));
         match step {
             Some(RowStep::Set(value)) => {
+                if self.tab == ListTab::Set {
+                    self.set_pinned = Some((channel, name));
+                }
                 out.push(ListReport::Set(RowEdit {
                     channel,
                     row: name,
@@ -3747,6 +3774,14 @@ impl ColumnList {
             .active_setting()
             .and_then(|(channel, row)| self.auto_edit_for(channel, row))
         {
+            if self.tab == ListTab::Set {
+                self.set_pinned = None;
+                // If the row was already pinned at auto (so the write is a
+                // no-op on the spec), drop it from the cursor right away.
+                if self.active_setting().is_some_and(|(_, r)| !r.set) {
+                    self.set_row = self.set_order().first().copied();
+                }
+            }
             out.push(ListReport::Set(edit));
         }
     }
@@ -3824,6 +3859,7 @@ impl ColumnList {
                 }
             }
             ListTab::Set => {
+                self.set_pinned = None;
                 if self.has_settings() {
                     self.set_row = self.set_order().first().copied();
                 } else {
@@ -4891,7 +4927,7 @@ impl ColumnList {
         let muted = chrome::colour(sem.text.muted);
         let set_count = self.settings.set_count();
         let dot = painter.layout_no_wrap(TAB_SEPARATOR.to_string(), ui_font(), muted);
-        let entries: [(ListTab, std::sync::Arc<egui::Galley>, egui::Color32); 3] =
+        let texts: [(ListTab, String, egui::Color32); 3] =
             [ListTab::Columns, ListTab::Settings, ListTab::Set].map(|tab| {
                 let open = tab == self.tab;
                 let ink = if open { primary } else { secondary };
@@ -4899,20 +4935,44 @@ impl ColumnList {
                     ListTab::Set => format!("{} {set_count}", tab.word()),
                     _ => tab.word().to_string(),
                 };
-                (tab, painter.layout_no_wrap(text, ui_font(), ink), ink)
+                (tab, text, ink)
             });
-        let words_width: f32 =
-            entries.iter().map(|(_, g, _)| g.size().x).sum::<f32>() + 2.0 * dot.size().x;
-        let avail = (strip.width() - 2.0 * spacing::SPACE_4).max(0.0);
-        let gap = if words_width + 4.0 * spacing::SPACE_3 <= avail {
-            spacing::SPACE_3
+        let full: Vec<_> = texts
+            .iter()
+            .map(|(_, text, ink)| painter.layout_no_wrap(text.clone(), ui_font(), *ink))
+            .collect();
+        let words_width: f32 = full.iter().map(|g| g.size().x).sum::<f32>() + 2.0 * dot.size().x;
+        let wide_avail = (strip.width() - 2.0 * spacing::SPACE_4).max(0.0);
+        let (inset, gap, galleys) = if words_width + 4.0 * spacing::SPACE_3 <= wide_avail {
+            (spacing::SPACE_4, spacing::SPACE_3, full)
+        } else if words_width + 4.0 * spacing::SPACE_1 <= wide_avail {
+            let gap = ((wide_avail - words_width) / 4.0).clamp(spacing::SPACE_1, spacing::SPACE_3);
+            (spacing::SPACE_4, gap, full)
         } else {
-            ((avail - words_width) / 4.0).clamp(spacing::SPACE_1, spacing::SPACE_3)
+            // At the narrowest rail width (160 pt) with a two-digit set count,
+            // tighten the side inset first so each word fits whole, and if
+            // still tight, elide the earlier words so the set count stays
+            // readable (`three_tab_strip_fits_at_narrow_rail_width`).
+            let tight_inset = spacing::SPACE_2;
+            let tight_avail = (strip.width() - 2.0 * tight_inset).max(0.0);
+            let gap = ((tight_avail - words_width) / 4.0).clamp(spacing::SPACE_1, spacing::SPACE_3);
+            if words_width + 4.0 * gap <= tight_avail {
+                (tight_inset, gap, full)
+            } else {
+                let fixed = full[2].size().x + 2.0 * dot.size().x + 4.0 * spacing::SPACE_1;
+                let share = ((tight_avail - fixed) / 2.0).max(0.0);
+                let fitted = vec![
+                    text_ink::fit(&painter, &texts[0].1, ui_font(), share, texts[0].2),
+                    text_ink::fit(&painter, &texts[1].1, ui_font(), share, texts[1].2),
+                    full[2].clone(),
+                ];
+                (tight_inset, spacing::SPACE_1, fitted)
+            }
         };
         let clipped = painter.with_clip_rect(strip);
-        let mut x = strip.left() + spacing::SPACE_4;
-        let mut tabs = Vec::with_capacity(entries.len());
-        for (n, (tab, galley, ink)) in entries.into_iter().enumerate() {
+        let mut x = strip.left() + inset;
+        let mut tabs = Vec::with_capacity(texts.len());
+        for (n, ((tab, _, ink), galley)) in texts.into_iter().zip(galleys).enumerate() {
             if n > 0 {
                 x += gap;
                 let at = egui::pos2(x, strip.center().y - dot.size().y / 2.0);
@@ -5571,6 +5631,10 @@ impl ColumnList {
         if let Some((ch, i)) = clicked.or(pointed) {
             if is_set_tab {
                 if self.set_row != Some((ch, i)) {
+                    let row_name = self.settings.rows(ch)[i].name;
+                    if self.set_pinned != Some((ch, row_name)) {
+                        self.set_pinned = None;
+                    }
                     self.set_row = Some((ch, i));
                     self.scroll = true;
                 }
@@ -5583,11 +5647,18 @@ impl ColumnList {
         if let Some(edit) =
             reset.and_then(|(ch, i)| self.auto_edit_for(ch, &self.settings.rows(ch)[i]))
         {
+            if is_set_tab {
+                self.set_pinned = None;
+            }
             reports.push(ListReport::Set(edit));
         } else if let Some((ch, i, word)) = picked {
+            let row_name = self.settings.rows(ch)[i].name;
+            if is_set_tab {
+                self.set_pinned = Some((ch, row_name));
+            }
             reports.push(ListReport::Set(RowEdit {
                 channel: ch,
-                row: self.settings.rows(ch)[i].name,
+                row: row_name,
                 // The pair is brightfield's own, which `⌫` also goes back to.
                 value: if word == OWN_PAIR {
                     SettingValue::Auto
@@ -5598,11 +5669,17 @@ impl ColumnList {
         } else if let Some((ch, i, by)) = stepped {
             let row = &self.settings.rows(ch)[i];
             match row.step_to(by) {
-                Some(RowStep::Set(value)) => reports.push(ListReport::Set(RowEdit {
-                    channel: ch,
-                    row: row.name,
-                    value,
-                })),
+                Some(RowStep::Set(value)) => {
+                    let row_name = row.name;
+                    if is_set_tab {
+                        self.set_pinned = Some((ch, row_name));
+                    }
+                    reports.push(ListReport::Set(RowEdit {
+                        channel: ch,
+                        row: row_name,
+                        value,
+                    }));
+                }
                 Some(RowStep::Field) => self.open_field(),
                 None => {}
             }
@@ -5652,7 +5729,7 @@ impl ColumnList {
         } else if self.tab == ListTab::Settings {
             &SETTINGS_HINTS
         } else if self.tab == ListTab::Set {
-            if self.settings.set_count() > 0 {
+            if self.settings.set_count() > 0 || self.set_pinned.is_some() {
                 &SET_HINTS
             } else {
                 &SET_EMPTY_HINTS

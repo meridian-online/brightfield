@@ -565,17 +565,132 @@ colorReverse: true
     );
 }
 
+/// **Stepping a set row back to auto keeps that row under the cursor until the
+/// cursor moves, so a second `h` or `l` does not edit whichever row shifted
+/// into its slot.**
+#[test]
+fn stepping_a_set_row_to_auto_keeps_it_under_the_cursor_until_moved() {
+    let stage = Stage::new(Mode::Light);
+    let diverging_rdbu = "\
+colorScale: diverging
+colorScheme: rdbu
+xScale: log
+";
+    let diverging_auto_scheme = "\
+colorScale: diverging
+xScale: log
+";
+    let mut list = list_with(ShelfChannel::Colour, diverging_rdbu);
+    list.feed_events(&tab());
+    list.feed_events(&tab());
+    assert_eq!(list.tab(), ListTab::Set);
+    // Colour's scheme (rdbu) is first, followed by colour's scale and x's scale.
+    assert_eq!(
+        (
+            list.setting_cursor_channel(),
+            list.setting_cursor().map(|r| r.name)
+        ),
+        (Some(ShelfChannel::Colour), Some(SCHEME_ROW))
+    );
+
+    // Step scheme left to auto (brightfield's diverging pair).
+    let reports = list.feed_events(&typed(egui::Key::H, "h"));
+    assert_eq!(
+        reports,
+        [ListReport::Set(RowEdit {
+            channel: ShelfChannel::Colour,
+            row: SCHEME_ROW,
+            value: SettingValue::Auto,
+        })]
+    );
+    // Rebind settings after the write: scheme is now auto, while scale and x's scale remain set.
+    list.set_settings(settings_of(diverging_auto_scheme));
+    assert_eq!(
+        (
+            list.setting_cursor_channel(),
+            list.setting_cursor().map(|r| r.name)
+        ),
+        (Some(ShelfChannel::Colour), Some(SCHEME_ROW)),
+        "cursor stays on colour's scheme row instead of jumping to the row below"
+    );
+    let pinned_frame = stage.draw(&mut list);
+    let strip = pinned_frame.drawn.tabs.as_ref().expect("strip drew");
+    assert_eq!(
+        texts_in(&pinned_frame, strip.rect),
+        ["columns", "\u{b7}", "settings", "\u{b7}", "set 2"],
+        "tab strip count reflects only the two rows still set"
+    );
+
+    // A second `h` acts on the already-auto scheme row (a no-op), never on another row.
+    assert!(
+        list.feed_events(&typed(egui::Key::H, "h")).is_empty(),
+        "second h must not step another row"
+    );
+    // Stepping right steps the same scheme row back to rdbu.
+    assert_eq!(
+        list.feed_events(&typed(egui::Key::L, "l")),
+        [ListReport::Set(RowEdit {
+            channel: ShelfChannel::Colour,
+            row: SCHEME_ROW,
+            value: SettingValue::Word("rdbu".to_string()),
+        })]
+    );
+
+    // Moving the cursor off the pinned auto row drops it from the set tab.
+    list.feed_events(&typed(egui::Key::J, "j"));
+    assert_eq!(
+        (
+            list.setting_cursor_channel(),
+            list.setting_cursor().map(|r| r.name)
+        ),
+        (Some(ShelfChannel::Colour), Some(SCALE_ROW))
+    );
+    let after_move = stage.draw(&mut list);
+    assert_eq!(
+        after_move
+            .drawn
+            .settings
+            .iter()
+            .map(|r| (r.channel, r.name))
+            .collect::<Vec<_>>(),
+        [
+            (ShelfChannel::Colour, SCALE_ROW),
+            (ShelfChannel::X, SCALE_ROW)
+        ],
+        "pinned auto scheme row leaves the list once the cursor moves off it"
+    );
+}
+
 /// **At the narrowest Outline rail width (160 pt), the three-tab strip stays
-/// bounded within its strip rectangle.**
+/// bounded within its strip rectangle, including with a two-digit set count.**
 #[test]
 fn three_tab_strip_fits_at_narrow_rail_width() {
     let stage = Stage::with_width(Mode::Light, 160.0);
-    let mut list = list_with(ShelfChannel::X, "xLabel: People\nyScale: log\n");
+    // 11 set rows across x (5), y (4), and colour (2).
+    let eleven_set = "\
+xLabel: People
+xScale: log
+xTicks: 4
+xGrid: false
+xReverse: true
+yLabel: Height
+yScale: symlog
+yTicks: 6
+yGrid: false
+colorScheme: turbo
+colorReverse: true
+";
+    let mut list = list_with(ShelfChannel::X, eleven_set);
     list.feed_events(&tab());
     list.feed_events(&tab());
     let frame = stage.draw(&mut list);
     let strip = frame.drawn.tabs.as_ref().expect("strip drew");
     assert_eq!(strip.tabs.len(), 3);
+    assert_eq!(
+        texts_in(&frame, strip.tabs[2].word),
+        ["set 11"],
+        "two-digit set count stays intact at 160 pt"
+    );
     assert!(
         strip.tabs.last().expect("third tab").word.right() <= strip.rect.right() + 0.5,
         "third tab overflows narrow 160 pt rail: word={:?} strip={:?}",
