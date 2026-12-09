@@ -54,6 +54,15 @@
 //! the list, and the band returns `false` for them, as
 //! `a_key_with_a_modifier_and_the_lists_keys_are_not_the_bands` holds.
 //!
+//! # A value brightfield cannot draw
+//!
+//! A row the file sets to a value brightfield cannot draw, or that does not
+//! apply to the axis as it is drawn, carries the warning triangle in the dot's
+//! place, and so does its channel's cell. `yScale: sqrt` reads `sqrt` in full
+//! ink, set, and the foot says the axis draws linear; `yZero: true` on a log axis
+//! stays muted with its reason and takes the triangle too. Putting the value or
+//! the scale back takes both marks away ([`SettingRow::warns`]).
+//!
 //! # Colour's settings
 //!
 //! Colour's head rows are scheme, scale, legend and reverse; domain, pivot and
@@ -106,11 +115,11 @@ use brightfield_render::scene::{
 use brightfield_spec::ast::{Mark, PlotNode, Spec, SpecValue, ValueOrParamRef};
 use brightfield_spec::edit::colour_legend_placement;
 use brightfield_spec::layout::{
-    colour_domain, read_tick_format, resolve_axis_ends, resolve_axis_reverse, resolve_axis_titles,
-    resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
+    colour_domain, read_plot_scales_in, read_tick_format, resolve_axis_ends, resolve_axis_reverse,
+    resolve_axis_titles, resolve_colour_pivot, resolve_colour_range, resolve_colour_reverse,
     resolve_colour_scale_diverging, resolve_colour_scale_quantize, resolve_colour_scheme_name,
-    resolve_colour_steps, resolve_grid_lines, resolve_plot_scales_in, resolve_tick_counts,
-    tick_count_target, AxisTitle, ColourDomain, ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS,
+    resolve_colour_steps, resolve_grid_lines, resolve_tick_counts, tick_count_target, AxisTitle,
+    ColourDomain, ScaleReading, ScaleType, TickFormatReading, DEFAULT_COLOUR_STEPS,
     DEFAULT_TICK_COUNT, MAX_COLOUR_STEPS, MAX_TICK_COUNT,
 };
 use brightfield_spec::layout::{read_domains_in, DomainReading};
@@ -275,6 +284,9 @@ pub struct BandDrawn {
     pub cells: [egui::Rect; 4],
     /// The cell a click landed on this frame, which is also the cell now open.
     pub clicked: Option<ShelfChannel>,
+    /// Where each cell drew the warning triangle, in [`ShelfChannel::ALL`]
+    /// order: on a cell one of whose rows warns, where its word leaves the room.
+    pub warnings: [Option<egui::Rect>; 4],
 }
 
 /// The band's state: what the plot's mark takes, which cell is open and which
@@ -450,6 +462,7 @@ impl ShelfBand {
         let word = channel.word();
         let rows = self.settings.rows(channel);
         let set = rows.iter().any(|row| row.set);
+        let warns = rows.iter().any(SettingRow::warns);
         let scale = rows
             .iter()
             .find(|row| row.name == SCALE_ROW && row.value != ScaleType::Linear.wire_name())
@@ -462,6 +475,7 @@ impl ShelfBand {
                     previewed: true,
                     empty: false,
                     set,
+                    warns,
                     scale,
                 };
             }
@@ -473,6 +487,7 @@ impl ShelfBand {
             previewed: false,
             empty,
             set,
+            warns,
             scale,
         }
     }
@@ -504,6 +519,7 @@ impl ShelfBand {
         painter.rect_filled(band, 0.0, chrome::colour(sem.surfaces.header));
 
         let mut clicked = None;
+        let mut warnings = [None; 4];
         for channel in ShelfChannel::ALL {
             let cell = cells[channel.index()];
             let response = ui.interact(
@@ -539,7 +555,7 @@ impl ShelfBand {
                     egui::Stroke::new(1.0, chrome::colour(sem.borders.subtle)),
                 );
             }
-            paint_words(ui, &painter, cell, channel, &words, mode);
+            warnings[channel.index()] = paint_words(ui, &painter, cell, channel, &words, mode);
         }
 
         // The hairline under the band, and over it the bar of the open cell, so
@@ -567,6 +583,7 @@ impl ShelfBand {
             rect: band,
             cells,
             clicked,
+            warnings,
         }
     }
 }
@@ -580,6 +597,9 @@ struct CellWords {
     /// Whether any of the channel's settings rows is the analyst's, which the
     /// cell marks with a dot after its word.
     set: bool,
+    /// Whether any of the channel's settings rows warns, which the cell marks
+    /// with the warning triangle in the dot's place.
+    warns: bool,
     /// The scale's name, where the channel's scale is not linear, which the cell
     /// reads after its word.
     scale: Option<String>,
@@ -588,7 +608,8 @@ struct CellWords {
 /// Paint one cell's contents: the keycap, the channel's word over the column's
 /// or mark's name, the chevron on the word's line and, where it fits, *preview*. The word
 /// reads `x · log` while the scale is not linear, and a dot follows it while a
-/// value of the channel is set.
+/// value of the channel is set, or the warning triangle while one of its rows
+/// warns. Answers where the triangle was drawn.
 fn paint_words(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -596,7 +617,7 @@ fn paint_words(
     channel: ShelfChannel,
     words: &CellWords,
     mode: Mode,
-) {
+) -> Option<egui::Rect> {
     let sem = semantic(mode.is_dark());
     let muted = chrome::colour(sem.text.muted);
     let value_ink = chrome::colour(if words.empty {
@@ -651,9 +672,22 @@ fn paint_words(
     let word_width = word.size().x;
     painter.galley(egui::pos2(text_left, block_top), word, muted);
 
-    // The dot of a value set, where the word leaves the room for it.
+    // The dot of a value set, or the warning triangle of a row that warns, where
+    // the word leaves the room for it.
     let mut label_used = text_left + word_width;
-    if words.set {
+    let mut warning = None;
+    if words.warns {
+        let left = label_used + spacing::SPACE_3;
+        if left + WARNING_BOX <= label_right {
+            let at = egui::Rect::from_min_size(
+                egui::pos2(left, label_cy - WARNING_BOX / 2.0),
+                egui::Vec2::splat(WARNING_BOX),
+            );
+            icons::ALERT_TRIANGLE.paint(painter, at, warning_ink());
+            label_used = at.right();
+            warning = Some(at);
+        }
+    } else if words.set {
         let centre = label_used + spacing::SPACE_3 + MARKER_RADIUS;
         if centre + MARKER_RADIUS <= label_right {
             let dot = chrome::colour(sem.text.primary);
@@ -679,6 +713,7 @@ fn paint_words(
         value,
         value_ink,
     );
+    warning
 }
 
 /// The key a cell prints: the registry's binding, in its Shelf context, for the
@@ -1569,6 +1604,15 @@ pub enum RowStep {
 }
 
 impl SettingRow {
+    /// Whether the row carries the warning mark, and its channel's cell with it:
+    /// the file sets a value brightfield cannot draw, or sets one that does not
+    /// apply to the axis as it is drawn, such as `yZero: true` on a log axis.
+    /// Putting the value or the scale back takes the mark away.
+    #[must_use]
+    pub fn warns(&self) -> bool {
+        self.drawn_instead.is_some() || (self.set && self.reason.is_some())
+    }
+
     /// Whether `h` and `l` step this row's value: a scale, a format or a switch
     /// that applies to the axis. The ticks and the title take typed text, which
     /// `Enter` opens a field for ([`RowField`]), and so does the format, behind its
@@ -1582,7 +1626,9 @@ impl SettingRow {
                 SCALE_ROW if self.colour.is_some() => {
                     COLOUR_SCALE_STEPS.contains(&self.value.as_str())
                 }
-                SCALE_ROW => SCALE_STEPS.contains(&self.value.as_str()),
+                SCALE_ROW => {
+                    SCALE_STEPS.contains(&self.value.as_str()) || self.drawn_instead.is_some()
+                }
                 FORMAT_ROW | GRID_ROW | ZERO_ROW | REVERSE_ROW | SCHEME_ROW | LEGEND_ROW => true,
                 DOMAIN_ROW => matches!(self.value.as_str(), AUTO | FIXED_DOMAIN),
                 _ => false,
@@ -1670,6 +1716,11 @@ impl SettingRow {
                 },
                 _ => ColourScaleWrite::Linear,
             }));
+        }
+        if self.name == SCALE_ROW && self.drawn_instead.is_some() {
+            // A name this build cannot draw stands before the first step: `l`
+            // reaches linear, and `h` has nowhere to go.
+            return (by > 0).then(|| SettingValue::Word(SCALE_STEPS[0].to_string()));
         }
         if self.name == SCALE_ROW {
             let at = SCALE_STEPS.iter().position(|w| *w == self.value)?;
@@ -1795,6 +1846,12 @@ pub struct SettingRow {
     /// What colour's scale, pivot and steps rows carry, which the rows
     /// of the axes leave `None`.
     pub colour: Option<ColourScaleFacts>,
+    /// What the chart draws in place of the value the row reads, where the
+    /// value is one the file sets and brightfield cannot draw: `yScale: sqrt`
+    /// reads `sqrt` and draws `linear`. The row and its cell carry the warning
+    /// mark, and the foot says what is drawn instead. `None` where the chart
+    /// draws what the row reads.
+    pub drawn_instead: Option<&'static str>,
 }
 
 /// What only colour's scale, pivot and steps rows know.
@@ -1877,8 +1934,9 @@ impl ChannelSettings {
     ///
     /// Each value is the resolved one: the title is the resolver's
     /// override, suppression or derivation, the scale is the type the plot
-    /// resolves to (so a name this build cannot draw reads as the linear it is
-    /// drawn as), and the format is the one the judge reads.
+    /// resolves to (and a name this build cannot draw reads as the file writes
+    /// it, with the linear it is drawn as in [`SettingRow::drawn_instead`]), and
+    /// the format is the one the judge reads.
     ///
     /// **No scale has been drawn here, so no judge speaks**: a by-name row
     /// carries no reason, and an axis of names or dates reads the type the plot
@@ -1946,14 +2004,14 @@ impl ChannelSettings {
         moments: Option<&ColumnMoments>,
     ) -> Self {
         let titles = resolve_axis_titles(plot);
-        let scales = resolve_plot_scales_in(plot, &spec.params);
+        let scales = read_plot_scales_in(plot, &spec.params);
         let domains = read_domains_in(plot, &spec.params);
         Self {
             x: axis_rows(
                 plot,
                 ShelfChannel::X,
                 &titles.x,
-                scales.x,
+                &scales.x,
                 &channels.x,
                 drawn,
                 &domains.x,
@@ -1962,7 +2020,7 @@ impl ChannelSettings {
                 plot,
                 ShelfChannel::Y,
                 &titles.y,
-                scales.y,
+                &scales.y,
                 &channels.y,
                 drawn,
                 &domains.y,
@@ -2054,6 +2112,7 @@ fn colour_rows(
         format: None,
         range: None,
         colour: None,
+        drawn_instead: None,
     };
     // A plot with nothing on colour has no scale, domain, pivot or steps to set:
     // those rows are muted with the reason, before any other they would give.
@@ -2276,7 +2335,7 @@ fn axis_rows(
     plot: &PlotNode,
     axis: ShelfChannel,
     title: &AxisTitle,
-    scale: ScaleType,
+    reading: &ScaleReading,
     binding: &Binding,
     drawn: &ScaleSet,
     domain: &DomainReading,
@@ -2321,10 +2380,12 @@ fn axis_rows(
         format: None,
         range: None,
         colour: None,
+        drawn_instead: None,
     };
     // The scale the chart draws: band for names and time for dates, which are
     // brightfield's own choice and so leave the row unset, and otherwise the
     // type the plot resolves to.
+    let scale = reading.scale();
     let channel = if axis == ShelfChannel::X {
         Channel::X
     } else {
@@ -2392,13 +2453,29 @@ fn axis_rows(
             SettingKind::Typed,
             TITLE_SAYS,
         ),
-        row(
-            SCALE_ROW,
-            scale_value.to_string(),
-            scale != ScaleType::Linear,
-            SettingKind::Enumerated,
-            scale_says,
-        ),
+        // A name the file sets and this build cannot draw reads as the file
+        // writes it, set, with the linear it is drawn as said beside it. An axis
+        // of names or dates draws its own scale whatever the file names, as it
+        // does for log, so the row reads that scale.
+        match reading.undrawn() {
+            Some(name) if scale_value == scale.wire_name() => SettingRow {
+                drawn_instead: Some(scale_value),
+                ..row(
+                    SCALE_ROW,
+                    name.to_string(),
+                    true,
+                    SettingKind::Enumerated,
+                    scale_says,
+                )
+            },
+            _ => row(
+                SCALE_ROW,
+                scale_value.to_string(),
+                scale != ScaleType::Linear,
+                SettingKind::Enumerated,
+                scale_says,
+            ),
+        },
         range_row,
         SettingRow {
             format: format_key.map(|key| FormatFacts {
@@ -2485,6 +2562,7 @@ fn by_name_rows(plot: &PlotNode, axis: ShelfChannel, drawn: &ScaleSet) -> [Setti
         format: None,
         range: None,
         colour: None,
+        drawn_instead: None,
     };
     let grid_key = if x { "xGrid" } else { "yGrid" };
     let grid_from = (!plot.attributes.contains_key(grid_key)
@@ -3917,8 +3995,11 @@ pub struct SettingRowDrawn {
     /// Where the value's ink was laid out.
     pub value_rect: egui::Rect,
     /// The marker at the trailing end: a hollow ring while the value is
-    /// brightfield's own, a filled dot while it is the analyst's.
+    /// brightfield's own, a filled dot while it is the analyst's, and the
+    /// warning triangle while the row warns ([`SettingRow::warns`]).
     pub marker: egui::Rect,
+    /// Whether the marker drawn is the warning triangle.
+    pub warns: bool,
     /// Where the word *auto* was laid out, on a row whose value is
     /// brightfield's own.
     pub auto_rect: Option<egui::Rect>,
@@ -4149,6 +4230,15 @@ const MARKER_RADIUS: f32 = 3.0;
 
 /// The width and height of the box the marker sits in.
 const MARKER_BOX: f32 = 2.0 * MARKER_RADIUS;
+
+/// The side of the box the warning triangle sits in, on a row or a cell that
+/// warns.
+const WARNING_BOX: f32 = control::ICON_XS;
+
+/// The ink of the warning triangle: the design system's warning status.
+fn warning_ink() -> egui::Color32 {
+    chrome::colour(meridian_design::viz::STATUS.warning)
+}
 
 /// The height of the bar under the open tab.
 const TAB_BAR: f32 = 2.0;
@@ -4877,11 +4967,16 @@ impl ColumnList {
             );
 
             // The marker at the trailing end. A row that does not apply is in
-            // muted ink throughout, set or not, and says so by its reason.
+            // muted ink throughout, set or not, and says so by its reason. A row
+            // that warns takes the warning triangle in the dot's place.
             let applies = row.reason.is_none();
-            let centre = egui::pos2(content.right() - MARKER_RADIUS, line.center().y);
-            let marker = egui::Rect::from_center_size(centre, egui::Vec2::splat(MARKER_BOX));
-            if row.set {
+            let warns = row.warns();
+            let box_side = if warns { WARNING_BOX } else { MARKER_BOX };
+            let centre = egui::pos2(content.right() - box_side / 2.0, line.center().y);
+            let marker = egui::Rect::from_center_size(centre, egui::Vec2::splat(box_side));
+            if warns {
+                icons::ALERT_TRIANGLE.paint(&painter, marker, warning_ink());
+            } else if row.set {
                 painter.circle_filled(centre, MARKER_RADIUS, if applies { primary } else { muted });
             } else {
                 painter.circle_stroke(
@@ -5183,6 +5278,7 @@ impl ColumnList {
                 name_rect,
                 value_rect,
                 marker,
+                warns,
                 auto_rect,
                 reason_rect,
                 field: field_rect,
@@ -5381,11 +5477,18 @@ fn sentence_case(reason: &str) -> String {
     format!("{}{}.", first.unwrap_or_default(), chars.as_str())
 }
 
-/// What the foot reads under the cursor's row: the reason the row does not
-/// apply where it carries one, else what the row does, with the key it is read
+/// What the foot reads under the cursor's row: what the chart draws in place
+/// of a value it cannot draw, the reason the row does not apply where it
+/// carries one, else what the row does, with the key it is read
 /// from where that is not the axis's own.
 #[must_use]
 pub fn foot_sentence(row: &SettingRow) -> String {
+    if let Some(drawn) = row.drawn_instead {
+        return format!(
+            "The file sets {}, which brightfield cannot draw, so the axis draws {drawn}. {}",
+            row.value, row.says
+        );
+    }
     if let Some(reason) = &row.reason {
         return sentence_case(reason);
     }

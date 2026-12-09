@@ -31,9 +31,9 @@ use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_render::scene::{axis_ends_apply, axis_keys_apply, axis_reverse_applies};
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::shelf::{
-    Binding, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListDrawn, ListTab,
-    SettingRow, ShelfChannels, AUTO, FORMAT_ROW, GRID_ROW, OFF, ON, RANGE_ROW, REVERSE_ROW,
-    SCALE_ROW, TICKS_ROW, TITLE_ROW, ZERO_ROW,
+    foot_sentence, Binding, ChannelSettings, ColumnList, ColumnListRequest, ListColumn, ListDrawn,
+    ListTab, SettingRow, SettingValue, ShelfChannels, AUTO, FORMAT_ROW, GRID_ROW, OFF, ON,
+    RANGE_ROW, REVERSE_ROW, SCALE_ROW, TICKS_ROW, TITLE_ROW, ZERO_ROW,
 };
 use brightfield_shell::text_ink::{self, DrawnText};
 use brightfield_spec::edit::plot_at_path;
@@ -629,23 +629,28 @@ fn a_typed_row_that_does_not_apply_is_listed_muted_with_its_reason() {
 }
 
 /// **A value the plot sets on an axis it does not apply to is the analyst's
-/// still, and is drawn muted with its reason**: `xZero: true` on a log axis keeps
-/// its dot, in muted ink, and says why it does nothing.
+/// still, and is drawn muted with its reason and the warning triangle**:
+/// `xZero: true` on a log axis keeps its value, says why it does nothing, and
+/// warns in the dot's place.
 #[test]
-fn a_set_value_on_an_axis_it_does_not_apply_to_keeps_its_dot_and_says_why() {
+fn a_set_value_on_an_axis_it_does_not_apply_to_warns_and_says_why() {
     let stage = Stage::new(Mode::Light);
     let drawn = drawn_with(&log());
     let row = row_of("xZero: true", &drawn, ShelfChannel::X, ZERO_ROW);
-    assert!(row.set && row.reason.is_some());
+    assert!(row.set && row.reason.is_some() && row.warns());
 
     let mut list = list_with(ShelfChannel::X, "xZero: true", &drawn);
     let frame = stage.found(&mut list, "zero");
     let row = &frame.drawn.settings[0];
     assert!(row.auto_rect.is_none());
     assert!(row.reason_rect.is_some());
-    let (filled, ink) = marker_filled(&frame, row.marker).expect("a marker");
-    assert!(filled, "the value is the analyst's, so the marker is a dot");
-    assert_eq!(ink, stage.muted(), "and a dot in muted ink");
+    assert!(row.warns, "the marker is the warning triangle");
+    assert_eq!(
+        marker_filled(&frame, row.marker),
+        None,
+        "and no dot is painted under it"
+    );
+    assert_eq!(ink_at(&frame, row.value_rect), stage.muted());
     assert_eq!(texts_in(&frame, row.value_rect), [ON]);
 }
 
@@ -715,4 +720,139 @@ fn the_values_stand_in_one_column_whichever_rows_a_query_leaves() {
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() < 0.01
+}
+
+// ---------------------------------------------------------------------------
+// The warning mark: a value the file sets that brightfield cannot draw, or that
+// does not apply to the axis as it is drawn.
+// ---------------------------------------------------------------------------
+
+/// **A scale the file names and brightfield cannot draw reads as the file writes
+/// it, set, and warns; the foot says the axis draws linear.** `yScale: sqrt`
+/// reads `sqrt` and not the linear it is drawn as, so the row the analyst edits
+/// shows the file asked for more. `l` steps it to linear, which writes the
+/// scale back and takes the warning away; `h` has nowhere to go. A scale
+/// brightfield draws does not warn.
+#[test]
+fn a_scale_brightfield_cannot_draw_reads_as_written_and_warns_with_a_foot_of_what_it_draws() {
+    for (attrs, channel) in [
+        ("yScale: sqrt", ShelfChannel::Y),
+        ("xScale: pow", ShelfChannel::X),
+    ] {
+        for drawn in [ScaleSet::new(), drawn_with(&linear())] {
+            let row = row_of(attrs, &drawn, channel, SCALE_ROW);
+            let word = attrs
+                .rsplit(' ')
+                .next()
+                .expect("the attribute names a word");
+            assert_eq!(row.value, word, "`{attrs}` reads the file's word");
+            assert!(row.set, "`{attrs}` is the file's own, so it is set");
+            assert_eq!(row.drawn_instead, Some("linear"), "`{attrs}` draws linear");
+            assert!(row.warns(), "`{attrs}` warns");
+            assert!(
+                row.reason.is_none(),
+                "`{attrs}` applies, so it is in full ink"
+            );
+            let foot = foot_sentence(&row);
+            assert!(
+                foot.contains(word) && foot.contains("draws linear"),
+                "the foot names the word and what is drawn: {foot:?}"
+            );
+            assert!(row.steps(), "`{attrs}` steps, so it can be put back");
+            assert_eq!(
+                row.stepped(1),
+                Some(SettingValue::Word("linear".to_string())),
+                "`l` reaches linear"
+            );
+            assert_eq!(row.stepped(-1), None, "`h` has nowhere to go");
+        }
+    }
+    for attrs in ["", "yScale: linear", "yScale: log", "yScale: symlog"] {
+        let row = row_of(attrs, &ScaleSet::new(), ShelfChannel::Y, SCALE_ROW);
+        assert!(
+            !row.warns() && row.drawn_instead.is_none(),
+            "`{attrs}` is a scale brightfield draws, and does not warn"
+        );
+    }
+}
+
+/// **A set row that does not apply to the axis as it is drawn warns, and the
+/// same value on an axis it applies to does not.** `yZero: true` on a log axis
+/// is set and carries its reason, so it warns; on a linear axis it applies and
+/// does not. An unset row that does not apply carries its reason and no warning.
+#[test]
+fn a_set_row_that_does_not_apply_warns_and_the_scale_put_back_clears_it() {
+    let log_y = {
+        let mut set = drawn_with(&linear());
+        set.insert(Channel::Y, log());
+        set
+    };
+    let zero = row_of("yZero: true", &log_y, ShelfChannel::Y, ZERO_ROW);
+    assert!(
+        zero.set && zero.reason.is_some(),
+        "zero is set and does not apply"
+    );
+    assert!(zero.warns(), "`yZero: true` on a log axis warns");
+    let ticks = row_of("yTicks: 8", &log_y, ShelfChannel::Y, TICKS_ROW);
+    assert!(ticks.warns(), "`yTicks: 8` on a log axis warns");
+
+    let back = row_of(
+        "yZero: true",
+        &drawn_with(&linear()),
+        ShelfChannel::Y,
+        ZERO_ROW,
+    );
+    assert!(
+        back.set && !back.warns(),
+        "on a linear axis zero applies and does not warn"
+    );
+    let unset = row_of("", &log_y, ShelfChannel::Y, ZERO_ROW);
+    assert!(
+        unset.reason.is_some() && !unset.warns(),
+        "an unset row that does not apply does not warn"
+    );
+}
+
+/// **A row that warns draws the warning triangle in the dot's place**, and its
+/// value in full ink where it applies; a set row that applies keeps its dot.
+/// The muted row that does not apply is held by
+/// `a_set_value_on_an_axis_it_does_not_apply_to_warns_and_says_why`.
+#[test]
+fn a_row_that_warns_draws_the_triangle_and_no_dot() {
+    let stage = Stage::new(Mode::Light);
+    let mut list = list_with(ShelfChannel::Y, "yScale: sqrt", &drawn_with(&linear()));
+    let frame = stage.rest(&mut list);
+    let scale = frame
+        .drawn
+        .settings
+        .iter()
+        .find(|r| r.name == SCALE_ROW)
+        .expect("the scale row is drawn");
+    assert!(scale.warns, "the scale row drew the warning mark");
+    assert_eq!(
+        marker_filled(&frame, scale.marker),
+        None,
+        "no dot or ring is painted where the triangle stands"
+    );
+    assert_eq!(
+        ink_at(&frame, scale.value_rect),
+        stage.primary(),
+        "the file's word is in full ink"
+    );
+    assert_eq!(texts_in(&frame, scale.value_rect), vec!["sqrt"]);
+
+    let mut list = list_with(ShelfChannel::Y, "yZero: true", &drawn_with(&linear()));
+    let frame = stage.found(&mut list, "zero");
+    let zero = frame
+        .drawn
+        .settings
+        .iter()
+        .find(|r| r.name == ZERO_ROW)
+        .expect("the zero row is found");
+    assert!(!zero.warns, "zero on a linear axis applies");
+    assert_eq!(
+        marker_filled(&frame, zero.marker),
+        Some((true, stage.primary())),
+        "and keeps its dot"
+    );
 }
