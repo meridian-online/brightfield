@@ -4,7 +4,7 @@
 //!
 //! arc records them in the run record (`contract_version` `b5/1`): a check
 //! step's entry carries a [`CheckSection`], and a measure step's entry, like
-//! a table-producing step's, carries a [`MeasureSection`]. A check or
+//! a table-producing step's, carries a [`MeasureSection`](crate::contract::MeasureSection). A check or
 //! measure step makes no table, so the window finds the table it is about
 //! through the step's reads ([`StepView::reads`]) and draws it beside the
 //! step that made that table.
