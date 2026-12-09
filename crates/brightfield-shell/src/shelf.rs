@@ -2951,11 +2951,42 @@ impl ColumnList {
         }
     }
 
-    /// The channels the plot now binds, as [`Self::rebind`] takes them, with
-    /// the cursor left where it is: what a keep landing under a preview the
-    /// cursor asked for leaves, since moving the cursor would undo the move.
-    pub fn rehold(&mut self, channels: ShelfChannels) {
+    /// The channels the plot now binds after a keep landed late, and the
+    /// settings and marks read from them, as [`Self::rebind`],
+    /// [`Self::set_settings`] and [`Self::set_marks`] take them. A cursor
+    /// resting on the row the list held, with nothing typed, goes to the row
+    /// it holds now, as [`Self::rebind`] puts it; one the reader moved off it
+    /// stays where it is, on the mark cell on the same mark kind, since moving
+    /// it would undo the move.
+    pub fn rehold(
+        &mut self,
+        channels: ShelfChannels,
+        settings: Option<ChannelSettings>,
+        marks: Option<Vec<ListMark>>,
+    ) {
+        let on_held = self.query.is_empty() && self.cursor == self.held();
+        let cursor = self.cursor;
+        let mark = self
+            .is_marks()
+            .then(|| self.cursor.and_then(|i| self.marks.get(i)).map(|m| m.kind))
+            .flatten();
         self.channels = channels;
+        if let Some(settings) = settings {
+            self.set_settings(settings);
+        }
+        if let Some(marks) = marks {
+            self.set_marks(marks);
+        }
+        if on_held {
+            self.cursor = self.held();
+            self.scroll = true;
+        } else if self.is_marks() {
+            self.cursor = mark
+                .and_then(|k| self.marks.iter().position(|m| m.kind == k))
+                .or(self.cursor);
+        } else {
+            self.cursor = cursor;
+        }
     }
 
     /// The column (or mark, on the mark cell) under the cursor.

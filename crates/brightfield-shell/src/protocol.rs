@@ -4129,11 +4129,18 @@ impl ProtocolModel {
         }
     }
 
-    /// Hand the open list the channels the plot binds without moving its
-    /// cursor ([`ColumnList::rehold`]). Nothing when no list is open.
-    pub fn rehold_column_list(&mut self, channels: ShelfChannels) {
+    /// Hand the open list the channels the plot binds after a keep landed
+    /// late, and the settings and marks read from them, moving its cursor only
+    /// if it rested on the row held ([`ColumnList::rehold`]). Nothing when no
+    /// list is open.
+    pub fn rehold_column_list(
+        &mut self,
+        channels: ShelfChannels,
+        settings: Option<ChannelSettings>,
+        marks: Option<Vec<ListMark>>,
+    ) {
         if let Some(list) = self.column_list.as_mut() {
-            list.rehold(channels);
+            list.rehold(channels, settings, marks);
         }
     }
 

@@ -13187,42 +13187,31 @@ impl MeridianApp {
     }
 
     /// Rebind the shelf to a keep that landed after its page loaded on a
-    /// worker. With a preview asked for over it the list's cursor is where the
-    /// reader moved it, so the list takes the channels, settings and marks and
-    /// its cursor stays; otherwise the cursor goes to the column kept.
+    /// worker. The band and an open list take the channels, settings and marks
+    /// of the page kept, which a preview asked for over the keep may have
+    /// replaced on screen. The list's cursor goes to the column kept if it
+    /// rested on the column held before; one the reader moved stays.
     fn rebind_shelf_after_keep(&mut self) {
-        let previewing =
-            self.charts.doc.shelf_preview_asked().is_some() || self.charts.doc.shelf_page_loading();
-        if !previewing {
-            self.rebind_shelf();
+        let Some((live, composed)) = self.charts.doc.shelf_kept_page() else {
             return;
-        }
-        let Some(channels) = hero_shelf_channels(&self.charts.doc) else {
+        };
+        let Some(channels) = page_shelf_channels(live, composed) else {
             return;
+        };
+        let (settings, marks) = {
+            let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+            (
+                page_axis_settings(&self.charts.doc, live, composed, &channels, table),
+                page_offered_marks(live, composed, table),
+            )
         };
         if let Some(band) = self.charts.shelf.band.as_mut() {
             band.set_channels(channels.clone());
         }
-        self.set_shelf_list_rows(&channels);
-        self.protocol.doc.model.rehold_column_list(channels);
-    }
-
-    /// Hand an open list the settings and marks the page drawn reads for
-    /// `channels`.
-    fn set_shelf_list_rows(&mut self, channels: &ShelfChannels) {
-        let (settings, marks) = {
-            let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
-            (
-                hero_axis_settings(&self.charts.doc, channels, table),
-                hero_offered_marks(&self.charts.doc, table),
-            )
-        };
-        if let Some(settings) = settings {
-            self.protocol.doc.model.set_column_list_settings(settings);
-        }
-        if let Some(marks) = marks {
-            self.protocol.doc.model.set_column_list_marks(marks);
-        }
+        self.protocol
+            .doc
+            .model
+            .rehold_column_list(channels, settings, marks);
     }
 
     /// Set the shelf band's cells, and an open list's cursor, to the channels
@@ -13235,7 +13224,19 @@ impl MeridianApp {
             if let Some(band) = self.charts.shelf.band.as_mut() {
                 band.set_channels(channels.clone());
             }
-            self.set_shelf_list_rows(&channels);
+            let (settings, marks) = {
+                let table = node_move::held_profiles(self.moved.as_ref(), &self.protocol.doc.model);
+                (
+                    hero_axis_settings(&self.charts.doc, &channels, table),
+                    hero_offered_marks(&self.charts.doc, table),
+                )
+            };
+            if let Some(settings) = settings {
+                self.protocol.doc.model.set_column_list_settings(settings);
+            }
+            if let Some(marks) = marks {
+                self.protocol.doc.model.set_column_list_marks(marks);
+            }
             self.protocol.doc.model.rebind_column_list(channels);
         }
     }
@@ -30692,8 +30693,16 @@ fn carve_shelf_band(
 pub(crate) const HERO_PLOT: usize = 0;
 
 pub(crate) fn hero_shelf_channels(doc: &ChartDoc) -> Option<ShelfChannels> {
-    let path = &doc.composed.plots.get(HERO_PLOT)?.path;
-    let live = doc.live_dashboard()?;
+    page_shelf_channels(doc.live_dashboard()?, &doc.composed)
+}
+
+/// [`hero_shelf_channels`], read from the page `live` and `composed` draw: the
+/// page drawn, or the kept page a shelf preview replaced.
+fn page_shelf_channels(
+    live: &crate::pipeline::LiveDashboard,
+    composed: &Composed,
+) -> Option<ShelfChannels> {
+    let path = &composed.plots.get(HERO_PLOT)?.path;
     // A dashboard that names charts takes no edits, so it offers no shelf.
     if live.names_charts() {
         return None;
@@ -30717,8 +30726,19 @@ fn hero_axis_settings(
     channels: &ShelfChannels,
     table: &[brightfield_engine::ColumnProfile],
 ) -> Option<ChannelSettings> {
-    let hero = doc.composed.plots.get(HERO_PLOT)?;
-    let spec = doc.live_dashboard()?.spec();
+    page_axis_settings(doc, doc.live_dashboard()?, &doc.composed, channels, table)
+}
+
+/// [`hero_axis_settings`], read from the page `live` and `composed` draw.
+fn page_axis_settings(
+    doc: &ChartDoc,
+    live: &crate::pipeline::LiveDashboard,
+    composed: &Composed,
+    channels: &ShelfChannels,
+    table: &[brightfield_engine::ColumnProfile],
+) -> Option<ChannelSettings> {
+    let hero = composed.plots.get(HERO_PLOT)?;
+    let spec = live.spec();
     let plot = brightfield_spec::edit::plot_at_path(spec, &hero.path)?;
     // Colour's auto pivot is read from the whole table's profile of its column.
     let moments = match &channels.colour {
@@ -30751,8 +30771,17 @@ fn hero_offered_marks(
     doc: &ChartDoc,
     table: &[brightfield_engine::ColumnProfile],
 ) -> Option<Vec<crate::shelf::ListMark>> {
-    let hero = doc.composed.plots.get(HERO_PLOT)?;
-    let spec = doc.live_dashboard()?.spec();
+    page_offered_marks(doc.live_dashboard()?, &doc.composed, table)
+}
+
+/// [`hero_offered_marks`], read from the page `live` and `composed` draw.
+fn page_offered_marks(
+    live: &crate::pipeline::LiveDashboard,
+    composed: &Composed,
+    table: &[brightfield_engine::ColumnProfile],
+) -> Option<Vec<crate::shelf::ListMark>> {
+    let hero = composed.plots.get(HERO_PLOT)?;
+    let spec = live.spec();
     let plot = brightfield_spec::edit::plot_at_path(spec, &hero.path)?;
     Some(crate::shelf::offer_marks(plot, table))
 }

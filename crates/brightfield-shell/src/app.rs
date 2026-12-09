@@ -2152,6 +2152,7 @@ impl ChartDoc {
         self.stepped_back = None;
         self.shelf_preview = None;
         self.forget_shelf_load();
+        self.shelf_keep_landed = false;
         self.shelf_undo = ShelfUndo::default();
         // …and the extent described the replaced document's plots.
         self.nav.clear();
@@ -2284,6 +2285,8 @@ impl ChartDoc {
     /// path calls this when it loaded one, and it is what arms every gesture.
     pub fn attach_live(&mut self, live: LiveDashboard) {
         self.forget_shelf_load();
+        // A keep the replaced page settled was that page's, not this one's.
+        self.shelf_keep_landed = false;
         self.plot_placements = live.plot_placements().map(<[_]>::to_vec);
         self.live = Some(live);
     }
@@ -3740,6 +3743,16 @@ impl ChartDoc {
             edits,
             stacked,
         )
+    }
+
+    /// The kept page: the one a preview standing replaced, or else the page
+    /// drawn. What the shelf's band and an open list read as the channels the
+    /// plot holds, since a preview is not kept.
+    pub(crate) fn shelf_kept_page(&self) -> Option<(&LiveDashboard, &Composed)> {
+        match &self.shelf_preview {
+            Some(preview) => Some((&preview.kept.0, &preview.kept.1)),
+            None => self.live.as_ref().map(|live| (live, &self.composed)),
+        }
     }
 
     /// Plot path, kept spec, and column-stack state for the page a shelf
