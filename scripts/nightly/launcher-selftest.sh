@@ -14,6 +14,23 @@
 # network and the nightly's real clones are never read.
 set -uo pipefail
 
+nested=0
+case "${1:-}" in
+  "") ;;
+  --nested) nested=1 ;;
+  *) echo "launcher-selftest: unknown argument: $1" >&2; exit 2 ;;
+esac
+
+# A trial nightly (BRIGHTFIELD_NIGHTLY_REF=<branch> scripts/nightly/install.sh
+# run-now) or a caller's shell may carry BRIGHTFIELD_NIGHTLY_* and
+# OPEN_ANALYTICS_DIR in its environment. Unset them (and the stub controls
+# below) up front so every case tests the launcher's defaults unless it
+# explicitly passes an override.
+while IFS= read -r var; do
+  [ -n "$var" ] && unset "$var"
+done < <(compgen -v BRIGHTFIELD_NIGHTLY_ || true)
+unset OPEN_ANALYTICS_DIR STUB_EXIT STUB_NO_TOOLCHAIN
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REAL_HOME="$HOME"
 
@@ -413,6 +430,29 @@ if [ "$status" -eq 0 ] && [ ! -e "$PLIST" ] && [ ! -e "$INSTALLED" ]; then pass 
 else fail "uninstall exited $status; plist/copy left: $(ls "$PLIST" "$INSTALLED" 2>&1)"; fi
 if [ ! -e "$LAUNCHCTL_LOG" ]; then pass "launchctl was still never called"
 else fail "launchctl was called: $(cat "$LAUNCHCTL_LOG")"; fi
+
+if [ "$nested" = 0 ]; then
+  echo "== inherited launcher variables do not leak into the self-test"
+  OUTER_STAGE="$TMP/outer-stage"
+  printf 'outer\n' > "$OUTER_STAGE"
+  HOME="$REAL_HOME" \
+  BRIGHTFIELD_NIGHTLY_REF=inherited-nonexistent-branch \
+  BRIGHTFIELD_NIGHTLY_REPO="$TMP/nowhere-repo" \
+  BRIGHTFIELD_NIGHTLY_REMOTE="$TMP/nowhere-remote" \
+  BRIGHTFIELD_NIGHTLY_OA_REMOTE="$TMP/nowhere-oa" \
+  BRIGHTFIELD_NIGHTLY_STAGE_FILE="$OUTER_STAGE" \
+  BRIGHTFIELD_NIGHTLY_DRY_RUN=0 \
+  BRIGHTFIELD_NIGHTLY_ZONE_FILE="$TMP/nowhere-zone" \
+  BRIGHTFIELD_NIGHTLY_CALENDAR_PID=999999999 \
+  OPEN_ANALYTICS_DIR="$TMP/nowhere-oa-dir" \
+  STUB_EXIT=99 \
+  STUB_NO_TOOLCHAIN=1 \
+  bash "${BASH_SOURCE[0]}" --nested >"$TMP/nested.out" 2>&1; status=$?
+  if [ "$status" -eq 0 ]; then pass "the self-test passes with launcher inputs set in the caller's environment"
+  else fail "the self-test failed with inherited launcher inputs (exit $status): $(tail -n 20 "$TMP/nested.out")"; fi
+  if [ "$(cat "$OUTER_STAGE")" = "outer" ]; then pass "an outer BRIGHTFIELD_NIGHTLY_STAGE_FILE was left untouched"
+  else fail "an outer BRIGHTFIELD_NIGHTLY_STAGE_FILE changed to: $(cat "$OUTER_STAGE")"; fi
+fi
 
 echo
 if [ "$failures" -ne 0 ]; then echo "launcher-selftest: $failures check(s) FAILED"; exit 1; fi
