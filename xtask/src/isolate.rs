@@ -6,10 +6,13 @@
 use std::fs::{self, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::gate::{output_within, CALL_TIMEOUT};
+use crate::signal::{self, GroupWatchdog, StopGuard, StopSignal, STOP_GRACE};
 use crate::steps::{self, Ctx};
 
 /// A run's temporary directory, and its worktree when it made one, removed
@@ -218,9 +221,96 @@ pub fn isolated_ci(
     Ok(command)
 }
 
-/// Run `command` with its output and errors copied to the terminal and to
-/// `log`, and return how it exited. `first` heads the log, a line the caller
-/// has already said on the terminal, such as how many cores the run takes.
+/// How [`run_teed_isolated`] ended: either the child exited on its own, or
+/// this process caught a stop signal (`SIGTERM`, `SIGINT`, `SIGHUP` or
+/// `SIGQUIT`) and stopped the child's process group.
+#[derive(Debug)]
+pub enum RunOutcome {
+    Exited(ExitStatus),
+    Stopped(StopSignal),
+}
+
+/// Ensures a spawned child's process group is stopped and reaped if the wait
+/// loop unwinds or is asked to stop, and holds a [`GroupWatchdog`] so an
+/// uncatchable `SIGKILL` to the gate also stops `-pgid`.
+struct GroupGuard {
+    child: Option<Child>,
+    pgid: u32,
+    grace: Duration,
+    stopped: bool,
+    watchdog: Option<GroupWatchdog>,
+}
+
+impl GroupGuard {
+    fn new(child: Child, grace: Duration) -> Self {
+        let pgid = child.id();
+        let watchdog = GroupWatchdog::spawn(pgid, grace);
+        Self {
+            child: Some(child),
+            pgid,
+            grace,
+            stopped: false,
+            watchdog,
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        let Some(child) = self.child.as_mut() else {
+            return Ok(None);
+        };
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.child = None;
+        }
+        Ok(status)
+    }
+
+    fn disarm(&mut self) {
+        self.stopped = true;
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.dismiss();
+        }
+    }
+
+    fn stop_now(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            let mut child = self.child.take();
+            signal::terminate_group(child.as_mut(), self.pgid, self.grace);
+        }
+        if let Some(watchdog) = self.watchdog.take() {
+            watchdog.dismiss();
+        }
+    }
+}
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        self.stop_now();
+    }
+}
+
+/// How long to wait for the tee thread to drain after stopping the child
+/// process group, so a rogue descendant outside `-pgid` holding the pipe open
+/// cannot block the gate from posting its failure status and exiting.
+const STOP_TEE_DRAIN: Duration = Duration::from_secs(1);
+
+fn join_tee_bounded(tee: std::thread::JoinHandle<()>, done: &AtomicBool, budget: Duration) {
+    let deadline = Instant::now() + budget;
+    while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if done.load(Ordering::Acquire) {
+        let _ = tee.join();
+    }
+}
+
+/// Run `command` in the inherited process group with its output and errors
+/// copied to the terminal and to `log`, and return how it exited. `first`
+/// heads the log, a line the caller has already said on the terminal, such as
+/// how many cores the run takes. Used by `cargo xtask nightly`, which runs
+/// under `launchd` so `launchd`'s own job-level process-group teardown still
+/// reaches the child's builds.
 pub fn run_teed(mut command: Command, log: &Path, first: &str) -> Result<ExitStatus, String> {
     let mut file =
         fs::File::create(log).map_err(|e| format!("cannot create {}: {e}", log.display()))?;
@@ -254,6 +344,97 @@ pub fn run_teed(mut command: Command, log: &Path, first: &str) -> Result<ExitSta
     child
         .wait()
         .map_err(|e| format!("lost the tree's `cargo xtask ci`: {e}"))
+}
+
+/// Run `command` in its own process group with its output and errors copied to
+/// the terminal and to `log`, and return how it ended. `first` heads the log,
+/// a line the caller has already said on the terminal, such as how many cores
+/// the run takes. While the child runs, `SIGTERM`, `SIGINT`, `SIGHUP` and
+/// `SIGQUIT` (unless ignored by the caller) stop the child's process group
+/// before returning [`RunOutcome::Stopped`].
+pub fn run_teed_isolated(
+    mut command: Command,
+    log: &Path,
+    first: &str,
+) -> Result<RunOutcome, String> {
+    let mut file =
+        fs::File::create(log).map_err(|e| format!("cannot create {}: {e}", log.display()))?;
+    writeln!(file, "{first}").map_err(|e| format!("cannot write {}: {e}", log.display()))?;
+    let (mut reader, writer) = std::io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
+    let writer_copy = writer
+        .try_clone()
+        .map_err(|e| format!("cannot make a pipe: {e}"))?;
+    command
+        .stdin(Stdio::null())
+        .stdout(writer_copy)
+        .stderr(writer);
+    signal::isolate_process_group(&mut command);
+
+    let _signals = StopGuard::install()?;
+    if let Some(sig) = signal::received() {
+        return Ok(RunOutcome::Stopped(sig));
+    }
+
+    let child = command
+        .spawn()
+        .map_err(|e| format!("could not start the tree's `cargo xtask ci`: {e}"))?;
+    // The command holds the pipe's write ends; drop it so the read ends once
+    // the child and its descendants close them.
+    drop(command);
+    let mut guard = GroupGuard::new(child, STOP_GRACE);
+
+    // Copy the pipe on its own thread so the main thread stays responsive to
+    // stop signals even while the child is silent.
+    let tee_done = Arc::new(AtomicBool::new(false));
+    let tee_flag = Arc::clone(&tee_done);
+    let tee = std::thread::spawn(move || {
+        let mut terminal = std::io::stderr();
+        let mut buffer = [0u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let _ = terminal.write_all(&buffer[..n]);
+                    let _ = file.write_all(&buffer[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        tee_flag.store(true, Ordering::Release);
+    });
+
+    let outcome = loop {
+        if let Some(sig) = signal::received() {
+            guard.stop_now();
+            join_tee_bounded(tee, &tee_done, STOP_TEE_DRAIN);
+            return Ok(RunOutcome::Stopped(sig));
+        }
+        match guard.try_wait() {
+            Ok(Some(status)) => {
+                // Wait for the tee thread to drain while still honouring stop
+                // signals in case a stray descendant holds the pipe open.
+                while !tee_done.load(Ordering::Acquire) {
+                    if let Some(sig) = signal::received() {
+                        guard.stop_now();
+                        join_tee_bounded(tee, &tee_done, STOP_TEE_DRAIN);
+                        return Ok(RunOutcome::Stopped(sig));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                guard.disarm();
+                break RunOutcome::Exited(status);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => {
+                guard.stop_now();
+                join_tee_bounded(tee, &tee_done, STOP_TEE_DRAIN);
+                return Err(format!("lost the tree's `cargo xtask ci`: {e}"));
+            }
+        }
+    };
+    let _ = tee.join();
+    Ok(outcome)
 }
 
 /// How long the tree's script may take to download the DuckDB CLI.

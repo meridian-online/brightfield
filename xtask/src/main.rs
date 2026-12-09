@@ -37,6 +37,10 @@ mod runner;
 mod screen_lock;
 mod shard;
 mod share;
+// The one module in `xtask` that writes `unsafe`: Unix `sigaction` and `kill`
+// so a stopped gate stops its child run's process group too.
+#[allow(unsafe_code)]
+mod signal;
 mod steps;
 mod workflows;
 
