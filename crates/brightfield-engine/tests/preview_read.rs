@@ -511,9 +511,9 @@ fn a_profile_past_its_deadline_took_too_long() {
 }
 
 /// **A preview whose stop is already set returns `Superseded` before touching
-/// the filesystem or DuckDB.** Passing a missing path proves none of the
-/// stoppable entry points even checks file size or opens a connection once
-/// stopped.
+/// the filesystem or DuckDB.** Passing a missing path verifies that the
+/// stoppable entry points return before checking file size or opening a
+/// connection once stopped.
 #[test]
 fn an_already_stopped_preview_returns_superseded_without_opening_duckdb() {
     let missing = std::path::Path::new("no_such_preview_file_for_stopped_check.parquet");

@@ -903,8 +903,8 @@ impl TypedReads {
         self.edited = None;
     }
 
-    /// Signal every worker, including [`Self::warm_up`], to stop without
-    /// waiting for them.
+    /// Signal active reads and [`Self::warm_up`] to stop without waiting for
+    /// them.
     pub(crate) fn stop_all(&mut self) {
         self.over.stop();
         self.stop();
