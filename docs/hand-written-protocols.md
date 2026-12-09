@@ -77,7 +77,7 @@ A declaration names an asset but no verb, so only a `sql:` statement can be read
 
 ## What the window refuses
 
-Only what arc refuses to load: a manifest that will not parse, a step kind arc does not know, an operator or version the pinned arc does not hold, and a step that reads data only a later step makes. The window says what arc said, naming the step and the file, before and after trust.
+Only what arc refuses to load: a manifest that will not parse, a step kind arc does not know, an operator or version the pinned arc does not hold, and a step that reads data only a later step makes. The window says what arc said, naming the step and the file, before and after trust. On the agent-panels route, the panels still open and a warning banner carries arc's words.
 
 Brightfield adds one refusal of its own: a Protocol manifest must be named `arcform.yaml` to open through arc, since arc reads a folder by that name and a manifest under another name would have a sibling read in its place.
 
@@ -107,10 +107,6 @@ Tables of such a Protocol show their `grid` row before one is held, restricted o
 A restricted Protocol holds no table and nothing is recorded into it, and each operation says it needs the Protocol trusted. A greyed Run says why it is restricted rather than asking for a Protocol to be opened: that it needs trusting, or, when a step is beyond this edition or this Brightfield, the step and the reason, as in "This Protocol is restricted: step fetch_gleif_sec_registrations runs uv, which this edition can't run." (`Restricted::run_refused`).
 
 The editing offered is what the window offers for its own Protocols and no more. No way of editing an `op:` or `command:` step someone else wrote is built, and no way of adding a step without a grid.
-
-### What is not there yet
-
-- **A refusal on the agent-panels route is not shown.** When arc refuses the manifest of a Protocol that opens as agent-written panels, the panels open with no steps beside them and arc's words go only to the error stream.
 
 ## What this leaves out
 

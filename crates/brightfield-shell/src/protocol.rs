@@ -166,6 +166,11 @@ pub struct ProtocolInputs {
     /// from arc's template, in words naming the step. The document then holds
     /// the load alone, and the window says why in a banner. `None` otherwise.
     pub folder_refused: Option<String>,
+    /// Why arc refused to read this Protocol's manifest on a route that opens
+    /// without its steps (the agent-panels route), in arc's own words. The
+    /// document then holds no steps, and the window says why in a warning
+    /// banner while keeping the panels open. `None` otherwise.
+    pub reading_refused: Option<String>,
     /// The steps made from typed SQL that no file records yet, each with the
     /// rows its table holds once counted. They are steps of the graph like any
     /// other; the spine marks them not recorded, and a run's record, which
@@ -225,6 +230,7 @@ impl ProtocolInputs {
             source: None,
             generated: None,
             folder_refused: None,
+            reading_refused: None,
             typed: BTreeMap::new(),
             model_joins: None,
             edits: EditOverlay::default(),
@@ -820,6 +826,7 @@ pub fn load_contract_str(bytes: &[u8]) -> Result<ProtocolInputs, String> {
         source: None,
         generated: None,
         folder_refused: None,
+        reading_refused: None,
         typed: BTreeMap::new(),
         model_joins: None,
         edits: EditOverlay::default(),
@@ -935,6 +942,7 @@ fn inputs_from_graph(
         source: None,
         generated: None,
         folder_refused: None,
+        reading_refused: None,
         typed: BTreeMap::new(),
         model_joins: None,
         edits: EditOverlay::default(),
@@ -1906,6 +1914,8 @@ pub struct ProtocolModel {
     marks: BTreeMap<StepId, Vec<StepMark>>,
     /// See [`ProtocolInputs::folder_refused`].
     folder_refused: Option<String>,
+    /// See [`ProtocolInputs::reading_refused`].
+    reading_refused: Option<String>,
     /// See [`ProtocolInputs::typed`].
     typed: BTreeMap<StepId, Option<u64>>,
     /// See [`ProtocolInputs::model_joins`].
@@ -2022,6 +2032,7 @@ impl ProtocolModel {
             reading: inputs.reading,
             marks: inputs.marks,
             folder_refused: inputs.folder_refused,
+            reading_refused: inputs.reading_refused,
             typed: inputs.typed,
             model_joins: inputs.model_joins,
             manifest_dir: inputs.manifest_dir,
@@ -3754,6 +3765,13 @@ impl ProtocolModel {
     #[must_use]
     pub fn folder_refused(&self) -> Option<&str> {
         self.folder_refused.as_deref()
+    }
+
+    /// Why arc refused to read this Protocol's manifest on the agent-panels
+    /// route, when it did. See [`ProtocolInputs::reading_refused`].
+    #[must_use]
+    pub fn reading_refused(&self) -> Option<&str> {
+        self.reading_refused.as_deref()
     }
 
     /// The model reads the system refused, off the full graph, so a refusal inside a folded
