@@ -18764,7 +18764,7 @@ impl MeridianApp {
         ctx.request_repaint();
     }
 
-    /// Empty both documents and everything that belongs to the one the window held, leaving the
+    /// Empty both documents and what belongs to the one the window held, leaving the
     /// door: what [`Self::open_home`] does before it records the door as where the next launch
     /// starts, and what a rename or move does before its reopen runs on a worker.
     fn empty_documents(&mut self) {
