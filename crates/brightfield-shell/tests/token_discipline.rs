@@ -270,10 +270,11 @@ fn a_second_hand_rolled_overlay_beside_the_statement_form_is_still_a_violation()
     );
 }
 
-/// **`window.rs` has no sanctioned hand-rolled overlays.** Both the sources browser sheet and
-/// the restricted trust band moved onto `meridian-egui`'s layers (`ModalLayer` with
-/// `ModalWidth::Sheet` and `NotificationLayer` with action buttons), so neither their retired
-/// constructions nor any new hand-rolled overlay in `window.rs` is admitted by `OVERLAY_ALLOW`.
+/// **`window.rs` has no sanctioned hand-rolled overlays.** The sources browser sheet moved onto
+/// `meridian-egui`'s `ModalLayer` (`ModalWidth::Sheet`), and the restricted-Protocol trust band
+/// and missing-pack band moved inline into the canvas (with the folder list in `Popover::show`),
+/// so neither their retired constructions nor any new hand-rolled overlay in `window.rs` is
+/// admitted by `OVERLAY_ALLOW`.
 #[test]
 fn window_rs_allows_no_hand_rolled_overlays() {
     for line in [

@@ -672,8 +672,6 @@ impl MeridianApp {
     fn forget_missing_packs(&mut self, dir: &Path) {
         if self.missing_packs.as_ref().is_some_and(|(d, _)| d == dir) {
             self.missing_packs = None;
-            self.notifications
-                .dismiss(NotificationId::new(super::MISSING_PACKS_BANNER));
         }
     }
 

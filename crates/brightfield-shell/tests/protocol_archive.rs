@@ -2191,18 +2191,20 @@ fn an_archive_with_an_operator_this_brightfield_does_not_know_unpacks() {
 }
 
 #[test]
-fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
+fn restricted_banner_stays_clear_of_chrome_and_trusts_via_popover() {
     use brightfield_shell::text_ink;
     use brightfield_shell::window::RESTRICTED_TITLE;
+    use brightfield_workbench::arrangement;
 
-    let run = |app: &mut MeridianApp,
-               ctx: &egui::Context,
-               events: Vec<egui::Event>|
+    let run_sized = |app: &mut MeridianApp,
+                     ctx: &egui::Context,
+                     width: f32,
+                     events: Vec<egui::Event>|
      -> Vec<text_ink::DrawnText> {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1440.0, 900.0),
+                egui::vec2(width, 900.0),
             )),
             events,
             ..Default::default()
@@ -2214,11 +2216,12 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
         });
         texts
     };
-    let click = |app: &mut MeridianApp, ctx: &egui::Context, pos: egui::Pos2| {
-        run(app, ctx, vec![egui::Event::PointerMoved(pos)]);
-        run(
+    let click_sized = |app: &mut MeridianApp, ctx: &egui::Context, width: f32, pos: egui::Pos2| {
+        run_sized(app, ctx, width, vec![egui::Event::PointerMoved(pos)]);
+        run_sized(
             app,
             ctx,
+            width,
             vec![egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -2226,9 +2229,10 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        run(
+        run_sized(
             app,
             ctx,
+            width,
             vec![egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -2236,7 +2240,7 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        run(app, ctx, Vec::new());
+        run_sized(app, ctx, width, Vec::new());
     };
     let text_rect = |texts: &[text_ink::DrawnText], label: &str| -> egui::Rect {
         texts
@@ -2249,49 +2253,55 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
             .visible
     };
 
-    // 1. Clicking "Trust this Protocol" on the NotificationLayer banner trusts it and clears it.
+    // 1. At 1440x900, the inline restricted banner sits inside the canvas, clear of the title
+    // band (Run), ribbon band, and inspector rail, and clicking "Trust this Protocol" trusts it.
     let single = input("notify-trust-single").join("single");
     shipped_protocol(&single, "single");
     let mut app = app();
     let ctx = egui::Context::default();
     frame(&mut app, &ctx);
     app.open_queue().push(OpenRequest::Path(single.clone()));
-    let texts = run(&mut app, &ctx, Vec::new());
+    let texts = run_sized(&mut app, &ctx, 1440.0, Vec::new());
     assert!(app.restricted().is_some(), "{}", said(&app));
-    let banner = app
-        .notifications()
-        .iter()
-        .find(|n| n.title == RESTRICTED_TITLE)
-        .expect("restricted Protocol raises a NotificationLayer banner");
-    assert!(!banner.dismissible, "trust banner is non-dismissible");
-    assert!(
-        banner
-            .actions
-            .iter()
-            .any(|a| a.label == "Trust this Protocol"),
-        "trust banner carries Trust this Protocol action: {:?}",
-        banner.actions
-    );
+    let title_rect = text_rect(&texts, RESTRICTED_TITLE);
     let trust_btn = text_rect(&texts, "Trust this Protocol");
-    click(&mut app, &ctx, trust_btn.center());
+    let canvas_rect = app
+        .drawn_regions()
+        .iter()
+        .find(|(id, _)| *id == arrangement::CANVAS)
+        .map(|(_, r)| *r)
+        .expect("canvas region drew");
+    assert!(
+        canvas_rect.contains_rect(title_rect) && canvas_rect.contains_rect(trust_btn),
+        "restricted banner ({title_rect:?}, {trust_btn:?}) must lie inside canvas {canvas_rect:?}"
+    );
+    for chrome_id in [
+        arrangement::TITLE_BAND,
+        arrangement::RIBBON_BAND,
+        arrangement::INSPECTOR_RAIL,
+    ] {
+        if let Some((_, rect)) = app.drawn_regions().iter().find(|(id, _)| *id == chrome_id) {
+            assert!(
+                !rect.intersects(title_rect) && !rect.intersects(trust_btn),
+                "restricted banner overlaps chrome region {chrome_id:?} ({rect:?})"
+            );
+        }
+    }
+    click_sized(&mut app, &ctx, 1440.0, trust_btn.center());
     frame(&mut app, &ctx);
     assert!(
         app.restricted().is_none(),
         "clicking Trust this Protocol trusted and reopened: {}",
         said(&app)
     );
-    assert!(
-        app.notifications()
-            .iter()
-            .all(|n| n.title != RESTRICTED_TITLE),
-        "trust banner dismissed once trusted: {}",
-        said(&app)
-    );
     assert!(Store::current().is_trusted(&single));
 
     // 2. Clicking "Trust a folder above it" opens a Popover menu with distinct full/home-relative
-    // paths (even when two ancestors share a basename), and clicking a folder trusts it.
+    // paths (even when two ancestors share a basename), tracks window resizes to the button's
+    // live rect, and clicking the inner folder trusts only that folder (not the outer sibling).
     let outer_work = input("notify-trust-folder").join("work");
+    let sibling = outer_work.join("sibling_proto");
+    shipped_protocol(&sibling, "sibling_proto");
     let inner_work = outer_work.join("sub").join("work");
     let nested = inner_work.join("nested_proto");
     shipped_protocol(&nested, "nested_proto");
@@ -2299,7 +2309,7 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
     let ctx2 = egui::Context::default();
     frame(&mut app2, &ctx2);
     app2.open_queue().push(OpenRequest::Path(nested.clone()));
-    let texts2 = run(&mut app2, &ctx2, Vec::new());
+    let texts2 = run_sized(&mut app2, &ctx2, 1440.0, Vec::new());
     let folders_above = app2
         .restricted()
         .expect("nested Protocol opens restricted")
@@ -2323,19 +2333,20 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
         path.display().to_string()
     };
     let folder_btn = text_rect(&texts2, "Trust a folder above it");
-    click(&mut app2, &ctx2, folder_btn.center());
-    // Settle a frame so Popover finishes its sizing pass and draws the folder menu items.
-    let menu_texts = run(&mut app2, &ctx2, Vec::new());
+    click_sized(&mut app2, &ctx2, 1440.0, folder_btn.center());
+    // Settle a frame so Popover finishes its sizing pass, then resize to verify live anchoring.
+    let _ = run_sized(&mut app2, &ctx2, 1440.0, Vec::new());
+    let resized_texts = run_sized(&mut app2, &ctx2, 1200.0, Vec::new());
     let inner_label = label_for(&expected_inner);
     let outer_label = label_for(&expected_outer);
     assert_ne!(
         inner_label, outer_label,
         "ancestors sharing a basename must render with distinct path labels"
     );
-    let _ = text_rect(&menu_texts, &outer_label);
-    let item_rect = text_rect(&menu_texts, &inner_label);
-    click(&mut app2, &ctx2, item_rect.center());
-    frame(&mut app2, &ctx2);
+    let _ = text_rect(&resized_texts, &outer_label);
+    let item_rect = text_rect(&resized_texts, &inner_label);
+    click_sized(&mut app2, &ctx2, 1200.0, item_rect.center());
+    let _ = run_sized(&mut app2, &ctx2, 1200.0, Vec::new());
     assert!(
         app2.restricted().is_none(),
         "clicking a folder in the popover trusted and reopened: {}",
@@ -2346,7 +2357,16 @@ fn restricted_banner_trusts_via_notification_action_and_folder_popover() {
         "trusting the inner parent folder trusts the nested Protocol"
     );
     assert!(
-        !Store::current().is_trusted(&outer_work.join("sibling_proto")),
-        "trusting the inner work folder did not also trust the wider outer work folder"
+        !Store::current().is_trusted(&sibling),
+        "trusting the inner work folder left the existing outer sibling Protocol untrusted"
+    );
+    let trusted_folders = Store::current().folders();
+    assert!(
+        trusted_folders.contains(&expected_inner),
+        "trusted folders should include inner ancestor {expected_inner:?}: {trusted_folders:?}"
+    );
+    assert!(
+        !trusted_folders.contains(&expected_outer),
+        "trusted folders must not include outer ancestor {expected_outer:?}: {trusted_folders:?}"
     );
 }
