@@ -1,7 +1,11 @@
-//! **The compact header band names each column's type by its catalogue title.**
+//! **The compact header band names each column's type by its catalogue title
+//! and icon.**
 //!
-//! The title reaches the band on the column's own facts, set from a catalogue by
-//! its label, so these tests build a small catalogue inline and need no bundle.
+//! The title and icon reach the band on the column's own facts, set from a
+//! catalogue by its label, so these tests build a small catalogue inline and
+//! need no bundle. Its email entry carries the title and icon FineType's
+//! catalogue gives that label from v0.6.69; its full-name entry carries no
+//! icon, as every entry of an earlier catalogue carries none.
 
 use brightfield_engine::semantic::{parse_schema_catalogue, SchemaCatalogue};
 use brightfield_shell::column_header::{
@@ -12,13 +16,16 @@ use brightfield_shell::one_step::ColumnFacts;
 use meridian_design::spacing;
 
 const EMAIL: &str = "identity.person.email";
+const FULL_NAME: &str = "identity.person.full_name";
 
 /// A catalogue of this test's own, in the shape the bundle's exporter emits.
 fn catalogue() -> SchemaCatalogue {
     parse_schema_catalogue(
         r#"[
           {"x-finetype-label": "identity.person.email", "title": "Email Address",
-           "pattern": "^.+@.+$"}
+           "pattern": "^.+@.+$", "x-finetype-icon": "mail"},
+          {"x-finetype-label": "identity.person.full_name", "title": "Full Name",
+           "pattern": "^.+$"}
         ]"#,
     )
     .expect("a well-formed catalogue")
@@ -85,7 +92,7 @@ fn collect(shape: &egui::epaint::Shape, into: &mut Vec<String>) {
 }
 
 #[test]
-fn compact_band_reads_title_by_text() {
+fn compact_band_reads_title_and_icon_by_text() {
     let title = "Email Address";
 
     let (drawn, texts) = draw(&facts("reply_to", Some(EMAIL)), 220.0, Mode::Light);
@@ -94,6 +101,9 @@ fn compact_band_reads_title_by_text() {
         texts.iter().any(|t| t == title),
         "the band painted no galley reading {title:?}; it painted {texts:?}"
     );
+    // The catalogue's icon leads the cell, in place of the `user` icon the
+    // label's family would otherwise give it.
+    assert_eq!(drawn.glyph, "mail");
 
     // An unlabelled column names no type.
     let (plain, texts) = draw(&facts("note", None), 220.0, Mode::Light);
@@ -102,17 +112,18 @@ fn compact_band_reads_title_by_text() {
 }
 
 #[test]
-fn no_icon_reserves_no_width() {
+fn a_label_the_catalogue_names_no_icon_for_takes_its_family_icon() {
     assert_eq!(
-        catalogue().icon(EMAIL),
+        catalogue().icon(FULL_NAME),
         None,
-        "this catalogue names no icon"
+        "this catalogue names no icon for a full name"
     );
-    let (drawn, texts) = draw(&facts("reply_to", Some(EMAIL)), 220.0, Mode::Light);
+    let (drawn, texts) = draw(&facts("sender", Some(FULL_NAME)), 220.0, Mode::Light);
+    assert_eq!(drawn.glyph, "user");
     assert_eq!(drawn.icon, None);
-    // With no icon the title sits flush against the cell's trailing inset, the
-    // same edge the missing count aligns to, and nothing else was painted
-    // between the name and it.
+    // The icon leads the cell rather than the title, so the title still sits
+    // flush against the cell's trailing inset, the same edge the missing count
+    // aligns to, and nothing else was painted between the name and it.
     let rect = drawn.title_rect.expect("the title was drawn");
     assert!(
         (rect.right() - (drawn.cell.right() - spacing::SPACE_4)).abs() < 0.5,
@@ -122,7 +133,7 @@ fn no_icon_reserves_no_width() {
     );
     let name_and_title = texts
         .iter()
-        .filter(|t| *t == "reply_to" || *t == "Email Address")
+        .filter(|t| *t == "sender" || *t == "Full Name")
         .count();
     assert_eq!(name_and_title, 2);
 }
