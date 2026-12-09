@@ -1472,3 +1472,61 @@ fn the_band_with_a_scale_and_a_value_set_light_matches_its_baseline() {
 fn the_band_with_a_scale_and_a_value_set_dark_matches_its_baseline() {
     marked_baseline("shelf_band_marked_dark", Mode::Dark);
 }
+
+/// **A cell carries the warning triangle in the dot's place while one of its
+/// channel's rows warns**: a scale the file names and brightfield cannot draw,
+/// or a set value that does not apply to the axis as it is drawn. Putting the
+/// scale back takes the triangle away, and the dot of a value set returns.
+#[test]
+fn a_cell_carries_the_warning_triangle_while_a_row_warns_and_putting_the_scale_back_clears_it() {
+    let stage = Stage::new(Mode::Light, WIDTH);
+    let linear = || Scale::Linear {
+        domain_min: 0.0,
+        domain_max: 10.0,
+        range_start: 0.0,
+        range_end: 100.0,
+    };
+    let log = Scale::Log {
+        domain_min: 1.0,
+        domain_max: 1000.0,
+        range_start: 0.0,
+        range_end: 100.0,
+    };
+    let y = ShelfChannel::Y.index();
+    for (what, mut band) in [
+        ("`yScale: sqrt`", band_with("yScale: sqrt")),
+        (
+            "`yZero: true` on a log axis",
+            band_drawn_with("yZero: true", linear(), log),
+        ),
+    ] {
+        let frame = stage.draw(&mut band);
+        for channel in ShelfChannel::ALL {
+            let mark = frame.drawn.warnings[channel.index()];
+            if channel.index() == y {
+                let mark = mark.unwrap_or_else(|| panic!("{what} marks the y cell"));
+                assert!(
+                    frame.drawn.cells[y].contains_rect(mark),
+                    "{what}: the triangle stands in the y cell"
+                );
+                assert!(
+                    dots_in(&frame, frame.drawn.cells[y]).is_empty(),
+                    "{what}: the triangle takes the dot's place"
+                );
+            } else {
+                assert_eq!(mark, None, "{what} marks no other cell ({channel:?})");
+            }
+        }
+    }
+    let mut back = band_drawn_with("yZero: true", linear(), linear());
+    let frame = stage.draw(&mut back);
+    assert_eq!(
+        frame.drawn.warnings, [None; 4],
+        "on a linear axis zero applies, and no cell warns"
+    );
+    assert_eq!(
+        dots_in(&frame, frame.drawn.cells[y]).len(),
+        1,
+        "the set value's dot returns"
+    );
+}

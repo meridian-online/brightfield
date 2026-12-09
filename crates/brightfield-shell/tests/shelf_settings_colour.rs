@@ -2198,12 +2198,18 @@ fn on_steps_over_the_pair_the_count_is_unread() {
 /// **A scale or domain the file writes that the shelf does not offer is read as
 /// the file's and left alone**: `symlog` and a `$param` read as written, set,
 /// and muted with the reason, so neither a step, `⌫` nor a click on the dot
-/// writes over them.
+/// writes over them. Where the chart draws the file's word (`log`, `quantile`,
+/// a `$param`, the domain) the row does not warn; `symlog`, which it draws as
+/// the linear ramp, warns.
 #[test]
 fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
-    for (attrs, word) in [
-        ("colorScale: symlog", "symlog"),
-        ("colorScale: $scale", "$scale"),
+    for (attrs, word, warns) in [
+        ("colorScale: symlog", "symlog", true),
+        ("colorScale: log", "log", false),
+        ("colorScale: quantile", "quantile", false),
+        ("colorScale: $scale", "$scale", false),
+        ("params:\n  s: log\ncolorScale: $s", "$s", false),
+        ("params:\n  s: symlog\ncolorScale: $s", "$s", true),
     ] {
         let rows = colour_rows_bound(attrs, Binding::Column("median_income".to_string()));
         let scale = named(&rows, SCALE_ROW);
@@ -2216,6 +2222,16 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
         assert!(
             !scale.takes_field(),
             "{attrs}: the muted row opens no field"
+        );
+        assert_eq!(
+            scale.warns(),
+            warns,
+            "{attrs}: warns only where it is not drawn"
+        );
+        assert_eq!(
+            scale.drawn_instead,
+            warns.then_some("linear"),
+            "{attrs}: what is drawn in its place"
         );
     }
 
@@ -2230,6 +2246,7 @@ fn a_scale_or_domain_the_shelf_does_not_offer_reads_as_the_files() {
         Some("the file writes this domain itself, and the shelf leaves it as written")
     );
     assert!(!domain.takes_field());
+    assert!(!domain.warns(), "the chart draws the file's domain");
 }
 
 /// **A `$param` scale that holds diverging still shows its pivot's dot**: the

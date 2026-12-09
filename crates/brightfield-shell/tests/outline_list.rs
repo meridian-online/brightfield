@@ -1586,7 +1586,7 @@ fn found_list() -> ColumnList {
 }
 
 /// A row that does not apply to the axis, found by its query: *zero* on a log
-/// axis, set by the file, drawn muted with its reason.
+/// axis, set by the file, drawn muted with its reason and the warning triangle.
 fn muted_list() -> ColumnList {
     settings_over_scale(
         "xScale: log\nxZero: true",
