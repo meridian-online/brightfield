@@ -183,14 +183,17 @@ impl MarkLower for GeoLowerer {
         };
         let filtered = apply_data_filter(extras, base);
 
+        let src_q = quoted_name(&src);
+        let canon_q = quoted_name(canon);
+
         if source_is_spatial(ctx, &source) {
             // GEOMETRY → GeoJSON VARCHAR, canonicalised to `geom`. The default
             // column keeps the `* REPLACE` form (preserves order, byte-identical);
             // a custom `geometry:` column is EXCLUDEd and re-added under `geom`.
             let col = if src == canon {
-                format!("* REPLACE (ST_AsGeoJSON(\"{src}\") AS \"{canon}\")")
+                format!("* REPLACE (ST_AsGeoJSON({src_q}) AS {canon_q})")
             } else {
-                format!("* EXCLUDE (\"{src}\"), ST_AsGeoJSON(\"{src}\") AS \"{canon}\"")
+                format!("* EXCLUDE ({src_q}), ST_AsGeoJSON({src_q}) AS {canon_q}")
             };
             Ok(QueryPlan::Projection {
                 input: Box::new(filtered),
@@ -206,7 +209,7 @@ impl MarkLower for GeoLowerer {
             // it is already text).
             Ok(QueryPlan::Projection {
                 input: Box::new(filtered),
-                columns: vec![format!("* EXCLUDE (\"{src}\"), \"{src}\" AS \"{canon}\"")],
+                columns: vec![format!("* EXCLUDE ({src_q}), {src_q} AS {canon_q}")],
             })
         }
     }
@@ -415,7 +418,11 @@ fn project_param_channels(mark: &Mark, base: QueryPlan) -> QueryPlan {
                 // column as DECIMAL — the renderer's column_as_f64 reads
                 // Float/Int but not Decimal, so a bare `3.5 AS "k"` would silently
                 // render nothing. DOUBLE covers integer and float params alike.
-                cols.push(format!("CAST(${} AS DOUBLE) AS \"{}\"", pr.0, pr.0));
+                cols.push(format!(
+                    "CAST(${} AS DOUBLE) AS {}",
+                    pr.0,
+                    quoted_name(&pr.0)
+                ));
             }
         }
     }
@@ -525,12 +532,13 @@ impl MarkLower for RegressionLowerer {
             kind: format!("{} (missing y)", mark.kind.wire_name()),
         })?;
 
+        let x_q = quoted_name(x_col);
+        let y_q = quoted_name(y_col);
+
         // Filter out NULLs in x or y so DuckDB's regr_* aggregates run cleanly.
         let filtered = QueryPlan::Filter {
             input: Box::new(QueryPlan::Source { table: source }),
-            predicate: Predicate::Expr(format!(
-                "\"{x_col}\" IS NOT NULL AND \"{y_col}\" IS NOT NULL"
-            )),
+            predicate: Predicate::Expr(format!("{x_q} IS NOT NULL AND {y_q} IS NOT NULL")),
         };
 
         // Typed aggregate calls (function + arguments as data) — every
@@ -539,7 +547,7 @@ impl MarkLower for RegressionLowerer {
         let regr = |func: AggregateFunction, alias: &str| {
             AggregateExpr::Call(AggregateCall {
                 func,
-                args: vec![format!("\"{y_col}\""), format!("\"{x_col}\"")],
+                args: vec![y_q.clone(), x_q.clone()],
                 filter: None,
                 cast: None,
                 alias: Some(alias.to_string()),
@@ -548,7 +556,7 @@ impl MarkLower for RegressionLowerer {
         let extent = |func: AggregateFunction, col: &str, alias: &str| {
             AggregateExpr::Call(AggregateCall {
                 func,
-                args: vec![format!("\"{col}\"")],
+                args: vec![quoted_name(col)],
                 filter: None,
                 cast: Some("DOUBLE".to_string()),
                 alias: Some(alias.to_string()),
@@ -580,7 +588,7 @@ impl MarkLower for RegressionLowerer {
         if let Some(stroke_col) = opt_string(&mark.options, "stroke") {
             return Ok(QueryPlan::Aggregation {
                 input: Box::new(filtered),
-                group_by: vec![format!("\"{stroke_col}\"")],
+                group_by: vec![quoted_name(stroke_col)],
                 aggregates,
             });
         }
@@ -684,9 +692,11 @@ impl MarkLower for DensityLowerer {
 /// maximum value (where `(v - lo)/(hi - lo) == 1` ⇒ `floor == bins`) into the top
 /// legitimate bucket instead of a phantom bucket centred half a bin past `hi`.
 fn equiwidth_bin_centre(table: &str, col: &str, bins: i64) -> String {
-    let lo = format!("(SELECT min(\"{col}\") FROM {})", quoted_name(table));
-    let hi = format!("(SELECT max(\"{col}\") FROM {})", quoted_name(table));
-    let index = equiwidth_bin_index(&format!("\"{col}\""), &lo, &hi, bins);
+    let col_q = quoted_name(col);
+    let table_q = quoted_name(table);
+    let lo = format!("(SELECT min({col_q}) FROM {table_q})");
+    let hi = format!("(SELECT max({col_q}) FROM {table_q})");
+    let index = equiwidth_bin_index(&col_q, &lo, &hi, bins);
     format!("CAST({lo} + ({index} + 0.5) * ({hi} - {lo}) / {bins} AS DOUBLE)")
 }
 
@@ -722,7 +732,8 @@ fn density_count_expr() -> AggregateExpr {
 /// scale inference and `ChannelMap::get` treat it like any positional column)
 /// alongside the per-bucket `count`.
 fn build_density_1d(table: &str, col: &str, bins: i64) -> QueryPlan {
-    let centre_expr = format!("{} AS \"{col}\"", equiwidth_bin_centre(table, col, bins));
+    let col_q = quoted_name(col);
+    let centre_expr = format!("{} AS {col_q}", equiwidth_bin_centre(table, col, bins));
     // Occupancy is aliased to the reserved `__bf_count` (not `count`) so it can't
     // collide with the bin centre when a density channel is bound to a column
     // literally named `count`. The renderer reads it as `DENSITY_COUNT_COL`.
@@ -738,26 +749,22 @@ fn build_density_1d(table: &str, col: &str, bins: i64) -> QueryPlan {
                 input: Box::new(QueryPlan::Source {
                     table: table.to_string(),
                 }),
-                predicate: Predicate::Expr(format!("\"{col}\" IS NOT NULL")),
+                predicate: Predicate::Expr(format!("{col_q} IS NOT NULL")),
             }),
             group_by: vec![centre_expr],
             aggregates: vec![count_expr],
         }),
-        keys: vec![(format!("\"{col}\""), SortDir::Asc)],
+        keys: vec![(col_q, SortDir::Asc)],
     }
 }
 
 /// Build a 2D density plan: equiwidth-bin both x and y, group by both, and emit
 /// each axis's bucket centre aliased to its channel column name (plus `count`).
 fn build_density_2d(table: &str, x_col: &str, y_col: &str, bins: i64) -> QueryPlan {
-    let x_centre = format!(
-        "{} AS \"{x_col}\"",
-        equiwidth_bin_centre(table, x_col, bins)
-    );
-    let y_centre = format!(
-        "{} AS \"{y_col}\"",
-        equiwidth_bin_centre(table, y_col, bins)
-    );
+    let x_q = quoted_name(x_col);
+    let y_q = quoted_name(y_col);
+    let x_centre = format!("{} AS {x_q}", equiwidth_bin_centre(table, x_col, bins));
+    let y_centre = format!("{} AS {y_q}", equiwidth_bin_centre(table, y_col, bins));
     // Reserved occupancy alias — see build_density_1d.
     let count_expr = density_count_expr();
 
@@ -768,17 +775,12 @@ fn build_density_2d(table: &str, x_col: &str, y_col: &str, bins: i64) -> QueryPl
                 input: Box::new(QueryPlan::Source {
                     table: table.to_string(),
                 }),
-                predicate: Predicate::Expr(format!(
-                    "\"{x_col}\" IS NOT NULL AND \"{y_col}\" IS NOT NULL"
-                )),
+                predicate: Predicate::Expr(format!("{x_q} IS NOT NULL AND {y_q} IS NOT NULL")),
             }),
             group_by: vec![x_centre, y_centre],
             aggregates: vec![count_expr],
         }),
-        keys: vec![
-            (format!("\"{x_col}\""), SortDir::Asc),
-            (format!("\"{y_col}\""), SortDir::Asc),
-        ],
+        keys: vec![(x_q, SortDir::Asc), (y_q, SortDir::Asc)],
     }
 }
 
@@ -930,22 +932,13 @@ fn build_hexbin_plan(
     let extent_where = filter.map(|f| format!(" WHERE ({f})")).unwrap_or_default();
 
     // Raw-table extents as correlated scalar subqueries (density precedent).
-    let xmin = format!(
-        "(SELECT min(\"{x_col}\") FROM {}{extent_where})",
-        quoted_name(table)
-    );
-    let xmax = format!(
-        "(SELECT max(\"{x_col}\") FROM {}{extent_where})",
-        quoted_name(table)
-    );
-    let ymin = format!(
-        "(SELECT min(\"{y_col}\") FROM {}{extent_where})",
-        quoted_name(table)
-    );
-    let ymax = format!(
-        "(SELECT max(\"{y_col}\") FROM {}{extent_where})",
-        quoted_name(table)
-    );
+    let x_q = quoted_name(x_col);
+    let y_q = quoted_name(y_col);
+    let table_q = quoted_name(table);
+    let xmin = format!("(SELECT min({x_q}) FROM {table_q}{extent_where})");
+    let xmax = format!("(SELECT max({x_q}) FROM {table_q}{extent_where})");
+    let ymin = format!("(SELECT min({y_q}) FROM {table_q}{extent_where})");
+    let ymax = format!("(SELECT max({y_q}) FROM {table_q}{extent_where})");
 
     // Point → pixel space over the plot AREA. A DEGENERATE axis (constant value
     // / single row → span 0) maps every point to the plot MIDPOINT rather than
@@ -957,11 +950,11 @@ fn build_hexbin_plan(
     let half_h = plot_h / 2.0;
     let px = format!(
         "(CASE WHEN ({xmax} - {xmin}) = 0 THEN {half_w} \
-         ELSE (\"{x_col}\" - {xmin}) / ({xmax} - {xmin}) * {plot_w} END)"
+         ELSE ({x_q} - {xmin}) / ({xmax} - {xmin}) * {plot_w} END)"
     );
     let py = format!(
         "(CASE WHEN ({ymax} - {ymin}) = 0 THEN {half_h} \
-         ELSE (\"{y_col}\" - {ymin}) / ({ymax} - {ymin}) * {plot_h} END)"
+         ELSE ({y_q} - {ymin}) / ({ymax} - {ymin}) * {plot_h} END)"
     );
 
     // Pixel → axial (pointy-top), hex size `size`.
@@ -978,7 +971,7 @@ fn build_hexbin_plan(
             table: table.to_string(),
         }),
         predicate: Predicate::Expr(format!(
-            "\"{x_col}\" IS NOT NULL AND \"{y_col}\" IS NOT NULL{row_filter}"
+            "{x_q} IS NOT NULL AND {y_q} IS NOT NULL{row_filter}"
         )),
     };
     // Layer 1: fractional axial coordinates.
@@ -1044,8 +1037,8 @@ fn build_hexbin_plan(
     let aggregation = QueryPlan::Aggregation {
         input: Box::new(hexed),
         group_by: vec![
-            format!("CAST({cx_data} AS DOUBLE) AS \"{x_col}\""),
-            format!("CAST({cy_data} AS DOUBLE) AS \"{y_col}\""),
+            format!("CAST({cx_data} AS DOUBLE) AS {x_q}"),
+            format!("CAST({cy_data} AS DOUBLE) AS {y_q}"),
         ],
         aggregates: vec![
             // The fill aggregate is a typed call; the geometry/extent columns
@@ -1068,10 +1061,7 @@ fn build_hexbin_plan(
     // Deterministic draw order (x centre, then y centre) — the #42 jitter class.
     QueryPlan::Order {
         input: Box::new(aggregation),
-        keys: vec![
-            (format!("\"{x_col}\""), SortDir::Asc),
-            (format!("\"{y_col}\""), SortDir::Asc),
-        ],
+        keys: vec![(x_q, SortDir::Asc), (y_q, SortDir::Asc)],
     }
 }
 
@@ -1245,7 +1235,8 @@ impl MarkLower for RectLowerer {
         // in row order.
         let mut keys = vec![(binned_value.clone(), SortDir::Asc)];
         if let Some(fill) = group {
-            group_by.push(format!("\"{fill}\""));
+            let fill_q = quoted_name(fill);
+            group_by.push(fill_q.clone());
             aggregates.extend(stack_exprs(
                 &binned_value,
                 fill,
@@ -1253,7 +1244,7 @@ impl MarkLower for RectLowerer {
                 axis,
                 ctx.stack_offset,
             ));
-            keys.push((format!("\"{fill}\""), SortDir::Asc));
+            keys.push((fill_q, SortDir::Asc));
         }
         Ok(QueryPlan::Order {
             input: Box::new(QueryPlan::Aggregation {
@@ -1363,7 +1354,10 @@ fn stack_exprs(
 ) -> Vec<AggregateExpr> {
     let partition = bin_edge(bin_value, BinEdge::Low, kind);
     let count = "CAST(COUNT(*) AS DOUBLE)";
-    let running = format!("SUM({count}) OVER (PARTITION BY {partition} ORDER BY \"{group}\")");
+    let running = format!(
+        "SUM({count}) OVER (PARTITION BY {partition} ORDER BY {})",
+        quoted_name(group)
+    );
     let divisor = match offset {
         StackOffset::None => None,
         StackOffset::Normalize => Some(format!("SUM({count}) OVER (PARTITION BY {partition})")),
@@ -1594,10 +1588,10 @@ impl MarkLower for BarLowerer {
             let Some((sort, value_col)) = sort.zip(opt_string(&mark.options, value_key)) else {
                 return Ok(plan);
             };
-            let tiebreak = opt_string(&mark.options, band_key).map(|c| format!("\"{c}\""));
+            let tiebreak = opt_string(&mark.options, band_key).map(quoted_name);
             return Ok(apply_mark_sort(
                 plan,
-                &format!("\"{value_col}\""),
+                &quoted_name(value_col),
                 tiebreak.as_deref(),
                 sort,
             ));
@@ -1620,14 +1614,14 @@ impl MarkLower for BarLowerer {
         // check keeps a NULL category from becoming a nameless bar. There are
         // no pixel extents to scope, so the row WHERE is the only place either
         // applies — the same shape `CellLowerer` emits.
+        let band_key = quoted_name(&band);
         let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
         let filtered = QueryPlan::Filter {
             input: Box::new(QueryPlan::Source { table: source }),
-            predicate: Predicate::Expr(format!("\"{band}\" IS NOT NULL{row_filter}")),
+            predicate: Predicate::Expr(format!("{band_key} IS NOT NULL{row_filter}")),
         };
         let aggregate = hex_aggregate_expr(&agg);
         let value_alias = aggregate_output_column(&aggregate);
-        let band_key = format!("\"{band}\"");
         let aggregated = QueryPlan::Aggregation {
             input: Box::new(filtered),
             group_by: vec![band_key.clone()],
@@ -1746,11 +1740,13 @@ impl MarkLower for CellLowerer {
         // The data filter scopes the aggregated rows (F4). Cell GROUP BYs the
         // category columns — no pixel extents to scope, so the row WHERE is the
         // only place it applies.
+        let x_q = quoted_name(x_col);
+        let y_q = quoted_name(y_col);
         let row_filter = filter.map(|f| format!(" AND ({f})")).unwrap_or_default();
         let filtered = QueryPlan::Filter {
             input: Box::new(QueryPlan::Source { table: source }),
             predicate: Predicate::Expr(format!(
-                "\"{x_col}\" IS NOT NULL AND \"{y_col}\" IS NOT NULL{row_filter}"
+                "{x_q} IS NOT NULL AND {y_q} IS NOT NULL{row_filter}"
             )),
         };
         // GROUP BY the two category columns; aggregate aliased (count →
@@ -1759,13 +1755,10 @@ impl MarkLower for CellLowerer {
         Ok(QueryPlan::Order {
             input: Box::new(QueryPlan::Aggregation {
                 input: Box::new(filtered),
-                group_by: vec![format!("\"{x_col}\""), format!("\"{y_col}\"")],
+                group_by: vec![x_q.clone(), y_q.clone()],
                 aggregates: vec![hex_aggregate_expr(&agg)],
             }),
-            keys: vec![
-                (format!("\"{x_col}\""), SortDir::Asc),
-                (format!("\"{y_col}\""), SortDir::Asc),
-            ],
+            keys: vec![(x_q, SortDir::Asc), (y_q, SortDir::Asc)],
         })
     }
 }
@@ -2125,6 +2118,22 @@ mod tests {
                 assert_eq!(
                     columns[0],
                     "* EXCLUDE (\"shape\"), ST_AsGeoJSON(\"shape\") AS \"geom\""
+                );
+            }
+            other => panic!("expected Projection, got {other:?}"),
+        }
+
+        // Quotes inside a custom `geometry:` column name are doubled.
+        let quoted_mark = geo_mark_from(
+            "world",
+            vec![("geometry", SpecValue::String("sh\"ape".into()))],
+        );
+        let quoted_plan = GeoLowerer.lower(&quoted_mark, &ctx).expect("lowers");
+        match quoted_plan {
+            QueryPlan::Projection { columns, .. } => {
+                assert_eq!(
+                    columns[0],
+                    "* EXCLUDE (\"sh\"\"ape\"), ST_AsGeoJSON(\"sh\"\"ape\") AS \"geom\""
                 );
             }
             other => panic!("expected Projection, got {other:?}"),
