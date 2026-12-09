@@ -1268,3 +1268,84 @@ fn a_batch_brightfield_reads_none_of_names_each_file() {
         "the refusal names each file: {words}"
     );
 }
+
+/// A trusted copy of the shipped single-table Protocol fixture in `folder`, run, which opens on a
+/// worker with its panel tiles.
+fn trusted_shipped_copy(folder: &str) -> PathBuf {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/shipped-protocol");
+    let dir = scratch().join("input").join(folder).join("shipped_single");
+    for file in [
+        "arcform.yaml",
+        "models/measures.sql",
+        "data/measures.csv",
+        "panels/overview.yaml",
+    ] {
+        let to = dir.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(fixture.join(file), &to).expect("the fixture copies");
+    }
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("the Protocol is trusted");
+    // Run, so its tiles have tables to draw.
+    let ran = brightfield_shell::run::arc_with_args(
+        &Runner::at(env!("CARGO_BIN_EXE_brightfield-shell")),
+        &dir,
+        &["run"],
+    );
+    assert!(ran.succeeded, "{}\n{}", ran.stdout, ran.stderr);
+    dir
+}
+
+/// Draw frames of `app` until `done` holds, or fail saying `what`.
+fn frame_until(
+    app: &mut MeridianApp,
+    ctx: &egui::Context,
+    what: &str,
+    done: impl Fn(&MeridianApp) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done(app) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}: {}",
+            said(app)
+        );
+        frame(app, ctx, egui::RawInput::default());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A panel opened from the open Protocol's tiles while another Protocol's open reads on a worker
+/// is a change inside the document the window holds, not a newer document: the open is kept, and
+/// lands over the panel.
+#[test]
+fn a_worker_open_lands_over_a_tile_opened_while_it_read() {
+    let first = trusted_shipped_copy("tile_first");
+    let second = trusted_shipped_copy("tile_second");
+    let mut app = app();
+    app.set_opening_protocols_on_a_worker(true);
+    let ctx = egui::Context::default();
+    app.open_queue()
+        .push(OpenRequest::Path(first.join("arcform.yaml")));
+    frame_until(&mut app, &ctx, "the first Protocol opens", |app| {
+        app.panel_tiles().map(|t| t.dir().to_path_buf()) == Some(first.clone())
+    });
+
+    app.hold_worker_opens(true);
+    app.open_queue()
+        .push(OpenRequest::Path(second.join("arcform.yaml")));
+    frame_until(&mut app, &ctx, "the second Protocol is read", |app| {
+        app.worker_open_read()
+    });
+    assert!(app.open_panel_with_grid(0), "the first tile opens");
+    assert!(
+        app.opening_protocol().is_some(),
+        "the open is kept across the tile: {}",
+        said(&app)
+    );
+    app.hold_worker_opens(false);
+    frame_until(&mut app, &ctx, "the second Protocol lands", |app| {
+        app.panel_tiles().map(|t| t.dir().to_path_buf()) == Some(second.clone())
+    });
+}

@@ -2026,3 +2026,142 @@ fn a_close_while_a_protocol_is_made_on_a_worker_waits_for_it() {
         "the make finished before the window closed"
     );
 }
+
+impl Window {
+    /// Draw frames until the open on a worker has read and waits, held, to land.
+    fn until_read(&mut self) {
+        let began = std::time::Instant::now();
+        while !self.app.worker_open_read() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(120),
+                "the open on a worker did not read in two minutes: {}",
+                self.said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            self.frame();
+        }
+    }
+
+    /// Two Protocols made of copies of the housing sample in `name`, the first open in this
+    /// window on a worker with a draft over it, and the second's open read on a worker and held:
+    /// the moment its landing meets unsaved work made while it read. Answers both folders.
+    fn draft_under_a_held_open(name: &str) -> (Self, PathBuf, PathBuf) {
+        let folder = input(name);
+        let first = folder.join(format!("{name}_first.csv"));
+        let second = folder.join(format!("{name}_second.csv"));
+        std::fs::copy(housing(), &first).expect("the housing sample copies");
+        std::fs::copy(housing(), &second).expect("the housing sample copies");
+        let mut other = Window::new();
+        other.open(&second);
+        let second_dir = open_dir(&other).unwrap_or_else(|| panic!("{}", other.said()));
+
+        let mut win = Window::on_a_worker();
+        win.begin(&first);
+        win.until_opened();
+        let first_dir = open_dir(&win).unwrap_or_else(|| panic!("{}", win.said()));
+        win.app.hold_worker_opens(true);
+        let (under_way, _) = win.begin(&second_dir);
+        assert!(under_way, "the open ran on a worker: {}", win.said());
+        win.until_read();
+        leave_a_draft(&mut win);
+        win.app.hold_worker_opens(false);
+        win.frame();
+        (win, first_dir, second_dir)
+    }
+}
+
+/// A Protocol a worker finished opening over a draft made while it read asks the close question,
+/// and agreeing takes the document the worker read in that frame: it is not read again.
+#[test]
+fn a_worker_open_landing_over_a_draft_asks_then_lands_what_it_read() {
+    let (mut win, first_dir, second_dir) = Window::draft_under_a_held_open("landed_agree");
+    assert_eq!(
+        win.app.open_overlay(),
+        Some("close-question"),
+        "the draft is asked about: {}",
+        win.said()
+    );
+    assert_eq!(win.app.leaving(), Some(&Leaving::Landed));
+    assert_eq!(
+        open_dir(&win),
+        Some(first_dir),
+        "nothing replaced the draft before the answer"
+    );
+    let ctx = win.ctx.clone();
+    // This window keeps no versions, so the first answer says the draft cannot be kept, and the
+    // same answer again goes with nothing kept.
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::CloseWithoutSaving);
+    assert_eq!(
+        win.app.opening_protocol(),
+        None,
+        "no second read is under way: {}",
+        win.said()
+    );
+    assert_eq!(
+        open_dir(&win),
+        Some(second_dir),
+        "the read the worker made lands at the answer: {}",
+        win.said()
+    );
+    assert!(!win.app.carries_unsaved_mark());
+}
+
+/// Keep editing over a worker's open that landed over a draft leaves the draft, and drops the
+/// document the worker read.
+#[test]
+fn keep_editing_over_a_worker_open_that_landed_drops_it() {
+    let (mut win, first_dir, _) = Window::draft_under_a_held_open("landed_keep");
+    assert_eq!(win.app.leaving(), Some(&Leaving::Landed), "{}", win.said());
+    let ctx = win.ctx.clone();
+    win.app
+        .answer_close_question(&ctx, CloseAnswer::KeepEditing);
+    win.frame();
+    assert_eq!(win.app.landed_open(), None, "the read is dropped");
+    assert_eq!(open_dir(&win), Some(first_dir));
+    assert!(win.app.carries_unsaved_mark(), "the draft is kept");
+}
+
+/// An open on the window's thread asked for after a worker's open is the last asked for: when it
+/// fails, its banner stands, and the worker's open does not land over it.
+#[test]
+fn a_failed_open_on_the_windows_thread_drops_an_earlier_worker_open() {
+    let folder = input("failed_after_worker");
+    let csv = folder.join("failed_after_worker.csv");
+    std::fs::copy(housing(), &csv).expect("the housing sample copies");
+    let mut other = Window::new();
+    other.open(&csv);
+    let dir = open_dir(&other).unwrap_or_else(|| panic!("{}", other.said()));
+
+    let mut win = Window::on_a_worker();
+    win.app.hold_worker_opens(true);
+    let (under_way, _) = win.begin(&dir);
+    assert!(under_way, "the open ran on a worker: {}", win.said());
+    let missing = folder.join("not_a_protocol").join("arcform.yaml");
+    let ctx = win.ctx.clone();
+    win.app.open_protocol_path(&ctx, &missing.to_string_lossy());
+    assert_eq!(
+        win.app.opening_protocol(),
+        None,
+        "the worker's open is dropped"
+    );
+    win.app.hold_worker_opens(false);
+    for _ in 0..5 {
+        win.frame();
+    }
+    assert!(
+        win.app.front_door_is_live(),
+        "the dropped open does not land: {}",
+        win.said()
+    );
+    assert!(
+        win.app
+            .notifications()
+            .iter()
+            .any(|n| n.title == "Could not open that Protocol"),
+        "the failure is said: {}",
+        win.said()
+    );
+}
