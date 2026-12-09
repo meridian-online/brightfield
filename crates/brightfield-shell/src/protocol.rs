@@ -294,7 +294,7 @@ impl ProtocolInputs {
     /// [`crate::refusal::EXIT_REFUSED`].
     #[must_use]
     pub fn refusals(&self) -> Vec<crate::refusal::Refusal> {
-        crate::refusal::refusals_in_graph(&self.graph_full)
+        crate::refusal::refusals_in_graph(&self.graph_full, self.manifest_dir.as_deref())
     }
 
     /// Name `table` as the relation an engine session holds, and give it the
@@ -3832,7 +3832,7 @@ impl ProtocolModel {
     /// family is still found. See [`crate::refusal::refusals_in_graph`].
     #[must_use]
     pub fn refusals(&self) -> Vec<crate::refusal::Refusal> {
-        crate::refusal::refusals_in_graph(&self.graph_full)
+        crate::refusal::refusals_in_graph(&self.graph_full, self.manifest_dir.as_deref())
     }
 
     /// What the table `node` is belongs to: its name, the step that makes it,

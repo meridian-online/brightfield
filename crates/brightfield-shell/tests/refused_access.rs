@@ -521,3 +521,119 @@ fn a_refused_folder_a_grant_already_covers_is_not_asked_for() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The launch's restore reports a refused folder rather than asking for it, when its open lands
+/// from a worker as well as when it opens on the window's thread: the ask is decided as the
+/// document is adopted, which for a worker's open is a later frame than the restore's own call,
+/// so the landing puts the restore's rule back around itself.
+///
+/// The Protocol's folder is granted and trusted, so the restore opens it, and its `models` is a
+/// link to a folder elsewhere that the system refuses and no grant reaches, so the Protocol's
+/// adoption has a folder to ask for. The landing is held for a frame between the restore and
+/// its landing. An open the analyst asks for afterwards does ask for that folder, which shows
+/// the staging reaches the ask the restore must hold back.
+#[test]
+fn a_launch_restore_landing_from_a_worker_reports_a_refused_folder_without_asking() {
+    scratch_config();
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("refused_access_launch_worker");
+    let elsewhere = root.join("elsewhere");
+    let _ = fs::set_permissions(elsewhere.join("models"), fs::Permissions::from_mode(0o755));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(elsewhere.join("models")).expect("the folder the models sit in");
+    fs::write(elsewhere.join("models/entity_tiering_rules.sql"), MODEL).expect("the model");
+    let dir = root.join("restored");
+    fs::create_dir_all(&dir).expect("the Protocol folder");
+    fs::write(dir.join("arcform.yaml"), MANIFEST).expect("the manifest");
+    std::os::unix::fs::symlink(elsewhere.join("models"), dir.join("models"))
+        .expect("models links elsewhere");
+    let dir = fs::canonicalize(&dir).expect("the Protocol folder resolves");
+    let refused = fs::canonicalize(elsewhere.join("models")).expect("the linked folder resolves");
+    fs::set_permissions(&refused, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    let guard = RestoreMode(refused.clone());
+    if refusal_is_impossible(&dir) {
+        eprintln!("SKIPPED: this process reads a 000 folder (running as root)");
+        return;
+    }
+    brightfield_shell::trust::Store::current()
+        .trust(&dir)
+        .expect("the Protocol is trusted");
+    if edition::current() == Edition::Managed {
+        brightfield_shell::grants::store()
+            .grant(&dir)
+            .expect("the Protocol's folder is granted");
+        assert!(
+            !brightfield_shell::grants::store()
+                .needs(std::slice::from_ref(&refused))
+                .is_empty(),
+            "the linked folder is outside the Protocol's grant"
+        );
+    }
+
+    let (mut layout, _) = brightfield_shell::startup::boot_layout(Some(&root.join("layout.json")));
+    layout.reopen_protocol_at(&dir);
+    let asked: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let record = Arc::clone(&asked);
+    let mut app = MeridianApp::headless_with_layout(Boot::empty(), layout, Mode::Light)
+        .restoring_at_launch(None)
+        .opening_protocols_on_a_worker()
+        .asking_grants_with(Box::new(move |folder: &Path, _why: &str| {
+            record
+                .lock()
+                .expect("the record")
+                .push(folder.to_path_buf());
+            None
+        }));
+    app.hold_worker_opens(true);
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    frame(&mut app, &ctx);
+    while !app.worker_open_read() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the restore's open read on its worker"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        frame(&mut app, &ctx);
+    }
+    // A frame between the restore's call and the landing, as a slow read gives.
+    frame(&mut app, &ctx);
+    app.hold_worker_opens(false);
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+
+    assert!(
+        !app.front_door_is_live(),
+        "the restore opened the Protocol: {:?}",
+        app.notifications()
+            .iter()
+            .map(|n| format!("{}: {}", n.title, n.body.clone().unwrap_or_default()))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        asked.lock().expect("the record").is_empty(),
+        "the restore asks for nothing: {:?}",
+        asked.lock().expect("the record")
+    );
+    assert_eq!(app.refused().len(), 1, "the banner names the refusal");
+
+    // The same Protocol opened by the analyst asks for the folder in the managed edition.
+    // It opens on the window's thread, so it has landed when the call returns.
+    app.open_protocol_path(&ctx, &dir.join("arcform.yaml").to_string_lossy());
+    for _ in 0..3 {
+        frame(&mut app, &ctx);
+    }
+    drop(guard);
+
+    let asked = asked.lock().expect("the record").clone();
+    if edition::current() == Edition::Managed {
+        assert_eq!(
+            asked,
+            vec![dir.join("models")],
+            "an open the analyst asks for asks for the folder"
+        );
+    } else {
+        assert!(asked.is_empty(), "the full edition asks nothing: {asked:?}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
