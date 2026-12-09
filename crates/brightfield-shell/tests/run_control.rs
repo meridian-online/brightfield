@@ -888,9 +888,10 @@ fn a_run_under_way_counts_its_steps_on_its_own_stream() {
         &script,
         format!(
             "#!/bin/sh\n\
-             while [ ! -e '{first}' ]; do sleep 0.01; done\n\
+             if [ \"$1\" != \"run\" ]; then exit 1; fi\n\
+             n=0; while [ ! -e '{first}' ] && [ \"$n\" -lt 3000 ]; do sleep 0.01; n=$((n+1)); done\n\
              printf '{{\"step\":\"{STEP}\",\"state\":\"success\",\"ts\":\"t\"}}\\n' > '{stream}'\n\
-             while [ ! -e '{second}' ]; do sleep 0.01; done\n\
+             n=0; while [ ! -e '{second}' ] && [ \"$n\" -lt 3000 ]; do sleep 0.01; n=$((n+1)); done\n\
              echo 'the stand-in wrote no record' >&2\n\
              exit 1\n",
             first = first.display(),
