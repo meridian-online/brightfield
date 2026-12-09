@@ -8875,7 +8875,12 @@ impl MeridianApp {
         self.charts
             .doc
             .set_shelf_pages_on_a_worker(self.shelf_pages_on_a_worker);
-        self.charts.doc.poll_shelf_load();
+        // A keep that landed changed the channels the page binds, and a list opened while it
+        // loaded read the page before it: rebind the band and the list to the page kept. A
+        // preview's page landing rebinds nothing, since the list's cursor asked for it.
+        if self.charts.doc.poll_shelf_load() {
+            self.rebind_shelf();
+        }
         if self.charts.doc.shelf_page_loading() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }

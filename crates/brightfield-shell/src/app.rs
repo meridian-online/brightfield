@@ -3947,7 +3947,9 @@ impl ChartDoc {
     /// a keep asked for while it loaded is kept. Nothing compares specs here:
     /// every edit to the kept page, a version drawn and a document replaced
     /// either lets a kept load land first or drops a preview's. Returns whether
-    /// a page landed, drawn or not.
+    /// a keep landed: an edit was kept, which changes the channels the page
+    /// binds. A preview's page landing, or a kept one that failed to draw,
+    /// returns false, so the window leaves an open list's cursor where it is.
     pub fn poll_shelf_load(&mut self) -> bool {
         let Some(load) = self.shelf_load.as_ref() else {
             return false;
@@ -3959,8 +3961,7 @@ impl ChartDoc {
                 Err("the chart's page stopped loading before it finished".to_string())
             }
         };
-        self.land_shelf_load(page);
-        true
+        self.land_shelf_load(page)
     }
 
     /// Wait for a shelf page whose keep was asked for, and keep it: what Save
@@ -3976,10 +3977,10 @@ impl ChartDoc {
     }
 
     /// Draw `page`, the one [`Self::shelf_load`] asked for, and keep it where a
-    /// keep was asked for.
-    fn land_shelf_load(&mut self, page: LoadedPage) {
+    /// keep was asked for. Returns whether an edit was kept.
+    fn land_shelf_load(&mut self, page: LoadedPage) -> bool {
         let Some(load) = self.shelf_load.take() else {
-            return;
+            return false;
         };
         self.activity.end(Activity::EngineQuery);
         // The window may have resized or changed its ink while the page loaded.
@@ -4007,8 +4008,9 @@ impl ChartDoc {
             ..
         } = load;
         let shown = self.show_shelf_page(page, channel, column.clone(), row, edits);
-        if let (true, Some(plot)) = (shown, keep) {
-            self.keep_standing_preview(plot, channel, &column);
+        match (shown, keep) {
+            (true, Some(plot)) => self.keep_standing_preview(plot, channel, &column),
+            _ => false,
         }
     }
 

@@ -632,3 +632,53 @@ fn a_colour_kept_while_its_page_loads_is_saved_on_the_map_after_a_restack() {
         "the Save did not write net on the map's colour after the restack"
     );
 }
+
+/// **A list opened while a kept column's page loads reads the kept column once
+/// it lands.** `j` onto the column and `Enter` on the same frame keep it while
+/// its page loads, and `c` opens colour's list again before it lands: the list
+/// reads the page drawn, which does not yet wear the column. When the page
+/// lands the list is rebound to it, so its cursor rests on the column kept.
+///
+/// Watched redden, one mutation: the window's frame head not rebinding the
+/// shelf when a kept page lands, which leaves the cursor on the column before.
+#[test]
+fn a_list_opened_while_a_kept_columns_page_loads_reads_it_once_it_lands() {
+    let mut win = Window::open("reopen");
+    win.open_colour_list();
+    // Where a list of colour opens before the keep: on the column colour holds.
+    let opened_on = win.cursor();
+    win.walk_to_before(DEPTH);
+
+    let mut events = Window::letter_events(egui::Key::J, "j");
+    events.push(key_down(egui::Key::Enter));
+    let began = Instant::now();
+    win.run(events);
+    assert!(win.loading(), "the page was not loading when it was kept");
+    win.type_letter(egui::Key::C, "c");
+    assert!(
+        win.loading(),
+        "fixture check: the kept page landed before colour's list was opened again"
+    );
+    assert!(
+        win.app.protocol_model().column_list().is_some(),
+        "`c` did not open colour's list again"
+    );
+    assert_eq!(
+        win.cursor(),
+        opened_on,
+        "fixture check: the list opened while the page loaded does not read the page drawn"
+    );
+
+    win.drive_until_landed(began, Duration::ZERO);
+    win.settle();
+    assert_eq!(
+        win.hero_column(Channel::Fill).as_deref(),
+        Some(DEPTH),
+        "fixture check: the column kept is not drawn on colour"
+    );
+    assert_eq!(
+        win.cursor().as_deref(),
+        Some(DEPTH),
+        "the list opened while the kept page loaded was not rebound when it landed"
+    );
+}
