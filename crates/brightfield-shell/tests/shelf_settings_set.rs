@@ -204,8 +204,8 @@ fn fills(frame: &Frame) -> Vec<(egui::Rect, egui::Color32)> {
 // List-level tests: ordering, count, empty state, query, hues, reset & edit.
 // ---------------------------------------------------------------------------
 
-/// **On an unedited chart, a second `Tab` turns to *set 0* and reads
-/// *nothing set on this chart*.**
+/// **On an unedited chart, a second `Tab` turns to *set 0* and shows
+/// `NOTHING_SET`.**
 #[test]
 fn empty_chart_shows_set_0_and_nothing_set_on_this_chart() {
     for mode in [Mode::Light, Mode::Dark] {
@@ -684,7 +684,7 @@ impl Window {
 
 /// **In the window, setting values across x and y, turning to *set 2* with a
 /// second `Tab`, resetting each with `⌫` until the empty message shows, and
-/// undoing with `u` all update the live plot and list together.**
+/// undoing with `u` update the live plot and list together.**
 #[test]
 fn window_set_tab_lists_resets_and_undoes_across_channels() {
     for shut_rail in [false, true] {
