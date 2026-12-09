@@ -118,7 +118,8 @@ use crate::shelf::{
 };
 use crate::typed_card::{CardEvent, StatementCard, TypedSaid};
 use crate::typed_sql::{
-    spawn_row_count, typed_step_name, TypedAnswer, TypedReads, TypedSource, TypedStep, TYPED_PAUSE,
+    spawn_row_count_behind, typed_step_name, RowCount, TypedAnswer, TypedReads, TypedSource,
+    TypedStep, TYPED_PAUSE,
 };
 
 // ---------------------------------------------------------------------------
@@ -473,7 +474,7 @@ enum Landing {
 struct TypedCount {
     name: String,
     chain: Vec<(String, brightfield_engine::PreviewOp)>,
-    answer: std::sync::mpsc::Receiver<Result<u64, brightfield_engine::PreviewRefusal>>,
+    answer: RowCount,
 }
 
 /// Whether the statement `answer` answered reads the table `name`.
@@ -5068,6 +5069,26 @@ pub struct MeridianApp {
     pending_foot_ask: Option<operation_host::PendingFootAsk>,
 }
 
+impl Drop for MeridianApp {
+    /// Signal every preview and panel worker to stop before fields drop in
+    /// order, so a worker queued behind the shared preview gate never waits
+    /// out a sibling whose field drops later.
+    fn drop(&mut self) {
+        self.charts.doc.stop_preview_reads();
+        self.charts.column_profiles.stop_all();
+        if let Some(typed) = &mut self.typed {
+            typed.stop_all();
+        }
+        self.operation.stop_preview_workers();
+        for count in &self.typed_counts {
+            count.answer.stop();
+        }
+        if let Some(tiles) = &mut self.tiles {
+            tiles.cancel_reload();
+        }
+    }
+}
+
 impl MeridianApp {
     /// Build the window over `boot`, rastering each view through its own host.
     ///
@@ -6040,6 +6061,12 @@ impl MeridianApp {
         // in `tests/typed_sql_keep.rs`).
         if matches!(self.overlay, Some(Overlay::Statement(_))) {
             self.overlay = None;
+        }
+        if let Some(typed) = &mut self.typed {
+            typed.stop_all();
+        }
+        for count in &self.typed_counts {
+            count.answer.stop();
         }
         self.typed = None;
         self.typed_in_grid = None;
@@ -16155,7 +16182,7 @@ impl MeridianApp {
                 continue;
             }
             let wake = ctx.clone();
-            let answer = spawn_row_count(
+            let answer = spawn_row_count_behind(
                 TypedSource {
                     data: source.data.clone(),
                     reader,
@@ -16169,6 +16196,7 @@ impl MeridianApp {
                     file_roots: Vec::new(),
                 },
                 chain.clone(),
+                self.charts.doc.preview_hooks().beside_the_grid(),
                 move || wake.request_repaint(),
             );
             self.typed_counts.push(TypedCount {

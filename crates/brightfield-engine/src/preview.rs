@@ -493,6 +493,9 @@ fn with_chain<T>(
         &dyn Fn(&str) -> PreviewRefusal,
     ) -> Result<T, PreviewRefusal>,
 ) -> Result<T, PreviewRefusal> {
+    if stop.is_stopped() {
+        return Err(PreviewRefusal::Superseded);
+    }
     let bytes = size_within(data, file_limit_bytes)?;
     let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), bytes))?;
     // Taken before any SQL runs, and dropped (stopping the watch) on every
@@ -773,6 +776,9 @@ impl WarmPreview {
         file_limit: u64,
         stop: &PreviewStop,
     ) -> Result<Self, PreviewRefusal> {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
         let bytes = size_within(data, file_limit)?;
         let conn = Connection::open_in_memory().map_err(|e| refusal(&e.to_string(), bytes))?;
         {
@@ -1075,6 +1081,9 @@ impl WarmPreview {
         limit: u64,
         stop: &PreviewStop,
     ) -> Result<WarmPage, PreviewRefusal> {
+        if stop.is_stopped() {
+            return Err(PreviewRefusal::Superseded);
+        }
         let bytes = self.bytes;
         let (page, fired) = {
             let watch = Watchdog::start(&self.conn, PREVIEW_DEADLINE, stop.clone());

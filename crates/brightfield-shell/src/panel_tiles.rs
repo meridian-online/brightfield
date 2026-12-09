@@ -237,6 +237,16 @@ pub struct PanelTiles {
     confined: bool,
     /// The reload running on a worker thread, when one is.
     reloading: Option<PendingReload>,
+    /// Each reload worker started and not yet seen to finish, so dropping the
+    /// tiles can wait for them after cancelling any active reload.
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PanelTiles {
+    fn drop(&mut self) {
+        self.reloading = None;
+        crate::data_grid::join_preview_workers(self.workers.drain(..));
+    }
 }
 
 impl PanelTiles {
@@ -297,6 +307,7 @@ impl PanelTiles {
             locked_retry_every: LOCKED_RETRY_EVERY,
             confined: false,
             reloading: None,
+            workers: Vec::new(),
         }
     }
 
@@ -493,14 +504,20 @@ impl PanelTiles {
                 let reloaded = run_reload(job, &worker_cancel);
                 let _ = send.send(reloaded);
             });
-        if let Err(e) = spawned {
-            eprintln!(
-                "warning: {}: reloading panels on the window's thread: {e}",
-                self.dir.display()
-            );
-            let reloaded = run_reload(fallback, &ReloadCancel::default());
-            let _ = send.send(reloaded);
-            wake();
+        match spawned {
+            Ok(worker) => {
+                self.workers.retain(|w| !w.is_finished());
+                self.workers.push(worker);
+            }
+            Err(e) => {
+                eprintln!(
+                    "warning: {}: reloading panels on the window's thread: {e}",
+                    self.dir.display()
+                );
+                let reloaded = run_reload(fallback, &ReloadCancel::default());
+                let _ = send.send(reloaded);
+                wake();
+            }
         }
         // Drop the local sender so `answer` disconnects if the worker panics.
         drop(send);
