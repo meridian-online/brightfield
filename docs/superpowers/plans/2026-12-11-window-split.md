@@ -30,7 +30,7 @@ Every moving task ends with: check, accounting (reporting only edits the spec al
 
 1. Write `moved_lines.py` in the scratchpad: given a base commit and a file `foo.rs`, compare the lines of `foo.rs` and `foo/*.rs` at the base with the same set now. Strip leading and trailing space; drop blank lines, `use` lines and their continuation lines, `mod` lines, `impl ... {` openers and lone `}`; strip a leading `pub(super) `, `pub(crate) ` or `pub(in ...) `. Print each remaining line whose count differs, with both counts, and exit non-zero when any differ. Prove it can fail: change one moved line by hand, see it reported, restore it.
 2. Write `move_items.py` in the scratchpad: given a file, a destination module and a list of item names (free items, or methods of a named `impl` block), cut each item with its doc comment and attributes out of the file and append it to the destination, wrapping methods in one `impl` block. Items are found by their rustfmt indentation. It refuses a name that matches no item or more than one.
-3. Pilot: move the notices (`say_load_diagnostics` to `refused`, lines 5730 to 6308, with `Refused`, 4026) to `window/notices.rs`. Fix imports and visibility by the compiler's messages.
+3. Pilot: move the notices (`say_load_diagnostics` to `refused`, lines 5730 to 6308; `Refused` goes with `save.rs` in task 7) to `window/notices.rs`. Fix imports and visibility by the compiler's messages.
 4. Run the whole per-task check list. Learn what `comment-citations` says about moved comments. If it reports claims in comments that only moved, teach `scripts/check-comment-citations.py` to leave out a comment line that appears unchanged in a file the same diff deleted it from, with a selftest case in the script's own selftest, as a commit of its own before the pilot's.
 5. Record in this plan, under "Conventions found", anything the later tasks need: the order of `impl` blocks and free items in a module, how intra-doc links are written across modules, what the accounting script reports for an allowed edit.
 
@@ -82,7 +82,7 @@ Region tests: `front_door`, and the targets named for sources, preferences, tele
 
 ## Task 7: save, panel tiles, run and the model pane
 
-- `save.rs`: `reload_data_file` to `save_picture` (23034 to 24308), `ArchiveToSave`, `PictureToSave`, `RowsToSave`, their file-name functions.
+- `save.rs`: `reload_data_file` to `save_picture` (23034 to 24308), `Refused`, `ArchiveToSave`, `PictureToSave`, `RowsToSave`, their file-name functions.
 - `panel_tiles.rs`: `crumb_link_rect` to `poll_panel_tiles` (24308 to 24552), `panel_tiles_of`.
 - `run.rs`: `refresh_agent_protocol` to `finish_shipped_landing` (24552 to 25469), `PendingRun`, `follow_stream`, `reads_table`, the run labels, `classify_protocol_run_outcome`.
 - `model_pane.rs`: `reopen_model_pane` to `model_pane_mut` (22631 to 23034), `ModelDoc`, `ModelSpine`, `draw_model_pane`, `draw_model_navigator_rail`.
