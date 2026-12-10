@@ -988,7 +988,7 @@ fn a_floating_shelf_card_occludes_axis_hover_behind_it() {
 }
 
 /// Following the key sequence printed on an axis tooltip reaches that axis's
-/// settings tab from every focus and list state: from the canvas (`e x Tab` /
+/// settings tab across focus and list states: from the canvas (`e x Tab` /
 /// `e y Tab`, leaving `axis_lock` untouched), from the shelf band (`x Tab`),
 /// from an open axis settings list hovering the other axis (`y`) or the same
 /// axis (no chip), and from the Set tab (`Tab Tab` / `y Tab Tab`).
