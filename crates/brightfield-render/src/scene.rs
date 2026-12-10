@@ -12,7 +12,7 @@ use vello::Scene;
 
 use crate::axis::{
     compute_ticks, compute_ticks_formatted, nice_linear_domain, render_plot_title, render_x_axis,
-    render_y_axis, PlotAxes,
+    render_x_axis_with_reserves, render_y_axis, render_y_axis_with_reserves, PlotAxes,
 };
 use crate::channel::{Channel, ChannelMap};
 use crate::grid::{render_x_grid, render_y_grid};
@@ -20,6 +20,7 @@ use crate::ink::ChartInk;
 use crate::layout::ChartLayout;
 use crate::legend::render_colour_legend;
 use crate::mark::{HighlightState, MarkRenderer};
+use crate::past_ends::{axis_count_reserves, count_rows_past, PastEnds};
 use crate::sample_notice::{render_sample_notice, SampleFact};
 use crate::scale::{
     apply_colour_override, apply_colour_pin, apply_pinned_domains, infer_scales_in,
@@ -720,6 +721,45 @@ pub fn draw_plot_with_appearance(
     ink: ChartInk,
     appearance: PlotAppearance,
 ) -> DrawnPlot {
+    draw_plot_with_rows_past(
+        entries,
+        draw_inline_legend,
+        titles,
+        domains,
+        pins,
+        tick_counts,
+        tick_formats,
+        grid,
+        axis_ends,
+        axis_reverse,
+        colour_override,
+        colour_reverse,
+        PastEnds::default(),
+        ink,
+        appearance,
+    )
+}
+
+/// [`draw_plot_with_appearance`] with the plot's out-of-range row counts, so
+/// axis titles share their row with the counts without overlapping them.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_plot_with_rows_past(
+    entries: &[&ChartData<'_>],
+    draw_inline_legend: bool,
+    titles: &ResolvedTitles,
+    domains: &UnsampledDomains,
+    pins: &PinnedDomains,
+    tick_counts: TickCounts,
+    tick_formats: TickFormats,
+    grid: GridLines,
+    axis_ends: AxisEnds,
+    axis_reverse: AxisReverse,
+    colour_override: &ColourOverride,
+    colour_reverse: bool,
+    rows_past: PastEnds,
+    ink: ChartInk,
+    appearance: PlotAppearance,
+) -> DrawnPlot {
     if entries.is_empty() {
         return DrawnPlot {
             scene: Scene::new(),
@@ -756,6 +796,7 @@ pub fn draw_plot_with_appearance(
         tick_formats,
         grid,
         &scales,
+        rows_past,
         appearance,
     );
     DrawnPlot {
@@ -763,6 +804,35 @@ pub fn draw_plot_with_appearance(
         scales,
         blank,
     }
+}
+
+/// Count the rows of `counted` past each written axis end that scale inference
+/// and pin resolution hold for `entries`.
+///
+/// Called before margin sizing so an untitled axis reserves a band only when it
+/// actually has a non-zero count to draw, and so axis titles know how much room
+/// the counts take on their row before they are drawn. Returns empty immediately
+/// when no counting mark or no written end is present.
+#[must_use]
+pub fn resolve_rows_past(
+    entries: &[&ChartData<'_>],
+    counted: &[&ChartData<'_>],
+    domains: &UnsampledDomains,
+    pins: &PinnedDomains,
+    ink: ChartInk,
+) -> PastEnds {
+    if entries.is_empty() || counted.is_empty() || (!pins.x_written && !pins.y_written) {
+        return PastEnds::default();
+    }
+    let mut scales = infer_multi_mark_scales(entries, ink);
+    apply_unsampled_domains(
+        &mut scales,
+        &domains_yielding_to_navigation(domains, entries[0]),
+    );
+    let active_pins = pins_yielding_to_navigation(pins, entries[0]);
+    apply_pinned_domains(&mut scales, &active_pins);
+    let held = written_ends_held(pins, entries, &scales);
+    count_rows_past(counted, &scales, held)
 }
 
 /// Whether a plot's x and y axis instructions have an axis to act on: not when
@@ -1075,12 +1145,16 @@ pub fn written_ends_held(
         return crate::past_ends::FixedEnds::default();
     }
     let pins = pins_yielding_to_navigation(pins, first);
-    let held = |written: bool, channel: Channel| {
-        written && scales.get(channel).is_some_and(written_ends_apply)
+    let held = |written: bool, pin: &Option<crate::scale::PinnedDomain>, channel: Channel| {
+        written
+            && scales.get(channel).is_some_and(|scale| {
+                written_ends_apply(scale)
+                    && pin.as_ref().is_some_and(|p| p.applied_to(scale).is_some())
+            })
     };
     crate::past_ends::FixedEnds {
-        x: held(pins.x_written, Channel::X),
-        y: held(pins.y_written, Channel::Y),
+        x: held(pins.x_written, &pins.x, Channel::X),
+        y: held(pins.y_written, &pins.y, Channel::Y),
     }
 }
 
@@ -1416,6 +1490,7 @@ fn infer_multi_mark_scales(entries: &[&ChartData<'_>], ink: ChartInk) -> ScaleSe
 /// Draw a plot's two positional axes into `scene` and say where their parts
 /// are: the one routine the drawn scene and [`plot_axis_targets`] both run, so
 /// what a pointer is told is an axis's title, labels and line is what was drawn.
+#[allow(clippy::too_many_arguments)]
 fn draw_axes(
     scene: &mut Scene,
     layout: &ChartLayout,
@@ -1423,17 +1498,20 @@ fn draw_axes(
     titles: &ResolvedTitles,
     tick_counts: TickCounts,
     tick_formats: &TickFormats,
+    rows_past: PastEnds,
     ink: ChartInk,
 ) -> PlotAxes {
     let x = scales.get(Channel::X).map(|x_scale| {
         let x_ticks =
             compute_ticks_formatted(x_scale, tick_counts.x_target(), tick_formats.x.as_ref());
-        render_x_axis(scene, layout, &x_ticks, titles.x.as_deref(), ink)
+        let reserves = axis_count_reserves(x_scale, rows_past.x, true);
+        render_x_axis_with_reserves(scene, layout, &x_ticks, titles.x.as_deref(), reserves, ink)
     });
     let y = scales.get(Channel::Y).map(|y_scale| {
         let y_ticks =
             compute_ticks_formatted(y_scale, tick_counts.y_target(), tick_formats.y.as_ref());
-        render_y_axis(scene, layout, &y_ticks, titles.y.as_deref(), ink)
+        let reserves = axis_count_reserves(y_scale, rows_past.y, false);
+        render_y_axis_with_reserves(scene, layout, &y_ticks, titles.y.as_deref(), reserves, ink)
     });
     PlotAxes { x, y }
 }
@@ -1457,6 +1535,28 @@ pub fn plot_axis_targets(
     tick_formats: &TickFormats,
     scales: &ScaleSet,
 ) -> PlotAxes {
+    plot_axis_targets_with_rows_past(
+        entries,
+        titles,
+        tick_counts,
+        tick_formats,
+        scales,
+        PastEnds::default(),
+    )
+}
+
+/// [`plot_axis_targets`] with the plot's out-of-range row counts, so an axis
+/// title truncated or shifted to share its row with counts reports the rect it
+/// was actually drawn in.
+#[must_use]
+pub fn plot_axis_targets_with_rows_past(
+    entries: &[&ChartData<'_>],
+    titles: &ResolvedTitles,
+    tick_counts: TickCounts,
+    tick_formats: &TickFormats,
+    scales: &ScaleSet,
+    rows_past: PastEnds,
+) -> PlotAxes {
     let Some(first) = entries.first() else {
         return PlotAxes::default();
     };
@@ -1473,6 +1573,7 @@ pub fn plot_axis_targets(
         titles,
         tick_counts,
         tick_formats,
+        rows_past,
         scales.ink(),
     )
 }
@@ -1508,6 +1609,7 @@ fn draw_multi_mark_scene(
         tick_formats,
         grid,
         scales,
+        PastEnds::default(),
         PlotAppearance::Full,
     )
 }
@@ -1521,6 +1623,7 @@ fn draw_multi_mark_scene_with_appearance(
     tick_formats: TickFormats,
     grid: GridLines,
     scales: &ScaleSet,
+    rows_past: PastEnds,
     appearance: PlotAppearance,
 ) -> (Scene, Vec<usize>) {
     let layout = &entries[0].layout;
@@ -1594,6 +1697,7 @@ fn draw_multi_mark_scene_with_appearance(
             titles,
             tick_counts,
             &tick_formats,
+            rows_past,
             ink,
         );
     }

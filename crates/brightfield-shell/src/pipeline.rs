@@ -51,8 +51,7 @@ use brightfield_render::inset::{resolve_insets_for_marks, DEFAULT_SCALE_INSET};
 use brightfield_render::layout::{ChartLayout, Margins};
 use brightfield_render::mark::{default_renderers_scaled, find_renderer, MarkRenderer};
 use brightfield_render::past_ends::{
-    count_rows_past, mark_counts_rows_past, render_rows_past, rows_past_band_margins, FixedEnds,
-    PastEnds,
+    mark_counts_rows_past, render_rows_past, rows_past_band_margins, PastEnds,
 };
 use brightfield_render::sample_notice::{sample_band_margins, SampleFact};
 use brightfield_render::sample_policy;
@@ -62,9 +61,9 @@ use brightfield_render::scale::{
 };
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, compose_dashboard, draw_plot_with_appearance, plot_axis_targets,
-    unrestorable_under_sampling, why_drew_nothing, written_ends_held, ChartData, DrawnPlot,
-    UnsampledDomains,
+    colour_reverse_applies, compose_dashboard, draw_plot_with_rows_past,
+    plot_axis_targets_with_rows_past, resolve_rows_past, unrestorable_under_sampling,
+    why_drew_nothing, ChartData, DrawnPlot, UnsampledDomains,
 };
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
@@ -4380,22 +4379,26 @@ fn compose_from_results_with_layout(
                         && plan_for_mark(spec, mi, None, None).is_ok_and(|p| plan_returns_rows(&p))
                 })
                 .collect();
-            // The axes whose count has a row to be drawn in. Read off the file, not
-            // the rows, so the frame holds still when a brush moves the count.
-            let counted_axes = if counts_rows.contains(&true) {
-                FixedEnds {
-                    x: plot_pins.x_written,
-                    y: plot_pins.y_written,
-                }
-            } else {
-                FixedEnds::default()
-            };
-
             let sparkline = appearance == PlotAppearance::Sparkline;
             let titles = if sparkline {
                 brightfield_render::title::ResolvedTitles::default()
             } else {
                 titles
+            };
+            // Count the rows past each written end held by the plot's scales
+            // before sizing margins or drawing axes, so an untitled axis
+            // reserves a band only when it actually has a count and an axis
+            // title shares its row with the counts without overlapping them.
+            let rows_past = if sparkline {
+                PastEnds::default()
+            } else {
+                let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                let counted: Vec<&ChartData<'_>> = refs
+                    .iter()
+                    .zip(&counts_rows)
+                    .filter_map(|(entry, &counts)| counts.then_some(*entry))
+                    .collect();
+                resolve_rows_past(&refs, &counted, &plot_domains, &plot_pins, ink)
             };
             let plot_sample = (!sparkline)
                 .then(|| chart_data.iter().find_map(|d| d.sample))
@@ -4418,7 +4421,7 @@ fn compose_from_results_with_layout(
                         plot_sample.is_some(),
                     ),
                     &titles,
-                    counted_axes,
+                    rows_past,
                 )
             };
             let layout =
@@ -4532,7 +4535,7 @@ fn compose_from_results_with_layout(
                 mut scene,
                 scales,
                 blank,
-            } = draw_plot_with_appearance(
+            } = draw_plot_with_rows_past(
                 &refs,
                 false,
                 &titles,
@@ -4545,6 +4548,7 @@ fn compose_from_results_with_layout(
                 axis_reverse,
                 &colour_override,
                 colour_reverse,
+                rows_past,
                 ink,
                 appearance,
             );
@@ -4559,28 +4563,21 @@ fn compose_from_results_with_layout(
                     reason: why_drew_nothing(refs[k], &scales, plot_marks[k]),
                 })
                 .collect();
-            let (axes, rows_past) = if sparkline {
-                (PlotAxes::default(), PastEnds::default())
+            let axes = if sparkline {
+                PlotAxes::default()
             } else {
                 // Where the axes just drawn put their title, labels and line, taken
                 // from the routine that drew them and kept on the plot's handle.
-                let axes = plot_axis_targets(&refs, &titles, tick_counts, &tick_formats, &scales);
-                // The rows past each end the draw held at the file's numbers, counted
-                // over the marks that draw rows and drawn at that end. Taken here, on
-                // every composition, so a re-present after a brush counts the rows the
-                // brush left.
-                let counted: Vec<&ChartData<'_>> = refs
-                    .iter()
-                    .zip(&counts_rows)
-                    .filter_map(|(entry, &counts)| counts.then_some(*entry))
-                    .collect();
-                let rows_past = count_rows_past(
-                    &counted,
+                let axes = plot_axis_targets_with_rows_past(
+                    &refs,
+                    &titles,
+                    tick_counts,
+                    &tick_formats,
                     &scales,
-                    written_ends_held(&plot_pins, &refs, &scales),
+                    rows_past,
                 );
                 render_rows_past(&mut scene, &layout, &scales, rows_past, ink);
-                (axes, rows_past)
+                axes
             };
             drop(refs);
             drop(chart_data);

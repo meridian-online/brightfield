@@ -475,13 +475,11 @@ fn the_register_names_which_marks_count_as_the_code_does() {
 // AC3 — a plot with no fixed ends draws as it does today
 // ---------------------------------------------------------------------------
 
-/// **A plot whose file fixes no end keeps the margins a plot had before the
-/// count existed, titled or not; an untitled axis the file fixes reserves its
-/// title's band for the count, whether or not a row lies past it.** The
-/// reservation reads the file, so it is the same with a count drawn and
-/// without one.
+/// **An axis with no title and no count reserves no band; an untitled axis with
+/// rows past a fixed end reserves its title's band for the count.** A titled
+/// axis shares its title's row and keeps its margins unchanged.
 #[test]
-fn only_a_fixed_untitled_axis_reserves_a_row_for_its_count() {
+fn only_an_untitled_axis_with_a_count_reserves_a_row() {
     let titled = dots("");
     let titled_fixed = dots("xDomain: [0, 200]\nyDomain: [0, 100]");
     assert_eq!(
@@ -493,21 +491,24 @@ fn only_a_fixed_untitled_axis_reserves_a_row_for_its_count() {
     let bare = dots("xLabel: null\nyLabel: null");
     let bare_fixed = dots("xLabel: null\nyLabel: null\nxDomain: [0, 200]\nyDomain: [0, 100]");
     let bare_counting = dots("xLabel: null\nyLabel: null\nxDomain: [0, 100]\nyDomain: [10, 90]");
-    let (b, f) = (margins(&bare), margins(&bare_fixed));
-    assert_eq!(
-        f.0,
-        b.0 + 20.0,
-        "x's title band is reserved under the fixed axis"
-    );
-    assert_eq!(
-        f.1,
-        b.1 + 20.0,
-        "y's title band is reserved beside the fixed axis"
-    );
-    assert_eq!(
+    let (b, f, c) = (
+        margins(&bare),
         margins(&bare_fixed),
         margins(&bare_counting),
-        "the band is the same with a count drawn and without one"
+    );
+    assert_eq!(
+        f, b,
+        "an untitled axis with no rows past its fixed ends reserves no band"
+    );
+    assert_eq!(
+        c.0,
+        b.0 + 20.0,
+        "x's title band is reserved when an untitled axis draws a count"
+    );
+    assert_eq!(
+        c.1,
+        b.1 + 20.0,
+        "y's title band is reserved when an untitled axis draws a count"
     );
     let (ends, inside) = ends_inked(&bare_counting, 0, Mode::Light);
     assert_eq!(
@@ -516,6 +517,259 @@ fn only_a_fixed_untitled_axis_reserves_a_row_for_its_count() {
         "the reserved row carries the count"
     );
     assert_eq!(inside, 0);
+}
+
+/// **A 63-character axis title and two out-of-range counts share the axis
+/// without overlapping.** Checked on both x and y by geometry (title box stays
+/// strictly between the two counts' spans) and by rasterised pixels (no title
+/// ink lands inside the counts' regions, while both counts and the truncated
+/// title carry ink).
+#[test]
+fn a_long_title_and_two_counts_share_the_axis_without_overlap() {
+    let long_title = "Median household income across every surveyed county in dollars";
+    assert_eq!(long_title.chars().count(), 63);
+    let source = FOUR_ENDS.replace(
+        "ATTRS",
+        &format!("xLabel: \"{long_title}\"\nyLabel: \"{long_title}\""),
+    );
+    let composed = compose_str(&source);
+    let plot = &composed.plots[0];
+    assert_eq!(plot.rows_past, counts((1, 2), (1, 3)));
+
+    let layout = plot.layout;
+    let x_title = plot
+        .axes
+        .x
+        .as_ref()
+        .and_then(|a| a.title)
+        .expect("x title target");
+    let y_title = plot
+        .axes
+        .y
+        .as_ref()
+        .and_then(|a| a.title)
+        .expect("y title target");
+    // Each count takes triangle (6) + gap (3) + digit (~6) = ~15 px from the
+    // plot edge; the title must sit strictly inside both edges with clear room.
+    assert!(
+        x_title.x0 > layout.plot_x_start() + 15.0,
+        "x title left edge {} intrudes on the left count (plot starts at {})",
+        x_title.x0,
+        layout.plot_x_start()
+    );
+    assert!(
+        x_title.x1 < layout.plot_x_end() - 15.0,
+        "x title right edge {} intrudes on the right count (plot ends at {})",
+        x_title.x1,
+        layout.plot_x_end()
+    );
+    assert!(
+        y_title.y0 > layout.plot_y_start() + 15.0,
+        "y title top edge {} intrudes on the top count (plot starts at {})",
+        y_title.y0,
+        layout.plot_y_start()
+    );
+    assert!(
+        y_title.y1 < layout.plot_y_end() - 15.0,
+        "y title bottom edge {} intrudes on the bottom count (plot ends at {})",
+        y_title.y1,
+        layout.plot_y_end()
+    );
+
+    // Pixel check: warning ink is drawn at all four ends, title ink is drawn in
+    // the title boxes, and zero title-ink pixels fall inside the four count
+    // boxes at the axis ends.
+    let img = raster(&composed);
+    let ink = ChartInk::for_mode(false);
+    let (left, right) = (layout.plot_x_start(), layout.plot_x_end());
+    let (top, bottom) = (layout.plot_y_start(), layout.plot_y_end());
+    let count_boxes = [
+        Region {
+            x0: left,
+            x1: left + 18.0,
+            y0: bottom + 18.0,
+            y1: bottom + 36.0,
+        },
+        Region {
+            x0: right - 18.0,
+            x1: right,
+            y0: bottom + 18.0,
+            y1: bottom + 36.0,
+        },
+        Region {
+            x0: 0.0,
+            x1: 16.0,
+            y0: bottom - 18.0,
+            y1: bottom,
+        },
+        Region {
+            x0: 0.0,
+            x1: 16.0,
+            y0: top,
+            y1: top + 18.0,
+        },
+    ];
+    for (i, region) in count_boxes.iter().enumerate() {
+        assert!(
+            inked(&img, &composed, 0, *region, ink.warning) >= 12,
+            "count box {i} should carry warning ink"
+        );
+        assert_eq!(
+            inked(&img, &composed, 0, *region, ink.title),
+            0,
+            "count box {i} carries title ink over the out-of-range count"
+        );
+    }
+    let x_title_region = Region {
+        x0: x_title.x0,
+        x1: x_title.x1,
+        y0: x_title.y0,
+        y1: x_title.y1,
+    };
+    assert!(
+        inked(&img, &composed, 0, x_title_region, ink.title) > 20,
+        "truncated x title should still draw title ink in its span"
+    );
+}
+
+/// **A null, a NaN, or a row sitting exactly on an end is counted at neither
+/// end**: only rows strictly below the low end or strictly above the high end
+/// are counted.
+#[test]
+fn null_nan_and_on_the_end_rows_count_at_neither_end() {
+    let source = r"
+data:
+  pts: |
+    SELECT * FROM (VALUES
+      (-5.0, 50.0),
+      (0.0, 50.0),
+      (50.0, 50.0),
+      (100.0, 50.0),
+      (150.0, 50.0),
+      (NULL, 50.0),
+      (CAST('NaN' AS DOUBLE), 50.0)
+    ) AS t(a, b)
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: a
+    y: b
+width: 400
+height: 300
+xDomain: [0, 100]
+";
+    let composed = compose_str(source);
+    assert_eq!(
+        composed.plots[0].rows_past,
+        counts((1, 1), (0, 0)),
+        "only -5 (below 0) and 150 (above 100) count; 0, 100, NULL and NaN do not"
+    );
+}
+
+/// **A date axis, an axis of names, and a projected map count nothing under
+/// written numeric ends, draw no warning ink, and reserve no band when
+/// untitled.**
+#[test]
+fn date_names_and_projected_axes_count_nothing_and_reserve_no_band() {
+    let date_base = r"
+data:
+  pts: |
+    SELECT DATE '2026-01-01' AS d, 10.0 AS v
+    UNION ALL SELECT DATE '2026-06-01', 50.0
+    UNION ALL SELECT DATE '2026-12-01', 90.0
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: d
+    y: v
+width: 400
+height: 300
+xLabel: null
+";
+    let date_plain = compose_str(date_base);
+    let date_fixed = compose_str(&format!("{date_base}xDomain: [0, 100]\n"));
+    assert!(
+        matches!(
+            date_fixed.plots[0]
+                .scales
+                .get(brightfield_render::channel::Channel::X),
+            Some(brightfield_render::scale::Scale::Time { .. })
+        ),
+        "fixture must draw a time scale on x"
+    );
+    assert_eq!(date_fixed.plots[0].rows_past, PastEnds::default());
+    assert_eq!(warning_anywhere(&date_fixed, Mode::Light), 0);
+    assert_eq!(
+        margins(&date_fixed),
+        margins(&date_plain),
+        "untitled date axis with xDomain reserves no band"
+    );
+
+    let names_base = r"
+data:
+  pts:
+    - { c: north, v: 10 }
+    - { c: south, v: 50 }
+    - { c: east,  v: 90 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: c
+    y: v
+width: 400
+height: 300
+xLabel: null
+";
+    let names_plain = compose_str(names_base);
+    let names_fixed = compose_str(&format!("{names_base}xDomain: [0, 100]\n"));
+    assert!(
+        matches!(
+            names_fixed.plots[0]
+                .scales
+                .get(brightfield_render::channel::Channel::X),
+            Some(brightfield_render::scale::Scale::Band { .. })
+        ),
+        "fixture must draw a band scale on x"
+    );
+    assert_eq!(names_fixed.plots[0].rows_past, PastEnds::default());
+    assert_eq!(warning_anywhere(&names_fixed, Mode::Light), 0);
+    assert_eq!(
+        margins(&names_fixed),
+        margins(&names_plain),
+        "untitled names axis with xDomain reserves no band"
+    );
+
+    let projected_base = r"
+data:
+  pts:
+    - { lon: -120.0, lat: 35.0 }
+    - { lon: 151.0,  lat: -33.0 }
+plot:
+  - mark: dot
+    data: { from: pts }
+    x: lon
+    y: lat
+width: 400
+height: 300
+projectionType: mercator
+xLabel: null
+yLabel: null
+";
+    let projected_plain = compose_str(projected_base);
+    let projected_fixed = compose_str(&format!(
+        "{projected_base}xDomain: [0, 100]\nyDomain: [0, 100]\n"
+    ));
+    assert!(
+        projected_fixed.plots[0].scales.projection().is_some(),
+        "fixture must draw a projected map"
+    );
+    assert_eq!(projected_fixed.plots[0].rows_past, PastEnds::default());
+    assert_eq!(warning_anywhere(&projected_fixed, Mode::Light), 0);
+    assert_eq!(
+        margins(&projected_fixed),
+        margins(&projected_plain),
+        "untitled projected map with written ends reserves no band"
+    );
 }
 
 /// The bottom and left margins of the first plot.

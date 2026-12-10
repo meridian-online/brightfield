@@ -6,16 +6,24 @@
 //! a headless window over the housing sample and read the plot the chart holds,
 //! the scale it drew and the words the status band says.
 
+use brightfield_engine::coordinator::Interaction;
+use brightfield_engine::SqlPredicate;
+use brightfield_protocol::layout::Flow;
 use brightfield_render::channel::Channel;
+use brightfield_render::past_ends::EndCounts;
 use brightfield_render::scale::Scale;
 use brightfield_shell::app::CHART;
 use brightfield_shell::design::Mode;
-use brightfield_shell::shelf::{ColumnList, ListTab, LOG_CANNOT, RANGE_ROW, SCALE_ROW};
+use brightfield_shell::shelf::{
+    foot_sentence, ColumnList, ListTab, LOG_CANNOT, RANGE_ROW, SCALE_ROW,
+};
 use brightfield_shell::startup::default_layout;
 use brightfield_shell::text_ink;
 use brightfield_shell::window::{Boot, MeridianApp, SHELF_REFUSAL_STATUS_ID};
+use brightfield_spec::analysis::ComponentPath;
 use brightfield_spec::ast::SpecValue;
 use brightfield_spec::edit::plot_at_path;
+use brightfield_sql::ir::ScalarValue;
 use brightfield_workbench::PaneKey;
 
 const HOUSING_FILE: &str = "california_housing_sample.csv";
@@ -444,4 +452,180 @@ fn a_log_axis_refuses_a_range_through_zero_in_the_window_and_keeps_its_drawn_end
         drawn,
         "the chart kept its drawn ends"
     );
+}
+
+/// In the live window, a fixed range shows the hero's out-of-range counts on
+/// the range row, and brushing another tile updates both the axis and the range
+/// row's counts and foot sentence in lockstep.
+#[test]
+fn the_range_row_counts_follow_the_axis_and_update_after_a_brush() {
+    let root = TempDir::new("brush-counts");
+    let folder = root.0.join("data");
+    std::fs::create_dir_all(&folder).expect("data folder");
+    let csv = folder.join("pts.csv");
+    std::fs::write(&csv, "a,b\n-20,10\n20,30\n50,50\n80,70\n130,80\n150,90\n").expect("write csv");
+    let boot = Boot::data_file(csv.to_str().expect("utf-8 path")).expect("csv opens");
+    let mut win = Window {
+        app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
+        ctx: egui::Context::default(),
+        screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        texts: Vec::new(),
+        _root: root,
+    };
+    win.settle();
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+    // Save once so the folder holds a Protocol manifest and dashboards/ file,
+    // then replace the dashboard with a two-plot crossfilter whose hero filters
+    // by `$brush` and fixes x to `[0, 100]`.
+    win.run(vec![egui::Event::Key {
+        key: egui::Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    win.settle();
+    let chart = std::fs::read_dir(folder.join("dashboards"))
+        .expect("Save wrote dashboards/")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "yaml"))
+        .expect("Save wrote a dashboard yaml");
+    let data_path = csv.to_str().expect("utf-8 path");
+    let spec_body = r#"params:
+  brush: { select: crossfilter }
+data:
+  pts: { file: "DATA_PATH" }
+hconcat:
+  - plot:
+      - mark: dot
+        data: { from: pts, filterBy: $brush }
+        x: a
+        y: b
+    width: 320
+    height: 240
+    xDomain: [0, 100]
+  - plot:
+      - mark: dot
+        data: { from: pts }
+        x: a
+        y: b
+      - select: intervalX
+        as: $brush
+    width: 320
+    height: 240
+"#
+    .replace("DATA_PATH", data_path);
+    std::fs::write(&chart, spec_body).expect("write brushed dashboard");
+
+    let manifest = folder.join("arcform.yaml");
+    let boot = Boot::open(manifest.to_str().expect("utf-8 path"), Flow::Vertical, None)
+        .expect("reopen Protocol");
+    let Window { _root, .. } = win;
+    let mut win = Window {
+        app: MeridianApp::headless_with_layout(boot, default_layout(), Mode::Light),
+        ctx: egui::Context::default(),
+        screen: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        texts: Vec::new(),
+        _root,
+    };
+    win.settle();
+    assert!(win.app.focus_pane(PaneKey::new(CHART)));
+    win.settle();
+
+    win.type_letter(egui::Key::E, "e");
+    win.open_x_settings();
+    win.cursor_to(RANGE_ROW);
+
+    let read_past = |win: &Window| -> EndCounts {
+        win.list()
+            .setting_cursor()
+            .expect("cursor on range")
+            .range
+            .as_ref()
+            .expect("range facts")
+            .past
+    };
+
+    assert_eq!(
+        win.app.chart_doc().composed.plots[0].rows_past.x,
+        EndCounts { low: 1, high: 2 }
+    );
+    assert_eq!(read_past(&win), EndCounts { low: 1, high: 2 });
+    assert!(
+        foot_sentence(win.list().setting_cursor().expect("cursor"))
+            .starts_with("3 rows not shown (1 below 0, 2 above 100)."),
+        "foot was {:?}",
+        foot_sentence(win.list().setting_cursor().expect("cursor"))
+    );
+
+    let brush_plot = win.app.chart_doc().composed.plots[1].path.clone();
+
+    // Brush strictly inside [0, 100]: counts drop to zero on both axis and row.
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name: "brush".to_string(),
+            contributor: ComponentPath(brush_plot.clone()),
+            predicate: SqlPredicate::Interval {
+                column: "a".to_string(),
+                lo: ScalarValue::Float(15.0),
+                hi: ScalarValue::Float(85.0),
+                meta: None,
+            },
+        }));
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().composed.plots[0].rows_past.x,
+        EndCounts::default(),
+        "brush inside [0, 100] leaves no row past either end"
+    );
+    assert_eq!(read_past(&win), EndCounts::default());
+    assert!(
+        !foot_sentence(win.list().setting_cursor().expect("cursor")).contains("not shown"),
+        "foot clears once no rows are left out"
+    );
+
+    // Brush covering only the low end: row follows the axis to (1, 0).
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::Select {
+            name: "brush".to_string(),
+            contributor: ComponentPath(brush_plot.clone()),
+            predicate: SqlPredicate::Interval {
+                column: "a".to_string(),
+                lo: ScalarValue::Float(-30.0),
+                hi: ScalarValue::Float(60.0),
+                meta: None,
+            },
+        }));
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().composed.plots[0].rows_past.x,
+        EndCounts { low: 1, high: 0 }
+    );
+    assert_eq!(read_past(&win), EndCounts { low: 1, high: 0 });
+    assert!(
+        foot_sentence(win.list().setting_cursor().expect("cursor"))
+            .starts_with("1 row below 0, not shown."),
+        "foot should report only the low end"
+    );
+
+    // Clear the brush: axis and range row return to (1, 2).
+    assert!(win
+        .app
+        .chart_doc_mut()
+        .apply_interaction(Interaction::ClearSelect {
+            name: "brush".to_string(),
+            contributor: ComponentPath(brush_plot),
+        }));
+    win.settle();
+    assert_eq!(
+        win.app.chart_doc().composed.plots[0].rows_past.x,
+        EndCounts { low: 1, high: 2 }
+    );
+    assert_eq!(read_past(&win), EndCounts { low: 1, high: 2 });
 }

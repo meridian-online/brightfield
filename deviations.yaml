@@ -479,10 +479,9 @@ deviations:
       y title's column, rotated as the title is, at its top and bottom edges.
       The low end is wherever the axis draws its low value, so a reversed axis
       draws it at the other side. An end no row lies past draws nothing. An
-      axis with no title has its title's band reserved for the count when the
-      file fixes its ends and a counting mark is drawn, read from the file, so
-      the frame holds still while a brush moves the count. A plot with no
-      fixed ends draws as before.
+      axis with no title has its title's band reserved only while it draws a
+      count; an axis with no title and no count reserves no band. A plot with
+      no fixed ends draws as before.
 
       The count is of the rows the plot then draws, taken from each counting
       mark's own batch on every composition, so after a brush on another tile

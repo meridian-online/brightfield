@@ -17,11 +17,13 @@ mod gpu_jitter;
 
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::Projection;
+use brightfield_render::past_ends::{EndCounts, PastEnds};
 use brightfield_render::scale::{Scale, ScaleSet};
 use brightfield_shell::design::{self, Mode};
 use brightfield_shell::shelf::{
-    Binding, ChannelSettings, ColumnList, ColumnListRequest, End, ListColumn, ListReport, ListTab,
-    SettingValue, ShelfChannels, LOG_CANNOT, RANGE_ROW,
+    foot_sentence, Binding, ChannelSettings, ColumnList, ColumnListRequest, End, ListColumn,
+    ListDrawn, ListReport, ListTab, SettingRowDrawn, SettingValue, ShelfChannels, LOG_CANNOT,
+    RANGE_ROW,
 };
 use brightfield_shell::shelf_edit::put_range_to_auto;
 use brightfield_spec::analysis::ComponentPath;
@@ -30,6 +32,7 @@ use brightfield_spec::edit::{plot_at_path, ChartEdit};
 use brightfield_spec::layout::PlotAxis;
 use brightfield_spec::parse::{parse_spec, Format};
 use brightfield_workbench::channel::ShelfChannel;
+use brightfield_workbench::chrome;
 use egui_kittest::{Harness, SnapshotOptions};
 
 fn key_event(key: egui::Key) -> egui::Event {
@@ -474,4 +477,202 @@ fn the_range_fields_open_on_the_low_light_matches_its_baseline() {
 #[test]
 fn the_range_fields_open_on_the_low_dark_matches_its_baseline() {
     baseline_of("shelf_settings_range_open_dark", Mode::Dark, editing());
+}
+
+/// Draw `list` at `width` in `mode` and return what the list drew along with
+/// the frame's painted shapes.
+fn draw_list(mut list: ColumnList, width: f32, mode: Mode) -> (ListDrawn, Vec<egui::Shape>) {
+    fn flatten(shape: egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    flatten(s, out);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    let ctx = egui::Context::default();
+    let size = egui::vec2(width, 420.0);
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        ..Default::default()
+    };
+    let mut drawn = None;
+    let out = ctx.run_ui(raw, |ui| {
+        design::apply(ui.ctx(), mode);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            |ui| {
+                drawn = Some(list.show(ui, mode));
+            },
+        );
+    });
+    let mut shapes = Vec::new();
+    for clipped in out.shapes {
+        flatten(clipped.shape, &mut shapes);
+    }
+    (drawn.expect("the list drew"), shapes)
+}
+
+fn text_ink_in_row(shapes: &[egui::Shape], row: &SettingRowDrawn, needle: &str) -> egui::Color32 {
+    shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t)
+                if row.rect.contains(t.pos + t.galley.size() / 2.0)
+                    && t.galley.job.text == needle =>
+            {
+                t.galley.job.sections.first().map(|sec| sec.format.color)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no text {needle:?} drawn in range row"))
+}
+
+fn list_with_past(attrs: &str, drawn: &ScaleSet, past: EndCounts) -> ColumnList {
+    let mut list = list_on_range(attrs, drawn);
+    list.set_rows_past(PastEnds {
+        x: past,
+        y: EndCounts::default(),
+    });
+    list
+}
+
+/// While a set range leaves rows out, the range row draws each non-zero end's
+/// count beside that end in the warning ink, keeps both inside the row without
+/// touching the trailing marker, and opens the foot with how many rows the
+/// picture does not show. With no rows past either end (or on an auto row), no
+/// count is drawn and the foot keeps its plain sentence.
+#[test]
+fn the_range_row_shows_out_of_range_counts_in_warning_ink_and_foot_names_them() {
+    let drawn = linear(0.0, 35_682.0);
+    let expected_warning = |mode: Mode| {
+        chrome::colour(if mode.is_dark() {
+            meridian_design::scales::AMBER_DARK[10]
+        } else {
+            meridian_design::scales::AMBER_LIGHT[10]
+        })
+    };
+
+    // Zero counts: no count rects and plain foot.
+    let zero_list = list_with_past("xDomain: [0, 20000]", &drawn, EndCounts::default());
+    let zero_foot = foot_sentence(zero_list.setting_cursor().expect("cursor on range"));
+    assert!(
+        !zero_foot.contains("not shown"),
+        "zero counts should not claim rows are not shown: {zero_foot}"
+    );
+    let (zero_drawn, _) = draw_list(zero_list, WIDTH, Mode::Light);
+    let zero_row = zero_drawn
+        .settings
+        .iter()
+        .find(|r| r.name == RANGE_ROW)
+        .expect("range row drawn");
+    assert_eq!(zero_row.past_low_rect, None);
+    assert_eq!(zero_row.past_high_rect, None);
+
+    // High count only, in both light and dark modes.
+    for mode in [Mode::Light, Mode::Dark] {
+        let high_list = list_with_past(
+            "xDomain: [0, 20000]",
+            &drawn,
+            EndCounts { low: 0, high: 142 },
+        );
+        let foot = foot_sentence(high_list.setting_cursor().expect("cursor on range"));
+        assert!(
+            foot.starts_with("142 rows above 20000, not shown."),
+            "foot was {foot:?}"
+        );
+        let (frame, shapes) = draw_list(high_list, WIDTH, mode);
+        let row = frame
+            .settings
+            .iter()
+            .find(|r| r.name == RANGE_ROW)
+            .expect("range row drawn");
+        assert_eq!(row.past_low_rect, None);
+        let hi = row.past_high_rect.expect("high count drawn");
+        assert!(hi.left() > row.value_rect.right());
+        assert!(hi.right() < row.marker.left());
+        assert_eq!(text_ink_in_row(&shapes, row, "142"), expected_warning(mode));
+    }
+
+    // Both ends non-zero: low sits left of the value, high sits right of it and
+    // left of the marker, and the foot states the total and both ends.
+    let both_list = list_with_past(
+        "xDomain: [10, 90]",
+        &linear(0.0, 200.0),
+        EndCounts { low: 3, high: 12 },
+    );
+    let foot = foot_sentence(both_list.setting_cursor().expect("cursor on range"));
+    assert!(
+        foot.starts_with("15 rows not shown (3 below 10, 12 above 90)."),
+        "foot was {foot:?}"
+    );
+    let (frame, shapes) = draw_list(both_list, WIDTH, Mode::Light);
+    let row = frame
+        .settings
+        .iter()
+        .find(|r| r.name == RANGE_ROW)
+        .expect("range row drawn");
+    let lo = row.past_low_rect.expect("low count drawn");
+    let hi = row.past_high_rect.expect("high count drawn");
+    assert!(lo.right() < row.value_rect.left());
+    assert!(hi.left() > row.value_rect.right());
+    assert!(hi.right() < row.marker.left());
+    for needle in ["3", "12"] {
+        assert_eq!(
+            text_ink_in_row(&shapes, row, needle),
+            expected_warning(Mode::Light)
+        );
+    }
+
+    // Narrowest rail width (160 pt): nothing runs into the marker dot.
+    let narrow_list = list_with_past(
+        "xDomain: [10, 90]",
+        &linear(0.0, 200.0),
+        EndCounts { low: 3, high: 12 },
+    );
+    let (narrow_frame, _) = draw_list(narrow_list, 160.0, Mode::Light);
+    let narrow_row = narrow_frame
+        .settings
+        .iter()
+        .find(|r| r.name == RANGE_ROW)
+        .expect("range row drawn");
+    if let Some(hi) = narrow_row.past_high_rect {
+        assert!(hi.right() < narrow_row.marker.left());
+    }
+    assert!(narrow_row.value_rect.right() < narrow_row.marker.left());
+
+    // Auto (unset) row draws no count even if handed non-zero counts.
+    let auto_list = list_with_past("", &drawn, EndCounts { low: 1, high: 2 });
+    let auto_foot = foot_sentence(auto_list.setting_cursor().expect("cursor on range"));
+    assert!(!auto_foot.contains("not shown"));
+    let (auto_frame, _) = draw_list(auto_list, WIDTH, Mode::Light);
+    let auto_row = auto_frame
+        .settings
+        .iter()
+        .find(|r| r.name == RANGE_ROW)
+        .expect("range row drawn");
+    assert_eq!(auto_row.past_low_rect, None);
+    assert_eq!(auto_row.past_high_rect, None);
+}
+
+/// The range row over `[0, 20000]` with 142 rows past the high end: the count
+/// beside the high end in the warning ink and the foot stating the count.
+fn past_high() -> ColumnList {
+    list_with_past(
+        "xDomain: [0, 20000]",
+        &linear(0.0, 35_682.0),
+        EndCounts { low: 0, high: 142 },
+    )
+}
+
+#[test]
+fn the_range_row_with_a_count_past_one_end_light_matches_its_baseline() {
+    baseline_of("shelf_settings_range_past_light", Mode::Light, past_high());
+}
+
+#[test]
+fn the_range_row_with_a_count_past_one_end_dark_matches_its_baseline() {
+    baseline_of("shelf_settings_range_past_dark", Mode::Dark, past_high());
 }

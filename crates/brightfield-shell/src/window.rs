@@ -9238,6 +9238,20 @@ impl MeridianApp {
         // shows one over a table the window does not hold.
         let previewed = self.previewed_step_columns();
         self.protocol.doc.model.set_previewed_columns(previewed);
+        // Sync the hero's out-of-range row counts into an open settings list so
+        // a brush, zoom, or reset on the canvas updates the range row's counts
+        // in lockstep with the axis.
+        if self.charts.doc.shelf_preview().is_none() {
+            let past = self
+                .charts
+                .doc
+                .composed
+                .plots
+                .get(HERO_PLOT)
+                .map(|p| p.rows_past)
+                .unwrap_or_default();
+            self.protocol.doc.model.set_column_list_rows_past(past);
+        }
         // …and the open places, from the latch just reconciled: the place the
         // canvas shows is added once and made current.
         self.sync_places();
@@ -31235,7 +31249,8 @@ fn page_axis_settings(
             &hero.marks,
             moments,
         )
-        .with_rule_formats(x.as_deref(), y.as_deref()),
+        .with_rule_formats(x.as_deref(), y.as_deref())
+        .with_rows_past(hero.rows_past),
     )
 }
 
