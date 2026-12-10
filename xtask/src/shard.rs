@@ -118,8 +118,8 @@ impl Part {
         args
     }
 
-    /// This part's items of one kind: a suite's files when `of_suites`, every
-    /// other item when not.
+    /// This part's items of one kind: a suite's files when `of_suites`, and
+    /// the items that are no suite's file when not.
     pub fn only(&self, of_suites: bool) -> Part {
         Part {
             items: self
@@ -144,8 +144,8 @@ impl Part {
     }
 
     /// The cargo-nextest filter that keeps a run to this part's items, or
-    /// `None` when the target flags alone do, which is when the part holds
-    /// every file of each suite it names. A file's tests are named
+    /// `None` when the target flags alone do, which is when it holds no
+    /// suite in part. A file's tests are named
     /// `<file>::<test>`, so a file is matched at the start of the name, and
     /// `grants` does not also take `child_grants`.
     pub fn filter(&self) -> Option<String> {

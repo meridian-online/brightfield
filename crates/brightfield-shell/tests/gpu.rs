@@ -6,7 +6,7 @@
 //! These files render through a wgpu device, and at default threads their
 //! tests contend for it: at brightfield 17ea980 on 2026-10-07,
 //! `dashboard_baseline` failed 7 of its 19 tests in one run and 9 in another
-//! on an 8-core machine at default threads, and passed all 19 on one thread.
+//! on an 8-core machine at default threads, and passed the 19 on one thread.
 //!
 //! A new test file that opens a device belongs here. The sign that one was
 //! left in `shell.rs` is a test that fails at default threads and passes when

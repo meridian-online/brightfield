@@ -1,6 +1,6 @@
 //! The `managed` suite: the tests that are built and run twice, once in the
 //! default build with the other suites and once with a feature on. The
-//! `managed-edition` step runs every file here but `managed_duckdb_link` with
+//! `managed-edition` step runs these files, `managed_duckdb_link` aside, with
 //! `--features managed-edition`, and the `managed-duckdb-test` step runs
 //! `managed_duckdb_link`, which is empty without `--features managed-duckdb`.
 //!
