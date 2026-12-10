@@ -965,15 +965,23 @@ fn collect_test_names(dir: &Path, out: &mut BTreeSet<String>) {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
+            // A helper's name is not a test, and one-word helpers such as
+            // `events` share words with the prose, so only a `fn` under a
+            // `#[test]` attribute counts.
+            let mut under_test = false;
             for line in text.lines() {
-                if let Some(after) = line.trim_start().strip_prefix("fn ") {
+                let line = line.trim_start();
+                if line.starts_with("#[test]") {
+                    under_test = true;
+                } else if let Some(after) = line.strip_prefix("fn ") {
                     let name: String = after
                         .chars()
                         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                         .collect();
-                    if !name.is_empty() {
+                    if under_test && !name.is_empty() {
                         out.insert(name);
                     }
+                    under_test = false;
                 }
             }
         }
