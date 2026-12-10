@@ -1770,7 +1770,7 @@ pub struct ChannelColumns {
 }
 
 /// A brushable interactor binding — one entry per `(plot, brushable interactor)`
-/// pair, carrying enough metadata for the UI side to construct a `BrushBinding`
+/// pair, carrying the metadata a host needs to commit a brush gesture
 /// (selection name, contributor path, kind, channel columns).
 ///
 /// Built by [`build_brushable_bindings`] during [`analyse_spec`]. Filters out
@@ -1785,7 +1785,7 @@ pub struct BrushableBinding {
     pub parent_plot: ComponentPath,
     /// Selection name the interactor writes to (`as: $brush` → `"brush"`).
     pub selection: String,
-    /// Brush kind (mirror enum).
+    /// Brush kind.
     pub kind: BrushKind,
     /// Resolved x/y channel columns from the parent plot's first child mark.
     pub channels: ChannelColumns,

@@ -5,7 +5,7 @@
 //! The DERIVE decision (from [`brightfield_spec::layout::resolve_axis_titles`])
 //! is turned into a field name HERE — where the channel map lives — because the
 //! spec crate can't see the render `ChannelMap`. The resolved titles then ride a
-//! render arg + a `LivePlot` field (not `ChartLayout`, which stays `Copy`), and
+//! render arg (not `ChartLayout`, which stays `Copy`), and
 //! are captured in the `ChromeSnapshot` gate.
 
 use brightfield_spec::ast::PlotNode;

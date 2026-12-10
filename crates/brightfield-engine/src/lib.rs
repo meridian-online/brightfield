@@ -1829,8 +1829,6 @@ impl Session {
     /// selection state. Partial-failure shape mirrors `propagate_selection`:
     /// each mark's result is independent; a per-mark emit/execute error
     /// never halts the dispatch loop.
-    ///
-    /// Backs `SelectionDispatcher::clear`.
     pub fn clear_selection(
         &mut self,
         name: &str,
