@@ -1,7 +1,7 @@
 //! Refusing the Intel (`x86_64`) macOS build when it runs under Rosetta on Apple Silicon.
 //!
 //! On Apple Silicon, DuckDB's `x86_64` CLI prints a two-line Rosetta warning banner on stdout
-//! before `--version` and before every query, which breaks `arc`'s reading of its output and
+//! before `--version` and before query output, which breaks `arc`'s reading of its output and
 //! stops Protocol runs. Even without that banner, running Brightfield under Rosetta degrades
 //! query performance and loses native Apple Silicon extensions when the Apple Silicon image is
 //! one download away.
