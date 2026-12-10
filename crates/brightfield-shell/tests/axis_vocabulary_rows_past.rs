@@ -783,7 +783,8 @@ fn margins(c: &Composed) -> (f64, f64) {
 // ---------------------------------------------------------------------------
 
 /// **After a range is swept on the first tile, the second tile's count is of
-/// the rows the brush left**, and its frame stays where it was.
+/// the rows the brush left**, and its titled frame stays where it was across
+/// both zero and non-zero counts.
 #[test]
 fn the_count_follows_the_rows_a_brush_on_another_tile_leaves() {
     let mut live = LiveDashboard::load_str(BRUSHED, None).expect("the spec loads live");
@@ -825,6 +826,10 @@ fn the_count_follows_the_rows_a_brush_on_another_tile_leaves() {
         0,
         "and nothing is drawn"
     );
+    assert_eq!(
+        inside.plots[1].layout.margins.bottom, first.plots[1].layout.margins.bottom,
+        "a titled axis keeps its frame when a brush drops the count to zero"
+    );
 
     let low = sweep(-30.0, 60.0);
     assert_eq!(
@@ -838,7 +843,52 @@ fn the_count_follows_the_rows_a_brush_on_another_tile_leaves() {
 
     assert_eq!(
         low.plots[1].layout.margins.bottom, first.plots[1].layout.margins.bottom,
-        "the brush moved the frame"
+        "the brush moved the titled frame"
+    );
+}
+
+/// **On an untitled fixed axis, the reserved band follows whether rows lie
+/// past an end**: it is reserved while a count is drawn, drops when a brush
+/// leaves no row past either end, and returns when a brush leaves a row past
+/// an end again.
+#[test]
+fn an_untitled_fixed_axis_drops_its_band_when_a_brush_leaves_no_rows_past() {
+    let untitled = BRUSHED.replace(
+        "    xDomain: [0, 100]",
+        "    xLabel: null\n    xDomain: [0, 100]",
+    );
+    let mut live = LiveDashboard::load_str(&untitled, None).expect("the spec loads live");
+    let first = live.present().expect("first composite");
+    assert_eq!(first.plots[1].rows_past, counts((1, 1), (0, 0)));
+
+    let path = first.plots[0].path.clone();
+    let mut sweep = |lo: f64, hi: f64| {
+        live.apply(Interaction::Select {
+            name: "brush".to_string(),
+            contributor: ComponentPath(path.clone()),
+            predicate: SqlPredicate::Interval {
+                column: "a".to_string(),
+                lo: ScalarValue::Float(lo),
+                hi: ScalarValue::Float(hi),
+                meta: None,
+            },
+        })
+        .expect("the brush re-composites")
+    };
+
+    let inside = sweep(15.0, 85.0);
+    assert_eq!(inside.plots[1].rows_past, PastEnds::default());
+    assert_eq!(
+        inside.plots[1].layout.margins.bottom + 20.0,
+        first.plots[1].layout.margins.bottom,
+        "an untitled axis with no count reserves no band"
+    );
+
+    let low = sweep(-30.0, 60.0);
+    assert_eq!(low.plots[1].rows_past, counts((1, 0), (0, 0)));
+    assert_eq!(
+        low.plots[1].layout.margins.bottom, first.plots[1].layout.margins.bottom,
+        "the band returns once a row lies past an end"
     );
 }
 

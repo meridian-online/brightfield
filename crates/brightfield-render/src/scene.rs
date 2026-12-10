@@ -650,6 +650,9 @@ pub struct DrawnPlot {
     /// the caller's to judge; [`why_drew_nothing`] says why one that had did
     /// not.
     pub blank: Vec<usize>,
+    /// Rows lying past each fixed positional axis end, counted over the layers
+    /// the caller marked as counting.
+    pub rows_past: PastEnds,
 }
 
 /// Whether a plot draws its full axes, gridlines, titles, and notices or
@@ -721,8 +724,9 @@ pub fn draw_plot_with_appearance(
     ink: ChartInk,
     appearance: PlotAppearance,
 ) -> DrawnPlot {
-    draw_plot_with_rows_past(
+    draw_plot_with_counting(
         entries,
+        &[],
         draw_inline_legend,
         titles,
         domains,
@@ -734,17 +738,65 @@ pub fn draw_plot_with_appearance(
         axis_reverse,
         colour_override,
         colour_reverse,
-        PastEnds::default(),
+        None,
         ink,
         appearance,
     )
 }
 
-/// [`draw_plot_with_appearance`] with the plot's out-of-range row counts, so
-/// axis titles share their row with the counts without overlapping them.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_plot_with_rows_past(
+/// Infer positional scales, apply unsampled domains and active pins, and count
+/// rows of `counts_rows` layers past each held written end.
+///
+/// Returned alongside the pinned [`ScaleSet`] so a caller sizing margins for an
+/// untitled axis can reuse the scales directly when margins do not change,
+/// avoiding a second batch scan.
+#[must_use]
+pub fn resolve_pinned_scales_and_rows_past(
     entries: &[&ChartData<'_>],
+    counts_rows: &[bool],
+    domains: &UnsampledDomains,
+    pins: &PinnedDomains,
+    ink: ChartInk,
+) -> (ScaleSet, PastEnds) {
+    if entries.is_empty() {
+        return (ScaleSet::in_ink(ink), PastEnds::default());
+    }
+    let mut scales = infer_multi_mark_scales(entries, ink);
+    apply_unsampled_domains(
+        &mut scales,
+        &domains_yielding_to_navigation(domains, entries[0]),
+    );
+    let active_pins = pins_yielding_to_navigation(pins, entries[0]);
+    apply_pinned_domains(&mut scales, &active_pins);
+    let rows_past = count_for_scales(entries, counts_rows, pins, &scales);
+    (scales, rows_past)
+}
+
+fn count_for_scales(
+    entries: &[&ChartData<'_>],
+    counts_rows: &[bool],
+    pins: &PinnedDomains,
+    scales: &ScaleSet,
+) -> PastEnds {
+    if (!pins.x_written && !pins.y_written) || !counts_rows.contains(&true) {
+        return PastEnds::default();
+    }
+    let counted: Vec<&ChartData<'_>> = entries
+        .iter()
+        .zip(counts_rows)
+        .filter_map(|(entry, &counts)| counts.then_some(*entry))
+        .collect();
+    let held = written_ends_held(pins, entries, scales);
+    count_rows_past(&counted, scales, held)
+}
+
+/// [`draw_plot_with_appearance`] counting out-of-range rows from the single
+/// scale inference pass (or reusing `pre_pinned` when margins did not move), so
+/// axis titles share their row with the counts without inferring scales twice.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_plot_with_counting(
+    entries: &[&ChartData<'_>],
+    counts_rows: &[bool],
     draw_inline_legend: bool,
     titles: &ResolvedTitles,
     domains: &UnsampledDomains,
@@ -756,7 +808,7 @@ pub fn draw_plot_with_rows_past(
     axis_reverse: AxisReverse,
     colour_override: &ColourOverride,
     colour_reverse: bool,
-    rows_past: PastEnds,
+    pre_pinned: Option<(ScaleSet, PastEnds)>,
     ink: ChartInk,
     appearance: PlotAppearance,
 ) -> DrawnPlot {
@@ -765,16 +817,28 @@ pub fn draw_plot_with_rows_past(
             scene: Scene::new(),
             scales: ScaleSet::in_ink(ink),
             blank: Vec::new(),
+            rows_past: PastEnds::default(),
         };
     }
-    let mut scales = infer_multi_mark_scales(entries, ink);
-    apply_unsampled_domains(
-        &mut scales,
-        &domains_yielding_to_navigation(domains, entries[0]),
-    );
-    let pins = pins_yielding_to_navigation(pins, entries[0]);
-    apply_pinned_domains(&mut scales, &pins);
-    let axis_ends = ends_left_to_written_pins(axis_ends, &pins, &scales);
+    let active_pins = pins_yielding_to_navigation(pins, entries[0]);
+    let (mut scales, rows_past) = match pre_pinned {
+        Some(pair) => pair,
+        None => {
+            let mut scales = infer_multi_mark_scales(entries, ink);
+            apply_unsampled_domains(
+                &mut scales,
+                &domains_yielding_to_navigation(domains, entries[0]),
+            );
+            apply_pinned_domains(&mut scales, &active_pins);
+            let rows_past = if appearance == PlotAppearance::Full {
+                count_for_scales(entries, counts_rows, pins, &scales)
+            } else {
+                PastEnds::default()
+            };
+            (scales, rows_past)
+        }
+    };
+    let axis_ends = ends_left_to_written_pins(axis_ends, &active_pins, &scales);
     apply_axis_ends(&mut scales, axis_ends, tick_counts, entries[0]);
     apply_axis_reverse(&mut scales, axis_reverse);
     // After `apply_unsampled_domains`, which puts a sampled plot's categories
@@ -785,7 +849,7 @@ pub fn draw_plot_with_rows_past(
     // `colorDomain`, not both at once, so the pin and the override's written
     // domain do not compete, and the steps the override cuts then divide the
     // pinned domain.
-    apply_colour_pin(&mut scales, &pins);
+    apply_colour_pin(&mut scales, &active_pins);
     apply_colour_override(&mut scales, colour_override);
     apply_colour_reverse(&mut scales, colour_reverse);
     let (scene, blank) = draw_multi_mark_scene_with_appearance(
@@ -803,36 +867,8 @@ pub fn draw_plot_with_rows_past(
         scene,
         scales,
         blank,
+        rows_past,
     }
-}
-
-/// Count the rows of `counted` past each written axis end that scale inference
-/// and pin resolution hold for `entries`.
-///
-/// Called before margin sizing so an untitled axis reserves a band only when it
-/// actually has a non-zero count to draw, and so axis titles know how much room
-/// the counts take on their row before they are drawn. Returns empty immediately
-/// when no counting mark or no written end is present.
-#[must_use]
-pub fn resolve_rows_past(
-    entries: &[&ChartData<'_>],
-    counted: &[&ChartData<'_>],
-    domains: &UnsampledDomains,
-    pins: &PinnedDomains,
-    ink: ChartInk,
-) -> PastEnds {
-    if entries.is_empty() || counted.is_empty() || (!pins.x_written && !pins.y_written) {
-        return PastEnds::default();
-    }
-    let mut scales = infer_multi_mark_scales(entries, ink);
-    apply_unsampled_domains(
-        &mut scales,
-        &domains_yielding_to_navigation(domains, entries[0]),
-    );
-    let active_pins = pins_yielding_to_navigation(pins, entries[0]);
-    apply_pinned_domains(&mut scales, &active_pins);
-    let held = written_ends_held(pins, entries, &scales);
-    count_rows_past(counted, &scales, held)
 }
 
 /// Whether a plot's x and y axis instructions have an axis to act on: not when

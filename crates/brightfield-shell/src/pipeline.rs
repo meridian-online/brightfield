@@ -61,9 +61,9 @@ use brightfield_render::scale::{
 };
 use brightfield_render::scene::{
     axis_ends_apply, axis_keys_apply, colour_categories_apply, colour_override_applies,
-    colour_reverse_applies, compose_dashboard, draw_plot_with_rows_past,
-    plot_axis_targets_with_rows_past, resolve_rows_past, unrestorable_under_sampling,
-    why_drew_nothing, ChartData, DrawnPlot, UnsampledDomains,
+    colour_reverse_applies, compose_dashboard, draw_plot_with_counting,
+    plot_axis_targets_with_rows_past, resolve_pinned_scales_and_rows_past,
+    unrestorable_under_sampling, why_drew_nothing, ChartData, DrawnPlot, UnsampledDomains,
 };
 use brightfield_render::selection::{
     committed_selection_rect, render_committed_selection, CommittedSelection, Selected,
@@ -4385,25 +4385,10 @@ fn compose_from_results_with_layout(
             } else {
                 titles
             };
-            // Count the rows past each written end held by the plot's scales
-            // before sizing margins or drawing axes, so an untitled axis
-            // reserves a band only when it actually has a count and an axis
-            // title shares its row with the counts without overlapping them.
-            let rows_past = if sparkline {
-                PastEnds::default()
-            } else {
-                let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
-                let counted: Vec<&ChartData<'_>> = refs
-                    .iter()
-                    .zip(&counts_rows)
-                    .filter_map(|(entry, &counts)| counts.then_some(*entry))
-                    .collect();
-                resolve_rows_past(&refs, &counted, &plot_domains, &plot_pins, ink)
-            };
             let plot_sample = (!sparkline)
                 .then(|| chart_data.iter().find_map(|d| d.sample))
                 .flatten();
-            let margins = if sparkline {
+            let base_margins = if sparkline {
                 Margins {
                     top: 2.0,
                     right: 2.0,
@@ -4411,24 +4396,57 @@ fn compose_from_results_with_layout(
                     left: 2.0,
                 }
             } else {
-                rows_past_band_margins(
-                    sample_band_margins(
-                        grow_margins_at(
-                            Margins::default().with_declared(declared_margins),
-                            &titles,
-                            rect.width,
-                        ),
-                        plot_sample.is_some(),
+                sample_band_margins(
+                    grow_margins_at(
+                        Margins::default().with_declared(declared_margins),
+                        &titles,
+                        rect.width,
                     ),
-                    &titles,
-                    rows_past,
+                    plot_sample.is_some(),
                 )
             };
-            let layout =
-                ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
+            let base_layout =
+                ChartLayout::with_margins_and_insets(rect.width, rect.height, base_margins, insets);
             for d in &mut chart_data {
-                d.layout = layout;
+                d.layout = base_layout;
             }
+            // An untitled axis with written ends and a counting mark can grow
+            // `base_margins` for an out-of-range count. Titled plots skip this
+            // pre-pass and infer scales once inside `draw_plot_with_counting`;
+            // untitled plots whose count is zero reuse the inferred scales
+            // directly because `base_layout` does not move.
+            let untitled_fixed = !sparkline
+                && counts_rows.contains(&true)
+                && ((titles.x.is_none() && plot_pins.x_written)
+                    || (titles.y.is_none() && plot_pins.y_written));
+            let (margins, pre_pinned) = if untitled_fixed {
+                let (scales, past) = {
+                    let refs: Vec<&ChartData<'_>> = chart_data.iter().collect();
+                    resolve_pinned_scales_and_rows_past(
+                        &refs,
+                        &counts_rows,
+                        &plot_domains,
+                        &plot_pins,
+                        ink,
+                    )
+                };
+                let grown = rows_past_band_margins(base_margins, &titles, past);
+                let unchanged = (grown.bottom - base_margins.bottom).abs() < f64::EPSILON
+                    && (grown.left - base_margins.left).abs() < f64::EPSILON;
+                (grown, unchanged.then_some((scales, past)))
+            } else {
+                (base_margins, None)
+            };
+            let layout = if pre_pinned.is_some() || !untitled_fixed {
+                base_layout
+            } else {
+                let grown_layout =
+                    ChartLayout::with_margins_and_insets(rect.width, rect.height, margins, insets);
+                for d in &mut chart_data {
+                    d.layout = grown_layout;
+                }
+                grown_layout
+            };
             // A title is the plot's heading, set across the plot's whole width,
             // the band at its right included, and wrapped onto a second line
             // when it is wider than that; so the band at a titled plot's right
@@ -4535,8 +4553,10 @@ fn compose_from_results_with_layout(
                 mut scene,
                 scales,
                 blank,
-            } = draw_plot_with_rows_past(
+                rows_past,
+            } = draw_plot_with_counting(
                 &refs,
+                &counts_rows,
                 false,
                 &titles,
                 &plot_domains,
@@ -4548,7 +4568,7 @@ fn compose_from_results_with_layout(
                 axis_reverse,
                 &colour_override,
                 colour_reverse,
-                rows_past,
+                pre_pinned,
                 ink,
                 appearance,
             );
