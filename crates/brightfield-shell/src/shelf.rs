@@ -665,7 +665,11 @@ fn paint_words(
 
     // The channel's word, in a text ink and not in the channel's hue, and the
     // scale's name after it where the scale is not linear.
-    let room = (label_right - text_left).max(0.0);
+    // A channel that is set keeps its dot at any width: the word is cut to
+    // leave the dot's room, since the row beside the cell can say the word again.
+    let dot_room = spacing::SPACE_3 + 2.0 * MARKER_RADIUS;
+    let keeps_dot = words.set && !words.warns && label_right - text_left >= dot_room;
+    let room = (label_right - text_left - if keeps_dot { dot_room } else { 0.0 }).max(0.0);
     let said = match &words.scale {
         Some(scale) => format!("{} \u{b7} {scale}", words.word),
         None => words.word.to_owned(),
@@ -6343,5 +6347,42 @@ impl ColumnList {
             list.reports.push(ListReport::BackedOut);
         }
         CardDrawn { rect, cell, list }
+    }
+}
+
+#[cfg(test)]
+mod paint_words_tests {
+    use super::*;
+
+    /// Whether a dot is among the shapes `paint_words` draws for a cell
+    /// `width` wide whose channel is `set`.
+    fn dot_drawn(width: f32, set: bool) -> bool {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let cell = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 40.0));
+            let words = CellWords {
+                word: "colour",
+                value: "a long column name".to_owned(),
+                previewed: false,
+                empty: false,
+                set,
+                warns: false,
+                scale: None,
+            };
+            let _ = paint_words(ui, &painter, cell, ShelfChannel::Colour, &words, Mode::Dark);
+        });
+        out.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Circle(c) if (c.radius - MARKER_RADIUS).abs() < 1e-3)
+        })
+    }
+
+    #[test]
+    fn a_set_channel_keeps_its_dot_at_the_narrowest_cell() {
+        // 88 is the mark cell's width, the narrowest a cell is drawn; the word is cut to leave the dot room.
+        for width in [88.0, 96.0, 120.0, 160.0] {
+            assert!(dot_drawn(width, true), "dot missing at width {width}");
+        }
+        assert!(!dot_drawn(96.0, false), "an unset channel draws no dot");
     }
 }
