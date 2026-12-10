@@ -223,3 +223,40 @@ fn the_drop_down_follows_a_record_changed_before_a_reload() {
         "the record's format is checked"
     );
 }
+
+/// **The table a later step makes offers no column format**: its rows are a copy derived from the
+/// step, which no lasting record is kept for.
+#[test]
+fn a_later_steps_table_offers_no_column_format() {
+    let mut win = OpWindow::on_copy_prepared(SAMPLE, |dir| {
+        let opened = brightfield_shell::data_file::open(&dir.join(SAMPLE).to_string_lossy())
+            .expect("the sample opens");
+        opened.protocol.save_to(dir).expect("the Protocol saves");
+        brightfield_shell::operation::record(
+            &operations::runner(),
+            dir,
+            "limit-rows",
+            "california_housing_sample",
+            "top",
+            &[("count", "10")],
+        )
+        .expect("arc records top");
+    });
+    win.app.chart_doc_mut().select_column(INCOME);
+    win.settle();
+    assert!(
+        win.app.inspector_format().get().is_some(),
+        "the file's own table offers a format"
+    );
+    win.show_grid_of("top");
+    win.app.chart_doc_mut().select_column(INCOME);
+    win.settle();
+    assert!(
+        win.app
+            .chart_doc()
+            .selected_column()
+            .is_some_and(|c| c.column == INCOME),
+        "{INCOME} is selected"
+    );
+    assert_eq!(win.app.inspector_format().get(), None);
+}
