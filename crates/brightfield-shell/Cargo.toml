@@ -255,7 +255,7 @@ name = "bf-imgdiff"
 path = "src/bin/bf-imgdiff.rs"
 
 # The workspace's lints, restated so `unsafe_code` is `deny` rather than `forbid`: the three
-# modules that send Objective-C messages, `mac_open`, `mac_menu` and `mac_grants`, allow it, and
+# macOS platform FFI modules (`mac_open`, `mac_menu` and `mac_grants`) allow it, and
 # nothing else in the crate may.
 [lints.rust]
 unused_must_use = "warn"
