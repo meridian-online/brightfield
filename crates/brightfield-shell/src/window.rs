@@ -3878,6 +3878,13 @@ struct ChartView {
     /// selected column of the model's table in the grid
     /// ([`MeridianApp::retype_selected_column`]).
     inspector_retype: RetypeHandle,
+    /// The format drop-down the inspector's Column section draws for the selected column
+    /// ([`MeridianApp::declare_format_offer`]), and the choice a click made there.
+    inspector_format: crate::column_format::FormatHandle,
+    /// What the record of the file the dashboard reads prefers for a column, read once for the
+    /// file and column selected and kept until another is, or until a format is chosen: the
+    /// format drop-down is declared every frame, and the record is a file.
+    format_record: Option<(PathBuf, String, crate::column_record::Prefer)>,
     /// Which of the inspector's sections the chart's inspector draws, and what
     /// the chart's sections drew.
     inspector_sections: SectionHandle,
@@ -5318,6 +5325,7 @@ impl MeridianApp {
         let inspector_inspected = InspectedHandle::default();
         let inspector_commands = CommandsHandle::default();
         let inspector_retype = RetypeHandle::default();
+        let inspector_format = crate::column_format::FormatHandle::default();
         let inspector_sections = SectionHandle::default();
         let mut chart_items = charts.instantiate();
         chart_items.insert(
@@ -5327,6 +5335,7 @@ impl MeridianApp {
                     .with_inspected(inspector_inspected.clone())
                     .with_commands(inspector_commands.clone())
                     .with_retype(inspector_retype.clone())
+                    .with_format(inspector_format.clone())
                     .with_sections(inspector_sections.clone()),
             ),
         );
@@ -5347,6 +5356,8 @@ impl MeridianApp {
                 inspector_inspected,
                 inspector_commands,
                 inspector_retype,
+                inspector_format,
+                format_record: None,
                 inspector_sections,
                 column_profiles: ColumnProfiles::default(),
                 grid_rows_profiles: ColumnProfiles::default(),
@@ -9926,6 +9937,7 @@ impl MeridianApp {
             let verbs = self.column_verb_commands();
             self.charts.inspector_commands.set(verbs);
             self.close_stale_retype();
+            self.declare_format_offer();
             let crumbs = self.crumb_line();
             let mut crumb_back = false;
             let node_header = self.canvas_header();
@@ -11485,6 +11497,9 @@ impl MeridianApp {
         // A type chosen in the Column section's retype picker: the model behind the grid
         // takes it, after the panes have drawn, as the pane's own picker's choice is taken.
         self.take_inspector_retype(&ctx);
+        // A format chosen in the Column section's format drop-down: kept in the column's record, and
+        // the file read again so every surface is drawn from it.
+        self.take_inspector_format(&ctx);
         // Cmd+S, after the panes have drawn: the YAML editor takes the chord while its text holds
         // the keyboard, saves its buffer and raises the window's Save, applied just above, so
         // what reaches here is a press from anywhere else.
@@ -14887,6 +14902,67 @@ impl MeridianApp {
         if !holds {
             self.charts.inspector_retype.close();
         }
+    }
+
+    /// Declare the format drop-down the inspector's Column section draws for the selected column: none
+    /// while no column is selected, while the model pane is behind the grid (whose rows are the
+    /// model's table, not the file the dashboard reads), or while no file is open to keep a
+    /// record of.
+    fn declare_format_offer(&mut self) {
+        let offer = (|| {
+            if self.model_behind_grid() {
+                return None;
+            }
+            let column = self.charts.doc.selected_column()?.clone();
+            let file = self.data_file_to_reload()?;
+            let fresh = self
+                .charts
+                .format_record
+                .as_ref()
+                .is_some_and(|(f, c, _)| *f == file && *c == column.column);
+            if !fresh {
+                let prefer = crate::data_file::preference_of(&file, &column.column);
+                self.charts.format_record = Some((file, column.column.clone(), prefer));
+            }
+            let (_, _, prefer) = self.charts.format_record.as_ref()?;
+            crate::column_format::offer_for(&column, prefer)
+        })();
+        self.charts.inspector_format.set(offer);
+    }
+
+    /// The format drop-down the inspector's Column section draws. A test hook.
+    #[must_use]
+    pub fn inspector_format(&self) -> &crate::column_format::FormatHandle {
+        &self.charts.inspector_format
+    }
+
+    /// **Keep the format the inspector's format drop-down chose** as the selected column's preference,
+    /// in the record of the file the dashboard reads, then read the file again, as Reload does,
+    /// so its tiles, the grid and the tooltip are drawn from the record as it now stands, with
+    /// the column still selected.
+    fn take_inspector_format(&mut self, ctx: &egui::Context) {
+        let Some((column, kind, format)) = self.charts.inspector_format.take_chosen() else {
+            return;
+        };
+        let Some(file) = self.data_file_to_reload() else {
+            return;
+        };
+        let now = crate::data_file::preference_of(&file, &column);
+        let prefer = kind.put(&now, format);
+        // Read again from the file on the next frame, whatever the write did.
+        self.charts.format_record = None;
+        match crate::data_file::set_preference(&file, &column, prefer) {
+            Ok(()) => {
+                self.reload_data_file(ctx);
+                // The reload's dashboard selects nothing; the analyst was looking at this column.
+                self.charts.doc.select_column(&column);
+            }
+            Err(e) => self.toasts.push(Toast::new(
+                Severity::Error,
+                format!("The format of {column} was not kept: {e}"),
+            )),
+        }
+        ctx.request_repaint();
     }
 
     /// **Make the edits the inspector's retype picker chose**, through the

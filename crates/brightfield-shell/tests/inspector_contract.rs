@@ -57,8 +57,9 @@ fn rail_rect_of(win: &OpWindow, text: &str) -> Option<egui::Rect> {
 /// sit below Column, so its body scrolls within the room they leave it, and a
 /// command's row may start out below what it shows.
 fn scroll_rail_row_into_view(win: &mut OpWindow, label: &str) -> egui::Rect {
-    let over = rail_rect_of(win, "WHAT CAN BE DONE")
-        .expect("the column's commands are headed")
+    // Over the Values heading, which is in view while the commands under it may not be yet.
+    let over = rail_rect_of(win, "VALUES")
+        .expect("the column's values are headed")
         .center();
     win.run(vec![egui::Event::PointerMoved(over)]);
     for _ in 0..64 {
