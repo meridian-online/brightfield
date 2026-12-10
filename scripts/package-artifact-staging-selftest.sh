@@ -218,10 +218,16 @@ int main(int argc, char **argv) {
   return 64;
 }
 C
+# `metadata` runs for real, with the stub's own folder taken off PATH first.
+# The cargo found here may be a wrapper (such as a build-slot shim) that looks
+# up the real cargo on PATH when it runs; with the stub still first on PATH it
+# would find this stub, exec it, and the two would exec each other forever.
 REAL_CARGO="$(command -v cargo)"
 cat >"$STUB/cargo" <<SH
 #!/bin/sh
 if [ "\$1" = "metadata" ]; then
+  PATH="\$(printf '%s\\n' "\$PATH" | tr ':' '\\n' | grep -vxF "$STUB" | paste -sd: -)"
+  export PATH
   exec "$REAL_CARGO" "\$@"
 fi
 [ "\$1" = "build" ] || { echo "stub cargo: unexpected \$*" >&2; exit 64; }
