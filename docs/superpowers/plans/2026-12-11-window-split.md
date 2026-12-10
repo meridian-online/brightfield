@@ -1,0 +1,128 @@
+# Plan: split `window.rs` (stage 1)
+
+Spec: `docs/superpowers/specs/2026-12-11-source-file-splits-design.md`. Read its "How a file is split", "Checking a move" and "Parameter structs" sections before any task; they are the rules each task is held to.
+
+Base commit: `54d1992d`. Line numbers below are `crates/brightfield-shell/src/window.rs` at that commit and are a guide to where an item sat, not an instruction: an item is found by name.
+
+## Order and dependence
+
+Tasks 1 to 9 all edit `window.rs` and run one after another, each on the commit the last one left. Task 1 makes the tooling and settles the conventions the rest use, so nothing starts before it. Tasks 2 to 9 are independent of each other in content and could be reordered. Task 10 follows the moves. Task 11 follows task 10. Task 12 is last.
+
+One `cargo` runs at a time in the session, and may wait for a build slot.
+
+## Verification commands
+
+| Name | Command | Cost |
+| --- | --- | --- |
+| check | `cargo check -p brightfield-shell --all-targets` | minutes when warm; compiles every test target |
+| accounting | `python3 <scratchpad>/moved_lines.py 54d1992d crates/brightfield-shell/src/window.rs` | seconds |
+| fmt | `cargo xtask ci --step fmt` | seconds |
+| clippy | `cargo xtask ci --step clippy` | minutes |
+| unit | `cargo test -p brightfield-shell --lib` | minutes |
+| region | `cargo test -p brightfield-shell --test <target>` for the targets a task names | minutes each |
+| citations | `cargo xtask ci --step comment-citations`, after the commit | seconds |
+| whole suite | `cargo xtask ci --step <shell test step> --nightly` | the longest; once, in task 12 |
+| gate | `cargo xtask ci` | the full pull-request gate; once, in task 12 |
+
+Every moving task ends with: check, accounting (reporting only edits the spec allows), fmt, clippy, unit, its region tests, commit, citations.
+
+## Task 1: tooling, a pilot module and the conventions
+
+1. Write `moved_lines.py` in the scratchpad: given a base commit and a file `foo.rs`, compare the lines of `foo.rs` and `foo/*.rs` at the base with the same set now. Strip leading and trailing space; drop blank lines, `use` lines and their continuation lines, `mod` lines, `impl ... {` openers and lone `}`; strip a leading `pub(super) `, `pub(crate) ` or `pub(in ...) `. Print each remaining line whose count differs, with both counts, and exit non-zero when any differ. Prove it can fail: change one moved line by hand, see it reported, restore it.
+2. Write `move_items.py` in the scratchpad: given a file, a destination module and a list of item names (free items, or methods of a named `impl` block), cut each item with its doc comment and attributes out of the file and append it to the destination, wrapping methods in one `impl` block. Items are found by their rustfmt indentation. It refuses a name that matches no item or more than one.
+3. Pilot: move the notices (`say_load_diagnostics` to `refused`, lines 5730 to 6308, with `Refused`, 4026) to `window/notices.rs`. Fix imports and visibility by the compiler's messages.
+4. Run the whole per-task check list. Learn what `comment-citations` says about moved comments. If it reports claims in comments that only moved, teach `scripts/check-comment-citations.py` to leave out a comment line that appears unchanged in a file the same diff deleted it from, with a selftest case in the script's own selftest, as a commit of its own before the pilot's.
+5. Record in this plan, under "Conventions found", anything the later tasks need: the order of `impl` blocks and free items in a module, how intra-doc links are written across modules, what the accounting script reports for an allowed edit.
+
+Verification: the check list passes; `moved_lines.py` exits 0 or reports only allowed edits; `wc -l` shows `window.rs` shorter by the pilot's lines.
+
+## Task 2: boot, grants, start and open
+
+- `boot.rs`: lines 832 to 2505 less what belongs elsewhere (`Surface`, `DisplayFit`, `CanvasHolds`, `Boot`, the window-size functions, `opening_canvas`, `names_a_data_file`).
+- `grants.rs`: `asking_grants_with` to `answer_grant_ask` (7944 to 8485), `ProtocolsFolderThen`, `ProtocolsPanel`, `GrantAsk`, `GrantThen` and their banners.
+- `start.rs`: `open_home` to `poll_fetch`, `adopt_boot` to `fetching_archives_with` (18969 to 19961), `PendingStart`, `Landing`, `PendingLanding`, `ArchiveJob`, the link and archive notices.
+- `open.rs`: `say_open_failed` to `reopen_at_launch` and on to `open_protocol_dir` (19961 to 20855), `open_protocol_path` to `land_protocol_open` (25749 to 26329), `OneSourceOpenKind` to `OpenRead` (3025 to 3140).
+
+Region tests: `front_door`, `one_window`, `opening_a_protocol` or the nearest targets by name (`ls crates/brightfield-shell/tests | grep -i -E "open|start|grant|boot"` and pick those that drive these paths).
+
+## Task 3: keys, ribbon, situation and apply
+
+- `keys.rs`: `consume_token` to `navigation_verb` (3468 to 3855); the handlers `overlay_open_keys`, `home_key`, `open_key` to `share_key` (11755 to 12232, less the menu and overlay accessors), `split_key` to `navigation_keys` (13300 to 13526), `grid_has_focus` to `versions_keys` (14139 to 14328), `OverlayKeys`.
+- `ribbon.rs`: `ribbon_keys` to `activity_keys` (12232 to 12566), `RibbonRowDrawn`, `ribbon_row_ui`.
+- `situation.rs`: `has_protocol_to_save` to `availability_of` (14481 to 14979).
+- `apply.rs`: `apply`, `step_sql_in_front`, `ask_remove_step` (18349 to 18969), the remove-step sentences (614 to 691).
+
+Region tests: the targets named for the ribbon, keys, palette and commands.
+
+## Task 4: overlay, typed and closing
+
+- `overlay.rs`: `Overlay`, `DefaultAppQuestion`, `BrowserOverlay`, `WhichProtocolSheet`, `NewProtocolPlace`, `NewProtocolSheet` and their words (2580 to 2841), `open_jump` to `overlay_ui` (14979 to 15650), `open_overlay` to `open_palette_hint` (17190 to 17293), `open_model_palette`, `open_protocol_palette`, `open_chart_palette`, `open_chart_search`.
+- `typed.rs`: `typed_follows_the_overlay` to `poll_typed_counts` (15650 to 16284), `typed_statement` to `finish_typed_reads` (17101 to 17190), `TypedCount`.
+- `closing.rs`: `Leaving`, `Ask`, `observe_close_request` to `save_for_close` (16284 to 17101), the closing banners.
+
+Region tests: the targets named for the palette, quick open, typed SQL and closing or quitting.
+
+## Task 5: places, title band, status and rails
+
+- `places.rs`: `place_keys` to `open_model_places` (12566 to 12953), `Move`, `PlaceField`, `PlaceEdit`, `TitlePlaceRects`, `PlaceDrawn`, `place_band_ui`, `place_move_verb`.
+- `title_band.rs`: `title_band` (17449 to 17829), `TopBar`, `right_group_width` to `text_width` (32825 to 33320) less the ribbon row.
+- `status.rs`: `status_lead` to `take_graph_yank` (17829 to 18224), the status ids and count words (27362 to 27455).
+- `rails.rs`: the rail accessors (7218 to 7433), `teaching` to `sync_versions` (8527 to 8853) where they are the inspector's, `name_controls`, `rail`, `navigator_panel` to `collapse_hint` (27614 to 27939), `InspectorDocs`, `draw_inspector_sections`, `section_scroll_style`, `RailBeforeAsk`.
+
+Region tests: the targets named for the title band, places, status, navigator, inspector and rail.
+
+## Task 6: front door, sources, preferences and trust
+
+- `front_door.rs`: the door constants (243 to 400), `DoorRow`, the door accessors (7709 to 7823), `front_door_ui` to `ensure_door_thumbs` (26329 to 27098), `door_zone_heading` to `relative_time` (27455 to 27614), `tree_lines` to `saved_chart_base` where they are the door's (27999 to 28400).
+- `sources.rs`: `browser_requested` to `select_source` (20855 to 21477).
+- `preferences.rs`: `new_protocol_key` to `reopen_moved` (21577 to 22631) and `rename_protocol` to `open_place_field` where they are not the title band's.
+- `trust.rs`: `Restricted`, `TrustScope`, `open_restricted` to `trust_restricted` (25469 to 25749), `trust_folder_menu_ui`, the inline restricted banner (32362 to 32525).
+
+Region tests: `front_door`, and the targets named for sources, preferences, telemetry, trust and restricted.
+
+## Task 7: save, panel tiles, run and the model pane
+
+- `save.rs`: `reload_data_file` to `save_picture` (23034 to 24308), `ArchiveToSave`, `PictureToSave`, `RowsToSave`, their file-name functions.
+- `panel_tiles.rs`: `crumb_link_rect` to `poll_panel_tiles` (24308 to 24552), `panel_tiles_of`.
+- `run.rs`: `refresh_agent_protocol` to `finish_shipped_landing` (24552 to 25469), `PendingRun`, `follow_stream`, `reads_table`, the run labels, `classify_protocol_run_outcome`.
+- `model_pane.rs`: `reopen_model_pane` to `model_pane_mut` (22631 to 23034), `ModelDoc`, `ModelSpine`, `draw_model_pane`, `draw_model_navigator_rail`.
+
+Region tests: the targets named for save, share, export, run, panel and model.
+
+## Task 8: the canvas and the frame
+
+- `canvas_panes.rs`: `pane_labels` to `draw_canvas_standalone_split` (28419 to 29700), `CanvasPane`, `CanvasPanes`, `CanvasPaneRects`, `CanvasHeader`, the canvas header and crumb methods (6968 to 7200), `split_partner` to `split_canvas` (13108 to 13300).
+- `columns_pane.rs`: `transposed_row_count` to `band_drawn_of_list_line` (29699 to 31105).
+- `grid_pane.rs`: `grid_pane_body` to `draw_word_switch` (31105 to 32137) less the shelf's, the grid view methods (7478 to 7610), `UnheldGrid`.
+- `shelf_host.rs`: `shelf_undo` to `set_shelf_band_drawn` (13403 to 14139), `ShelfHold`, `carve_shelf_band` to `page_offered_marks` (31156 to 31322).
+- `frame.rs`: `draw` (8949 to 11755), whole.
+
+Region tests: the targets named for the canvas, split, grid, columns, list, shelf and charts, and three pixel targets.
+
+## Task 9: what is left, and the size targets
+
+Read what remains in `window.rs`. Move any remaining group that has a home in the spec's table or forms a concern of its own; move unit tests that name one module's items to that module. Stop when `window.rs` is under 5,000 lines and every module but `frame.rs` is under 3,500, or record why a file stays larger.
+
+## Task 10: tests and prose that name `window.rs`
+
+1. Find tests that read source text: `grep -rn "src/window" crates/*/tests xtask scripts` and `grep -rln "include_str!\|read_to_string" crates/brightfield-shell/tests`. For each that scans `window.rs` (`token_discipline.rs`, `rail_entry_ids.rs` and any other), make it scan `src/window.rs` and every file under `src/window/`. Show each still fails on a planted violation in a moved module, then remove the plant.
+2. Correct comments and `docs/` pages that cite `window.rs` with a line number or name an item as living in `window.rs` when it has moved (`grep -rn "window\.rs" crates docs`), per the spec.
+
+Verification: the scanning tests pass, and each failed on its plant; citations passes.
+
+## Task 11: the 24 `too_many_arguments` suppressions
+
+For each function under `crates/brightfield-shell/src/window.rs` and `src/window/` carrying `#[allow(clippy::too_many_arguments)]`, apply the spec's "Parameter structs" rules. Group functions by module and commit per module. No accounting check applies; the check is the compiler, clippy with the attribute gone, unit tests and the region tests of each module touched.
+
+Verification: `grep -rn "too_many_arguments" crates/brightfield-shell/src/window.rs crates/brightfield-shell/src/window/` prints nothing; clippy passes.
+
+## Task 12: fold, gate and ready
+
+1. Write `docs/source-layout.md`: how a large file is split in this repository (the spec's rules, stated as standing rules), the map of `window/` modules and what each holds, and the files still over 5,000 lines. Add its line to `CLAUDE.md`'s Docs list. Correct `docs/telemetry.md` and `docs/operation-forms.md` where they name `window.rs` for something that moved.
+2. Delete `docs/superpowers/`.
+3. Run the gate and the whole shell suite with `--nightly`. Record test totals for the pull request description.
+4. Open the pull request, start `cargo xtask gate <pr>`, and follow the repository's ready steps.
+
+## Conventions found
+
+(Task 1 fills this in.)
