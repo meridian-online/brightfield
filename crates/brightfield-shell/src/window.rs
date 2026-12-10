@@ -14928,7 +14928,8 @@ impl MeridianApp {
     }
 
     /// Declare the format drop-down the inspector's Column section draws for the selected
-    /// column: none while no column is selected, or while [`Self::format_file`] gives no file.
+    /// column, when a column is selected and [`Self::format_file`] gives a file
+    /// (`a_held_table_offers_no_column_format` in `tests/open_hand_written.rs`).
     fn declare_format_offer(&mut self) {
         let offer = (|| {
             let file = self.format_file()?;
