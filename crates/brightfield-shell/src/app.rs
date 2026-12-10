@@ -466,6 +466,115 @@ pub struct HoverReadout {
     pub lines: Vec<String>,
 }
 
+/// Resolved values of the three settings rows reachable from each positional
+/// axis (`title`, `format`, `range`), read from the hero's
+/// [`crate::shelf::ChannelSettings`] on frames that draw the shelf band.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AxisRowValues {
+    /// X axis values, in `[title, format, range]` order.
+    pub x: [String; 3],
+    /// Y axis values, in `[title, format, range]` order.
+    pub y: [String; 3],
+}
+
+impl AxisRowValues {
+    /// Extract the three clickable row values for x and y from `settings`.
+    #[must_use]
+    pub fn from_settings(settings: &crate::shelf::ChannelSettings) -> Self {
+        let pick = |channel: ShelfChannel| -> [String; 3] {
+            let rows = settings.rows(channel);
+            let value = |name: &str| {
+                rows.iter()
+                    .find(|row| row.name == name)
+                    .map(|row| row.value.clone())
+                    .unwrap_or_default()
+            };
+            [
+                value(crate::shelf::TITLE_ROW),
+                value(crate::shelf::FORMAT_ROW),
+                value(crate::shelf::RANGE_ROW),
+            ]
+        };
+        Self {
+            x: pick(ShelfChannel::X),
+            y: pick(ShelfChannel::Y),
+        }
+    }
+
+    /// The row name and current display value for `part` on `channel`.
+    #[must_use]
+    pub fn for_part(
+        &self,
+        channel: brightfield_render::channel::Channel,
+        part: crate::pipeline::AxisPart,
+    ) -> (&'static str, &str) {
+        let (row, idx) = match part {
+            crate::pipeline::AxisPart::Title => (crate::shelf::TITLE_ROW, 0),
+            crate::pipeline::AxisPart::Labels => (crate::shelf::FORMAT_ROW, 1),
+            crate::pipeline::AxisPart::Line => (crate::shelf::RANGE_ROW, 2),
+        };
+        let value = match channel {
+            brightfield_render::channel::Channel::X => self.x[idx].as_str(),
+            brightfield_render::channel::Channel::Y => self.y[idx].as_str(),
+            _ => "",
+        };
+        (row, value)
+    }
+}
+
+/// Snapshot of an open shelf list's channel, tab and typing state for the
+/// current frame, used by axis tooltips to print the exact key sequence that
+/// reaches the hovered axis's settings tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShelfListState {
+    /// Which shelf channel's list is open.
+    pub channel: ShelfChannel,
+    /// Which tab of the list is active.
+    pub tab: crate::shelf::ListTab,
+    /// Whether a text field or query filter inside the list currently owns
+    /// single-character key presses.
+    pub typing: bool,
+}
+
+/// **The hover chrome drawn for one hovered axis part this frame**, in
+/// window-space logical points: the tint over the part, the bar along the
+/// axis line, and the action tooltip naming the row and its keys.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisHoverDrawn {
+    /// Which positional channel's axis is under the pointer.
+    pub channel: brightfield_render::channel::Channel,
+    /// Which part of that axis is under the pointer.
+    pub part: crate::pipeline::AxisPart,
+    /// The tinted rect painted over the part, clamped outside the plot's data
+    /// area and clipped to the hero's pane.
+    pub tint: egui::Rect,
+    /// The bar painted along the axis line's outer edge in the channel's hue.
+    pub bar: egui::Rect,
+    /// The action text printed in the tooltip (e.g. `format · auto`).
+    pub action: String,
+    /// The keystroke chip printed beside the action (e.g. `e x Tab`, `y`), or
+    /// `None` when the hovered axis's settings tab is already open or a text
+    /// field in the list currently owns typing.
+    pub keys: Option<String>,
+    /// The tooltip's drawn rect in window-space logical points.
+    pub tooltip: egui::Rect,
+}
+
+/// **What axis chrome the hero plot drew this frame**, recorded from the exact
+/// rects and strings handed to the painter and tooltip.
+///
+/// Cleared at the head of each frame and on document swaps, and empty on frames
+/// that draw no shelf band (captures, bandless pictures and published views).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AxisChromeDrawn {
+    /// The hover tint, bar and tooltip for the axis part under the pointer, if
+    /// any.
+    pub hovered: Option<AxisHoverDrawn>,
+    /// The bar along the outer edge of the axis whose shelf list is open
+    /// (`Channel::X` or `Channel::Y`), if any.
+    pub open_marker: Option<(brightfield_render::channel::Channel, egui::Rect)>,
+}
+
 /// **Which way the grid pane draws the file** — its own rows, or the tiled
 /// columns as rows. See [`LayoutSwitchDrawn`] for the control that moves
 /// between them.
@@ -1430,6 +1539,28 @@ pub struct ChartDoc {
     /// is carved: the ring is authoring chrome and a frame that draws no band
     /// draws no ring.
     pub colour_list_open: bool,
+    /// **Which positional axis's shelf list is open this frame** (`Channel::X` or
+    /// `Channel::Y`), on any of its tabs, so the chart marks that axis line's
+    /// outer edge with a bar in the channel's hue. Cleared at the head of each
+    /// frame with [`Self::axis_targets_live`] and set with it where the shelf band
+    /// is carved.
+    pub axis_list_open: Option<brightfield_render::channel::Channel>,
+    /// Whether the shelf band currently holds keyboard focus (`e` pressed or a
+    /// shelf list open), so axis action tooltips omit the `e` shelf-entry prefix
+    /// once the shelf already owns `x` and `y`. Cleared at the head of each
+    /// frame with [`Self::axis_targets_live`].
+    pub shelf_holds_keys: bool,
+    /// The open shelf list's channel, tab and typing state this frame, if any.
+    /// Cleared at the head of each frame with [`Self::axis_targets_live`].
+    pub shelf_list_state: Option<ShelfListState>,
+    /// Current values of the three settings rows reachable from the hero's x and
+    /// y axes (`title`, `format`, `range`), read from the shelf's settings on
+    /// frames that draw the shelf band.
+    pub axis_row_values: AxisRowValues,
+    /// **What axis hover tint, bar, tooltip and open-list marker the hero drew
+    /// this frame.** Cleared at the head of every frame and on document swaps,
+    /// and populated by the chart pane from the exact rects it paints.
+    pub axis_chrome: AxisChromeDrawn,
     /// The axis part a press landed on, waiting for the window, which opens that
     /// axis's settings on the part's row. Written by the chart pane's gesture
     /// machine, taken by [`Self::take_axis_request`].
@@ -1970,6 +2101,11 @@ impl ChartDoc {
             wheel_taken: false,
             axis_targets_live: false,
             colour_list_open: false,
+            axis_list_open: None,
+            shelf_holds_keys: false,
+            shelf_list_state: None,
+            axis_row_values: AxisRowValues::default(),
+            axis_chrome: AxisChromeDrawn::default(),
             axis_request: None,
             raster_rect: None,
             legend_rect: None,
@@ -2076,6 +2212,11 @@ impl ChartDoc {
             wheel_taken: false,
             axis_targets_live: false,
             colour_list_open: false,
+            axis_list_open: None,
+            shelf_holds_keys: false,
+            shelf_list_state: None,
+            axis_row_values: AxisRowValues::default(),
+            axis_chrome: AxisChromeDrawn::default(),
             axis_request: None,
             raster_rect: None,
             legend_rect: None,
@@ -2237,6 +2378,13 @@ impl ChartDoc {
         // standing it would sit over the incoming chart naming a house nobody
         // is pointing at.
         self.hover_readout = None;
+        self.axis_targets_live = false;
+        self.colour_list_open = false;
+        self.axis_list_open = None;
+        self.shelf_holds_keys = false;
+        self.shelf_list_state = None;
+        self.axis_row_values = AxisRowValues::default();
+        self.axis_chrome = AxisChromeDrawn::default();
         // The watch list described the replaced document's files, and any
         // in-flight marks belonged to its session — both go with it.
         self.watch.watch(None, Vec::new());

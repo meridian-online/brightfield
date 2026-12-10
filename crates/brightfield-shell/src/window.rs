@@ -3948,10 +3948,10 @@ struct ShelfHold {
     /// open: cleared with the frame's other records and written by
     /// [`MeridianApp::shelf_card`].
     card: Option<CardDrawn>,
-    /// The channel the Outline's list is open on, as the frame's canvas begins:
-    /// [`carve_shelf_band`] reads it, since the list is the model's and the
-    /// carving is not handed the model.
-    list_channel: Option<ShelfChannel>,
+    /// The channel, tab and typing state of the Outline's open list as the
+    /// frame's canvas begins: [`carve_shelf_band`] reads it, since the list is
+    /// the model's and the carving is not handed the model.
+    list_state: Option<crate::app::ShelfListState>,
 }
 
 impl ShelfHold {
@@ -9181,6 +9181,11 @@ impl MeridianApp {
         // a bandless picture take a press the canvas should hear.
         self.charts.doc.axis_targets_live = false;
         self.charts.doc.colour_list_open = false;
+        self.charts.doc.axis_list_open = None;
+        self.charts.doc.shelf_holds_keys = false;
+        self.charts.doc.shelf_list_state = None;
+        self.charts.doc.axis_row_values = Default::default();
+        self.charts.doc.axis_chrome = Default::default();
 
         // The document's file watcher: poll on its own cadence, keep frames
         // coming while anything is watched (a poll nobody runs watches
@@ -11115,8 +11120,14 @@ impl MeridianApp {
                                     }
                                     let table: &[brightfield_engine::ColumnProfile] =
                                         held_table.as_slice();
-                                    charts.shelf.list_channel =
-                                        protocol.doc.model.column_list().map(|l| l.channel());
+                                    charts.shelf.list_state =
+                                        protocol.doc.model.column_list().map(|l| {
+                                            crate::app::ShelfListState {
+                                                channel: l.channel(),
+                                                tab: l.tab(),
+                                                typing: l.typing(),
+                                            }
+                                        });
                                     // A statement's rows on the statement form are of no
                                     // node yet, so the grid keeps its title, as the lone
                                     // grid does.
@@ -31143,7 +31154,9 @@ fn carve_shelf_band(
     band.set_channels(channels.clone());
     // A cell marks what is set on its channel: the dot, and a scale that is not
     // linear. A hero with no spec to read from has nothing set to mark.
-    band.set_settings(hero_axis_settings(&charts.doc, &channels, table).unwrap_or_default());
+    let settings = hero_axis_settings(&charts.doc, &channels, table).unwrap_or_default();
+    charts.doc.axis_row_values = crate::app::AxisRowValues::from_settings(&settings);
+    band.set_settings(settings);
     // The cell says *preview* while the chart document draws a column it has
     // not kept, and only then: the document's preview is the one record of it.
     match charts.doc.shelf_preview() {
@@ -31154,7 +31167,15 @@ fn carve_shelf_band(
     // The axes are targets for the rest of this frame; `draw` clears the flag at
     // the head of the next.
     charts.doc.axis_targets_live = true;
-    charts.doc.colour_list_open = charts.shelf.list_channel == Some(ShelfChannel::Colour);
+    let open_channel = charts.shelf.list_state.map(|s| s.channel);
+    charts.doc.colour_list_open = open_channel == Some(ShelfChannel::Colour);
+    charts.doc.axis_list_open = match open_channel {
+        Some(ShelfChannel::X) => Some(brightfield_render::channel::Channel::X),
+        Some(ShelfChannel::Y) => Some(brightfield_render::channel::Channel::Y),
+        _ => None,
+    };
+    charts.doc.shelf_list_state = charts.shelf.list_state;
+    charts.doc.shelf_holds_keys = charts.shelf.holds;
     charts.shelf.tile = title.to_string();
     egui::Rect::from_min_max(egui::pos2(body.left(), body.top() + height), body.max)
 }
