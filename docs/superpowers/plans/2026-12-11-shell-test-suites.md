@@ -18,7 +18,7 @@ A checkout of the starting commit, in a build folder of its own.
 ## Task 1: The three suites
 
 - `Cargo.toml`: `autotests = false`; `[[test]]` entries `shell`, `gpu`, `managed` with their root paths.
-- `tests/gpu.rs`: `mod` lines for the 46 names on `test.yml`'s `serial-targets:` lines, each group under the comment that says why it is there. `tests/managed.rs`: `edition`, `grants`, `grant_on_open`, `refused_access`, `child_grants`, `beyond_edition`, `protocol_archive`, `managed_duckdb_link`. `tests/shell.rs`: every other file.
+- `tests/gpu.rs`: `mod` lines for the 48 of this crate's files on `test.yml`'s `serial-targets:` lines (the other two names there, `frame_ink` and `model_scene`, are brightfield-render's and stay as they are), each group under the comment that says why it is there. `tests/managed.rs`: `edition`, `grants`, `grant_on_open`, `refused_access`, `child_grants`, `beyond_edition`, `protocol_archive`, `managed_duckdb_link`. `tests/shell.rs`: every other file.
 - `tests/support/mod.rs` declaring the eight support files; `mod support;` in each root; each `#[path = "support/<x>.rs"] mod <x>;` becomes `use crate::support::<x>;`.
 - `.config/nextest.toml`: the three filters name `binary(shell)` and the module.
 - Fix what no longer compiles as a module (crate-level attributes, names that clash).
@@ -30,9 +30,9 @@ A checkout of the starting commit, in a build folder of its own.
 In `xtask`:
 
 - `shard.rs`: a suite's items are `<suite>::<module>`, read from the root file's `mod` lines; `Part` yields cargo's target flags and, when it holds part of a suite, a cargo-nextest filter anchored at the module; `without` drops a suite's items with its target; unit tests for each.
-- `steps.rs`: `test-one-thread` runs `--lib` under `cargo test`, then the `gpu` suite under cargo-nextest at one test thread; `managed-edition`, `managed-duckdb-test` and `warm_cache` name the `managed` target; the ignored grant test runs through the same target; step descriptions updated.
+- `steps.rs`: `test-one-thread` runs `--lib`, `frame_ink` and `model_scene` under `cargo test`, then the `gpu` suite under cargo-nextest at one test thread; `managed-edition` runs the `managed` target under cargo-nextest with its feature, and its ignored grant test under `cargo test -- --ignored --test-threads=1 grants::`, where only that file's tests execute; `managed-duckdb-test` runs `cargo test --test managed managed_duckdb_link::`; `warm_cache` builds the `managed` target; step descriptions updated.
 - A new step `shell-test-suites` (files only), placed with the other fast checks, and invoked from `lint.yml`.
-- `test.yml`: `serial-targets:` becomes `gpu`; the comment says where the list now lives; `target-seconds:` names gain their suite.
+- `test.yml`: `serial-targets:` becomes `gpu frame_ink model_scene`; the comment says where the list now lives; `target-seconds:` names gain their suite.
 
 **Verify:** `cargo test -p xtask` passes; `cargo xtask ci --step workflow-coverage` and `--step shell-test-suites` pass; `shell-test-suites` fails when a `mod` line is removed from a root (tried by hand, restored); with `SHARD_NAME=default-0 SHARD_INDEX=<n> SHARD_TOTAL=<t> ONE_THREAD_SHARDS=<k>` set as `test.yml` sets them, `cargo xtask ci --step test-default --nightly` prints a packing in which every module appears on exactly one shard. Cost: seconds, bar the shard check.
 
@@ -41,6 +41,8 @@ In `xtask`:
 - `cargo xtask ci --step test-one-thread --nightly`
 - `cargo xtask ci --step test-default --nightly`
 - `cargo xtask ci --step managed-edition`
+
+`test-one-thread`'s log must still show `frame_ink` and `model_scene` run on one thread.
 
 **Verify:** all three pass, the count of tests run equals task 0's list, and the two test steps' wall times are recorded. If `gpu` under cargo-nextest takes over a third longer than last night's `test-one-thread`, switch to the fallback in the spec and run again. Cost: about 30 minutes and about 1 to 3 hours.
 

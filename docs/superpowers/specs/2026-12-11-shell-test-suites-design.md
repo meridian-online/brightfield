@@ -27,27 +27,27 @@
 | Target | Root | Holds | Runs under |
 |---|---|---|---|
 | `shell` | `tests/shell.rs` | every file not named below | cargo-nextest, default threads |
-| `gpu` | `tests/gpu.rs` | the 46 files `test.yml`'s `serial-targets:` lines name today: those that open a Metal device, and `region_gate` | cargo-nextest, one test at a time |
+| `gpu` | `tests/gpu.rs` | the 48 of this crate's files that `test.yml`'s `serial-targets:` lines name today: those that open a Metal device, and `region_gate` | cargo-nextest, one test at a time |
 | `managed` | `tests/managed.rs` | the seven files the `managed-edition` step runs with its feature on, and `managed_duckdb_link` | cargo-nextest with the default group, and again in the two managed steps with their features |
 
 The test files stay at `tests/<name>.rs`. A root file is the crate root, so `mod console;` in `tests/shell.rs` reads `tests/console.rs`, and each file becomes a module. A test once named `console::<test>` in the `console` executable is now `console::<test>` in the `shell` executable.
 
-`managed` is its own suite because its files are built a second time with `--features managed-edition`, and a third with `managed-duckdb`. In `shell` that second build would compile and link all 260 modules for seven.
+`managed` is its own suite because its files are built a second time with `--features managed-edition`, and a third with `managed-duckdb`. In `shell` that second build would compile and link all 258 modules for seven.
 
 ### Why one process per test still holds
 
 Seventy-seven files set or remove environment variables and seventy-one hold statics. As separate executables they never shared a process. cargo-nextest runs every test in a process of its own, so that stays true for all three suites. `cargo test --test shell` would run them as threads of one process, so the docs name cargo-nextest as the runner for the suites.
 
-The `gpu` suite moves from `cargo test -- --test-threads=1` to `cargo nextest run --test-threads 1` for the same reason: under `cargo test` its 46 files would share one process where each had its own.
+The `gpu` suite moves from `cargo test -- --test-threads=1` to `cargo nextest run --test-threads 1` for the same reason: under `cargo test` its 48 files would share one process where each had its own.
 
 ### The gate's steps
 
-- `test-one-thread` runs `cargo test --lib -- --test-threads=1` as now, then `cargo nextest run --test gpu --test-threads 1`.
+- `test-one-thread` runs `cargo test -- --test-threads=1` over `--lib` and brightfield-render's two device targets, `frame_ink` and `model_scene`, as now, then `cargo nextest run --test gpu --test-threads 1`.
 - `test-default` runs cargo-nextest over the other targets as now, `shell` and `managed` among them.
 - A pull request's gate still leaves out the targets only `brightfield-shell` has, now three names, and the nightly still runs them.
-- `managed-edition` and `managed-duckdb-test` name the `managed` target, filtered to the modules each ran before.
+- `managed-edition` runs `cargo nextest run --features managed-edition --test managed`, so the seven files' tests keep a process each: five of them set the same process-wide folders from their own scratch roots. Its ignored disk-image test stays under `cargo test --test managed -- --ignored --test-threads=1 grants::`, a run in which only `grants`' tests execute, and keeps its floor of one executed. `managed-duckdb-test` runs `cargo test --features managed-duckdb --test managed managed_duckdb_link::`, likewise one file's tests in the process.
 - On a hosted shard, a suite is split by module. The packer's items for a suite are `<suite>::<module>`, read from the root file's `mod` lines, weighed by the `target-seconds:` lines under that name. A shard holding part of a suite passes cargo-nextest a filter naming its modules, anchored at the start of the test name. A local run and the nightly run whole suites and pass no filter.
-- `test.yml`'s `serial-targets:` lines become one line naming `gpu`. Why each file is in that suite moves to the comment above its `mod` line in `tests/gpu.rs`.
+- `test.yml`'s `serial-targets:` lines become one line, `gpu frame_ink model_scene`: the suite and brightfield-render's two targets, which stay on the one-thread list. Why each file is in that suite moves to the comment above its `mod` line in `tests/gpu.rs`.
 - `.config/nextest.toml`'s three filters name `binary(shell)` and the module.
 
 ### A check that no file is left out
