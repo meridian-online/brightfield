@@ -467,8 +467,8 @@ pub struct HoverReadout {
 }
 
 /// Resolved values of the three settings rows reachable from each positional
-/// axis (`title`, `format`, `range`), read from the hero's [`ChannelSettings`]
-/// on frames that draw the shelf band.
+/// axis (`title`, `format`, `range`), read from the hero's
+/// [`crate::shelf::ChannelSettings`] on frames that draw the shelf band.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AxisRowValues {
     /// X axis values, in `[title, format, range]` order.

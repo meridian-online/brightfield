@@ -795,13 +795,27 @@ fn opening_an_axis_list_draws_the_axis_marker_and_clears_on_close() {
 #[test]
 fn no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard() {
     let mut win = Window::open();
-    let x_labels = win.part(Channel::X, AxisPart::Labels);
     win.type_letter(egui::Key::E, "e");
     win.type_letter(egui::Key::X, "x");
     win.settle();
     assert!(win.app.chart_doc().axis_chrome.open_marker.is_some());
 
     win.app.set_shelf_band_drawn(false);
+    win.settle();
+    let x_labels = win.part(Channel::X, AxisPart::Labels);
+    let tile = win.tile_origin();
+    let hero_rect = win.hero().rect;
+    let page_pt = kurbo::Point::new(
+        hero_rect.x + f64::from(x_labels.x - tile.x),
+        hero_rect.y + f64::from(x_labels.y - tile.y),
+    );
+    assert_eq!(
+        win.hero()
+            .axis_part_at(page_pt)
+            .map(|h| (h.channel, h.part)),
+        Some((Channel::X, AxisPart::Labels)),
+        "fixture check: recomputed point lands on x's tick labels after band removal"
+    );
     win.point(x_labels);
     assert!(
         win.app.chart_doc().axis_chrome.hovered.is_none(),
@@ -814,6 +828,20 @@ fn no_axis_chrome_is_drawn_without_the_shelf_band_or_in_a_published_dashboard() 
 
     let mut published = Window::over(crossfilter_boot(false));
     let at = published.part(Channel::X, AxisPart::Labels);
+    let pub_tile = published.tile_origin();
+    let pub_rect = published.hero().rect;
+    let pub_page = kurbo::Point::new(
+        pub_rect.x + f64::from(at.x - pub_tile.x),
+        pub_rect.y + f64::from(at.y - pub_tile.y),
+    );
+    assert_eq!(
+        published
+            .hero()
+            .axis_part_at(pub_page)
+            .map(|h| (h.channel, h.part)),
+        Some((Channel::X, AxisPart::Labels)),
+        "fixture check: point lands on x's tick labels on published dashboard"
+    );
     published.point(at);
     assert!(
         published.app.chart_doc().axis_chrome.hovered.is_none(),
