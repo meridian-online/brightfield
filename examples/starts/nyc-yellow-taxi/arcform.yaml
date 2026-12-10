@@ -1,21 +1,25 @@
+# NYC yellow taxi — January 2026's yellow taxi trips from the NYC TLC.
+#
+# The NYC Taxi and Limousine Commission publishes one Parquet per month at the URL
+# below. The TLC has no revisions to pin, so the `sha256:` below records the exact
+# bytes this recipe was written against. The fetch and SQL models match
+# open-analytics's canonical recipe.
 name: nyc_yellow_taxi
 engine: duckdb
-engine_version: '>=1.0'
-params: {}
-dotenv: []
-timeout_sec: null
-defaults: null
-hooks:
-  on_init: null
-  on_success: null
-  on_failure: null
-  on_exit: null
+engine_version: '>=1.2'
+
+defaults:
+  retry:
+    max_attempts: 3
+    backoff_sec: 2.0
+
 steps:
   - name: fetch_trips
-    op: http_fetch
+    op: http_fetch@1
     with:
-      out: data/yellow_tripdata_2026-01.parquet
       url: https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2026-01.parquet
+      out: data/yellow_tripdata_2026-01.parquet
+      sha256: 8b3933fe6f0d7b6d8826613c0dd724edc680ff7c49e2bd4c7635c05102728637
     description: 'Fetch January 2026''s yellow taxi trips from the NYC Taxi and Limousine Commission''s own file, so the analysis starts from the published record'
   - name: raw_trips
     sql: models/01_raw_trips.sql
@@ -23,4 +27,3 @@ steps:
   - name: trips
     sql: models/02_trips.sql
     description: 'Keep only trips picked up in January 2026, since a monthly file can carry trips dated outside it; take each pickup''s hour and weekday, which the dashboard draws the city''s rhythms from; cap distance at 30 miles so a few bad meter readings do not stretch the scale; and mark airport pickups and incomplete records, so each can be told apart in the pictures'
-assets: {}

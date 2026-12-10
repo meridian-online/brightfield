@@ -43,6 +43,27 @@ fn earthquake_dir() -> PathBuf {
         .expect("the earthquake start is in the repository")
 }
 
+/// The SELECT query inside a `CREATE OR REPLACE TABLE` model file, skipping
+/// leading `--` comments and stripping a trailing semicolon.
+fn model_select(sql: &str, table: &str) -> String {
+    let body: String = sql
+        .lines()
+        .skip_while(|line| {
+            let trimmed = line.trim();
+            trimmed.is_empty() || trimmed.starts_with("--")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let quoted = format!("CREATE OR REPLACE TABLE \"{table}\" AS");
+    let unquoted = format!("CREATE OR REPLACE TABLE {table} AS");
+    let rest = body
+        .trim_start()
+        .strip_prefix(&quoted)
+        .or_else(|| body.trim_start().strip_prefix(&unquoted))
+        .unwrap_or_else(|| panic!("expected CREATE OR REPLACE TABLE {table} AS in:\n{sql}"));
+    rest.trim().trim_end_matches(';').trim().to_string()
+}
+
 /// The earthquake start's panel over its table: the start's own model step
 /// (`models/02_earthquakes.sql`) as a `query:` source reading the start's
 /// Parquet, which is the table the panel reads once the start has run, and its
@@ -53,27 +74,22 @@ fn earthquake_panel() -> String {
     let panel = std::fs::read_to_string(dir.join("panels/dashboard.yaml")).expect("panel");
     let model = std::fs::read_to_string(dir.join("models/02_earthquakes.sql")).expect("model");
     let parquet = dir.join("data/earthquakes_2025.parquet");
-    let select = model
-        .trim()
-        .trim_start_matches("CREATE OR REPLACE TABLE \"earthquakes\" AS")
-        .replace(
-            "FROM raw_earthquakes",
-            &format!("FROM '{}'", parquet.display()),
-        );
+    let select = model_select(&model, "earthquakes").replace(
+        "FROM raw_earthquakes",
+        &format!("FROM '{}'", parquet.display()),
+    );
     let select: String = select
-        .trim()
         .lines()
         .map(|line| format!("      {line}\n"))
         .collect();
-    let countries = std::fs::read_to_string(dir.join("models/03_countries.sql"))
-        .expect("the countries step")
-        .trim()
-        .trim_start_matches("CREATE OR REPLACE TABLE \"countries\" AS")
-        .trim()
-        .replace(
-            "'data/boundaries/",
-            &format!("'{}/data/boundaries/", dir.display()),
-        );
+    let countries = model_select(
+        &std::fs::read_to_string(dir.join("models/03_countries.sql")).expect("the countries step"),
+        "countries",
+    )
+    .replace(
+        "'data/boundaries/",
+        &format!("'{}/data/boundaries/", dir.display()),
+    );
     format!("data:\n  earthquakes:\n    query: |\n{select}  countries:\n    query: {countries:?}\n{panel}")
 }
 
@@ -87,18 +103,18 @@ fn penguins_scatter() -> String {
         .expect("the penguins start is in the repository");
     let model = std::fs::read_to_string(dir.join("models/02_penguins.sql")).expect("model");
     let csv = dir.join("data/penguins.csv");
-    let select = model
-        .trim()
-        .trim_start_matches("CREATE OR REPLACE TABLE \"penguins\" AS")
-        .replace(
-            "FROM raw_penguins",
-            &format!("FROM read_csv('{}')", csv.display()),
-        );
+    let select = model_select(&model, "penguins").replace(
+        "FROM raw_penguins",
+        &format!("FROM read_csv('{}', all_varchar = true)", csv.display()),
+    );
+    let select: String = select
+        .lines()
+        .map(|line| format!("      {line}\n"))
+        .collect();
     format!(
-        "data:\n  penguins:\n    query: |\n      {}\nplot:\n  - mark: dot\n    \
+        "data:\n  penguins:\n    query: |\n{select}plot:\n  - mark: dot\n    \
          data: {{ from: penguins }}\n    x: bill_length_mm\n    y: bill_depth_mm\n\
-         xLabel: bill length (mm)\nyLabel: bill depth (mm)\nwidth: 640\nheight: 400\n",
-        select.trim()
+         xLabel: bill length (mm)\nyLabel: bill depth (mm)\nwidth: 640\nheight: 400\n"
     )
 }
 

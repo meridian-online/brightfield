@@ -1,21 +1,27 @@
+# Epoch AI — notable AI models (CC BY 4.0).
+#
+# THIS FETCH CARRIES NO `sha256:`, AND THAT IS DELIBERATE. Epoch AI adds models to this
+# file as they are released and publishes no dated snapshot of it. Without a pin arc
+# revalidates a cached copy against Epoch AI on each run, so a run reads the file as
+# Epoch AI publishes it that day. On 2026-10-26 it was 1,082 rows and 2.2 MB with sha256
+# dcd97028735d9d985b3ffab6bb19e0e711b400c5c513a4c8dc4acf7fe6a728f5; that is provenance,
+# not a check. What the recipe checks is in `models/01_raw_models.sql`. The fetch and
+# SQL models match open-analytics's canonical recipe.
 name: epoch_ai_models
 engine: duckdb
-engine_version: '>=1.0'
-params: {}
-dotenv: []
-timeout_sec: null
-defaults: null
-hooks:
-  on_init: null
-  on_success: null
-  on_failure: null
-  on_exit: null
+engine_version: '>=1.2'
+
+defaults:
+  retry:
+    max_attempts: 3
+    backoff_sec: 2.0
+
 steps:
   - name: fetch_models
-    op: http_fetch
+    op: http_fetch@1
     with:
-      out: data/notable_ai_models.csv
       url: https://epoch.ai/data/notable_ai_models.csv
+      out: data/notable_ai_models.csv
     description: 'Fetch Epoch AI''s notable AI models from Epoch AI''s own file, which grows as models are released, so each run reads the current list'
   - name: raw_models
     sql: models/01_raw_models.sql
@@ -23,4 +29,3 @@ steps:
   - name: models
     sql: models/02_models.sql
     description: 'Place each model on a year scale and its training compute on a log scale, so models decades and orders of magnitude apart fit one chart; sort its domain, organisation and access into a few named kinds the dashboard can colour and filter by; and say how its compute is known, since many of the figures are estimates'
-assets: {}
