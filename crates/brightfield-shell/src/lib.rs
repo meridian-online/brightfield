@@ -74,6 +74,8 @@
 //!   sheet, and the title band's download progress.
 //! - [`downloaded_assets`]: the Downloaded assets sheet across
 //!   Operator packs, Cached datasets, and Runtime artefacts.
+//! - [`rosetta`]: refuses the Intel macOS build at launch when it runs under
+//!   Rosetta on Apple Silicon and points the user to the Apple Silicon image.
 //! - [`run`] — the ledger strip's Run control underneath: `arc` running that
 //!   Protocol in a child process of this binary, on a worker, and the run
 //!   records it leaves beside the spec, read back newest first.
@@ -207,6 +209,7 @@ pub mod rename;
 pub mod representation;
 pub mod resample;
 pub mod ribbon;
+pub mod rosetta;
 pub mod run;
 pub mod share_dialog;
 pub mod share_door;

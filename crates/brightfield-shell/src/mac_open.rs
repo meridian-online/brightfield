@@ -27,6 +27,8 @@
 //! **Becoming the default app comes here too**, since it is the crate's other Objective-C call:
 //! [`ask_default_app`] asks the workspace to make the app the default for a content type, which
 //! macOS confirms with the analyst itself ([`crate::default_app`] says when it is asked).
+//! [`proc_translated`] also lives here so macOS's `sysctl.proc_translated` check stays inside
+//! the crate's existing macOS platform FFI boundary.
 //!
 //! The Apple Event methods that take a four-character code are sent by selector rather than
 //! through the `objc2-foundation` methods that declare them, which need a feature whose crate the
@@ -747,6 +749,41 @@ fn error_text(error: &AnyObject) -> String {
     text.map_or_else(|| "macOS gave no reason.".to_owned(), |t| t.to_string())
 }
 
+/// Whether this process is running under Rosetta translation on Apple Silicon.
+///
+/// Queries macOS's `sysctl.proc_translated` via `sysctlbyname`: `1` means translated under
+/// Rosetta, `0` means native, and a non-zero return code (such as `ENOENT` on a real Intel Mac
+/// without Rosetta) means not translated.
+#[must_use]
+pub fn proc_translated() -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+
+    unsafe extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            oldp: *mut c_void,
+            oldlenp: *mut usize,
+            newp: *const c_void,
+            newlen: usize,
+        ) -> c_int;
+    }
+
+    let mut translated: c_int = 0;
+    let mut size = std::mem::size_of::<c_int>();
+    // SAFETY: `c"sysctl.proc_translated"` is a static NUL-terminated string, `translated` is a
+    // valid writable `c_int` of byte size `size`, and `newp` is null with `newlen` 0 (read-only).
+    let rc = unsafe {
+        sysctlbyname(
+            c"sysctl.proc_translated".as_ptr(),
+            (&raw mut translated).cast::<c_void>(),
+            &raw mut size,
+            std::ptr::null(),
+            0,
+        )
+    };
+    rc == 0 && size == std::mem::size_of::<c_int>() && translated == 1
+}
+
 /// The handler `install` would register, kept by the caller, so a test can send it an event.
 #[cfg(test)]
 fn handler_for_test(
@@ -977,5 +1014,14 @@ mod tests {
             vec![OpenRequest::Path(path), OpenRequest::Link(link.to_string())]
         );
         assert_eq!(woken.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn native_arm64_process_is_not_rosetta_translated() {
+        assert!(
+            !proc_translated(),
+            "a native arm64 process must not report sysctl.proc_translated == 1"
+        );
     }
 }

@@ -1197,6 +1197,11 @@ fn main() -> Result<(), String> {
     // rather than a file to open. `brightfield_shell::run` says why the runner
     // is this binary.
     // Likewise for dovetail, the own-files discoverer, under its own variable.
+    if std::env::var_os(brightfield_shell::discovery::DOVETAIL_ENV).is_some()
+        || std::env::var_os(brightfield_shell::run::RUNNER_ENV).is_some()
+    {
+        brightfield_shell::rosetta::refuse_if_translated(false);
+    }
     brightfield_shell::discovery::serve_as_dovetail_if_asked();
     brightfield_shell::run::serve_as_runner_if_asked();
     // Answered before any window work: print to stdout, exit 0, open nothing.
@@ -1211,10 +1216,17 @@ fn main() -> Result<(), String> {
             println!("{HELP}");
             return Ok(());
         }
-        Invocation::CheckTypeSource => std::process::exit(check_type_source()),
-        Invocation::CheckEngine => std::process::exit(check_engine()),
+        Invocation::CheckTypeSource => {
+            brightfield_shell::rosetta::refuse_if_translated(false);
+            std::process::exit(check_type_source());
+        }
+        Invocation::CheckEngine => {
+            brightfield_shell::rosetta::refuse_if_translated(false);
+            std::process::exit(check_engine());
+        }
         Invocation::Export(export) => {
-            std::process::exit(brightfield_shell::export::run_cli(&export))
+            brightfield_shell::rosetta::refuse_if_translated(false);
+            std::process::exit(brightfield_shell::export::run_cli(&export));
         }
         Invocation::ExportUsage(message) => {
             eprintln!("{message}");
@@ -1222,6 +1234,7 @@ fn main() -> Result<(), String> {
         }
         Invocation::Run(args) => args,
     };
+    brightfield_shell::rosetta::refuse_if_translated(args.shot_after.is_none());
 
     // The layout is read *before* anything else, because two things downstream
     // depend on it: the window's size, which has to be settled before the
