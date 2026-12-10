@@ -120,8 +120,14 @@ fn a_chosen_format_is_kept_and_every_surface_follows_it_until_the_default_is_cho
     let before = income_shown(&win);
     assert_ne!(before.cell_format.as_deref(), Some(",.2f"));
 
+    // A layout other than the one a fresh open gives, which choosing a format keeps.
+    let layout = brightfield_shell::app::GridLayout::List;
+    assert_ne!(win.app.grid_layout(), layout);
+    win.app.set_grid_layout(layout);
+    win.settle();
     let two_places = row(&win, Some(",.2f"));
     choose(&mut win, &two_places);
+    assert_eq!(win.app.grid_layout(), layout, "the grid keeps its layout");
 
     let copy = grid_copy(&win);
     assert_eq!(
@@ -188,5 +194,32 @@ fn a_format_chosen_over_unsaved_edits_is_not_kept() {
     assert!(
         row_in_use(&win).format.is_none(),
         "the default is still in use"
+    );
+}
+
+/// **A record changed on disk is read again when the file is**: the drop-down checks the format
+/// the reopened window draws, not the one it read before.
+#[test]
+fn the_drop_down_follows_a_record_changed_before_a_reload() {
+    let mut win = with_income();
+    assert!(row(&win, None).current);
+    let copy = grid_copy(&win);
+    brightfield_shell::data_file::set_preference(
+        &copy,
+        INCOME,
+        brightfield_shell::column_record::Prefer {
+            number_format: Some(".3~s".into()),
+            date_format: None,
+        },
+    )
+    .expect("the record writes");
+    let ctx = win.ctx.clone();
+    win.app.reload_data_file(&ctx);
+    win.settle();
+    win.app.chart_doc_mut().select_column(INCOME);
+    win.settle();
+    assert!(
+        row(&win, Some(".3~s")).current,
+        "the record's format is checked"
     );
 }

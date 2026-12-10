@@ -6071,6 +6071,9 @@ impl MeridianApp {
         // assigns it immediately before this call, and the engine is reading
         // those files for the life of the document that just arrived.
         self.fetching = None;
+        // The format drop-down's record is read again for the document that arrived: a reload or
+        // reopen may bring a record changed since it was read.
+        self.charts.format_record = None;
         // A Protocol opening on a worker is dropped the same way: its channel goes with it, and
         // the document the worker builds is dropped on that thread. So is one that landed and
         // waits on the close question: the window has moved on from the question it asked.
@@ -15001,32 +15004,38 @@ impl MeridianApp {
     }
 
     /// Open `file`, the file the dashboard reads, again after its record changed, as little as
-    /// that needs: an own-files Protocol's grid copy is opened as it is, with no run of the
-    /// Protocol (its steps, packages and copy are not what changed); any other file is opened as
-    /// Reload opens it, keeping the grid's layout, sort and scale.
+    /// that needs, keeping the grid's layout, sort and scale: an own-files Protocol's grid copy is
+    /// opened as it is, with no run of the Protocol (its steps, packages and copy are not what
+    /// changed); any other file is opened as Reload opens it.
     fn open_for_format(&mut self, ctx: &egui::Context, file: &std::path::Path) {
-        if let Some(protocol) = self.own_protocol.clone() {
-            match crate::data_file::open_grid_copy(file, &protocol) {
-                Ok(opened) => {
-                    self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload);
-                }
-                Err(e) => self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e),
-            }
+        let Some(protocol) = self.own_protocol.clone() else {
+            self.open_keeping_grid(ctx, file);
             return;
+        };
+        match crate::data_file::open_grid_copy(file, &protocol) {
+            Ok(opened) => self.keeping_grid(|app| {
+                app.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload);
+            }),
+            Err(e) => self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e),
         }
-        self.open_keeping_grid(ctx, file);
     }
 
     /// Open the flat `file` in place of the one open, keeping the grid's layout, sort and scale
     /// and the open document's id, as a reload does.
     fn open_keeping_grid(&mut self, ctx: &egui::Context, file: &std::path::Path) {
+        self.keeping_grid(|app| app.open_data_file(ctx, &file.to_string_lossy()));
+    }
+
+    /// Run `open`, which opens a document in place of this one, and put the grid's layout, sort
+    /// and scale and the open document's id back as they were before it.
+    fn keeping_grid(&mut self, open: impl FnOnce(&mut Self)) {
         let preserved = (
             self.grid_layout,
             self.grid_sort,
             self.grid_scale,
             self.open_doc_id.clone(),
         );
-        self.open_data_file(ctx, &file.to_string_lossy());
+        open(self);
         self.grid_layout = preserved.0;
         self.grid_sort = preserved.1;
         self.grid_scale = preserved.2;
