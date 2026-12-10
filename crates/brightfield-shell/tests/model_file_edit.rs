@@ -2093,17 +2093,22 @@ fn a_corrected_edit_whose_file_cannot_be_written_says_why_on_save() {
     assert!(edit_on_disk(&pane));
 }
 
-/// Saving an edit that does not read names its line, and a save of the model settles the file
-/// view first, so the same edit refuses it: nothing is written either time, and the edit stays.
+#[test]
+fn saving_a_refused_edit_says_the_line_that_does_not_read() {
+    let mut pane = opened();
+    let text = broken(&pane);
+    type_and_pause(&mut pane, text);
+    let said = pane.save_draft().expect_err("the edit does not read");
+    assert!(said.contains("doesn't read"), "{said}");
+    assert!(said.contains("Line 3:"), "the line is named: {said}");
+}
+
 #[test]
 fn save_model_settles_the_file_view_first() {
     let mut pane = opened();
     let disk = on_disk(&pane);
     let text = broken(&pane);
     type_and_pause(&mut pane, text.clone());
-    let said = pane.save_draft().expect_err("the edit does not read");
-    assert!(said.contains("doesn't read"), "{said}");
-    assert!(said.contains("Line 3:"), "the line is named: {said}");
     assert!(
         pane.save_model(retail_model()).is_err(),
         "a refused edit refuses the save"

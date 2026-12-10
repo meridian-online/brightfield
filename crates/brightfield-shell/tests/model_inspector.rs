@@ -250,6 +250,8 @@ fn preview_runs_on_retail(pane: &mut ModelPane) {
 fn table_inspector_lists_failed_rows_with_lineage() {
     let mut pane = opened_retail();
     preview_runs_on_retail(&mut pane);
+    // Nothing is selected again, as the open left the pane.
+    pane.focus.selected = None;
     // `name` holds people's names; read as whole numbers, every one of them fails.
     let retyped = brightfield_ossie::apply(
         &pane.model,
