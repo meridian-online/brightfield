@@ -128,6 +128,10 @@ fn a_chosen_format_is_kept_and_every_surface_follows_it_until_the_default_is_cho
     let two_places = row(&win, Some(",.2f"));
     choose(&mut win, &two_places);
     assert_eq!(win.app.grid_layout(), layout, "the grid keeps its layout");
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the inspector stays open"
+    );
 
     let copy = grid_copy(&win);
     assert_eq!(
@@ -291,4 +295,32 @@ fn a_saved_chart_over_a_saved_protocol_offers_no_column_format() {
     win.app.chart_doc_mut().select_column(INCOME);
     win.settle();
     assert_eq!(win.app.inspector_format().get(), None);
+}
+
+/// **A lone file's inspector stays open once a format is chosen**: the file's own Protocol is one
+/// step, whose rails a new document would open shut.
+#[test]
+fn a_lone_files_inspector_stays_open_once_a_format_is_chosen() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    if win.app.rail_is_collapsed(INSPECTOR_RAIL) {
+        win.key_with(
+            egui::Key::B,
+            egui::Modifiers {
+                alt: true,
+                command: true,
+                mac_cmd: cfg!(target_os = "macos"),
+                ctrl: !cfg!(target_os = "macos"),
+                ..Default::default()
+            },
+        );
+    }
+    win.app.chart_doc_mut().select_column(INCOME);
+    win.settle();
+    let two_places = row(&win, Some(",.2f"));
+    choose(&mut win, &two_places);
+    assert!(
+        !win.app.rail_is_collapsed(INSPECTOR_RAIL),
+        "the inspector stays open"
+    );
+    assert_eq!(income_shown(&win).cell_format.as_deref(), Some(",.2f"));
 }
