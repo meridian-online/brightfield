@@ -14960,8 +14960,9 @@ impl MeridianApp {
     /// its tiles, the grid and the tooltip are drawn from the record as it now stands, with the
     /// column still selected.
     ///
-    /// Nothing is written when the file cannot be opened again at once: while the dashboard holds
-    /// edits no file holds (opening the file again would ask to drop them), while an open is
+    /// Nothing is written when the file cannot be opened again at once: while the window holds
+    /// edits no file holds, the dashboard's, the YAML editor's or the model pane's (opening the
+    /// file again would ask to drop them), while an open is
     /// fetching, or while the window is closing. A toast says why, so the record never prefers a
     /// format the window is not drawing.
     fn take_inspector_format(&mut self, ctx: &egui::Context) {
