@@ -522,6 +522,20 @@ impl AxisRowValues {
     }
 }
 
+/// Snapshot of an open shelf list's channel, tab and typing state for the
+/// current frame, used by axis tooltips to print the exact key sequence that
+/// reaches the hovered axis's settings tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShelfListState {
+    /// Which shelf channel's list is open.
+    pub channel: ShelfChannel,
+    /// Which tab of the list is active.
+    pub tab: crate::shelf::ListTab,
+    /// Whether a text field or query filter inside the list currently owns
+    /// single-character key presses.
+    pub typing: bool,
+}
+
 /// **The hover chrome drawn for one hovered axis part this frame**, in
 /// window-space logical points: the tint over the part, the bar along the
 /// axis line, and the action tooltip naming the row and its keys.
@@ -538,8 +552,10 @@ pub struct AxisHoverDrawn {
     pub bar: egui::Rect,
     /// The action text printed in the tooltip (e.g. `format · auto`).
     pub action: String,
-    /// The keystroke chip printed beside the action (e.g. `x Tab`).
-    pub keys: String,
+    /// The keystroke chip printed beside the action (e.g. `e x Tab`, `y`), or
+    /// `None` when the hovered axis's settings tab is already open or a text
+    /// field in the list currently owns typing.
+    pub keys: Option<String>,
     /// The tooltip's drawn rect in window-space logical points.
     pub tooltip: egui::Rect,
 }
@@ -1534,6 +1550,9 @@ pub struct ChartDoc {
     /// once the shelf already owns `x` and `y`. Cleared at the head of each
     /// frame with [`Self::axis_targets_live`].
     pub shelf_holds_keys: bool,
+    /// The open shelf list's channel, tab and typing state this frame, if any.
+    /// Cleared at the head of each frame with [`Self::axis_targets_live`].
+    pub shelf_list_state: Option<ShelfListState>,
     /// Current values of the three settings rows reachable from the hero's x and
     /// y axes (`title`, `format`, `range`), read from the shelf's settings on
     /// frames that draw the shelf band.
@@ -2084,6 +2103,7 @@ impl ChartDoc {
             colour_list_open: false,
             axis_list_open: None,
             shelf_holds_keys: false,
+            shelf_list_state: None,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
             axis_request: None,
@@ -2194,6 +2214,7 @@ impl ChartDoc {
             colour_list_open: false,
             axis_list_open: None,
             shelf_holds_keys: false,
+            shelf_list_state: None,
             axis_row_values: AxisRowValues::default(),
             axis_chrome: AxisChromeDrawn::default(),
             axis_request: None,
@@ -2361,6 +2382,7 @@ impl ChartDoc {
         self.colour_list_open = false;
         self.axis_list_open = None;
         self.shelf_holds_keys = false;
+        self.shelf_list_state = None;
         self.axis_row_values = AxisRowValues::default();
         self.axis_chrome = AxisChromeDrawn::default();
         // The watch list described the replaced document's files, and any

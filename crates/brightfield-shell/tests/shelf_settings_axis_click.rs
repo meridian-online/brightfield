@@ -613,7 +613,7 @@ fn hovering_each_part_of_x_and_y_draws_tint_bar_and_tooltip_outside_data_area() 
                     panic!("hovering {channel:?} {part:?} at {at:?} drew no axis hover chrome")
                 });
             assert_eq!((hovered.channel, hovered.part), (channel, part));
-            assert_eq!(hovered.keys, expected_keys);
+            assert_eq!(hovered.keys.as_deref(), Some(expected_keys));
             assert!(
                 hovered.action == expected_row
                     || hovered
@@ -987,15 +987,29 @@ fn a_floating_shelf_card_occludes_axis_hover_behind_it() {
     );
 }
 
-/// Following the key sequence printed on an axis tooltip from the canvas opens
-/// that axis's settings list without changing the chart's axis lock; once the
-/// shelf already holds focus, the chip drops the leading `e` and still opens
-/// the axis's settings.
+/// Following the key sequence printed on an axis tooltip reaches that axis's
+/// settings tab from every focus and list state: from the canvas (`e x Tab` /
+/// `e y Tab`, leaving `axis_lock` untouched), from the shelf band (`x Tab`),
+/// from an open axis settings list hovering the other axis (`y`) or the same
+/// axis (no chip), and from the Set tab (`Tab Tab` / `y Tab Tab`).
 #[test]
 fn pressing_the_axis_tooltips_keys_opens_that_axiss_settings() {
+    let send_keys = |win: &mut Window, keys: &str| {
+        for token in keys.split_whitespace() {
+            match token {
+                "e" => win.type_letter(egui::Key::E, "e"),
+                "x" => win.type_letter(egui::Key::X, "x"),
+                "y" => win.type_letter(egui::Key::Y, "y"),
+                "Tab" => win.press(egui::Key::Tab),
+                other => panic!("unexpected key token {other:?} in axis tooltip {keys:?}"),
+            }
+        }
+        win.settle();
+    };
+
+    // 1. Canvas focused (shelf unfocused): `e x Tab` / `e y Tab`.
     for (channel, shelf_ch) in [(Channel::X, ShelfChannel::X), (Channel::Y, ShelfChannel::Y)] {
         let mut win = Window::open();
-        // Leave the shelf band so the canvas holds focus and `x` is axis-lock.
         win.press(egui::Key::Escape);
         win.settle();
         assert!(!win.app.chart_doc().shelf_holds_keys);
@@ -1010,7 +1024,8 @@ fn pressing_the_axis_tooltips_keys_opens_that_axiss_settings() {
             .as_ref()
             .expect("hovering labels drew tooltip")
             .keys
-            .clone();
+            .clone()
+            .expect("tooltip carries keys from canvas focus");
         assert_eq!(
             keys,
             if channel == Channel::X {
@@ -1019,16 +1034,7 @@ fn pressing_the_axis_tooltips_keys_opens_that_axiss_settings() {
                 "e y Tab"
             }
         );
-        for token in keys.split_whitespace() {
-            match token {
-                "e" => win.type_letter(egui::Key::E, "e"),
-                "x" => win.type_letter(egui::Key::X, "x"),
-                "y" => win.type_letter(egui::Key::Y, "y"),
-                "Tab" => win.press(egui::Key::Tab),
-                other => panic!("unexpected key token {other:?} in axis tooltip {keys:?}"),
-            }
-        }
-        win.settle();
+        send_keys(&mut win, &keys);
         assert_eq!(
             win.app.chart_doc().axis_lock,
             lock_before,
@@ -1039,8 +1045,7 @@ fn pressing_the_axis_tooltips_keys_opens_that_axiss_settings() {
         assert_eq!(list.tab(), ListTab::Settings);
     }
 
-    // Once the shelf holds focus (`e`), hovering x omits the leading `e` and
-    // following those keys also opens x's settings.
+    // 2. Shelf band focused with no list open (`e`): `x Tab`.
     let mut win = Window::open();
     win.press(egui::Key::Escape);
     win.settle();
@@ -1057,12 +1062,78 @@ fn pressing_the_axis_tooltips_keys_opens_that_axiss_settings() {
         .as_ref()
         .expect("hovering x labels with shelf focused drew tooltip")
         .keys
-        .clone();
+        .clone()
+        .expect("tooltip carries keys from shelf band");
     assert_eq!(keys, "x Tab");
-    win.type_letter(egui::Key::X, "x");
-    win.press(egui::Key::Tab);
-    win.settle();
+    send_keys(&mut win, &keys);
     let list = win.list().expect("following x Tab opened x's list");
     assert_eq!(list.channel(), ShelfChannel::X);
     assert_eq!(list.tab(), ListTab::Settings);
+
+    // 3. Click x's labels so x's Settings tab is open: hovering x shows no
+    // key chip (already on x's Settings), and hovering y shows `y`, which
+    // switches straight to y's Settings tab.
+    let mut win = Window::open();
+    let x_labels = win.part(Channel::X, AxisPart::Labels);
+    win.click(x_labels);
+    assert_eq!(
+        win.list().map(|l| (l.channel(), l.tab())),
+        Some((ShelfChannel::X, ListTab::Settings))
+    );
+    win.point(x_labels);
+    assert_eq!(
+        win.app
+            .chart_doc()
+            .axis_chrome
+            .hovered
+            .as_ref()
+            .expect("hovering x labels while x settings open")
+            .keys,
+        None,
+        "no key chip when the hovered axis is already open on Settings"
+    );
+    let y_labels = win.part(Channel::Y, AxisPart::Labels);
+    win.point(y_labels);
+    let keys = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .hovered
+        .as_ref()
+        .expect("hovering y labels while x settings open")
+        .keys
+        .clone()
+        .expect("switching from x Settings to y Settings takes y");
+    assert_eq!(keys, "y");
+    send_keys(&mut win, &keys);
+    assert_eq!(
+        win.list().map(|l| (l.channel(), l.tab())),
+        Some((ShelfChannel::Y, ListTab::Settings))
+    );
+
+    // 4. On y's Set tab, hovering x shows `x Tab Tab` and following it lands
+    // on x's Settings tab.
+    win.press(egui::Key::Tab);
+    win.settle();
+    assert_eq!(
+        win.list().map(|l| (l.channel(), l.tab())),
+        Some((ShelfChannel::Y, ListTab::Set))
+    );
+    win.point(x_labels);
+    let keys = win
+        .app
+        .chart_doc()
+        .axis_chrome
+        .hovered
+        .as_ref()
+        .expect("hovering x labels while y Set tab open")
+        .keys
+        .clone()
+        .expect("switching from y Set to x Settings takes x Tab Tab");
+    assert_eq!(keys, "x Tab Tab");
+    send_keys(&mut win, &keys);
+    assert_eq!(
+        win.list().map(|l| (l.channel(), l.tab())),
+        Some((ShelfChannel::X, ListTab::Settings))
+    );
 }

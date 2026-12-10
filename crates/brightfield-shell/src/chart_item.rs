@@ -74,7 +74,7 @@ use meridian_design::{control, radius, spacing, typography, Elevation};
 
 use crate::app::{
     AxisChromeDrawn, AxisHoverDrawn, AxisRowValues, ChartDoc, HoverReadout, NormaliseSwitchDrawn,
-    RegionsSwitchDrawn, ScaleSwitchDrawn, UnmatchedNoteDrawn, CHART,
+    RegionsSwitchDrawn, ScaleSwitchDrawn, ShelfListState, UnmatchedNoteDrawn, CHART,
 };
 use crate::canvas::{set_surface_cursor, surface_input, EguiOverlay};
 use crate::design::Mode;
@@ -1400,18 +1400,28 @@ fn axis_part_tint_rect(
     rect.is_positive().then_some(rect)
 }
 
-/// Action label and keystroke chip text for hovering `part` on `channel`.
+/// Action label and optional keystroke chip text for hovering `part` on
+/// `channel`.
 ///
-/// When the shelf does not yet hold keyboard focus, prefixes the registry's
-/// `set-channel` key (`e`) so following the chip from the canvas opens the
-/// axis's settings instead of triggering Workspace's `x` (`cycle-axis-lock`) or
-/// `y` (`yank-address`).
+/// Builds the key sequence that reaches `channel`'s settings tab from the
+/// current focus and open-list state:
+/// - No list open and shelf unfocused: `e x Tab` / `e y Tab` (so pressing it
+///   enters the shelf instead of running Workspace's `x` or `y`).
+/// - No list open and shelf focused: `x Tab` / `y Tab`.
+/// - A list is open and typing owns single characters: `None` (no key chip).
+/// - A list is open and not typing: the channel key if switching channels (which
+///   keeps the current tab), plus the `Tab` presses needed to reach
+///   [`crate::shelf::ListTab::Settings`] (0 from Settings, 1 from Columns, 2
+///   from Set); `None` when the hovered channel is already on Settings.
 fn axis_tooltip_text(
     values: &AxisRowValues,
     shelf_holds_keys: bool,
+    open_list: Option<ShelfListState>,
     channel: Channel,
     part: AxisPart,
-) -> Option<(String, String)> {
+) -> Option<(String, Option<String>)> {
+    use crate::shelf::ListTab;
+
     let shelf_ch = axis_shelf_channel(channel)?;
     let (row, value) = values.for_part(channel, part);
     let action = if value.is_empty() {
@@ -1421,17 +1431,32 @@ fn axis_tooltip_text(
     };
     let cell = crate::shelf::cell_key(shelf_ch);
     let turn = crate::shelf::turn_list_key();
-    let keys = if shelf_holds_keys {
-        format!("{cell} {turn}")
-    } else {
-        format!("{} {cell} {turn}", crate::shelf::enter_key())
+    let keys = match open_list {
+        None if !shelf_holds_keys => Some(format!("{} {cell} {turn}", crate::shelf::enter_key())),
+        None => Some(format!("{cell} {turn}")),
+        Some(list) if list.typing => None,
+        Some(list) => {
+            let mut parts: Vec<&str> = Vec::with_capacity(3);
+            if list.channel != shelf_ch {
+                parts.push(cell);
+            }
+            match list.tab {
+                ListTab::Settings => {}
+                ListTab::Columns => parts.push(turn),
+                ListTab::Set => {
+                    parts.push(turn);
+                    parts.push(turn);
+                }
+            }
+            (!parts.is_empty()).then(|| parts.join(" "))
+        }
     };
     Some((action, keys))
 }
 
 /// Conservative estimate of the rendered axis action tooltip's outer size, used
 /// to choose a side that fits inside `screen` without entering `data`.
-fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: &str) -> egui::Vec2 {
+fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: Option<&str>) -> egui::Vec2 {
     let label = ui
         .painter()
         .layout_no_wrap(
@@ -1440,23 +1465,28 @@ fn estimate_axis_tooltip_size(ui: &egui::Ui, action: &str, keys: &str) -> egui::
             egui::Color32::PLACEHOLDER,
         )
         .size();
-    let chip_text = ui
-        .painter()
-        .layout_no_wrap(
-            keys.to_owned(),
-            egui::FontId::monospace(typography::CHART_LABEL_SIZE),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size();
-    // Row keycap width: text + 2 * (chip padding + 1 px hairline), plus a small
-    // margin so the side-fit check never underestimates the painted area.
-    let chip_w = chip_text.x + 2.0 * (spacing::SPACE_3 + 1.0) + 4.0;
-    let width = label.x
-        + 2.0 * ui.spacing().item_spacing.x
-        + spacing::ICON_LABEL_GAP
-        + chip_w
-        + 2.0 * (spacing::SPACE_4 + 1.0);
-    let height = label.y.max(control::KEYCAP_HEIGHT) + 2.0 * (spacing::SPACE_3 + 1.0);
+    let (chip_total_w, chip_h) = match keys {
+        Some(keys) => {
+            let chip_text = ui
+                .painter()
+                .layout_no_wrap(
+                    keys.to_owned(),
+                    egui::FontId::monospace(typography::CHART_LABEL_SIZE),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size();
+            // Row keycap width: text + 2 * (chip padding + 1 px hairline), plus
+            // a small margin so the side-fit check never underestimates.
+            let chip_w = chip_text.x + 2.0 * (spacing::SPACE_3 + 1.0) + 4.0;
+            (
+                2.0 * ui.spacing().item_spacing.x + spacing::ICON_LABEL_GAP + chip_w,
+                control::KEYCAP_HEIGHT,
+            )
+        }
+        None => (0.0, 0.0),
+    };
+    let width = label.x + chip_total_w + 2.0 * (spacing::SPACE_4 + 1.0);
+    let height = label.y.max(chip_h) + 2.0 * (spacing::SPACE_3 + 1.0);
     egui::vec2(width, height)
 }
 
@@ -1524,13 +1554,14 @@ fn axis_tooltip_anchor(
 }
 
 /// Paint the axis action tooltip in the design system's overlay card and action
-/// layout (`action` label + `key_chip`) at `(align, pos)`, returning its rect.
+/// layout (`action` label + optional `key_chip`) at `(align, pos)`, returning
+/// its rect.
 fn axis_tooltip(
     ctx: &egui::Context,
     align: egui::Align2,
     pos: egui::Pos2,
     action: &str,
-    keys: &str,
+    keys: Option<&str>,
     mode: Mode,
 ) -> egui::Rect {
     let sem = semantic(mode.is_dark());
@@ -1546,8 +1577,10 @@ fn axis_tooltip(
             frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(action).color(chrome::colour(sem.text.primary)));
-                    ui.add_space(spacing::ICON_LABEL_GAP);
-                    meridian_egui::key_chip(ui, keys);
+                    if let Some(keys) = keys {
+                        ui.add_space(spacing::ICON_LABEL_GAP);
+                        meridian_egui::key_chip(ui, keys);
+                    }
                 });
             });
         });
@@ -1624,10 +1657,11 @@ fn draw_axis_chrome(
         if let Some((action, keys)) = axis_tooltip_text(
             &doc.axis_row_values,
             doc.shelf_holds_keys,
+            doc.shelf_list_state,
             hit.channel,
             hit.part,
         ) {
-            let tip_size = estimate_axis_tooltip_size(ui, &action, &keys);
+            let tip_size = estimate_axis_tooltip_size(ui, &action, keys.as_deref());
             let screen = ui.ctx().content_rect();
             let (align, pos) = axis_tooltip_anchor(
                 hit.channel,
@@ -1638,7 +1672,7 @@ fn draw_axis_chrome(
                 hero_rect.min,
                 screen,
             );
-            let tooltip = axis_tooltip(ui.ctx(), align, pos, &action, &keys, mode);
+            let tooltip = axis_tooltip(ui.ctx(), align, pos, &action, keys.as_deref(), mode);
             doc.axis_chrome.hovered = Some(AxisHoverDrawn {
                 channel: hit.channel,
                 part: hit.part,
@@ -4636,7 +4670,7 @@ hconcat:
                         egui::Align2::LEFT_TOP,
                         egui::pos2(120.0, 200.0),
                         "format \u{00b7} auto",
-                        "x Tab",
+                        Some("e x Tab"),
                         mode,
                     );
                 });
@@ -4658,5 +4692,104 @@ hconcat:
                 "{mode:?}: axis tooltip did not draw the Meridian overlay card border"
             );
         }
+    }
+
+    #[test]
+    fn axis_tooltip_keys_follow_shelf_focus_and_open_list_tab() {
+        use crate::shelf::ListTab;
+
+        let values = AxisRowValues {
+            x: [
+                "population".to_string(),
+                "auto".to_string(),
+                "3 to 35682".to_string(),
+            ],
+            y: [
+                "median_income".to_string(),
+                "auto".to_string(),
+                "0.5 to 15".to_string(),
+            ],
+        };
+        let keys_for = |holds, open, ch| {
+            axis_tooltip_text(&values, holds, open, ch, AxisPart::Labels)
+                .expect("positional axis")
+                .1
+        };
+
+        // No list open: canvas focus prefixes `e`, shelf focus omits it.
+        assert_eq!(
+            keys_for(false, None, Channel::X).as_deref(),
+            Some("e x Tab")
+        );
+        assert_eq!(
+            keys_for(false, None, Channel::Y).as_deref(),
+            Some("e y Tab")
+        );
+        assert_eq!(keys_for(true, None, Channel::X).as_deref(), Some("x Tab"));
+        assert_eq!(keys_for(true, None, Channel::Y).as_deref(), Some("y Tab"));
+
+        // Open list on same channel: 0 Tabs from Settings, 1 from Columns, 2 from Set.
+        let open = |channel, tab, typing| {
+            Some(ShelfListState {
+                channel,
+                tab,
+                typing,
+            })
+        };
+        assert_eq!(
+            keys_for(
+                true,
+                open(ShelfChannel::X, ListTab::Settings, false),
+                Channel::X
+            ),
+            None
+        );
+        assert_eq!(
+            keys_for(
+                true,
+                open(ShelfChannel::X, ListTab::Columns, false),
+                Channel::X
+            )
+            .as_deref(),
+            Some("Tab")
+        );
+        assert_eq!(
+            keys_for(true, open(ShelfChannel::X, ListTab::Set, false), Channel::X).as_deref(),
+            Some("Tab Tab")
+        );
+
+        // Open list on another channel: channel key keeps current tab, then Tabs.
+        assert_eq!(
+            keys_for(
+                true,
+                open(ShelfChannel::X, ListTab::Settings, false),
+                Channel::Y
+            )
+            .as_deref(),
+            Some("y")
+        );
+        assert_eq!(
+            keys_for(
+                true,
+                open(ShelfChannel::X, ListTab::Columns, false),
+                Channel::Y
+            )
+            .as_deref(),
+            Some("y Tab")
+        );
+        assert_eq!(
+            keys_for(true, open(ShelfChannel::X, ListTab::Set, false), Channel::Y).as_deref(),
+            Some("y Tab Tab")
+        );
+
+        // While typing inside the open list, no single-key navigation chip is shown.
+        assert_eq!(
+            keys_for(
+                true,
+                open(ShelfChannel::X, ListTab::Columns, true),
+                Channel::Y
+            ),
+            None
+        );
     }
 }
