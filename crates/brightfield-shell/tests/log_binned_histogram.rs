@@ -305,8 +305,8 @@ height: 400
 
 /// Write [`SYMLOG_37`] to a fixture file of the caller's own, named by `name`.
 ///
-/// Each test passes a different name. Under `cargo test` every test in this
-/// file is a thread of one process and shares [`scratch`]'s folder, so one
+/// Each test passes a different name. Under `cargo test` the tests in this
+/// file run as threads of one process, in [`scratch`]'s one folder, so one
 /// fixed file name would let a test truncate and rewrite the document while
 /// another test's `compose_spec` is reading it, and that read then finds no
 /// marks to draw.
