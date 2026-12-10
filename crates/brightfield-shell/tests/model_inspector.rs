@@ -190,9 +190,9 @@ fn preview_sql_samples_child_then_joins() {
     assert!(brightfield_protocol::preview::join_preview_sql(&model, "no_such_join", 20).is_empty());
 }
 
-#[test]
-fn preview_runs_on_retail() {
-    let mut pane = opened_retail();
+/// A join's preview runs on the retail model the pane opened and ran: read before anything
+/// changes the model, by a test that opens it anyway.
+fn preview_runs_on_retail(pane: &mut ModelPane) {
     let joined = pane
         .model
         .relationships
@@ -249,6 +249,7 @@ fn preview_runs_on_retail() {
 #[test]
 fn table_inspector_lists_failed_rows_with_lineage() {
     let mut pane = opened_retail();
+    preview_runs_on_retail(&mut pane);
     // `name` holds people's names; read as whole numbers, every one of them fails.
     let retyped = brightfield_ossie::apply(
         &pane.model,

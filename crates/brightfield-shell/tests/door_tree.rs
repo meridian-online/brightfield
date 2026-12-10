@@ -565,14 +565,26 @@ fn an_opened_protocol_reads_previewed_until_it_is_run() {
     let (_held, root) = folders_of("previewed_then_run");
     let mut win = Window::opened(&root, "previewed_first");
     let dir = win.dir().expect("a Protocol");
+    // A new Protocol is on the door before any save: nothing was saved or is waiting to be,
+    // and Recents and the tree both list it by name.
+    assert!(
+        !win.app
+            .title()
+            .contains(brightfield_shell::window::UNSAVED_MARK),
+        "nothing was saved or is waiting to be"
+    );
     assert!(
         !brightfield_shell::run::preview_ids(&dir).is_empty(),
         "the open's runs are marked as previews"
     );
     win.go_home();
     let (recent, in_tree) = win.rows_of(&dir);
-    assert_eq!(recent.expect("a Recents row").state, "previewed, not run");
-    assert_eq!(in_tree.expect("a tree row").state, "previewed, not run");
+    let recent = recent.expect("Recents lists the new Protocol");
+    let in_tree = in_tree.expect("the tree lists the new Protocol");
+    assert_eq!(recent.name, "previewed_first");
+    assert_eq!(in_tree.name, "previewed_first");
+    assert_eq!(recent.state, "previewed, not run");
+    assert_eq!(in_tree.state, "previewed, not run");
 
     let row = in_tree_row_rect(&win, &dir);
     win.click(row.center());
@@ -714,29 +726,6 @@ fn a_recent_edited_since_its_run_still_reads_stale() {
     assert_eq!(
         window_remembering(RunState::StaleOwnEdit, 1),
         RunState::Fresh.label()
-    );
-}
-
-#[test]
-fn a_new_protocol_is_on_the_door_before_any_save() {
-    let (_held, root) = folders_of("new_protocol");
-    let mut win = Window::opened(&root, "made_now");
-    let dir = win.dir().expect("a Protocol");
-    assert!(
-        !win.app
-            .title()
-            .contains(brightfield_shell::window::UNSAVED_MARK),
-        "nothing was saved or is waiting to be"
-    );
-    win.go_home();
-    let (recent, in_tree) = win.rows_of(&dir);
-    assert_eq!(
-        recent.expect("Recents lists the new Protocol").name,
-        "made_now"
-    );
-    assert_eq!(
-        in_tree.expect("the tree lists the new Protocol").name,
-        "made_now"
     );
 }
 
