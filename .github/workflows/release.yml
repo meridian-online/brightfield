@@ -160,6 +160,11 @@ jobs:
       - name: Fetch the FineType bundle for this target
         run: scripts/fetch-finetype-bundle.sh "${{ matrix.target }}" "${RUNNER_TEMP}/finetype-bundle"
 
+      - name: Fetch FineType source at the pinned tag (for extension licence notices)
+        run: |
+          TAG=$(scripts/finetype-pin.sh)
+          git clone --depth 1 --branch "$TAG" https://github.com/meridian-online/finetype "${RUNNER_TEMP}/finetype-src"
+
       # THE ENGINE THE RUN CONTROL DRIVES. `arc run` spawns a DuckDB executable
       # for each SQL step, and an app started from Finder has none on its search
       # path. The fetch refuses the download unless the zip and the executable in
@@ -208,6 +213,7 @@ jobs:
       - name: Package
         env:
           BRIGHTFIELD_FINETYPE_BUNDLE: ${{ runner.temp }}/finetype-bundle
+          BRIGHTFIELD_FINETYPE_SRC: ${{ runner.temp }}/finetype-src
           BRIGHTFIELD_DUCKDB_CLI: ${{ runner.temp }}/duckdb-cli
           # Tagged release builds carry Meridian's write-only EU PostHog capture
           # key; usage sending remains off until the explorer chooses Send usage.

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Write the third-party licence notices the Mac App Store bundle carries.
+"""Write the third-party licence notices Brightfield's packages carry.
 
-The Store edition's bundle distributes code the full edition never ships: the
+The Mac App Store bundle distributes code the full edition never ships: the
 DuckDB library Meridian builds, with its extensions compiled in, the C
 libraries those extensions link, GEOS as a library of its own, and FineType's
-Rust crates. Each licence asks that its text, and its copyright notices, go
-with the code. This script writes them into one directory, which
-scripts/package-store.sh copies to Contents/Resources/licenses/.
+Rust crates. The full edition's tarball and disk image compile in Brightfield's
+Rust crates and the bundled DuckDB. Each licence asks that its text, and its
+copyright notices, go with the code. This script writes them into one
+directory, which scripts/package-store.sh copies to
+Contents/Resources/licenses/ and scripts/package.sh writes to licenses/ (in
+the tarball) and Contents/Resources/licenses/ (in Brightfield.app).
 
   notices.py managed OUT --duckdb-src DIR --duckdb-build DIR --lib-dir DIR
                          --finetype-src DIR --deny-config FILE
@@ -17,12 +20,20 @@ scripts/package-store.sh copies to Contents/Resources/licenses/.
       cargo-deny holds those crates to Brightfield's own licence policy.
 
   notices.py rust OUT_FILE --manifest-path FILE --package NAME [--features F]
-                           --title TEXT --home URL
-      the Rust crates one package of a workspace compiles in, with each
-      crate's licence files, or, for a crate whose package carries none, the
-      SPDX text of each licence its licence expression names.
+                           [--target TRIPLE] --title TEXT --home URL
+      the Rust crates one package of a workspace compiles in for TRIPLE
+      (aarch64-apple-darwin by default), with each crate's licence files, or,
+      for a crate whose package carries none, the SPDX text of each licence
+      its licence expression names.
 
-  notices.py index DIR
+  notices.py duckdb-bundled OUT --duckdb-release FILE [--with-cli] [--target TRIPLE]
+      DuckDB's licence and the third-party C++ licences compiled into the full
+      edition's bundled DuckDB (and, with --with-cli, the official DuckDB CLI
+      for TRIPLE), copied from notices/duckdb/ after checking its commit against
+      vendor/libduckdb-sys/.duckdb-release.
+
+  notices.py index DIR [--edition store|full-app|full-tarball]
+                       [--duckdb-cli VERSION] [--finetype TAG] [--target TRIPLE]
       write DIR/README.txt, which says what the directory holds.
 
 It lives under scripts/duckdb-managed/ because the managed build calls it, so
@@ -42,6 +53,16 @@ from typing import NoReturn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPDX_DIR = os.path.join(HERE, "spdx")
+DUCKDB_BUNDLED_DIR = os.path.join(HERE, "duckdb")
+# Licence files for code linked only by DuckDB's official CLI (not by
+# libduckdb-sys's bundled amalgamation): linenoise on every platform, and
+# jemalloc on Linux (DuckDB's macOS CLI does not link jemalloc).
+DUCKDB_CLI_ONLY = {
+    "tools/shell/linenoise/LICENSE",
+}
+DUCKDB_LINUX_CLI_ONLY = {
+    "third_party/jemalloc/LICENSE",
+}
 TARGET = "aarch64-apple-darwin"
 
 # The vcpkg ports the managed build installs, by what happens to them. A port
@@ -290,6 +311,95 @@ def duckdb(out, duckdb_src):
     return found
 
 
+def duckdb_bundled(out, duckdb_release, with_cli=False, target=TARGET):
+    """Copy DuckDB's core and third-party licences from notices/duckdb/, pinned
+    to the DuckDB commit in vendor/libduckdb-sys/.duckdb-release.
+
+    libduckdb-sys's bundled duckdb.tar.gz strips every LICENSE file out of
+    DuckDB's amalgamation, though it compiles DuckDB's core and 25 third-party
+    C++ libraries. The committed files in notices/duckdb/ carry those texts at
+    the exact DuckDB commit; a bump to libduckdb-sys without refreshing them
+    fails here."""
+    if not os.path.isfile(duckdb_release):
+        fail(f"no DuckDB release pin at {duckdb_release}")
+    match = re.search(r"^DUCKDB_RELEASE_COMMIT=([0-9a-f]{40})\s*$", read(duckdb_release), re.M)
+    if match is None:
+        fail(f"no DUCKDB_RELEASE_COMMIT in {duckdb_release}")
+    want_commit = match.group(1)
+    commit_file = os.path.join(DUCKDB_BUNDLED_DIR, "COMMIT")
+    if not os.path.isfile(commit_file):
+        fail(f"no COMMIT pin in {DUCKDB_BUNDLED_DIR}")
+    have_commit = read(commit_file).strip()
+    if have_commit != want_commit:
+        fail(
+            f"{DUCKDB_BUNDLED_DIR}/COMMIT is {have_commit}, but {duckdb_release} pins "
+            f"{want_commit}: refresh {DUCKDB_BUNDLED_DIR} from DuckDB at {want_commit}"
+        )
+    out = os.path.abspath(out)
+    if os.path.exists(out):
+        shutil.rmtree(out)
+    os.makedirs(out)
+    linux_cli = with_cli and "-linux-" in target
+    copied = []
+    for directory, dirs, files in os.walk(DUCKDB_BUNDLED_DIR):
+        dirs[:] = sorted(dirs)
+        for name in sorted(files):
+            rel = os.path.relpath(os.path.join(directory, name), DUCKDB_BUNDLED_DIR)
+            if rel == "COMMIT":
+                continue
+            if not with_cli and rel in DUCKDB_CLI_ONLY:
+                continue
+            if not linux_cli and rel in DUCKDB_LINUX_CLI_ONLY:
+                continue
+            dest = os.path.join(out, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(os.path.join(directory, name), dest)
+            copied.append(rel)
+    if "LICENSE" not in copied or len(copied) < 2:
+        fail(f"{DUCKDB_BUNDLED_DIR} holds no DuckDB core and third-party licence files")
+    return copied
+
+
+def verify_duckdb_bundled(duckdb_src):
+    """Cross-check notices/duckdb/ against the real DuckDB source checkout
+    during the managed build, so the full edition's committed DuckDB licences
+    stay complete and byte-for-byte equal to upstream DuckDB (outside
+    extension/external/, which only the managed build compiles in)."""
+    src_commit = subprocess.check_output(["git", "-C", duckdb_src, "rev-parse", "HEAD"], text=True).strip()
+    commit_file = os.path.join(DUCKDB_BUNDLED_DIR, "COMMIT")
+    if not os.path.isfile(commit_file):
+        fail(f"no COMMIT pin in {DUCKDB_BUNDLED_DIR}")
+    have_commit = read(commit_file).strip()
+    if have_commit != src_commit:
+        fail(
+            f"{DUCKDB_BUNDLED_DIR}/COMMIT is {have_commit}, but managed DuckDB is at "
+            f"{src_commit}: refresh {DUCKDB_BUNDLED_DIR}"
+        )
+    skip = DUCKDB_SKIP_DIRS | {"external"}
+    expected = set()
+    for directory, dirs, files in os.walk(duckdb_src):
+        dirs[:] = sorted(d for d in dirs if d not in skip)
+        for name in sorted(files):
+            if LICENCE_FILE.match(name):
+                expected.add(os.path.relpath(os.path.join(directory, name), duckdb_src))
+    committed = set()
+    for directory, dirs, files in os.walk(DUCKDB_BUNDLED_DIR):
+        dirs[:] = sorted(dirs)
+        for name in sorted(files):
+            rel = os.path.relpath(os.path.join(directory, name), DUCKDB_BUNDLED_DIR)
+            if rel != "COMMIT":
+                committed.add(rel)
+    missing = sorted(expected - committed)
+    if missing:
+        fail(f"{DUCKDB_BUNDLED_DIR} is missing DuckDB licence file(s) at {src_commit}: {', '.join(missing)}")
+    extra = sorted(committed - expected)
+    if extra:
+        fail(f"{DUCKDB_BUNDLED_DIR} has unexpected file(s) not in DuckDB core at {src_commit}: {', '.join(extra)}")
+    for rel in sorted(committed):
+        if read(os.path.join(DUCKDB_BUNDLED_DIR, rel)) != read(os.path.join(duckdb_src, rel)):
+            fail(f"{DUCKDB_BUNDLED_DIR}/{rel} differs from DuckDB source at {src_commit}")
+
+
 # --- Rust crates ---------------------------------------------------------------
 
 
@@ -339,10 +449,10 @@ def crate_source(package, workspace_root, home, revision):
     return vendored
 
 
-def shipped_packages(manifest_path, package_name, features):
+def shipped_packages(manifest_path, package_name, features, target=TARGET):
     command = [
         "cargo", "metadata", "--format-version", "1", "--locked",
-        "--filter-platform", TARGET, "--manifest-path", manifest_path,
+        "--filter-platform", target, "--manifest-path", manifest_path,
     ]
     if features:
         command += ["--features", features]
@@ -373,8 +483,8 @@ def shipped_packages(manifest_path, package_name, features):
     )
 
 
-def rust(out_file, manifest_path, package_name, features, title, home):
-    workspace_root, crates = shipped_packages(manifest_path, package_name, features)
+def rust(out_file, manifest_path, package_name, features, title, home, target=TARGET):
+    workspace_root, crates = shipped_packages(manifest_path, package_name, features, target)
     revision = subprocess.check_output(["git", "-C", workspace_root, "rev-parse", "HEAD"], text=True).strip()
     known = {}  # a licence file's text, by hash, to the crate that first carried it
     needed = []  # SPDX ids whose text the file's end carries
@@ -461,6 +571,7 @@ def managed(args):
     c_libraries(out, triplet_dir, ports)
     geos(out, args.duckdb_src, triplet_dir, args.lib_dir, ports, args.extensions_cmake, args.vcpkg_commit)
     duckdb(out, args.duckdb_src)
+    verify_duckdb_bundled(args.duckdb_src)
 
     finetype_licence = os.path.join(args.finetype_src, "LICENSE")
     if not os.path.isfile(finetype_licence):
@@ -482,36 +593,103 @@ def managed(args):
 
 def index(args):
     directory = os.path.abspath(args.dir)
-    entries = [
-        ("GEOS/", "GEOS, under the LGPL version 2.1: its licence, where its source is, and Meridian's offer of a copy (SOURCE.txt)"),
-        ("c-libraries/", "the C libraries compiled into libduckdb.dylib, each with the licence file its vcpkg port installs"),
-        ("duckdb/", "DuckDB's licence, and those of the code DuckDB and its extensions carry, at their paths in DuckDB's source"),
-        ("finetype/", "FineType's licence"),
-        ("rust-crates/brightfield.txt", "the Rust crates compiled into Brightfield, Contents/MacOS/brightfield and Contents/Helpers/brightfield-helper"),
-        ("rust-crates/finetype-in-libduckdb.txt", "the Rust crates compiled into libduckdb.dylib with FineType's DuckDB extension"),
-        ("rust-crates/finetype-command-line.txt", "the Rust crates compiled into FineType's command line, Contents/Helpers/finetype"),
-    ]
-    missing = [name for name, _ in entries if not os.path.exists(os.path.join(directory, name))]
+    if args.edition == "store":
+        if args.duckdb_cli or args.finetype:
+            fail("--duckdb-cli and --finetype apply to full-edition indexes only")
+        entries = [
+            ("GEOS/", "GEOS, under the LGPL version 2.1: its licence, where its source is, and Meridian's offer of a copy (SOURCE.txt)"),
+            ("c-libraries/", "the C libraries compiled into libduckdb.dylib, each with the licence file its vcpkg port installs"),
+            ("duckdb/", "DuckDB's licence, and those of the code DuckDB and its extensions carry, at their paths in DuckDB's source"),
+            ("finetype/", "FineType's licence"),
+            ("rust-crates/brightfield.txt", "the Rust crates compiled into Brightfield, Contents/MacOS/brightfield and Contents/Helpers/brightfield-helper"),
+            ("rust-crates/finetype-in-libduckdb.txt", "the Rust crates compiled into libduckdb.dylib with FineType's DuckDB extension"),
+            ("rust-crates/finetype-command-line.txt", "the Rust crates compiled into FineType's command line, Contents/Helpers/finetype"),
+        ]
+        own_licence = "Contents/Resources/LICENSE"
+        container = "This app"
+        footer = [
+            "GEOS is the one library here under the GNU LGPL. It ships as its own",
+            "libraries in Contents/Frameworks, so it can be replaced; GEOS/SOURCE.txt",
+            "says where its source is and how to ask Meridian for a copy. A Rust crate",
+            "under the Mozilla Public License 2.0 is unchanged from the version its",
+            "entry names, and its source is at the address the entry gives.",
+        ]
+    else:
+        if args.edition == "full-app":
+            own_licence = "Contents/Resources/LICENSE"
+            container = "This app"
+            binary = "Contents/MacOS/brightfield"
+            duckdb_path = "Contents/Helpers/duckdb"
+            finetype_ext = "Contents/Resources/finetype/finetype.dylib"
+        else:
+            own_licence = "LICENSE"
+            container = "This archive"
+            binary = "brightfield"
+            duckdb_path = "engine/duckdb"
+            finetype_ext = "finetype/finetype.duckdb_extension"
+        duckdb_desc = "DuckDB's licence and those of the third-party libraries compiled into bundled DuckDB"
+        if args.duckdb_cli:
+            duckdb_desc += f" and the DuckDB command-line shell ({duckdb_path}, {args.duckdb_cli})"
+        entries = [
+            ("duckdb/", duckdb_desc),
+            ("rust-crates/brightfield.txt", f"the Rust crates compiled into Brightfield ({binary})"),
+        ]
+        required_files = [
+            "duckdb/LICENSE",
+            "duckdb/third_party/zstd/LICENSE",
+            "rust-crates/brightfield.txt",
+        ]
+        if args.duckdb_cli:
+            required_files += [f"duckdb/{rel}" for rel in sorted(DUCKDB_CLI_ONLY)]
+            if "-linux-" in args.target:
+                required_files += [f"duckdb/{rel}" for rel in sorted(DUCKDB_LINUX_CLI_ONLY)]
+        if args.finetype:
+            entries += [
+                ("finetype/", f"FineType's licence ({args.finetype})"),
+                (
+                    "rust-crates/finetype-extension.txt",
+                    f"the Rust crates compiled into FineType's DuckDB extension ({finetype_ext})",
+                ),
+            ]
+            required_files += [
+                "finetype/LICENSE",
+                "rust-crates/finetype-extension.txt",
+            ]
+        footer = []
+        if args.duckdb_cli:
+            footer += [
+                f"{duckdb_path} is DuckDB's official {args.duckdb_cli} command-line shell,",
+                "under the MIT licence (Stichting DuckDB Foundation; its licence and those",
+                "of its bundled libraries are in duckdb/, and DuckDB's source is at",
+                f"https://github.com/duckdb/duckdb/tree/{args.duckdb_cli}).",
+                "",
+            ]
+        footer += [
+            "A Rust crate under the Mozilla Public License 2.0 is unchanged from the",
+            "version its entry names, and its source is at the address the entry gives.",
+        ]
+    missing = []
+    check_paths = [name for name, _ in entries]
+    if args.edition != "store":
+        check_paths += [f for f in required_files if f not in check_paths]
+    for name in check_paths:
+        path = os.path.join(directory, name)
+        if not os.path.exists(path) or (os.path.isfile(path) and os.path.getsize(path) == 0):
+            missing.append(name)
     if missing:
         fail(f"{directory} has no {', '.join(missing)}")
     lines = [
         "Third-party software in Brightfield",
         "===================================",
         "",
-        "Brightfield is Meridian's, under the licence in Contents/Resources/LICENSE.",
-        "This app also carries software others wrote, under their own licences,",
+        f"Brightfield is Meridian's, under the licence in {own_licence}.",
+        f"{container} also carries software others wrote, under their own licences,",
         "which are in this directory:",
         "",
     ]
     for name, what in entries:
         lines += [f"  {name}", f"      {what}", ""]
-    lines += [
-        "GEOS is the one library here under the GNU LGPL. It ships as its own",
-        "libraries in Contents/Frameworks, so it can be replaced; GEOS/SOURCE.txt",
-        "says where its source is and how to ask Meridian for a copy. A Rust crate",
-        "under the Mozilla Public License 2.0 is unchanged from the version its",
-        "entry names, and its source is at the address the entry gives.",
-    ]
+    lines += footer
     write(os.path.join(directory, "README.txt"), "\n".join(lines) + "\n")
 
 
@@ -533,16 +711,29 @@ def main():
     r.add_argument("--manifest-path", required=True)
     r.add_argument("--package", required=True)
     r.add_argument("--features")
+    r.add_argument("--target", default=TARGET)
     r.add_argument("--title", required=True)
     r.add_argument("--home", required=True, help="the repository a path dependency is vendored in")
+    d = commands.add_parser("duckdb-bundled")
+    d.add_argument("out")
+    d.add_argument("--duckdb-release", required=True)
+    d.add_argument("--with-cli", action="store_true")
+    d.add_argument("--target", default=TARGET)
     i = commands.add_parser("index")
     i.add_argument("dir")
+    i.add_argument("--edition", choices=("store", "full-app", "full-tarball"), default="store")
+    i.add_argument("--duckdb-cli", help="DuckDB CLI version staged in the full edition, if any")
+    i.add_argument("--finetype", help="FineType tag staged in the full edition, if any")
+    i.add_argument("--target", default=TARGET)
     args = parser.parse_args()
     if args.command == "managed":
         managed(args)
     elif args.command == "rust":
-        count = rust(args.out_file, args.manifest_path, args.package, args.features, args.title, args.home)
+        count = rust(args.out_file, args.manifest_path, args.package, args.features, args.title, args.home, args.target)
         print(f"notices: {count} crates in {args.out_file}", file=sys.stderr)
+    elif args.command == "duckdb-bundled":
+        copied = duckdb_bundled(args.out, args.duckdb_release, args.with_cli, args.target)
+        print(f"notices: {len(copied)} DuckDB licence files in {args.out}", file=sys.stderr)
     else:
         index(args)
 
