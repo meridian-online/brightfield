@@ -20,7 +20,7 @@
 //!   cell open and previewing a column. They are drawn through `egui_kittest`'s
 //!   wgpu renderer and compared under `kittest.toml`'s thresholds. Regenerate
 //!   them with `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//!   --test shelf_band`, and read what moved before committing it.
+//!   --test gpu shelf_band::`, and read what moved before committing it.
 //!
 //! The channels the fixture's generated map takes are pinned once, in
 //! `the_band_reads_the_generated_map_as_a_dot_of_longitude_by_latitude_with_no_colour`,
@@ -28,8 +28,7 @@
 //! change to what the generator writes reddens one named test and not all of
 //! them.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use std::path::PathBuf;
 

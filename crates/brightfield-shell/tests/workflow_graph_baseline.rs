@@ -27,7 +27,7 @@
 //! the graph.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test workflow_graph_baseline`.
+//! --test gpu workflow_graph_baseline::`.
 
 use brightfield_protocol::contract_graph::SeamStatus;
 use brightfield_protocol::graph::AssetKind;

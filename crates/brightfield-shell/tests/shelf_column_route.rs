@@ -13,8 +13,7 @@
 //! the hero's composition, the band's cells, the Outline's rows and chips, the
 //! spec the page is drawn from and the window title.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use brightfield_keys::{registry, VerbStatus};
 use brightfield_protocol::layout::Flow;

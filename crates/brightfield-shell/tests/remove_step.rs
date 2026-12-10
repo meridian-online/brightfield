@@ -9,8 +9,7 @@
 //! config directory, the Protocols folder and arc's stores point at scratch folders of this file's,
 //! so nothing is written under the home directory.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

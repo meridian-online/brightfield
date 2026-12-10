@@ -11,6 +11,10 @@ description = "egui/eframe shell hosting the Vello mosaic canvas on a shared wgp
 # the window. The other two are tools and stay reachable through `--bin
 # brightfield-shot` / `--bin bf-imgdiff`.
 default-run = "brightfield-shell"
+# The integration tests are three executables, each declared below with the
+# root file that lists its test files. Without this, cargo would build every
+# file in `tests/` as an executable of its own, each linking the whole app.
+autotests = false
 
 [dependencies]
 # The framework-free render/host seam + Vello renderer + scene builders.
@@ -257,6 +261,20 @@ path = "src/bin/bf-imgdiff.rs"
 # The workspace's lints, restated so `unsafe_code` is `deny` rather than `forbid`: the three
 # macOS platform FFI modules (`mac_open`, `mac_menu` and `mac_grants`) allow it, and
 # nothing else in the crate may.
+# The three test suites. A file in `tests/` is a module of exactly one of
+# them; `cargo xtask ci --step shell-test-suites` checks that none is left out.
+[[test]]
+name = "shell"
+path = "tests/shell.rs"
+
+[[test]]
+name = "gpu"
+path = "tests/gpu.rs"
+
+[[test]]
+name = "managed"
+path = "tests/managed.rs"
+
 [lints.rust]
 unused_must_use = "warn"
 missing_docs = "allow"

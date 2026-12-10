@@ -34,8 +34,7 @@
 //! snapshot tier — see `snapshot.rs` for why there is deliberately no skip
 //! switch.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use brightfield_shell::app::{chart_registry_with, ChartDoc};
 use brightfield_shell::capture::capture_component;

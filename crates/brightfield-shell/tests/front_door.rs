@@ -24,12 +24,9 @@
 //! real capture path, which
 //! needs a wgpu adapter, exactly as `surfaces.rs` does.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
-#[path = "support/shipped_protocol.rs"]
-mod shipped_protocol;
+use crate::support::agent_protocol;
+use crate::support::gpu_jitter;
+use crate::support::shipped_protocol;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -3204,7 +3201,7 @@ fn the_housing_fixture_is_the_archive_its_provenance_describes() {
 /// has, this reddens: replace the copy with the new archive, update the
 /// provenance file, and re-shoot the thumbnails with `UPDATE_SNAPSHOTS=1`.
 ///
-/// `cargo +1.95.0 test -p brightfield-shell --test front_door -- --ignored`.
+/// `cargo +1.95.0 test -p brightfield-shell --test gpu front_door:: -- --ignored`.
 /// The nightly network workflow runs it.
 #[test]
 #[ignore = "network: reads California Housing's archive from StatLib over https"]

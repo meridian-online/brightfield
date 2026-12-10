@@ -11,10 +11,7 @@
 //! source the way `tests/region_gate.rs` writes it, so nothing here reaches
 //! the network.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
-#[path = "support/shipped_protocol.rs"]
-mod shipped_protocol;
+use crate::support::shipped_protocol;
 
 use brightfield_engine::coordinator::Interaction;
 use brightfield_engine::RowsView;

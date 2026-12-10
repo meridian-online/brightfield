@@ -4,8 +4,7 @@
 //! The Protocols are real runs, as in `tests/export_cli.rs`: the CO2 fixture
 //! copied into a directory of the test's own and run by `arc`.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

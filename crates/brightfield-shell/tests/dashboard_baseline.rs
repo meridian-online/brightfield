@@ -38,7 +38,7 @@
 //! would fail on text antialiasing and be switched off inside a week.
 //!
 //! Regenerate the baseline with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
-//! brightfield-shell --test dashboard_baseline`.
+//! brightfield-shell --test gpu dashboard_baseline::`.
 //!
 //! Thresholds come from `kittest.toml` at the workspace root — read the policy
 //! comment there before reaching for a per-test override. This baseline was
@@ -59,9 +59,6 @@
 //! The capture rasterises through a real wgpu adapter, like `tests/snapshot.rs`
 //! and `tests/surfaces.rs`, and there is deliberately no skip switch here
 //! either — an env-var opt-out would render "no GPU here" as a passing test.
-
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
 
 use std::path::PathBuf;
 

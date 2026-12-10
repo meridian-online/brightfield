@@ -6,8 +6,7 @@
 //! which becomes `arc` under the runner variable, so the operations and their
 //! descriptions here are arc's at the pinned rev.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::collections::BTreeSet;
 

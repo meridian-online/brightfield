@@ -158,12 +158,12 @@ A new tag needs the page on meridian.online to take it first, so the sign-up is 
 
 | Target | What it holds |
 |---|---|
-| `--lib share_menu`, `--test share_menu` | the sections for each selection, the button, the key, Escape, and a row performing its verb |
-| `--lib share_door`, `--test share_door` | the URL for each tag, and that a door verb opens the browser and sends nothing |
-| `--test share_rows`, `--test export_cli` | whole-output rows, the wait for a run, and a workbook whose dates are dates |
+| `--lib share_menu`, `--test shell share_menu::` | the sections for each selection, the button, the key, Escape, and a row performing its verb |
+| `--lib share_door`, `--test shell share_door::` | the URL for each tag, and that a door verb opens the browser and sends nothing |
+| `--test shell share_rows::`, `--test shell export_cli::` | whole-output rows, the wait for a run, and a workbook whose dates are dates |
 | `--lib share_protocol` | each source's fate, the 10 MB edge, `..` and symlinks, dotenv files, blockers |
-| `--test share_bring_in` | relative lineage after bringing in, name clashes, restoring from history |
-| `--test share_archive` | charts drawing before Trust, the allow-list, a spaced non-ASCII name, the opener's limits |
-| `--test share_protocol_window` | the dialog: Save's reasons, the callout, bringing in then saving, the managed-datasets link |
+| `--test shell share_bring_in::` | relative lineage after bringing in, name clashes, restoring from history |
+| `--test shell share_archive::` | charts drawing before Trust, the allow-list, a spaced non-ASCII name, the opener's limits |
+| `--test shell share_protocol_window::` | the dialog: Save's reasons, the callout, bringing in then saving, the managed-datasets link |
 
 These are `brightfield-shell` test targets, which the pull-request gate leaves to the nightly, so run the ones a change touches before pushing.

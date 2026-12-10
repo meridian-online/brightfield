@@ -2,8 +2,7 @@
 //! built command, a window in which the command can act is given the binding's
 //! keystrokes, and the window records the command as the one its key performed.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::{registry, BindingContext};
 

@@ -6,8 +6,8 @@
 //! managed build and are ignored in the full one:
 //!
 //! ```text
-//! cargo test -p brightfield-shell --features managed-edition --test beyond_edition
-//! cargo test -p brightfield-shell --test beyond_edition
+//! cargo test -p brightfield-shell --features managed-edition --test managed beyond_edition::
+//! cargo test -p brightfield-shell --test managed beyond_edition::
 //! ```
 
 use std::path::{Path, PathBuf};

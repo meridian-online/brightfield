@@ -8,8 +8,7 @@
 //! choropleth was chosen as the Chart editor chooses one. The page is that
 //! choropleth beside a ranked bar of the same column.
 
-#[path = "support/orders_protocol.rs"]
-mod orders_protocol;
+use crate::support::orders_protocol;
 
 use std::path::Path;
 

@@ -9,7 +9,7 @@
 //! The specs carry their data inline, so the run needs no file beside it.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test legend_transform_baseline`.
+//! --test shell legend_transform_baseline::`.
 
 use std::path::PathBuf;
 

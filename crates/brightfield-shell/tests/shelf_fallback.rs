@@ -13,11 +13,10 @@
 //! window holds after the keys and clicks. The card's pixels are two baselines,
 //! one a mode, drawn through `egui_kittest`'s wgpu renderer and compared under
 //! `kittest.toml`'s thresholds. Regenerate them with `UPDATE_SNAPSHOTS=1 cargo
-//! +1.95.0 test -p brightfield-shell --test shelf_fallback`, and read what
+//! +1.95.0 test -p brightfield-shell --test gpu shelf_fallback::`, and read what
 //! moved before committing it.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use brightfield_render::channel::Channel;
 use brightfield_shell::app::CHART;

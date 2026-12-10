@@ -42,6 +42,7 @@ mod share;
 #[allow(unsafe_code)]
 mod signal;
 mod steps;
+mod suites;
 mod workflows;
 
 use std::path::{Path, PathBuf};

@@ -28,8 +28,7 @@
 //! the pane draws it in place of the plain rows, and with none, or after it is
 //! closed, the pane draws as it did before there was a list.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;

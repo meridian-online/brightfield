@@ -17,7 +17,7 @@
 //! draws none) and the keys `e` then `c` open colour's list.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test legend_ring_baseline`.
+//! --test shell legend_ring_baseline::`.
 
 use std::path::PathBuf;
 

@@ -12,8 +12,7 @@
 //! chart's draw are in `shelf_settings_range_window.rs`, and a loaded file's log
 //! axis in `shelf_settings_range_log.rs`.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use brightfield_render::channel::Channel;
 use brightfield_render::mark::Projection;

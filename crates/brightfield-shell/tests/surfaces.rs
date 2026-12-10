@@ -62,7 +62,7 @@
 //! label reddens the shell baselines by 15 pixels.)
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test surfaces`. Thresholds come from `kittest.toml` at the workspace root;
+//! --test gpu surfaces::`. Thresholds come from `kittest.toml` at the workspace root;
 //! read the policy comment there before reaching for a per-test override. None
 //! of the committed baselines needs one.
 //!

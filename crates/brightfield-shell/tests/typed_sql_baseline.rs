@@ -23,8 +23,7 @@ use brightfield_shell::protocol::NOT_RECORDED;
 use brightfield_shell::starts;
 use brightfield_shell::window::{Boot, MeridianApp};
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 /// The window's size: the accepted frame's.
 const WINDOW: (f32, f32) = (1440.0, 900.0);

@@ -12,8 +12,7 @@
 //! root, one test at a time, so nothing is written under the home directory and no test sees
 //! another's Protocols.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};

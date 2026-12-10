@@ -2,8 +2,7 @@
 //! Collapsed, it is one line holding the latest entry and the key that opens
 //! it; ⌘J opens and closes it, and the palette opens it on a tab.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::{keys_label, KeyPlatform};
 use brightfield_protocol::layout::Flow;

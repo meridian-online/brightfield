@@ -20,8 +20,7 @@
 //!   `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell --test
 //!   shelf_settings_typed`, and read what moved before committing it.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use brightfield_render::axis::compute_ticks;
 use brightfield_render::channel::Channel;

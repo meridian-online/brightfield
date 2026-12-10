@@ -12,7 +12,7 @@
 //! only where the countries do; a Protocol's spine would carry a run's time.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test point_map_baseline`.
+//! --test gpu point_map_baseline::`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};

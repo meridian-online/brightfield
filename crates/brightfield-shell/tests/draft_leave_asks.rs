@@ -5,8 +5,7 @@
 //! keeps it as a version, drops it, and goes; Keep editing stays on it. A draft
 //! nothing was done to is not unsaved work, and is left without asking.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_shell::overlays::{AskedBefore, CloseAnswer};
 use brightfield_shell::window::{CanvasHolds, Leaving};

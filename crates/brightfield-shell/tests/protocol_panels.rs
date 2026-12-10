@@ -6,8 +6,7 @@
 //! network). What a tile holds is either the composed chart or the one problem
 //! that kept it from drawing, and the other tiles draw regardless.
 
-#[path = "support/agent_protocol.rs"]
-mod agent_protocol;
+use crate::support::agent_protocol;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

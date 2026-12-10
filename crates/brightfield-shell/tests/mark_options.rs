@@ -5,7 +5,7 @@
 //! - `r` on `dot` (constant radius and data-driven square-root bubble sizes)
 //!
 //! Regenerate the committed PNG baselines on the reference machine with:
-//! `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test mark_options`
+//! `UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test shell mark_options::`
 
 use std::path::PathBuf;
 

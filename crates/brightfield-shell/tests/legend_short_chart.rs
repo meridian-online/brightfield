@@ -13,7 +13,7 @@
 //! The specs carry their data inline, so the run needs no file beside it.
 //!
 //! Regenerate the photographs with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
-//! brightfield-shell --test legend_short_chart`.
+//! brightfield-shell --test gpu legend_short_chart::`.
 
 use std::path::PathBuf;
 

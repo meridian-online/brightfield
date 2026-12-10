@@ -275,7 +275,7 @@ pub const PROTOCOL_LOAD_COPIES: &[(&str, &str, &str)] = &[
 /// The runner a Protocol start is run by in a test: the `brightfield-shell`
 /// binary cargo built, never the test harness, which reads `run` as a filter.
 pub fn runner() -> brightfield_shell::run::Runner {
-    crate::agent_protocol::arc_stores();
+    super::agent_protocol::arc_stores();
     brightfield_shell::run::Runner::at(env!("CARGO_BIN_EXE_brightfield-shell"))
 }
 

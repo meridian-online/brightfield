@@ -4,8 +4,7 @@
 //! Every test runs against the real `brightfield-shell` binary as its pinned
 //! arc runner on copies of the committed fixtures under `tests/data/`.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::time::{Duration, Instant};
 

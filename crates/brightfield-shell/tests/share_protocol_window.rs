@@ -7,8 +7,7 @@
 //! analyst bring small outside files in and re-run, and writes a `.zip` archive
 //! that Brightfield's opener unpacks and draws before Trust.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 

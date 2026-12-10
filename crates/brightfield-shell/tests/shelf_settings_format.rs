@@ -20,11 +20,10 @@
 //!   did not redraw is a test that reddens.
 //! - **Pixels**: the row on short, with custom open and with a file's `$,.2f`, in
 //!   both themes. Regenerate them with `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p
-//!   brightfield-shell --test shelf_settings_format`, and read what moved before
+//!   brightfield-shell --test shell shelf_settings_format::`, and read what moved before
 //!   committing it.
 
-#[path = "support/gpu_jitter.rs"]
-mod gpu_jitter;
+use crate::support::gpu_jitter;
 
 use brightfield_render::axis::compute_ticks_formatted;
 use brightfield_render::channel::Channel;

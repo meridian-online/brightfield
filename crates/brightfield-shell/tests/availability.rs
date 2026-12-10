@@ -2,8 +2,7 @@
 //! situation each arrangement of the window reports, and the availability a
 //! command reads from it.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::{Availability, Condition, Selected, Situation};
 

@@ -8,8 +8,8 @@
 //! that applies.
 //!
 //! ```text
-//! cargo test -p brightfield-shell --features managed-edition --test first_launch_protocols_folder
-//! cargo test -p brightfield-shell --test first_launch_protocols_folder
+//! cargo test -p brightfield-shell --features managed-edition --test shell first_launch_protocols_folder::
+//! cargo test -p brightfield-shell --test shell first_launch_protocols_folder::
 //! ```
 
 use std::path::{Path, PathBuf};

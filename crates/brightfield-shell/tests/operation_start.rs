@@ -7,8 +7,7 @@
 //! window's own entry point. They ask arc for real operations, so each
 //! preview and each kept step is arc's.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use brightfield_shell::grid_foot::FootField;
 use brightfield_shell::operation_ui::{

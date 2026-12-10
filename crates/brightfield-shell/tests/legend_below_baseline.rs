@@ -14,7 +14,7 @@
 //! hero by name.
 //!
 //! Regenerate with: `UPDATE_SNAPSHOTS=1 cargo +1.95.0 test -p brightfield-shell
-//! --test legend_below_baseline`.
+//! --test gpu legend_below_baseline::`.
 
 use std::path::{Path, PathBuf};
 

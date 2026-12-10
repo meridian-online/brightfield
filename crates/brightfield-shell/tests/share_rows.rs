@@ -5,8 +5,7 @@
 //! Before a run, both wait for one with the `NodeRun` sentence; above an Excel
 //! sheet's 1,048,575 data rows, Excel is unavailable and points to CSV.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 

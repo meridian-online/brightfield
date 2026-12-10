@@ -8,8 +8,7 @@
 //! arc, which counts the rows by `house_age`, and arc is the `brightfield-shell`
 //! binary cargo built for the suite.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

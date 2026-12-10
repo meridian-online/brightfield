@@ -7,8 +7,7 @@
 //! here are specs local to this file, handed to the header in place of the
 //! built ones.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use brightfield_shell::operation_ui::header::Gesture;
 use brightfield_shell::operation_ui::{

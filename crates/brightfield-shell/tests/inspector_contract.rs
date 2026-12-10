@@ -18,8 +18,7 @@
 //! they read `chart_registry()` directly, never the live app — so this file
 //! carries the one test that does.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use std::path::Path;
 use std::time::{Duration, Instant};

@@ -6,8 +6,7 @@
 //! which says what the Protocol's runs have done. A run under way, and the runs that land, are
 //! driven in `run_control.rs`, which has a runner to give a window.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use brightfield_keys::{keys_label, Availability, KeyPlatform};
 use brightfield_shell::menu_bar::MenuHost;

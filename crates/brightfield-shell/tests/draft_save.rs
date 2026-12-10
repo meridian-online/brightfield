@@ -6,8 +6,7 @@
 //! its table. A draft over a data file not yet saved saves the Protocol first,
 //! in the same press. Nothing is written under `panels/`.
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 use std::path::{Path, PathBuf};
 

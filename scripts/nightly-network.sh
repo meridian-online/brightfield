@@ -108,18 +108,20 @@ executed() {
 mode="${1:-alarm}"
 
 # label | cargo target selector | test name filter, empty for every ignored
-# test in the target | how many ignored tests must run
+# test in the target | how many ignored tests must run. brightfield-shell's
+# targets are suites, one executable for many test files, so a filter there
+# is `<file>::<test>` and is never empty.
 case "$mode" in
   alarm)
     targets=(
-      "crosswalk_start|-p brightfield-shell --test crosswalk_chart|the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
+      "crosswalk_start|-p brightfield-shell --test shell|crosswalk_chart::the_crosswalk_chart_start_opens_over_the_network_drawing_every_row|1"
       "engine_httpfs|-p brightfield-engine --lib||2"
     )
     ;;
   drift)
     targets=(
-      "front_door|-p brightfield-shell --test front_door|statlib_still_serves_the_housing_archive_the_fixture_is|1"
-      "crosswalk_ceiling|-p brightfield-shell --test crosswalk_chart|the_published_crosswalk_is_still_past_the_drawn_primitive_ceiling|1"
+      "front_door|-p brightfield-shell --test gpu|front_door::statlib_still_serves_the_housing_archive_the_fixture_is|1"
+      "crosswalk_ceiling|-p brightfield-shell --test shell|crosswalk_chart::the_published_crosswalk_is_still_past_the_drawn_primitive_ceiling|1"
     )
     ;;
   *)
@@ -245,8 +247,8 @@ floor=2
 log="${tmp}/column-header-band-typed.log"
 
 code=0
-BRIGHTFIELD_FINETYPE_BUNDLE="$bundle" cargo test --locked -p brightfield-shell --test column_header_band \
-  -- --ignored --test-threads=1 --nocapture >"$log" 2>&1 || code=$?
+BRIGHTFIELD_FINETYPE_BUNDLE="$bundle" cargo test --locked -p brightfield-shell --test shell \
+  -- --ignored --test-threads=1 --nocapture column_header_band:: >"$log" 2>&1 || code=$?
 cat "$log"
 
 ran=$(executed "$log")

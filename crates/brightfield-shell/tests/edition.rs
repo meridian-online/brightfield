@@ -6,9 +6,12 @@
 //! applies to its build:
 //!
 //! ```text
-//! cargo test -p brightfield-shell --test edition
-//! cargo test -p brightfield-shell --features managed-edition --test edition
+//! cargo nextest run -p brightfield-shell --test managed -E 'test(/^edition::/)'
+//! cargo nextest run -p brightfield-shell --features managed-edition --test managed -E 'test(/^edition::/)'
 //! ```
+//!
+//! The filter is anchored because a bare `edition::` also matches
+//! `beyond_edition::`.
 
 use brightfield_shell::edition::{self, Capability, Edition};
 

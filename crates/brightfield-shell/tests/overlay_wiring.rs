@@ -25,8 +25,7 @@ use brightfield_shell::window::{Boot, MeridianApp};
 use brightfield_spec::analysis::ComponentPath;
 use brightfield_workbench::arrangement::{INSPECTOR_RAIL, LEDGER_RAIL};
 
-#[path = "support/scenes.rs"]
-mod scenes;
+use crate::support::scenes;
 
 /// A window under test — see `front_door.rs` for why the context lives as
 /// long as the window.

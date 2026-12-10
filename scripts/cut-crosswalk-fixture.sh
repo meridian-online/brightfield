@@ -28,7 +28,7 @@
 # The provenance file records the published file's size, sha256 and row count
 # at the cut, so a reader can tell which table the copy came from. After a
 # re-cut, re-shoot the crosswalk chart's thumbnails offline with
-#   UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test front_door every_shipped_start
+#   UPDATE_SNAPSHOTS=1 cargo test -p brightfield-shell --test gpu front_door::every_shipped_start
 # and commit the copy, its provenance file and the PNGs together.
 set -euo pipefail
 

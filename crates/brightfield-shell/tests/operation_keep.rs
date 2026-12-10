@@ -5,8 +5,7 @@
 //! The window is over a copy of the housing sample in a folder of the test's
 //! own, and arc is the `brightfield-shell` binary cargo built for the suite.
 
-#[path = "support/operations.rs"]
-mod operations;
+use crate::support::operations;
 
 use brightfield_shell::operation::{self, StepRequest};
 use brightfield_shell::operation_ui::draft::draft_model;
