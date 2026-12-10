@@ -260,3 +260,35 @@ fn a_later_steps_table_offers_no_column_format() {
     );
     assert_eq!(win.app.inspector_format().get(), None);
 }
+
+/// **A saved chart over a saved Protocol offers no column format**: showing one opens the file as
+/// Reload does, which would put a generated dashboard in place of the saved chart.
+#[test]
+fn a_saved_chart_over_a_saved_protocol_offers_no_column_format() {
+    let mut win = OpWindow::on_copy_of(SAMPLE);
+    win.app.chart_doc_mut().select_column(INCOME);
+    win.settle();
+    assert!(
+        win.app.inspector_format().get().is_some(),
+        "the generated dashboard offers a format"
+    );
+    win.key_with(
+        egui::Key::S,
+        egui::Modifiers {
+            command: true,
+            mac_cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Default::default()
+        },
+    );
+    let spec = win.app.chart_doc().spec_path.clone();
+    assert!(
+        spec.as_deref()
+            .and_then(|s| s.parent()?.file_name())
+            .is_some_and(|f| f == "dashboards"),
+        "the Save wrote the chart under dashboards/: {spec:?}"
+    );
+    win.app.chart_doc_mut().select_column(INCOME);
+    win.settle();
+    assert_eq!(win.app.inspector_format().get(), None);
+}

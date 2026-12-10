@@ -14921,7 +14921,9 @@ impl MeridianApp {
     /// record lasts. `None` while the model pane is behind the grid (its rows are the model's
     /// table, not that file), while the dashboard reads a table held from a Protocol Brightfield
     /// did not make or the table a later step makes (a temporary or derived copy, which no lasting
-    /// record is kept for), or while no file is open. Both the drop-down and the choice it makes ask this, so a choice is
+    /// record is kept for), while a saved chart is open over a Protocol that is not of
+    /// Brightfield's own files (opening its file again would not read the chart), or while no
+    /// file is open. Both the drop-down and the choice it makes ask this, so a choice is
     /// never taken where no drop-down is offered.
     fn format_file(&self) -> Option<PathBuf> {
         let model = &self.protocol.doc.model;
@@ -14933,10 +14935,26 @@ impl MeridianApp {
             .canvas_holds
             .node()
             .is_some_and(|node| model.table() != Some(node));
+        // A saved chart beside a Protocol not of Brightfield's own files: showing a format opens
+        // the file as Reload does, which reads no saved chart, so the chart would be lost.
+        let on_a_saved_chart = self.own_protocol.is_none()
+            && self
+                .charts
+                .doc
+                .spec_path
+                .as_deref()
+                .and_then(|spec| spec.parent()?.file_name()?.to_str())
+                .is_some_and(|folder| {
+                    use brightfield_model::panel_capture::{
+                        CHARTS_DIR, DASHBOARDS_DIR, PANELS_DIR,
+                    };
+                    [CHARTS_DIR, DASHBOARDS_DIR, PANELS_DIR].contains(&folder)
+                });
         if self.model_behind_grid()
             || self.run_table_copy.is_some()
             || self.holds_a_moved_node()
             || on_a_later_table
+            || on_a_saved_chart
         {
             return None;
         }
