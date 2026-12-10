@@ -261,6 +261,24 @@ fn sample_then_full_merges_without_flicker() {
     let Opened::Model(protocol) = opened else {
         panic!("several tables are a model");
     };
+    // Opening related tables writes dovetail's proposed joins as the model, before the written
+    // model below replaces it.
+    let text = std::fs::read_to_string(protocol.dir.join("model.ossie.yaml"))
+        .expect("the open wrote the model");
+    let proposed = brightfield_ossie::read(&text).expect("the model reads");
+    assert!(
+        proposed
+            .relationships
+            .iter()
+            .any(|r| r.meta.decided_by == DecidedBy::Dovetail),
+        "dovetail proposed at least one join: {:?}",
+        proposed.relationships
+    );
+    assert!(
+        proposed.meta.generator.starts_with("dovetail "),
+        "generator is {:?}",
+        proposed.meta.generator
+    );
     let mut pane = ModelPane::open(protocol, runner()).expect("the model reads");
     pane.save_model(retail_model())
         .expect("the written model runs");
@@ -610,16 +628,10 @@ fn protocol_without_packages(name: &str) -> OwnProtocol {
     protocol
 }
 
+/// A child that cannot model answers its stderr, and its failed sample pass leaves no
+/// proposal for the full pass to verify.
 #[test]
-fn a_failing_child_answers_its_stderr() {
-    let protocol = protocol_without_packages("dovetail-failing");
-    let answered = Dovetail::new(&runner()).discover(&protocol, Pass::Sample);
-    let reason = answered.expect_err("the child cannot read the packages");
-    assert!(reason.contains("dovetail model:"), "{reason}");
-}
-
-#[test]
-fn a_failed_sample_pass_leaves_no_proposal_to_verify() {
+fn a_failed_sample_pass_answers_its_stderr_and_leaves_no_proposal_to_verify() {
     let protocol = protocol_without_packages("dovetail-stale-sample");
     // An earlier sample pass's proposal, which a failed pass must not leave for the full pass.
     let stale = proposal_file(&protocol.dir, Pass::Sample);
@@ -627,7 +639,8 @@ fn a_failed_sample_pass_leaves_no_proposal_to_verify() {
     std::fs::write(&stale, "stale").unwrap();
 
     let answered = Dovetail::new(&runner()).discover(&protocol, Pass::Sample);
-    assert!(answered.is_err(), "{answered:?}");
+    let reason = answered.expect_err("the child cannot read the packages");
+    assert!(reason.contains("dovetail model:"), "{reason}");
     assert!(
         !stale.exists(),
         "a failed sample pass leaves no proposal to verify"
@@ -714,33 +727,6 @@ fn a_rediscover_whose_save_fails_still_runs_the_full_pass() {
     assert!(pane.discovering(), "the full pass runs after a failed save");
     release.send(stores_as_reference()).unwrap();
     assert!(pane.finish_discovery().is_some(), "the full pass lands");
-}
-
-#[test]
-fn opening_related_tables_proposes_dovetails_joins() {
-    let opened = {
-        let _held = folder_lock();
-        data_file::open_any(&retail_copy("joins"), &runner()).expect("it opens")
-    };
-    let Opened::Model(protocol) = opened else {
-        panic!("several tables are a model");
-    };
-    let text = std::fs::read_to_string(protocol.dir.join("model.ossie.yaml"))
-        .expect("the open wrote the model");
-    let model = brightfield_ossie::read(&text).expect("the model reads");
-    assert!(
-        model
-            .relationships
-            .iter()
-            .any(|r| r.meta.decided_by == DecidedBy::Dovetail),
-        "dovetail proposed at least one join: {:?}",
-        model.relationships
-    );
-    assert!(
-        model.meta.generator.starts_with("dovetail "),
-        "generator is {:?}",
-        model.meta.generator
-    );
 }
 
 /// A discoverer whose every pass fails.
