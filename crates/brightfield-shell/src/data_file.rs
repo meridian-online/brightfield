@@ -1492,6 +1492,20 @@ pub fn open_one_table(protocol: &crate::own_files::OwnProtocol) -> Result<Opened
         ));
     };
     let rows = crate::own_files::grid_copy(protocol, &table.name)?;
+    open_grid_copy(&rows, protocol)
+}
+
+/// The grid and dashboard of `rows`, the grid copy of `protocol`'s one table already written,
+/// opened as [`open_one_table`] opens it without writing the copy again: how the window shows a
+/// change to the copy's record, which the copy's values do not depend on.
+///
+/// # Errors
+///
+/// The reason when the open fails.
+pub fn open_grid_copy(
+    rows: &Path,
+    protocol: &crate::own_files::OwnProtocol,
+) -> Result<OpenedFile, String> {
     let options = OpenOptions {
         countries: crate::boundaries::backdrop_copy(&protocol.dir),
         ..OpenOptions::default()

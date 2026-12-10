@@ -61,6 +61,22 @@ fn income_shown(win: &OpWindow) -> brightfield_shell::representation::Representa
         .clone()
 }
 
+/// The grid copy of the Protocol's table, whose record the format is kept in.
+fn grid_copy(win: &OpWindow) -> std::path::PathBuf {
+    let grid = win
+        .app
+        .own_protocol()
+        .expect("the window holds the Protocol")
+        .dir
+        .join(".grid");
+    std::fs::read_dir(&grid)
+        .expect("the Protocol has a grid copy")
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
+        .expect("the grid copy is a Parquet file")
+}
+
 /// Choose `choice` as the analyst does: a click on the format drop-down, which shows the row in
 /// use, then on `choice`'s row in the list it opens. The window keeps it and reads the file again.
 fn choose(win: &mut OpWindow, choice: &FormatChoice) {
@@ -107,18 +123,7 @@ fn a_chosen_format_is_kept_and_every_surface_follows_it_until_the_default_is_cho
     let two_places = row(&win, Some(",.2f"));
     choose(&mut win, &two_places);
 
-    let grid = win
-        .app
-        .own_protocol()
-        .expect("the window still holds the Protocol")
-        .dir
-        .join(".grid");
-    let copy = std::fs::read_dir(&grid)
-        .expect("the Protocol has a grid copy")
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().is_some_and(|e| e == "parquet"))
-        .expect("the grid copy is a Parquet file");
+    let copy = grid_copy(&win);
     assert_eq!(
         brightfield_shell::data_file::preference_of(&copy, INCOME)
             .number_format
@@ -157,4 +162,31 @@ fn a_chosen_format_is_kept_and_every_surface_follows_it_until_the_default_is_cho
         "the default clears the preference"
     );
     assert_eq!(income_shown(&win), before, "the column is shown as before");
+}
+
+/// **A format chosen while the dashboard holds unsaved edits is not kept**: showing it would open
+/// the file again over those edits, so nothing is written and the column is shown as it was.
+#[test]
+fn a_format_chosen_over_unsaved_edits_is_not_kept() {
+    let mut win = with_income();
+    let before = income_shown(&win);
+    win.app.chart_doc_mut().mark_draft_edited();
+    win.settle();
+    assert!(win.app.has_unsaved_work(), "the dashboard holds an edit");
+    let current = row_in_use(&win);
+    win.click_text(&current.words);
+    win.settle();
+    win.click_text(&row(&win, Some(",.2f")).words);
+    win.settle();
+    assert_eq!(
+        brightfield_shell::data_file::preference_of(&grid_copy(&win), INCOME).number_format,
+        None,
+        "the record prefers nothing the window is not drawing"
+    );
+    assert_eq!(income_shown(&win), before);
+    assert!(win.app.has_unsaved_work(), "the edit is still there");
+    assert!(
+        row_in_use(&win).format.is_none(),
+        "the default is still in use"
+    );
 }

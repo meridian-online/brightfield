@@ -699,6 +699,15 @@ pub const RELOAD_DATA: &str = "reload-data";
 /// column selected.
 pub const RETYPE_NEEDS_A_COLUMN: &str = "Select a column in the grid to retype it";
 
+/// What a toast says when a format is chosen while the dashboard holds edits no file holds: the
+/// file is opened again to show the format, which would ask to drop them.
+const FORMAT_NEEDS_SAVED_EDITS: &str =
+    "Save or undo the dashboard's edits, then choose the column's format.";
+
+/// What a toast says when a format is chosen while an open is fetching or the window is closing.
+const FORMAT_NEEDS_A_SETTLED_WINDOW: &str =
+    "The column's format can be chosen once the window has finished what it is doing.";
+
 /// What the inspector's retype row says over a join's rows in the grid, which
 /// are no one table of the model's.
 pub const RETYPE_NEEDS_A_TABLE: &str =
@@ -14936,10 +14945,15 @@ impl MeridianApp {
         &self.charts.inspector_format
     }
 
-    /// **Keep the format the inspector's format drop-down chose** as the selected column's preference,
-    /// in the record of the file the dashboard reads, then read the file again, as Reload does,
-    /// so its tiles, the grid and the tooltip are drawn from the record as it now stands, with
-    /// the column still selected.
+    /// **Keep the format the inspector's format drop-down chose** as the selected column's
+    /// preference, in the record of the file the dashboard reads, then open that file again so
+    /// its tiles, the grid and the tooltip are drawn from the record as it now stands, with the
+    /// column still selected.
+    ///
+    /// Nothing is written when the file cannot be opened again at once: while the dashboard holds
+    /// edits no file holds (opening the file again would ask to drop them), while an open is
+    /// fetching, or while the window is closing. A toast says why, so the record never prefers a
+    /// format the window is not drawing.
     fn take_inspector_format(&mut self, ctx: &egui::Context) {
         let Some((column, kind, format)) = self.charts.inspector_format.take_chosen() else {
             return;
@@ -14947,22 +14961,65 @@ impl MeridianApp {
         let Some(file) = self.data_file_to_reload() else {
             return;
         };
+        ctx.request_repaint();
+        let refusal = if self.has_unsaved_work() {
+            Some(FORMAT_NEEDS_SAVED_EDITS)
+        } else if self.fetching.is_some() || self.closing || self.close_after_runs {
+            Some(FORMAT_NEEDS_A_SETTLED_WINDOW)
+        } else {
+            None
+        };
+        if let Some(why) = refusal {
+            self.toasts.push(Toast::new(Severity::Warning, why));
+            return;
+        }
         let now = crate::data_file::preference_of(&file, &column);
         let prefer = kind.put(&now, format);
         // Read again from the file on the next frame, whatever the write did.
         self.charts.format_record = None;
-        match crate::data_file::set_preference(&file, &column, prefer) {
-            Ok(()) => {
-                self.reload_data_file(ctx);
-                // The reload's dashboard selects nothing; the analyst was looking at this column.
-                self.charts.doc.select_column(&column);
-            }
-            Err(e) => self.toasts.push(Toast::new(
+        if let Err(e) = crate::data_file::set_preference(&file, &column, prefer) {
+            self.toasts.push(Toast::new(
                 Severity::Error,
                 format!("The format of {column} was not kept: {e}"),
-            )),
+            ));
+            return;
         }
-        ctx.request_repaint();
+        self.open_for_format(ctx, &file);
+        // The new dashboard selects nothing; the analyst was looking at this column.
+        self.charts.doc.select_column(&column);
+    }
+
+    /// Open `file`, the file the dashboard reads, again after its record changed, as little as
+    /// that needs: an own-files Protocol's grid copy is opened as it is, with no run of the
+    /// Protocol (its steps, packages and copy are not what changed); any other file is opened as
+    /// Reload opens it, keeping the grid's layout, sort and scale.
+    fn open_for_format(&mut self, ctx: &egui::Context, file: &std::path::Path) {
+        if let Some(protocol) = self.own_protocol.clone() {
+            match crate::data_file::open_grid_copy(file, &protocol) {
+                Ok(opened) => {
+                    self.adopt_one_source(ctx, opened, protocol, OneSourceOpenKind::Reload);
+                }
+                Err(e) => self.say_protocol_open_failed(ctx, &file.to_string_lossy(), e),
+            }
+            return;
+        }
+        self.open_keeping_grid(ctx, file);
+    }
+
+    /// Open the flat `file` in place of the one open, keeping the grid's layout, sort and scale
+    /// and the open document's id, as a reload does.
+    fn open_keeping_grid(&mut self, ctx: &egui::Context, file: &std::path::Path) {
+        let preserved = (
+            self.grid_layout,
+            self.grid_sort,
+            self.grid_scale,
+            self.open_doc_id.clone(),
+        );
+        self.open_data_file(ctx, &file.to_string_lossy());
+        self.grid_layout = preserved.0;
+        self.grid_sort = preserved.1;
+        self.grid_scale = preserved.2;
+        self.open_doc_id = preserved.3;
     }
 
     /// **Make the edits the inspector's retype picker chose**, through the
@@ -23150,17 +23207,7 @@ impl MeridianApp {
             }
             return;
         }
-        let preserved = (
-            self.grid_layout,
-            self.grid_sort,
-            self.grid_scale,
-            self.open_doc_id.clone(),
-        );
-        self.open_data_file(ctx, &path.to_string_lossy());
-        self.grid_layout = preserved.0;
-        self.grid_sort = preserved.1;
-        self.grid_scale = preserved.2;
-        self.open_doc_id = preserved.3;
+        self.open_keeping_grid(ctx, &path);
     }
 
     /// Write `source`'s declaration where Save and Run write it, and answer its manifest's path.
