@@ -1115,7 +1115,7 @@ fn reloading_with_a_refused_load_step_file_says_the_refusal_sentence() {
 
     let said = win.said();
     assert!(
-        said.contains("The system refused") && said.contains("load"),
+        said.contains("The system refused") && said.contains("01_load_reload_refused.sql"),
         "the refusal is one sentence naming the file: {said}"
     );
     assert!(!said.contains("os error"), "no raw OS text: {said}");
