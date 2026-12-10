@@ -10,7 +10,7 @@
 //!     → find_renderer → build_multi_mark_scene → assert the scene has geometry
 //!
 //! "Geometry" = a path (fill/stroke) or a glyph; a mark that emits valid SQL but
-//! renders nothing fails here. See MADR 0002.
+//! renders nothing fails here.
 
 use brightfield_engine::{concat_batches, Engine, RecordBatch};
 use brightfield_render::channel::ChannelMap;
@@ -27,9 +27,9 @@ use vello::Scene;
 
 /// Drive the full pipeline for a plot spec and return the rendered MARK
 /// geometry's (path count, glyph count). Renders each mark's renderer directly
-/// onto a fresh scene — NOT via `build_multi_mark_scene`, which always paints a
+/// onto a fresh scene — NOT via `build_multi_mark_scene`, which paints a
 /// white background + grid that would satisfy `paths > 0` even when the mark
-/// itself draws nothing (the axes-only baseline the follow-up memo warned about).
+/// itself draws nothing.
 fn render_spec(yaml: &str) -> (usize, usize) {
     let (paths, glyphs, _) = render_spec_with_scales(yaml);
     (paths, glyphs)
@@ -284,7 +284,7 @@ plot:
 }
 
 // The three statistical marks below were the conformance layer's first catch:
-// marked `Implemented` but rendering NOTHING end-to-end. Their lowerers emitted
+// marked `Implemented` but rendering no geometry end-to-end. Their lowerers emitted
 // aggregate/binned columns while the renderers and scale inference looked for the
 // raw x/y channel columns, so the executed batch had no column they could find.
 // Fixed by the statistical-mark contract work: density now emits bucket *centres
