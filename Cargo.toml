@@ -27,10 +27,9 @@ repository = "https://github.com/meridian-online/brightfield"
 # The arcform spec library (`arc`) is consumed the same way: a rev-pinned git
 # dependency in `[workspace.dependencies]`, used by `brightfield-protocol` and
 # `brightfield-shell` (README §"The arcform dependency" has the bump procedure).
-# arc parses SQL with its own sqlparser fork, which it publishes as
-# `arcform-sqlparser`; arcform declares it as a path dependency inside its own repo,
-# so Cargo.lock resolves it from the arc git rev and this workspace carries no
-# `[patch.crates-io]` for it. The workspace's own sqlparser 0.61 is untouched.
+# arc parses SQL with crates.io `sqlparser`, the same version this workspace
+# declares below, so the graph carries one sqlparser build. Check arc's version at
+# each bump of its rev and move the workspace entry with it.
 
 # Every dependency two or more members share is declared here once; a member names
 # it with `workspace = true` and adds only the features that member alone needs.
@@ -84,8 +83,10 @@ egui = "0.35"
 egui_tiles = "0.16"
 indexmap = "2"
 # Validates an Ossie document against the vendored schema; no remote-reference
-# resolvers, since the schema refers only to itself.
-jsonschema = { version = "0.30", default-features = false }
+# resolvers, since the schema refers only to itself. On the line finetype-core
+# (through dovetail) resolves, so the graph builds one jsonschema; finetype turns
+# its default features on, which Cargo unifies into this build.
+jsonschema = { version = "0.42", default-features = false }
 kurbo = "0.13"
 meridian-design = { git = "https://github.com/meridian-online/design", rev = "092a234ee584db91686f10ec6b2d63be6a3b6f54" }
 meridian-egui = { git = "https://github.com/meridian-online/design", rev = "092a234ee584db91686f10ec6b2d63be6a3b6f54" }
@@ -97,7 +98,9 @@ serde_yaml = "0.9"
 # SHA-256: the shell's column-record keys and dataset checks, and the engine's
 # content-addressed cache copy of a split FineType extension.
 sha2 = "0.10"
-sqlparser = { version = "0.61", features = ["visitor"] }
+# VERSION LOCK — on arc's sqlparser line (see the arcform note above), so the two
+# resolve to one crate. Bump with arc, never apart from it.
+sqlparser = { version = "0.64", features = ["visitor"] }
 thiserror = "2"
 vello = "0.9"
 # Names an .xlsx workbook's sheets; DuckDB reads the rows.
