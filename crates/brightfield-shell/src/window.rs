@@ -13795,9 +13795,6 @@ impl MeridianApp {
         // The last typed-row preview of the batch: `Some(None)` takes the preview
         // back, `None` leaves the page as it is.
         let mut previewed: Option<Option<RowEdit>> = None;
-        // The sentence the range row refused a range with, said by the status band
-        // until the list reports anything else.
-        let mut refused: Option<String> = None;
         for report in reports {
             match report {
                 ListReport::Moved(column) => {
@@ -13861,14 +13858,15 @@ impl MeridianApp {
                     moved = None;
                     previewed = Some(edit);
                 }
-                ListReport::Refused(sentence) => {
+                // The status band derives its refusal line each frame from the
+                // open field's own refusal, so this report only drops any
+                // standing preview.
+                ListReport::Refused(_) => {
                     moved = None;
                     previewed = Some(None);
-                    refused = Some(sentence);
                 }
             }
         }
-        self.charts.doc.set_shelf_refusal(refused);
         match previewed {
             Some(Some(edit)) => {
                 self.charts.doc.preview_axis_row(HERO_PLOT, &edit);
@@ -13915,6 +13913,7 @@ impl MeridianApp {
             self.charts.shelf.holds = false;
             self.protocol.doc.model.close_column_list();
         }
+        self.charts.doc.set_shelf_refusal(None);
     }
 
     /// **Hang the shelf's list from its cell as a card, while the navigator rail
@@ -18011,6 +18010,21 @@ impl MeridianApp {
         graph_on_canvas: bool,
         requests: &mut Vec<Request>,
     ) {
+        // Derive the status band's refusal line each frame from the open
+        // settings field's own refusal, so unrelated event batches (such as a
+        // pointer move) do not clear it while the field is still open and
+        // refused, and closing the list clears it at once.
+        let shelf_refusal = (!graph_on_canvas)
+            .then(|| {
+                self.protocol
+                    .doc
+                    .model
+                    .column_list()
+                    .and_then(crate::shelf::ColumnList::field)
+                    .and_then(|field| field.refusal.clone())
+            })
+            .flatten();
+        self.charts.doc.set_shelf_refusal(shelf_refusal);
         let Some((outer_rect, inner_rect)) = slot else {
             self.rail = chrome::StatusDrawn::default();
             return;
@@ -27255,7 +27269,7 @@ fn last_shelf_edit_status_entry(doc: &ChartDoc) -> Option<StatusEntry> {
     })
 }
 
-/// The stable id of the status band's line naming a range the shelf refused.
+/// The stable id of the status band's line naming a value an open settings field refused.
 pub const SHELF_REFUSAL_STATUS_ID: &str = "shelf-range-refused";
 
 /// The sentence the command named `longname` declares for `need`, for a handler

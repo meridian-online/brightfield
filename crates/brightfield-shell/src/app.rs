@@ -1713,9 +1713,9 @@ pub struct ChartDoc {
     /// `no marks rendered successfully`; that is the mechanism, not the event,
     /// and the caller is the only place with enough context to say the event.
     interaction_fault: Option<ChartFault>,
-    /// The sentence the status band says while the shelf's range row refuses a
-    /// range the axis cannot draw. Set by the window from the list's report and
-    /// taken away by the next thing the list reports.
+    /// The sentence the status band says while an open settings field refuses
+    /// its text. Derived each frame by the window from the open field's own
+    /// refusal, and cleared as soon as the refusal clears or the list closes.
     shelf_refusal: Option<String>,
     /// The edits made to the live spec since the last Save, in the order they
     /// were made — what [`Self::has_unsaved_edit`] reads, and what
@@ -4907,13 +4907,14 @@ impl ChartDoc {
         }
     }
 
-    /// The sentence the status band says while the range row refuses a range.
+    /// The sentence the status band says while an open settings field refuses
+    /// its text.
     #[must_use]
     pub fn shelf_refusal(&self) -> Option<&str> {
         self.shelf_refusal.as_deref()
     }
 
-    /// Say, or stop saying, the sentence a refused range row leaves for the band.
+    /// Record this frame's open-field refusal for the status band, or clear it.
     pub fn set_shelf_refusal(&mut self, sentence: Option<String>) {
         self.shelf_refusal = sentence;
     }
